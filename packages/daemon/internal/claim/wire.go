@@ -140,6 +140,8 @@ type BackgroundWork struct {
 	Kinds   []string `json:"kinds"`
 }
 
+// pod-update and idle-release reports name the kinds, so the store keeps only these three
+// (store's PutClaimActivity).
 func (w BackgroundWork) KnownKinds() []string {
 	var known []string
 	for _, kind := range w.Kinds {

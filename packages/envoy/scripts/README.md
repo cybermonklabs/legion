@@ -971,10 +971,7 @@ It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked i
 `config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
 stops at `$RIG_DIR/done`, so it runs as a build Job with ClickHouse beside it; `calloutd`,
 `clickhouserig` (`internal/testnats/cmd/`), `nats-server` and `redpanda-connect` come from `RIG_*`
-variables, each required. `RIG_NATS_SERVER` names the nats-server `packages/envoy` links, built
-with `GOWORK=off go -C packages/envoy build -o <out> github.com/nats-io/nats-server/v2`, never a
-box's own, which may be the stock release. Each line is PASS, FAIL or UNKNOWN, and the last counts
-them.
+variables. Each line is PASS, FAIL or UNKNOWN, and the last counts them.
 `clickhouse-identity-rig.test.sh` holds the store judge and the arguments to recorded files.
 
 ## backend-count.sh
@@ -2127,13 +2124,13 @@ first (`packages/dispatch/scripts/build-legacy-web-dist.sh`). A full build from 
 check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
 `--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
-`dispatch_release_source` (`defs.bzl`) makes the tar for a full build, and makes those checks
-itself before it fetches anything more: the pin must be a commit of main, and `FLOOR_COMMIT` of
+The [Dispatch release repository](../../../bazel/dispatch_release_sources.bzl) makes the tar
+and checks the pin before installing dependencies: the pin must be a commit of main, and `FLOOR_COMMIT` of
 `dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
 itself. `--node-modules <tar>`
 extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
 into the archive in place of `bun install`, so the build reads no package registry
-(`dispatch_release_source` makes this tar too). `go build` takes `GOTOOLCHAIN` from the caller,
+(`node_modules.tar` from the same repository). `go build` takes `GOTOOLCHAIN` from the caller,
 `auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with `--resolve` is
 a usage error.
 
@@ -2202,20 +2199,16 @@ from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workfl
 resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
 `@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
 
-The Go two-build tests read their builds as Bazel outputs. For each pinned commit, `dispatch_release_source`
-(`defs.bzl`) is a tar of that commit's tree (`git archive`), a tar of its install (`bun install
---frozen-lockfile --ignore-scripts`, every `node_modules` directory, with each cyclic bin link Bun
-skipped added by `bazel/bun/finalize-cyclic-bins.mjs`: `release-install-tar.sh`) and its Go modules
-as a `GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
-that reads the network. `dispatch_release_build` then runs `build-dispatch-build.sh --commit <pin>
---archive <fetched tar> --node-modules <fetched tar>` with `GOPROXY=file://<fetched modules>`, with
-no network, so the remote cache keeps both and a run fetches or builds only when the pin, the
-script or the tools change. The fetch is an action, not a repository rule, for the reason
-`go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
-holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
-the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
-`:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`, `:dispatch_rollback_floor_release`
-and `:dispatch_base_release` are the releases.
+The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
+repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
+without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
+pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
+inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
+the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
+files in another output base when the pin, floor, tools and fetch rule match. The release targets
+include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
+`:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
+`:dispatch_rollback_floor_release` and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
@@ -2239,7 +2232,7 @@ first-rollout build and the step rows against the pinned rollback floor. It,
 as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
 own, and are cacheable.
 On the release route, `TWO_BUILDS_PREVIOUS` selects the full earlier commit in place of
-`PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release as an action input before the test runs.
+`PREVIOUS_RELEASE_COMMIT`. Bazel fetches that release in the repository phase, before the offline build.
 
 ## capture-stored-formats.sh
 
