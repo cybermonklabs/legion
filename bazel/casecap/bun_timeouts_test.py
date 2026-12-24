@@ -21,6 +21,7 @@ from casecap.bun_timeouts import (
     compare_sources,
     config_values,
     inherited_default,
+    mocked_modules,
     opaque_reason,
     parse_sources,
     preload_paths,
@@ -28,6 +29,7 @@ from casecap.bun_timeouts import (
     registration_scope,
     report,
     stale_source_rows,
+    workspace_exports,
 )
 
 FILE = "test/control.test.ts"
@@ -49,25 +51,38 @@ def rule_graph(records):
     }}) for name, kind, attributes in records)
 
 
+def tree_of(files):
+    return Tree(set(files), lambda paths: {path: files[path] for path in paths},
+                {path: text for path, text in files.items() if path.rsplit("/", 1)[-1] == "package.json"})
+
+
 def compare_all(pairs, sources):
-    """The problems of each (base, head[, measured[, table_bounds]]) pair, and the plain scans of
-    `sources`. A side is the control file's text, or a {path: text} revision that holds it."""
+    """The problems of each (base, head[, measured[, table_bounds[, preloads]]]) pair, and the plain
+    scans of `sources`. A side is the control file's text, or a {path: text} revision that holds it;
+    `preloads` names files of both sides that the command preloads."""
+    pairs = [(*pair, *(None, None, ())[len(pair) - 2:]) for pair in pairs]
     sides = {
         f"{rev}{index}": {FILE: side} if isinstance(side, str) else side
         for index, pair in enumerate(pairs) for rev, side in zip(("base", "head"), pair[:2])
     }
     inputs = {rev: [FILE, files[FILE]] for rev, files in sides.items()}
-    parsed = parse_sources({**inputs, **sources}, compiler())
-    trees = {
-        rev: Tree(set(files), lambda paths, files=files: {path: files[path] for path in paths},
-                  {path: text for path, text in files.items() if path.endswith("/package.json")})
-        for rev, files in sides.items()
+    preloaded = {
+        f"{rev}@{path}": [path, sides[rev][path]]
+        for index, pair in enumerate(pairs) for rev in (f"base{index}", f"head{index}")
+        for path in pair[4] if path in sides[rev]
     }
+    parsed = parse_sources({**inputs, **preloaded, **sources}, compiler())
+    trees = {rev: tree_of(files) for rev, files in sides.items()}
     ids = {rev: {FILE: rev} for rev in sides}
-    scanned = reduce_imports(parsed, inputs, ids, trees, compiler())
+    mocked = {
+        (rev, FILE): mocked_modules(trees[rev], {
+            FILE: parsed[rev], **{key.split("@", 1)[1]: parsed[key] for key in preloaded if key.startswith(f"{rev}@")},
+        })
+        for rev in sides
+    }
+    scanned = reduce_imports(parsed, inputs, ids, trees, compiler(), mocked)
     results = []
-    for index, pair in enumerate(pairs):
-        _, _, measured, table_bounds = (*pair, None, None)[:4]
+    for index, (_, _, measured, table_bounds, preloads) in enumerate(pairs):
         base, head = sides[f"base{index}"], sides[f"head{index}"]
         prior, current = scanned[ids[f"base{index}"][FILE]], scanned[ids[f"head{index}"][FILE]]
         apply_bootstrap_bounds(FILE, prior["calls"], measured or {})
@@ -75,7 +90,8 @@ def compare_all(pairs, sources):
         problems = current["problems"]
         compare_sources(
             FILE, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
-            opaque=partial(opaque_reason, trees[f"head{index}"], changed, FILE), table_bounds=table_bounds,
+            opaque=partial(opaque_reason, (trees[f"head{index}"], trees[f"base{index}"]), changed, set(preloads), FILE),
+            table_bounds=table_bounds,
         )
         results.append(problems)
     return results, {key: parsed[key] for key in sources}
@@ -201,6 +217,7 @@ def imported_constant_is_reduced_in_each_revision():
     fixtures = "packages/fixtures"
     unit = f"{fixtures}/src/unit.ts"
     base = {
+        "package.json": '{"workspaces": ["packages/fixtures"]}',
         f"{fixtures}/package.json": '{"name": "@legion/fixtures", "exports": {"./hang-guard": "./src/hang-guard.ts"}}',
         f"{fixtures}/src/hang-guard.ts":
             'import { UNIT_MS } from "./unit";\nconst GUARD_MS = UNIT_MS * 3;\nexport { GUARD_MS as HANG_GUARD_MS };',
@@ -237,6 +254,7 @@ def opaque_timeout_passes_only_while_what_it_reads_is_unchanged():
         FILE: control,
         measure: "export function measuredLimit() { return Number(process.env.LIMIT); }",
         unrelated: "export function helper() {}",
+        "test/test-limit.ts": "export function rowWithLimit(...args: unknown[]) { return args; }",
     }
     return [
         (base, base),
@@ -264,6 +282,98 @@ def new_timeout_the_ratchet_cannot_reduce_is_unknown():
         ({**modules, FILE: imports + declaration},
          {**modules, FILE: imports + declaration + f"test('one', async () => {{}}, {operand});"})
         for declaration, operand in UNREDUCED
+    ]
+
+
+@pairs
+def redefined_or_reassigned_helper_is_unknown():
+    imports = 'import { beforeAll, describe, test } from "bun:test";\n'
+    twice = imports + (
+        'describe("suite", () => {\n  function limit() { return 1_000; }\n  function limit() { return 600_000; }\n'
+        '  beforeAll(async () => {}, limit());\n  test("slow", async () => {}, limit());\n});\n')
+    reassigned = imports + (
+        "function limit() { return 1_000; }\n// @ts-ignore\nlimit = () => 600_000;\n"
+        'beforeAll(async () => {}, limit());\ntest("slow", async () => {}, limit());\n')
+    return [(imports, twice), (imports, reassigned)]
+
+
+LIMITED = 'import { test } from "bun:test";\nimport { LIMIT } from "./limits";\ntest("b", async () => {}, LIMIT);\n'
+
+
+@pairs
+def an_import_resolves_as_bun_does_or_is_unknown():
+    sibling = {FILE: LIMITED, "test/limits.ts": "export const LIMIT = 30_000;\n"}
+    directory = {FILE: LIMITED.replace("./limits", "./climits"), "test/climits/index.ts": "export const LIMIT = 30_000;\n"}
+    workspace = {
+        FILE: LIMITED.replace("./limits", "@fx/lim/x"),
+        "package.json": '{"workspaces": ["lim"]}',
+        "lim/package.json": '{"name": "@fx/lim", "exports": {"./x": {"bun": "./decoy.ts", "import": "./real.ts"}}}',
+        "lim/decoy.ts": "export const LIMIT = 30_000;\n",
+        "lim/real.ts": "export const LIMIT = 600_000;\n",
+    }
+    return [
+        (sibling, {**sibling, "test/limits.tsx": "export const LIMIT = 600_000;\n"}),
+        (directory, {**directory, "test/climits/package.json": '{"main": "real.ts"}',
+                     "test/climits/real.ts": "export const LIMIT = 600_000;\n"}),
+        (workspace, {**workspace, "lim/package.json":
+                     '{"name": "@fx/lim", "exports": {"./x": {"import": "./real.ts", "bun": "./decoy.ts"}}}'}),
+    ]
+
+
+@pairs
+def a_mocked_constant_is_unknown():
+    test_file = LIMITED.replace("{ test }", "{ mock, test }")
+    base = {FILE: test_file, "test/limits.ts": "export const LIMIT = 30_000;\n"}
+    mocking = 'mock.module("./limits", () => ({ LIMIT: 600_000 }));\n'
+    preload = "test/preload.ts"
+    small = {FILE: test_file.replace("./limits", "./small").replace('test("b", async () => {}, LIMIT);\n', ""),
+             "test/small.ts": "export const LIMIT = 5_000;\n"}
+    return [
+        (base, {**base, FILE: test_file.replace('test("b"', mocking + 'test("b"')}),
+        (base, {**base, preload: 'import { mock } from "bun:test";\n' + mocking}, None, None, (preload,)),
+        (small, {**small, FILE: small[FILE] + mocking.replace("limits", "small") + 'test("slow", async () => {}, LIMIT);\n'}),
+        (base, {**base, preload: 'import { mock } from "bun:test";\nmock.module("node:fs", () => ({}));\n'}, None, None, (preload,)),
+    ]
+
+
+@pairs
+def opaque_reads_are_compared_in_both_trees():
+    measured = {
+        FILE: 'import { test } from "bun:test";\nimport { measuredLimit } from "./measure";\n'
+              'test("m", async () => {}, measuredLimit());\n',
+        "test/measure.ts": 'import pages from "./pages.json";\nexport function measuredLimit() { return pages.length; }\n',
+        "test/pages.json": "[]",
+        "test/other.json": "[]",
+    }
+    shadow = {FILE: LIMITED, "test/limits.ts": "export const LIMIT = 30_000;\n",
+              "test/limits/index.ts": "export const LIMIT = 600_000;\n"}
+    remap = {
+        FILE: 'import { test } from "bun:test";\nimport { measuredLimit } from "@fx/lim/x";\n'
+              'test("r", async () => {}, measuredLimit());\n',
+        "package.json": '{"workspaces": ["lim"]}',
+        "lim/package.json": '{"name": "@fx/lim", "exports": {"./x": "./a.ts"}}',
+        "lim/a.ts": "export function measuredLimit() { return 1_000; }\n",
+        "lim/b.ts": "export function measuredLimit() { return Number(process.env.LIMIT); }\n",
+    }
+    return [
+        (measured, {**measured, "test/pages.json": "[1]"}),
+        (measured, {**measured, "test/other.json": "[1]"}),
+        (shadow, {path: text for path, text in shadow.items() if path != "test/limits.ts"}),
+        (remap, {**remap, "lim/package.json": '{"name": "@fx/lim", "exports": {"./x": "./b.ts"}}'}),
+    ]
+
+
+@pairs
+def options_objects_that_hide_a_timeout():
+    imports = 'import { test } from "bun:test";\n'
+    spread = imports + 'const opts = { timeout: 30_000 };\ntest("a", () => {}, { ...opts });\n'
+    imported = {FILE: imports + 'import { timeout } from "./limits";\ntest("a", () => {}, { timeout });\n',
+                "test/limits.ts": "export let timeout = 30_000;\n"}
+    local = imports + 'const timeout = 30_000;\ntest("a", () => {}, { timeout });\n'
+    return [
+        (spread, spread.replace("30_000", "600_000")),
+        (imported, {**imported, "test/limits.ts": "export let timeout = 600_000;\n"}),
+        (local, local.replace("30_000", "600_000")),
     ]
 
 
@@ -415,6 +525,62 @@ class BunTimeoutTest(TestCase):
                 self.assertEqual(len(problems), 1)
                 self.assertIn("UNKNOWN", problems[0])
 
+    def assert_unknown(self, problems, count, reason=""):
+        self.assertEqual(len(problems), count, problems)
+        for problem in problems:
+            self.assertIn("UNKNOWN", problem)
+            self.assertTrue(problem.endswith(reason), problem)
+
+    def test_redefined_or_reassigned_helper_is_unknown(self):
+        twice, reassigned = self.results["redefined_or_reassigned_helper_is_unknown"]
+        self.assert_unknown(twice, 2)
+        self.assert_unknown(reassigned, 2)
+
+    def test_an_import_resolves_as_bun_does_or_is_unknown(self):
+        sibling, directory, reordered = self.results["an_import_resolves_as_bun_does_or_is_unknown"]
+        self.assert_unknown(sibling, 1, "it reads ./limits, which the check cannot resolve to one file")
+        self.assert_unknown(directory, 1, "it reads ./climits, which the check cannot resolve to one file")
+        self.assertIn("rose from 30000 to 600000 ms", reordered[0])
+
+    def test_a_mocked_constant_is_unknown(self):
+        same_file, preload, new_site, unrelated = self.results["a_mocked_constant_is_unknown"]
+        self.assert_unknown(same_file, 1, "its file changed")
+        self.assert_unknown(preload, 1, "a preload of its command changed: test/preload.ts")
+        self.assert_unknown(new_site, 1, "its file changed")
+        self.assertEqual(unrelated, [])
+
+    def test_opaque_reads_are_compared_in_both_trees(self):
+        json_read, json_unread, shadow, remap = self.results["opaque_reads_are_compared_in_both_trees"]
+        self.assert_unknown(json_read, 1, "it reads test/pages.json, which changed")
+        self.assertEqual(json_unread, [])
+        self.assertIn("rose from 120000 to 600000 ms", shadow[0])
+        self.assert_unknown(remap, 1, "what it reads resolves to other files than at the base")
+
+    def test_options_objects_that_hide_a_timeout(self):
+        spread, imported, local = self.results["options_objects_that_hide_a_timeout"]
+        self.assertIn("computed or spread Bun test options are not allowed", spread[0])
+        self.assert_unknown(spread[1:], 1, "its file changed")
+        self.assert_unknown(imported, 1, "it reads test/limits.ts, which changed")
+        self.assertIn("rose from 30000 to 600000 ms", local[0])
+
+    def test_workspace_resolution_follows_bun(self):
+        files = {
+            "package.json": '{"workspaces": ["lim", "other"]}',
+            "lim/package.json": json.dumps({"name": "@fx/lim", "exports": {
+                "./x": {"types": "./x.d.ts", "import": "./real.ts", "bun": "./decoy.ts"},
+                "./n": {"node": "./n.ts", "bun": "./b.ts"},
+            }}),
+            "lim/real.ts": "", "lim/decoy.ts": "", "lim/n.ts": "", "lim/b.ts": "",
+            "other/package.json": '{"name": "@fx/other"}',
+            "unlisted/package.json": '{"name": "@fx/unlisted", "exports": {".": "./u.ts"}}', "unlisted/u.ts": "",
+        }
+        tree = tree_of(files)
+        self.assertEqual(tree.resolve("t/a.test.ts", "@fx/lim/x"), "lim/real.ts")
+        self.assertEqual(tree.candidates("t/a.test.ts", "@fx/lim/n"), [])
+        self.assertIsNone(tree.candidates("t/a.test.ts", "@fx/unlisted"))
+        with self.assertRaisesRegex(ValueError, "^UNKNOWN: "):
+            workspace_exports({**files, "other/package.json": '{"name": "@fx/lim"}'})
+
     def test_worker_default_from_command_preloads(self):
         config = {f"{WORKER_DIRECTORY}/bunfig.toml": '[test]\npreload=["./worker-clock.ts"]'}
         paths = preload_paths(WORKER_DIRECTORY, ["--parallel=4", "--preload=./extra.ts"], config, {})
@@ -435,19 +601,23 @@ class BunTimeoutTest(TestCase):
 
     def test_a_changed_module_reaches_the_sources_that_import_it(self):
         files = {
+            "package.json": '{"workspaces": ["packages/fixtures"]}',
             "packages/fixtures/package.json": '{"name": "@legion/fixtures", "exports": {"./hang-guard": "./src/hang-guard.ts"}}',
             "packages/fixtures/src/hang-guard.ts": 'export { UNIT_MS as HANG_GUARD_MS } from "./unit";',
             "packages/fixtures/src/unit.ts": "export const UNIT_MS = 1_000;",
             "test/a.test.ts": 'import {\n  HANG_GUARD_MS,\n} from "@legion/fixtures/hang-guard";',
             "test/b.test.ts": 'import { other } from "./other.js";',
             "test/other.ts": "export const other = 1;",
+            "test/c.test.ts": 'import { LIMIT } from "./limits";',
+            "test/limits.ts": "export const LIMIT = 1;",
+            "test/limits/index.ts": "export const LIMIT = 2;",
         }
-        tree = Tree(set(files), lambda paths: {path: files[path] for path in paths},
-                    {path: text for path, text in files.items() if path.endswith("/package.json")})
-        sources = {"test/a.test.ts", "test/b.test.ts"}
+        tree = tree_of(files)
+        sources = {"test/a.test.ts", "test/b.test.ts", "test/c.test.ts"}
         self.assertEqual(tree.reaching(sources, {"packages/fixtures/src/unit.ts"}), {"test/a.test.ts"})
         self.assertEqual(tree.reaching(sources, {"test/other.ts"}), {"test/b.test.ts"})
         self.assertEqual(tree.reaching(sources, {"docs/notes.md"}), set())
+        self.assertEqual(tree.reaching(sources, {"test/limits/index.ts"}), {"test/c.test.ts"})
 
     def test_registration_scan_scope(self):
         changed = {"web/list.test.ts", "docs/notes.md"}

@@ -26,7 +26,10 @@ function scan(file, text, external = {}, wanted = []) {
     }
   );
   const types = program.getTypeChecker();
-  const symbol = (node) => types.getSymbolAtLocation(node);
+  const symbol = (node) =>
+    node && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
+      ? types.getShorthandAssignmentValueSymbol(node.parent)
+      : types.getSymbolAtLocation(node);
   const aliases = new Map();
   const binds = [];
   const calls = [];
@@ -35,6 +38,8 @@ function scan(file, text, external = {}, wanted = []) {
   const occurrence = new Map();
   const assigned = new Map();
   const invoked = new Map();
+  const written = new Set();
+  const mocks = [];
   const index = (map, key, node) => key && map.set(key, [...(map.get(key) ?? []), node]);
   const lineOf = (node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const simple = (node) =>
@@ -121,6 +126,7 @@ function scan(file, text, external = {}, wanted = []) {
       index(assigned, symbol(node.left), node.right);
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression))
       index(invoked, symbol(node.expression), node);
+    if (ts.isIdentifier(node) && ts.isAssignmentTarget(node)) written.add(symbol(node));
     ts.forEachChild(node, collect);
   }
   collect(source);
@@ -175,11 +181,10 @@ function scan(file, text, external = {}, wanted = []) {
     name !== null && Object.hasOwn(external, specifier) && Object.hasOwn(external[specifier], name)
       ? external[specifier][name]
       : undefined;
-  // The program holds only this file. bun_timeouts.py reduces the exported constants
-  // this file imports, in the same revision, and passes them in as `external`.
   function resolvedOf(operand) {
     let steps = 256;
     const needs = new Map();
+    const reads = new Map();
     function value(node, scope) {
       if (!node || --steps < 0) return undefined;
       const literal = literalOf(node);
@@ -205,6 +210,7 @@ function scan(file, text, external = {}, wanted = []) {
         const imported = importOf(name);
         if (!imported) return value(initializer(node), scope);
         const known = externalValue(...imported);
+        if (imported[1] !== null) reads.set(JSON.stringify(imported), imported);
         if (known === undefined && imported[1] !== null)
           needs.set(JSON.stringify(imported), imported);
         return known;
@@ -213,8 +219,9 @@ function scan(file, text, external = {}, wanted = []) {
       return undefined;
     }
     function helperCall(node, scope) {
-      const declaration =
-        ts.isIdentifier(node.expression) && symbol(node.expression)?.valueDeclaration;
+      const fn = ts.isIdentifier(node.expression) && symbol(node.expression);
+      if (fn?.declarations?.length !== 1 || written.has(fn)) return undefined;
+      const declaration = fn.valueDeclaration;
       const helper =
         declaration && ts.isFunctionDeclaration(declaration)
           ? declaration
@@ -261,10 +268,12 @@ function scan(file, text, external = {}, wanted = []) {
       return constants && last && ts.isReturnStatement(last) ? last.expression : undefined;
     }
     const result = value(operand, new Map());
-    return { value: typeof result === "number" ? result : null, needs: [...needs.values()] };
+    return {
+      value: typeof result === "number" ? result : null,
+      needs: [...needs.values()],
+      reads: [...reads.values()],
+    };
   }
-  // The modules an unreduced operand can read: through this file's declarations,
-  // assignments, and the arguments of its same-file callers.
   function reachOf(...operands) {
     const modules = new Set();
     const seen = new Set();
@@ -347,6 +356,14 @@ function scan(file, text, external = {}, wanted = []) {
   function inspect(node, scopes = []) {
     if (!ts.isCallExpression(node)) return ts.forEachChild(node, (child) => inspect(child, scopes));
     const api = callee(node.expression);
+    if (api === "mock.module" || api === "jest.mock" || api === "vi.mock") {
+      const [target] = node.arguments;
+      mocks.push(
+        target && (ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target))
+          ? target.text
+          : null
+      );
+    }
     const [root, modifier] = api?.split(".") ?? [];
     if (
       !api &&
@@ -413,20 +430,23 @@ function scan(file, text, external = {}, wanted = []) {
       : spread?.getText(source);
     if (operand && ts.isObjectLiteralExpression(operand)) {
       let found;
+      let hidden = false;
       for (const prop of operand.properties) {
         const key = simple(prop.name);
         if (retry.has(key))
           problems.push(`${file}:${lineOf(prop)}: Bun retries/repeats are not allowed`);
-        if (!key)
+        if (!key) {
+          hidden = true;
           problems.push(
             `${file}:${lineOf(prop)}: computed or spread Bun test options are not allowed`
           );
+        }
         if (key === "timeout") {
           if (found) problems.push(`${file}:${lineOf(prop)}: duplicate Bun timeout property`);
-          found = ts.isPropertyAssignment(prop) ? prop.initializer : prop;
+          found = ts.isPropertyAssignment(prop) ? prop.initializer : prop.name;
         }
       }
-      operand = found;
+      if (!hidden) operand = found;
     }
     if (kind === "describe") {
       if (operand)
@@ -453,8 +473,11 @@ function scan(file, text, external = {}, wanted = []) {
     occurrence.set(key, ordinal);
     const raw = spreadRaw ?? operand?.getText(source) ?? null;
     const literal = spreadRaw === undefined ? literalOf(operand) : null;
-    const { value: resolved, needs } =
-      spreadRaw === undefined ? resolvedOf(operand) : { value: null, needs: [] };
+    const {
+      value: resolved,
+      needs,
+      reads,
+    } = spreadRaw === undefined ? resolvedOf(operand) : { value: null, needs: [], reads: [] };
     const map = kind === "hook" ? hookMap(operand) : null;
     calls.push({
       kind,
@@ -465,6 +488,7 @@ function scan(file, text, external = {}, wanted = []) {
       literal,
       resolved,
       needs,
+      reads,
       reach:
         raw === null || resolved !== null || map !== null
           ? []
@@ -483,7 +507,11 @@ function scan(file, text, external = {}, wanted = []) {
   const exports = {};
   const reexport = (specifier, name) => {
     const value = externalValue(specifier, name);
-    return value === undefined ? { value: null, needs: [[specifier, name]] } : { value, needs: [] };
+    return {
+      value: value ?? null,
+      needs: value === undefined ? [[specifier, name]] : [],
+      reads: [[specifier, name]],
+    };
   };
   for (const statement of source.statements) {
     if (
@@ -521,13 +549,14 @@ function scan(file, text, external = {}, wanted = []) {
               ts.isVariableDeclaration(declaration) &&
               declaration.parent.flags & ts.NodeFlags.Const
             ? resolvedOf(declaration.initializer)
-            : { value: null, needs: [] };
+            : { value: null, needs: [], reads: [] };
     }
   }
   return {
     calls,
     problems,
     exports,
+    mocks,
     staticRows: computedNames
       ? null
       : calls.filter((call) => call.kind === "row").map((call) => call.id),
