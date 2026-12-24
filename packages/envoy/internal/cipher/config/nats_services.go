@@ -24,7 +24,6 @@ const NATSFixedWakeRetireVariable = "BROKER_NATS_FIXED_WAKE_RETIRE"
 // The verified exchange list still has to name this project at connection time.
 type FixedWakeRetirement struct{ Project, Issuer string }
 
-// attachFixedWakeRetirements reads project=account=issuer=fixed rows, never subjects.
 func attachFixedWakeRetirements(raw string, services []NATSService) error {
 	projects := make(map[string]bool)
 	for i, row := range strings.Fields(raw) {

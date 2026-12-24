@@ -285,7 +285,6 @@ func TestFixedWakeRetirementEndsAtAModeOrBindingChange(t *testing.T) {
 			}}
 			retires := config.FixedWakeRetirement{Project: "ACME", Issuer: "first"}
 			replicas := make([]*Service, 2)
-			// A replica reads its daemon entries only at its start, as a broker pod reads its environment.
 			restart := func(eligible string) {
 				t.Helper()
 				for i := range replicas {
@@ -339,8 +338,6 @@ func TestFixedWakeRetirementEndsAtAModeOrBindingChange(t *testing.T) {
 				}
 				return false
 			}
-			// The callout fixes a connection's permissions at its admission, so only the
-			// connection's end takes away a DELETE it was given.
 			end := func(conn *operatorConn) {
 				t.Helper()
 				cid, err := conn.GetClientID()
