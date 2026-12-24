@@ -427,3 +427,51 @@ test("a request whose store read the door refused answers 503 with Retry-After, 
     await store.stop();
   }
 });
+
+test("a request whose store read fails after rows came back answers 500, not a partial result", async () => {
+  // One row, then the connection closes inside the chunked body.
+  const door = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(socket) {
+        socket.write(
+          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nc\r\n{"value":1}\n\r\n'
+        );
+        setTimeout(() => socket.terminate(), 50);
+      },
+    },
+  });
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const handle = createHandler([
+      defineRoute({
+        path: "/api/store",
+        schema: z.array(valueSchema),
+        handle: ({ signal }) =>
+          Array.fromAsync(
+            createReader({ TRANSCRIPT_STORE_URL: `http://127.0.0.1:${door.port}/` })(
+              "SELECT 1 AS value",
+              {},
+              decode,
+              signal
+            )
+          ),
+      }),
+    ]);
+    const answer = await handle(
+      new Request("http://localhost/api/store", {
+        headers: { "Tailscale-User-Login": "operator@example.com" },
+      })
+    );
+    // A retry would repeat rows, and the rows so far are not the whole result.
+    expect([
+      answer.status,
+      answer.headers.get("Retry-After"),
+      (await answer.json()).error.code,
+    ]).toEqual([500, null, "internal_error"]);
+  } finally {
+    errors.mockRestore();
+    door.stop(true);
+  }
+});

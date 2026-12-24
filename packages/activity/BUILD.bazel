@@ -1,25 +1,34 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
+# The read pool and the service tests start worker processes and wait on their restarts, so each
+# runs as its own lane to keep every run inside a small test's 60 seconds.
+_POOL_TESTS = ["server/read-pool.test.ts"]
+
+_SERVICE_TESTS = [
+    "server/refresh-retry.test.ts",
+    "server/surface-child.test.ts",
+    "server/warm.test.ts",
+]
+
 _TESTS = glob(
     [
         "**/*.test.ts",
         "**/*.test.tsx",
     ],
     allow_empty = True,
+    exclude = _POOL_TESTS + _SERVICE_TESTS,
 )
 
-_APP = glob(
-    [
-        "server/**",
-        "shared/**",
-        "web/src/**",
-        "web/index.html",
-        "web/test/**",
-    ],
-    allow_empty = True,
-    exclude = ["web/dist/**"],
-) + [
+_SOURCES = [
+    "server/**",
+    "shared/**",
+    "web/src/**",
+    "web/index.html",
+    "web/test/**",
+]
+
+_CONFIG = [
     "package.json",
     "tsconfig.json",
     "vite.config.ts",
@@ -27,11 +36,42 @@ _APP = glob(
     "//packages/test-fixtures:srcs",
 ]
 
+# Each test lane holds only its own test files, so `bun test` runs those alone.
+_TEST_DATA = glob(
+    _SOURCES,
+    allow_empty = True,
+    exclude = [
+        "web/dist/**",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+    ],
+) + _CONFIG
+
+_APP = glob(
+    _SOURCES,
+    allow_empty = True,
+    exclude = ["web/dist/**"],
+) + _CONFIG
+
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = _TESTS,
-    data = _APP,
+    data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_pool",
+    size = "small",
+    srcs = _POOL_TESTS,
+    data = _TEST_DATA,
+)
+
+bun_test(
+    name = "bun_test_service",
+    size = "small",
+    srcs = _SERVICE_TESTS,
+    data = _TEST_DATA,
 )
 
 bun_script_test(
