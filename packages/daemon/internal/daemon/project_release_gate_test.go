@@ -295,6 +295,10 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	})
 }
 
+// issue's close wait onto its document (close_wait_publish), branch preparation for its automatic
+// pull requests (task_branch), and reads of task attestations (task_attestation_read) run during a
+// release. So do an outage update (core_outage) and a point of a workflow obligation (core_point).
+// None sends work directly to a role. The time of a
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -370,10 +374,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindGateSeed:                 {{"a gate's seed", record.GateSeed{}, false}},
 		record.OutboxKindPendingBasisSeed:         {{"a pending basis's seed", record.PendingBasisSeed{}, false}},
 		record.OutboxKindReparentSeed:             {{"a re-parented root's seed", record.ReparentSeed{}, false}},
-		record.OutboxKindIssueBranch:              {{"an issue's branch", record.IssueBranch{}, false}},
-		record.OutboxKindTaskBranch:               {{"the branch of a task of an issue's plan", record.TaskBranch{Generation: 1, Task: "a"}, false}},
-		record.OutboxKindTaskPullRequestsClose:    {{"the close of open pull requests of tasks of an issue", record.TaskPullRequestsClose{}, false}},
-		record.OutboxKindTaskCopyRemove:           {{"the removal of a removed task's working copy", record.TaskCopyRemove{}, false}},
+		record.OutboxKindTaskAttestationRead:      {{"a read of task attestations", record.TaskAttestationRead{Generation: 1, Task: "a"}, false}},
 		record.OutboxKindDesignChanges:            {{"a tree's reconcile of its news of the approved design", record.DesignNewsReconcile{}, false}},
 		record.OutboxKindCloseRead:                {{"a read of an issue's checks for its close", record.CloseRead{}, false}},
 		record.OutboxKindMergeRead:                {{"a read of whether a closed issue's work merged", record.MergeRead{}, false}},
