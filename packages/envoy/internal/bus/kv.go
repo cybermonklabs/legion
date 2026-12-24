@@ -92,8 +92,8 @@ const (
 func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, mode bucketOpen, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
-	opts = append(opts, recorderTypedOptions(conn)...)
-	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
+	opts = append(owner.jetStreamOptions(), opts...)
+	js, err := jetstream.New(conn, append(opts, recorderTypedOptions(conn, opts)...)...)
 	if err != nil {
 		return KeyValue{}, err
 	}

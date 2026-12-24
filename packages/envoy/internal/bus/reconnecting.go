@@ -59,7 +59,7 @@ func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.J
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: siterecord.JetStream(js, conn), conn: conn, bucketCreateWait: bucketCreateWait}, nil
+	return namedRequests{JetStreamContext: siterecord.JetStream(js, conn, opts), conn: conn, bucketCreateWait: bucketCreateWait}, nil
 }
 
 func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
