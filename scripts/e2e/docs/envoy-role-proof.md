@@ -621,5 +621,5 @@ A tester runs the capture and the check in a Job of the builds namespace, and co
 ## What it is not
 
 `run` and `capture` are the script's commands, `notice-meaning` is its one kind of capture, and `roles-v-architecture` and `roles-v-notice-meaning` are its check ids.
-Each of them, any other command, kind or check id, an unknown argument and a missing or unreadable input is refused with one line naming it, and exit 2.
+Any other command, kind or check id, an unknown argument and a missing or unreadable input is refused with one line naming it, and exit 2.
 The sandbox ranges, hand-made reports and planted controls that show the rows fail are one-off runs recorded with the check's result; the repository holds no self-test of the runner.
