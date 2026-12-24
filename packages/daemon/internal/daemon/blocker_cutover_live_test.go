@@ -489,6 +489,11 @@ func newBlockerCutoverLive(t *testing.T, active bool) *blockerCutoverLive {
 			notices.ServeHTTP(w, req)
 			return
 		}
+		if req.Method == http.MethodPut && (req.URL.Path == "/v1/legion/agents" ||
+			strings.HasPrefix(req.URL.Path, "/v1/legion/agents/sessions/") || strings.HasPrefix(req.URL.Path, "/v1/legion/projects/")) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		t.Errorf("unexpected listener request %s %s", req.Method, req.URL.Path)
 		http.NotFound(w, req)
 	}))
