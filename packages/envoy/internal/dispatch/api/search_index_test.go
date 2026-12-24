@@ -273,7 +273,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	}
 }
 
-func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database *store.Store, write func()) {
+func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database *store.Store, write func(), buildSettings ...string) {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
 		select c.relname, pg_get_indexdef(c.oid)
@@ -304,10 +304,11 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 		t.Fatalf("begin the build of the HNSW indexes: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{"set local maintenance_work_mem = '1GB'", "set local max_parallel_maintenance_workers = 0"} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+	if len(buildSettings) == 0 {
+		buildSettings = []string{"set local maintenance_work_mem = '1GB'", "set local max_parallel_maintenance_workers = 0"}
+	}
+	if _, err := tx.Exec(ctx, strings.Join(buildSettings, "; ")); err != nil {
+		t.Fatalf("configure the HNSW index builds: %v", err)
 	}
 	for _, index := range indexes {
 		if _, err := tx.Exec(ctx, index[1]); err != nil {
