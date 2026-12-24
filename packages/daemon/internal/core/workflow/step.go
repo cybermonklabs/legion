@@ -168,22 +168,19 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	statesRecord := statesDecide(t, place, reported, r)
 	lateStates := !current && statesRecord
 	var lateFailed []string
-	if !statesRecord && (!current || lateReview || endedHere) {
+	if !current || !statesRecord && (lateReview || endedHere) {
 		lateFailed = lateFailureOfMain(s, t, row, entry, r)
 	}
 	var kept []Attestation
-	switch {
-	case len(lateFailed) != 0:
-	case lateStates && len(r.FailedTasks) > 0:
-		if _, code, words := attestationReport(t.ID, attestedInputs(s, t, entry.Place), r.FailedTasks, true); code != "" {
-			return st.refuse(409, code, words)
-		}
-	default:
+	if len(lateFailed) == 0 {
 		var code, words string
 		kept, code, words = attestationOf(s, t, row, entry, r, current, lateReview)
 		if code != "" {
 			return st.refuse(409, code, words)
 		}
+	}
+	if lateStates {
+		lateFailed = nil
 	}
 	word, writer := handoffOf(reported)
 	takes := word != "" && writer == r.Role
@@ -233,11 +230,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			st.mergerCompleted(r, entry)
 		}
 		st.reportEndedStep(entry, row)
-		if lateStates {
-			st.s.Told = putTold(st.s.Told, Told{Kind: ToldLateStates, Key: lateStatesKey(st.s, row)})
-			st.decideLateTesters()
-		}
-		if len(lateFailed) == 0 && !lateStates {
+		switch {
+		case lateStates:
+			st.decideLateStates(t, row)
+		case len(lateFailed) == 0:
 			st.settleAttestations()
 		}
 		return st.s, st.effects

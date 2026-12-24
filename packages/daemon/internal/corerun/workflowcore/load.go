@@ -393,8 +393,7 @@ func readCompared(stored *record.StoredPlan, evidence []record.Attestation, task
 	}
 }
 
-var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldTestingBound,
-	workflow.ToldLateStates, workflow.ToldLateDecided}
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldTestingBound}
 
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {
 	var marks []workflow.Told

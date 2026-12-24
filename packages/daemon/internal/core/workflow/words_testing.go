@@ -57,14 +57,7 @@ func (m testingMove) sentence() string {
 	case WaitsForSet:
 		return "the move waits for Dispatch's states at " + m.Head
 	case WaitsForChecks:
-		named := make([]string, len(m.Waiting))
-		for i, check := range m.Waiting {
-			named[i] = check + " (state missing)"
-			if slices.Contains(m.NotEnded, check) {
-				named[i] = check + " (CI job not ended)"
-			}
-		}
-		return "the move waits for the states of " + strings.Join(named, ", ") + " at " + m.Head
+		return "the move waits for the states of " + waitingNames(m.Waiting, m.NotEnded) + " at " + m.Head
 	case WaitsForHead:
 		return "the move waits for a read of the pull request after the tester's report: the tester tested " + m.Head +
 			", the record holds " + m.Recorded + ", and " + strings.Join(m.Waiting, ", ") + " have not ended at " + m.Head
@@ -86,6 +79,23 @@ func (m testingMove) sentence() string {
 		named[i] = failingWords(check)
 	}
 	return "these checks do not pass at " + m.Head + ": " + strings.Join(named, "; ")
+}
+
+// waitingNames names each check a judgement waits for, with why it waits.
+func waitingNames(waiting, notEnded []string) string {
+	named := make([]string, len(waiting))
+	for i, check := range waiting {
+		named[i] = check + " (state missing)"
+		if slices.Contains(notEnded, check) {
+			named[i] = check + " (CI job not ended)"
+		}
+	}
+	return strings.Join(named, ", ")
+}
+
+func lateUndecidedWords(issue, task string, row Row, why string) string {
+	return fmt.Sprintf("the %s's report on test record %s is of step %d of task %s of %s, which the task had left when the daemon took it, and then %s, "+
+		"so no check state decides it: it records no defect, nothing moves, and nothing reads it again", row.Role, row.Record, row.Place, task, issue, why)
 }
 
 func failingWords(c FailingCheck) string {

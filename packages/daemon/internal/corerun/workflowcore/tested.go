@@ -34,11 +34,6 @@ func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workf
 			wants = append(wants, testedAt{task: t.ID, repo: repoOfTask(issue, t), head: row.TestedHead, serial: row.Serial})
 		}
 	}
-	for _, row := range workflow.LateTesters(s) {
-		if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == row.Task }); i >= 0 {
-			wants = append(wants, testedAt{task: row.Task, repo: repoOfTask(issue, s.Tasks[i]), head: row.TestedHead, serial: row.Serial})
-		}
-	}
 	renames := c.flow.RepositoryRenames()
 	var tested []workflow.TestedStates
 	for _, want := range wants {

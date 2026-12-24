@@ -2,11 +2,9 @@ package workflowcore_test
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,14 +15,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-func TestALateTestersReportIsDecidedByTheCheckStatesTheStoreHoldsAtItsTestedHead(t *testing.T) {
+// The check states the daemon holds at a late tester's tested head decide its report when it is
+// taken (workflow's TestALateTestersReportOnASerialRecordIsDecidedByTheCheckStates), so the event
+// of that report loads them: the states at the head the report names, through the report's own
+// serial. Task c stands at its review step, past its testing step, and its tester's report on
+// that step comes after.
+//
+// The faults it catches: a loader that reads the check states of standing testers alone (no
+// states load), and a fence read through another serial than the report's (serial 2 reads as
+// reached).
+func TestALateTestersReportLoadsTheCheckStatesTheStoreHoldsAtItsTestedHead(t *testing.T) {
 	t.Parallel()
 	headA, headC := strings.Repeat("a", 40), strings.Repeat("c", 40)
-	serial := int64(1)
 	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putContractPlan(ctx, tx, true, contractTask{id: "a", roles: []string{"implementer"}},
-			contractTask{id: "c", needs: []string{"a"}, roles: []string{"tester"}},
+			contractTask{id: "c", needs: []string{"a"}, roles: []string{"tester", "reviewer"}},
 			contractTask{id: "d", needs: []string{"c"}, roles: []string{"implementer"}}); err != nil {
 			return err
 		}
@@ -41,18 +47,10 @@ func TestALateTestersReportIsDecidedByTheCheckStatesTheStoreHoldsAtItsTestedHead
 			Branch: branch, HeadSHA: headA, Failing: []string{}, State: record.PullRequestMerged, Generation: 7}); err != nil {
 			return err
 		}
-		if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", headA); err != nil {
-			return err
-		}
 		if err := standTask(ctx, tx, "a", contractStep(1), record.TaskPassed); err != nil {
 			return err
 		}
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleTester, StepTask: "c", StepPlace: 1,
-			HandoffCommit: headC, HandoffRecord: "rec-c", HandoffVersion: 1, CompletedAt: epoch.Add(-10 * time.Minute),
-			StatesSerial: &serial, TestedHead: headC}); err != nil {
-			return err
-		}
-		if err := standTask(ctx, tx, "c", contractStep(1), record.TaskPassed); err != nil {
+		if err := standTask(ctx, tx, "c", contractStep(2), record.TaskRunning); err != nil {
 			return err
 		}
 		if _, err := records.PutCheckSet(ctx, tx, issueKey, "sjawhar/legion", headC, []string{"k1"}, 1001); err != nil {
@@ -65,32 +63,27 @@ func TestALateTestersReportIsDecidedByTheCheckStatesTheStoreHoldsAtItsTestedHead
 		return records.PutCheckStateSerial(ctx, tx, issueKey, 1)
 	})
 	seeded := r.load(workflow.Event{})
-	i := slices.IndexFunc(seeded.Rows, func(row workflow.Row) bool { return row.Task == "c" && row.Place == 1 && row.Role == workflow.Tester })
-	if i < 0 || !seeded.Rows[i].SerialKnown || seeded.Rows[i].TestedHead != headC || seeded.Rows[i].Completed == 0 {
-		t.Fatalf("the store loads rows %+v, want c's tester's row completed on serial 1 at %s: this case proves nothing", seeded.Rows, headC)
-	}
-	row := seeded.Rows[i]
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().MarkProcessed(ctx, tx, workflow.ToldLateStates, fmt.Sprintf("%s:%d:c:1:%d", issueKey, 7, row.Completed))
-		return err
-	})
-
-	loaded := r.load(workflow.NewTesting(0, workflow.CauseState, workflow.TestingWait{}))
-	if late := workflow.LateTesters(loaded); len(late) != 1 || late[0].Task != "c" || late[0].Place != 1 {
-		t.Errorf("the store loads late reports %+v, want c's tester's report, whose mark the store holds", late)
-	}
-	if !slices.ContainsFunc(loaded.Tested, func(ts workflow.TestedStates) bool {
-		return ts.Task == "c" && ts.Head == headC && ts.FenceReached && ts.SetKnown && slices.Equal(ts.Checks, []string{"k1"})
-	}) {
-		t.Errorf("the store loads check states %+v, want those at c's tested head %s, the fence reached", loaded.Tested, headC)
+	if i := slices.IndexFunc(seeded.Tasks, func(task workflow.Task) bool { return task.ID == "c" }); i < 0 ||
+		seeded.Tasks[i].At != 2 || seeded.Tasks[i].State != workflow.TaskRunning || len(seeded.Tasks[i].Line) != 2 ||
+		seeded.Tasks[i].Line[0].Role != workflow.Tester || len(seeded.Tested) != 0 {
+		t.Fatalf("the store loads %s and check states %+v, want c running at its second step, past its tester's, and no states loaded without a report: this case proves nothing",
+			describeTasks(seeded), seeded.Tested)
 	}
 
-	decided := workflowEffects(r.apply("state", workflow.NewTesting(0, workflow.CauseState, workflow.TestingWait{})).Effects)
-	if defects := slices.DeleteFunc(slices.Clone(decided), func(e workflow.Effect) bool { return e.Kind != workflow.EffectRecordDefect }); len(defects) != 1 ||
-		defects[0].Defect.Task != "a" {
-		t.Errorf("the state event emitted %v, want one defect of a, the merged input the failing check names", kindsOf(decided))
-	}
-	if late := workflow.LateTesters(r.load(workflow.Event{})); len(late) != 0 {
-		t.Errorf("after the state event the store loads late reports %+v, want none: the decision is stored", late)
+	for _, at := range []struct {
+		serial  int64
+		reached bool
+	}{{1, true}, {2, false}} {
+		report := workflow.Report{Key: "late-tester-of-c", Claim: string(claim.RoleTester), Role: workflow.Tester, Task: "c", Place: 1,
+			Generation: 7, Serving: 7, Commit: headC, Verdict: workflow.VerdictPass, Record: "rec-c", Version: 1,
+			Serial: at.serial, SerialKnown: true}
+		loaded := r.load(workflow.NewReport(0, report))
+		if !slices.ContainsFunc(loaded.Tested, func(ts workflow.TestedStates) bool {
+			return ts.Task == "c" && ts.Head == headC && ts.FenceReached == at.reached && ts.SetKnown && slices.Equal(ts.Checks, []string{"k1"}) &&
+				len(ts.States) == 1 && ts.States[0].Check == "k1" && ts.States[0].State == "no"
+		}) {
+			t.Errorf("the late report on serial %d loads check states %+v, want k1's failure at c's tested head %s, the fence reached %t",
+				at.serial, loaded.Tested, headC, at.reached)
+		}
 	}
 }

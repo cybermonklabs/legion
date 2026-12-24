@@ -19,13 +19,6 @@ const causeReport = "report"
 // bound.
 const ToldTestingBound = "testing-wait-bound"
 
-// ToldLateStates marks a report on a serial record that came after its task left the step, which
-// the check states at its tested head decide later; ToldLateDecided marks that they have.
-const (
-	ToldLateStates  = "testing-late-states"
-	ToldLateDecided = "testing-late-decided"
-)
-
 func statesDecide(t Task, place int64, reported Phase, r Report) bool {
 	if !r.SerialKnown {
 		return false
@@ -314,53 +307,44 @@ func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 			moved = true
 		}
 	}
-	st.decideLateTesters()
 	if moved {
 		st.settleAttestations()
 	}
 	return st.s, st.effects
 }
 
-func lateStatesKey(s State, row Row) string {
-	return fmt.Sprintf("%s:%d:%s:%d:%d", s.Issue, s.Generation, row.Task, row.Place, row.Completed)
-}
-
-// LateTesters are the rows of reports on serial records that came after their task left the step
-// and that the check states at their tested heads have not decided yet.
-func LateTesters(s State) []Row {
-	var late []Row
-	for _, row := range s.Rows {
-		if !row.SerialKnown || row.Completed == 0 || row.TestedHead == "" {
-			continue
-		}
-		key := lateStatesKey(s, row)
-		if slices.Contains(s.Told, Told{Kind: ToldLateStates, Key: key}) && !slices.Contains(s.Told, Told{Kind: ToldLateDecided, Key: key}) {
-			late = append(late, row)
+// decideLateStates judges, when it is taken, a report on a serial record of a step its task left.
+// No later event reads that step's row, so check states that do not all hold then tell the owner
+// once and decide nothing. A failure records the defect of each merged input it names, as a late
+// failed verdict does, and nothing moves: nothing settles after it, whatever the states say.
+func (st *stepping) decideLateStates(t Task, row Row) {
+	head := row.TestedHead
+	ts, held := testedStatesOf(st.s.Tested, t.ID, head)
+	var undecided string
+	var failing []FailingCheck
+	switch {
+	case head == "":
+		undecided = "the report named no commit and the task's own pull request named no head"
+	case !held || !ts.FenceReached:
+		undecided = fmt.Sprintf("the daemon held no state event of the issue through serial %d at %s", row.Serial, head)
+	case !ts.SetKnown:
+		undecided = "the daemon held no set of checks at " + head
+	default:
+		var waiting []string
+		waiting, failing = judgeStates(ts, st.s.LeavesCI, "")
+		if len(waiting) > 0 {
+			undecided = "the daemon held no conclusive state of " + waitingNames(waiting, notEnded(ts, waiting)) + " at " + head
 		}
 	}
-	return late
-}
-
-// decideLateTesters judges each late report once its check states are all held: a failure records
-// the defect of each merged input it names, as a late failed verdict does, and nothing moves.
-func (st *stepping) decideLateTesters() {
-	for _, row := range LateTesters(st.s) {
-		t, ok := taskOf(st.s.Tasks, row.Task)
-		if !ok {
-			continue
-		}
-		ts, held := testedStatesOf(st.s.Tested, t.ID, row.TestedHead)
-		if !held || !ts.FenceReached || !ts.SetKnown {
-			continue
-		}
-		waiting, failing := judgeStates(ts, st.s.LeavesCI, "")
-		if len(waiting) > 0 {
-			continue
-		}
-		st.s.Told = putTold(st.s.Told, Told{Kind: ToldLateDecided, Key: lateStatesKey(st.s, row)})
-		if len(failing) > 0 {
-			st.recordDefectsOnMain(t, row, lateStatesFailed(st.s, t, row))
-		}
+	if undecided != "" {
+		step, _ := stepAt(t, row.Place)
+		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: row.Place,
+			Role: row.Role, Phase: step.Phase, Summary: row.Summary, Head: head,
+			Why: lateUndecidedWords(st.s.Issue, t.ID, row, undecided)}})
+		return
+	}
+	if len(failing) > 0 {
+		st.recordDefectsOnMain(t, row, lateStatesFailed(st.s, t, row))
 	}
 }
 

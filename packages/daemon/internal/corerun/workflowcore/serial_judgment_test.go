@@ -46,12 +46,15 @@ import (
 // same seeded store, under the same key, since the judgment commits a refusal and spends the key of
 // a spent one: each answers the case's code, the judgment and the apply answer the same, and so do
 // the record with a serial and its twin. Each fail of work on main of onMainFails, which the core
-// takes on either record, is judged a take on both.
+// takes on either record, is judged a take on both. A completion of a step its task left is admitted
+// as its twin is, though the check states and not its verdict decide it: a fail naming a merged
+// input is taken on both records, and a fail naming an input not on main is refused on both.
 //
 // The faults it catches: a serial that lets the core take a completion its twin is refused (a
 // return the step cannot make, taken on the record with a serial, fails the RETURN_REFUSED case);
-// and a judgment of a record with a serial that applies the completion it takes (the case of the
-// completion the core takes fails).
+// a judgment of a record with a serial that applies the completion it takes (the case of the
+// completion the core takes fails); and a late completion on a record with a serial admitted by
+// other rules than its twin's (a late fail of merged work refused, or of work not on main taken).
 func TestTheSerialChangesNoJudgmentOfATestersCompletion(t *testing.T) {
 	t.Parallel()
 	t.Run("a completion the core takes", func(t *testing.T) {
@@ -216,6 +219,8 @@ var testerRefusals = []testerRefusal{
 		change: func(f *intake.HandoffComplete) { testerFails(f); f.ReturnTo = 3 }},
 	{code: "FAILED_TASKS_UNEXPECTED", name: "failed tasks on a plan that attests none",
 		change: func(f *intake.HandoffComplete) { f.FailedTasks = []string{"b"} }},
+	{code: "FAILED_TASKS_UNEXPECTED", name: "a fail of a step its task left naming an input not on main", shape: attesting(leftTheTestersStep),
+		change: attestingRead(func(f *intake.HandoffComplete) { testerFails(f); f.FailedTasks = []string{"a"} })},
 	{code: "FAILED_TASKS_NEED_FAILURE", name: "a pass naming a failed input", shape: attesting(nil),
 		change: attestingRead(func(f *intake.HandoffComplete) { f.FailedTasks = []string{"a"} })},
 	{code: "FAILED_TASK_INVALID", name: "a failed task that is no input", shape: attesting(nil),
@@ -238,6 +243,12 @@ var onMainFails = []testerRefusal{
 		pr: record.PullRequest{State: record.PullRequestMerged, HeadSHA: "c4"}, change: testerFails},
 	{name: "a fail naming only an input whose own pull request merged",
 		shape:  attesting(func(s *workflow.State) { s.Tasks[0].PullState = workflow.PullRequestMerged }),
+		change: attestingRead(func(f *intake.HandoffComplete) { testerFails(f); f.FailedTasks = []string{"a"} })},
+	{name: "a fail of a step its task left naming only an input whose own pull request merged",
+		shape: attesting(func(s *workflow.State) {
+			s.Tasks[0].PullState = workflow.PullRequestMerged
+			leftTheTestersStep(s)
+		}),
 		change: attestingRead(func(f *intake.HandoffComplete) { testerFails(f); f.FailedTasks = []string{"a"} })},
 }
 
@@ -370,6 +381,18 @@ func testerAtAStepOfNoHandoff(s *workflow.State) {
 	for i := range s.Runs {
 		if s.Runs[i].Claim == run.Claim && s.Runs[i].Entry == run.Entry {
 			s.Runs[i].Phase = workflow.StepPhase
+		}
+	}
+}
+
+// leftTheTestersStep moves the tester's task on to an owner's acceptance after its testing step,
+// so the tester's run there ends unreported and its completion is late.
+func leftTheTestersStep(s *workflow.State) {
+	run := testerRunIn(*s)
+	for i := range s.Tasks {
+		if s.Tasks[i].ID == run.Task {
+			s.Tasks[i].Line = append(s.Tasks[i].Line, workflow.LineStep{Phase: workflow.Accepting, Role: workflow.Architect, Owner: true})
+			s.Tasks[i].At = int64(len(s.Tasks[i].Line))
 		}
 	}
 }
