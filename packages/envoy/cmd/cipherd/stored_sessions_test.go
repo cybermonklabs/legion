@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -35,7 +38,7 @@ func seedEnrollmentSessionName(t *testing.T, db *pgxpool.Pool, name string) uuid
 
 func countUnusable(t *testing.T, db *pgxpool.Pool) (int, error) {
 	t.Helper()
-	n, _, err := readUnusableStoredSessions(t.Context(), db)
+	n, _, err := countUnusableStoredSessions(t.Context(), db)
 	return n, err
 }
 
@@ -92,51 +95,112 @@ func TestLogUnusableStoredSessionsLogsTheCountAlone(t *testing.T) {
 	}
 }
 
+// queryArgs records the arguments of every query a pool sends.
+type queryArgs struct {
+	mu   sync.Mutex
+	args []any
+}
+
+func (q *queryArgs) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.args = append(q.args, data.Args...)
+	return ctx
+}
+
+func (q *queryArgs) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (q *queryArgs) all() []any {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]any(nil), q.args...)
+}
+
 // Each refused name gets a line that says where it is stored, why it is refused, and which rows
-// hold it, so the rows can be cleaned up, and the line never carries the name.
+// hold it, so the rows can be cleaned up. Neither the line nor any query the census sends, whose
+// parameters the database's own log can print, carries the name. A binding that never expires
+// (expires_at infinity) is described too, and leaves the count standing.
 func TestLogUnusableStoredSessionsDescribesEachNameWithoutIt(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t).Pool
-	const invalid = "session\u202eb"
-	id := seedEnrollmentSessionName(t, db, invalid)
-	seedEnrollmentSessionName(t, db, "ada-devbox")
+	store := storetest.Open(t).Pool
+	const invalid, unbound = "session\u202eb", "bound session"
+	id := seedEnrollmentSessionName(t, store, invalid)
+	seedEnrollmentSessionName(t, store, "ada-devbox")
+	if _, err := store.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at) values ($1, 'account:example', 'infinity')`, unbound); err != nil {
+		t.Fatal(err)
+	}
+	traced := &queryArgs{}
+	config := store.Config()
+	config.ConnConfig.Tracer = traced
+	db, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
 	capture := &logtest.Recorder{}
 	logUnusableStoredSessions(t.Context(), db, metrics.New(), slog.New(capture))
 	const message = "broker: a stored session name the session rule refuses"
-	var line map[string]slog.Value
-	testwait.Until(t, "the line that describes the refused name", func() (string, bool) {
+	lines := map[string]map[string]slog.Value{}
+	testwait.Until(t, "a line that describes each refused name", func() (string, bool) {
 		for _, record := range capture.Records() {
 			if record.Message != message {
 				continue
 			}
-			line = map[string]slog.Value{}
+			line := map[string]slog.Value{}
 			record.Attrs(func(a slog.Attr) bool {
 				line[a.Key] = a.Value
 				return true
 			})
-			return "", true
+			lines[line["table"].String()] = line
 		}
-		return fmt.Sprintf("%d records, none %q", len(capture.Records()), message), false
+		return fmt.Sprintf("%d records, %d describing lines", len(capture.Records()), len(lines)), len(lines) == 2
 	})
-	sum := sha256.Sum256([]byte(invalid))
-	for key, want := range map[string]string{
-		"table": "enrollments", "column": "session_id", "reason": "holds a character that does not print",
-		"bytes": "11", "runes": "9", "rows": "1", "sha256": hex.EncodeToString(sum[:])[:12],
+	digest := func(name string) string {
+		sum := sha256.Sum256([]byte(name))
+		return hex.EncodeToString(sum[:])[:12]
+	}
+	for table, want := range map[string]map[string]string{
+		"enrollments": {"column": "session_id", "reason": "holds a character that does not print",
+			"bytes": "11", "runes": "9", "rows": "1", "sha256": digest(invalid)},
+		"oauth_session_bindings": {"column": "session", "reason": "holds white space",
+			"bytes": "13", "runes": "13", "rows": "1", "sha256": digest(unbound)},
 	} {
-		if got := line[key].String(); got != want {
-			t.Errorf("the line's %s is %q, want %q", key, got, want)
+		for key, value := range want {
+			if got := lines[table][key].String(); got != value {
+				t.Errorf("the %s line's %s is %q, want %q", table, key, got, value)
+			}
 		}
 	}
-	examples, ok := line["examples"].Any().([]string)
-	if !ok || len(examples) != 1 || !strings.HasPrefix(examples[0], "id="+id.String()+" live created=") {
-		t.Errorf("the line's examples are %#v, want the one enrollment %s, live, with its creation time", line["examples"].Any(), id)
+	if examples, ok := lines["enrollments"]["examples"].Any().([]string); !ok || len(examples) != 1 ||
+		!strings.HasPrefix(examples[0], "id="+id.String()+" revoked=- lease_expires=") || !strings.Contains(examples[0], " created=") {
+		t.Errorf("the enrollments line's examples are %#v, want the one enrollment %s, not revoked, with its lease end and creation", lines["enrollments"]["examples"].Any(), id)
+	}
+	if examples, ok := lines["oauth_session_bindings"]["examples"].Any().([]string); !ok || len(examples) != 1 || examples[0] != "expires=infinity" {
+		t.Errorf("the oauth_session_bindings line's examples are %#v, want [expires=infinity]", lines["oauth_session_bindings"]["examples"].Any())
 	}
 	for _, record := range capture.Records() {
+		if record.Message == unusableStoredSessionsMessage {
+			record.Attrs(func(a slog.Attr) bool {
+				if a.Key == "count" && a.Value.Int64() != 2 {
+					t.Errorf("the count line says %d, want 2", a.Value.Int64())
+				}
+				return true
+			})
+		}
 		record.Attrs(func(a slog.Attr) bool {
-			if strings.Contains(fmt.Sprint(a.Value.Any()), "session\u202e") {
-				t.Errorf("the line %q carries the refused name in %s", record.Message, a.Key)
+			if text := fmt.Sprint(a.Value.Any()); strings.Contains(text, "session\u202e") || strings.Contains(text, unbound) {
+				t.Errorf("the line %q carries a refused name in %s", record.Message, a.Key)
 			}
 			return true
 		})
+	}
+	args := traced.all()
+	if len(args) == 0 {
+		t.Fatal("the tracer saw no query argument, so it cannot show that none carries a name")
+	}
+	for _, arg := range args {
+		if text := fmt.Sprint(arg); strings.Contains(text, "session\u202e") || strings.Contains(text, unbound) {
+			t.Errorf("a census query sent a refused name as a parameter: %q", text)
+		}
 	}
 }
