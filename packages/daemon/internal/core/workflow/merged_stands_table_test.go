@@ -216,8 +216,8 @@ func mergedStandsDump(s State, effects []Effect) []string {
 			line = fmt.Sprintf("end_step task=%s result=%s returnedTo=%d", e.Step.Task, e.Step.Result, e.Step.ReturnedTo)
 		case EffectRoleMessage:
 			line = fmt.Sprintf("role_message to=%s body=%s", e.Message.To, e.Message.Body)
-		case EffectJoin:
-			line = fmt.Sprintf("join task=%s attempt=%d", e.Join.Task, e.Join.Attempt)
+		case EffectStartCarriedTask:
+			line = fmt.Sprintf("start_carried_task task=%s", e.CarriedTask)
 		case EffectLateReview:
 			line = fmt.Sprintf("late_review to=%s task=%s", e.Late.Claim, e.Late.Task)
 		case EffectRound:
@@ -299,8 +299,8 @@ func TestMergedStandsTable(t *testing.T) {
 				"whose work is already on main, so no return can take it back. Its report (record rec-rev): review"})},
 		{name: "row8_a_late_path", start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "evidence a<-c fail",
-				"effect report_step", "effect join task=c attempt=2"}},
+				"task c: at=1 state=running wait= pass=1 pull=open joinAttempt=2", "evidence a<-c fail",
+				"effect report_step", "effect start_carried_task task=c"}},
 		{name: "row8_b1_linked_a_merged", start: b1, event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
@@ -327,23 +327,23 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect owe_task task=m place=1", "effect open", "effect notice", "effect end_step task=m result=failed returnedTo=1"}},
 		{name: "site1_stale_join_passed_merged", start: msStaleJoin(TaskPassed, PullRequestMerged), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task i: at=1 state=running wait=join pass=1 pull=merged joinAttempt=2", "effect join task=i attempt=2"}},
+				"task i: at=1 state=running wait= pass=1 pull=merged joinAttempt=2", "effect start_carried_task task=i"}},
 		{name: "site1_stale_join_running_merged", start: msStaleJoin(TaskRunning, PullRequestMerged), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task i: at=1 state=running wait=join pass=1 pull=merged joinAttempt=2", "effect join task=i attempt=2"}},
+				"task i: at=1 state=running wait= pass=1 pull=merged joinAttempt=2", "effect start_carried_task task=i"}},
 		{name: "site1_control_passed_open", start: msStaleJoin(TaskPassed, PullRequestOpen), event: NewSettle(300),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
-				"task i: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "effect join task=i attempt=2"}},
+				"task i: at=1 state=running wait= pass=1 pull=open joinAttempt=2", "effect start_carried_task task=i"}},
 		{name: "site1_go_only_waiting_rejoin_merged",
 			start: msWaitingAt("x", []LineStep{msTestStep}, 1, "x1",
 				Row{Task: "x", Place: 1, Role: Tester, Claim: "t", Commit: "x1", Verdict: VerdictFail, Completed: 250}),
 			event: NewSettle(300),
-			want:  []string{"task x: at=1 state=running wait=join pass=1 pull=merged joinAttempt=1", "effect join task=x attempt=1"}},
+			want:  []string{"task x: at=1 state=running wait= pass=1 pull=merged joinAttempt=1", "effect start_carried_task task=x"}},
 		{name: "site1_go_only_waiting_failed_control_open",
 			start: msWaitingOpen("x", []LineStep{msTestStep}, 1, "x1",
 				Row{Task: "x", Place: 1, Role: Tester, Claim: "t", Commit: "x1", Verdict: VerdictFail, Completed: 250}),
 			event: NewSettle(300),
-			want:  []string{"task x: at=1 state=running wait=join pass=1 pull=open joinAttempt=1", "effect join task=x attempt=1"}},
+			want:  []string{"task x: at=1 state=running wait= pass=1 pull=open joinAttempt=1", "effect start_carried_task task=x"}},
 		{name: "site1_go_only_review_hold_merged",
 			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
