@@ -41,7 +41,6 @@ const (
 	leftReadsTimeOutWithin  = time.Minute
 	leftReadsLeaveWithin    = time.Minute
 	leftReadsGoneWithin     = 15 * time.Second
-	leftReadsQuietFor       = 150 * time.Second
 	leftReadsFailures       = 8
 	leftReadsFailuresWithin = 8 * time.Minute
 	leftReadsPastAMinute    = 120 * time.Second
@@ -60,6 +59,8 @@ type leftReadsProof struct {
 	evidence    string
 	k1, k2      string
 	booted      time.Time
+	checkedRead int64
+	unusedReads int
 	moved, left map[string]time.Time
 	current     string
 	failed      []string
@@ -83,7 +84,7 @@ func (row leftReadsRow) String() string {
 		row.id, row.kind, row.attempts, leftReadsStamp(row.nextAt), lease, row.lastError)
 }
 
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and its rows hold the daemon to spans of the wall clock (a held read's 9 to 12 s, the 15 s after a leave, the 120 s after the eighth failed read) that the load of tests beside it could push it past.
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestLeftIssueReadsLive(t *testing.T) {
 	fixtureenv.Live(t)
 	r := newLeftReadsProof(t)
@@ -139,6 +140,7 @@ func newLeftReadsProof(t *testing.T) *leftReadsProof {
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
+	o.outboxSweep = time.Second
 	r.daemonLog = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
 	r.booted = time.Now()
@@ -217,8 +219,17 @@ func (r *leftReadsProof) seed() {
 			if err != nil {
 				return err
 			}
-			if err := r.records.Enqueue(ctx, tx, read); err != nil {
+			if key == r.k2 {
+				// Keep the row unleased until the daemon's boot asks for the read.
+				read.NextAt = check.BoundAt
+				read.Attempts = leftReadsFailures - 2
+			}
+			id, err := r.records.EnqueueID(ctx, tx, read)
+			if err != nil {
 				return err
+			}
+			if key == r.k2 {
+				r.checkedRead = id
 			}
 		}
 		if err := r.records.PutProductionCheck(ctx, tx, check); err != nil {
@@ -237,36 +248,28 @@ func (r *leftReadsProof) seed() {
 			t.Fatalf("open the lifecycle of %s: %v", key, err)
 		}
 	}
-	r.note("seeded K1 and K2 in verifying at generation 1 since their merges at %s, each with one close_read row due now; K2 with its open production check, bound at %s, and its check_bound row",
-		leftReadsStamp(entered), leftReadsStamp(check.BoundAt))
+	r.note("seeded K1 with a close_read row due now and K2 with an open check and a future row at %d prior failures",
+		leftReadsFailures-2)
 }
 
 func (r *leftReadsProof) readsTimeOut() {
 	deadline := r.booted.Add(leftReadsTimeOutWithin)
 	for {
-		enough := true
-		for _, key := range r.keys() {
-			enough = enough && len(leftReadsEnded(r.front.arrivals(leftReadsResults(key)))) >= 2
-		}
-		if enough {
+		unused := r.front.arrivals(leftReadsResults(r.k1))
+		checked := leftReadsMostTried(leftReadsOfKind(r.rowsOf(r.k2), record.OutboxKindCloseRead))
+		if len(unused) >= 2 && !unused[0].Ended.IsZero() && checked != nil && checked.id == r.checkedRead &&
+			checked.attempts == leftReadsFailures-1 && checked.leaseUntil == nil {
+			r.unusedReads = len(unused)
 			break
 		}
 		if time.Now().After(deadline) {
-			r.fail("held-to-timeout", "within %s of the boot the front held %s, want two reads of each issue's results that ended",
-				leftReadsTimeOutWithin, r.heldSummary())
+			r.fail("held-to-timeout", "within %s of the boot want K1's second read in flight and K2's seeded row to have retried at attempt %d; the front held %s and K2 has %s",
+				leftReadsTimeOutWithin, leftReadsFailures-1, r.heldSummary(), leftReadsLines(r.rowsOf(r.k2)))
 		}
 		time.Sleep(leftReadsPoll)
 	}
-	for _, key := range r.keys() {
-		for i, arrival := range leftReadsEnded(r.front.arrivals(leftReadsResults(key))) {
-			took := arrival.Ended.Sub(arrival.Arrived)
-			r.note("%s: held read %d arrived at %s and ended %s later", key, i+1, leftReadsStamp(arrival.Arrived), took.Round(time.Millisecond))
-			if took < leftReadsHeldLeast || took > leftReadsHeldMost {
-				r.fail("held-to-timeout", "%s's held read %d ended %s after it arrived, want %s to %s, the daemon's Dispatch client's timeout",
-					key, i+1, took.Round(time.Millisecond), leftReadsHeldLeast, leftReadsHeldMost)
-			}
-		}
-	}
+	r.checkReadTimeouts(r.k1, 1)
+	r.checkReadTimeouts(r.k2, 1)
 	for _, key := range r.keys() {
 		reads := leftReadsOfKind(r.rowsOf(key), record.OutboxKindCloseRead)
 		most := leftReadsMostTried(reads)
@@ -274,6 +277,21 @@ func (r *leftReadsProof) readsTimeOut() {
 			r.fail("row-retries", "%s's close_read rows are %s, want one with a failed attempt", key, leftReadsLines(reads))
 		}
 		r.note("%s's close_read row: %s", key, most)
+	}
+}
+
+func (r *leftReadsProof) checkReadTimeouts(key string, minimum int) {
+	ended := leftReadsEnded(r.front.arrivals(leftReadsResults(key)))
+	if len(ended) < minimum {
+		r.fail("held-to-timeout", "the front held %d completed reads of %s's results, want at least %d", len(ended), key, minimum)
+	}
+	for i, arrival := range ended {
+		took := arrival.Ended.Sub(arrival.Arrived)
+		r.note("%s: held read %d arrived at %s and ended %s later", key, i+1, leftReadsStamp(arrival.Arrived), took.Round(time.Millisecond))
+		if took < leftReadsHeldLeast || took > leftReadsHeldMost {
+			r.fail("held-to-timeout", "%s's held read %d ended %s after it arrived, want %s to %s, the daemon's Dispatch client's timeout",
+				key, i+1, took.Round(time.Millisecond), leftReadsHeldLeast, leftReadsHeldMost)
+		}
 	}
 }
 
@@ -302,12 +320,21 @@ func (r *leftReadsProof) backlog() {
 				leftReadsStamp(lines[0].at), lines[0].at.Sub(r.moved[key]).Round(time.Millisecond))
 		}
 		if len(missing) == 0 {
+			r.bringCheckedReadDue()
 			return
 		}
 		if time.Now().After(deadline) {
 			r.fail("left", "the daemon logged no %q with status=backlog of %s within %s of the move", leftReadsLeaveLine, strings.Join(missing, " or "), leftReadsLeaveWithin)
 		}
 		time.Sleep(leftReadsPoll)
+	}
+}
+
+func (r *leftReadsProof) bringCheckedReadDue() {
+	tag, err := r.st.Pool().Exec(r.t.Context(), `update outbox set next_at = $2 where id = $1 and attempts = $3 and lease_until is null`,
+		r.checkedRead, r.left[r.k2], leftReadsFailures-1)
+	if err != nil || tag.RowsAffected() != 1 {
+		r.fail("row-kept", "%s's row %d could not be made due after its leave: %d rows, %v", r.k2, r.checkedRead, tag.RowsAffected(), err)
 	}
 }
 
@@ -353,22 +380,38 @@ func (r *leftReadsProof) noReaderNoRow() {
 	for _, line := range ended {
 		r.note("the daemon logged %q for %s, row %v, at %s", line.Message, r.k1, line.Attrs["row"], leftReadsStamp(line.at))
 	}
-	quietUntil := gone.Add(leftReadsQuietFor)
-	r.note("watching the front for a read of %s's results from %s to %s", r.k1, leftReadsStamp(gone), leftReadsStamp(quietUntil))
-	if wait := time.Until(quietUntil); wait > 0 {
-		time.Sleep(wait)
+	r.checkReadTimeouts(r.k1, 2)
+	row := mustOutboxRow(r.t, r.k1, record.CloseRead{Generation: 1}, time.Now())
+	ctx := r.t.Context()
+	var stale int64
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stale, err = r.records.EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		r.fail("no-read-after-leave", "queue a stale read of %s after its leave: %v", r.k1, err)
 	}
-	var read []string
-	for _, arrival := range r.front.arrivals(leftReadsResults(r.k1)) {
-		if !arrival.Arrived.Before(gone) && !arrival.Arrived.After(quietUntil) {
-			read = append(read, leftReadsStamp(arrival.Arrived))
+	until := time.Now().Add(leftReadsGoneWithin)
+	for {
+		reads := r.front.arrivals(leftReadsResults(r.k1))
+		if len(reads) != r.unusedReads {
+			r.fail("no-read-after-leave", "%s's results reached the front %d times; before its leave there were %d arrivals", r.k1, len(reads), r.unusedReads)
 		}
+		if len(leftReadsOfKind(r.rowsOf(r.k1), record.OutboxKindCloseRead)) == 0 &&
+			len(r.daemonLog.matching(func(line loggedRecord) bool {
+				return line.Message == leftReadsEndedLine && line.Attrs["row"] == float64(stale) && line.Attrs["outcome"] == "unused"
+			})) == 1 {
+			if got := len(r.front.arrivals(leftReadsResults(r.k1))); got != r.unusedReads {
+				r.fail("no-read-after-leave", "%s's front counted %d reads after the stale row ended, want the original %d", r.k1, got, r.unusedReads)
+			}
+			break
+		}
+		if time.Now().After(until) {
+			r.fail("no-read-after-leave", "the executor did not finish the stale close_read row %d of %s as unused", stale, r.k1)
+		}
+		time.Sleep(leftReadsPoll)
 	}
-	if len(read) > 0 {
-		r.fail("no-read-after-leave", "the front received reads of %s's results at %s, %s to %s after its leave",
-			r.k1, strings.Join(read, ", "), leftReadsGoneWithin, leftReadsGoneWithin+leftReadsQuietFor)
-	}
-	r.note("the front received no read of %s's results from %s to %s after its leave", r.k1, leftReadsGoneWithin, leftReadsGoneWithin+leftReadsQuietFor)
+	r.note("the stale close_read row %d ran and ended unused; no new read of %s's results reached the front", stale, r.k1)
 }
 
 func (r *leftReadsProof) openCheckKeepsItsRead() {
@@ -426,6 +469,11 @@ func (r *leftReadsProof) openCheckKeepsItsRead() {
 		if again == nil || again.id != read.id || again.attempts != read.attempts || !again.nextAt.Equal(read.nextAt) {
 			time.Sleep(leftReadsPoll)
 			continue
+		}
+		r.checkReadTimeouts(r.k2, 2)
+		if own.Arrived.Before(r.left[r.k2]) || read.id != r.checkedRead || read.attempts != leftReadsFailures {
+			r.fail("backoff-past-a-minute", "read %d attempt %d began at %s, want row %d attempt %d after the leave at %s",
+				read.id, read.attempts, leftReadsStamp(own.Arrived), r.checkedRead, leftReadsFailures, leftReadsStamp(r.left[r.k2]))
 		}
 		wait := read.nextAt.Sub(own.Ended)
 		held := r.front.arrivals(path)
