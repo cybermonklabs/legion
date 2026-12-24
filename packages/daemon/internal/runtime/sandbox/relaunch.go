@@ -183,7 +183,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
-		ends, err := r.roundPodEnds(bounded, spec.Claim, string(pod.UID))
+		ends, err := r.roundPodEnds(bounded, spec.Claim, string(pod.UID), l.spec.Repository)
 		if err != nil {
 			return fail("read the update round over its pod", err)
 		}

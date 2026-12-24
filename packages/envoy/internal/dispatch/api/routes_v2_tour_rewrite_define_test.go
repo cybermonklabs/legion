@@ -43,6 +43,13 @@ func rewriteDefineTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.DefinitionNotFound}},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/definitions/{id}/stream", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.definition(t)}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.DefinitionNotFound}},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me/definitions", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.definition(t)

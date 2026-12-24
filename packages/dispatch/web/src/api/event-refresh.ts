@@ -19,6 +19,7 @@ import {
   projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
+  projectLabelsQuery,
   projectsQuery,
   userAgentStateQuery,
   userStateQuery,
@@ -384,7 +385,10 @@ function referencePanels(matches: (references: GraphReferences) => boolean): Ref
 }
 
 function referencePanel(reference: string): RefreshTarget {
-  return { exact: true, queryKey: ["references", "to", reference] };
+  return {
+    queryKey: ["references", "to", reference],
+    when: (_data, query) => query.queryKey.length === 3 || query.queryKey[3] === "node",
+  };
 }
 
 function eventDocument(event: DispatchEvent): string | undefined {
@@ -830,6 +834,32 @@ function issueWriteTargets(
     targets.push({ queryKey: projectsKey });
   }
   if (project !== undefined) {
+    if (moved("labels")) {
+      targets.push({ exact: true, queryKey: projectLabelsQuery(project).queryKey });
+    } else if (moved("status") || moved("rank")) {
+      const names = payloadStrings(event, "labels");
+      targets.push({
+        exact: true,
+        queryKey: projectLabelsQuery(project).queryKey,
+        when: (data) => {
+          if (!Array.isArray(data)) return true;
+          if (data.length < 2 || names?.length === 0) return false;
+          // A status or rank change matters only when two options tie in the picker.
+          return data.some((label: unknown, index) => {
+            if (typeof label !== "string" || names?.includes(label) === false) return false;
+            const spelling = label.trim();
+            const key = spelling.toLowerCase();
+            return data.some((other: unknown, otherIndex: number) => {
+              if (otherIndex === index || typeof other !== "string") return false;
+              const otherSpelling = other.trim();
+              return (
+                otherSpelling.toLowerCase() === key || spelling.localeCompare(otherSpelling) === 0
+              );
+            });
+          });
+        },
+      });
+    }
     if (moved("status") || moved("parent") || moved("components")) {
       targets.push({ queryKey: ["components", project] }, { queryKey: ["architecture", project] });
     } else if (!created) {

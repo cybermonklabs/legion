@@ -389,6 +389,12 @@ export const projectDefaultAssigneesQuery = () =>
     queryFn: () => api.listProjectDefaultAssignees(),
   });
 
+export const projectLabelsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-labels", project] as const,
+    queryFn: async () => (await api.getProjectLabels(project)).labels,
+  });
+
 export const boardMoveMutationKey = (project: string): readonly unknown[] => [
   "board-move",
   project,
@@ -416,7 +422,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
     },
   });
 
-function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
+export function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
   const { client } = context;
   const filters = { mutationKey: boardMoveMutationKey(project) };
   if (!anyPendingMutation(client, filters)) {
