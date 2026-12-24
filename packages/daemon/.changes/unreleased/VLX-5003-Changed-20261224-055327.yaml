@@ -4,10 +4,12 @@ body: >-
     the tree is in a turn, no pull request or child of the tree is open, the root does not hold the
     label person-request, no defect of it is open, and its work moved into a named carrier issue
     (the new carrier field) with no open issue blocked by the root, already merged, or never opened
-    a pull request. close_root reads the root's branches on GitHub first: without a carrier, a branch
-    holding changes main lacks is refused, and with one the close names that branch. A done carrier
-    counts only with a merge of its own. The close posts the reason with the carrier's link and
-    writes done; each other close of a started root is refused with words that name what is in the way.
+    a pull request. close_root reads the root's branches on GitHub first: a branch at the head of the
+    root's merged pull request counts as merged, as a squash merge leaves it; without a carrier, any
+    other branch holding changes main lacks is refused, and with one the close names that branch. A
+    done carrier counts only once a merge of its own merged. The close posts the reason with the
+    carrier's link and writes done; each other close of a started root is refused with words that
+    name what is in the way.
 time: 2026-12-24T05:53:27Z
 custom:
     Issue: VLX-5003

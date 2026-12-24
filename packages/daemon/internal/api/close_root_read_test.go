@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -211,21 +214,61 @@ func TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer(t *testing.T) {
 
 func heldRootWorkflowHarness(t *testing.T, github *heldRootGitHub) (*harness, *statusRecorder, liveClaim) {
 	t.Helper()
-	h := newHarness(t)
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
-	statuses := &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "in_progress", LastSeq: 7}}}
-	recordtest.Seed(t, h.store.Pool(), record.Issue{
+	return rootWorkflowHarness(t, github, record.Issue{
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
 		Generation: treeGeneration, Status: "in_progress", Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped},
 	}, phase.Held)
-	recordSaw(t, h, "LEGION-208", "in_progress", "in_progress", 7)
+}
+
+func rootWorkflowHarness(t *testing.T, github *heldRootGitHub, root record.Issue, at phase.Phase) (*harness, *statusRecorder, liveClaim) {
+	t.Helper()
+	h := newHarness(t)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+	statuses := &statusRecorder{issues: map[string]dispatch.Issue{root.Key: {Key: root.Key, Status: root.Status, LastSeq: 7}}}
+	recordtest.Seed(t, h.store.Pool(), root, at)
+	recordSaw(t, h, root.Key, root.Status, root.Status, 7)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Grants: credential.New(nil), Pool: h.store.Pool(), Record: records, Handlers: []intake.Handler{engine}, Dispatch: statuses,
 		Acceptance: engine, AcceptanceRetryWait: time.Millisecond, Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}).Handler
-	return h, statuses, newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	return h, statuses, newLiveClaim(t, h, root.Key, claim.RoleArchitect)
+}
+
+func TestTheCloseOfAMergedRootTakesItsSquashMergedBranchByItsHead(t *testing.T) {
+	t.Parallel()
+	github := newHeldRootGitHub(t)
+	github.compare = `{"status":"ahead","ahead_by":2,"files":[{"filename":"Proof.lean","status":"modified","sha":"b1"}]}`
+	github.compareBack = `{"status":"ahead","ahead_by":3,"files":[{"filename":"Proof.lean","status":"modified","sha":"b2"}]}`
+	h, statuses, architect := rootWorkflowHarness(t, github, record.Issue{
+		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
+		Generation: treeGeneration, Status: "testing",
+	}, phase.Verifying)
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if _, err := records.PutMergeSnapshot(ctx, tx, "LEGION-208", record.Merge{Repo: "acme/widgets", Number: 7,
+			SHA: "5afe000000000000000000000000000000000007", Head: headSHA, Base: "main", MergedAt: time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)}); err != nil {
+			return err
+		}
+		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-208", Project: testDispatchProject, Seq: 7,
+			Status: record.Carry("testing"), Labels: record.Carry([]string{"legion"})})
+	}); err != nil {
+		t.Fatalf("record the squash merge of LEGION-208 and its Dispatch copy: %v", err)
+	}
+
+	closed := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
+		"grantId": architect.grant(t), "issue": "LEGION-208", "reason": "its proof is on main",
+	}, nil)
+	if closed.Code != http.StatusOK {
+		t.Fatalf("the close of a root whose squash-merged branch main later changed = %d: %s", closed.Code, closed.Body)
+	}
+	if paths, want := github.paths(), []string{"compare/main...legion/LEGION-208", "git/ref/heads/legion/LEGION-208", "pulls"}; !slices.Equal(paths, want) {
+		t.Fatalf("GitHub was asked for %q, want %q: the merged head settles the branch before any compare of its files", paths, want)
+	}
+	if want := []string{"LEGION-208=done"}; !slices.Equal(statuses.acceptances, want) {
+		t.Fatalf("acceptance writes = %q, want %q", statuses.acceptances, want)
+	}
 }
 
 func TestTheRecordsRefusalOfAHeldRootComesBeforeTheReadOfItsBranches(t *testing.T) {

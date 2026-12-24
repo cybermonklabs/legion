@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -218,6 +219,15 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 		}, carrier: startedCarrier, code: "CLOSE_AFTER_PHASE_STARTED",
 			says: "LEGION-400 is blocked_by it, and its done would start them before LEGION-300 merges the work, so close_root changed nothing. " +
 				"Move each onto the carrier first: dispatch issue blocker add --issue <dependent> --blocked-by LEGION-300, then dispatch issue blocker remove --issue <dependent> --blocked-by LEGION-208"},
+		{name: "on its next change, an open issue is blocked by it", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+			root.NextChange = root.Generation
+			seedIssue(t, pool, root)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "LEGION-400", Project: "LEGION", Seq: 1,
+					Status: record.Carry("todo"), Blockers: record.Carry([]string{root.Key})})
+			})
+		}, carrier: startedCarrier, code: "CLOSE_AFTER_MERGE",
+			says: "LEGION-400 is blocked_by it, and its done would start them before LEGION-300 merges the work"},
 		{name: "its branch holds work main lacks and nobody carries it",
 			read: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 1, Head: headOne}}},
 			code: "CLOSE_AFTER_PHASE_STARTED", says: "its branch legion/LEGION-208 holds 1 commit its base lacks, at " + headOne + ", and nobody carries that work"},
@@ -244,6 +254,53 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 			}
 			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Implementing || got.LingerUntil != nil {
 				t.Fatalf("%s after the refused close stands in %s, linger %v; want it still implementing", root.Key, got.Phase, got.LingerUntil)
+			}
+			assertOutboxCount(t, pool, "linger_close", 0)
+		})
+	}
+}
+
+func TestCloseRootTakesADoneCarrierOnlyWhereItsOwnMergeMerged(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		pull   record.BlockerPull
+		refuse bool
+	}{
+		{name: "its merge started and failed, as where it folded into this root", refuse: true,
+			pull: record.BlockerPull{State: record.PullRequestClosed, ClosedAt: stepClock.Add(-time.Minute)}},
+		{name: "control: its merge merged",
+			pull: record.BlockerPull{State: record.PullRequestMerged, MergedAt: stepClock.Add(-time.Minute), ClosedAt: stepClock.Add(-time.Minute)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, root := startedRoot(t)
+			engine.store = record.NewStoreWithBlockerMerges("LEGION", time.Hour, func() time.Time { return stepClock })
+			mirrorIssue(t, pool, startedCarrier, record.DoneStatus)
+			pull := tc.pull
+			pull.Repo, pull.HeadRepo, pull.Number, pull.Attributed = "sjawhar/legion", "sjawhar/legion", 51, true
+			pull.Branch, pull.Base, pull.DefaultBranch, pull.CreatedAt = claim.IssueBranch(startedCarrier), "main", "main", stepClock.Add(-time.Hour)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return engine.store.PutBlockerMergeReads(t.Context(), tx, []record.BlockerMerge{{
+					Issue: startedCarrier, ReadAt: stepClock, Known: true, Repo: "sjawhar/legion", LegionRun: true, LocalGeneration: 1, GenerationObserved: true,
+					CreatedAt: stepClock.Add(-2 * time.Hour),
+					Plans:     []record.BlockerPlan{{Generation: 1, MadeAt: stepClock.Add(-2 * time.Hour), Merging: []string{"proof"}, NeedsKnown: true}},
+					Merges:    []record.BlockerTaskMerge{{Generation: 1, Task: "proof", Repo: "sjawhar/legion", Number: 51, StartedAt: stepClock.Add(-30 * time.Minute)}},
+					Pulls:     []record.BlockerPull{pull},
+				}})
+			})
+
+			result := applyFacts(t, pool, engine)("close", intake.CloseRoot{Issue: root.Key, Reason: "LEGION-300 carries the proof",
+				Carrier: startedCarrier, Branches: branchesRead("legion/LEGION-208")})
+			if !tc.refuse {
+				mustTake(t, "the close into a done carrier whose merge merged", result)
+				assertClosedByItsArchitect(t, pool, engine, root.Key,
+					"Closed by its architect after its work started, folded into dispatch://LEGION-300: LEGION-300 carries the proof")
+				return
+			}
+			const says = "the carrier LEGION-300 is done, and the daemon records no merge of its own"
+			if result.Refusal == nil || result.Refusal.Code != "CLOSE_CARRIER_INVALID" || !strings.Contains(result.Refusal.Message, says) {
+				t.Fatalf("the close = %+v, want refused CLOSE_CARRIER_INVALID saying %q", result.Refusal, says)
 			}
 			assertOutboxCount(t, pool, "linger_close", 0)
 		})

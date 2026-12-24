@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
@@ -28,14 +29,25 @@ func (s *server) branchesRead(w http.ResponseWriter, r *http.Request, recorded r
 		return nil, false
 	}
 	var plan *record.StoredPlan
+	var pr *record.PullRequest
 	if err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		plan, err = s.records.Plan(ctx, tx, recorded.Key, recorded.Generation)
+		if plan, err = s.records.Plan(ctx, tx, recorded.Key, recorded.Generation); err != nil {
+			return err
+		}
+		pr, err = s.records.MergePullRequestRow(ctx, tx, recorded.Key)
 		return err
 	}); err != nil {
-		s.logRequestFailure(r, err, "api: read the plan of a root its architect closes", "issue", recorded.Key)
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the plan of "+recorded.Key)
+		s.logRequestFailure(r, err, "api: read the plan and the merge of a root its architect closes", "issue", recorded.Key)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the plan and the merge of "+recorded.Key)
 		return nil, false
+	}
+	var mergedHeads []string
+	if recorded.Merge.Merged() && recorded.Merge.Head != "" {
+		mergedHeads = append(mergedHeads, recorded.Merge.Head)
+	}
+	if record.IssueMerged(pr) && pr.HeadSHA != "" {
+		mergedHeads = append(mergedHeads, pr.HeadSHA)
 	}
 	unread := func(err error) (*intake.BranchesRead, bool) {
 		s.logRequestFailure(r, err, "api: read the branches of a root its architect closes", "issue", recorded.Key, "repo", recorded.GitHubRepo)
@@ -74,7 +86,13 @@ func (s *server) branchesRead(w http.ResponseWriter, r *http.Request, recorded r
 			return unread(fmt.Errorf("compare %s with %s in %s: %w", branch, recorded.DefaultBranch, repository, err))
 		}
 		shown := intake.BranchRead{Branch: branch, Ahead: comparison.AheadBy}
-		if shown.Ahead > 0 && len(comparison.Files) < githubrest.MaxComparedFiles {
+		if shown.Ahead > 0 && len(mergedHeads) > 0 {
+			if shown.Head, err = ghbranch.Head(ctx, github, repository, branch); err != nil {
+				return unread(fmt.Errorf("read the head of %s in %s: %w", branch, repository, err))
+			}
+			shown.InBase = slices.Contains(mergedHeads, shown.Head)
+		}
+		if shown.Ahead > 0 && !shown.InBase && len(comparison.Files) < githubrest.MaxComparedFiles {
 			shown.InBase = len(comparison.Files) == 0
 			if !shown.InBase {
 				based, err := github.CompareFiles(ctx, branch, recorded.DefaultBranch)
@@ -84,7 +102,7 @@ func (s *server) branchesRead(w http.ResponseWriter, r *http.Request, recorded r
 				shown.InBase = len(based.Files) < githubrest.MaxComparedFiles && changesHeld(comparison.Files, based.Files)
 			}
 		}
-		if shown.Unmerged() {
+		if shown.Unmerged() && shown.Head == "" {
 			if shown.Head, err = ghbranch.Head(ctx, github, repository, branch); err != nil {
 				return unread(fmt.Errorf("read the head of %s in %s: %w", branch, repository, err))
 			}

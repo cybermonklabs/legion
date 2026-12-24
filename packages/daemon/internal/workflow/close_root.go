@@ -164,12 +164,7 @@ func (e *Engine) startedCloseRefusal(ctx context.Context, tx pgx.Tx, root record
 		return blocked(fmt.Sprintf("its defect %s is open", strings.Join(ids, ", ")),
 			"Withdraw each one you judge moot with its reason (withdraw_defect), then close again; a person's request ends only by that person's done.")
 	}
-	when := intake.ClosedWithNoPullRequest
-	switch {
-	case merged:
-		when = intake.ClosedAfterMerge
-	case fact.Carrier != "":
-		when = intake.ClosedAfterWorkStarted
+	if fact.Carrier != "" {
 		dependents, err := e.store.OpenDependents(ctx, tx, root.Project, root.Key)
 		if err != nil {
 			return nil, "", err
@@ -179,6 +174,13 @@ func (e *Engine) startedCloseRefusal(ctx context.Context, tx pgx.Tx, root record
 				fmt.Sprintf("Move each onto the carrier first: dispatch issue blocker add --issue <dependent> --blocked-by %s, then dispatch issue blocker remove --issue <dependent> --blocked-by %s; then close again.",
 					fact.Carrier, root.Key))
 		}
+	}
+	when := intake.ClosedWithNoPullRequest
+	switch {
+	case merged:
+		when = intake.ClosedAfterMerge
+	case fact.Carrier != "":
+		when = intake.ClosedAfterWorkStarted
 	default:
 		var opened []string
 		for _, key := range slices.Sorted(maps.Keys(sets)) {
@@ -262,7 +264,7 @@ func (e *Engine) carrierRefusal(ctx context.Context, tx pgx.Tx, root record.Issu
 	if row.Status != record.DoneStatus && (recorded == nil || recorded.Status != record.DoneStatus) {
 		return nil, nil
 	}
-	if row.Merge != nil && len(row.Merge.Merges) > 0 || recorded != nil && recorded.Merge.Merged() {
+	if row.Merge != nil && row.Merge.MergedAt(row.Merge.ReadAt) || recorded != nil && recorded.Merge.Merged() {
 		return nil, nil
 	}
 	pr, err := e.store.MergePullRequestRow(ctx, tx, carrier)
