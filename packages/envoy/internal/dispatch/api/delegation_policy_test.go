@@ -61,7 +61,10 @@ func delegationInventoryNeedsScope(route apiRoute) bool {
 func delegationInventoryProbe(t *testing.T, caller *brokerCaller, route apiRoute, scene delegationScene, token, key string) *http.Request {
 	t.Helper()
 	path := readOnlyProbePath(route.Pattern)
-	body := json.RawMessage(routeProbeBody(route))
+	var body any
+	if probe := routeProbeBody(route); probe != "" {
+		body = json.RawMessage(probe)
+	}
 	if delegationOperationRows[route.Method+" "+route.Pattern] || delegationComputationRows[route.Method+" "+route.Pattern] {
 		path = strings.ReplaceAll(path, "TEST-1", scene.issue)
 		path = strings.ReplaceAll(path, "/projects/TEST", "/projects/ACME")
