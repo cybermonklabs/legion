@@ -339,13 +339,23 @@ func TestModelCallSuppliesWireAndReplyByteBounds(t *testing.T) {
 }
 
 func TestDollarBudgetSkipsAnUnpricedProviderRoute(t *testing.T) {
-	unpriced := newStandIn(t, textAndCall("unpriced"))
-	priced := newStandIn(t, textAndCall("priced"))
-	_, routes := deployment(t, unpriced, priced)
-	routes[1].Model.Price = agentloop.Price{Input: 1, Output: 1}
-	out, err := (Client{CostLimit: 1}).Call(t.Context(), routes, 0, same(request()), nil)
-	if err != nil || out.Answer == nil || out.Answer.ServedModel() != "priced" || unpriced.requests() != 0 {
-		t.Fatalf("budgeted call returned %+v, %v after %d requests to an unpriced provider", out, err, unpriced.requests())
+	for _, tc := range []struct {
+		name   string
+		caller Caller
+	}{
+		{name: "default"},
+		{name: "injected", caller: agentloop.Call},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unpriced := newStandIn(t, textAndCall("unpriced"))
+			priced := newStandIn(t, textAndCall("priced"))
+			_, routes := deployment(t, unpriced, priced)
+			routes[1].Model.Price = agentloop.Price{Input: 1, Output: 1}
+			out, err := (Client{CostLimit: 1, Model: tc.caller}).Call(t.Context(), routes, 0, same(request()), nil)
+			if err != nil || out.Answer == nil || out.Answer.ServedModel() != "priced" || unpriced.requests() != 0 {
+				t.Fatalf("budgeted call returned %+v, %v after %d requests to an unpriced provider", out, err, unpriced.requests())
+			}
+		})
 	}
 }
 

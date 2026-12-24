@@ -49,10 +49,9 @@ def callModel (s : State) : State × List Effect :=
   ({ s with step := s.step + 1, calling := true, joined := s.joined ++ s.waiting, waiting := [] },
     [.callModel s.turn (s.step + 1)])
 
-/-- Whether a turn's end with `code` leaves the inputs of a model call with no reply to wait
-again: only its cost limit does, and a closing session, which takes no more turns. -/
+/-- Unanswered inputs wait again when a turn reaches a budget or the session closes. -/
 def endWaits (s : State) (code : TurnCode) : Bool :=
-  code == .costLimit || s.session == .closing
+  code == .costLimit || code == .stepLimit || s.session == .closing
 
 /-- The state a turn's end leaves: `taken` holds every listed input but the starting ones, and
 `joined` only those that wait again, so nothing recomputes the split later. -/
@@ -98,8 +97,8 @@ def replied (s : State) (requestSeq : Int64) (fault : Fault) : State :=
   let seen := fun q : Int64 => fault.answered && decide (0 < requestSeq ∧ q ≤ requestSeq)
   { s with
     calling := false
-    taken := s.taken ++ s.joined ++ s.waiting.takeWhile seen
-    joined := []
+    taken := s.taken ++ (if fault = .stepLimit then [] else s.joined) ++ s.waiting.takeWhile seen
+    joined := if fault = .stepLimit then s.joined else []
     waiting := s.waiting.dropWhile seen }
 
 def reply (s : State) (q t k r : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault) :

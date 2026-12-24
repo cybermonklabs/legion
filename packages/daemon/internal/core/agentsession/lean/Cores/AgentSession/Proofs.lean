@@ -1219,7 +1219,9 @@ theorem limitKillsRunning : LimitKillsRunning step := by
 
 @[simp] private theorem pending_replied (s : State) (r : Int64) (u : Fault) :
     pending (replied s r u) = pending s := by
-  simp [pending, replied, List.append_assoc]
+  cases u <;> simp [pending, replied, Fault.answered, List.append_assoc]
+  case stepLimit =>
+    cases s.waiting <;> simp [List.takeWhile, List.dropWhile]
 
 @[simp] private theorem pending_afterClose (s : State) : pending (afterClose s).1 = pending s := by
   unfold afterClose
@@ -1281,7 +1283,8 @@ private theorem pending_reply (s : State) (q t k r : Int64) (cs : List ToolCall)
   · split
     · simp only [pending_endTurn, pending_replied]
     · split
-      · simp [pending, replied, List.append_assoc]
+      · change pending (replied s r u) = pending s
+        exact pending_replied s r u
       · split <;> simp only [pending_endTurn, pending_callModel, pending_replied]
   · rfl
 

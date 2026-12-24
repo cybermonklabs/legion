@@ -61,11 +61,11 @@
 // recorded model reply's request held (State.Taken), whatever the end code. An input a later model
 // call took whose reply never came (State.Joined; the driver aborts that call under a stop) is
 // listed too, so a cancel does not send its request again and a failed compaction does not loop.
-// It waits again only when the turn ends on its cost limit: it then starts the next turn as a
-// starting input, and so runs at most once more. A closing session lists nothing of it and keeps
-// it; the log holds it. The split is decided when EndTurn is emitted, not at its turn_ended: the
-// state then holds the listed inputs in Started and Taken and the waiting ones in Joined, so a
-// close that commits in between changes neither the record nor the state.
+// It waits again when the turn reaches its cost limit or the driver hits its step limit before
+// sending the request. A closing session lists nothing of it and keeps it in the log. The split
+// is decided when EndTurn is emitted, not at its turn_ended. The state then holds the listed
+// inputs in Started and Taken and the waiting ones in Joined. A close that commits in between
+// changes neither the record nor the state.
 //
 // Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
 // started, marked may-have-run or done. A refused call can get a tool_result without starting.

@@ -183,6 +183,9 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	if tweak != nil {
 		tweak(&cfg)
 	}
+	if cfg.CostLimit > 0 {
+		r.priceSyntheticModels(&cfg.Deployment)
+	}
 	d, err := New(cfg, opts...)
 	if err != nil {
 		r.t.Fatal(err)
@@ -201,6 +204,37 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	}
 	r.t.Cleanup(stop)
 	return d, stop
+}
+
+// priceSyntheticModels declares prices for the fake routes used by the budget fixtures.
+// The fake model still scripts usage; the driver applies the real catalog admission rule.
+func (r *rig) priceSyntheticModels(deployment *agentdef.Deployment) {
+	r.t.Helper()
+	p := deployment.Providers["fake"]
+	if p.Models == nil {
+		p.Models = make(map[string]agentdef.ModelEntry)
+	}
+	for _, body := range r.agents {
+		def, err := agentdef.Parse(body)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		routes, err := deployment.Resolve(def)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for _, route := range routes {
+			if route.Provider != "fake" {
+				continue
+			}
+			entry := p.Models[route.Model]
+			if entry.Price.Input == 0 && entry.Price.Output == 0 {
+				entry.Price = agentloop.Price{Input: 1, Output: 1}
+				p.Models[route.Model] = entry
+			}
+		}
+	}
+	deployment.Providers["fake"] = p
 }
 
 type testWriter struct {
