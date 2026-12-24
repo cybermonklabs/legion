@@ -23,13 +23,17 @@ func readGitHubReadRequest(env settingValues) gitHubReadRequest {
 	}
 }
 
+// gitHubReadRequested reads every member, never stopping at the first unset one:
+// the three decide together whether a read is requested, so a judgment that asks
+// is open while any of them is refused.
 func gitHubReadRequested(env settingValues) bool {
+	requested := true
 	for _, name := range []string{gitHubReadProfileSetting, gitHubReadRepositorySetting, gitHubReadServiceSetting} {
 		if strings.TrimSpace(env.get(name)) == "" {
-			return false
+			requested = false
 		}
 	}
-	return true
+	return requested
 }
 
 func collectResultsGitHub(env settingValues, problems *settingProblems) {

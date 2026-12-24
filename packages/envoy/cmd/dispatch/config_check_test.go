@@ -393,14 +393,6 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": {[]string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"},
 		map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456"},
 		"refused set alone only where the window serves no repository, as in its own case; beside the run's refused repository list it is judged on its own value, which it takes"},
-	"DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT": {[]string{
-		"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT", "DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION",
-		"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE", "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE", "DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE",
-	}, map[string]string{
-		"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "", "DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT": "", "DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION": "",
-		"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE": "", "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": "", "DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": "",
-	},
-		"unset, it is needed only beside an accepted group member, and the combined run's members are all refused or open"},
 	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT": {[]string{"DISPATCH_COMMAND_BAR_MODEL_KIND", "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT", "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE"},
 		map[string]string{"DISPATCH_COMMAND_BAR_MODEL_KIND": "", "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT": "", "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": ""},
 		"unset, it is needed only beside a set setting of the group whose own value is taken, as in its own case, and the run sets only refused ones"},

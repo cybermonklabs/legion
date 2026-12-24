@@ -178,6 +178,10 @@ func (p *settingProblems) setTogether(members []togetherMember, enabled func(acc
 
 func (p *settingProblems) settle() {
 	for groupIndex, group := range p.groups {
+		var set []string
+		for _, member := range group.members {
+			set = append(set, member.set...)
+		}
 		for _, missing := range group.members {
 			if len(missing.set) != 0 {
 				continue
@@ -201,7 +205,7 @@ func (p *settingProblems) settle() {
 			}
 			for _, member := range group.members {
 				for _, trigger := range member.set {
-					register(trigger, func(view *judgmentView) bool { return view.accepted(trigger) })
+					register(trigger, func(view *judgmentView) bool { return view.triggers(trigger, set) })
 				}
 			}
 			if group.enabled != nil {

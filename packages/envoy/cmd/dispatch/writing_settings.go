@@ -383,8 +383,14 @@ func azureModelReader(env settingValues) azureModelReading {
 			return azureTestModel
 		}
 	}
-	if kind, _ := modelGroupKind(env, rewriteDefineModelSpec); kind == modelKindAzure {
+	kind, _ := modelGroupKind(env, rewriteDefineModelSpec)
+	switch kind {
+	case modelKindAzure:
 		return azureRewriteDefine
+	case "":
+		// An unset kind is required once any other member of the group is set and
+		// accepted, so the members decide the kind together and are read jointly.
+		settingsSet(env, rewriteDefineModelSpec.prefix)
 	}
 	return noAzureModel
 }

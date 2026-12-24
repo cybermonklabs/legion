@@ -100,6 +100,35 @@ func (v *judgmentView) accepted(name string) bool {
 	return !exists || state == judgmentAccepted
 }
 
+// triggers reports whether a set member switches its group's requirements on.
+// An accepted member does. So does one that is open only through refused set
+// members of the same group: each qualifying repair of those leaves a set,
+// accepted member, which triggers the requirement itself, or unsets it and lets
+// the open member's own judgments settle. Such a member is not recorded, so the
+// requirement does not open with it.
+func (v *judgmentView) triggers(name string, set []string) bool {
+	if state, exists := v.set.valueStates[name]; !exists || state != judgmentOpen {
+		return v.accepted(name)
+	}
+	throughGroup := func(other string) bool {
+		return other == name || slices.Contains(set, other) && v.set.valueStates[other] == judgmentRefused
+	}
+	for _, index := range v.set.byName[name] {
+		check := v.set.checks[index]
+		for _, dependency := range check.dependencies {
+			if state, exists := v.set.valueStates[dependency]; exists && state != judgmentAccepted && !throughGroup(dependency) {
+				return v.accepted(name)
+			}
+		}
+		for _, fact := range check.facts {
+			if !fact.valid && !throughGroup(fact.name) {
+				return v.accepted(name)
+			}
+		}
+	}
+	return true
+}
+
 func (s *settingJudgments) require(name string, check func(*judgmentView) error) {
 	s.requirements = append(s.requirements, judgmentRequirement{name: name, check: check})
 }

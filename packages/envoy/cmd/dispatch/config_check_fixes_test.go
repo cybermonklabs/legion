@@ -51,8 +51,9 @@ func TestConfigCheckNamesOnlyWhatEveryFixOfARefusedSettingStillRefuses(t *testin
 		}
 	}
 	generated := r1Generated(groups)
-	cases := append(namedCases, generated...)
-	t.Logf("R1 table: %d groups, %d whole-group cases, %d generated cases, %d named cases", len(groups), len(groups), len(generated), len(namedCases))
+	groupReads := r1GroupReads(base, groups, fixes)
+	cases := append(append(namedCases, generated...), groupReads...)
+	t.Logf("R1 table: %d groups, %d whole-group cases, %d generated cases, %d group-read cases, %d named cases", len(groups), len(groups), len(generated), len(groupReads), len(namedCases))
 	for _, tc := range cases {
 		env := r1Env(base, tc.env)
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,7 +108,7 @@ func r1Check(t *testing.T, env map[string]string, accepted map[string][]string) 
 	for _, target := range slices.Sorted(maps.Keys(targets)) {
 		selected := targets[target]
 		var common map[r1Diagnostic]bool
-		tried := 0
+		tried, held := 0, 0
 		for _, fix := range r1Fixes(t, target, accepted) {
 			fixed := r1Env(env)
 			if strings.Contains(target, " or ") {
@@ -118,6 +119,9 @@ func r1Check(t *testing.T, env map[string]string, accepted map[string][]string) 
 			fixed = r1Env(fixed, r1Set(fix.name, fix.value))
 			after := r1ConfigJudged(fixed)
 			if !r1AcceptedFix(selected, fix, after) {
+				if after.judgments.valueStates[fix.name] == judgmentOpen && !r1DiagnosticPresent(selected, after) {
+					held++
+				}
 				continue
 			}
 			tried++
@@ -146,6 +150,11 @@ func r1Check(t *testing.T, env map[string]string, accepted map[string][]string) 
 					}
 				}
 			}
+		}
+		if tried == 0 && held > 0 {
+			// Every candidate repair is open because it reads another refused setting,
+			// so none can qualify until that refusal is repaired.
+			continue
 		}
 		if err := r1RequireQualifyingRepair(target, tried); err != nil {
 			t.Errorf("%v\nenvironment:\n%s", err, r1EnvList(env))
@@ -1622,6 +1631,83 @@ func r1Generated(groups []r1Group) []r1Case {
 	return cases
 }
 
+type r1Way struct {
+	name string
+	r1Refusal
+}
+
+// r1GroupReads gives, for each set-together group that a judgment reads, every
+// combination of its members' states (unset, valid, and invalid where the member
+// has an own-value refusal): on its own beside the group's surrounding settings,
+// and beside each value of an outside reading judgment's own setting under which
+// that judgment reads the group, with and without those surrounding settings.
+func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string][]string) []r1Case {
+	var ways []r1Way
+	for _, group := range groups {
+		for _, setting := range append(slices.Clone(group.members), group.governing...) {
+			ways = append(ways, r1Way{setting.name, r1Refusal{"set", setting.set}})
+			for _, refusal := range setting.refused {
+				ways = append(ways, r1Way{setting.name, refusal})
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(accepted)) {
+		for _, value := range accepted[name] {
+			ways = append(ways, r1Way{name, r1Refusal{value, r1Set(name, value)}})
+		}
+	}
+	seen := map[string]bool{}
+	var cases []r1Case
+	add := func(name string, env map[string]string) {
+		key := r1EnvList(env)
+		if !seen[key] {
+			seen[key] = true
+			cases = append(cases, r1Case{name: name, env: env})
+		}
+	}
+	for _, group := range groups {
+		members := map[string]bool{}
+		for _, member := range group.members {
+			members[member.name] = true
+		}
+		combinations := []r1Refusal{{"", map[string]string{}}}
+		for _, member := range group.members {
+			states := []r1Refusal{{member.name + " unset", r1Set(member.name, r1Unset)}, {member.name + " valid", member.set}}
+			if index := slices.IndexFunc(member.refused, func(refusal r1Refusal) bool { return refusal.by == "its own value" }); index >= 0 {
+				states = append(states, r1Refusal{member.name + " invalid", member.refused[index].env})
+			}
+			var next []r1Refusal
+			for _, combination := range combinations {
+				for _, state := range states {
+					next = append(next, r1Refusal{strings.TrimPrefix(combination.by+", "+state.by, ", "), r1Env(combination.env, state.env)})
+				}
+			}
+			combinations = next
+		}
+		for _, combination := range combinations {
+			add(group.name+" members: "+combination.by, r1Env(group.beside, combination.env))
+		}
+		whole := r1Env(base, group.beside, group.whole)
+		for _, way := range ways {
+			if members[way.name] || slices.ContainsFunc(slices.Collect(maps.Keys(way.env)), func(name string) bool { return members[name] }) {
+				continue
+			}
+			reads := slices.ContainsFunc(r1ConfigJudged(r1Env(whole, way.env)).judgments.checks, func(check settingJudgment) bool {
+				return check.name == way.name && slices.ContainsFunc(check.reads, func(name string) bool { return members[name] })
+			})
+			if !reads {
+				continue
+			}
+			for _, combination := range combinations {
+				what := group.name + " members read by " + way.name + " (" + way.by + "): " + combination.by
+				add(what, r1Env(group.beside, way.env, combination.env))
+				add(what+", nothing beside", r1Env(way.env, combination.env))
+			}
+		}
+	}
+	return cases
+}
+
 func r1Overrides(state, over map[string]string) bool {
 	for name, value := range over {
 		if prior, set := state[name]; set && prior != value {
@@ -2164,6 +2250,7 @@ func r1AcceptedValues(t *testing.T, groups []r1Group) map[string][]string {
 		"DISPATCH_PROJECT_REPOSITORY_READERS":              {"system:serviceaccount:example:reader=oidc"},
 		"DISPATCH_SESSION_MOVE_CONSUMERS":                  {"system:serviceaccount:example:reader=oidc"},
 		"DISPATCH_ACCESS_ACCOUNTS":                         {"system:serviceaccount:example:reader=oidc"},
+		"DISPATCH_OIDC_ISSUER":                             {"oidc=https://oidc.example"},
 	} {
 		for _, value := range values {
 			add(name, value)
@@ -2561,6 +2648,87 @@ func r1Named(t *testing.T) []r1Case {
 				gitHubReadRepositorySetting: comparisonTestRepo, gitHubReadServiceSetting: comparisonTestService,
 			}),
 			want: []string{"DISPATCH_APP_PEM_B64: conflict", "DISPATCH_CANCEL_APP_PEM_B64: conflict", "DISPATCH_GITHUB_READ_BROKER_PROFILE: required"}, binary: true,
+		},
+		{
+			name: "E1: a refused repository beside an untrusted broker URL keeps the reads and the URL open",
+			env:  map[string]string{"DISPATCH_AGENT_SECRETS_URL": "http://secrets.example", gitHubReadRepositorySetting: "not-a-repository"},
+			want: []string{"DISPATCH_GITHUB_READ_REPOSITORY: invalid"}, binary: true,
+		},
+		{
+			name: "E2: a repository beside an untrusted broker URL requires the profile and the service",
+			env:  map[string]string{"DISPATCH_AGENT_SECRETS_URL": "http://secrets.example", gitHubReadRepositorySetting: comparisonTestRepo},
+			want: []string{"DISPATCH_GITHUB_READ_BROKER_PROFILE: required", "DISPATCH_GITHUB_READ_BROKER_SERVICE: required"}, binary: true,
+		},
+		{
+			name: "E3: a repository and a profile beside an untrusted broker URL require the service",
+			env: map[string]string{
+				"DISPATCH_AGENT_SECRETS_URL": "http://secrets.example", gitHubReadRepositorySetting: comparisonTestRepo, gitHubReadProfileSetting: comparisonTestProfile,
+			},
+			want: []string{"DISPATCH_GITHUB_READ_BROKER_SERVICE: required"}, binary: true,
+		},
+		{
+			name: "E1 with the repository unset: an untrusted broker URL beside no reads requires its token file",
+			env:  map[string]string{"DISPATCH_AGENT_SECRETS_URL": "http://secrets.example"},
+			want: []string{"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: required"}, binary: true,
+		},
+		{
+			name: "the domain's issuer conflict stays owed beside the sign-in members it requires",
+			env:  map[string]string{"DISPATCH_SIGNIN_DOMAIN": "example.com", "DISPATCH_SIGNIN_ISSUER": "https://issuer.example"},
+			want: []string{"DISPATCH_SIGNIN_DOMAIN: conflict", "DISPATCH_SIGNIN_CLIENT_ID: required", "DISPATCH_SIGNIN_CLIENT_SECRET: required"}, binary: true,
+		},
+		{
+			name: "Rewrite and Define's key-file conflict stays owed beside the azure group's requirements",
+			env:  map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "azure", "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": r1KeyFile},
+			want: []string{
+				"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE: conflict",
+				"DISPATCH_AZURE_CLIENT_ID: required",
+				"DISPATCH_AZURE_FEDERATED_TOKEN_FILE: required",
+				"DISPATCH_AZURE_TENANT_ID: required",
+				"DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: required",
+				"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT: required",
+				"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: required",
+			}, binary: true,
+		},
+		{
+			name: "the tenant beside an incomplete azure Rewrite and Define group is not named",
+			env:  map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "azure", "DISPATCH_AZURE_TENANT_ID": "tenant-id"},
+			want: []string{
+				"DISPATCH_AZURE_CLIENT_ID: required",
+				"DISPATCH_AZURE_FEDERATED_TOKEN_FILE: required",
+				"DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: required",
+				"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT: required",
+				"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: required",
+			}, binary: true,
+		},
+		{
+			name: "the tenant beside a refused quota of an unkinded Rewrite and Define group stays open",
+			env:  map[string]string{"DISPATCH_AZURE_TENANT_ID": "tenant-id", "DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": "abc"},
+			want: []string{"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: invalid"}, binary: true,
+		},
+		{
+			name: "a key file held open by a refused kind still requires the rest of the group",
+			env:  map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "anthropics", "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": r1KeyFile},
+			want: []string{
+				"DISPATCH_REWRITE_DEFINE_MODEL_KIND: invalid",
+				"DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: required",
+				"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT: required",
+				"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: required",
+			}, binary: true,
+		},
+		{
+			name: "a sign-in group held open by a refused issuer still requires the client",
+			env:  map[string]string{"DISPATCH_SIGNIN_ISSUER": r1SignInIssuer + "?tenant=1", "DISPATCH_SIGNIN_GROUP": "dispatch-members"},
+			want: []string{"DISPATCH_SIGNIN_ISSUER: invalid", "DISPATCH_SIGNIN_CLIENT_ID: required", "DISPATCH_SIGNIN_CLIENT_SECRET: required"}, binary: true,
+		},
+		{
+			name: "a sign-in group held open by a refused domain still requires the rest of the sign-in",
+			env:  map[string]string{"DISPATCH_SIGNIN_DOMAIN": "Example.com", "DISPATCH_SIGNIN_GROUP": "dispatch-members"},
+			want: []string{
+				"DISPATCH_SIGNIN_DOMAIN: invalid",
+				"DISPATCH_SIGNIN_CLIENT_ID: required",
+				"DISPATCH_SIGNIN_CLIENT_SECRET: required",
+				"DISPATCH_SIGNIN_ISSUER: required",
+			}, binary: true,
 		},
 		{
 			name: "pre-read finding 1: a listen host on every interface beside a refused port under dev sign-in",
