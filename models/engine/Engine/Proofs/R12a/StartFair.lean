@@ -311,7 +311,7 @@ private theorem onlyStartServices (m : OpaqueMerge.State) (bad : Bool) (snapshot
     {p selects} (need : NativeNeed p selects) : Services (ending m bad snapshot) p selects := by
   intro first recurring
   obtain ⟨n, _, e, t, selected, step, _⟩ := recurring first (Nat.le_refl _)
-  rw [endingFrame] at selected step
+  rw [endingFrame] at step
   have actual : RuleRunner.Step (policy bad) (rememberedFrame m bad (clockAt bad n) snapshot) p e t := by
     cases bad <;> cases snapshot <;> exact step
   cases need
