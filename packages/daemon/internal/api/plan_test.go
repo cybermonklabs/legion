@@ -603,7 +603,7 @@ func TestAFailedPlanReadIsLoggedWithItsErrorAndTheTimeItTook(t *testing.T) {
 	if len(warnings) != 1 {
 		t.Fatalf("logged %d warnings of the failed read, want 1; log:\n%s", len(warnings), h.serverLog.String()[logged:])
 	}
-	for _, want := range []string{"operation=register_plan", "issue=LEGION-208", "context deadline exceeded", "elapsed="} {
+	for _, want := range []string{`read="` + planDoc + ` at version 288"`, "operation=register_plan", "issue=LEGION-208", "context deadline exceeded", "elapsed="} {
 		if !strings.Contains(warnings[0], want) {
 			t.Errorf("the warning %q does not hold %q", warnings[0], want)
 		}

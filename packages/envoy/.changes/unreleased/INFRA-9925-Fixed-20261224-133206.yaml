@@ -1,14 +1,15 @@
 kind: Fixed
 body: |-
-  A version read with task-identities=true parses each earlier version of the document at most once.
-  Dispatch stores the task starts of each version it parses for this read
-  (artifact_version_task_starts), and a later read parses only the versions above the newest one
-  stored, in pages that it parses in parallel on half the processors and stores as it goes; a read
-  at a cut stores nothing. Before, each read parsed every earlier version back to where its oldest
-  task's run began: 19.6 s at version 288 of a plan whose one task stood since version 1, past the
-  Legion daemon's 10-second read, so register_plan failed for each version past about 200. The first
-  read of a long plan after this release fills its history once: 8.3 s for 288 versions of 720 KB on
-  16 processors.
+  A version read with task-identities=true walks down only to the newest version whose task starts
+  an earlier read stored. Each read stores the starts of the version below the one it reads
+  (artifact_version_task_starts), so a read of the next version parses one version and a second read
+  of the same version parses none; the walk still stops where every task's run ends, and parses each
+  page of versions in parallel on half the processors. A read at an as-of cut neither reads nor
+  stores starts. Before, each read parsed every earlier version back to where its oldest task's run
+  began: 19.6 s at version 288 of a plan whose one task stood since version 1, past the Legion
+  daemon's 10-second read, so register_plan failed for each version past about 200. The first read of
+  such a plan after this release walks its history once: 8.3 s for 288 versions of 720 KB on 16
+  processors.
 time: 2026-12-24T13:32:06Z
 custom:
   Issue: INFRA-9925

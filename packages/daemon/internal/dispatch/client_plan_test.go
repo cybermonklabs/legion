@@ -380,7 +380,7 @@ func TestThePlanReadWaitsLongerThanAnyOtherRead(t *testing.T) {
 		t.Fatalf("the shared client's timeout is %v after the plan read, want %v", client.timeout, requestTimeout)
 	}
 	planWaits := deadlines["/api/v1/artifacts/plan-1/versions/1?blocks=true&task-identities=true"]
-	if planWaits <= requestTimeout+time.Second || planWaits > planReadTimeout {
+	if planWaits <= planReadTimeout-2*time.Second || planWaits > planReadTimeout {
 		t.Errorf("the plan read's version request waits %v, want about %v", planWaits, planReadTimeout)
 	}
 	for _, other := range []string{"/api/v1/artifacts/plan-1?", "/api/v1/artifacts/plan-1/versions/1?blocks=true"} {
