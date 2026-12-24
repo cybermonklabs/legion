@@ -64,8 +64,8 @@ func TestEngineWaitRegistersBeforeReadingObligations(t *testing.T) {
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		if started, err := BeginEngineWake(ctx, tx, desired); err != nil || !started {
-			t.Fatalf("begin wake: %t, %v", started, err)
+		if started, first, err := BeginEngineWake(ctx, tx, desired); err != nil || !started || !first {
+			t.Fatalf("begin wake: started %t, first %t, error %v", started, first, err)
 		}
 		if err := DeliverEngineWake(ctx, tx, desired, at); err != nil {
 			t.Fatal(err)
@@ -94,7 +94,7 @@ func TestEngineWaitRegistersBeforeReadingObligations(t *testing.T) {
 
 func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 	t.Parallel()
-	for _, cause := range []string{"new obligation", "old obligation deadline"} {
+	for _, cause := range []string{"new obligation", "old obligation deadline", "already overdue obligation"} {
 		t.Run(cause, func(t *testing.T) {
 			st, ctx := migratedStore(t), t.Context()
 			at := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -105,6 +105,10 @@ func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 				Revision: 10, RunEpoch: 2, ModeEpoch: 1, Role: "architect", Claim: "fixture-architect", IntentAt: at}
 			w := EngineWait{ID: "new-work", Issue: a.Issue, SessionID: "architect-session",
 				EndsOn: []WaitPredicate{{Type: "work.obligation_opened"}}, DeclaredAt: at, Deadline: at.Add(time.Hour)}
+			if cause == "already overdue obligation" {
+				w.EndsOn[0].ID = oldID
+				deadline = at.Add(-time.Second)
+			}
 			put := func(tx pgx.Tx, id string, seq int64, opened time.Time) {
 				t.Helper()
 				if _, err := PutEngineObligation(ctx, tx, EngineObligation{ID: id, IssueKey: a.Issue, State: "open",
@@ -147,6 +151,16 @@ func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 				if got, err := ResolveEngineWait(ctx, tx, a.ID, w.ID, now); err != nil || got != want {
 					t.Fatalf("wake at %s: %v, error %v; want %v", now, got, err, want)
 				}
+			}
+			if cause == "already overdue obligation" {
+				inTx(t, st, func(tx pgx.Tx) {
+					next, err := NextEngineWaitDeadline(ctx, tx)
+					if err != nil || next == nil || !next.Equal(deadline) {
+						t.Fatalf("next deadline: %v, error %v; want the overdue obligation deadline %s", next, err, deadline)
+					}
+					check(tx, at, true)
+				})
+				return
 			}
 			inTx(t, st, func(tx pgx.Tx) {
 				check(tx, at, false)
