@@ -52,7 +52,8 @@ theorem silentNativeFenceRecovers (r : Runner Original) (input : InputTrace) (bo
     clear after
     induction d with
     | zero => exact ⟨held, paid⟩
-    | succ d prior => exact R9.currentAdmittedReservationStays r boot (origin+d) owed.key res (currentAt _ (by omega))
+    | succ d prior =>
+      exact R9.currentAdmittedReservationStays r boot (origin+d) owed.key res (currentAt (origin+d) (by omega))
         belongs prior.1 prior.2
   have storedAt (j : Nat) (after : origin ≤ j) : (world (r.state j)).dispatch.obligations id = some owed :=
     (R9.recordedWakeRowsPersist r origin j after).2.2 id owed stored
