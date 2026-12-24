@@ -196,6 +196,26 @@ describe("createVendorBaseTrial", () => {
     );
   });
 
+  test("a one-arm trial gives every issue of the assignee the vendor prompt", async () => {
+    const oneArmPath = join(dir, "one-arm.json");
+    writeFileSync(
+      oneArmPath,
+      JSON.stringify({ ...declared, arms: [{ name: "vendor", weight: 1 }] })
+    );
+    const oneArm = createVendorBaseTrial({
+      assignees: new Map(),
+      configPath: oneArmPath,
+      now: () => Date.parse("2026-01-15T00:00:00Z"),
+      assigneeOf: async () => "person@example.com",
+      importModule: async () => vendor,
+    });
+    for (const issueKey of [keyIn("vendor"), keyIn("current")]) {
+      const result = await oneArm.blocks({ blocks: ["base"], model, subagent: false, issueKey });
+      expect(result.exposure).toMatchObject({ arm: "vendor", status: "applied", issueKey });
+      expect(result.blocks).toEqual(["VENDOR"]);
+    }
+  });
+
   test("another person's issue, an issue-less session and a time outside the window are left out", async () => {
     const issueKey = keyIn("vendor");
     expect(
