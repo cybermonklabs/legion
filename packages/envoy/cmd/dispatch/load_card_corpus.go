@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// loadCardCorpusUsage is what `envoy-dispatch load-card-corpus` prints for -h and a usage error.
 const loadCardCorpusUsage = `usage: envoy-dispatch load-card-corpus <plan.jsonl>
 
 Writes the corpus packages/envoy/scripts/card-questions.sh read from production into the
@@ -52,15 +51,11 @@ a step failed with an error that is not the server's answer, such as a reply tha
 code is the load's outcome whether or not the command could write its report.
 `
 
-// loadPlanStep is one line of a load plan: a statement (SQL) or a document version (Version),
-// never both.
 type loadPlanStep struct {
 	SQL     *string          `json:"sql"`
 	Version *loadPlanVersion `json:"version"`
 }
 
-// loadPlanVersion is a document version of the corpus: its document and number as production
-// numbered it, its text, and the time the harness read it, which the version records as its own.
 type loadPlanVersion struct {
 	ArtifactID string `json:"artifact_id"`
 	Number     int    `json:"number"`
@@ -68,11 +63,6 @@ type loadPlanVersion struct {
 	CreatedAt  string `json:"created_at"`
 }
 
-// loadCardCorpus is `envoy-dispatch load-card-corpus`, the card harness's load: it writes a
-// production slice into a local database with each document version going through the accessor's
-// writer (dispatchversions.Insert), so each version has its form row with the schema version its
-// text needs, as a version this build writes has. The plan is read whole before the database is
-// opened, so a plan it cannot read migrates nothing.
 func loadCardCorpus(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
 		return loadCardCorpusSays(out, 0, "%s", loadCardCorpusUsage)
@@ -105,20 +95,13 @@ func loadCardCorpus(ctx context.Context, args []string, databaseURL string, out,
 	return loadCardCorpusSays(out, 0, "load-card-corpus: statements=%d versions=%d, in one transaction\n", statements, versions)
 }
 
-// loadCardCorpusSays writes the command's report on w and answers code, the load's outcome, which
-// a report it could not write does not change.
 func loadCardCorpusSays(w io.Writer, code int, format string, args ...any) int {
 	_, _ = fmt.Fprintf(w, format, args...)
 	return code
 }
 
-// errLoadMayBeWritten parts a load the database may hold part of (exit 3) from one that wrote
-// nothing (exit 1).
 var errLoadMayBeWritten = errors.New("the database may hold part or all of the plan")
 
-// readLoadPlan reads the plan at path, refusing a key no step has, so a plan written with another
-// key fails here rather than writing a zero value, and a step that is neither a statement nor a
-// version, or both.
 func readLoadPlan(path string) ([]loadPlanStep, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -145,8 +128,6 @@ func readLoadPlan(path string) ([]loadPlanStep, error) {
 	}
 }
 
-// runLoadPlan runs steps in order in tx and commits it, answering how many statements and versions
-// it wrote.
 func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int, error) {
 	statements, versions := 0, 0
 	for index, step := range steps {
@@ -182,9 +163,6 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 	return statements, versions, nil
 }
 
-// stepFailed is the error of a step that failed. The server's own answer (a *pgconn.PgError) leaves
-// the plan's transaction aborted, so nothing of the plan is written; any other error, such as a
-// reply that never came, leaves unknown whether the step, a commit perhaps, took effect.
 func stepFailed(err error) error {
 	var answered *pgconn.PgError
 	if errors.As(err, &answered) {
@@ -193,20 +171,6 @@ func stepFailed(err error) error {
 	return fmt.Errorf("%w: %w", err, errLoadMayBeWritten)
 }
 
-// runLoadStatement runs one statement of the plan in tx. Its EXPLAIN and the statement itself each
-// go through the extended protocol with no parameter, so Postgres reads each as written and
-// refuses more than one command: pgx's own Exec sends a statement with no argument through the
-// simple protocol, which runs every command in it, `explain insert ...; commit` included. The
-// EXPLAIN's option list turns ANALYZE off and keeps a step that begins with analyze from making it
-// an EXPLAIN ANALYZE, which runs the statement: after an option list Postgres's grammar takes only
-// a statement it can explain. That grammar explains only queries, DML, DECLARE, EXECUTE, CREATE
-// TABLE AS and CREATE MATERIALIZED VIEW AS, so the EXPLAIN refuses before it runs a COPY, which
-// would wait for copy data the extended protocol's reader never sends, and transaction control,
-// other DDL, SET and TRUNCATE. Of what it explains, a statement whose tag is not an insert, an
-// update or a delete is refused after it runs, inside the transaction the load then rolls back:
-// dispatchversions.CheckTransactionInserts holds only for those three. A statement that still ended
-// the transaction, as no explainable one does, may have committed the steps before it; a chained
-// COMMIT or ROLLBACK leaves a new transaction open, so its tag counts as an end too.
 func runLoadStatement(ctx context.Context, tx pgx.Tx, sql string) error {
 	connection := tx.Conn().PgConn()
 	if _, err := connection.ExecParams(ctx, "explain (analyze false) "+sql, nil, nil, nil, nil).Close(); err != nil {
@@ -225,10 +189,6 @@ func runLoadStatement(ctx context.Context, tx pgx.Tx, sql string) error {
 	return nil
 }
 
-// loadedSchemaVersion is the schema version a loaded version records, taken from its own text as
-// the server's seed of a stored version takes it (docs.Service.SeedStoredVersionForTest): that of
-// the tree markdown parses to (pmdoc.DocumentSince), or, where it does not parse, this build's own
-// (pmdoc.SchemaVersion).
 func loadedSchemaVersion(markdown string) int {
 	if tree, err := pmdoc.ParseRendering(markdown); err == nil {
 		return pmdoc.DocumentSince(tree)

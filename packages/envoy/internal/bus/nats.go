@@ -91,9 +91,9 @@ type connectOpts struct {
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
 	logger                      *slog.Logger
-	keeperStepGuard             time.Duration
-	startGuard                  time.Duration
-	bucketReadTimeout           time.Duration
+	keeperStepGuard             setWait
+	startGuard                  setWait
+	bucketReadTimeout           setWait
 	jetStreamDefaultTimeout     time.Duration
 	credentialWait              time.Duration
 	credentialRefused           func(error)
@@ -105,9 +105,9 @@ type connectOpts struct {
 	clock                       clock.Clock
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
-	requestWait                 time.Duration
+	requestWait                 setWait
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
-	startDeadline               time.Time
+	startDeadline               clock.Deadline
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -519,12 +519,13 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // (lifeCheckEvery). The wait between a connect's tries runs on WithDialClock's clock, so a test that
 // holds this one still keeps no connect from trying again; a stored publish (publishStoredEnvelope,
 // publishStoredRaw) keeps its bound on WithPublishAcknowledgementClock's clock, the credential
-// wait's own waits stay on WithStartClock's, the keeper's period on WithKeepClock's and a publish
-// window's on WithWindowClock's. nil keeps clock.Real. A test hands it a clocktest.Fake, which
-// reports each wait the client arms (Armed, AwaitArmedAt), and moves the fake past a wait once the
-// code has armed it, rather than wait it out. It is exported for the tests of the programs that
-// connect through this package, as WithKeepInterval is: no deployment sets it, and no caller
-// outside a test may.
+// wait's own waits stay on WithStartClock's, the keeper's period on WithKeepClock's, a publish
+// window's on WithWindowClock's, and FetchCI's wait for a CI pull's end (its wait and ciPullMargin)
+// on WithPullClock's. nil keeps clock.Real. A test hands it a clocktest.Fake, which reports each
+// wait the client arms (Armed, AwaitArmedAt), and moves the fake past a wait once the code has
+// armed it, rather than wait it out. It is exported for the tests of the programs that connect
+// through this package, as WithKeepInterval is: no deployment sets it, and no caller outside a test
+// may.
 func WithClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.clock = c }
 }
@@ -551,24 +552,27 @@ func WithDialClock(c clock.Clock) DialOption {
 // nats.go keeps a connection's timeout for every reconnect handshake it makes later, so a longer
 // one would hold each of those. A start that waits out refusals of its credential
 // (WithCredentialWait) stops counting the tries that failed otherwise, and ends at end too
-// (waitOutCredentialRefusals). A zero end is no deadline. A start in the background
+// (waitOutCredentialRefusals). The zero Deadline sets nothing, and no end at all, a test's under
+// -timeout 0, has the start try until it connects. A start in the background
 // (WithConnectInBackground) dials nothing in the foreground and ignores it, and so does a
 // recovery's replacement dial (ensureConnWithContext), which its caller's context bounds. A test's
-// start gives it the test's give-up, so a server that answers its handshake late fails no start
-// the give-up is still far from, and one that never answers ends the start at the give-up; no
-// deployment sets it, and a production start keeps its connectTries tries.
-func WithStartDeadline(end time.Time) DialOption {
+// start gives it the test's give-up (clock.DeadlineAt(testwait.GiveUpAt(t))), so a server that
+// answers its handshake late fails no start the give-up is still far from, and one that never
+// answers ends the start at the give-up; no deployment sets it, and a production start keeps its
+// connectTries tries.
+func WithStartDeadline(end clock.Deadline) DialOption {
 	return func(o *connectOpts) { o.startDeadline = end }
 }
 
 // startDial is the context a start dials under and the tries it makes: until WithStartDeadline's
-// end for a start in the foreground that names one, else connectTries with no deadline. Its caller
-// releases the context once the start has ended: a start that connected holds nothing of it.
+// end for a start in the foreground that names one, with no deadline and no count for no end, else
+// connectTries with no deadline. Its caller releases the context once the start has ended: a start
+// that connected holds nothing of it.
 func (o connectOpts) startDial() (context.Context, context.CancelFunc, int) {
 	if o.background || o.startDeadline.IsZero() {
 		return context.Background(), func() {}, connectTries
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), o.startDeadline)
+	ctx, cancel := o.startDeadline.WithTimeout(clock.Real(), context.Background(), 0)
 	return ctx, cancel, math.MaxInt
 }
 
@@ -618,7 +622,20 @@ func WithReconnectWait(d time.Duration) DialOption {
 // is above production (cmd/listener's listenerRequestWaitOptions) or that set its
 // storeRequestWaitBuild (cmd/listener's natsStart.options).
 func WithRequestWait(d time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.requestWait = d })
+	return clientOption(func(o *connectOpts) { o.requestWait = setWait{span: d} })
+}
+
+// WithRequestWaitUntil is WithRequestWait with each of its waits ending at end: each wait the bus
+// arms from it, and each JetStream context or handle the bus opens with it, takes the time left to
+// end at that moment, so a request sent after the options were read still ends at end, and one sent
+// at end or later ends at once. nats.go restarts a JetStream context's wait for each request, so a
+// context the bus opened earlier keeps the span it was opened with: the client's own (JS) takes the
+// time left as the client connects. The zero Deadline sets nothing, and no end at all, a test's
+// under -timeout 0, has each wait take noEnd. A test's client whose requests the row needs answered
+// sets the test's give-up here (clock.DeadlineAt(testwait.GiveUpAt(t))); no deployment sets it. Of
+// it and WithRequestWait, the later wins.
+func WithRequestWaitUntil(end clock.Deadline) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.requestWait = setWait{end: end} })
 }
 
 // WithStartCheck has the constructor's start in the foreground (Connect's or ConnectOwningStream's)
@@ -771,6 +788,7 @@ type Client struct {
 	subjectsRereading       chan struct{}
 	subjectsRereadSeq       uint64
 	subjectsRereadStarted   time.Time
+	subjectsRereadFor       time.Duration
 	subjectsRereadAt        time.Time
 	subjectsRereadClock     clock.Clock
 	slowConsumers           atomic.Uint64
@@ -779,16 +797,16 @@ type Client struct {
 	streamMessageReads      bool
 	maxPayloadCap           int64
 	lossAtOnce              bool
-	keeperStepGuard         time.Duration
-	startGuard              time.Duration
-	bucketReadTimeout       time.Duration
+	keeperStepGuard         setWait
+	startGuard              setWait
+	bucketReadTimeout       setWait
 	jetStreamDefaultTimeout time.Duration
 	keepClock               clock.Clock
 	pullClock               clock.Clock
 	clock                   clock.Clock
 	publishBoundClock       clock.Clock
 	dialClock               clock.Clock
-	requestWait             time.Duration
+	requestWait             setWait
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	finishedTakeovers       finishedTakeovers
 
@@ -1150,7 +1168,8 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 }
 
 func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(context.Context) error) {
-	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
+	guard := c.ownStartGuard()
+	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), guard), guard)
 	defer cancel()
 	if err := step(withReadLimit(ctx)); err != nil && !c.stopped() {
 		c.warnRetentionStep(msg, err)
@@ -1252,7 +1271,7 @@ func (c *Client) keepSubjects(started uint64, subjects []string) {
 
 func (c *Client) readDeployedSubjectsUntilRead(ctx context.Context, conn *nats.Conn) error {
 	if c.deployedSubjects.Load() == nil && !c.subjectsRefused.Load() {
-		c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, firstStreamSubjectsRead))
+		c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait.left(), firstStreamSubjectsRead))
 	}
 	return nil
 }
@@ -1283,7 +1302,7 @@ func (c *Client) followDeployedSubjects(every time.Duration) {
 func (c *Client) followRead(conn *nats.Conn) bool {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, streamSubjectsRead))
+	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait.left(), streamSubjectsRead))
 }
 
 func (c *Client) startKeeperOnce(buckets []string, interval time.Duration) func(context.Context, *nats.Conn) error {
@@ -1431,11 +1450,37 @@ func (c *Client) rereadClock() clock.Clock {
 	return cmp.Or(c.subjectsRereadClock, clock.Real())
 }
 
+// setWait is a wait an option set in place of one of the bus's own: a span, or an end that each
+// arm of the wait takes the time left to, so a wait armed after the options were read still ends at
+// end. The zero value sets neither, and every reader then keeps the bus's own wait.
+type setWait struct {
+	span time.Duration
+	end  clock.Deadline
+}
+
+// noEnd is the span left gives an end that is none, a test's under -timeout 0: 1<<60 ns, about 36
+// years, which no wait reaches, with room under time.Duration's limit for a reader that adds to it.
+const noEnd = time.Duration(1 << 60)
+
+// left is the span to arm now, the time to end read on the wall clock, where a test's give-up is a
+// moment. Past end it is a nanosecond rather than zero or less, which every reader takes for no
+// wait set, arming the bus's own in its place, which would outlast end.
+func (w setWait) left() time.Duration {
+	if w.end.IsZero() {
+		return w.span
+	}
+	until, bounded := w.end.Within(clock.Real(), w.span)
+	if !bounded {
+		return noEnd
+	}
+	return max(until, time.Nanosecond)
+}
+
 func (c *Client) jetStreamWait() time.Duration {
 	if c == nil {
 		return RequestTimeout
 	}
-	return cmp.Or(c.requestWait, RequestTimeout)
+	return cmp.Or(c.requestWait.left(), RequestTimeout)
 }
 
 const flushWait = 10 * time.Second
@@ -1443,7 +1488,7 @@ const flushWait = 10 * time.Second
 func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
 	wait := flushWait
 	if c != nil {
-		wait = cmp.Or(c.requestWait, flushWait)
+		wait = cmp.Or(c.requestWait.left(), flushWait)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
@@ -1453,44 +1498,52 @@ func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
 	return nil
 }
 
-// RequestWait is the client's own WithRequestWait wait: 0 for a client that set none, a zero-value
-// Client and a nil one. No deployment sets WithRequestWait, so a deployed client answers 0 and its
-// caller keeps a wait of its own. cmd/listener's publish route takes a wait set here, in place of
-// its roleForwardTimeout, as a role forward's wait for the stream's acknowledgement, which is a wait
-// for one answer of the NATS server.
+// RequestWait is the client's own request wait: WithRequestWait's span, or under
+// WithRequestWaitUntil the time left to its end at each call, a nanosecond once the end has passed,
+// and noEnd for no end at all; 0 for a client that set neither, a zero-value Client and a nil one.
+// No deployment sets either, so a deployed client answers 0 and its caller keeps a wait of its own.
+// cmd/listener's publish route takes a wait set here, in place of its roleForwardTimeout, as a role
+// forward's wait for the stream's acknowledgement, which is a wait for one answer of the NATS
+// server.
 func (c *Client) RequestWait() time.Duration {
 	if c == nil {
 		return 0
 	}
-	return c.requestWait
+	return c.requestWait.left()
 }
 
 func (c *Client) confirmedWait() time.Duration {
 	if c == nil {
 		return storedMessageWait
 	}
-	return cmp.Or(c.requestWait, storedMessageWait)
+	return cmp.Or(c.requestWait.left(), storedMessageWait)
 }
 
 func (c *Client) streamReadWait() time.Duration {
 	if c == nil {
 		return sessionStreamReadWait
 	}
-	return cmp.Or(c.requestWait, sessionStreamReadWait)
+	return cmp.Or(c.requestWait.left(), sessionStreamReadWait)
 }
 
 func (c *Client) ownStartGuard() time.Duration {
-	if c == nil || c.startGuard <= 0 {
+	if c == nil {
 		return startHangGuard
 	}
-	return c.startGuard
+	if guard := c.startGuard.left(); guard > 0 {
+		return guard
+	}
+	return startHangGuard
 }
 
 func (c *Client) ownBucketReadTimeout() time.Duration {
-	if c == nil || c.bucketReadTimeout <= 0 {
+	if c == nil {
 		return RequestTimeout
 	}
-	return c.bucketReadTimeout
+	if bound := c.bucketReadTimeout.left(); bound > 0 {
+		return bound
+	}
+	return RequestTimeout
 }
 
 // Connection is the client's connection now, read under its lock. A KV handle opened outside this
@@ -2627,11 +2680,14 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
-	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, c.rereadClock().Now()
+	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted, c.subjectsRereadFor = reading, seq, c.rereadClock().Now(), c.subjectsRereadWait()
 	go func() {
 		conn.Status()
-		ctx, cancel := clock.WithShownTimeout(c.rereadClock(), context.Background(), c.subjectsRereadWait())
-		c.readDeployedSubjectsAs(ctx, conn, c.subjectsRereadWait(), seq)
+		// Read once Status returns, which can wait on nats.go's connection lock, so a wait set to an
+		// end (WithRequestWaitUntil) still ends there; subjectsRereadFor is the start's reading.
+		wait := c.subjectsRereadWait()
+		ctx, cancel := clock.WithShownTimeout(c.rereadClock(), context.Background(), wait)
+		c.readDeployedSubjectsAs(ctx, conn, wait, seq)
 		cancel()
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
@@ -2643,7 +2699,7 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 }
 
 func (c *Client) subjectsRereadWait() time.Duration {
-	return cmp.Or(c.requestWait, firstStreamSubjectsRead)
+	return cmp.Or(c.requestWait.left(), firstStreamSubjectsRead)
 }
 
 // SubjectsRereadEnded is when the last read of the deployed subjects that a judgement started

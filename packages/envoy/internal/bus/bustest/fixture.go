@@ -108,8 +108,8 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 //
 // The waits it sets are the test's, not a margin a loaded runner can pass with nothing wrong: the
 // client is built through Answered, so, while the test's give-up is still ahead, its request wait
-// (bus.WithRequestWait) and start hang guard are the time left to that give-up unless options
-// override them; its JetStream requests, the marker read among them, each wait the span
+// (bus.WithRequestWaitUntil) and start hang guard end at that give-up unless options override
+// them; its JetStream requests, the marker read among them, each wait the span
 // testnats.MaxWait reads once, as provisioning starts, to the end of a wait on the server's own
 // fact, not nats.go's own five seconds; and each bucket is created through bus.EnsureKeyValue
 // (ensureCopied), whose create ends at the test's give-up (testwait.Context) or the client's guard,

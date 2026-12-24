@@ -180,7 +180,6 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 		{"a key past the server's protocol line", strings.Repeat("k", 5000)},
 		{"a key holding an empty token", "sess..x"},
 		{"a key outside nats.go's key alphabet", "ses:bad"},
-		{"an ordinary key", "fits-r"},
 		{"a stored key a direct get still reads", readable},
 		{"a stored key past a direct get's bound", unreadable},
 		{"a key holding a hyphen", "fits-r"},

@@ -21,7 +21,6 @@ const (
 func TestStatusReceiptIdentityVariants(t *testing.T) {
 	t.Parallel()
 	ctx := testnats.Context(t)
-	// Frozen v1 receipt: the bytes of the sender, body, and headers do not come from Message.
 	old := &nats.Msg{
 		Subject: "envoy.intake.deliveries.github." + oldStatusToken + ".attempt",
 		Header: nats.Header{

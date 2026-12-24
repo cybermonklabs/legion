@@ -91,7 +91,7 @@ func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T)
 
 	checker := testnats.Connect(t, uri)
 	t.Cleanup(checker.Close)
-	checkerJS, err := checker.JetStream()
+	checkerJS, err := checker.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

@@ -6,13 +6,10 @@ import { expect, type Locator, test } from "./textarea-list-test";
 import { boxes, caret, openBox } from "./textarea-lists";
 import { seedWritingBoxes } from "./writing-boxes";
 
-/** A draft of short lines that never wrap, taller than any box's cap. */
 const LINES = 30;
 const DRAFT = Array.from({ length: LINES }, (_, index) => `line ${index + 1}`).join("\n");
-/** The lines the row keeps; it types over the rest. */
 const KEPT = 5;
 
-/** Writes `text` into `field` as a restored draft does, in one write of the box's value. */
 async function load(field: Locator, text: string): Promise<void> {
   await field.evaluate((textarea, value) => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
@@ -24,8 +21,6 @@ async function load(field: Locator, text: string): Promise<void> {
   await expect(field).toHaveValue(text);
 }
 
-/** The line the selection's end stands on, and whether that line shows whole in the box: for a
- *  text whose lines do not wrap, with the box's scroll and the place it shows. */
 function selectionEnd(field: Locator) {
   return field.evaluate((box) => {
     if (!(box instanceof HTMLTextAreaElement)) throw new Error("Not a textarea");
@@ -76,7 +71,6 @@ for (const box of boxes) {
     );
     await field.press("ControlOrMeta+z");
     await expect(field, "one undo puts the whole draft back").toHaveValue(DRAFT);
-    // The poll answers the whole reading until it holds, so a failure shows the box's scroll.
     await expect
       .poll(
         async () => {
