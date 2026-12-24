@@ -11,6 +11,7 @@ go_library(
         "engine_origins.go",
         "engine_queries.go",
         "engine_trace.go",
+        "keyword_legs.go",
         "record_model.go",
         "route_api_v2_search-coverage+get.go",
         "route_api_v2_search-records+get.go",
@@ -20,6 +21,7 @@ go_library(
         "search_opened_hits.go",
         "search_pipeline.go",
         "search_records_read.go",
+        "search_status_comment.go",
         "service.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/search",
@@ -79,9 +81,17 @@ go_test(
     services = [],  # keep
     tags = ["resources:memory:4000"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/search/searchtest",
+        "//packages/envoy/internal/dispatch/api/search/sqltest",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
     ],
 )
 
@@ -109,9 +119,9 @@ go_test(
     tags = ["resources:memory:9600"],  # keep
     tools = ["postgresql"],  # keep
     deps = [
-        "//packages/envoy/internal/dispatch/api/search/sqltest",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/search/searchtest",
+        "//packages/envoy/internal/dispatch/api/search/sqltest",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",

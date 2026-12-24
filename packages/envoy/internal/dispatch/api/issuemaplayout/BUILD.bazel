@@ -29,7 +29,6 @@ go_test(
     ],  # keep
     check = "//packages/envoy/scripts:api_no_database_skips_check",  # keep
     deadline = 300,  # keep
-    embed = [":issuemaplayout"],
     env = {
         "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
         "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
@@ -39,6 +38,7 @@ go_test(
     race = "on",  # keep
     tags = ["resources:memory:4000"],  # keep
     deps = [
+        ":issuemaplayout",
         "//packages/envoy/internal/dispatch/api/issuemaplayout/layouttest",
         "//packages/envoy/internal/dispatch/model",
     ],

@@ -44,6 +44,11 @@ go_test(
     race = "on",  # keep
     services = [],  # keep
     tags = ["resources:memory:4000"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
 )
 
 # keep
