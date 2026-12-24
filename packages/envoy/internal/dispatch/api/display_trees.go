@@ -396,7 +396,8 @@ func artifactReviewReads(reviews []model.ArtifactReview, reader *displayTreeRead
 
 type artifactRead struct {
 	model.Artifact
-	Approval *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
+	Approval     *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
+	VersionCount *int                                   `json:"version_count,omitempty"`
 }
 
 func (a *artifactRead) shape(reader *displayTreeReader) {
@@ -415,12 +416,20 @@ func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displa
 }
 
 func artifactReads(artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
+	return artifactReadsWithVersionCounts(artifacts, nil, reader)
+}
+
+func artifactReadsWithVersionCounts(artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
 	if artifacts == nil {
 		return nil
 	}
 	reads := make([]artifactRead, len(artifacts))
 	for index := range artifacts {
 		reads[index].Artifact = artifacts[index]
+		if counts != nil {
+			count := counts[artifacts[index].ID]
+			reads[index].VersionCount = &count
+		}
 		reads[index].shape(reader)
 	}
 	return reads

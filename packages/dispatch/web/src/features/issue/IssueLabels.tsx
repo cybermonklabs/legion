@@ -2,7 +2,7 @@ import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-a
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 
-import { projectIssuesQuery } from "../../api/queries";
+import { projectLabelsQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -125,22 +125,18 @@ export function IssueLabels({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string[]>([]);
   const [inputError, setInputError] = useState<string | null>(null);
-  const issues = useQuery({ ...projectIssuesQuery(project, []), enabled: open });
+  const projectLabels = useQuery({ ...projectLabelsQuery(project), enabled: open });
   const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
   const options = useMemo(
     () =>
-      uniqueLabels([
-        ...draft,
-        ...labels,
-        ...(issues.data ?? []).flatMap((issue) => issue.labels ?? []),
-      ])
+      uniqueLabels([...draft, ...labels, ...(projectLabels.data ?? [])])
         .filter((label) => label.length <= maxLabelLength || labelKey(label) === ownLabelKey)
         .sort((left, right) => {
           const selectedOrder =
             Number(includesLabel(draft, right)) - Number(includesLabel(draft, left));
           return selectedOrder === 0 ? left.localeCompare(right) : selectedOrder;
         }),
-    [draft, issues.data, labels, ownLabelKey]
+    [draft, labels, ownLabelKey, projectLabels.data]
   );
   const displayLabels = open ? draft : labels;
   const triggerName = labelsControlName(
@@ -202,7 +198,7 @@ export function IssueLabels({
           ariaDisabled={saving}
           disabled={disabled}
           emptyMessage="No labels yet."
-          error={inputError}
+          error={inputError ?? (projectLabels.isError ? "Could not load project labels." : null)}
           label="Labels"
           onChange={changeDraft}
           onCreate={createLabel}

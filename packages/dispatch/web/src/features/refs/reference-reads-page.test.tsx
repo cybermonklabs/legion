@@ -646,7 +646,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
     return {
       ...pin,
       graph,
-      graphRead: `/api/v1/references?${new URLSearchParams({ to: reference })}`,
+      graphRead: `/api/v1/references?${new URLSearchParams({ to: reference, view: "node" })}`,
       reference,
       summary,
       summaryRead: issueSummaryRead(pin.key),
@@ -697,7 +697,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
   try {
     await waitFor(() => {
       for (const pin of pins) {
-        expect(client.getQueryState(["references", "to", pin.reference])?.fetchStatus).toBe(
+        expect(client.getQueryState(["references", "to", pin.reference, "node"])?.fetchStatus).toBe(
           "fetching"
         );
         expect(link(pin.reference)).not.toBeNull();
