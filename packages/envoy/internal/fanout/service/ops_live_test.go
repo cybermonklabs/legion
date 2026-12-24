@@ -5,10 +5,14 @@ package service_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -67,4 +71,64 @@ func requireDegraded(t *testing.T, r *replica, what string) {
 	if a.Health.Status != listenerwire.HealthDegraded || a.Healthz != http.StatusOK || a.Readyz != http.StatusServiceUnavailable || a.Health.Error == "" {
 		t.Errorf("%s answered /healthz %d and /readyz %d with %+v; want 200, 503 and degraded, naming what it reports", what, a.Healthz, a.Readyz, a.Health)
 	}
+}
+
+// TestAWakeOwedAtTheSoftLimitIsKeptAcrossATakeoverAndSentOnce holds back partition 1's pulls
+// until a topic for a session with no presence is stored and ENVOY_NOTIFICATIONS, which captures
+// both wake lanes, is filled to its byte limit: the copy is stored, the refused wake is counted,
+// and the batch whose checkpoint passes the source holds the session's wake key, owing the topic's
+// followed_topic wake on INFRA's lane. The test then cuts the owner off, lifts the byte limit, and
+// the replica that takes the partitions over sends the wake once, after which the key is gone.
+func TestAWakeOwedAtTheSoftLimitIsKeptAcrossATakeoverAndSentOnce(t *testing.T) {
+	options := fanouttest.Options{LivenessAge: 2 * time.Second}
+	w := startWakeWorldOf(t, 2, options, nil)
+	sid := w.sessionIn(t, "ses_owed", 1)
+	optionsOf := func(holder string) service.Options {
+		opts := w.options(holder)
+		opts.LivenessEvery = options.LivenessEvery()
+		opts.AuthorityPassEvery = time.Hour
+		return opts
+	}
+	var held *testnats.Withheld
+	a := w.startWith(t, 0, optionsOf("replica-a"), func(proxy *testnats.Proxy) {
+		held = proxy.Withhold("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+scan.Durable(1), "")
+	})
+	w.awaitOwned(t, a, "replica A to run both partitions")
+	head := w.registerContext(t, sid, []string{project}, wakeTopic)
+	src := w.store(t, wakeTopic)
+	w.setNotificationsMaxBytes(t, int64(w.notificationsBytes(t)))
+	held.Release()
+
+	w.awaitCopy(t, sid, head.Ctx, src)
+	w.awaitCheckpoint(t, 1, src)
+	key := w.wakeKey(t, sid)
+	if key == nil || key.Session != sid || len(key.Wakes) != 1 || key.Wakes[0].Project != project || key.Wakes[0].Kind != listenerwire.FanoutWakeKindFollowedTopic || key.Wakes[0].SourceSeq != src {
+		t.Fatalf("the wake key of %s once the checkpoint passed %d is %+v, want one followed_topic wake of %s for %d", sid, src, key, project, src)
+	}
+	if n := a.wakesRefused(t); n < 1 {
+		t.Fatalf("%s counts %d refused wakes while ENVOY_NOTIFICATIONS is full, want at least 1", service.WakesRefusedSeries, n)
+	}
+	lane := publicLane(t, project)
+	if wakes := w.messagesOn(t, bus.Stream, lane); len(wakes) != 0 {
+		t.Fatalf("%s holds %d wakes while ENVOY_NOTIFICATIONS is full, want none", lane, len(wakes))
+	}
+
+	a.proxy.RefuseConnects()
+	a.proxy.Cut()
+	b := w.start(t, 1, optionsOf("replica-b"))
+	w.setNotificationsMaxBytes(t, 0)
+	w.awaitOwned(t, b, "replica B to take both partitions over")
+	w.awaitWakes(t, "the owed wake from the next owner", lane, 1)
+	testwait.Until(t, "the session's wake key to be gone once its wake is stored", func() (*listenerwire.FanoutWake, bool) {
+		key := w.wakeKey(t, sid)
+		return key, key == nil
+	})
+	reports := w.wakeReports(t, lane)
+	if len(reports) != 1 || reports[0].Kind != listenerwire.WakeKindFollowedTopic || reports[0].Session != sid || reports[0].Topic != wakeTopic {
+		t.Fatalf("%s holds the wakes %+v, want one followed_topic wake naming %s and %s", lane, reports, sid, wakeTopic)
+	}
+	a.proxy.Restore()
+	testwait.Until(t, "replica A to reconnect, so its drain at the test's end reaches NATS", func() (bool, bool) {
+		return a.conn.IsConnected(), a.conn.IsConnected()
+	})
 }

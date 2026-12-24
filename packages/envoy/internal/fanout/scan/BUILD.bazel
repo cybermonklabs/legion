@@ -10,6 +10,7 @@ go_library(
         "routed.go",
         "scan.go",
         "state.go",
+        "wake.go",
         "window.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/scan",

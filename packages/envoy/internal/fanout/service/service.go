@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
@@ -58,6 +59,12 @@ type Options struct {
 	// AuthorityRewriteEvery the longest a key's sets in force go without a record,
 	// protocol.AuthorityRewriteInterval, 24 hours.
 	AuthorityPassEvery, AuthorityRewriteEvery time.Duration
+	// LagReadEvery is how often each owner reads its partition's oldest owed source again after
+	// its acquisition, which the partition lag gauge exports; 0 for scan.DefaultLagReadEvery, one
+	// minute. LagClock, which only a test sets, is the clock that read's timer runs on; nil is the
+	// clock of the owners' other intervals.
+	LagReadEvery time.Duration
+	LagClock     clock.Clock
 }
 
 // check refuses options the service cannot run with, naming what is wrong: settings outside their
@@ -106,8 +113,9 @@ var omit func(subject string, seq uint64) bool
 // bucket's visibility; partition 0's authority writer reading the settings' projects from Cipher
 // and each project's visibility from Dispatch's membership answer, as the projected token each
 // token file holds; o's times; the pinned connection; the guard's unreadable subjects counted on
-// unreadable; and the omitted-source fault's hook, omit.
-func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter) scan.Config {
+// unreadable; each wake ENVOY_NOTIFICATIONS refuses counted on wakesRefused; and the
+// omitted-source fault's hook, omit.
+func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable, wakesRefused *metrics.Counter) scan.Config {
 	v := o.Settings
 	return scan.Config{
 		Partitions:             v.Partitions,
@@ -135,9 +143,21 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		Logger:            logger,
 		Pinned:            o.Pinned,
 		Unreadable:        unreadable,
+		WakesRefused:      wakesRefused,
 		Omit:              omit,
+		LagReadEvery:      o.LagReadEvery,
+		LagClock:          o.LagClock,
 	}
 }
+
+// PartitionLagSeries is the partition lag gauge: for each partition the replica owns, labelled
+// partition with listenerwire.PartitionToken, now less the stored time of the partition's oldest
+// owed source (scan.OwedRead.Lag).
+const PartitionLagSeries = "envoy_fanout_partition_lag_seconds"
+
+// WakesRefusedSeries counts each wake ENVOY_NOTIFICATIONS refuses, which the owner keeps in the
+// session's wake key and sends again (scan.Config.WakesRefused).
+const WakesRefusedSeries = "envoy_fanout_wakes_refused_total"
 
 // storeReadEvery is how long the service waits after a read of a store that failed before it
 // reads the store again, and storeReadTimeout bounds each read.
@@ -187,10 +207,22 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	registry := metrics.New()
 	unreadable := bus.RegisterUnreadableSubjects(registry)
 	store.RegisterUnreadableSeries(unreadable)
-	arm, err := scan.New(conn, opts.armConfig(js, logger, unreadable))
+	wakesRefused := registry.NewCounter(WakesRefusedSeries, "Wakes ENVOY_NOTIFICATIONS refused, for room, for no stream capturing the wake's lane, or for any other cause; the owner keeps each in the session's wake key and sends it again.")
+	wakesRefused.Declare()
+	arm, err := scan.New(conn, opts.armConfig(js, logger, unreadable, wakesRefused))
 	if err != nil {
 		return nil, err
 	}
+	registry.NewGaugeSetFunc(PartitionLagSeries, "Seconds from the stored time of the partition's oldest owed source of ENVOY_NOTIFICATIONS to now, one series for each partition the replica owns: 0 where nothing is owed, and no series until the owner's read of it answers.", func() []metrics.GaugeSample {
+		now := time.Now()
+		var samples []metrics.GaugeSample
+		for partition, read := range arm.OwedReads() {
+			if lag, ok := read.Lag(now); ok {
+				samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"partition", listenerwire.PartitionToken(partition)}}, FloatValue: lag.Seconds()})
+			}
+		}
+		return samples
+	})
 	s := &Service{
 		conn: conn, client: &bus.Client{Conn: conn}, pinned: opts.Pinned, settings: opts.Settings, log: logger, arm: arm,
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
@@ -407,3 +439,10 @@ func (s *Service) Owned() []uint32 { return s.arm.Owned() }
 // Counts are what the replica's owners counted since it started (scan.Arm.Counts), among them each
 // partition's most decided sources above its committed checkpoint at once, which Batch bounds.
 func (s *Service) Counts() scan.Counts { return s.arm.Counts() }
+
+// LastOwedRead is the last read of partition's oldest owed source by the replica's owner of it
+// (scan.Partition.LastOwedRead), and false where the replica does not run the partition or before
+// its owner's first answered read.
+func (s *Service) LastOwedRead(partition uint32) (scan.OwedRead, bool) {
+	return s.arm.LastOwedRead(partition)
+}

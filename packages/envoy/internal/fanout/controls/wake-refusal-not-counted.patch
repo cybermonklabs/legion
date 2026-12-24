@@ -1,0 +1,18 @@
+Control wake-refusal-not-counted of fanout-v-ops-replay: a wake ENVOY_NOTIFICATIONS refuses is kept
+and sent again but never counted in envoy_fanout_wakes_refused_total.
+It must fail TestAPrivateWakeWithNoCaptureIsRefusedAndCounted:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAPrivateWakeWithNoCaptureIsRefusedAndCounted$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/wake.go
++++ b/packages/envoy/internal/fanout/scan/wake.go
+@@ -152,9 +152,7 @@ func (p *Partition) sendWake(ctx context.Context, session, project string, kind
+ 	}
+ 	ack, err := p.client.StoreMessage(ctx, bus.Stream, bus.SubjectWrite{Subject: subject, Data: data}, bus.PublicationID(id))
+ 	if err != nil {
+-		if !errors.Is(err, bus.ErrUnacknowledged) {
+-			p.cfg.WakesRefused.Inc()
+-		}
++		// Control wake-refusal-not-counted: a refused wake is kept and sent again, never counted.
+ 		return err
+ 	}
+ 	if !ack.Duplicate {

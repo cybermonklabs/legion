@@ -37,7 +37,7 @@ func statePrefixes(partition uint32) []string {
 	if partition == listenerwire.RouterSlot {
 		return []string{RoutingPrefix}
 	}
-	return []string{ContextPrefix(partition), "authority." + listenerwire.PartitionToken(partition) + ".", noncePrefix(partition)}
+	return []string{ContextPrefix(partition), "authority." + listenerwire.PartitionToken(partition) + ".", noncePrefix(partition), WakePrefix(partition)}
 }
 
 func (c *Contender) startStateRead(ctx context.Context, opening *storedCheckpoint) {

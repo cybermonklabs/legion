@@ -14,6 +14,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/fanout/service",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
@@ -35,8 +36,10 @@ go_library(
 go_test(
     name = "service_test",
     srcs = [
+        "lag_live_test.go",
         "ops_live_test.go",
         "rig_live_test.go",
+        "wake_live_test.go",
     ],
     deadline = 600,  # keep
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
@@ -49,8 +52,11 @@ go_test(
     ],  # keep
     deps = [
         ":service",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/scan",
@@ -58,6 +64,9 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )

@@ -142,6 +142,8 @@ type Partition struct {
 	// owedAt when it reads again (readOwedIfDue).
 	owedRead atomic.Pointer[OwedRead]
 	owedAt   time.Time
+	wakes    map[string]listenerwire.FanoutWake
+	wakeAt   time.Time
 
 	stored               atomic.Uint64
 	refusedSenderNotices atomic.Uint64
@@ -194,6 +196,7 @@ type heldSource struct {
 // owed is a decided source and the copies and markers it owes, in order: stored of them are
 // stored. before is the core's state before it decided the source, kept where the source may have
 // changed it, which is the state as of the source before it; refusal is why its last store failed.
+// wakes are the wakes it owes once its copies are stored.
 type owed struct {
 	src      protocol.Source
 	writes   []protocol.Write
@@ -201,6 +204,7 @@ type owed struct {
 	backfill *store.Backfill
 	before   *snapshot
 	refusal  error
+	wakes    []protocol.Write
 }
 
 func (o *owed) settled() bool { return o.stored == len(o.writes) }
@@ -724,7 +728,7 @@ func (p *Partition) Start(ctx context.Context) error {
 	if err := p.CommitStep(ctx); err != nil {
 		return err
 	}
-	p.readOwedIfDue(ctx, p.clock.Now())
+	p.readOwedIfDue(ctx, p.lagClock().Now())
 	return nil
 }
 
@@ -1093,7 +1097,10 @@ func (p *Partition) Run(ctx context.Context) error {
 				}
 			}
 		case len(p.incoming) == 0:
-			wait := min(commitAt.Sub(p.clock.Now()), p.untilPass(), p.owedAt.Sub(p.clock.Now()))
+			wait := min(commitAt.Sub(p.clock.Now()), p.untilPass(), p.owedAt.Sub(p.lagClock().Now()))
+			if len(p.wakes) > 0 {
+				wait = min(wait, p.wakeAt.Sub(p.clock.Now()))
+			}
 			if len(p.queue) > 0 {
 				wait = min(wait, p.retryEvery())
 			}
@@ -1115,6 +1122,9 @@ func (p *Partition) Run(ctx context.Context) error {
 			return err
 		}
 		p.noteSettled()
+		if err := p.sendWakesIfDue(ctx, p.clock.Now()); err != nil {
+			return err
+		}
 		now := p.clock.Now()
 		interval := !now.Before(commitAt)
 		if interval {
@@ -1131,7 +1141,7 @@ func (p *Partition) Run(ctx context.Context) error {
 				p.log.Warn("the owner could not commit its checkpoint; it commits at its next interval or full window", "error", err)
 			}
 		}
-		p.readOwedIfDue(ctx, p.clock.Now())
+		p.readOwedIfDue(ctx, p.lagClock().Now())
 	}
 }
 
@@ -1542,13 +1552,17 @@ func (p *Partition) confirms(cls protocol.Classification, known *protocol.Contex
 	return applied
 }
 
-// owedOf is what result, src's, owes: its copies and markers, in order. A wake and a retirement
-// request are no part of this arm: the core's decision that one is owed is all it builds.
+// owedOf is what result, src's, owes: its copies and markers, in order, and the wakes it owes once
+// they are stored. A retirement request is no part of this arm: the core's decision that one is
+// owed is all it builds.
 func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *snapshot, backfill *store.Backfill) *owed {
 	o := &owed{src: src, before: before, backfill: backfill}
 	for _, w := range result.Writes {
-		if w.Kind == protocol.WriteCopy || w.Kind == protocol.WriteMarker {
+		switch w.Kind {
+		case protocol.WriteCopy, protocol.WriteMarker:
 			o.writes = append(o.writes, w)
+		case protocol.WriteWake:
+			o.wakes = append(o.wakes, w)
 		}
 	}
 	return o
@@ -1693,7 +1707,9 @@ func (p *Partition) drain(ctx context.Context) error {
 
 // store stores o's writes from the first unstored one, in order, until one fails: a refusal by the
 // stream, a full one among the causes, or any error but the owner's stop or ctx's end, leaves o
-// unsettled under its copy ids, to be stored again from retryAt.
+// unsettled under its copy ids, to be stored again from retryAt. Once every write is stored, it
+// sends the wakes o owes; a wake ENVOY_NOTIFICATIONS does not store is kept in its session's wake
+// key, which the state batch that passes o's source writes, and sent again on its own.
 func (p *Partition) store(ctx context.Context, o *owed) error {
 	for !o.settled() {
 		var err error
@@ -1718,7 +1734,7 @@ func (p *Partition) store(ctx context.Context, o *owed) error {
 		p.cleanUpFence(ctx)
 	}
 	o.refusal = nil
-	return nil
+	return p.wake(ctx, o)
 }
 
 // cleanUpFence starts, once the term's first copy is stored, the owner's delete of the

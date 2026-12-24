@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 )
@@ -179,4 +180,37 @@ func (p *Partition) lagReadEvery() time.Duration {
 		return p.cfg.LagReadEvery
 	}
 	return DefaultLagReadEvery
+}
+
+func (p *Partition) lagClock() clock.Clock {
+	if p.cfg.LagClock != nil {
+		return p.cfg.LagClock
+	}
+	return p.clock
+}
+
+// LastOwedRead is the owed read of partition by the arm's owner of it (Partition.LastOwedRead),
+// and false where the arm does not run the partition.
+func (a *Arm) LastOwedRead(partition uint32) (OwedRead, bool) {
+	a.mu.Lock()
+	p := a.owned[partition]
+	a.mu.Unlock()
+	if p == nil {
+		return OwedRead{}, false
+	}
+	return p.LastOwedRead()
+}
+
+// OwedReads is the published owed read of each partition the arm runs now that has read once, by
+// partition: a partition the arm no longer runs has none.
+func (a *Arm) OwedReads() map[uint32]OwedRead {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	reads := make(map[uint32]OwedRead, len(a.owned))
+	for partition, p := range a.owned {
+		if read := p.owedRead.Load(); read != nil {
+			reads[partition] = *read
+		}
+	}
+	return reads
 }

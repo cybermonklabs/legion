@@ -42,10 +42,11 @@ func authorityKey(partition uint32, project string) string {
 }
 
 // saved are the state keys of envoy_fanout as the owner last read or committed them: each
-// context's value, and each project's authority as encoded.
+// context's value, and each project's authority and each session's owed wakes as encoded.
 type saved struct {
 	contexts  map[protocol.ContextKey]listenerwire.FanoutContextState
 	authority map[string][]byte
+	wakes     map[string][]byte
 }
 
 // readState decodes the raw state snapshot the owner's acquisition joined: one witnessed
@@ -59,7 +60,7 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 		Presence:  map[string]time.Time{},
 		Authority: map[string]listenerwire.FanoutAuthorityState{},
 	}
-	kept := saved{contexts: map[protocol.ContextKey]listenerwire.FanoutContextState{}, authority: map[string][]byte{}}
+	kept := saved{contexts: map[protocol.ContextKey]listenerwire.FanoutContextState{}, authority: map[string][]byte{}, wakes: map[string][]byte{}}
 	if checkpoint != nil {
 		if checkpoint.LastPassSeq != nil {
 			// A checkpoint written before pass_control_stream_id was declared names no ENVOY_CONTROL
@@ -73,17 +74,19 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 			state.Cut = &protocol.Position{StreamID: checkpoint.CutStreamID, Seq: *checkpoint.CutSeq}
 		}
 	}
-	contextPrefix, authorityPrefix := store.ContextPrefix(p.partition), authorityKey(p.partition, "")
+	contextPrefix, authorityPrefix, wakePrefix := store.ContextPrefix(p.partition), authorityKey(p.partition, ""), store.WakePrefix(p.partition)
 	keys, err := p.owner.RecoveredState()
 	if err != nil {
 		return protocol.State{}, saved{}, err
 	}
-	contexts, authority := map[string][]byte{}, map[string][]byte{}
+	contexts, authority, wakeKeys := map[string][]byte{}, map[string][]byte{}, map[string][]byte{}
 	for key, data := range keys {
 		if name, ok := strings.CutPrefix(key, contextPrefix); ok {
 			contexts[name] = data
 		} else if name, ok := strings.CutPrefix(key, authorityPrefix); ok {
 			authority[name] = data
+		} else if strings.HasPrefix(key, wakePrefix) {
+			wakeKeys[key] = data
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(contexts)) {
@@ -118,16 +121,30 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 		state.Authority[project] = value
 		kept.authority[project] = encoded
 	}
+	owed := make(map[string]listenerwire.FanoutWake, len(wakeKeys))
+	for key, data := range wakeKeys {
+		value, err := listenerwire.DecodeFanout[listenerwire.FanoutWake](data)
+		if err != nil {
+			return protocol.State{}, saved{}, fmt.Errorf("scan: partition %d's wake key %s: %w", p.partition, key, err)
+		}
+		if key != store.WakeKey(p.partition, value.Session) {
+			return protocol.State{}, saved{}, fmt.Errorf("scan: partition %d's wake key %s holds the wakes of the session %s, whose key is %s", p.partition, key, value.Session, store.WakeKey(p.partition, value.Session))
+		}
+		owed[value.Session] = value
+		kept.wakes[value.Session] = data
+	}
+	p.wakes = owed
 	return state, kept, nil
 }
 
 // changes are the state keys a state batch carrying state writes, each with its encoded value, and
 // the keys as they stand once it commits: each context a head put in force whose state changed,
-// or whose presence or absence clock moved stateQuantum or more since it was written, and each
-// project whose authority changed.
+// or whose presence or absence clock moved stateQuantum or more since it was written, each
+// project whose authority changed, and each session whose owed wakes changed, with a nil value
+// where the session is owed none any more.
 func (p *Partition) changes(state protocol.State) (map[string][]byte, saved, error) {
 	changed := map[string][]byte{}
-	next := saved{contexts: maps.Clone(p.saved.contexts), authority: maps.Clone(p.saved.authority)}
+	next := saved{contexts: maps.Clone(p.saved.contexts), authority: maps.Clone(p.saved.authority), wakes: maps.Clone(p.saved.wakes)}
 	for key, st := range state.Contexts {
 		value, ok := store.ContextStateValue(st, state.Presence[key.Session])
 		if !ok {
@@ -157,6 +174,23 @@ func (p *Partition) changes(state protocol.State) (map[string][]byte, saved, err
 		}
 		changed[authorityKey(p.partition, project)] = encoded
 		next.authority[project] = encoded
+	}
+	for sid, value := range p.wakes {
+		encoded, err := listenerwire.EncodeFanout(value)
+		if err != nil {
+			return nil, saved{}, fmt.Errorf("scan: partition %d's wakes owed to %s: %w", p.partition, sid, err)
+		}
+		if bytes.Equal(next.wakes[sid], encoded) {
+			continue
+		}
+		changed[store.WakeKey(p.partition, sid)] = encoded
+		next.wakes[sid] = encoded
+	}
+	for sid := range next.wakes {
+		if _, ok := p.wakes[sid]; !ok {
+			changed[store.WakeKey(p.partition, sid)] = nil
+			delete(next.wakes, sid)
+		}
 	}
 	return changed, next, nil
 }

@@ -138,9 +138,10 @@ func (p *Partition) TakeRetentionGap(ctx context.Context, after uint64) (bool, e
 // a writer hold came with a restore (RecoverAfterHold); partition 0's pass where it is due; a read
 // again for the source the core holds; each handed source in turn while the core holds none and
 // fewer than Config.Batch decided sources sit above the committed checkpoint, each decided as
-// CopyStep decides the source it takes; the stores the queue owes, as drain says; and the read of
-// its oldest owed source where LagReadEvery has passed (ReadOwedNow). It neither moves the
-// checkpoint nor acknowledges anything.
+// CopyStep decides the source it takes; the stores the queue owes, as drain says; the owed wakes
+// ENVOY_NOTIFICATIONS did not store, where Config.RetryEvery has passed since it last sent them; and
+// the read of its oldest owed source where LagReadEvery has passed on the lag read's clock
+// (Config.LagClock, ReadOwedNow). It neither moves the checkpoint nor acknowledges anything.
 func (p *Partition) Turn(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
@@ -170,7 +171,10 @@ func (p *Partition) Turn(ctx context.Context) error {
 		return err
 	}
 	p.noteSettled()
-	p.readOwedIfDue(ctx, p.clock.Now())
+	if err := p.sendWakesIfDue(ctx, p.clock.Now()); err != nil {
+		return err
+	}
+	p.readOwedIfDue(ctx, p.lagClock().Now())
 	return nil
 }
 

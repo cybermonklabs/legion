@@ -246,8 +246,9 @@ const maxBatchMessages = 1000
 
 // Advance records the owner's progress: checkpoint, the partition's checkpoint as of the last
 // source every copy of which is stored, and state, the keys of envoy_fanout that progress changed,
-// each with its new value, a context's state (context.<partition>.<sid>.<ctx>) or a project's authority
-// (authority.<partition>.<project>), never the owner key nor a checkpoint. The next state batch
+// each with its new value, a context's state (context.<partition>.<sid>.<ctx>), a project's authority
+// (authority.<partition>.<project>) or the wakes owed to a session (WakeKey), never the owner key nor a
+// checkpoint; a nil value purges its key, as a wake key is once it holds no wake. The next state batch
 // (Checkpoint) writes them all, with the checkpoint, in one batch; a later Advance of a key
 // replaces its value there. A checkpoint never goes back: under the identity of ENVOY_NOTIFICATIONS
 // the owner's last checkpoint names, never below its sequence; under another identity, never below
@@ -416,7 +417,11 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	}
 	entries := make([]batchEntry, 0, len(o.pending.state)+1)
 	for _, key := range slices.Sorted(maps.Keys(o.pending.state)) {
-		entries = append(entries, batchEntry{key: key, value: o.pending.state[key]})
+		if value := o.pending.state[key]; value != nil {
+			entries = append(entries, batchEntry{key: key, value: value})
+		} else {
+			entries = append(entries, batchEntry{key: key, purgeTTL: wakeMarkerTTL})
+		}
 	}
 	entries = append(entries, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
 	if err := o.commitOwnedLocked(ctx, "commit the checkpoint", entries); err != nil {

@@ -339,8 +339,16 @@ func LivenessKey(partition uint32) string { return listenerwire.PartitionToken(p
 // so the key's length does not grow with the session id's.
 func WakeKey(partition uint32, sid string) string {
 	sum := sha256.Sum256([]byte(sid))
-	return "wake." + listenerwire.PartitionToken(partition) + "." + hex.EncodeToString(sum[:])
+	return WakePrefix(partition) + hex.EncodeToString(sum[:])
 }
+
+// WakePrefix is the start of each of partition's wake keys (WakeKey), which an owner's takeover
+// reads with the partition's other state keys.
+func WakePrefix(partition uint32) string {
+	return "wake." + listenerwire.PartitionToken(partition) + "."
+}
+
+const wakeMarkerTTL = time.Second
 
 // slotName is partition as a message names it.
 func slotName(partition uint32) string {

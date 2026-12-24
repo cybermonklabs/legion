@@ -136,7 +136,15 @@ type replica struct {
 // connections.
 func (w *world) start(t *testing.T, member int, opts service.Options) *replica {
 	t.Helper()
+	return w.startWith(t, member, opts, nil)
+}
+
+func (w *world) startWith(t *testing.T, member int, opts service.Options, before func(*testnats.Proxy)) *replica {
+	t.Helper()
 	conn, proxy := w.rig.DialStorage(t, member)
+	if before != nil {
+		before(proxy)
+	}
 	opts.Pinned = w.rig.KeepPinned(t, proxy.URL())
 	s, err := service.Run(conn, opts)
 	if err != nil {
@@ -178,6 +186,20 @@ func (r *replica) read(t *testing.T, path string) (int, listenerwire.Health) {
 type answer struct {
 	Healthz, Readyz int
 	Health          listenerwire.Health
+}
+
+func (r *replica) metrics(t *testing.T) string {
+	t.Helper()
+	resp, err := http.Get(r.health.URL + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics of %s: %v", r.holder, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("/metrics of %s answered %d: %v", r.holder, resp.StatusCode, err)
+	}
+	return string(body)
 }
 
 // both reads /healthz, then /readyz, and answers both codes with /readyz's body.

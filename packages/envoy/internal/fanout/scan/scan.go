@@ -213,6 +213,10 @@ type Config struct {
 	// Unreadable is each owner's store.Config.Unreadable, the replica's
 	// envoy_unreadable_subject_total, which the guard's reads count on; nil counts nothing.
 	Unreadable *metrics.Counter
+	// WakesRefused is the replica's envoy_fanout_wakes_refused_total, which counts each wake
+	// ENVOY_NOTIFICATIONS refuses: for room, for no stream capturing its lane, or for any other
+	// cause; nil counts nothing.
+	WakesRefused *metrics.Counter
 	// BeforePull, which only a test sets, runs before each pull of an owner's durable, which goes
 	// out once it answers nil: a test holds the owner's pulls back with it.
 	BeforePull func(ctx context.Context) error
@@ -222,8 +226,11 @@ type Config struct {
 	// MarksHooks, which only a test sets, are each owner's test seams of its reads (MarksHooks).
 	MarksHooks MarksHooks
 	// LagReadEvery is how often each owner reads its partition's oldest owed source again after its
-	// acquisition (Partition.ReadOwedNow), 0 for DefaultLagReadEvery.
+	// acquisition (Partition.ReadOwedNow), 0 for DefaultLagReadEvery, on LagClock.
 	LagReadEvery time.Duration
+	// LagClock is the clock the timer of each owner's lag read runs on, which a test moves by hand;
+	// nil is Clock.
+	LagClock clock.Clock
 	// OnDecided, which only the benchmark's program and tests set, takes each source an owner's
 	// core decides, on the owner's goroutine, so it returns at once; nil takes none.
 	OnDecided func(Decision)
