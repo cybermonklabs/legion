@@ -25,12 +25,14 @@
 # which fetches the history and tags the checkout lacks and takes an entry of DISPATCH_BUILD_CACHE
 # where one holds the commit. Last it runs
 #   go test -tags twobuild -v -count=1 -timeout 1800s -run '<test pattern>' ./cmd/dispatch
-# from packages/envoy, with DISPATCH_PREVIOUS_BUILD naming that build and
-# DISPATCH_TWOBUILD_READ_BACK_RESTORE and DISPATCH_VERSION_PASS_FLOOR_BUILD unset, so neither
-# skips the read-back's restore nor replaces that build. It keeps go test's whole output in a file
-# it names, and fails unless go test passed, each test the pattern names printed its --- PASS line,
-# the read-back test's restore subtest and its control printed theirs where the pattern names that
-# test, and no --- SKIP line appears.
+# from packages/envoy, with DISPATCH_PREVIOUS_BUILD naming that build and with
+# DISPATCH_TWOBUILD_READ_BACK_RESTORE, DISPATCH_VERSION_PASS_FLOOR_BUILD, DISPATCH_CURRENT_COMMIT,
+# DISPATCH_CURRENT_CLI, ENVOY_TEST_BINARIES, ENVOY_TEST_GO_OVERLAY, TEST_SRCDIR, TEST_WORKSPACE,
+# TEST_TARGET, LEGION_TEST_CHECKOUT and GOFLAGS unset, so the caller's environment neither skips a
+# subtest nor puts another build, binary or source in place of this checkout's and <commit>'s. It
+# keeps go test's whole output in a file it names, and fails unless go test passed, each test the
+# pattern names printed its --- PASS line, the read-back test's restore subtest and its control
+# printed theirs where the pattern names that test, and no --- SKIP line appears.
 set -euo pipefail
 
 usage() {
@@ -130,7 +132,9 @@ note "go test's whole output goes to $log"
 export DISPATCH_TEST_DATABASE_URL=$dsn
 status=0
 (cd "$root/packages/envoy" &&
-  unset DISPATCH_TWOBUILD_READ_BACK_RESTORE DISPATCH_VERSION_PASS_FLOOR_BUILD &&
+  unset DISPATCH_TWOBUILD_READ_BACK_RESTORE DISPATCH_VERSION_PASS_FLOOR_BUILD DISPATCH_CURRENT_COMMIT \
+    DISPATCH_CURRENT_CLI ENVOY_TEST_BINARIES ENVOY_TEST_GO_OVERLAY TEST_SRCDIR TEST_WORKSPACE TEST_TARGET \
+    LEGION_TEST_CHECKOUT GOFLAGS &&
   DISPATCH_PREVIOUS_BUILD=$build go test -tags twobuild -v -count=1 -timeout 1800s -run "$pattern" ./cmd/dispatch) 2>&1 |
   tee "$log" || status=$?
 
