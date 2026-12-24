@@ -255,7 +255,7 @@ func anotherTaskAdminRefollow(t *testing.T) {
 }
 
 func anotherTaskRepairError(t *testing.T) {
-	r := newAnotherTaskRow(t, "repair_error", causeRigConfig{}, causeRigConfig{}, "notifications.team.another")
+	r := newAnotherTaskRow(t, "repair_error", heldPullConfig(), causeRigConfig{}, "notifications.team.another")
 	r.holdBetweenPulls(t, r.s)
 	consumers := r.b.deps.consumers.consumers
 	var faulted atomic.Int32
@@ -276,7 +276,7 @@ func anotherTaskRepairError(t *testing.T) {
 }
 
 func anotherTaskRepairUnanswered(t *testing.T) {
-	c := newHeartbeatCase(t, causeRigConfig{})
+	c := newHeartbeatCase(t, heldPullConfig())
 	s := newCauseSession(t, "another_repair_lost", "notifications.team.another")
 	relay := testnats.StartUnansweredRelayOn(t, c.url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+s.consumer)
 	c.keep(t, s)

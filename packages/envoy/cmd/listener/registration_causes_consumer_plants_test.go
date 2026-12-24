@@ -135,7 +135,7 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 }
 
 func plantConsumerMissingOffRelay(t *testing.T) {
-	c := newCauseCase(t, causeRigConfig{})
+	c := newCauseCase(t, heldPullConfig())
 	s := newCauseSession(t, "missing-off-relay", "notifications.team.causes")
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
@@ -244,7 +244,7 @@ func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *c
 }
 
 func plantConsumerDeletedAndCreated(t *testing.T) {
-	c := newCauseCase(t, causeRigConfig{})
+	c := newCauseCase(t, heldPullConfig())
 	s := newCauseSession(t, "deleted-created", "notifications.team.causes")
 	c.keep(t, s)
 	standIn := startSessionStandIn(t, c.url, s.id, answerDone)
@@ -321,7 +321,7 @@ func plantConsumerUnconfirmed(t *testing.T) {
 }
 
 func plantDeleteRepairUnanswered(t *testing.T) {
-	c := newCauseCase(t, causeRigConfig{})
+	c := newCauseCase(t, heldPullConfig())
 	s := newCauseSession(t, "repair-unanswered", "notifications.team.causes")
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
@@ -344,7 +344,7 @@ func plantDeleteRepairUnanswered(t *testing.T) {
 }
 
 func plantDeleteRepairReadFailed(t *testing.T) {
-	c := newCauseCase(t, causeRigConfig{})
+	c := newCauseCase(t, heldPullConfig())
 	s := newCauseSession(t, "repair-read", "notifications.team.causes")
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
