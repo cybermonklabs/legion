@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -33,7 +34,7 @@ func dispatchLog(t *testing.T, handler http.Handler) []model.Event {
 	return decodeBody[[]model.Event](t, response)
 }
 
-func publishDispatchEvent(t *testing.T, eventStore *telemetrytest.Store, event model.Event, standIn bool) {
+func publishDispatchEvent(t *testing.T, eventStore *telemetrytest.Store, event model.Event, standIn bool) uint64 {
 	t.Helper()
 	item, subjects, err := outbox.Envelope(event, "")
 	if err != nil {
@@ -57,11 +58,15 @@ func publishDispatchEvent(t *testing.T, eventStore *telemetrytest.Store, event m
 	if err != nil {
 		t.Fatal(err)
 	}
+	var sequence uint64
 	for _, subject := range subjects {
-		if _, err := eventStore.JS.Publish(subject, data); err != nil {
+		ack, err := eventStore.JS.Publish(subject, data)
+		if err != nil {
 			t.Fatalf("publish event %d on %s: %v", event.ID, subject, err)
 		}
+		sequence = max(sequence, ack.Sequence)
 	}
+	return sequence
 }
 
 func documentVersionEvent(t *testing.T, events []model.Event, artifactID string, number int) model.Event {
@@ -77,10 +82,17 @@ func documentVersionEvent(t *testing.T, events []model.Event, artifactID string,
 	return model.Event{}
 }
 
-func awaitStandInOnTheBus(t *testing.T, eventStore *telemetrytest.Store, event model.Event) {
+func awaitStandInStored(t *testing.T, eventStore *telemetrytest.Store, event model.Event, sequence uint64) {
 	t.Helper()
-	read := fmt.Sprintf("SELECT count() FROM events.bus WHERE JSONExtractString(body, 'source_event_id') = '%d' AND position(body, 'payload_omitted') > 0", event.ID)
-	testwait.Until(t, fmt.Sprintf("the stand-in of event %d to reach events.bus", event.ID), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the reader to acknowledge stream message %d, the stand-in of event %d, once its insert and every view under it returned", sequence, event.ID), func() (string, bool) {
+		info, err := eventStore.JS.ConsumerInfo(testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable)
+		if err != nil {
+			t.Fatalf("read the reader's durable: %v", err)
+		}
+		return fmt.Sprintf("acknowledged to stream message %d", info.AckFloor.Stream), info.AckFloor.Stream >= sequence
+	})
+	read := fmt.Sprintf("SELECT count() FROM events.dispatch_events WHERE event_id = %d AND JSONExtractBool(payload, 'payload_omitted')", event.ID)
+	testwait.Until(t, fmt.Sprintf("the stand-in of event %d to reach events.dispatch_events", event.ID), func() (string, bool) {
 		got := eventStore.Query(t, telemetrytest.Admin, read)
 		return got, got != "0"
 	})
@@ -124,8 +136,7 @@ func TestADocumentsBodyAtEachVersionReadsFromTheStore(t *testing.T) {
 	events := dispatchLog(t, handler)
 	third := documentVersionEvent(t, events, documents["PUB"], 3)
 	fourth := documentVersionEvent(t, events, documents["PUB"], 4)
-	publishDispatchEvent(t, eventStore, third, true)
-	awaitStandInOnTheBus(t, eventStore, third)
+	awaitStandInStored(t, eventStore, third, publishDispatchEvent(t, eventStore, third, true))
 	for _, event := range events {
 		publishDispatchEvent(t, eventStore, event, false)
 	}
@@ -147,8 +158,7 @@ func TestADocumentsBodyAtEachVersionReadsFromTheStore(t *testing.T) {
 	if got := eventStore.Query(t, telemetrytest.Reader, "SELECT body FROM events.artifact_versions_public WHERE artifact_id = '"+documents["PUB"]+"' AND version = 4"); !strings.Contains(got, `kind=\"warning\"`) && !strings.Contains(got, `kind="warning"`) {
 		t.Errorf("control: the stored body of version 4 is %q, want the callout of kind warning", got)
 	}
-	publishDispatchEvent(t, eventStore, fourth, true)
-	awaitStandInOnTheBus(t, eventStore, fourth)
+	awaitStandInStored(t, eventStore, fourth, publishDispatchEvent(t, eventStore, fourth, true))
 	for _, table := range []string{"dispatch_events", "artifact_version_rows"} {
 		if err := eventStore.Client(telemetrytest.Admin).Exec(t.Context(), "OPTIMIZE TABLE events."+table+" FINAL"); err != nil {
 			t.Fatalf("merge events.%s: %v", table, err)
