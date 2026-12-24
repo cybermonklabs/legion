@@ -82,6 +82,9 @@ function characters(text: string): number {
 
 async function json<T>(input: GoalContextInput, path: string, schema: z.ZodType<T>): Promise<T> {
   const value = await input.dispatch.readRoute(path);
+  if (value.status < 200 || value.status > 299) {
+    throw new Error(`Dispatch answered HTTP ${value.status} for ${path}`);
+  }
   if (!("payload" in value)) throw new Error(`Dispatch did not return JSON for ${path}`);
   const parsed = schema.safeParse(value.payload);
   if (!parsed.success) throw new Error(`Dispatch returned an unexpected shape for ${path}`);

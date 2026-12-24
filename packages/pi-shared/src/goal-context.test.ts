@@ -135,7 +135,7 @@ function fixture({ defaultTask = false, taskCount = 300, requirementCount = 60 }
       readRoute: async (path) => {
         calls.push(path);
         if (!docs.has(path)) throw new Error(`Unexpected Dispatch route: ${path}`);
-        return { payload: docs.get(path) };
+        return { status: 200, payload: docs.get(path) };
       },
     },
   };

@@ -145,6 +145,7 @@ if (control === "newest-spec" || control === "default-unlinks") {
       if (control === "newest-spec" && path === specReviews) {
         const reviews = z.array(z.unknown()).parse(answer.payload);
         return {
+          status: answer.status,
           payload: [
             {
               version: latest.number,
@@ -159,6 +160,7 @@ if (control === "newest-spec" || control === "default-unlinks") {
       if (control === "default-unlinks" && path === childPlanRoute) {
         const version = doc.parse(answer.payload);
         return {
+          status: answer.status,
           payload: {
             ...version,
             blocks: version.blocks.map((block) => ({

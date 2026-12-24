@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	plandomain "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -280,17 +279,15 @@ func (r *goalContextRecovery) seed() {
 		}, phase.Admitted); err != nil {
 			return err
 		}
-		if _, err := r.records.RecordDesignApproval(ctx, tx, r.root, r.spec, record.DesignStepSpec, 1, record.EventMark{}); err != nil {
-			return err
-		}
-		if err := r.records.RecordWorkStart(ctx, tx, r.root, 1, record.WorkStart{At: now, Generation: 1}); err != nil {
+		approved := 1
+		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root, Step: record.DesignStepSpec, ArtifactID: r.spec,
+			LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{At: now}, EverOpened: true}); err != nil {
 			return err
 		}
 		version := record.PlanVersion{Issue: r.root, Generation: 1, Version: 1, ArtifactID: r.plan,
 			Source: record.PlanSourceOwner, GivenBy: r.token, GivenAt: now, Added: []string{recoveryPlanTask}}
 		tasks := []record.PlanTask{{Issue: r.root, Generation: 1, Task: recoveryPlanTask, PlanVersion: 1,
-			BlockText: recoveryPlanTextV1, State: record.TaskWaiting,
-			Requirements: []plandomain.RequirementRef{{Issue: r.root, Block: "r-retention"}}}}
+			BlockText: recoveryPlanTextV1, State: record.TaskWaiting}}
 		roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 		steps := make([]record.PlanStep, 0, len(roles))
 		for i, role := range roles {

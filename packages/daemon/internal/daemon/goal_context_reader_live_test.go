@@ -266,19 +266,14 @@ func readerHistory(r *ownerStepsRig, planned, defaults readerTree, now time.Time
 	var workers []supervise.Claim
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, tree := range []readerTree{planned, defaults} {
-			c := r.workerOf(tree.root, claim.RoleArchitect)
 			opened := now.Add(-82 * time.Hour)
-			if err := r.records.RecordWorkStart(ctx, tx, tree.root, 1, record.WorkStart{
-				At: opened, Generation: 1, Claim: c.token, Session: c.session,
-			}); err != nil {
-				return err
-			}
 			approved := 3
 			if tree.rootPlan == "" {
 				approved = 2
 			}
-			if _, err := r.records.RecordDesignApproval(ctx, tx, tree.root, tree.spec, record.DesignStepSpec,
-				approved, record.EventMark{At: opened}); err != nil {
+			if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: tree.root, Step: record.DesignStepSpec,
+				ArtifactID: tree.spec, LatestVersion: approved, ApprovedVersion: &approved,
+				ApprovedMark: record.EventMark{At: opened}, EverOpened: true}); err != nil {
 				return err
 			}
 			if err := r.records.PutGoalCheck(ctx, tx, record.GoalCheck{Issue: tree.root, Opening: tree.root,
