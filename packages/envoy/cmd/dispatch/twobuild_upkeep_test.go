@@ -477,6 +477,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	prepareUpkeepProjectWithoutGate(t, older)
 	x := createUpkeepIssue(t, older, "X, held by the release before's scanner, "+heldUpkeepWord)
 	olderModel.awaitHeld(t, "the release before's scanner to call the model for "+x.Key, x.Title)
+	diagMilestone(t, db, "the release before holds X")
 
 	var instance string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select instance::text from `+releaseBeforeProcesses).Scan(&instance))
@@ -487,6 +488,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 		delete from server_processes where instance = `+store.QuoteLiteral(instance)+`::uuid`)
 	ageOutEarlierUpkeep(t, db)
 	waitForUpkeepGate(t, db, true)
+	diagMilestone(t, db, "the gate is on")
 
 	y := createUpkeepIssue(t, heads[0].process, "Y, the head's own batch, "+heldUpkeepWord)
 	var first, second *upkeepHead
@@ -514,6 +516,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	upkeepWaitFor(t, db, "the second head process to take the hold over", `select exists (select from duty_holds
 		where name = $1 and holder <> $2::uuid and expires_at > clock_timestamp())`, embedqueue.HoldName, former)
 	second.model.awaitHeld(t, "the second head process's batch to call the model for "+y.Key, y.Title)
+	diagMilestone(t, db, "the second head holds Y")
 
 	var releases []upkeepRelease
 	release := func(m *heldModel, whose string) time.Time {
@@ -1290,6 +1293,22 @@ func recordUpkeepStores(t *testing.T, db *store.Store) {
 			end if; return null; end $$;
 		create trigger test_record_upkeep_store after insert or update on embeddings
 		for each row execute function test_record_upkeep_store()`)
+	upkeepExec(t, db, `create table test_upkeep_history (seq bigserial, tbl text, op text, kind text, id text,
+			by text not null default coalesce(nullif(current_setting('`+upkeepProcessSetting+`', true), ''), 'the release before'),
+			at timestamptz not null default clock_timestamp(), due timestamptz, stored boolean, hash text, model text,
+			xid text not null default pg_current_xact_id()::text);
+		create function test_record_upkeep_history() returns trigger language plpgsql as $$ declare r record; begin
+			if tg_op = 'DELETE' then r := old; else r := new; end if;
+			if tg_table_name = 'embeddings' then
+				insert into test_upkeep_history (tbl, op, kind, id, due, stored, hash, model) values ('vector', tg_op, r.kind, r.id,
+					r.next_attempt_at, r.embedding is not null and r.embedded_hash = r.content_hash, left(r.content_hash, 8), r.model);
+			else
+				insert into test_upkeep_history (tbl, op, kind, id, due, hash) values ('queue', tg_op, r.kind, r.id, r.next_attempt_at, left(r.content_hash, 8));
+			end if; return null; end $$;
+		create trigger test_record_upkeep_history after insert or update or delete on embeddings
+		for each row execute function test_record_upkeep_history();
+		create trigger test_record_upkeep_queue_history after insert or update or delete on embedding_queue
+		for each row execute function test_record_upkeep_history()`)
 }
 
 type upkeepRelease struct {
@@ -1330,6 +1349,13 @@ func requireEachUpkeepItemStoredOnce(t *testing.T, db *store.Store, releases []u
 			t.Errorf("%s %s is queued (%t) or holds no vector of its current text once the work drained; its stores: [%s]", kind, id, queued, strings.Join(its, "; "))
 		case len(its) != 1:
 			t.Errorf("%s %s was stored %d times, want once: %s", kind, id, len(its), strings.Join(its, "; "))
+			history, err := db.Pool.Query(t.Context(), `select format('%s %s %s by %s at %s due %s stored %s hash %s model %s xid %s',
+				seq, tbl, op, by, to_char(at, 'HH24:MI:SS.MS'), to_char(due, 'HH24:MI:SS.MS'), stored, hash, model, xid)
+				from test_upkeep_history where kind = $1 and id = $2 order by seq`, kind, id)
+			upkeepRequire(t, err)
+			lines, err := pgx.CollectRows(history, pgx.RowTo[string])
+			upkeepRequire(t, err)
+			t.Errorf("DIAG history of %s %s:\n%s", kind, id, strings.Join(lines, "\n"))
 		}
 		return nil
 	})
@@ -1402,4 +1428,11 @@ func requireBooting(t *testing.T, process *dispatchProcess) {
 		t.Fatalf("Dispatch exited during its boot. %s", process.exitCause())
 	default:
 	}
+}
+
+func diagMilestone(t *testing.T, db *store.Store, what string) {
+	t.Helper()
+	var at string
+	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select to_char(clock_timestamp(), 'HH24:MI:SS.MS')`).Scan(&at))
+	t.Logf("DIAG milestone %s at %s", what, at)
 }
