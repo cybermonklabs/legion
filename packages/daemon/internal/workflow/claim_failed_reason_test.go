@@ -254,8 +254,8 @@ func TestAWorkerDiedNamesNoDeathItsClaimDidNotFailOf(t *testing.T) {
 			want := strconv.Quote(sentence)
 			if tc.cause != "" {
 				want = ""
-				if failure := notices[0].Failure; failure == nil || failure.Cause != string(tc.cause) || failure.Detail != sentence {
-					t.Fatalf("worker-died failure = %+v, want its cause and the supervisor's sentence", failure)
+				if failure := notices[0].Failure; failure == nil || failure.Cause != string(tc.cause) || failure.Detail != sentence || failure.Death != evictedDeath(tc.role) {
+					t.Fatalf("worker-died failure = %+v, want its cause, the supervisor's sentence and the claim's last death, which the reason leaves out", failure)
 				}
 			} else if notices[0].Failure != nil {
 				t.Fatalf("an unrecorded cause has an unexpected failure record: %+v", notices[0].Failure)

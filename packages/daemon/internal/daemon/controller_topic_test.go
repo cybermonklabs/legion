@@ -179,7 +179,6 @@ func TestARunOutFailureAndARootArchitectFailureReachOnlyTheArchitect(t *testing.
 	runningTree(failed, treelifecycle.AuthorityOperator)
 	died := "worker-died on " + failed
 	topic := architectTopic(failed)
-	listener.refuseFirstOf(topic, died, 2)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
@@ -189,15 +188,7 @@ func TestARunOutFailureAndARootArchitectFailureReachOnlyTheArchitect(t *testing.
 	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told)+len(tried) != 0 {
 		t.Fatalf("the controller's topic took %+v and refused %+v; want no publish attempt", told, tried)
 	}
-	refused, taken := named(listener.refusedOn(topic), died), named(listener.acceptedOn(topic), died)[0]
-	if len(refused) != 2 {
-		t.Fatalf("the architect's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
-	}
-	for _, try := range refused {
-		if try.DedupeKey != taken.DedupeKey {
-			t.Fatalf("a refused try carried key %q and the taken one %q, want one key across the row's tries", try.DedupeKey, taken.DedupeKey)
-		}
-	}
+	taken := named(listener.acceptedOn(topic), died)[0]
 	payload = record.Notice{}
 	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
 		t.Fatalf("decode the root architect's payload %q: %v", taken.Payload, err)

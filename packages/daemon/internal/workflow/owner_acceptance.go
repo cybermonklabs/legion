@@ -245,7 +245,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if stoppedAtAcceptance(s) {
 		return ownerStopped, nil
 	}
-	if _, ok := ownersAcceptance(s); !ok {
+	if _, ok := ownersAcceptance(s); !ok && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return ownerElsewhere, nil
 	}
 	owner, err := record.OwnerClaim(issue)
@@ -266,7 +266,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return ownerLeft, err
 	}
-	e.logOnCommit(ctx, "workflow: the owner of an acceptance whose claim failed starts again", "issue", issue.Key, "tree", issue.Tree)
+	e.logOnCommit(ctx, "workflow: the owner whose claim failed starts again", "issue", issue.Key, "tree", issue.Tree)
 	return ownerRestarted, nil
 }
 

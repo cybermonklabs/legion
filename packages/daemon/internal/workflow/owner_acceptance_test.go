@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -335,12 +336,10 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 			starts[0].Phase != "" || starts[0].Task != "" || starts[0].FreshSession {
 			t.Fatalf("failure %d queued the architect starts %+v, want the one plain start of %s's architect", n, starts, root.Key)
 		}
-		died := noticesOf(t, pool, root.Key, "worker-died")
-		if len(died) != 1 || died[0].Role != claim.RoleArchitect || strings.Contains(died[0].Reason, "park") {
-			t.Fatalf("failure %d told the worker-died notices %+v, want one to the architect that asks for no escalation", n, died)
-		}
-		if got := died[0].Failure; got == nil || got.Cause != "died" || got.Detail != "the launch failed" {
-			t.Fatalf("failure %d carried %+v, want the structured launch failure", n, got)
+		want := []record.Notice{{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
+			Failure: &record.NoticeFailure{Cause: "died", Detail: "the launch failed"}}}
+		if died := noticesOf(t, pool, root.Key, "worker-died"); !reflect.DeepEqual(died, want) {
+			t.Fatalf("failure %d told the worker-died notices %+v, want %+v alone", n, died, want)
 		}
 		if copies := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1
 			and kind = 'controller_notice' and payload->>'kind' = 'worker-died'`, root.Key); len(copies) != 0 {
