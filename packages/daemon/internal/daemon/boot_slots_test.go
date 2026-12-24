@@ -186,7 +186,7 @@ const workerEventsFenceMigration = 20261223023410
 
 const flowRunsMigration = 20261223063823
 
-const daemonTaskWritesRemovedMigration = "20261223110655_daemon_task_writes_removed.up.sql"
+const bootFixtureLastMigration = 20261223125516
 
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
@@ -207,12 +207,12 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	cut := slices.IndexFunc(all, func(migration migrations.Migration) bool {
-		return migration.Name == daemonTaskWritesRemovedMigration
+		return migration.Version == bootFixtureLastMigration
 	})
 	if cut < 0 {
-		t.Fatalf("no embedded migration is named %s", daemonTaskWritesRemovedMigration)
+		t.Fatalf("no embedded migration has version %d", bootFixtureLastMigration)
 	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut], func(migration migrations.Migration) bool {
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
 		switch migration.Version {
 		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration:
 			return true

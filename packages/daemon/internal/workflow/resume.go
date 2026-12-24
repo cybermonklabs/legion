@@ -30,9 +30,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.stopLostRoles(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
-		return intake.Result{}, err
-	}
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
@@ -73,7 +70,7 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 func (e *Engine) recoverLegacyJoinWaits(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
 	var candidates []string
 	for _, issue := range owners.issues {
-		if issue.Project != e.cfg.Project || !record.InWorkflow(issue) || record.HeldFor(issue, record.HoldPlanSinks) {
+		if issue.Project != e.cfg.Project || !record.InWorkflow(issue) {
 			continue
 		}
 		if _, runs := owners.running[issue.Tree]; runs {
@@ -96,7 +93,7 @@ func (e *Engine) recoverLegacyJoinWaits(ctx context.Context, tx pgx.Tx, owners p
 		if slices.Contains(written, key) || slices.Contains(ended, key) || runs.handsOff(key) {
 			continue
 		}
-		if err := pastTheSinksHold(e.coreEvents.Settle(ctx, tx, key, "settle:"+key)); err != nil {
+		if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {
 			return err
 		}
 	}
@@ -110,9 +107,6 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 	}
 	for _, issue := range issues {
 		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
-			continue
-		}
-		if record.HeldFor(issue, record.HoldPlanSinks) {
 			continue
 		}
 		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {

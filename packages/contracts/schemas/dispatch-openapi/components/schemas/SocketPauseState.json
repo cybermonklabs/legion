@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "parked": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "parked"
+  ],
+  "type": "object"
+}

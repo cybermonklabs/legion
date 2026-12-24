@@ -251,7 +251,7 @@ func startTimedHandoff(t *testing.T, handler http.Handler, issue string) <-chan 
 
 func startSettlingProcess(t *testing.T, rig *checkStatesRig, caller string) http.Handler {
 	t.Helper()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: rig.database, ciRecords: rig.ci.reader})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: rig.database})
 	served.checkStatesSchedule = checkStatesProduction
 	leases, err := rig.callers.For(caller)
 	if err != nil {

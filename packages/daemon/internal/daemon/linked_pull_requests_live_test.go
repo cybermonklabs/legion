@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -24,15 +26,43 @@ const (
 	pullRequestRekeyMigration      = 20261204192929
 	nextChangeFollowsRepoMigration = 20261206031656
 	dropOutboxKindsMigration       = 20261207062440
-	retiredMergeRowsMigration      = 20261223090502
 )
 
 func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	t.Helper()
-	migrateBeforeDaemonTaskWritesRemoval(t, st,
-		pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
-		legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-		ownerPlanSelectionMigration, attestationBlockIdentityStamp, retiredMergeRowsMigration)
+	ctx := context.Background()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	widened := false
+	for _, migration := range all {
+		if migration.Version > workerEventsFenceMigration {
+			continue
+		}
+		switch migration.Version {
+		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
+			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
+			ownerPlanSelectionMigration, attestationBlockIdentityStamp, treeFenceMigration, sharedReturnReportsFenceMigration,
+			blockerMergeReadsMigration, workerEventsFenceMigration:
+			continue
+		}
+		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				return err
+			}
+			if migration.Version > math.MaxInt32 && !widened {
+				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
+					return err
+				}
+				widened = true
+			}
+			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
+			return err
+		}); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
 }
 
 func (r *stepRecordsRig) linkInDispatch(number int, more map[string]any) createdIssue {
