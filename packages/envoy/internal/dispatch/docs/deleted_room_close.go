@@ -9,6 +9,32 @@ func (s *Service) closeDeletedRoomSockets(room string) {
 	s.awaitClosedSockets(room, instance)
 }
 
+func (s *Service) keepOpenFlagSockets(instance *roomInstance) bool {
+	if !s.safeDeleteHooks.CountCheckOpenFlagOnly() || instance == nil {
+		return false
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	if instance.delivery.deleted || instance.delivery.failure != nil || instance.cursor.droppedRefusal() {
+		return false
+	}
+	keep := false
+	for admission := range instance.delivery.sockets {
+		if admission.skipDeleteCount() {
+			keep = true
+			break
+		}
+	}
+	if keep {
+		for admission := range instance.delivery.sockets {
+			if !admission.skipDeleteCount() {
+				admission.closeFor(deletedRoomClose(admission, s.safeDeleteHooks.EarlierPageClosedWith4410()))
+			}
+		}
+	}
+	return keep
+}
+
 func (instance *roomInstance) closeSocketsForDelete(earlier4410 bool) {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()

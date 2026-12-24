@@ -9,6 +9,7 @@ paths:
   - packages/envoy/internal/dispatch/startup
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config
+  - packages/envoy/internal/dispatch/deleteflag
   - packages/envoy/internal/dispatch/dashboard
   - packages/envoy/internal/dispatch/routes
   - packages/envoy/internal/dispatch/githuboauth
