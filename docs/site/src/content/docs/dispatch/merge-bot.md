@@ -969,8 +969,13 @@ retains the collected evidence, including an unsuccessful check.
   protection. It verifies `ci.yaml` on `main` by its Git blob hash. The current workflow
   runs `ci` only on pull requests that are not drafts, and `main-cache` only on pushes to `main`.
   A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the job's name
-  expression only when the job runs; the check refuses a job that skips drafts under the name
-  `ci`. A recorded split workflow must have `merge_group`.
+  expression only when the job runs. The check refuses a `ci` job that could pass a skipped run as
+  `ci`, or never start at a head of a pull request that is not a draft: an `if` other than
+  `github.event_name == 'pull_request'`, no `if` without a push trigger, or `main`'s draft
+  condition under `main`'s name expression; the draft condition under the name `ci`; and
+  `pull_request` types that leave out `opened`, `synchronize` or `reopened`, or, for the job
+  that skips drafts, `ready_for_review`.
+  A recorded split workflow must have `merge_group`.
 - `staging` checks the bound ref and commit, attempt-1 jobs and shared-cache evidence of a
   GitHub Actions staging push. The current Legion workflow does not produce those runs.
 - `github-stack` changes a separately named scratch repository to test how the bot lands a group of
