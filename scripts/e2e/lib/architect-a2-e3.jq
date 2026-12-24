@@ -52,8 +52,8 @@ def e5_rows($proof; $work; $pr; $architect):
   (reports($author) | sole) as $self |
   (reports($tester) | sole) as $independent |
   $self.evidence.end_commit as $head |
-  ([events("work.obligation_opened")[] | select(.payload.source_kind == "pull_request" and
-    .payload.kind == "attester_missing" and .payload.source_id == ($issue + ":right:" + ($head // "")))] | sole) as $owed |
+  ([events("pull_request.independent_pass_changed")[] | select(.payload.number == $pr.right.number and
+    .payload.head == $head and .payload.state == "failed")] | sole) as $self_only |
   $proof.independent_before as $before |
   $proof.independent_after as $after |
   (role_requests("right"; "merger") | sole) as $merger |
@@ -77,9 +77,9 @@ def e5_rows($proof; $work; $pr; $architect):
       $before.pass_stands.answer == "no" and $before.pass_stands.reason == "no_result" and
       $after.pass_stands.answer == "yes" and
       $self.outcome == "pass" and ($self | report_head($pr.right.number; $head)) and
-      $owed != null and event_for("work.report_recorded"; $author.request_id).seq <= $owed.seq and
+      $self_only != null and event_for("work.report_recorded"; $author.request_id).seq <= $self_only.seq and
       $tester.session_id != $author.session_id and $tester.current_attempt != $author.current_attempt and
-      ($tester | start(.).seq) > $owed.seq and
+      ($tester | start(.).seq) > $self_only.seq and
       (action($work; $tester) | .agent_key == null and .checkout.commit == $head) and
       $independent.outcome == "pass" and ($independent | report_head($pr.right.number; $head)) and
       event_for("work.report_recorded"; $tester.request_id).seq < start($reviewer).seq and

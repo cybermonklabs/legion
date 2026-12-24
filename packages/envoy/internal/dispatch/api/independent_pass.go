@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -183,14 +182,6 @@ func (s *server) recomputeIndependentPass(ctx context.Context, tx pgx.Tx, issue 
 		return err
 	}
 	for _, p := range changed {
-		if p.State == "failed" {
-			if _, _, err := s.openWorkObligation(ctx, tx, actor, engineevent.EngineWorkObligation{
-				AddressedIssue: issue.Key, Kind: "attester_missing", SourceKind: "pull_request", SourceID: fmt.Sprintf("%s:%s:%s", issue.Key, p.TaskID, p.Head),
-				RecordRevision: rows[0].Revision,
-			}); err != nil {
-				return err
-			}
-		}
 		architect := engineevent.PullRequestIndependentPassChangedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
 		architect.Payload.Repo, architect.Payload.Number, architect.Payload.Head = p.Repo, int64(p.Number), p.Head
 		architect.Payload.TaskID, architect.Payload.State = p.primary, p.State

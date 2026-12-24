@@ -111,12 +111,12 @@ func testEngineIndependentPass(t *testing.T) {
 	}
 	report("implementer", workerSession, "writer", worker, []string{})
 	report("tester", architectSession, "writer", architect, []string{"implementation"})
-	var obligationEvent string
+	var failedEvent string
 	if err := db.QueryRow(t.Context(), `select e.engine_payload->>'event_id' from events e
-		where e.issue_key=$1 and e.type='work.obligation_opened' and e.payload->'payload'->>'kind'='attester_missing'`, key).Scan(&obligationEvent); err != nil {
-		t.Fatalf("the implementer's second session left no attester_missing event: %v", err)
+		where e.issue_key=$1 and e.type='pull_request.independent_pass_changed' and e.payload->'payload'->>'state'='failed'`, key).Scan(&failedEvent); err != nil {
+		t.Fatalf("the implementer's second session published no failed independent pass: %v", err)
 	}
-	tap.await("notifications.dispatch.engine.LEGION."+key+".work.obligation_opened", obligationEvent)
+	tap.await("notifications.dispatch.engine.LEGION."+key+".pull_request.independent_pass_changed", failedEvent)
 	awaitReadiness := func(wantEngine bool) {
 		t.Helper()
 		var group rankBotGroup

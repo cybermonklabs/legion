@@ -147,10 +147,6 @@ func TestOnlyThePersistedSoloExperimentArmWaivesIndependentPass(t *testing.T) {
 				checkAnswer, checkReason = "", ""
 			}
 			independentTestCheck(t, r.brokerTokenRig, key, number, head, checkAnswer, checkReason)
-			var owed bool
-			if err := r.database.Pool.QueryRow(t.Context(), `select exists(select from work_obligations where addressed_issue=$1 and kind='attester_missing')`, key).Scan(&owed); err != nil || owed == wantReady {
-				t.Errorf("persisted group %d attester_missing = %t (%v), want %t", group, owed, err, !wantReady)
-			}
 		})
 	}
 }

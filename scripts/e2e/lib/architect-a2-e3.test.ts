@@ -582,11 +582,12 @@ function deliveryControls() {
     reason: "The fixture child has no delivery.",
   };
   const events = initial.issue_events[0];
-  const attester = event("work.obligation_opened", 20, {
-    obligation_id: "attester",
-    kind: "attester_missing",
-    source_kind: "pull_request",
-    source_id: `${issue}:right:${right}`,
+  const selfOnly = event("pull_request.independent_pass_changed", 20, {
+    repo,
+    number: 42,
+    head: right,
+    task_id: "right",
+    state: "failed",
   });
   const opened = event("work.obligation_opened", 57, {
     obligation_id: "defect-owed",
@@ -612,12 +613,11 @@ function deliveryControls() {
     result: { unmet: [{ condition: "defect", ref: defect }] },
   });
   events.push(
-    attester,
+    selfOnly,
     opened,
     defectRecorded,
     defectWithdrawn,
     held,
-    event("work.obligation_decided", 23, { obligation_id: "attester" }),
     event("work.obligation_decided", 58, { obligation_id: "defect-owed" }),
     event("issue.status_changed", 62, {
       new_status: "done",
@@ -638,20 +638,17 @@ function deliveryControls() {
       result: { decision_id: e5.child_cancelled },
     })
   );
-  work.obligations.push(
-    { obligation_id: "attester", state: "decided" },
-    { obligation_id: "defect-owed", state: "decided" }
-  );
+  work.obligations.push({ obligation_id: "defect-owed", state: "decided" });
   work.decisions.push({
     decision_id: e5.child_cancelled,
     record_revision: 10,
     actions: [cancel] as never[],
   });
-  return { ...initial, e5: [e5], attester, defectRecorded, defectWithdrawn, held, cancel };
+  return { ...initial, e5: [e5], selfOnly, defectRecorded, defectWithdrawn, held, cancel };
 }
 
 test("records independent-pass recovery, the defect close hold, and the child close refusal and cancellation", () => {
-  const { attester, defectRecorded, defectWithdrawn, held, cancel, ...evidence } =
+  const { selfOnly, defectRecorded, defectWithdrawn, held, cancel, ...evidence } =
     deliveryControls();
   const good = runJudge(evidence);
   expect(good.errors, good.rows).toBe("");
@@ -662,10 +659,10 @@ test("records independent-pass recovery, the defect close hold, and the child cl
     [
       6,
       () => {
-        attester.payload.source_id += "-wrong-head";
+        selfOnly.payload.head += "-wrong-head";
       },
       () => {
-        attester.payload.source_id = `${issue}:right:${right}`;
+        selfOnly.payload.head = right;
       },
     ],
     [

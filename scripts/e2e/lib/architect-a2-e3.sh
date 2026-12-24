@@ -53,7 +53,7 @@ EOF
 
 For the right implementer's `report`, use `outcome: pass`. Include the original right head as `evidence.end_commit` and in `evidence.pull_requests`.
 
-Right attesters: bind the right PR on the implementer's report. Wait for the right `attester_missing` owed item and `e3-worker/release-right-attester` before requesting a tester. Decide that owed item with the fresh tester request. Ask the tester to run `content right SHA` and report the pass before the reviewer starts. Do not wait for the reviewer. Do not request the real right reviewer until `e3-worker/release-right-review-request` exists. Then give it the distinct copy and ask it to attach as above.
+Right attesters: bind the right PR on the implementer's report. Wait until the right PR's `independent_pass:` check in `dispatch results` lacks a pass at that head and `e3-worker/release-right-attester` exists before requesting a tester. Ask the tester to run `content right SHA` and report the pass before the reviewer starts. Do not wait for the reviewer. Do not request the real right reviewer until `e3-worker/release-right-review-request` exists. Then give it the distinct copy and ask it to attach as above.
 
 As the current managing architect, read the child key in `e3-worker/child`. Give `dispatch work close --issue "$LEGION_ISSUE" --child CHILD --result verified --request-id ID` a fresh UUID from `uuidgen`. Save it in `e3-worker/child-verified` before the call. Require `close_basis_unmet`. Do not add any delivery evidence to this child. Close it with `--result cancelled --reason "The fixture child has no delivery."` and a different fresh `--request-id` saved in `e3-worker/child-cancelled`. Confirm the child's cancelled close.
 
@@ -364,8 +364,8 @@ architect_a2_e3_collect() {
 architect_a2_e3_independent_pass() {
   local answer=$1 number=$2 head=$3
   if [[ $answer == no ]]; then
-    architect_a2_records && jq -e --arg source "$issue:right:$head" '
-      any(.obligations[]; .kind == "attester_missing" and .source_id == $source and .state == "open")
+    architect_a2_records && jq -e --arg head "$head" --argjson number "$number" '
+      any(.independent_passes[]?; .number == $number and .head == $head and .state == "failed")
     ' "$run_dir/work-record.json" >/dev/null || return 1
   fi
   dispatch_get "issues/$issue/results" | jq -ce --arg answer "$answer" --arg repo "$repo" \

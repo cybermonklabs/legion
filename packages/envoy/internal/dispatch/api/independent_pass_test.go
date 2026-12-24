@@ -133,12 +133,6 @@ func TestIndependentPassRejectsTheImplementersOtherSessionAndAcceptsAFreshAgent(
 		t.Fatal(err)
 	}
 	r.independentTestReport(t, "implementation", "implementer", "implementer", "same-author", head, number)
-	var missing bool
-	if err := r.database.Pool.QueryRow(t.Context(), `select exists (select 1 from work_obligations
-		where addressed_issue=$1 and kind='attester_missing' and source_id=$2)`,
-		key, key+":implementation:"+head).Scan(&missing); err != nil || !missing {
-		t.Errorf("an exact-head implementing pass must owe an independent attester before another session reports: %t (%v)", missing, err)
-	}
 	r.independentTestReport(t, "implementation", "tester", "second-session", "same-author", head, number, "implementation")
 	resp := dispatchRequest(t, r.handler, http.MethodGet, "/api/v2/issues/"+key+"/work-record", nil, "alice")
 	requireWorkEngineStatus(t, resp, http.StatusOK)
@@ -147,12 +141,11 @@ func TestIndependentPassRejectsTheImplementersOtherSessionAndAcceptsAFreshAgent(
 	}
 	id := independentTestCheck(t, r.brokerTokenRig, key, number, head, "no", "no_result")
 	independentTestGate(t, r.brokerTokenRig, key, head, number, true)
-	var obligations, changes int
-	if err := r.database.Pool.QueryRow(t.Context(), `select
-		(select count(*) from work_obligations where addressed_issue=$1 and kind='attester_missing' and source_id=$2),
-		(select count(*) from events where issue_key=$1 and type='pull_request.independent_pass_changed' and payload->'payload'->>'state'='failed')`,
-		key, key+":implementation:"+head).Scan(&obligations, &changes); err != nil || obligations != 1 || changes != 1 {
-		t.Errorf("only the implementer passed: want one obligation and one failed event, got %d and %d (%v)", obligations, changes, err)
+	var changes int
+	if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from events
+		where issue_key=$1 and type='pull_request.independent_pass_changed' and payload->'payload'->>'state'='failed'`,
+		key).Scan(&changes); err != nil || changes != 1 {
+		t.Errorf("only the implementer passed: want one failed event, got %d (%v)", changes, err)
 	}
 	r.independentTestReport(t, "implementation", "tester", "fresh-tester", "fresh-key", head, number)
 	if same := independentTestCheck(t, r.brokerTokenRig, key, number, head, "yes", ""); same != id {

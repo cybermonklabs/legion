@@ -26,7 +26,7 @@ The evidence lives in `runs/architect-a2-e3/` under the rig's evidence directory
 | 3 | The implementer's unmodified shared checkout, the requested reviewer and tester target refs, the keyed reviewer's `HEAD`, and the failed request's `checkout_mismatch` fact as read by the architect. |
 | 4 | The held and released check, the delivered tester notice, the failing job link in both runtime handles, the tester's content result, and the successful gate on the fixed pull request that merges. |
 | 5 | Worker reports joined to Legion's attempt IDs, GitHub reviews posted by the reviewer, the corresponding Dispatch review rounds, and the approval and acceptance evidence before and after each head change. |
-| 6 | The right head's independent-pass check before and after the fresh tester's report, joined to the implementer's own pass, the `attester_missing` obligation and the tester's request. |
+| 6 | The right head's independent-pass check before and after the fresh tester's report, joined to the implementer's own pass, the published failed independent pass and the tester's request. |
 | 7 | A defect filed by the right merger's session, its obligation, the verified-close refusal that cites only that defect, the architect's withdrawal and the later verified close. |
 | 8 | The managing parent's refused verified close of the undelivered child, followed by its reasoned cancellation and the child's status event. |
 
