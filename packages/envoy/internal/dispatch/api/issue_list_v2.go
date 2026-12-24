@@ -255,17 +255,16 @@ const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) a
 var v2CutRoots = `v2_cut_roots as (
 		select unnest(array(
 			select c.key
-			from issues p ` + refs.IssueChildrenLateral("c", "p.key") + `
-			where ` + v2ReaderCutsFromHidden + ` and p.project_key = any(` + v2ProjectsOfReader(false) + `)
-			  and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-			union all
-			select c.key
 			from issues c
-			join issues p on p.key = c.parent_key
-			where ` + v2ReaderCutsFromSeen + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
-			  and p.project_key = any(` + v2ProjectsOfReader(false) + `)
+			where ` + v2ReaderCuts + ` and ` + issueCrossParentSQL("c") + `
+			  and c.project_key = any(` + v2ProjectsOfReader(true) + `)
+			  and split_part(c.parent_key, '-', 1) = any(` + v2ProjectsOfReader(false) + `)
 		)) as key
 	)`
+
+func issueCrossParentSQL(alias string) string {
+	return `split_part(` + alias + `.parent_key, '-', 1) <> ` + alias + `.project_key`
+}
 
 func issueChainFilterTermsV2Stored(drops bool) string {
 	return issueChainWalksV2Stored + `, ` + priorityStoredSideV2(drops)

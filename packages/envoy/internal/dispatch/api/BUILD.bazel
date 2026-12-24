@@ -193,6 +193,7 @@ ISSUE_LIST_CORPORA = [
     "TestNoV2PageStatementReadsAnIssueOutsideItsPage",
     "TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction",
     "TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue",
+    "TestTheCutRootsReadTheCrossParentsIndexAtProductionsSize",
     "TestTheV2PageAnswersWhatTheGatheringTextAnswered",
     "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionAcrossProjects",
     "TestTheV2PageAnswersWhatTheGatheringTextAnsweredOnProductionInOneProject",

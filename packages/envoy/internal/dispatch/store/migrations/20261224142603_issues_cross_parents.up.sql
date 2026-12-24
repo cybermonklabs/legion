@@ -1,0 +1,23 @@
+-- pgmigrate:non-transactional
+-- 20261224142603_issues_cross_parents.up.sql
+--
+-- The issues whose parent is in another project than their own, behind the /api/v2 issue list's
+-- cut of inherited advances. A reader's cut roots are the issues it may read under a parent it may
+-- not read, and a parent in a project the reader may not see is in another project than the child
+-- the reader sees, so every cut root is a row of this index. An issue's key is its project's key,
+-- a hyphen and a number, and no write changes an issue's key or project (the issuecolumns rule),
+-- so split_part(parent_key, '-', 1) is the parent's project with no read of the parent's row.
+-- v2_cut_roots reads these few rows where it probed the children of every issue of the projects
+-- the reader may not see, or joined every issue of the projects it may see to its parent.
+--
+-- Its key and predicate read parent_key and project_key alone, which issues_parent_key and
+-- issues_project_rank already cover, so an update that was heap-only stays heap-only; the event
+-- append writes neither column.
+--
+-- It is built `concurrently`, outside the runner's transaction, because issues is the table every
+-- issue write, claim, route and status change writes: a concurrent build takes SHARE UPDATE
+-- EXCLUSIVE, which no ordinary read or write waits on. A failed build leaves an INVALID index of
+-- this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next
+-- attempt or boot.
+create index concurrently if not exists issues_cross_parents on issues (parent_key)
+    where split_part(parent_key, '-', 1) <> project_key;

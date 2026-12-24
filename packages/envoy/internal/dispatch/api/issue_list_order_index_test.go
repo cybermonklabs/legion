@@ -26,9 +26,8 @@ var appendWrittenIssueColumns = []string{"last_seq", "last_event_at", "last_even
 // without a migration that builds the indexes again fails here, naming each index, rather than
 // turning the page into a sort of every issue. Each index's include columns are the ones that,
 // with its key, let a read of the keys answer project_key and status from the index alone, and
-// parent_key too, which the stored texts' cut roots read by project (issueChainFilterTermsV2Stored)
-// and the Board's roots= reads across every project; each key column is ascending with nulls last,
-// as the listing reads it; neither index has a predicate;
+// parent_key too, which the Board's roots= reads on both routes; each key column is ascending
+// with nulls last, as the listing reads it; neither index has a predicate;
 // and no column an index covers, in its key, its expression or its include columns (pg_depend), is
 // one the append writes.
 func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
@@ -85,7 +84,7 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 					want.index, strings.Join(keys, ", "), strings.Join(want.keys, ", "), want.index)
 			}
 			if include := columns[keyCount:]; !slices.Equal(include, want.include) {
-				t.Errorf("%s's include columns are (%s), want (%s): with them a read of the keys answers the reader's access clause and a status filter, and a read of one project's parents its cut roots, from the index alone",
+				t.Errorf("%s's include columns are (%s), want (%s): with them a read of the keys answers the reader's access clause, a status filter and the Board's roots= from the index alone",
 					want.index, strings.Join(include, ", "), strings.Join(want.include, ", "))
 			}
 			rows, err = database.Pool.Query(ctx, `
