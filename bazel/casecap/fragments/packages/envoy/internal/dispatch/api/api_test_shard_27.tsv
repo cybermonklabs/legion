@@ -89,7 +89,6 @@
 ["TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid"]	300
 ["TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck"]	300
 ["TestTheParserReadsAPremortemBehindAByteOrderMark"]	300
-["TestTheResultsReadOfAPartMergedFirst"]	300
 ["TestTheRiskRouteReadsAnOwedSpecsDecisionAndRefusesItsCheck"]	300
 ["TestTheShadowReportComparesAnOutcomeFromACumulativePredecessor"]	300
 ["TestTheTextReadsAnswerTheDocumentsCountOfDeletes"]	300

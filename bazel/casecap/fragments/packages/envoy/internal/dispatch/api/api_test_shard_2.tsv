@@ -22,7 +22,6 @@
 ["TestASwitchLineAnAgentSentForItsPersonIsQueuedForAStoppedSession"]	300
 ["TestASwitchToASessionNoStoreHoldsIsNotQueued"]	300
 ["TestAVersionReadGivesEachBlockTheSameIDOnEachRead"]	300
-["TestAVersionsBlocksCarryTheParentOfATaskBlock"]	300
 ["TestAdvancesAnyIsTheComplementOfNone"]	300
 ["TestAnApproveOnlyTokenIsRefusedAKeyedAnswerOfAnAskThatIsNoApprovalRequest"]	300
 ["TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles"]	300
@@ -84,7 +83,6 @@
 ["TestTimedCommentListGetsAFreshIDWhenNotModified"]	300
 ["TestTwoPutsOfOneStepAtOneTimeKeepBoth"]	300
 ["TestV2EventPagesNeedACredential"]	300
-["TestV2RouteTourRefusalsAreListedOnTheirOperations"]	300
 ["TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite"]	300
 ["TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay"]	300
 ["TestWriteAdviceFailureDoesNotAbortWrite"]	300

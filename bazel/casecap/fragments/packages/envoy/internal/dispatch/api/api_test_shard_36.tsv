@@ -92,7 +92,6 @@
 ["TestTheSettlerUnionsChecksOfParentAndForkPullRequestsWithTheSameNumber"]	300
 ["TestTheShadowReportRecoversTheTestedBaseAfterAQueueFallback"]	300
 ["TestTheStatesReadOrdersBySessionID"]	300
-["TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow"]	300
 ["TestTwoAgentViewsShareOneSocket"]	300
 ["TestWriteAdviceReportsTypedBlockOpeningsStoredAsText"]	300
 ["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]	300

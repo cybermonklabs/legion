@@ -86,7 +86,6 @@
 ["TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson"]	300
 ["TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository"]	300
 ["TestTheStatesReadRefusesABadQuery"]	300
-["TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession"]	300
 ["TestTheStreamEndsWhenTheRunStops"]	300
 ["TestTheV1StreamFlushesThroughItsSuccessorLink"]	300
 ["TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer"]	300

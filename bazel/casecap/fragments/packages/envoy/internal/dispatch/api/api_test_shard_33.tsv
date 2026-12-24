@@ -30,7 +30,6 @@
 ["TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSession"]	300
 ["TestATokenlessSlashSendIsListedAsACommand"]	300
 ["TestATriggerPointsOnlyAtALensInvokedBefore"]	300
-["TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read"]	300
 ["TestAV2StepWriteThatAddsAPullRequestIsAChange"]	300
 ["TestAVersionOneCharacterFromTheApprovedTextLeavesTheApprovalStale"]	300
 ["TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning"]	300

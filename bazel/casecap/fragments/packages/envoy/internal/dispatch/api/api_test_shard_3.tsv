@@ -27,7 +27,6 @@
 ["TestATokenFromItsExpiryOnGets401TokenExpired"]	300
 ["TestAVersionIndexesItsBlocksAndTheMentionsInThem"]	300
 ["TestAVersionMadeAfterTheCutIsNotFound"]	300
-["TestAVersionsBlocksCarryTheOwnerOfATaskBlock"]	300
 ["TestAWriteNamingABlockIDPastTheBoundIsWritten"]	300
 ["TestAWritesCheckReadsItsCallersAccessWithinItsAllowance"]	300
 ["TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold"]	300

@@ -45,7 +45,6 @@
 ["TestAfterMergeResultWithNoPullRequestWaitsForAMerge"]	300
 ["TestAgentFileListAdmitsExactlyTheCallersTheConversationReadAdmits"]	300
 ["TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer"]	300
-["TestAnIssuesLegionRead"]	300
 ["TestAnOlderListenerAnswerNeverReplacesANewerOne"]	300
 ["TestAnUploadUnderADeletedNameIsRefused"]	300
 ["TestAnchorsKeepCleanDocumentAtExistingVersion"]	300

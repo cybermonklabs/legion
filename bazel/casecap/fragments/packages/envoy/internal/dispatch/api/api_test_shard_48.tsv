@@ -34,7 +34,6 @@
 ["TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners"]	300
 ["TestAnApproveOnlyTokenIsRefusedARepeatOfTheAnswerThePersonGaveOnV2"]	300
 ["TestAnAskEventPayloadNamesOnlyThePartsItsOwnOptionsStandFor"]	300
-["TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers"]	300
 ["TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody"]	300
 ["TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable"]	300
 ["TestAnEventPositionAboveTheColumnsRangeIsRefusedNotAFault"]	300

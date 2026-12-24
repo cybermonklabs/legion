@@ -57,7 +57,6 @@
 ["TestDocumentEditsRejectDeletionOfLastTableRowOrColumn"]	300
 ["TestDocumentUploadIndexesDispatchReferences"]	300
 ["TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore"]	300
-["TestEachCIRecordCaseGivesItsState"]	300
 ["TestEachStepRouteNamesTheFieldsItSet"]	300
 ["TestGoingRequestWithNoModelConfiguredStreamsThatFault"]	300
 ["TestIssueBlockerEvidenceKeepsHistoryWhenTheDaemonStopsReportingGeneration"]	300

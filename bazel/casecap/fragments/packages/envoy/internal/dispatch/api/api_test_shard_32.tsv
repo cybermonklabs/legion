@@ -86,7 +86,6 @@
 ["TestTheRequestReadsAnAddressAgainstThePageOfItsDocument"]	300
 ["TestTheRoleHoldersTableChecksTheRoleGrammar"]	300
 ["TestTheSearchRecordsRouteKeepsWhatEachFilterNames"]	300
-["TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous"]	300
 ["TestTheSettlerGivesEachHeadOnlyTheChecksThatApplyToIt"]	300
 ["TestTheShadowReportUsesTheMembershipReadInsteadOfTheRunsClock"]	300
 ["TestTheStateAtAHeadComesOnlyFromItsCommit"]	300

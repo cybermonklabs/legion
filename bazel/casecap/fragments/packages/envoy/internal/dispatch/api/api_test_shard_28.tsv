@@ -25,7 +25,6 @@
 ["TestASessionFollowsAndUnfollowsOnlyItself"]	300
 ["TestASuggestionCommittedAfterALaterStartedEventIsStillJudged"]	300
 ["TestAV2ListsThatRenderEachRowTakeAPageOfTwenty"]	300
-["TestAVersionsBlocksCarryTheIssueOfATaskBlock"]	300
 ["TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes"]	300
 ["TestAdjacentListsAnEditLeavesReadBackAsTwoLists"]	300
 ["TestAgentStreamReportsADeploymentWithNoRelay"]	300
@@ -87,9 +86,7 @@
 ["TestThePremortemConversionRefusesAnOwedSpecsCheck"]	300
 ["TestTheProjectListCountsWhatMainsSubqueryDid"]	300
 ["TestTheProjectReadCountsFixes"]	300
-["TestTheResultsReadOfEachLiveState"]	300
 ["TestTheShadowReportDoesNotInventACauseFromAnEndedHead"]	300
-["TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason"]	300
 ["TestTwoServersKeyTheSameSearchDifferently"]	300
 ["TestUserAgentPinAndClearAreOneRecordAndNeitherWriteTouchesTheOther"]	300
 ["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]	300

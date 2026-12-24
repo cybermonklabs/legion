@@ -86,7 +86,6 @@
 ["TestSearchScoresEveryKindOnOneList"]	300
 ["TestSessionAnswersListsAPersonsAnswerToTheSessionsAsk"]	300
 ["TestTargetedMessageAttemptIsPendingAcrossItsSend"]	300
-["TestTheApprovalReaderFixturesAreThisBuildsAnswers"]	300
 ["TestTheCredentialRelayRefusesANulBeforeTheBroker"]	300
 ["TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDeploy"]	300
 ["TestTheHubDrainsBeforeItReadsTheLog"]	300

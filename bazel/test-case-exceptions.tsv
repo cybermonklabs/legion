@@ -16195,6 +16195,27 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_alone_test	go	["TestAPriorityListAnswersWithinItsBoundOnEveryPlan"]	300	-
 //packages/envoy/internal/dispatch/api:api_alone_test	go	["TestTheListsBufferBoundFailsEachPlantedRead"]	300	-
 //packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test	go	["TestALimitedMembersBoardShowsNoNumberOfAHiddenProject"]	150	-
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_33","go",["TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestAVersionReadListsRequirementsAndChecksThatHoldAList"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_4","go",["TestAVersionReadListsRequirementsAndChecksThatHoldAList"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestAVersionsBlocksCarryTheIssueOfATaskBlock"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_28","go",["TestAVersionsBlocksCarryTheIssueOfATaskBlock"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestAVersionsBlocksCarryTheOwnerOfATaskBlock"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_3","go",["TestAVersionsBlocksCarryTheOwnerOfATaskBlock"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestAVersionsBlocksCarryTheParentOfATaskBlock"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestAVersionsBlocksCarryTheParentOfATaskBlock"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_48","go",["TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestAnIssuesLegionRead"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_11","go",["TestAnIssuesLegionRead"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestEachCIRecordCaseGivesItsState"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_44","go",["TestEachCIRecordCaseGivesItsState"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestPriorityIDFromTitleThroughTheRoute"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestPriorityIDFromTitleThroughTheRoute"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestTheAnswersReadRecordsTheRowsTheDoneViewDraws"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_15","go",["TestTheAnswersReadRecordsTheRowsTheDoneViewDraws"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestTheApprovalReaderFixturesAreThisBuildsAnswers"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_21","go",["TestTheApprovalReaderFixturesAreThisBuildsAnswers"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestTheResultsReadOfAPartMergedFirst"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_27","go",["TestTheResultsReadOfAPartMergedFirst"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestTheResultsReadOfEachCodeState"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_26","go",["TestTheResultsReadOfEachCodeState"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestTheResultsReadOfEachLiveState"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_28","go",["TestTheResultsReadOfEachLiveState"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_32","go",["TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_28","go",["TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_37","go",["TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestTheStopRouteLogsOneLineForEachStop"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_4","go",["TestTheStopRouteLogsOneLineForEachStop"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_36","go",["TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestV2RouteTour"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_9","go",["TestV2RouteTour"]]
+//packages/envoy/internal/dispatch/api:api_contracts_test	go	["TestV2RouteTourRefusalsAreListedOnTheirOperations"]	300	["//packages/envoy/internal/dispatch/api:api_test_shard_2","go",["TestV2RouteTourRefusalsAreListedOnTheirOperations"]]
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestABlockInAContainerWhoseLinesRepeatItsTextTakesItsOwnPrefix"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestABlockIsAmbiguousOnlyWhereItsStartsWriteDifferentPrefixes"]	300	-
 //packages/envoy/internal/dispatch/api:api_no_database_test	go	["TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt"]	300	-
@@ -16464,7 +16485,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test	go	["TestNearCopyChecksRecordEveryAnswerOfTheGate"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestPlanReviewRefusesAVersionThePlanDoesNotHave"]	300	-
-//packages/envoy/internal/dispatch/api:api_test	go	["TestPriorityIDFromTitleThroughTheRoute"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestRefreshCountsAProjectCreatedSinceTheLastPass"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow"]	300	-
 //packages/envoy/internal/dispatch/api:api_test	go	["TestRepliesReadByIDMarkOnlyThoseReplies"]	300	-
@@ -16632,7 +16652,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_11	go	["TestAfterMergeResultWithNoPullRequestWaitsForAMerge"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_11	go	["TestAgentFileListAdmitsExactlyTheCallersTheConversationReadAdmits"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_11	go	["TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_11	go	["TestAnIssuesLegionRead"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_11	go	["TestAnOlderListenerAnswerNeverReplacesANewerOne"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_11	go	["TestAnUploadUnderADeletedNameIsRefused"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_11	go	["TestAnchorsKeepCleanDocumentAtExistingVersion"]	300	-
@@ -17059,7 +17078,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_15	go	["TestSearchReadsADashInsideAPhraseAsThePhrasesOwn"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_15	go	["TestServerProcessesWithNothingLiveRequiresACredential"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_15	go	["TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_15	go	["TestTheAnswersReadRecordsTheRowsTheDoneViewDraws"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_15	go	["TestTheCollaboratorsViewFromRoleHoldersEqualsTheRegistryView"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_15	go	["TestTheDaemonPublishesTheRoleHoldersOfAnIssue"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_15	go	["TestTheInboxGateReadsOneReviewPerDocumentWithHistory"]	300	-
@@ -17492,7 +17510,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestASwitchLineAnAgentSentForItsPersonIsQueuedForAStoppedSession"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestASwitchToASessionNoStoreHoldsIsNotQueued"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestAVersionReadGivesEachBlockTheSameIDOnEachRead"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestAVersionsBlocksCarryTheParentOfATaskBlock"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestAdvancesAnyIsTheComplementOfNone"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestAnApproveOnlyTokenIsRefusedAKeyedAnswerOfAnAskThatIsNoApprovalRequest"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles"]	300	-
@@ -17554,7 +17571,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestTimedCommentListGetsAFreshIDWhenNotModified"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestTwoPutsOfOneStepAtOneTimeKeepBoth"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestV2EventPagesNeedACredential"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestV2RouteTourRefusalsAreListedOnTheirOperations"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_2	go	["TestWriteAdviceFailureDoesNotAbortWrite"]	300	-
@@ -17754,7 +17770,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_21	go	["TestSearchScoresEveryKindOnOneList"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_21	go	["TestSessionAnswersListsAPersonsAnswerToTheSessionsAsk"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_21	go	["TestTargetedMessageAttemptIsPendingAcrossItsSend"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_21	go	["TestTheApprovalReaderFixturesAreThisBuildsAnswers"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_21	go	["TestTheCredentialRelayRefusesANulBeforeTheBroker"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_21	go	["TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDeploy"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_21	go	["TestTheHubDrainsBeforeItReadsTheLog"]	300	-
@@ -18241,7 +18256,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_26	go	["TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_26	go	["TestTheParserReadsTheCapturedPremortem"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_26	go	["TestTheReadOfAProjectNamesEachIssuesVariant"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_26	go	["TestTheResultsReadOfEachCodeState"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_26	go	["TestTheRetiredDocumentRefusalNamesAReadableAddressOfItsVersions"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_26	go	["TestTheRuleJudgesOnlyThePairsAWriteChanges"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_26	go	["TestTheShadowReportAttachesAnUnobservedMergeAtOrAfterItsMembershipRead"]	300	-
@@ -18345,7 +18359,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_27	go	["TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_27	go	["TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_27	go	["TestTheParserReadsAPremortemBehindAByteOrderMark"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_27	go	["TestTheResultsReadOfAPartMergedFirst"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_27	go	["TestTheRiskRouteReadsAnOwedSpecsDecisionAndRefusesItsCheck"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_27	go	["TestTheShadowReportComparesAnOutcomeFromACumulativePredecessor"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_27	go	["TestTheTextReadsAnswerTheDocumentsCountOfDeletes"]	300	-
@@ -18380,7 +18393,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestASessionFollowsAndUnfollowsOnlyItself"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestASuggestionCommittedAfterALaterStartedEventIsStillJudged"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestAV2ListsThatRenderEachRowTakeAPageOfTwenty"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestAVersionsBlocksCarryTheIssueOfATaskBlock"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestAWriteNarrowedByTypeTakesOnlyTheThreadsOfThoseTypes"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestAdjacentListsAnEditLeavesReadBackAsTwoLists"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestAgentStreamReportsADeploymentWithNoRelay"]	300	-
@@ -18442,9 +18454,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestThePremortemConversionRefusesAnOwedSpecsCheck"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestTheProjectListCountsWhatMainsSubqueryDid"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestTheProjectReadCountsFixes"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestTheResultsReadOfEachLiveState"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestTheShadowReportDoesNotInventACauseFromAnEndedHead"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestTwoServersKeyTheSameSearchDifferently"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestUserAgentPinAndClearAreOneRecordAndNeitherWriteTouchesTheOther"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_28	go	["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]	300	-
@@ -18573,7 +18583,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_3	go	["TestATokenFromItsExpiryOnGets401TokenExpired"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_3	go	["TestAVersionIndexesItsBlocksAndTheMentionsInThem"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_3	go	["TestAVersionMadeAfterTheCutIsNotFound"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_3	go	["TestAVersionsBlocksCarryTheOwnerOfATaskBlock"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_3	go	["TestAWriteNamingABlockIDPastTheBoundIsWritten"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_3	go	["TestAWritesCheckReadsItsCallersAccessWithinItsAllowance"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_3	go	["TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold"]	300	-
@@ -18922,7 +18931,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_32	go	["TestTheRequestReadsAnAddressAgainstThePageOfItsDocument"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_32	go	["TestTheRoleHoldersTableChecksTheRoleGrammar"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_32	go	["TestTheSearchRecordsRouteKeepsWhatEachFilterNames"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_32	go	["TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_32	go	["TestTheSettlerGivesEachHeadOnlyTheChecksThatApplyToIt"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_32	go	["TestTheShadowReportUsesTheMembershipReadInsteadOfTheRunsClock"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_32	go	["TestTheStateAtAHeadComesOnlyFromItsCommit"]	300	-
@@ -18964,7 +18972,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_33	go	["TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSession"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_33	go	["TestATokenlessSlashSendIsListedAsACommand"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_33	go	["TestATriggerPointsOnlyAtALensInvokedBefore"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_33	go	["TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_33	go	["TestAV2StepWriteThatAddsAPullRequestIsAChange"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_33	go	["TestAVersionOneCharacterFromTheApprovedTextLeavesTheApprovalStale"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_33	go	["TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning"]	300	-
@@ -19318,7 +19325,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_36	go	["TestTheSettlerUnionsChecksOfParentAndForkPullRequestsWithTheSameNumber"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_36	go	["TestTheShadowReportRecoversTheTestedBaseAfterAQueueFallback"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_36	go	["TestTheStatesReadOrdersBySessionID"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_36	go	["TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_36	go	["TestTwoAgentViewsShareOneSocket"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_36	go	["TestWriteAdviceReportsTypedBlockOpeningsStoredAsText"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_36	go	["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]	300	-
@@ -19410,7 +19416,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_37	go	["TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_37	go	["TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_37	go	["TestTheStatesReadRefusesABadQuery"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_37	go	["TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_37	go	["TestTheStreamEndsWhenTheRunStops"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_37	go	["TestTheV1StreamFlushesThroughItsSuccessorLink"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_37	go	["TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer"]	300	-
@@ -19644,7 +19649,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestAVersionDownloadIsNamedAfterItsArtifactOnEveryRoute"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestAVersionReadListsRequirementsAndChecksThatHoldAList"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestAVersionsBlocksCarryATasksWorkspace"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestAWriteBetweenTheCountAndThePageChangesNeither"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestAWriteDetachedPastTheAnswerCommits"]	300	-
@@ -19710,7 +19714,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestTheStopRouteLogsOneLineForEachStop"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_4	go	["TestV2EventPagesAnswerACutAsTheIssueRoute"]	300	-
@@ -20158,7 +20161,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_44	go	["TestDocumentEditsRejectDeletionOfLastTableRowOrColumn"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_44	go	["TestDocumentUploadIndexesDispatchReferences"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_44	go	["TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_44	go	["TestEachCIRecordCaseGivesItsState"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_44	go	["TestEachStepRouteNamesTheFieldsItSet"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_44	go	["TestGoingRequestWithNoModelConfiguredStreamsThatFault"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_44	go	["TestIssueBlockerEvidenceKeepsHistoryWhenTheDaemonStopsReportingGeneration"]	300	-
@@ -20524,7 +20526,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_48	go	["TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_48	go	["TestAnApproveOnlyTokenIsRefusedARepeatOfTheAnswerThePersonGaveOnV2"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_48	go	["TestAnAskEventPayloadNamesOnlyThePartsItsOwnOptionsStandFor"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_48	go	["TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_48	go	["TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_48	go	["TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_48	go	["TestAnEventPositionAboveTheColumnsRangeIsRefusedNotAFault"]	300	-
@@ -21077,7 +21078,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api:api_test_shard_9	go	["TestUnsubscribeIssueSessionReportsNotFoundWhenNotSubscribed"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_9	go	["TestUploadReplacingADocumentTakesTheBaseItNames"]	300	-
 //packages/envoy/internal/dispatch/api:api_test_shard_9	go	["TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes"]	300	-
-//packages/envoy/internal/dispatch/api:api_test_shard_9	go	["TestV2RouteTour"]	300	-
 //packages/envoy/internal/dispatch/architecture/notes:notes_test	go	["TestCheckSet"]	600	-
 //packages/envoy/internal/dispatch/architecture/notes:notes_test	go	["TestCheckSize"]	600	-
 //packages/envoy/internal/dispatch/architecture/notes:notes_test	go	["TestFileKindAndIsNote"]	600	-

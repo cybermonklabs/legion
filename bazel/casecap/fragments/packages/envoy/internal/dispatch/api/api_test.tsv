@@ -67,7 +67,6 @@
 ["TestNearCopyChecksRecordEveryAnswerOfTheGate"]	300
 ["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]	300
 ["TestPlanReviewRefusesAVersionThePlanDoesNotHave"]	300
-["TestPriorityIDFromTitleThroughTheRoute"]	300
 ["TestRefreshCountsAProjectCreatedSinceTheLastPass"]	300
 ["TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow"]	300
 ["TestRepliesReadByIDMarkOnlyThoseReplies"]	300

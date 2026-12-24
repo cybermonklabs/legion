@@ -96,4 +96,3 @@
 ["TestUnsubscribeIssueSessionReportsNotFoundWhenNotSubscribed"]	300
 ["TestUploadReplacingADocumentTakesTheBaseItNames"]	300
 ["TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes"]	300
-["TestV2RouteTour"]	300

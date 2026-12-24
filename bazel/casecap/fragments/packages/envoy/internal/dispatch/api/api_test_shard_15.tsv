@@ -82,7 +82,6 @@
 ["TestSearchReadsADashInsideAPhraseAsThePhrasesOwn"]	300
 ["TestServerProcessesWithNothingLiveRequiresACredential"]	300
 ["TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent"]	300
-["TestTheAnswersReadRecordsTheRowsTheDoneViewDraws"]	300
 ["TestTheCollaboratorsViewFromRoleHoldersEqualsTheRegistryView"]	300
 ["TestTheDaemonPublishesTheRoleHoldersOfAnIssue"]	300
 ["TestTheInboxGateReadsOneReviewPerDocumentWithHistory"]	300

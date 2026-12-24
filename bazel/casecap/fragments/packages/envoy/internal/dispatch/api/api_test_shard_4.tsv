@@ -24,7 +24,6 @@
 ["TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle"]	300
 ["TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork"]	300
 ["TestAVersionDownloadIsNamedAfterItsArtifactOnEveryRoute"]	300
-["TestAVersionReadListsRequirementsAndChecksThatHoldAList"]	300
 ["TestAVersionsBlocksCarryATasksWorkspace"]	300
 ["TestAWriteBetweenTheCountAndThePageChangesNeither"]	300
 ["TestAWriteDetachedPastTheAnswerCommits"]	300
@@ -90,7 +89,6 @@
 ["TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen"]	300
 ["TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater"]	300
 ["TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue"]	300
-["TestTheStopRouteLogsOneLineForEachStop"]	300
 ["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]	300
 ["TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding"]	300
 ["TestV2EventPagesAnswerACutAsTheIssueRoute"]	300
