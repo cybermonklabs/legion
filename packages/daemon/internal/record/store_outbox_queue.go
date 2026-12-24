@@ -242,8 +242,6 @@ func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) 
 	if err := lockNoticeRows(ctx, tx, rows); err != nil {
 		return err
 	}
-	// Re-read after the key locks: a successful finish that committed while we waited is not a
-	// telling drop and must not suppress its legitimate later exception.
 	keys, err := noticeKeysOfRows(ctx, tx, rows)
 	if err != nil {
 		return err

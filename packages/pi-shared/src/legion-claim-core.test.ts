@@ -377,9 +377,6 @@ test("a claim the listener answers 503 is claimed again after a growing wait, an
   }
 });
 
-/** A captured publish-route 409 `stream_refused` of a listener that tells the stream's refusal
- * apart, the only listener that answers it; such a listener answers a claim whose write the stream
- * refused with the same code. The boot reads its code, not its words. */
 function claimAnsweredStreamRefused(): EnvoyApiError {
   const { response } = JSON.parse(
     readFileSync(
@@ -427,14 +424,12 @@ test("a claim whose write the message bus stream refused (409) is claimed again 
 });
 
 test("control: a 409 carrying the stream's refusal words with no code still stops the session at once", async () => {
-  // The boot reads the code, never the words, so a body with the words alone is any other 409.
   let claims = 0;
   const { host, steps, lines, firstTurn } = claimHost({
     overrides: {
       roleClaimRetryFirstDelayMs: 1,
       claimRole: async (role) => {
         steps.push(`claimRole ${role}`);
-        // A wrong retry policy must reach the assertions, not wait forever on more refusals.
         claims++;
         if (claims > 1) return;
         throw new EnvoyApiError({

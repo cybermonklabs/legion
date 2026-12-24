@@ -92,9 +92,6 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 			t.Errorf("notRolePublishers names %s, which no lane runs", kind)
 		}
 	}
-	// A kind that publishes to one role waits for that role (record.OutboxKind.WaitsForRole), and
-	// its message refused for itself ends by that rule (messageRefused), so the two lists agree: a
-	// kind that later starts to publish to a role fails here until it is a role publisher.
 	for kind := range onALane {
 		if _, other := notRolePublishers[kind]; other == kind.WaitsForRole() {
 			t.Errorf("%s waits for a role %t, but notRolePublishers names it %t: notRolePublishers names exactly the kinds that wait for no role", kind, kind.WaitsForRole(), other)
@@ -106,9 +103,6 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 			t.Parallel()
 			for _, answer := range roleAnswers {
 				if answer.keptOnly && !flow.keeps {
-					// The listener answers 202 only to a publish that asks to keep
-					// (roleSend's keep, packages/envoy/cmd/listener/confirmed.go): this kind
-					// publishes with keep: false, so no listener answers it kept.
 					continue
 				}
 				t.Run(answer.name, func(t *testing.T) {
@@ -164,17 +158,11 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 	})
 }
 
-// conflictConfirmPublishesNothing is why the second read of a conflicting head is no role
-// publisher: conflictRoleMessage publishes the notice through a role_message row.
 const conflictConfirmPublishesNothing = "reads a conflicting head again on GitHub and applies the answer as a fact (conflictConfirm); it publishes nothing. " +
 	"The conflict notice, conflictRoleMessage's deliverHeld, is a role_message row whose payload carries Conflict (roleMessage): the role_message_conflict flow"
 
-// stateEventsPublishNoRoleMessage is why the state lane's kinds are no role publishers.
 const stateEventsPublishNoRoleMessage = "publishes the project's state events to notifications.legion.<token>.state (stateEvents), a topic no role holds"
 
-// notRolePublishers is every kind the lanes run that publishes no role message, with the reason,
-// read from its executor (outbox.run). The publishes of the outbox are publish, publishTo and
-// publishKept (outbox.go), and their callers are the flows of roleFlows and the state events.
 var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindDispatchStatus:           "writes the issue's status on Dispatch (status); it publishes nothing to the listener",
 	record.OutboxKindDispatchMessage:          "posts a message on the Dispatch issue (message); it publishes nothing to the listener",
@@ -223,25 +211,13 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindWorkerEvent:              "publishes the project's worker events to notifications.legion.<token>.worker (notify.WorkerTopic) through the publisher directly (run's WorkerEvent case), a topic no role holds",
 }
 
-// answerEnd is what an answer of the listener's publish route does to a role row (runRoleAnswer
-// holds each).
 type answerEnd int
 
 const (
-	// endsDelivered: the row ends at the answer, logs no ERROR line and is not sent again.
 	endsDelivered answerEnd = iota
-	// sentAgain: the row stays queued and its next attempt publishes again under its own key.
-	// The ERROR lines it may log are settle's own line for each failed attempt ("outbox row
-	// failed"), and no other.
 	sentAgain
-	// waitsForAHolder: the row waits for the role's next holder, stays queued, publishes again
-	// under its own key on its next attempt, and logs no ERROR line.
 	waitsForAHolder
-	// endsUndelivered: the row ends at Info for a role no live session holds, logs no ERROR line
-	// and is not sent again.
 	endsUndelivered
-	// endsWithOneError: the row ends at the answer and is not sent again, with exactly one ERROR
-	// line in all it logs.
 	endsWithOneError
 )
 
@@ -261,46 +237,30 @@ func (e answerEnd) String() string {
 	return fmt.Sprintf("answerEnd(%d)", int(e))
 }
 
-// The reasons of a 404 that says no live session holds the role and nothing was kept
-// (listenerwire.RoleRefusal, roleHolderRefusal in packages/envoy/cmd/listener/role_holder.go):
-// a role no claim holds, a claim whose holder is gone, and one whose holder is only unresponsive,
-// which the listener writes as holder_lapsed with holder_state unresponsive.
 const (
 	noHolderUnclaimed    = "unclaimed"
 	noHolderLapsed       = "holder_lapsed"
 	noHolderUnresponsive = "holder_unresponsive"
 )
 
-// roleAnswer is one answer of the listener's publish route. body writes the answer for a publish
-// that asked to keep (keep) to role; reset answers nothing and resets the connection instead. end
-// is what every role row does with it, but where noHolder names the reason of a 404 that keeps
-// nothing: then the end is the flow's own answer (roleFlow.noHolder). A final answer's one ERROR
-// line names its status where namesStatus is set, and each of names.
 type roleAnswer struct {
-	name        string
-	status      int
-	contentType string
-	header      map[string]string
-	body        func(keep bool, role string) string
-	reset       bool
-	keptOnly    bool
-	end         answerEnd
-	noHolder    string
-	namesStatus bool
-	names       []string
-	// messageRefused: the listener refused the message itself (notify.ErrMessageRefused), which
-	// ends a hook prompt with no issue message, as every kind with no follow-up (messageRefused).
+	name           string
+	status         int
+	contentType    string
+	header         map[string]string
+	body           func(keep bool, role string) string
+	reset          bool
+	keptOnly       bool
+	end            answerEnd
+	noHolder       string
+	namesStatus    bool
+	names          []string
 	messageRefused bool
 }
 
-// noSourceSessionNotKept is the clause the listener adds to its 404 for a publish that asked to
-// keep and names no source session, as no daemon publish names one (noSourceSessionNotKept,
-// packages/envoy/cmd/listener/confirmed.go, refuseRoleNoSourceSession).
 const noSourceSessionNotKept = "; nothing was kept, because the publish names no source_session: " +
 	"a kept copy that no session took within its hour would expire with no notice to its sender"
 
-// noHolderBody is the listener's 404 for role with no live holder (roleHolderRefusal): reason, and
-// for a lapsed claim its former holder in state.
 func noHolderBody(keep bool, role, reason, state string) string {
 	answer := map[string]any{"reason": reason}
 	switch reason {
@@ -317,17 +277,13 @@ func noHolderBody(keep bool, role, reason, state string) string {
 	return string(encoded)
 }
 
-// jsonBody is a body that is the same for every publish.
 func jsonBody(body string) func(bool, string) string {
 	return func(bool, string) string { return body }
 }
 
-// streamRefusedBody is the 409 for a publish whose message the stream refuses however often it is
-// sent, which only a listener that tells the stream's refusal apart answers.
 const streamRefusedBody = `{"code":"` + listenerwire.CodeStreamRefused + `","error":"envoy: the message bus stream refused the message, and refuses it however often it is sent: ` +
 	`bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream"}`
 
-// roleAnswers lists the listener's answers and the end each daemon role-publishing flow gives them.
 var roleAnswers = []roleAnswer{
 	{name: "200_stored", status: http.StatusOK, end: endsDelivered},
 	{name: "202_kept", status: http.StatusAccepted, keptOnly: true, end: endsDelivered,
@@ -384,10 +340,6 @@ var roleAnswers = []roleAnswer{
 		body: jsonBody("<html><head><title>403 Forbidden</title></head><body>403 Forbidden</body></html>")},
 }
 
-// roleRig is one flow's outbox over a database of its own, as the daemon runs it: the runner, its
-// pool, the topic the flow publishes to, the session a 200 names as the holder the listener
-// stored the message for, and the key every attempt of row id publishes under, given the row's
-// created_at, nil for the row's own (record.OutboxPublishKey).
 type roleRig struct {
 	runner *outbox
 	pool   *store.Pool
@@ -396,8 +348,6 @@ type roleRig struct {
 	key    func(id int64, createdAt time.Time) string
 }
 
-// keyOf is the key every attempt of row id publishes under in this rig's flow. It reads the row's
-// created_at, so it is called while the row is queued.
 func (r roleRig) keyOf(t testing.TB, id int64) string {
 	t.Helper()
 	createdAt := rowCreatedAt(t, r.pool, id)
@@ -407,9 +357,6 @@ func (r roleRig) keyOf(t testing.TB, id int64) string {
 	return record.OutboxPublishKey(id, createdAt)
 }
 
-// roleFlow is one way the outbox sends a role message: the kind, the send site, whether it
-// publishes with keep, its own answer to each 404 that keeps nothing (noHolder), and its rig,
-// which builds the outbox over notices and log and answers the row's issue and payload.
 type roleFlow struct {
 	name     string
 	kind     record.OutboxKind
@@ -419,44 +366,33 @@ type roleFlow struct {
 	rig      func(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload)
 }
 
-// waitsOnEveryNoHolder is the answer of a flow that holds its row for the role's next holder on
-// each 404 that keeps nothing.
 var waitsOnEveryNoHolder = map[string]answerEnd{
 	noHolderUnclaimed: waitsForAHolder, noHolderLapsed: waitsForAHolder, noHolderUnresponsive: waitsForAHolder,
 }
 
-// roleFlows is every send of a role message the outbox makes, ten flows over nine kinds:
-// role_message sends twice, the plain message and the conflict notice its payload's Conflict
-// turns it into.
 func roleFlows() []roleFlow {
 	return []roleFlow{
 		{
 			name: "notice", kind: record.OutboxKindNotice,
-			send: "deliverNotice's publishTo and its answers (noticeAnswered); a 504 receipt_timeout's re-hold is reholdNotice",
-			// noticeAnswered: ErrNoHolder holds the row for an architect that can hold its role
-			// again (errNoticeWaits), ErrHolderUnresponsive is a wait.
+			send:     "deliverNotice's publishTo and its answers (noticeAnswered); a 504 receipt_timeout's re-hold is reholdNotice",
 			noHolder: waitsOnEveryNoHolder,
 			rig:      noticeFlowRig,
 		},
 		{
 			name: "role_message", kind: record.OutboxKindRoleMessage,
-			send: "roleMessage's publish",
-			// roleMessage: ErrNoHolder ends the row at Info, unless a pause stopped the role,
-			// which this row's is not; ErrHolderUnresponsive waits.
+			send:     "roleMessage's publish",
 			noHolder: map[string]answerEnd{noHolderUnclaimed: endsUndelivered, noHolderLapsed: endsUndelivered, noHolderUnresponsive: waitsForAHolder},
 			rig:      roleMessageFlowRig,
 		},
 		{
 			name: "role_message_conflict", kind: record.OutboxKindRoleMessage,
-			send: "conflictRoleMessage's deliverHeld, which calls publishTo",
-			// deliverHeld waits on ErrNoHolder and on ErrHolderUnresponsive.
+			send:     "conflictRoleMessage's deliverHeld, which calls publishTo",
 			noHolder: waitsOnEveryNoHolder,
 			rig:      conflictNoticeFlowRig,
 		},
 		{
 			name: "phase_ended", kind: record.OutboxKindPhaseEnded, keeps: true,
-			send: "phaseEnded's publishKeptToRole, which calls publishKept",
-			// publishKeptToRole waits on both.
+			send:     "phaseEnded's publishKeptToRole, which calls publishKept",
 			noHolder: waitsOnEveryNoHolder,
 			rig:      phaseEndedFlowRig,
 		},
@@ -474,17 +410,13 @@ func roleFlows() []roleFlow {
 		},
 		{
 			name: "update_ask", kind: record.OutboxKindUpdateAsk,
-			send: "updateAsk's publishToRole, which calls publish",
-			// publishToRole ends the row at Info on ErrNoHolder, the sweep asking the claim again;
-			// ErrHolderUnresponsive is not ErrNoHolder, so updateAsk returns it as a failed
-			// publish and settle retries the row, logging "outbox row failed" at each attempt.
+			send:     "updateAsk's publishToRole, which calls publish",
 			noHolder: map[string]answerEnd{noHolderUnclaimed: endsUndelivered, noHolderLapsed: endsUndelivered, noHolderUnresponsive: sentAgain},
 			rig:      updateAskFlowRig,
 		},
 		{
 			name: "controller_notice", kind: record.OutboxKindControllerNotice,
-			send: "controllerNotice's publish",
-			// controllerNotice waits on both.
+			send:     "controllerNotice's publish",
 			noHolder: waitsOnEveryNoHolder,
 			rig:      controllerNoticeFlowRig,
 		},
@@ -503,8 +435,6 @@ func roleFlows() []roleFlow {
 	}
 }
 
-// noticeFlowRig is an architect's notice on LEGION-2, a child of LEGION-1, whose architect claim
-// works under session ses_live (TestANoticeTheHolderRefusesFinishesUndelivered's rig).
 func noticeFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -517,8 +447,6 @@ func noticeFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleR
 		"LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 }
 
-// roleMessageFlowRig is a plain role message to LEGION-208's implementer, a role this daemon
-// supervises no claim of, so nothing but the publish decides the row.
 func roleMessageFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, _, pool := runnerIn(t, phase.Implementing, "in_progress", notices, log)
@@ -527,10 +455,6 @@ func roleMessageFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (
 		"LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head sha-1"}
 }
 
-// conflictNoticeFlowRig is the conflict notice of LEGION-208's pull request #86, confirmed
-// conflicting at sha-1 while the issue stands in testing, to its tester, whose launch is up and
-// ready on session ses-tester: the row and the record the workflow writes for it
-// (tellConfirmedConflict).
 func conflictNoticeFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, sup, pool := runnerIn(t, phase.Testing, "testing", notices, log)
@@ -548,8 +472,6 @@ func conflictNoticeFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger
 			Conflict: &record.ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "acme/widgets", Number: 86, Head: "sha-1"}}
 }
 
-// phaseEndedFlowRig is the phase-ended message the admission pass queues for LEGION-208's tester
-// (endedByTheWait), a role this daemon supervises no claim of.
 func phaseEndedFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, _, pool := runnerIn(t, phase.Testing, "testing", notices, log)
@@ -557,8 +479,6 @@ func phaseEndedFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (r
 	return roleRig{runner: runner, pool: pool, topic: notify.RoleTopicPrefix + string(token), holder: "ses-tester"}, "LEGION-208", endedByTheWait
 }
 
-// hookPromptFlowRig is the prompt of a hook that fired on LEGION-208's move back to implementing
-// (firedHook), to its implementer, a role this daemon supervises no claim of (hookRunner's rig).
 func hookPromptFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, _, pool := runnerIn(t, phase.Implementing, "in_progress", notices, log)
@@ -567,8 +487,6 @@ func hookPromptFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (r
 	return roleRig{runner: runner, pool: pool, topic: notify.RoleTopicPrefix + string(token), holder: "ses-implementer"}, "LEGION-208", firedHook
 }
 
-// capPromptFlowRig is an attestation message to LEGION-208's reviewer, a role this daemon
-// supervises no claim of.
 func capPromptFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, _, pool := runnerIn(t, phase.Reviewing, "reviewing", notices, log)
@@ -577,8 +495,6 @@ func capPromptFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (ro
 		record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: "Input task b passed its attestation at head h2."}
 }
 
-// updateAskFlowRig is an update round's ask (askedRound) to LEGION-208's tester, whose claim
-// records that round (askRunner's claim).
 func updateAskFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, sup, pool := runnerIn(t, phase.Testing, "testing", notices, log)
@@ -592,8 +508,6 @@ func updateAskFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (ro
 	return rig, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Round: askedRound, Pod: askedPod, Text: askedText}
 }
 
-// controllerNoticeFlowRig is a controller notice of LEGION-208, for a project whose registered
-// controller session ses_controller the listener names as the controller role's live holder.
 func controllerNoticeFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, _, pool := runnerIn(t, phase.Planning, "in_progress", notices, log)
@@ -602,9 +516,6 @@ func controllerNoticeFlowRig(t *testing.T, notices outboxNotices, log *slog.Logg
 		record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}
 }
 
-// mergeQueueRemovalFlowRig is the message that tells LEGION-208's merger its pull request #86 left
-// the merge queue at sha-1, the issue standing in merging and its merger's launch up and ready on
-// session ses-merger.
 func mergeQueueRemovalFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, sup, pool := runnerIn(t, phase.Merging, "in_progress", notices, log)
@@ -614,9 +525,6 @@ func mergeQueueRemovalFlowRig(t *testing.T, notices outboxNotices, log *slog.Log
 		record.MergeQueueRemoval{Number: 86, Head: "sha-1"}
 }
 
-// mergeForwardFlowRig is the ask of a merge forward of sha-1 to LEGION-208's implementer, the
-// issue standing in testing, its pull request #86 recording the ask, and the implementer's launch
-// up and ready on session ses-implementer (mergeForwardRunner's rig).
 func mergeForwardFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, sup, pool := runnerIn(t, phase.Testing, "testing", notices, log)
@@ -627,8 +535,6 @@ func mergeForwardFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) 
 			Phase: phase.Testing, PullRequest: 86, Why: record.ConflictCheckNotGreen}
 }
 
-// seedOpenPullRequest records LEGION-208's pull request #86 open at sha-1 on main, with asked as
-// the merge forward it holds.
 func seedOpenPullRequest(t *testing.T, runner *outbox, pool *store.Pool, asked *record.MergeForward) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -640,17 +546,11 @@ func seedOpenPullRequest(t *testing.T, runner *outbox, pool *store.Pool, asked *
 	}
 }
 
-// answeredPublish is one publish the answering listener took: its topic, its idempotency key and
-// whether it asked to keep.
 type answeredPublish struct {
 	topic, key string
 	keep       bool
 }
 
-// answeringListener is the Envoy listener as one answer meets every publish: it records each
-// publish and answers it with answer, and it answers a role lookup (GET /v1/roles/<role>) with
-// holder live, which a controller notice reads before it publishes (controllerHolds). A request
-// to any other route is stray.
 type answeringListener struct {
 	answer roleAnswer
 	holder string
@@ -707,7 +607,6 @@ func (l *answeringListener) strayRequest(what string) {
 	l.stray = append(l.stray, what)
 }
 
-// heldBy is the session the listener names as the role's holder.
 func (l *answeringListener) heldBy() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -720,8 +619,6 @@ func (l *answeringListener) answered() ([]answeredPublish, []string) {
 	return slices.Clone(l.publishes), slices.Clone(l.stray)
 }
 
-// resetConnection answers a request it has read with no answer at all: it takes the connection
-// and resets it, so the daemon's request fails as a transport error, with no status.
 func resetConnection(w http.ResponseWriter) {
 	conn, _, err := w.(http.Hijacker).Hijack()
 	if err != nil {
@@ -733,11 +630,6 @@ func resetConnection(w http.ResponseWriter) {
 	_ = conn.Close()
 }
 
-// runRoleAnswer runs one row of flow against a listener that answers it with answer, twice: the
-// first drain is the row's first attempt, and the second, two minutes later, past the backoff of
-// that attempt, is the attempt a row that is sent again makes. It then holds the row to the end
-// the answer gives it. It is the body of each row's subtest, not a helper: a failure names the
-// line of the assertion that failed.
 func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	end := answer.end
 	if answer.noHolder != "" {
@@ -750,8 +642,6 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	logs := &syncBuffer{}
-	// The publisher sends on the server's own transport, whose connections no other test's server
-	// closes (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 	rig, issue, payload := flow.rig(t, notify.NewWithTransport(server.URL, server.Client().Transport), jsonLogger(logs))
 	listener.mu.Lock()
 	listener.holder = rig.holder
@@ -765,8 +655,6 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	var hookMessages []string
 	if flow.kind == record.OutboxKindHookPrompt && end == endsWithOneError {
 		hookMessages = issueMessages(t, rig.pool)
-		// Remove only the follow-up architect notice queued by tellHookPromptUndelivered so the
-		// second drain strictly proves the finished hook_prompt row itself never publishes again.
 		if _, err := rig.pool.Exec(context.Background(), `delete from outbox where kind = $1`, string(record.OutboxKindNotice)); err != nil {
 			t.Fatalf("clear follow-up undelivered notice row: %v", err)
 		}
@@ -806,8 +694,6 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 		if len(publishes) != 2 {
 			t.Errorf("%s: the row was published %d times over two attempts, want twice, both under %q", want, len(publishes), key)
 		}
-		// settle logs each failed attempt that is no wait at ERROR; that line is not a final
-		// refusal. A wait logs none.
 		allowed := `none but settle's "outbox row failed" for each failed attempt`
 		if end == waitsForAHolder {
 			allowed = "none"
@@ -857,8 +743,6 @@ func runRoleAnswer(t *testing.T, flow roleFlow, answer roleAnswer) {
 	}
 }
 
-// lineNames says whether a value of line, a decoded JSON log line, matches pattern. The line's
-// time is left out: its digits name no answer.
 func lineNames(line map[string]any, pattern *regexp.Regexp) bool {
 	for field, value := range line {
 		if field != "time" && pattern.MatchString(fmt.Sprint(value)) {
@@ -868,8 +752,6 @@ func lineNames(line map[string]any, pattern *regexp.Regexp) bool {
 	return false
 }
 
-// outboxRowStands says whether the outbox still holds row id. A finished row is deleted
-// (record.Postgres.FinishOutbox).
 func outboxRowStands(t *testing.T, pool *store.Pool, id int64) bool {
 	t.Helper()
 	var rows int
@@ -879,25 +761,6 @@ func outboxRowStands(t *testing.T, pool *store.Pool, id int64) bool {
 	return rows == 1
 }
 
-// A final answer's one ERROR line says the row ended, so only the finish that ends the row under
-// its lease logs it, once that finish commits. Each case meets the final answer through the
-// outbox's own execute and settle, on a row leased as a lane leases it (claimedRow) on a held
-// clock, and makes the row's finish fail to land once:
-//   - lost_finish_then_replay: the finish fails before its transaction (failFinish), the lease
-//     lapses, and the row's next claim, under a lease of its own, meets the same answer and
-//     finishes the row;
-//   - replaced_lease_then_winner: runner A is held at its finish (failFinish) while its lease lapses
-//     and runner B claims the row, meets the answer and finishes the row; then A's finish runs,
-//     under the lease it no longer holds;
-//   - finish_transaction_rolls_back: the database refuses the row's delete inside the finish's
-//     transaction, after the kind's follow-up wrote (refuseOutboxDelete), and the row's next claim,
-//     once the database takes the delete again, finishes the row.
-//
-// Until a finish commits, no terminal line is logged and nothing of the kind's follow-up stands;
-// the finish that commits logs the line once, with the follow-up, beside settle's own line about
-// the finish that did not land. Each flow meets the stream's refusal, and the notice and the
-// plain role message also the two 403s their executors answer on arms of their own; the last
-// schedule also runs the notices whose finish writes more than the row's end (terminalVariants).
 func runTerminalRefusalCommitsOnce(t *testing.T, flows []roleFlow) {
 	for _, flow := range flows {
 		t.Run(flow.name, func(t *testing.T) {
@@ -925,7 +788,6 @@ func runTerminalRefusalCommitsOnce(t *testing.T, flows []roleFlow) {
 	}
 }
 
-// terminalAnswers is the final answers flow meets in runTerminalRefusalCommitsOnce.
 func terminalAnswers(t *testing.T, flow roleFlow) []roleAnswer {
 	t.Helper()
 	answers := []roleAnswer{roleAnswerNamed(t, "409_stream_refused")}
@@ -935,7 +797,6 @@ func terminalAnswers(t *testing.T, flow roleFlow) []roleAnswer {
 	return answers
 }
 
-// roleAnswerNamed is the answer of roleAnswers named name.
 func roleAnswerNamed(t *testing.T, name string) roleAnswer {
 	t.Helper()
 	for _, answer := range roleAnswers {
@@ -947,8 +808,6 @@ func roleAnswerNamed(t *testing.T, name string) roleAnswer {
 	return roleAnswer{}
 }
 
-// terminalSchedules are the schedules of runTerminalRefusalCommitsOnce; variants is whether the
-// schedule also runs its flow's terminalVariants.
 var terminalSchedules = []struct {
 	name     string
 	run      func(t *testing.T, c *terminalCase)
@@ -959,16 +818,11 @@ var terminalSchedules = []struct {
 	{name: "finish_transaction_rolls_back", run: runFinishTransactionRollsBack, variants: true},
 }
 
-// terminalVariant is a notice whose finish writes more than its row's end.
 type terminalVariant struct {
 	name  string
 	build func(t *testing.T) *terminalCase
 }
 
-// terminalVariants is flow's notices whose finish writes more than the row's end: a catch-up that
-// claims a kept decision, an owner-step that ends its run's notice, and the architect's notice of a
-// pod no path can read, a copy of it and the controller's, each of which writes how it ended on
-// the store's record of that read.
 func terminalVariants(flow string) []terminalVariant {
 	switch flow {
 	case "notice":
@@ -992,18 +846,11 @@ func terminalVariants(flow string) []terminalVariant {
 	return nil
 }
 
-// injectedFinishFailure and injectedDeleteRefusal are the failures runTerminalRefusalCommitsOnce
-// injects into a finish. A line whose error names one, or a lost lease, is settle's own line about
-// a finish that did not land, not the answer's.
 const (
 	injectedFinishFailure = "the test fails this finish before its transaction"
 	injectedDeleteRefusal = "the test refuses the delete of this outbox row"
 )
 
-// terminalCase is one row whose publish meets a final answer: the outbox that runs it, on clock,
-// and its pool; the row, the key each publish of it goes under and the answer; the log the outbox
-// writes; the keys of the publishes the listener took (sent); and committed, which fails the test
-// unless what the kind's finish commits beside the row's delete stands.
 type terminalCase struct {
 	runner    *outbox
 	pool      *store.Pool
@@ -1016,9 +863,6 @@ type terminalCase struct {
 	committed func(t *testing.T)
 }
 
-// lines sorts the ERROR lines of the case's log: recording, settle's lines about a finish that did
-// not land, whose error names an injected failure or a lost lease; terminal, every other line about
-// the row, which only the final answer's line is; and other, every other line.
 func (c *terminalCase) lines(t *testing.T) (terminal, recording, other []map[string]any) {
 	t.Helper()
 	for _, line := range loggedLines(t, c.logs.String(), `"level":"ERROR"`) {
@@ -1036,8 +880,6 @@ func (c *terminalCase) lines(t *testing.T) (terminal, recording, other []map[str
 	return terminal, recording, other
 }
 
-// noTerminalYet fails the test if the row's terminal line is logged, when no finish of the row has
-// committed.
 func (c *terminalCase) noTerminalYet(t *testing.T, when string) {
 	t.Helper()
 	if terminal, _, _ := c.lines(t); len(terminal) != 0 {
@@ -1045,8 +887,6 @@ func (c *terminalCase) noTerminalYet(t *testing.T, when string) {
 	}
 }
 
-// unfinished fails the test unless the row stands under lease, the lease of the run whose finish
-// did not land, and what a finish commits is as it was before the run (terminalState).
 func (c *terminalCase) unfinished(t *testing.T, when, lease, before string) {
 	t.Helper()
 	if got := leaseOf(t, c.pool, c.id); got != lease {
@@ -1057,10 +897,6 @@ func (c *terminalCase) unfinished(t *testing.T, when, lease, before string) {
 	}
 }
 
-// endedOnce fails the test unless the row is finished with its one terminal line, which names the
-// answer's status and codes, beside settle's recorded lines about the finishes that did not land,
-// no other ERROR line, two publishes under the row's key, one by each run, and the follow-up its
-// kind's finish commits.
 func (c *terminalCase) endedOnce(t *testing.T, recorded int) {
 	t.Helper()
 	if outboxRowStands(t, c.pool, c.id) {
@@ -1090,8 +926,6 @@ func (c *terminalCase) endedOnce(t *testing.T, recorded int) {
 	c.committed(t)
 }
 
-// rest is what the finish of the case's row finds beside it: every other outbox row and every
-// pull request's record.
 func (c *terminalCase) rest(t *testing.T) string {
 	t.Helper()
 	var rows string
@@ -1102,8 +936,6 @@ func (c *terminalCase) rest(t *testing.T) string {
 	return rows + "\n" + pullRequestsState(t, c.pool)
 }
 
-// restIs fails the test unless the rows beside the case's row and the pull requests' records are
-// before.
 func (c *terminalCase) restIs(t *testing.T, before string) {
 	t.Helper()
 	if after := c.rest(t); after != before {
@@ -1111,7 +943,6 @@ func (c *terminalCase) restIs(t *testing.T, before string) {
 	}
 }
 
-// runLostFinishThenReplay is lost_finish_then_replay (runTerminalRefusalCommitsOnce).
 func runLostFinishThenReplay(t *testing.T, c *terminalCase) {
 	ctx := testwait.Context(t)
 	var fired atomic.Int32
@@ -1145,9 +976,6 @@ func runLostFinishThenReplay(t *testing.T, c *terminalCase) {
 	c.endedOnce(t, 1)
 }
 
-// runReplacedLeaseThenWinner is replaced_lease_then_winner (runTerminalRefusalCommitsOnce). Both
-// runners are the case's outbox, as two lanes of one daemon run rows on one outbox; the seam holds
-// the finish of A's lease alone.
 func runReplacedLeaseThenWinner(t *testing.T, c *terminalCase) {
 	ctx := testwait.Context(t)
 	a := claimedRow(t, c.runner, c.id)
@@ -1194,7 +1022,6 @@ func runReplacedLeaseThenWinner(t *testing.T, c *terminalCase) {
 	c.endedOnce(t, 1)
 }
 
-// runFinishTransactionRollsBack is finish_transaction_rolls_back (runTerminalRefusalCommitsOnce).
 func runFinishTransactionRollsBack(t *testing.T, c *terminalCase) {
 	ctx := testwait.Context(t)
 	open := refuseOutboxDelete(t, c.pool, c.id)
@@ -1220,9 +1047,6 @@ func runFinishTransactionRollsBack(t *testing.T, c *terminalCase) {
 	c.endedOnce(t, 1)
 }
 
-// refuseOutboxDelete makes pool's database refuse the delete of outbox row id, inside whatever
-// transaction makes it, until the open it returns is called. pool must be a database of the test's
-// own (isolatedOutboxPool), since the trigger stays on it.
 func refuseOutboxDelete(t *testing.T, pool *store.Pool, id int64) (open func()) {
 	t.Helper()
 	for _, statement := range []string{
@@ -1250,8 +1074,6 @@ func refuseOutboxDelete(t *testing.T, pool *store.Pool, id int64) (open func()) 
 	}
 }
 
-// flowCase is flow's row, due on a held clock, answered answer by a listener that answers as the
-// real one writes it, with the follow-up its kind's finish commits.
 func flowCase(t *testing.T, flow roleFlow, answer roleAnswer) *terminalCase {
 	t.Helper()
 	listener := &answeringListener{answer: answer}
@@ -1346,8 +1168,6 @@ func flowCase(t *testing.T, flow roleFlow, answer roleAnswer) *terminalCase {
 	return c
 }
 
-// standInCase is the case of row id that runner runs on clock, answered by listener, a listener
-// stand-in that answers the stream's refusal.
 func standInCase(t *testing.T, listener *listenerStandIn, runner *outbox, id int64, clock *heldClock) *terminalCase {
 	t.Helper()
 	logs := &syncBuffer{}
@@ -1363,14 +1183,11 @@ func standInCase(t *testing.T, listener *listenerStandIn, runner *outbox, id int
 		}}
 }
 
-// streamRefusingStandIn is a listener stand-in that answers every publish the stream's refusal.
 func streamRefusingStandIn(t *testing.T) *listenerStandIn {
 	t.Helper()
 	return newListenerStandIn(t, http.StatusConflict, streamRefusedBody)
 }
 
-// noReaderTerminalCase is the notice queue queues of LEGION-1's pod pod-a, a read no path can make
-// (newNoReaderReholdRig), whose finish writes recipient's end on the store's record of that read.
 func noReaderTerminalCase(t *testing.T, queue func(*testing.T, *listenerStandIn) (*outbox, int64, string), recipient store.NoReaderRecipient) *terminalCase {
 	t.Helper()
 	listener := streamRefusingStandIn(t)
@@ -1394,9 +1211,6 @@ func noReaderTerminalCase(t *testing.T, queue func(*testing.T, *listenerStandIn)
 	return c
 }
 
-// keptCatchUpCase is the catch-up a ready of LEGION-1's architect writes, which names and claims
-// one kept decision (keptCatchUp). Its finish forgets no decision it did not tell and hands none
-// over to a fresh catch-up: the decision stays kept, and the delete of the row releases its claim.
 func keptCatchUpCase(t *testing.T) *terminalCase {
 	t.Helper()
 	listener := streamRefusingStandIn(t)
@@ -1435,8 +1249,6 @@ func keptCatchUpCase(t *testing.T) *terminalCase {
 	return c
 }
 
-// ownerStepTerminalCase is the owner-step of the open run of LEGION-208's acceptance (newEndCase).
-// Its finish ends the run's notice at the finish's moment, and marks no session told.
 func ownerStepTerminalCase(t *testing.T) *terminalCase {
 	t.Helper()
 	listener := streamRefusingStandIn(t)
@@ -1466,15 +1278,11 @@ func ownerStepTerminalCase(t *testing.T) *terminalCase {
 	return c
 }
 
-// terminalState is what a finish may commit beside its row's delete: the kept settlement, the
-// record of a read of a pod no path can read (noticeReportSettlementState) and every pull
-// request's record.
 func terminalState(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	return noticeReportSettlementState(t, pool) + "\n" + pullRequestsState(t, pool)
 }
 
-// pullRequestsState is every pull request's record, one line each.
 func pullRequestsState(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var pulls string
@@ -1484,7 +1292,6 @@ func pullRequestsState(t *testing.T, pool *store.Pool) string {
 	return pulls
 }
 
-// leaseOf is the lease that holds outbox row id, "" for a row gone or unleased.
 func leaseOf(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var lease string
@@ -1494,7 +1301,6 @@ func leaseOf(t *testing.T, pool *store.Pool, id int64) string {
 	return lease
 }
 
-// dueAt is when outbox row id is due.
 func dueAt(t *testing.T, pool *store.Pool, id int64) time.Time {
 	t.Helper()
 	var at time.Time
@@ -1504,8 +1310,6 @@ func dueAt(t *testing.T, pool *store.Pool, id int64) time.Time {
 	return at
 }
 
-// logicalNotice is the row of the logical notice outbox row id tells: the row a copy names
-// (record.Notice.ResendOf), else id.
 func logicalNotice(t *testing.T, pool *store.Pool, id int64) int64 {
 	t.Helper()
 	var logical int64
@@ -1515,7 +1319,6 @@ func logicalNotice(t *testing.T, pool *store.Pool, id int64) int64 {
 	return logical
 }
 
-// noticeEnded is whether the logical notice of row logical has ended (record.NoticeSendState).
 func noticeEnded(t *testing.T, pool *store.Pool, logical int64) bool {
 	t.Helper()
 	var ended bool
@@ -1678,7 +1481,7 @@ func run429RetryAfterTimingRows(t *testing.T) {
 			name:         "header shorter than backoff",
 			header:       func(time.Time) string { return "1" },
 			body:         `{"error":"too many access tokens checked from this address"}`,
-			preFailures:  2, // attempt 3 backoff is 4s (> 1s header)
+			preFailures:  2,
 			beforeOffset: 3 * time.Second,
 			atOffset:     4 * time.Second,
 		},

@@ -71,8 +71,6 @@ func TestANoticeReportSettlementIsAtomic(t *testing.T) {
 			if after := noticeReportSettlementState(t, pool); after != before {
 				t.Fatalf("the failed report committed a partial settlement:\nbefore:\n%s\nafter:\n%s", before, after)
 			}
-			// Once the database accepts the end, retrying the same report commits the whole
-			// settlement. The failure must not leave a processed mark that suppresses this try.
 			if _, err := pool.Exec(ctx, `drop trigger refuse_notice_report_end on processed_events`); err != nil {
 				t.Fatal(err)
 			}
@@ -102,8 +100,6 @@ func TestANoticeReportSettlementIsAtomic(t *testing.T) {
 				if !ok || fresh.CatchUp == nil {
 					t.Fatalf("hand-over payload = %#v, want a catch-up notice", payload)
 				}
-				// The supervisor fixture stores claims in memory, so ArchitectLaunches reads no
-				// persisted launch and the fresh catch-up uses launch zero, not the spent copy's one.
 				if fresh.Kind != "catch-up" || fresh.Role != claim.RoleArchitect || fresh.Resends != 0 || fresh.ResendOf != 0 ||
 					fresh.CatchUp.Generation != 1 || fresh.CatchUp.Launch != 0 || fresh.CatchUp.Relaunch != "" {
 					t.Fatalf("hand-over = %#v, catch-up = %#v, want a fresh architect notice at generation 1, launch 0",
@@ -163,7 +159,6 @@ func TestANoticeReportSettlementIsAtomic(t *testing.T) {
 	}
 }
 
-// Each test owns its database. This trigger is the only failure hook, and is never product code.
 func failNoticeReportEnd(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {

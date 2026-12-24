@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// keepMoveBack keeps a move of c's issue back into its acceptance, the merger's from merging, and
-// binds it to run (record.BindOwnerSendBack), so the listener's acceptance of an owner-step of run
-// records it as a send_back.
 func keepMoveBack(t *testing.T, c *endCase, run record.NoticeStep) {
 	t.Helper()
 	if err := store.Transact(c.ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -36,7 +33,6 @@ func keepMoveBack(t *testing.T, c *endCase, run record.NoticeStep) {
 	}
 }
 
-// owesNotice is whether runner holds a notice owed for outbox row id (oweNotice).
 func owesNotice(runner *outbox, id int64) bool {
 	runner.owedMu.Lock()
 	defer runner.owedMu.Unlock()
@@ -44,8 +40,6 @@ func owesNotice(runner *outbox, id int64) bool {
 	return owed
 }
 
-// endTelling ends the logical notice of outbox row id as another telling of it does, a report of
-// an earlier publish of the same notice (record.EndNoticeSend), while the row stands.
 func endTelling(t *testing.T, c *endCase, id int64) {
 	t.Helper()
 	if err := store.Transact(c.ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {

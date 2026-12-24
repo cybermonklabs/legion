@@ -2452,8 +2452,6 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 		t.Fatalf("after both committed the catch-up %d is in the outbox %d times and %s is claimed by row %d; want the finished row gone "+
 			"and the decision unclaimed", catchUp, left, ref, claimedBy)
 	}
-	// Floor-held source and same-key copy: DropCatchUps skips the leased kept group without
-	// waiting on its finish or losing its persisted send floor.
 	t.Run("floor-held-source-and-copy", func(t *testing.T) {
 		st2 := migratedStore(t)
 		floor := now.Add(time.Hour)

@@ -87,7 +87,6 @@ test("a record an earlier build wrote, with no last message, still reads", () =>
     count: 2,
     reported: false,
   });
-  // A keyed reportNotBefore round-trips cleanly.
   expect(
     phaseStallEntryFrom({
       state: "active",
@@ -103,7 +102,6 @@ test("a record an earlier build wrote, with no last message, still reads", () =>
     reportKey: "key-1",
     reportNotBefore: 1_793_000_060_000,
   });
-  // Orphan reportNotBefore (without reportKey) and invalid values are ignored.
   expect(
     phaseStallEntryFrom({
       state: "active",

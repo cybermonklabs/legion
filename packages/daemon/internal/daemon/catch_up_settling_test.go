@@ -436,8 +436,6 @@ func TestAStoppedCatchUpsLostFinishLeavesWhatItsFinishLeaves(t *testing.T) {
 		}},
 		{name: "spent_guard", path: spentCopyRehold,
 			want: append(slices.Clone(handedOver), "owner-step of LEGION-1 for run default step 5 starts 1")},
-		// The generation the re-hold supersedes the row by is past the seeded run's, so no
-		// owner-step of it is owed.
 		{name: "superseded_guard", path: supersededCatchUpRehold, want: handedOver},
 		{name: "close_wait_drop", path: closeWaitDropped, want: []string{
 			"the row: finished",
@@ -476,40 +474,24 @@ func TestAStoppedCatchUpsLostFinishLeavesWhatItsFinishLeaves(t *testing.T) {
 	}
 }
 
-// lostFinishAsk is the person's decision every case keeps, on the grandchild LEGION-3 so that
-// moved_issue_tree_hears can move its issue to a tree of its own, and lostFinishApproval the
-// approval LEGION-1's re-admission kept. The catch-up of LEGION-1 claims both.
 const lostFinishAsk = "dispatch://LEGION-3/ask/ask-lost-finish"
 
 var lostFinishApproval = record.KeptApproval{Step: record.DesignStepSpec, Approved: 1, Latest: 2}
 
 var errLostFinish = errors.New("the finish's transaction never ran")
 
-// lostFinishPath is how the first run of a case's row ends.
 type lostFinishPath int
 
 const (
-	// stoppedTreeRehold: the catch-up's receipt times out while its tree starts to linger with its
-	// architect failed, so the re-hold ends the notice and hands nothing over.
 	stoppedTreeRehold lostFinishPath = iota
-	// spentCopyRehold: the catch-up is its last copy, so the re-hold hands its claims over and ends it.
 	spentCopyRehold
-	// supersededCatchUpRehold: the root moves to a later generation while the catch-up publishes, so
-	// the re-hold hands its claims over and ends it.
 	supersededCatchUpRehold
-	// closeWaitDropped: a close-wait-standing notice of LEGION-2, which is not in verifying.
 	closeWaitDropped
-	// messageRefusedItself: the listener refuses the catch-up's message itself.
 	messageRefusedItself
 )
 
-// reholds is whether the path's re-hold commits the notice's logical end before settle's plain
-// finish of the row (reholdNotice), so the replay observes that end.
 func (p lostFinishPath) reholds() bool { return p <= supersededCatchUpRehold }
 
-// lostFinishCase is one case: the path of the row's first run, whether its key was told before
-// it, the change made before the replay (and after the successful finish), and the state the
-// successful finish leaves (lostFinishArm.left).
 type lostFinishCase struct {
 	name   string
 	path   lostFinishPath
@@ -518,10 +500,6 @@ type lostFinishCase struct {
 	want   []string
 }
 
-// lostFinishArm is one arm of a case: noticeTree with LEGION-1 at the owner's acceptance and the
-// run of that acceptance open, lostFinishAsk and lostFinishApproval claimed by the catch-up of
-// LEGION-1 (queued), the case's row as its first run leased it, and a runner whose finish of that
-// row fails once where lose is set (finishOnce).
 type lostFinishArm struct {
 	pool      *store.Pool
 	records   record.Store
@@ -630,9 +608,6 @@ func newLostFinishArm(t *testing.T, tc lostFinishCase, base time.Time, lose bool
 	return a
 }
 
-// runLostFinishArm runs a case's row through notice and settle. Where lose is set, its finish
-// fails once, the case's change is made, the lease lapses on the arm's clock and the same row runs
-// again under a new lease; otherwise its finish succeeds and the change is made after it.
 func runLostFinishArm(t *testing.T, tc lostFinishCase, base time.Time, lose bool) *lostFinishArm {
 	t.Helper()
 	ctx := context.Background()
@@ -727,10 +702,6 @@ func (a *lostFinishArm) ended(t *testing.T) bool {
 	return ended
 }
 
-// left is what the arm left, one line each: the case's row, the marks of its key, the claim on
-// lostFinishAsk and on lostFinishApproval or their telling, each catch-up of LEGION-1 and of LEGION-3
-// but the row with what it names, and each owner-step of LEGION-1 with its run. A claim names the
-// row that holds it as its line names that row.
 func (a *lostFinishArm) left(t *testing.T) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -821,7 +792,6 @@ func (a *lostFinishArm) left(t *testing.T) []string {
 	return left
 }
 
-// keptNamed is what a catch-up's record of its claims names, in the words of lostFinishArm.left.
 func keptNamed(kept *record.KeptDecisions) string {
 	var named []string
 	if kept != nil {
@@ -845,8 +815,6 @@ func keptNamed(kept *record.KeptDecisions) string {
 	return strings.Join(named, " and ")
 }
 
-// linesApart is each line of got that want lacks, and each line of want that got lacks, one per
-// line, "(none)" where there is none.
 func linesApart(got, want []string) (extra, missing string) {
 	apart := func(of, from []string) string {
 		var lines []string
@@ -863,8 +831,6 @@ func linesApart(got, want []string) (extra, missing string) {
 	return apart(got, want), apart(want, got)
 }
 
-// rewriteIssue writes key's record with change made to it and where it stands kept
-// (recordtest.WriteIssue).
 func rewriteIssue(ctx context.Context, pool *store.Pool, records record.Store, key string, change func(*record.Issue)) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Issue(ctx, tx, key)
@@ -879,9 +845,6 @@ func rewriteIssue(ctx context.Context, pool *store.Pool, records record.Store, k
 	})
 }
 
-// rootHearsAgain has LEGION-1 hear again at its generation: no longer lingering, at the owner's
-// acceptance in the workflow, where the seeded run is open and no owner-step of it is queued or
-// told (workflow's ArchitectHears, owedOwnersStep).
 func rootHearsAgain(t *testing.T, a *lostFinishArm) {
 	t.Helper()
 	if err := rewriteIssue(context.Background(), a.pool, a.records, "LEGION-1", func(issue *record.Issue) {
@@ -891,8 +854,6 @@ func rootHearsAgain(t *testing.T, a *lostFinishArm) {
 	}
 }
 
-// grandchildTreeHears moves LEGION-3, the issue lostFinishAsk was decided on, to a tree of its own
-// whose root hears, while LEGION-1 still lingers.
 func grandchildTreeHears(t *testing.T, a *lostFinishArm) {
 	t.Helper()
 	if err := rewriteIssue(context.Background(), a.pool, a.records, "LEGION-3", func(issue *record.Issue) {

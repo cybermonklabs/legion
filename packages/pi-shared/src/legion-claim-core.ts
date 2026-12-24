@@ -260,8 +260,6 @@ export function listenerAskedToClaimAgain(error: unknown): boolean {
   return claimAgainStatus(error) !== undefined;
 }
 
-/** The status of a listener's answer that asks for a role claim again, or undefined for any other
- * failure (`listenerAskedToClaimAgain`). */
 function claimAgainStatus(error: unknown): 503 | 409 | undefined {
   if (!(error instanceof Error) || error.name !== "EnvoyApiError" || !("details" in error)) {
     return undefined;

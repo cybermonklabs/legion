@@ -20,8 +20,6 @@ func TestTheRowsTheReleaseBeforeLeftComeWholeThroughTheStepRecordsKindList(t *te
 	if after := rowsAsText(t, store, pendingRows); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the pending rows after the migration = %+v, want the release before's rows whole: %+v", after, before)
 	}
-	// Later upgrades keep the old due time as the send floor of attempted future publications,
-	// while making their local evaluation due. Compare that retained time, not next_at alone.
 	if _, err := store.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade after the step record's kind: %v", err)
 	}

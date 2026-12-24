@@ -40,7 +40,6 @@ export type EnvoyPublish = (
 export interface PhaseReminderLog {
   readonly debug: (message: string, context?: Record<string, unknown>) => void;
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
-  /** The architect notice the listener refused for good (`finalRefusal`), once for each run. */
   readonly error: (message: string, context?: Record<string, unknown>) => void;
 }
 
@@ -179,8 +178,6 @@ export function ompReminderSender(
   };
 }
 
-/** One run's architect notice. A settled legacy record may have no key; a deadline belongs only
- * to the key it was observed for. Persistence keeps the flat PhaseStallEntry fields. */
 interface ReminderReport {
   readonly settled: boolean;
   readonly key?: string;
@@ -432,22 +429,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     return { reminds: true, work: answer.work, quiet: waitStands() };
   };
 
-  /** Whether the run has reached the threshold and its notice is not settled yet: its architect
-   * has not been told, and the listener has not refused the notice for good (`finalRefusal`). */
   const architectDue = (): boolean => !report.settled && stall.count >= deps.limits.architectAfter;
 
-  /** Whether the run's report key is waiting out a 429 `Retry-After`: its saved not-before time
-   * has not come. Worker reminders go on meanwhile; only the architect notice waits. */
   const reportWaitActive = (): boolean =>
     report.notBefore !== undefined && now() < report.notBefore;
 
   const tellArchitect = async (work: string, textCall: boolean): Promise<void> => {
-    // A run whose claim has ended or whose report key is waiting out a 429 Retry-After builds no
-    // publisher and sends nothing, without delaying worker reminders.
     if (deps.claim() === undefined || reportWaitActive()) return;
     const buildingFor = report.key;
-    // The worker's own turn may end the run, its claim may end, or a deadline may be restored
-    // while the publisher is built. Recheck immediately before publishing.
     const publish = await deps.publisher();
     if (report.key !== buildingFor || !architectDue() || reportWaitActive()) return;
     const claim = deps.claim();
@@ -520,11 +509,6 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         });
         return;
       }
-      // The listener refuses this notice however often it is sent (`finalRefusal`): no later
-      // reminder of the run publishes it again, since a repeat could only meet the same answer.
-      // The run's notice is settled, as one the architect took is:
-      // `reported` records that, for this run's key alone, since a run the worker's own turn ended
-      // while the publish was in flight is not this one. One ERROR line names the answer.
       const refused = finalRefusal(error);
       if (refused !== undefined) {
         deps.log.error(
@@ -543,9 +527,6 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       }
       const waitMs = error instanceof EnvoyApiError ? error.retryAfterMs(repliedAt) : 0;
       if (waitMs > 0) {
-        // The shared parser reads a valid decimal Retry-After too long for a number as Infinity,
-        // and the record's JSON writes Infinity as null, which the restore drops: a relaunched host
-        // would tell the architect before the wait. The largest finite floor keeps the whole wait.
         const until = repliedAt + waitMs;
         report = {
           settled: false,
@@ -557,10 +538,6 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         };
         writeEntry();
       }
-      // Any other failure — a 5xx, a 504, a 408, any 429, a broker-invalidated 401, a timeout, a
-      // connection that failed — leaves `reported` false too, and the next delivered reminder of
-      // this run publishes again under the same key (no earlier than reportNotBefore). The one key
-      // makes the retry safe against a publish the listener did accept.
       deps.log.warn("legion: the architect was not told its worker is stalled", {
         issue: claim.issue,
         reminders,

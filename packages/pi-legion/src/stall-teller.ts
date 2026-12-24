@@ -37,19 +37,6 @@ import {
   stallNoticeTopic,
 } from "./stall-evidence";
 
-/**
- * The notice delivery of the stall watch: the detector's teller (`createStallTeller`), which writes
- * each stuck call's evidence to the session's transcript and sends its owner one notice, and sends
- * that notice again while a publish no rule decides fails. What the evidence and the notice say,
- * and who is told, is `./stall-evidence.ts`'s: this module is the half that talks to the listener
- * and the daemon and keeps the re-sends' state.
- */
-
-/** The teller's log: the detector's two levels, and `info` for the news that needs no one to act:
- * a notice that told its owner only on a re-send after a failure that was not a refusal for this
- * session's send rate, and a notice not sent again because what it says is no longer true. A
- * notice told only on a re-send after a refusal for the send rate is a `warn`, as the refusals
- * before it are. */
 export interface StallTellerLog extends StallWatchdogLog {
   readonly info: (message: string, context?: Record<string, unknown>) => void;
 }
@@ -115,60 +102,23 @@ export function createNoticePublisher(deps: {
   };
 }
 
-/** The wait before a notice whose publish failed is first sent again, and the longest any wait
- * grows to: each failed attempt doubles the wait before the next, so a listener back within a
- * second is asked again a second later, and one that stays down is asked once a minute until
- * `RESEND_CAP_MS` ends the re-sends. A refusal for this session's send rate waits the seconds it
- * names instead (`rateLimitedWaitMs`), and any HTTP 429 waits no less than its `Retry-After`. */
 const RESEND_FIRST_WAIT_MS = 1_000;
 const RESEND_LONGEST_WAIT_MS = 60_000;
 
-/** The wait after failed attempt `attempt` (1 is the first publish) before the next one. */
 function resendWaitMs(attempt: number): number {
   return Math.min(RESEND_FIRST_WAIT_MS * 2 ** (attempt - 1), RESEND_LONGEST_WAIT_MS);
 }
 
-/**
- * The longest a notice is sent again for, counted from its first attempt: two of the ladder's step
- * gaps at their default (`DEFAULT_STALL_LIMITS.stepMs`), 4 minutes, which is how long the ladder
- * takes from the overdue notice to its last step. By then the ladder has decided the call: it
- * returned, which ends the overdue notice's re-sends at once (`createStallTeller`); it ended this
- * process, which ends them with it; or it stopped short, and the stop's own notice supersedes the
- * overdue one. An overdue notice still not stored by then would reach its owner behind the news
- * that overtook it. A stop's notice is bounded by this alone: what it says, that the ladder
- * stopped short for this call, stays true once the call ends — which the ladder's own abort
- * usually brings about — so its call ending does not end its re-sends, and this bound does. Both
- * end long before a notice is stale for whoever reads it: the listener itself holds a role
- * message for its next live holder for an hour, and a listener that stays down is asked at most
- * nine times in these four minutes (the waits of `resendWaitMs`). It is the default's number
- * rather than this worker's own `LEGION_STALL_STEP_MS`, which a test sets to 0, and a bound of 0
- * would leave no re-send at all.
- */
 const RESEND_CAP_MS = 2 * DEFAULT_STALL_LIMITS.stepMs;
 
-/** The re-send's wait in production: a timer that holds no process open (`ref: false`). The
- * re-sends go on for `RESEND_CAP_MS` at most, and a process with nothing else left to do is
- * ending, which takes this process's copy of the notice with it whatever it waited for. */
 function unheldSleep(ms: number): Promise<void> {
   return delay(ms, undefined, { ref: false });
 }
 
-/** The two reasons an overdue notice still being sent again stops saying what is true, each logged
- * once at `info` as the reason it is not sent again. A stop's notice has neither. */
 const CALL_ENDED = "legion: the stall notice is not sent again, because its tool call has ended";
 const STOP_SUPERSEDES =
   "legion: the stall notice is not sent again, because the ladder's stop notice supersedes it";
 
-/**
- * The wait a refusal for this session's send rate asks for, or undefined for any other failure.
- * That refusal is the 429 `sender_rate_limited` (`refuseSenderRateLimited` in
- * `packages/envoy/cmd/listener/request_record.go`): this session sent past its send limit, the
- * listener stored nothing, and its body's `retry_after_seconds` names when it takes the next
- * message; a longer HTTP `Retry-After` wins. The listener's other 429, for too many access tokens
- * checked from one address (`refuseBrokerToken` in `packages/envoy/cmd/listener/apiauth.go`),
- * carries no such reason and is sent again after its backoff or its header, whichever is longer.
- * A body-read failure decides neither the refusal's reason nor its body wait.
- */
 function rateLimitedWaitMs(error: unknown, now: number): number | undefined {
   if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
   if (error.details.status !== 429 || error.reason !== "sender_rate_limited") return undefined;
@@ -176,24 +126,14 @@ function rateLimitedWaitMs(error: unknown, now: number): number | undefined {
   return error.retryAfterMs(now);
 }
 
-/** An attempt that failed for a reason no rule decides, with its error: the listener's refusal
- * for this session's send rate, with the wait it named, or any other (optionally floored by an
- * HTTP 429 `Retry-After` header). */
 type NoticeFailure =
   | { readonly kind: "rate-limited"; readonly waitMs: number; readonly error: string }
   | { readonly kind: "failed"; readonly minWaitMs?: number; readonly error: string };
 
-/** What one attempt of a notice came to: the listener `stored` it; it left the owner `untold` by
- * an answer no re-send changes — the listener kept it for the owner's role, or refused it for good
- * (`finalRefusal`); or the attempt failed for a reason no rule decides. */
 type NoticeAttempt = { readonly kind: "stored" } | { readonly kind: "untold" } | NoticeFailure;
 
-/** One publish of a notice: the same topic, message, payload and idempotency key every attempt,
- * answered as `EnvoyPublish` answers it. */
 type NoticeSend = () => ReturnType<EnvoyPublish>;
 
-/** A request the notice's guard stopped before HTTP began. The client replaces fetch errors, so
- * the attempt reads this notice's record rather than identifying the error it catches. */
 interface NoticeStop {
   readonly reason: "cap" | "obsolete" | "claim-gone";
   readonly level: "info" | "warn";
@@ -201,8 +141,6 @@ interface NoticeStop {
   readonly context: Record<string, unknown>;
 }
 
-/** The stop rules in precedence order. The caller supplies current facts, and may supply the
- * wait still to come when checking whether the next attempt would start past the cap. */
 function noticeStop(
   key: string,
   sentForMs: number,
@@ -237,27 +175,17 @@ function noticeStop(
   return undefined;
 }
 
-/** What the first attempt of a notice achieved. */
 interface NoticeSent {
   readonly ownerTold: boolean;
-  /**
-   * Set when the first attempt failed for a reason no rule decides: starts the detached re-sends,
-   * which run `onTold` when a re-send tells the owner. The caller starts them once it has recorded
-   * the first answer, so a re-send that tells the owner finds that record to correct.
-   */
   readonly resend: ((onTold?: () => void) => void) | undefined;
 }
 
 const NOTICE_UNTOLD: NoticeSent = { ownerTold: false, resend: undefined };
 
-/** Who a notice goes to, with the claim it was built from: a topic, or the daemon's route, is
- * built only from a claim. */
 type NoticeTarget =
   | Extract<StallNotice, { kind: "none" }>
   | (Extract<StallNotice, { kind: "topic" | "daemon" }> & { readonly claim: ClaimCapability });
 
-/** Whether two reads of the session's claim name the same claim, as a notice reads it: its
- *  session, tree, issue and role. */
 function sameClaim(one: ClaimCapability, other: ClaimCapability): boolean {
   return (
     one.sessionID === other.sessionID &&
@@ -269,38 +197,16 @@ function sameClaim(one: ClaimCapability, other: ClaimCapability): boolean {
 
 export interface StallTellerDeps {
   readonly now: () => number;
-  /** This session's Legion identity (`classifySession`), which decides who is told. */
   readonly session: () => LegionSessionKind;
-  /** This session's claim, or undefined before it has registered one. */
   readonly claim: () => ClaimCapability | undefined;
-  /** `LEGION_PROJECT`. */
   readonly project: string | undefined;
-  /** What this session's claim owes now (`LegionDaemonClient.owed`), asked for the one thing the
-   * notice needs of it, the architect the daemon names as the claim's owner. `signal` is aborted
-   * once the read's bound passes without an answer, and the request is to abort with it. */
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>;
-  /** One notice's Envoy client, or undefined when Envoy is off. The caller builds a fresh client
-   * with retry:false whose fetch calls beforeSend after its credential wait, just before HTTP. */
   readonly publisher: (beforeSend: () => void) => Promise<EnvoyPublish | undefined>;
-  /** Reports a root architect's stopped ladder on the daemon's typed `stall/stopped` route, as
-   * `claim`'s architect (`LegionDaemonClient.stallStopped` with a grant of the claim). Each call is
-   * one whole attempt, its grant included, since the daemon keeps its grants in memory alone. */
   readonly reportStopped: (claim: ClaimCapability, report: StallStoppedReport) => Promise<void>;
-  /** Writes one record to the session's transcript (`pi.appendEntry`). */
   readonly appendEntry: (customType: string, data: unknown) => void;
-  /** The calls the detector holds open now (`StallWatchdog.openCalls`), read before each re-send
-   * of an overdue notice: a call the detector has closed — it returned, or its turn or its session
-   * ended — is no longer stuck, so its overdue notice is not sent again. A stop's notice does not
-   * read it (`RESEND_CAP_MS`). */
   readonly openCalls: () => readonly StallCall[];
   readonly log: StallTellerLog;
-  /** The bound on the owed read and on the ladder's wait for the stopped report;
-   * `OWED_READ_BOUND_MS` when it is left out. */
   readonly owedBoundMs?: number;
-  /** Waits `ms` before a notice whose publish failed is sent again, and before a stopped report the
-   * daemon could not be reached for is sent again; `unheldSleep` and the daemon client's own wait
-   * when it is left out. A test hands a wait it ends itself, or one that ends at once, so it runs
-   * every re-send without a clock. */
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
@@ -372,14 +278,7 @@ export interface StallTellerDeps {
  */
 export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
   const sleep = deps.sleep ?? unheldSleep;
-  /** What each call's telling achieved: the first attempt's answer, which the ladder gets, until a
-   * re-send tells the owner. A second telling of the same call repeats nothing and starts no second
-   * run of re-sends. */
   const told = new Map<string, StallTold>();
-  /** The stops told, or being told: each call the ladder stopped short for, with the kinds of stop
-   * told for it. A call here has its overdue notice superseded by the stop's. A root architect's
-   * stop leaves it again when the daemon did not take its report, so a later telling of the same
-   * stop reports it again. */
   const stopsTold = new Map<string, Set<StallStop["kind"]>>();
 
   const write = (record: StallWatchRecord): boolean => {
@@ -396,13 +295,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     }
   };
 
-  /**
-   * The architect the daemon names as the owner of this session's claim, asked of the owed route
-   * with the claim's own credential, as the phase reminder asks it, and bounded: the watchdog fires
-   * mid-turn, with no answer of the reminder's in hand. Everything fails open to the tree's
-   * architect and is logged at debug: an unreachable daemon is exactly when a stuck worker must
-   * still be reported.
-   */
   const owningArchitect = async (claim: ClaimCapability): Promise<string | undefined> => {
     try {
       const answer = await readOwedWithin(
@@ -420,9 +312,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     }
   };
 
-  /** One attempt of a notice, and what it came to. A kept notice and a
-   * refusal for good are logged here; a failure no rule decides, and an attempt that told the owner
-   * only on a re-send, are the re-sends' to log. */
   const attemptNotice = async (
     send: NoticeSend,
     attempt: number,
@@ -432,8 +321,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
   ): Promise<NoticeAttempt> => {
     try {
       const answer = await send();
-      // Another sender's message already holds the notice's key, so the listener stored nothing
-      // and told no owner: the notice was not delivered, which is a refusal.
       if ("keyTaken" in answer) {
         deps.log.warn("legion: the owner was not told about this session's stuck tool call", {
           ...where,
@@ -442,11 +329,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         });
         return { kind: "untold" };
       }
-      // A kept answer (202, `PublishResult.kept`) means that no live session holds the owner's
-      // role: the listener kept the notice on the role's kept lane for the next session that holds
-      // it live within the hour. That has told no owner yet, so the worker records no owner as
-      // told; and the notice is not lost, so it is not sent again. The phase reminder's notice
-      // reads a kept answer as no owner told the same way.
       if (answer.kept === true) {
         deps.log.warn("legion: the listener kept the stall notice; no owner has taken it", {
           ...where,
@@ -490,17 +372,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     }
   };
 
-  /**
-   * The re-sends of a notice whose first attempt, at `since`, failed for a reason no rule decides.
-   * Each waits — the seconds the last failure named where it was a refusal for this session's send
-   * rate, the wait `resendWaitMs` names otherwise — and sends the notice again, until one attempt
-   * is stored or kept or refused for good; the notice says what is no longer true; the claim
-   * the notice was built from ended or changed; or the next attempt would start past
-   * `RESEND_CAP_MS` from the first (`noticeStop`), judged both when the wait is set and again
-   * when it ends, since a wait can end later than it was set for (a process paused,
-   * a clock that moved). Each failed attempt leaves one line, saying which of the two comes next:
-   * another attempt, or none. A re-send that tells the owner runs `onTold` and says so.
-   */
   const resendNotice = async (
     send: NoticeSend,
     where: Record<string, unknown>,
@@ -570,17 +441,12 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     }
   };
 
-  /** One notice to its owner: what its first attempt achieved, which is the answer the ladder
-   * gets, and the start of its re-sends when that attempt failed for a reason no rule decides.
-   * Nothing here waits past that first attempt. */
   const publishNotice = async (
     notice: NoticeTarget,
     input: {
       readonly message: string;
       readonly payload: string;
       readonly key: string;
-      /** Why the notice says what is no longer true, read before each re-send; undefined while
-       * it is still true. An overdue notice's alone: a stop's notice stays true (`RESEND_CAP_MS`). */
       readonly stale?: () => string | undefined;
     },
     context: Record<string, unknown>
@@ -602,16 +468,12 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       }
       return undefined;
     };
-    // Start before the publisher or its credential can wait. Every notice owns its client, guard
-    // and stop record; a refused fetch's error identity does not survive the Envoy client.
     const since = deps.now();
     let stop: NoticeStop | undefined;
     const stopped = () => stop;
     const stopDecision = (againInMs?: number): NoticeStop | undefined => {
       const sentForMs = deps.now() - since;
       const cap = noticeStop(input.key, sentForMs, againInMs);
-      // Before sleeping, only the prospective cap is checked. Currentness is read after the wait,
-      // and after credential acquisition, unless the cap has already decided the stop.
       if (cap !== undefined || againInMs !== undefined) return cap;
       const stale = input.stale?.();
       const gone = stale === undefined ? claimGone() : undefined;
@@ -629,21 +491,16 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       });
       return NOTICE_UNTOLD;
     }
-    // Building the publisher can also wait: the notice still goes only under the claim it was
-    // built from, which each re-send and the request guard read again.
     const gone = claimGone();
     if (gone !== undefined) {
       deps.log.warn(gone, { ...context, topic: notice.topic });
       return NOTICE_UNTOLD;
     }
     const where = { ...context, topic: notice.topic };
-    // Every attempt is this one publish, under one idempotency key: an attempt the listener stored
-    // but whose answer was lost is answered as a repeat on the next, never stored twice.
     const send = () =>
       publish({
         topic: notice.topic,
         message: input.message,
-        // The listener refuses an object here: the facts travel as a JSON string.
         payload: input.payload,
         idempotencyKey: input.key,
         sourceSessionID: notice.claim.sessionID,
@@ -654,8 +511,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     return {
       ownerTold: false,
       resend: (onTold) => {
-        // Never awaited: the ladder has its answer. A wait or a log line that throws ends the
-        // re-sends with a line of their own, never an unhandled rejection.
         resendNotice(send, where, { stop: stopDecision, stopped }, first, onTold).catch(
           (error: unknown) => {
             deps.log.warn("legion: the stall notice's re-sends stopped", {
@@ -671,8 +526,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
   const noticeFor = async (which: StallNoticeInput["notice"]): Promise<NoticeTarget> => {
     const session = deps.session();
     const claim = deps.claim();
-    // Only a phase worker's notice depends on the daemon's answer, so only it pays the read, and
-    // that read, bounded, is the one wait of the teller's that holds the ladder's step.
     const owner =
       session.kind === "phase-worker" && claim !== undefined
         ? await owningArchitect(claim)
@@ -687,26 +540,16 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         notice: which,
       });
     } catch (error) {
-      // An issue key of a shape `roleToken` refuses is one owner not told, never a ladder that
-      // stops: the evidence is written and the steps run either way.
       return {
         kind: "none",
         why: `this session's role topic could not be built: ${messageFor(error)}`,
       };
     }
     if (notice.kind === "none") return notice;
-    // `stallNoticeTopic` builds a topic, or the daemon's route, only from a claim.
     if (claim === undefined) return { kind: "none", why: "this session holds no claim yet" };
     return { ...notice, claim };
   };
 
-  /** A root architect's stopped ladder, reported on the daemon's typed route. The report goes
-   * through `retryWhileDaemonRestarts`, which sends it again while the daemon cannot be reached (a
-   * refused or dropped connection, a proxy's 5xx, 408 or 429), with its backoff and for its budget:
-   * the daemon queues one alert per claim, call and stop however often the report comes. The ladder
-   * waits for the report no longer than the owed read's bound, and the report goes on, detached,
-   * after it. `untold` runs when the daemon did not take it: a refusal, a daemon that predates the
-   * route, or one that stayed unreachable. Each of those is one warning. Nothing here throws. */
   const reportToDaemon = async (
     claim: ClaimCapability,
     report: StallStoppedReport,
@@ -782,8 +625,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       );
       const answer = { evidenceWritten, ownerTold: sent.ownerTold };
       told.set(toolCallId, answer);
-      // Started only now, so a re-send that tells the owner always finds this record to correct,
-      // and a later telling of this call answers that the owner was told.
       sent.resend?.(() => told.set(toolCallId, { evidenceWritten, ownerTold: true }));
       return answer;
     },
@@ -849,8 +690,6 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
             "The evidence for the call is in that session's transcript.",
           payload: JSON.stringify({ toolCallId: call.toolCallId, tool: call.toolName, reason }),
           key: `legion-stall-stopped:${call.toolCallId}`,
-          // No `stale`: that the ladder stopped short stays true once the call ends, which its
-          // abort usually brings about, so only an answer or `RESEND_CAP_MS` ends the re-sends.
         },
         { toolCallId: call.toolCallId, tool: call.toolName, reason }
       );

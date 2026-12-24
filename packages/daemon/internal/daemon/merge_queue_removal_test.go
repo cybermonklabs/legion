@@ -423,8 +423,6 @@ func TestAMergeQueueRemovalTheStreamRefusesEndsTheRow(t *testing.T) {
 		notify.ErrStreamRefused{Message: streamRefusal})}
 	logs := &syncBuffer{}
 	runner, sup, pool := runnerIn(t, phase.Merging, "in_progress", publisher, jsonLogger(logs))
-	// A held message is published only once the merger's launch has registered its session
-	// (deliverHeld).
 	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
 	seedOpenPullRequest(t, runner, pool, nil)
 	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now()))

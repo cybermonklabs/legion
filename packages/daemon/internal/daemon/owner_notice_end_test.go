@@ -101,9 +101,6 @@ func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) tim
 	return at.UTC()
 }
 
-// queuedOwnerStep is the one owner-step queued for the rig's issue as the listener's report of its
-// publish names it (record.Notice.Published): the notice it published and the row its key names,
-// the source of a re-held copy.
 func (r *acceptanceRig) queuedOwnerStep() (record.Notice, int64) {
 	r.t.Helper()
 	var id int64
@@ -258,8 +255,6 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 
 func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 	t.Parallel()
-	// toldOnceMoreAfter holds, the cause cleared, the passes after the run's notice ended at ended:
-	// none within the bound, then exactly one owner-step and no start, which is published.
 	toldOnceMoreAfter := func(t *testing.T, r *acceptanceRig, stepped, ended time.Time, publisher *outboxPublisher) {
 		t.Helper()
 		publisher.refuseWith(nil)

@@ -1,15 +1,3 @@
-// The half of the Bun live drivers of the role publisher rows that all drivers share: pi-legion's
-// stall teller and Oh My Pi phase reminder, pi-shared's phase reminder and claude-envoy's channel
-// server reminder, each driven by its package's `scripts/role-publishers-live.e2e.ts`, which
-// `scripts/e2e/role-publishers-retry.sh` runs against a real listener. The control service the rig
-// runs (`TestRolePublishersLive`'s, `packages/daemon/internal/daemon/role_publishers_live_test.go`)
-// lists a row's cases, begins each one against the listener, and answers what the listener stored,
-// kept and delivered in it. It is also the rig's secrets broker, which row f's publishers trade at.
-//
-// This module holds that service's client and answers, the loop over a row's cases with each
-// case's evidence line, pass line and cleanup, and the checks the publishers make of the same
-// answer. How a publisher is built, driven and judged stays its driver's. The rig reads each case's
-// pass line, so the words of every line here are the rig's contract.
 import { expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -329,9 +317,6 @@ export function expectOneKey(
     expect(send.sourceSessionId).toBe(active.sourceSessionId);
     expect<number | undefined>(send.status).toBe(httpAttempts[index]?.status);
   }
-  // The listener keys a publish "publish.<idempotency key>" (api.go, publishHandler), and a role
-  // forward of it RoleForwardDedupePrefix and that key (contracts.RoleForwardDedupeKey): the kept
-  // copy carries the first, the stored and delivered forward the second.
   const publishKey = `publish.${key}`;
   for (const frame of [...final.stored, ...final.kept, ...final.delivered]) {
     expect([publishKey, `envoy.role.forward.${publishKey}`]).toContain(frame.key);
