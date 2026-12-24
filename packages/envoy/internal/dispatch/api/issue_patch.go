@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/workrecord"
 )
 
 const IssuePatchApplicationName = "dispatch-issue-patch"
@@ -478,6 +479,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	closing := closes && before.ClosedAt == nil
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
+	if closing && before.Mode == workrecord.ModeA2 && call.engineClose == nil && actor.Kind == "session" {
+		return issueWriteResult{}, errorf(apicode.StatusWriteNotPermitted,
+			"%s is an A2 issue: a session closes it only through its architect's verified close decision (dispatch work close)", key)
+	}
 	var reopen patchReopenDecision
 	if before.ClosedAt != nil {
 		fields := fieldsOnClosedIssue(call, before, componentsProvided,

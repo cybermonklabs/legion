@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -453,6 +454,23 @@ func TestTheDefaultBranchOfARepositoryDispatchReadsIsItsProtectedBase(t *testing
 		if condition.Ref == "acme/widgets#7" {
 			t.Fatalf("the merge into the default branch the repository read names is unmet: %+v", condition)
 		}
+	}
+}
+
+func TestAnA2IssueClosesOnlyThroughItsArchitectsVerifiedClose(t *testing.T) {
+	t.Parallel()
+	rig := newEngineRig(t, "a2")
+	closing := rig.send(t, http.MethodPatch, "/api/v2/issues/"+rig.issue, engineArchitectToken, uuid.NewString(), map[string]any{"status": "done"})
+	if code, _ := refusalOf(t, closing); closing.Code != http.StatusForbidden || code != apicode.StatusWriteNotPermitted.Name() {
+		t.Fatalf("a session's plain close of an A2 issue: status=%d body=%s, want 403 %s", closing.Code, closing.Body.String(), apicode.StatusWriteNotPermitted.Name())
+	}
+	if status := rig.status(t); status == "done" {
+		t.Fatal("the session's plain close closed the A2 issue")
+	}
+	a1 := newEngineRig(t, "")
+	closed := a1.send(t, http.MethodPatch, "/api/v2/issues/"+a1.issue, engineArchitectToken, uuid.NewString(), map[string]any{"status": "done"})
+	if closed.Code != http.StatusOK {
+		t.Fatalf("the same session's plain close of an A1 issue: status=%d body=%s, want 200", closed.Code, closed.Body.String())
 	}
 }
 
