@@ -125,6 +125,10 @@ token_dir() {
       ln -sfn u/t1 "$dir/s/t" && ln -sfn s/t "$dir/token"
       ;;
     dots-name) mkdir -p "$dir/..." && printf 'a.b.c\n' >"$dir/.../t1" && chmod 0644 "$dir/.../t1" && ln -sfn .../t1 "$dir/token" ;;
+    owner-cannot-reach-token) mkdir -p "$dir/s" && ln -sfn s/t "$dir/token" && chmod 0455 "$dir/s" ;;
+    vanish-scandir) printf 'a.b.c\n' >"$dir/token" && mkdir -p "$dir/gone" ;;
+    vanish-lstat) printf 'a.b.c\n' >"$dir/token" && printf 'x\n' >"$dir/gone" ;;
+    vanish-readlink) printf 'a.b.c\n' >"$dir/token" && ln -sfn token "$dir/gone" ;;
   esac
   [[ ! -f "$dir/token" || -L "$dir/token" || "$1" == *unreadable-token ]] || chmod 0644 "$dir/token"
   printf '%s' "$dir"
@@ -197,6 +201,7 @@ listing='holds a directory that not every user can list and enter'
 refusal_cases="$token_canary|rule|is not an existing directory
 $root/a-file|rule|is not an existing directory
 $root/no-such-directory|rule|is not an existing directory
+$root/a-file/inner|rule|is not an existing directory
 $root/sealed/inner|rule|cannot be reached by the user who runs this script
 $(token_dir no-token)|noread|holds no token, or a token link that leads to nothing
 $(token_dir empty-token)|noread|holds an empty token
@@ -229,6 +234,7 @@ $(token_dir unsearchable-absolute)|rule|$listing
 $(token_dir unsearchable-dotdot)|rule|$listing
 $(token_dir closed-dotdot-path)|rule|$listing
 $(token_dir closed-off-walk)|noread|$listing
+$(token_dir owner-cannot-reach-token)|rule|holds a token the user who runs this script cannot reach
 $(token_dir owner-cannot-list)|rule|cannot be listed in full by the user who runs this script
 $(token_dir owner-cannot-search)|rule|holds an entry the user who runs this script cannot stat or read
 $(token_dir unlistable-top)|rule|is not open to every user
@@ -294,14 +300,44 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
     judged=$((judged + 1))
   done
 done
-[[ "$judged" == 110 ]] || fail "UNKNOWN: judged $judged cases, want 110"
-mkdir -p "$root/expired"
-printf '#!/bin/sh\nexit 124\n' >"$root/expired/timeout"
-chmod +x "$root/expired/timeout"
+[[ "$judged" == 114 ]] || fail "UNKNOWN: judged $judged cases, want 114"
 render "$root/docker-2.40" "DISPATCH_NATS_TOKEN_DIR=$good" >"$root/config.json"
-refusal=$(PATH="$root/expired:$PATH" nats_token_dir_refusal <"$root/config.json")
-[[ "$refusal" == "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, could not be checked;"* ]] ||
-  fail "a check that its time bound ends is answered '$refusal', want the fixed reason that it could not be checked"
+mkdir -p "$root/expired"
+for status in 124 137; do
+  printf '#!/bin/sh\nexit %s\n' "$status" >"$root/expired/timeout"
+  chmod +x "$root/expired/timeout"
+  refusal=$(PATH="$root/expired:$PATH" nats_token_dir_refusal <"$root/config.json")
+  [[ "$refusal" == "DISPATCH_NATS_TOKEN_DIR, as Compose resolves it, could not be checked;"* ]] ||
+    fail "a check that its time bound ends with exit $status is answered '$refusal', want the fixed reason that it could not be checked"
+done
+refusal=$(nats_token_dir_refusal <<<'not json' 2>"$root/stderr")
+[[ "$refusal" == "could not read the dispatch service's volumes from docker compose config (python3 exited 1)" && ! -s "$root/stderr" ]] ||
+  fail "a docker compose config answer that is not JSON is answered '$refusal' with stderr '$(<"$root/stderr")', want the refusal that names the read and no traceback"
+mkdir -p "$root/vanish"
+cat >"$root/vanish/sitecustomize.py" <<'EOF'
+import os, stat
+call = os.environ.get("NATS_TOKEN_TEST_VANISH_CALL", "")
+name = os.environ.get("NATS_TOKEN_TEST_VANISH_NAME", "")
+marker = os.environ.get("NATS_TOKEN_TEST_VANISH_MARKER", "")
+if call in ("lstat", "readlink", "scandir") and name and marker:
+    real = getattr(os, call)
+    real_lstat = os.lstat
+    def vanishing(path, *args, **kwargs):
+        if os.path.basename(os.fspath(path)) == name and not os.path.exists(marker):
+            (os.rmdir if stat.S_ISDIR(real_lstat(path).st_mode) else os.unlink)(path)
+            open(marker, "w").close()
+        return real(path, *args, **kwargs)
+    setattr(os, call, vanishing)
+EOF
+for call in scandir lstat readlink; do
+  dir=$(token_dir "vanish-$call")
+  render "$root/docker-2.40" "DISPATCH_NATS_TOKEN_DIR=$dir" >"$root/config.json"
+  refusal=$(PYTHONPATH="$root/vanish" NATS_TOKEN_TEST_VANISH_CALL=$call NATS_TOKEN_TEST_VANISH_NAME=gone \
+    NATS_TOKEN_TEST_VANISH_MARKER="$root/vanished-$call" nats_token_dir_refusal <"$root/config.json")
+  [[ -e "$root/vanished-$call" ]] || fail "UNKNOWN: the check's Python did not load the hook that removes an entry at its $call"
+  [[ -z "$refusal" && -s "$dir/token" ]] ||
+    fail "an entry that a writer removes as the check reaches its $call is answered '$refusal', where the check skips what is gone and takes the token"
+done
 
 if output=$(up_with "DISPATCH_NATS_TOKEN_DIR=$token_canary"); then
   fail 'up-dispatch.sh started Dispatch with a pasted token in DISPATCH_NATS_TOKEN_DIR'
