@@ -193,7 +193,6 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		s.reconcilePodUpdates(ctx, claims)
 	})
 	s.backstopStalledTurns(ctx, claims)
-	s.tellSilentPhaseWorkers(ctx, claims)
 }
 
 func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {

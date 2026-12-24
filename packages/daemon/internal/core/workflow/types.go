@@ -13,10 +13,10 @@ const (
 	StepPhase    Phase = "step"
 	Accepting    Phase = "accepting"
 	Retro        Phase = "retro"
+	Held         Phase = "held"
 	Merging      Phase = "merging"
 	Verifying    Phase = "verifying"
 	Done         Phase = "done"
-	Held         Phase = "held"
 )
 
 const (
@@ -32,11 +32,10 @@ type TaskState string
 
 const (
 	TaskRunning   TaskState = "running"
+	TaskStopped   TaskState = "stopped"
 	TaskPassed    TaskState = "passed"
 	TaskVerifying TaskState = "verifying"
 	TaskDone      TaskState = "done"
-
-	TaskHeld TaskState = "held"
 )
 
 const (
@@ -83,7 +82,6 @@ type State struct {
 	ChildrenWaitedAt core.Time
 	OpenChildren     []OpenChild
 	Beneath          []string
-	Resting          []RestingRoot
 	Linked           []PullRequest
 	CloseHeld        bool
 	Entries          []RoleEntry
@@ -93,7 +91,6 @@ type State struct {
 	RunningAgents      []AgentOccupant
 
 	OpenRuns        []OpenRun
-	TreeWaits       bool
 	MergeCannotLand bool
 
 	AwaitingPerson bool
@@ -150,7 +147,6 @@ type Task struct {
 	State            TaskState
 	Pass             int64
 	OwnersRetro      bool
-	RetroHeldTold    []string
 	Needs            []string
 	PassedHead       string
 	JoinedHead       string
@@ -164,7 +160,6 @@ type Task struct {
 	PullMergeForward MergeForward
 
 	AgentHeldByChildren bool
-	RetroHeldMovedBack  bool
 
 	PassedHeadOnMain  bool
 	ReadCompared      []Input
@@ -200,27 +195,32 @@ type Run struct {
 
 	ReviewType bool
 	BeforeWait bool
+	Ended      bool
 }
 
 type Row struct {
-	Task         string
-	Place        int64
-	Role         string
-	Claim        string
-	Commit       string
-	Verdict      string
-	Summary      string
-	Record       string
-	Version      int64
-	Report       string
-	Session      string
-	Completed    core.Time
-	FailedTasks  []string
-	Decision     ReviewDecision
-	Rating       int64
-	Reason       string
-	ReviewedHead string
-	Reviews      []ReviewRead
+	Task                string
+	Place               int64
+	Role                string
+	Claim               string
+	Commit              string
+	Verdict             string
+	Summary             string
+	Record              string
+	Version             int64
+	Report              string
+	Session             string
+	Completed           core.Time
+	FailedTasks         []string
+	Decision            ReviewDecision
+	Rating              int64
+	Reason              string
+	ReviewedHead        string
+	Reviews             []ReviewRead
+	MainFailureRecorded bool
+	MainFailureEntry    int64
+	MainFailureAttempt  int64
+	MainFailureNoRun    bool
 }
 
 type Applied struct {
@@ -466,6 +466,18 @@ const EffectTakeMerge EffectKind = "take_merge"
 
 const EffectCarryDefects EffectKind = "carry_defects"
 
+// EffectRecordDefect records a failed step's finding about work already on main. The issue's next
+// change carries the defect because no return can take that work back.
+const EffectRecordDefect EffectKind = "record_defect"
+
+// Defect names the failed Task on main, the reporting Role and Head, and the finding's text (Why).
+type Defect struct {
+	Task string
+	Role string
+	Head string
+	Why  string
+}
+
 type PullRequestKey struct {
 	Repo   string
 	Number int64
@@ -491,6 +503,7 @@ type Effect struct {
 
 	Message Message
 	Forward ReadForward
+	Defect  Defect
 }
 
 const (

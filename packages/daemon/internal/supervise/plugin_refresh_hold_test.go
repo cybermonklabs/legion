@@ -3,6 +3,7 @@ package supervise
 import "testing"
 
 func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContract(t *testing.T) {
+	t.Parallel()
 	const next = "review the pull request"
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateIdle)
@@ -47,6 +48,7 @@ func TestAStaleClaimHoldsItsTaskUntilItsReplacementRegistersOnThisDaemonsContrac
 }
 
 func TestAClaudeCodeRolesClaimInAPodIsSentItsTaskOnAnEarlierContract(t *testing.T) {
+	t.Parallel()
 	const next = "review the pull request"
 	h := newHarness(t)
 	h.reach(StateIdle)
@@ -68,6 +70,7 @@ func TestAClaudeCodeRolesClaimInAPodIsSentItsTaskOnAnEarlierContract(t *testing.
 }
 
 func TestAStaleClaimOnADaemonThatCanRelaunchOntoNoPluginIsSentItsTask(t *testing.T) {
+	t.Parallel()
 	const next = "review the pull request"
 	h := newHarness(t)
 	h.reach(StateIdle)

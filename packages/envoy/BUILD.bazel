@@ -18,11 +18,6 @@ all_files()
 workspace_sources(name = "tree")
 
 workspace_sources(
-    name = "context_tree",
-    kind = "context",
-)
-
-workspace_sources(
     name = "go_tree",
     kind = "go",
 )
@@ -48,6 +43,12 @@ exports_files(
     visibility = [
         "//packages/pi-legion:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["docs/architecture.md"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 
 # keep
@@ -183,8 +184,8 @@ _CIPHER_VET_INPUTS = [
 _VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
 
 _VET_TAG_SETS = [
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,testhooks,twobuild",
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,recordproofs,serverchange,smoke,taskprogressroll,testhooks,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,recordproofs,serverchange,smoke,taskprogressroll,twobuild",
 ]
 
 # keep
@@ -260,15 +261,22 @@ with_tools_test(
         "//:.github/go-release-targets.json",
         "//:bazel_pins",
         "//:go_work",
+        "//packages/envoy/cmd/listener:listener_pack_linux_amd64",
+        "//packages/envoy/cmd/listener:listener_pack_linux_arm64",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
         "//tools:pinned_go_licenses",
     ],
+    env = {
+        "ENVOY_PACK_LISTENER_AMD64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_amd64)",
+        "ENVOY_PACK_LISTENER_ARM64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_arm64)",
+    },
     tags = ["x86_64"],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "go_licenses",
+        "jq",
         "source_tree",
         "tar",
     ],
@@ -480,6 +488,10 @@ filegroup(
 # keep
 go_srcs(
     name = "listener_go_srcs",
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/internal/listenertest:__pkg__",
+    ],
     deps = ["//packages/envoy/cmd/listener"],
 )
 

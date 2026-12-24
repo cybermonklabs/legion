@@ -5,7 +5,6 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 
-# The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
 live_proofs()
 
 # gazelle:exclude nats-census
@@ -195,7 +194,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "scripts/tsconfig.guide-layout.json",
@@ -246,7 +246,10 @@ exports_files(
 )
 
 exports_files(
-    ["e2e/daemon-go-job.yaml"],
+    [
+        "e2e/daemon-go-job.sh",
+        "e2e/daemon-go-job.yaml",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
@@ -284,6 +287,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
+        "//packages/daemon/internal/prompts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",

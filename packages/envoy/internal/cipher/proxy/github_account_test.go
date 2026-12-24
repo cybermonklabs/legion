@@ -1083,7 +1083,7 @@ func TestRevokedGrantCannotForwardAfterGitHubWriteScreening(t *testing.T) {
 		`{"title":"example"}`, "Authorization", "token "+workerPlaceholder, "Content-Type", "application/json")
 	testwait.Receive(t, "the public write checker to start", started)
 	r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
-	r.fake(t).Advance(2 * watchInterval)
+	r.watchTick(t)
 	select {
 	case <-cancelled:
 	case <-time.After(2 * time.Second):

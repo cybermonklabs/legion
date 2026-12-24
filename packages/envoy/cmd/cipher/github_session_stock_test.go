@@ -507,8 +507,9 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 	if observe != nil {
 		observers = append(observers, ciphertest.WithObserver(observe))
 	}
-	rig := ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.Minter{
-		policy.TypeGitHubApp: secrets.GitHubApp{Base: mint.URL()}.Mint,
+	app := secrets.GitHubApp{Base: mint.URL()}
+	rig := ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.TypeMinter{
+		policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata},
 	}), ciphertest.WithAirlock(func(machine *requests.Machine) {
 		machineProvider, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: tmuxFixtureAccount, Service: tmuxFixtureService}}})
 		if err != nil {

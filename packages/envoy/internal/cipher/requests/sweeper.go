@@ -33,6 +33,7 @@ const (
 	sweepPendingRequests
 	sweepPendingMachineLogins
 	sweepSpentOAuthState
+	sweepRetireIssuerKeys
 	sweepExpiredBrowserSessions
 	sweepEndedGrantPlaceholders
 	sweepGitHubWriteIntents
@@ -46,6 +47,7 @@ var sweeps = [...]struct{ name, failed string }{
 	sweepPendingRequests:        {"pending-requests", "broker sweeper: expire or deny pending requests"},
 	sweepPendingMachineLogins:   {"pending-machine-logins", "broker sweeper: expire pending machine logins"},
 	sweepSpentOAuthState:        {"spent-oauth-state", "broker sweeper: delete spent OAuth state"},
+	sweepRetireIssuerKeys:       {"retire-issuer-keys", "broker sweeper: retire unused issuer keys"},
 	sweepExpiredBrowserSessions: {"expired-browser-sessions", "broker sweeper: delete expired browser sessions"},
 	sweepEndedGrantPlaceholders: {"ended-grant-placeholders", "broker sweeper: delete the placeholders of grants that have ended"},
 	sweepGitHubWriteIntents:     {"github-write-intents", "broker sweeper: delete expired GitHub write intents"},
@@ -57,8 +59,9 @@ var sweeps = [...]struct{ name, failed string }{
 // pending agent_secret requests (waking each one's owner), denies on a broker with
 // BROKER_SIGNIN=off each pending one a broker with sign-in on left or leaves, under the committed
 // policy head alone (Machine.denyUndecidable), expires overdue pending machine logins,
-// deletes spent OAuth state (oauthstore.Store.Sweep), deletes expired browser sessions,
-// deletes spent Airlock placeholders and expires unsettled GitHub write intents — all
+// deletes spent OAuth state (oauthstore.Store.Sweep), retires unused issuer keys
+// (oauthstore.Store.RetireIssuerKeys), deletes expired browser sessions and ended grant
+// placeholders, and expires unsettled GitHub write intents — all
 // read fresh from Postgres, never from memory, so a restart resumes exactly where the rows are. A
 // lease that ran out while no broker was serving is not lapsed (enroll.Service.EndLapsed), so the
 // first sweep after an outage never ends it for that: the broker's serving clock
@@ -94,8 +97,8 @@ func (s *Sweeper) Run(ctx context.Context) {
 
 // Tick runs one sweep: lapsed enrollments, then the dormant enrollments whose carry window
 // passed, then agent_secret requests, then machine logins, then
-// spent OAuth state, then expired browser sessions, spent Airlock placeholders, and
-// unsettled GitHub write intents. Each
+// spent OAuth state, then unused issuer keys, then expired browser sessions, then the airlock
+// placeholders of grants that have ended, and then unsettled GitHub write intents. Each
 // sweep's own failure does not stop the others — they share nothing but the ticker — and is
 // logged when it starts a run of failures, not at every tick of that run (settle).
 // Lapsed enrollments go first, so a request whose session is gone is cancelled with it rather
@@ -134,6 +137,7 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	}
 	s.settle(ctx, sweepPendingMachineLogins, s.MachineLogins.ExpirePending(ctx, now))
 	s.settle(ctx, sweepSpentOAuthState, s.OAuth.Sweep(ctx))
+	s.settle(ctx, sweepRetireIssuerKeys, s.OAuth.RetireIssuerKeys(ctx))
 	deleted, err := s.Machine.Store.DeleteExpiredBrowserSessions(ctx, now)
 	s.settle(ctx, sweepExpiredBrowserSessions, err)
 	if err == nil && deleted > 0 {

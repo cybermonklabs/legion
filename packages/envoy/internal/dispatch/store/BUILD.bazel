@@ -13,8 +13,6 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
-    # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
     embedsrcs = glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -56,16 +54,12 @@ go_test(
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
-        # stored_order_export_delta_test.go sources cluster.sh and its common scripts.
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
         "@dispatch_migrations_base//:base",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":store"],
-    # The apply-order test pairs the migrations this binary embeds with the change base's, which
-    # @dispatch_migrations_base holds as bytes (bazel/change_base.bzl): the key holds both sets and
-    # not the base's commit id, so a new base with the same migrations leaves the result cached.
     env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
@@ -86,7 +80,6 @@ go_test(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
-        "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",
@@ -123,6 +116,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
         "//packages/envoy/internal/testbaseline",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -191,9 +185,6 @@ filegroup(
     ],
 )
 
-# Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that
-# mutate this package's migrations, each applied to a copy of the package and the copy compiled
-# (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_issue_create_clients_old_constraint",

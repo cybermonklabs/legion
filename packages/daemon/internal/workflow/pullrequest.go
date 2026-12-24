@@ -321,7 +321,7 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 }
 
 func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
-	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, at))
+	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, tells, at)
 }
 
 func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) (bool, error) {
@@ -339,6 +339,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 				err = e.askMergeState(ctx, tx, fact)
 			}
 		}()
+	}
+	if fact.BaseOnly {
+		return intake.Result{}, e.pullRequestBaseObserved(ctx, tx, fact)
 	}
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
@@ -417,6 +420,36 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
+}
+
+func (e *Engine) pullRequestBaseObserved(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) error {
+	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil || pr == nil || pr.State != record.PullRequestOpen || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
+		return err
+	}
+	changed := fact.Base != pr.Base
+	if pr.HeadSHA == fact.HeadSHA {
+		if !changed && !fact.UpdatedAt.After(pr.HeadUpdatedAt) {
+			return nil
+		}
+		e.holdPrior(ctx, *pr)
+		pr.HeadUpdatedAt = classify.LatestClock(pr.HeadUpdatedAt, fact.UpdatedAt)
+		if changed {
+			pr.Base, pr.BaseMoved = fact.Base, ""
+			pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
+		}
+		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+			return err
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := e.store.MarkPullRequestMergeStateUnread(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return err
+	}
+	e.ReadMergeStateOnCommit(ctx, pr.Repo, pr.Number)
+	return nil
 }
 
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
@@ -726,9 +759,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	if !own {
 		return intake.Result{}, e.mergedNotOwn(ctx, tx, s, pr, prior)
-	}
-	if _, held := record.SinksHold(*issue, s.plan); held && s.walk.Place.Kind == record.PlaceMerge {
-		return intake.Result{}, e.takeHeldTaskMerge(ctx, tx, s, *pr)
 	}
 	if s.walk.Merges {
 		merge := record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: fact.MergeSHA, Base: pr.Base, Repo: fact.Repo, MergedAt: fact.MergedAt.UTC()}

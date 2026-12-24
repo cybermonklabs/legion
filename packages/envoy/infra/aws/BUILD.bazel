@@ -83,6 +83,7 @@ go_test(
     name = "aws_test",
     size = "small",  # keep
     srcs = [
+        "defaults_wired_test.go",
         "dispatch_defaults_test.go",
         "dispatch_eventstore_test.go",
         "dispatch_master_secret_test.go",
