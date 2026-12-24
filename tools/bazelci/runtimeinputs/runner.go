@@ -27,32 +27,11 @@ import (
 	"syscall"
 )
 
-// runnerTools are the programs whose bytes the runner's value holds, by the name each is run by,
-// one to a line of runner_tools.txt: the host programs that a census of the call sites found a
-// test whose result may be reused running, where no declared tool (bazel/tools/defs.bzl) supplies
-// them, every program a PATH-shim observation of every cacheable test saw run, whether or not it
-// could tie the call to a test (a test that starts a program with an environment of its own hides
-// its name; Bazel's own test-setup.sh runs whoami and file in every test), and the ldd this code
-// runs. A test that starts running another host program adds it there, or declares it as a tool.
-// mise is left out although that observation saw it run: stage1_skeleton_test runs it only when the
-// first tmux on PATH is a script (stage1-skeleton.sh:175-183), which the observation's own tmux shim
-// was, and CI's first tmux is a binary.
-// A program that is not on PATH is null, so a runner with it and one without it differ: a test
-// that skips where the program is missing (workspace_test without codegraph) reuses no result
-// across the two. setup-bazel's warm-up reads the same file
-// (.github/actions/setup-bazel/warm-runner-inputs.sh).
 var runnerTools = strings.Fields(runnerToolsList)
 
 //go:embed runner_tools.txt
 var runnerToolsList string
 
-// python3ImportsScript is the script the runner's python3 runs, isolated (-I: no user site and no
-// PYTHON* variable, as a test's environment holds neither), to name the files the tests' imports
-// beyond the standard library load. For `import yaml`, each module's source by its name, and as
-// "<name> bytecode" the cached bytecode python3 runs in its place whenever its header matches the
-// source. For libpq, the file ctypes loads as scripts/e2e/lib/loopback-dsn.py loads it: the mapping
-// that holds PQconninfoParse, whatever the file behind the library's name is called. It prints
-// {"yaml": {label: file} or null, "libpq": file or null}.
 const python3ImportsScript = `import json, os, sys
 found = {"yaml": None, "libpq": None}
 try:
@@ -86,8 +65,6 @@ except (ImportError, OSError, AttributeError):
 json.dump(found, sys.stdout)
 `
 
-// compilerFiles are the files GCC names for each option: its helper programs, then its support
-// objects and libraries.
 var compilerFiles = [...]struct {
 	option string
 	names  []string
@@ -99,25 +76,15 @@ var compilerFiles = [...]struct {
 	}},
 }
 
-// libraryPath finds the path the loader resolved on one line of ldd's output, whether the line
-// names the library first ("libc.so.6 => /lib/libc.so.6 (0x…)") or is the path itself
-// ("/lib64/ld-linux-x86-64.so.2 (0x…)"). Its white space is Python's: \t to \r, \x1c to \x1f,
-// \x85 and the Unicode separators.
 var libraryPath = regexp.MustCompile(`(?:=>[\t-\r\x1c-\x1f\x85\pZ]+)?(/[^\t-\r\x1c-\x1f\x85\pZ]+)[\t-\r\x1c-\x1f\x85\pZ]+\(`)
 
 var elfMagic = [4]byte{0x7f, 'E', 'L', 'F'}
 
 // Host is what the runner's value reads from the process that computes it.
 type Host struct {
-	// Path is the list of directories searched for each program, as PATH.
-	Path string
-	// GitTemplateDir is the directory of Git's init templates.
-	GitTemplateDir string
-	// Machine is the kernel's machine name, as uname -m prints it.
-	Machine string
-	// PostgreSQLPrefix is where Debian's and Ubuntu's postgresql-<major> packages install, off
-	// PATH: lib/postgresql/<major>/{bin,lib} and share/postgresql/<major>/extension, and where
-	// glibc keeps the locale data their initdb lists, lib/locale; empty for none.
+	Path             string
+	GitTemplateDir   string
+	Machine          string
 	PostgreSQLPrefix string
 }
 
@@ -172,12 +139,6 @@ func Runner(host Host) (map[string]any, error) {
 	}, nil
 }
 
-// hostLocales returns the tree of prefix/lib/locale, glibc's locale-archive and each locale's own
-// directory: what `locale -a` lists, which a host initdb turns into one collation for each locale.
-// So which collations a test's database has, and how it sorts with them, is in the value. An empty
-// prefix, or one with no lib/locale, is null. The magic database `file` reads is not keyed: Bazel's
-// test-setup.sh runs file only for the MIME column of a test's undeclared-outputs manifest, which
-// decides no result.
 func (r *runner) hostLocales(prefix string) (any, error) {
 	if prefix == "" {
 		return nil, nil
@@ -185,12 +146,8 @@ func (r *runner) hostLocales(prefix string) (any, error) {
 	return r.tree(prefix + "/lib/locale")
 }
 
-// runnerSlots is how many files the runner reads, and ldd runs it starts, at once. On a fresh
-// runner the first read of each file waits on the disk rather than the CPU, so reading many at
-// once takes about the time of reading a few.
 const runnerSlots = 32
 
-// newRunner returns a runner for one computation, its caches empty.
 func newRunner(host Host) *runner {
 	r := &runner{
 		host:      host,
@@ -205,18 +162,12 @@ func newRunner(host Host) *runner {
 	return r
 }
 
-// runner holds one computation's caches: no file is read twice, nor a program's libraries
-// resolved twice, though its goroutines ask for them at once.
 type runner struct {
-	host Host
-	// slots holds one token for each file read or ldd run in progress.
-	slots   chan struct{}
-	buffers sync.Pool
-	mu      sync.Mutex
-	// digests are by the file's device, inode, size and modification time, so the hard links
-	// of one file (Git's helpers are mostly links to git) are read once.
-	digests map[fileKey]*once[fileDigest]
-	// libraries are by the program's real path.
+	host      Host
+	slots     chan struct{}
+	buffers   sync.Pool
+	mu        sync.Mutex
+	digests   map[fileKey]*once[fileDigest]
 	libraries map[string]*once[map[string]string]
 }
 
@@ -230,15 +181,12 @@ type fileDigest struct {
 	elf bool
 }
 
-// once is a value the first goroutine to ask for it computes while the others wait.
 type once[T any] struct {
 	done  chan struct{}
 	value T
 	err   error
 }
 
-// memo returns the value m holds for key, computing it with compute when no goroutine has asked
-// for it yet, and waiting for that goroutine when one has. mu guards m.
 func memo[K comparable, T any](mu *sync.Mutex, m map[K]*once[T], key K, compute func() (T, error)) (T, error) {
 	mu.Lock()
 	o, asked := m[key]
@@ -255,8 +203,6 @@ func memo[K comparable, T any](mu *sync.Mutex, m map[K]*once[T], key K, compute 
 	return o.value, o.err
 }
 
-// each runs f for every index below n at once, and returns the error of the lowest index that
-// failed, as running them in order would.
 func each(n int, f func(i int) error) error {
 	errs := make([]error, n)
 	var wg sync.WaitGroup
@@ -272,7 +218,6 @@ func each(n int, f func(i int) error) error {
 	return nil
 }
 
-// tools returns each of runnerTools by name: executableInputs of the one first on PATH, or null.
 func (r *runner) tools() (map[string]any, error) {
 	inputs := make([]map[string]any, len(runnerTools))
 	if err := each(len(runnerTools), func(i int) error {
@@ -297,7 +242,6 @@ func (r *runner) tools() (map[string]any, error) {
 	return tools, nil
 }
 
-// gitHelpers returns the tree of the directory git --exec-path names, or null with no git.
 func (r *runner) gitHelpers() (any, error) {
 	git := lookPath("git", r.host.Path)
 	if git == "" {
@@ -310,8 +254,6 @@ func (r *runner) gitHelpers() (any, error) {
 	return r.tree(dir)
 }
 
-// executableInputs returns a program's bytes and the bytes of each library the loader resolves
-// for it, by the library's real path.
 func (r *runner) executableInputs(path string) (map[string]any, error) {
 	real, err := resolve(path)
 	if err != nil {
@@ -328,8 +270,6 @@ func (r *runner) executableInputs(path string) (map[string]any, error) {
 	return map[string]any{"bytes": digest.sum, "libraries": libraries}, nil
 }
 
-// resolvedLibraries returns the libraries ldd resolves for an ELF program, by their real paths:
-// the loader's actual files, not a package version. A program that is not ELF has none.
 func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string, error) {
 	return memo(&r.mu, r.libraries, program, func() (map[string]string, error) {
 		libraries := map[string]string{}
@@ -340,7 +280,6 @@ func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string,
 		if ldd == "" {
 			return nil, fmt.Errorf("%s: no ldd on PATH to resolve its runtime libraries", program)
 		}
-		// ldd exits nonzero for a program that is not dynamic, and prints no library for it.
 		r.slots <- struct{}{}
 		out, err := exec.Command(ldd, program).Output()
 		<-r.slots
@@ -370,9 +309,6 @@ func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string,
 	})
 }
 
-// compiler returns GCC's named helper programs and support files. GCC prints each one's path, or
-// its bare name when it has none; a bare name is searched for on PATH and otherwise taken from
-// the working directory. A file that is not a regular file there is null.
 func (r *runner) compiler(gcc string) (any, error) {
 	if gcc == "" {
 		return nil, nil
@@ -404,10 +340,6 @@ func (r *runner) compiler(gcc string) (any, error) {
 	return inputs, nil
 }
 
-// python3Imports returns the files python3 loads for PyYAML, each module's source and cached
-// bytecode, and for libpq, each as executableInputs gives it (a module that is an extension carries
-// its libraries). Either is null where that python3 cannot load it, and the whole is null where
-// there is no python3.
 func (r *runner) python3Imports(python string) (any, error) {
 	if python == "" {
 		return nil, nil
@@ -440,14 +372,6 @@ func (r *runner) python3Imports(python string) (any, error) {
 	return map[string]any{"yaml": yaml, "libpq": libpq}, nil
 }
 
-// hostPostgreSQL returns, for each major that Debian's and Ubuntu's postgresql-<major> packages put
-// under prefix/lib/postgresql, what a test that takes that major reads: the programs of its bin
-// directory (a symlink to one counts as that program) as executableInputs gives them, and the trees
-// of its lib directory, the modules its server loads, and of share/postgresql/<major>/extension,
-// each null where it is not there. The API's restore takes the newest major, and /usr/bin/psql is
-// postgresql-common's wrapper that runs the newest major's psql: whichever major a test takes, and
-// whether it finds one, is in the value. An empty prefix is null,
-// and a prefix with no lib/postgresql holds nothing.
 func (r *runner) hostPostgreSQL(prefix string) (any, error) {
 	if prefix == "" {
 		return nil, nil
@@ -497,10 +421,6 @@ func (r *runner) hostPostgreSQL(prefix string) (any, error) {
 	return postgresql, nil
 }
 
-// tree returns the digest of each regular file under root, by its slash-separated name relative
-// to root: every entry at any depth, hidden ones included, and none inside a symlinked directory.
-// A symlink to a file counts as that file; a directory that cannot be read has no entries. A root
-// that is not a directory is null; an empty root is the working directory.
 func (r *runner) tree(root string) (any, error) {
 	if root == "" {
 		root = "."
@@ -525,8 +445,6 @@ func (r *runner) tree(root string) (any, error) {
 	return files, nil
 }
 
-// treeFile is a regular file walk found: its path, its name relative to the tree's root, and its
-// os.Stat.
 type treeFile struct {
 	path, name string
 	info       fs.FileInfo
@@ -559,8 +477,6 @@ func walk(dir, prefix string, found *[]treeFile) {
 	}
 }
 
-// digest returns the SHA-256 of a file's bytes, and whether it is ELF. info is the file's
-// os.Stat, or nil to stat it here.
 func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 	if info == nil {
 		var err error
@@ -573,7 +489,6 @@ func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 	return memo(&r.mu, r.digests, key, func() (fileDigest, error) { return r.read(path) })
 }
 
-// read hashes a file's bytes, holding one of the runner's slots while it reads.
 func (r *runner) read(path string) (fileDigest, error) {
 	r.slots <- struct{}{}
 	defer func() { <-r.slots }()
@@ -602,10 +517,6 @@ func (r *runner) read(path string) (fileDigest, error) {
 	return fileDigest{sum: hex.EncodeToString(hash.Sum(sum[:0])), elf: n == len(head) && head == elfMagic}, nil
 }
 
-// lookPath finds a program as Python's shutil.which does: a name with a slash is checked as it
-// is; any other in each directory of path in order, an empty directory being the working
-// directory. The first that exists, is no directory and that this process may execute is the
-// one. It returns "" for none.
 func lookPath(name, path string) string {
 	if strings.Contains(name, "/") {
 		if isExecutable(name) {
@@ -628,7 +539,7 @@ func lookPath(name, path string) string {
 }
 
 func isExecutable(path string) bool {
-	const xOK = 1 // access(2)'s X_OK
+	const xOK = 1
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir() && syscall.Access(path, xOK) == nil
 }
@@ -638,22 +549,17 @@ func isRegular(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// resolve returns a path's real, absolute form, as Python's Path.resolve(strict=True) does: every
-// symlink followed, a ".." after one going up from where it points, and an error for a part that
-// is not there.
 func resolve(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		wd, err := os.Getwd()
 		if err != nil {
 			return "", err
 		}
-		// Not filepath.Join, which would remove a ".." before the symlink it follows is resolved.
 		path = wd + "/" + path
 	}
 	return filepath.EvalSymlinks(path)
 }
 
-// output runs a program and returns its standard output, white space trimmed.
 func output(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).Output()
 	if err != nil {

@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// writeRoomStateRowTx writes artifactID's doc_room_state row at (generation, head), not removed,
-// through q - the store's pool, or a transaction of it - and answers its error, so a hook that
-// runs on a goroutine of the service's own can record one instead of failing the test from there.
 func writeRoomStateRowTx(ctx context.Context, q execer, artifactID string, generation, head int64) error {
 	if _, err := q.Exec(ctx, `
 		insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
@@ -39,7 +36,6 @@ func writeRoomStateRowTx(ctx context.Context, q execer, artifactID string, gener
 	return nil
 }
 
-// writeRoomStateRow writes that row on the test's own goroutine, failing the test on its error.
 func writeRoomStateRow(t *testing.T, q execer, artifactID string, generation, head int64) {
 	t.Helper()
 	if err := writeRoomStateRowTx(testwait.Context(t), q, artifactID, generation, head); err != nil {
@@ -47,9 +43,6 @@ func writeRoomStateRow(t *testing.T, q execer, artifactID string, generation, he
 	}
 }
 
-// replacementRows is the history a replacement stores: V rows (1..V), the first folding to
-// newMarkdown, then extra, then no-op metadata updates to make the count up. A test builds them
-// on its own goroutine, since writing one fails the test.
 func replacementRows(t *testing.T, V int64, newMarkdown string, extra ...[]byte) [][]byte {
 	t.Helper()
 	h := newProofHistory(t, 901)
@@ -57,7 +50,6 @@ func replacementRows(t *testing.T, V int64, newMarkdown string, extra ...[]byte)
 	rows = append(rows, h.write(newMarkdown))
 	rows = append(rows, extra...)
 	for int64(len(rows)) < V {
-		// Additional no-op metadata updates so the replaced history has exactly V rows (1..V).
 		padDoc := crdt.New(crdt.WithClientID(crdt.ClientID(910 + len(rows))))
 		padMap := padDoc.GetMap("pad")
 		padDoc.Transact(func(txn *crdt.Transaction) {
@@ -68,9 +60,6 @@ func replacementRows(t *testing.T, V int64, newMarkdown string, extra ...[]byte)
 	return rows
 }
 
-// writeReplacedHistory replaces artifactID's stored history with rows, versions 1..len(rows), and
-// sets doc_room_state to (newGen, len(rows)) in one transaction that sends no NOTIFY. It answers
-// its error rather than failing the test, for a caller on another goroutine.
 func writeReplacedHistory(ctx context.Context, database *store.Store, artifactID string, newGen int64, rows [][]byte) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -103,10 +92,6 @@ func writeReplacedHistory(ctx context.Context, database *store.Store, artifactID
 	return nil
 }
 
-// replaceHistoryAtSameHead replaces artifactID's stored history in SQL with V rows (1..V) folding
-// to newMarkdown and sets doc_room_state to (newGen, V) with no NOTIFY, so the stored bounds
-// (min=1, max=V) stay identical to the room's old history and only the generation distinguishes
-// them.
 func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID string, newGen, V int64, newMarkdown string, extra ...[]byte) {
 	t.Helper()
 	rows := replacementRows(t, V, newMarkdown, extra...)
@@ -115,22 +100,13 @@ func replaceHistoryAtSameHead(t *testing.T, database *store.Store, artifactID st
 	}
 }
 
-// requireSocketEndedAndReloadsNewHistory asserts a replaced room's outcome after a decision ran on
-// the pair's process A (requireSocketEndedAndReloads).
 func requireSocketEndedAndReloadsNewHistory(t *testing.T, pair processPair, alice *docstest.Peer, what, wantMarkdown, oldMarkdown string) {
 	t.Helper()
 	requireSocketEndedAndReloads(t, pair.taskA, pair.serverA.URL, pair.artifactID, alice, what, wantMarkdown, oldMarkdown)
 }
 
-// requireSocketEndedAndReloads asserts a replaced room's outcome after a decision ran: the peer's
-// socket on service's first instance ends (after any catch-up queued on its lane finishes), and a
-// new socket connecting to service at serverURL loads wantMarkdown (not oldMarkdown).
 func requireSocketEndedAndReloads(t *testing.T, service *Service, serverURL, artifactID string, alice *docstest.Peer, what, wantMarkdown, oldMarkdown string) {
 	t.Helper()
-	// Flush the catch-up lane so any request queued by the decision has executed. The eviction
-	// that request leaves can still be on its way once the lane is empty - the close frame of a
-	// room evicted asynchronously (a room batch, storeParked) among it - so this waits for the
-	// socket to end rather than reading it once.
 	awaitCatchUpLane(t, service)
 	requireEnds(t, alice, fmt.Sprintf(
 		"%s: alice's browser socket stayed open after history generation rose (old room still resident)", what))
@@ -144,12 +120,6 @@ func requireSocketEndedAndReloads(t *testing.T, service *Service, serverURL, art
 	}
 }
 
-// rebuildRaceStore wraps a VersionedStore so that, once armed, the next LoadRoom call for room -
-// RebuildDocument's, which it makes right after reading the document's head and generation and
-// before RebuildTx takes the document's lock - runs between and returns ErrDocumentUnloadable.
-// Every other read goes straight through, the room's own load among them. Wrapping the store
-// through Deps.Persistence is what intercepts that read without a production test hook; Load
-// answers through the same hook.
 type rebuildRaceStore struct {
 	VersionedStore
 	room    string
@@ -190,16 +160,12 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		genNew  = int64(2)
 	)
 
-	// setupResident builds a processPair with A's room resident at (genOld, V) holding oldText,
-	// alice connected as a browser peer, and A's room sync running after its first sweep, then
-	// replaces the stored history in SQL to (genNew, V) holding newText with no notification.
 	setupResident := func(t *testing.T, extraOnReplace ...[]byte) (processPair, *docstest.Peer, catchUpNotes, int64) {
 		t.Helper()
 		pair := newSeededProcessPair(t, oldText)
 		pair.taskA.settle = time.Hour
 		pair.taskB.settle = time.Hour
 
-		// Append a second update so V=2 (and set doc_room_state to (genOld, V) before A loads).
 		if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{
 			{Op: "insert", After: "end", Markdown: "Old second line.\n"},
 		}, aliceActor, nil); err != nil {
@@ -218,8 +184,6 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		pair, alice, _, V := setupResident(t)
 		typeOver(t, alice, "Old branch text.", "Typed on stale room.")
 
-		// Wait until either the room batch is refused and ends alice's socket (expected) or the
-		// stale room batch commits past V (base commit, where generation is ignored).
 		ended := false
 		testwait.Until(t, "room batch to be refused or commit", func() (string, bool) {
 			select {
@@ -250,8 +214,6 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		if cursor == nil {
 			t.Fatal("resident room has no cursor")
 		}
-		// Queue an unstored browser class on A's room instance without waking appendRoomTx so
-		// only the joined flush path runs against the gate.
 		_, delta := peerEdit(t, live, appendBlocks(t, "Queued for joined flush.\n"))
 		state := pair.taskA.lockState(pair.artifactID)
 		nextSeq := uint64(1)
@@ -391,10 +353,6 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		if !replaced {
 			t.Fatalf("historyReplacedUnderLock = false for room at generation %d vs row at %d (same head), want true", genOld, genNew)
 		}
-		// The follower's own path reaches the confirmation: a bare change notification, which the
-		// build before sends for each write and which carries no generation, asks A's catch-up
-		// (changed); the catch-up reads the higher generation and closes the room only once
-		// historyReplacedUnderLock confirms it under the document's lock (closeReplaced).
 		drain(notes.decided)
 		drain(notes.reads)
 		if _, err := pair.database.Pool.Exec(ctx, `select pg_notify('`+documentChangedChannel+`', $1)`, pair.artifactID); err != nil {
@@ -470,12 +428,6 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		V := storedHead(t, database, artifactID)
 		writeRoomStateRow(t, database.Pool, artifactID, genOld, V)
 
-		// After the cold socket's admission offers its preload of (genOld, V) holding oldText,
-		// replace the stored history in SQL to (genNew, V) holding newText before LoadDoc calls
-		// takePreload. takePreload must refuse the older-generation preload and load newText.
-		// The admission goroutine runs this hook, where t.Fatalf would end that goroutine rather
-		// than fail the test: the rows are built here, and the hook records what the replacement
-		// answered for the test to fail on below.
 		rows := replacementRows(t, V, newText)
 		var once sync.Once
 		var replaceFailed atomic.Pointer[error]
@@ -505,9 +457,6 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 	})
 
 	t.Run("parked append admitted on replaced history", func(t *testing.T) {
-		// Build an independent client whose base update will sit in the replaced history while
-		// A's room lacks it, so A's peer sends a parked-only update (no regular room flush) that
-		// storedHistoryHolds admits against the replaced history (latest > through).
 		other := crdt.New(crdt.WithClientID(941))
 		otherText := other.GetText("t")
 		other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
@@ -524,21 +473,16 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		alice := pair.openReader(t, pair.serverA, "alice")
 		_ = runCatchUps(t, pair.taskA)
 
-		// Replace history to (genNew, V+1) holding newText AND otherBase (latest > through so
-		// gateAppend runs storedHistoryHolds, which returns true and admits the parked bytes with
-		// replaced=true; no notification is sent and no regular flush runs).
 		replaceHistoryAtSameHead(t, pair.database, pair.artifactID, genNew, V+1, newText, otherBase)
 		headBefore := storedHead(t, pair.database, pair.artifactID)
 
 		if err := alice.Write(ygsync.EncodeUpdate(parkedOnly)); err != nil {
 			t.Fatalf("send parked-only update: %v", err)
 		}
-		// Wait for AppendParkedUpdate to land the parked bytes at headBefore+1.
 		testwait.Until(t, "parked append to be admitted and stored", func() (int64, bool) {
 			h := storedHead(t, pair.database, pair.artifactID)
 			return h, h > headBefore
 		})
-		// Give storeParked a chance to finish closing the room if it ran closeRoomOnReplacedHistory.
 		awaitCatchUpLane(t, pair.taskA)
 		requireSocketEndedAndReloadsNewHistory(t, pair, alice, "parked append admitted on replaced history", newText, "Old branch")
 	})
@@ -566,10 +510,6 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		server := newTestServer(t, service)
 		notes := runCatchUps(t, service)
 
-		// RebuildDocument refuses a room resident in its process before it reads anything, so the
-		// room here is one whose load passed the rebuild's refusal of loads (refuseIfRebuilding)
-		// and is held before ygo publishes it: the rebuild finds no room resident, and the room
-		// is resident by the time RebuildTx refuses.
 		reached, resume := make(chan struct{}), make(chan struct{})
 		var held atomic.Bool
 		service.afterLoadDeletesVerified = func(room string) {
@@ -582,10 +522,6 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 		go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
 		testwait.Receive(t, "the room's load to pass the rebuild's refusal of loads and be held", reached)
 
-		// Inside RebuildDocument's load, once it has read the head and the generation it judges:
-		// the held load publishes the room at (genOld, V) holding oldText, alice's browser joins
-		// it, the catch-up the room's start scheduled reads the history the room loaded, and
-		// only then is the history replaced at that same head at genNew, with no notification.
 		var alice *docstest.Peer
 		raceStore.between = func() {
 			close(resume)

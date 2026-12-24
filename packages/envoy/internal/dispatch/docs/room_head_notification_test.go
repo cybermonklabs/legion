@@ -12,20 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// headPayloadOfTheBuildBefore is the head notification's payload as a build before this one builds
-// it: announceDocumentHead as it stood at 8539e44, {r, v, p} and no generation. It is that
-// build's fixture, so a payload this test sends or reads without a g is one a real Postgres built
-// from that build's own expression rather than JSON written in Go.
 const headPayloadOfTheBuildBefore = `json_build_object('r', $1::text, 'v', $2::bigint, 'p', $3::text)::text`
 
-// announceAsTheBuildBefore is the select list a build before this one announces a stored change
-// with: its head notification (headPayloadOfTheBuildBefore) followed by the bare twin.
 const announceAsTheBuildBefore = `select ` +
 	`pg_notify('` + documentHeadChannel + `', ` + headPayloadOfTheBuildBefore + `), ` +
 	`pg_notify('` + documentChangedChannel + `', $1::text)`
 
-// nextHeadPayload waits for the next documentHeadChannel payload naming artifactID and answers
-// it, passing over the bare twins and any other document's.
 func nextHeadPayload(t *testing.T, heard <-chan documentHeadNotification, artifactID, what string) string {
 	t.Helper()
 	deadline := time.After(roomWait(t))
@@ -48,9 +40,6 @@ func nextHeadPayload(t *testing.T, heard <-chan documentHeadNotification, artifa
 	}
 }
 
-// replayHeadPayload sends payload, one a real Postgres built for this document before, on
-// documentHeadChannel: a notification delivered late, after the history it names has been
-// replaced.
 func replayHeadPayload(t *testing.T, database *store.Store, payload string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(testwait.Context(t),
@@ -139,9 +128,6 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		}
 		through := cursor.heldThrough()
 
-		// This process's own append, outside the room: its payload names this process, so room
-		// sync drops it with its bare twin and asks for no catch-up, and nothing of it reaches
-		// the room's cursor. The kept head takes it all the same.
 		writer := newProofHistory(t, 971, storedUpdatesInOrder(t, database, artifactID)...)
 		if _, err := service.persistence.AppendUpdate(ctx, artifactID, writer.write("Base line.\n\nThis process wrote.\n")); err != nil {
 			t.Fatalf("append as this process: %v", err)
@@ -150,9 +136,6 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		if head <= through {
 			t.Fatalf("this process's append left the row at (%d, %d), want a head past the room's cursor %d", generation, head, through)
 		}
-		// The hub hands the lane the bare twin after the head notification, and can do so after
-		// the lane has decided the head, so a marker queued once the head is decided can run
-		// before the twin is: the reads are counted once both are decided.
 		waitNote(t, notes.decided, artifactID, "this process's own head notification to be decided")
 		waitNote(t, notes.decided, artifactID, "the bare twin of this process's own head notification to be decided")
 		awaitCatchUpLane(t, service)
@@ -174,8 +157,6 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		seedServiceText(t, service, artifactID, "Base line.\n")
 		waitForLandedAppends(t, service, artifactID)
 
-		// The payload of a change made before the history was replaced: a real announcement of
-		// this document at the generation the row then held.
 		heard := listenForDocumentChanges(t, database)
 		persist := NewPgVersioned(database)
 		writer := newProofHistory(t, 972, storedUpdatesInOrder(t, database, artifactID)...)
@@ -183,7 +164,6 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		late := nextHeadPayload(t, heard, artifactID, "the payload that arrives late")
 		head := storedHead(t, database, artifactID)
 
-		// The prune replaces the history at a higher generation, and the room loads on it.
 		if err := persist.PruneAfter(ctx, artifactID, persistence.Version(head-1), nil); err != nil {
 			t.Fatalf("prune the document's history: %v", err)
 		}
@@ -208,9 +188,6 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		}
 		through := cursor.heldThrough()
 
-		// The late payload names a head past the room's cursor at a generation below the room's,
-		// which is a history this room no longer stands on: it is dropped, and nothing reads the
-		// store for it.
 		replayHeadPayload(t, database, late)
 		waitNote(t, notes.decided, artifactID, "the late payload to be decided")
 		awaitCatchUpLane(t, service)
@@ -235,9 +212,6 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		seedServiceText(t, service, artifactID, "Base line.\n")
 		waitForLandedAppends(t, service, artifactID)
 
-		// This build replaces the history first, so the room loads at a generation above 0: a
-		// payload with no g read as generation 0 would name a history older than the room's and
-		// be dropped, where its head past the room's cursor asks for a catch-up.
 		persist := NewPgVersioned(database)
 		writer := newProofHistory(t, 973, storedUpdatesInOrder(t, database, artifactID)...)
 		appendUpdates(t, persist, artifactID, writer.write("Base line.\n\nBefore the prune.\n"))
@@ -268,11 +242,6 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		}
 		requireKeptRoomHead(t, service, artifactID, generation, prunedHead, "after the load")
 
-		// The build before appends past the room's cursor, writing no room state row, and sends its
-		// head notification on the head channel. Its bare twin is not sent: the twin asks for a
-		// catch-up of its own (changed), and what is read here is what the head notification's
-		// decision does. The lane stops inside that decision, after the catch-up it asked for is
-		// queued and before that catch-up runs.
 		version := appendAsTheBuildBefore(t, database, artifactID)
 		reached, resume := decisions.hold(t, artifactID)
 		if _, err := database.Pool.Exec(ctx, `select pg_notify('`+documentHeadChannel+`', `+headPayloadOfTheBuildBefore+`)`,
@@ -288,9 +257,6 @@ func TestTheHeadNotificationCarriesTheGeneration(t *testing.T) {
 		waitNote(t, decisions.decided, artifactID, "the build before's head notification to go on once let go")
 		awaitCatchUpLane(t, service)
 
-		// The head decided: v past the room's cursor asked for a catch-up, whose read keeps the room
-		// (the same generation, and bounds that hold its cursor), applies the build before's row and
-		// raises the kept value to what it read.
 		if service.srv.GetDoc(artifactID) != live {
 			t.Fatal("the build before's payload closed the room")
 		}

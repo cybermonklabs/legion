@@ -27,7 +27,6 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 	t.Run("no row, then the first append and the first prune", func(t *testing.T) {
 		pair := newSeededProcessPair(t, "Base line.\n")
 		pair.taskA.settle, pair.taskB.settle = time.Hour, time.Hour
-		// The history as the build before leaves one: its rows stored, and no room state row.
 		if _, err := pair.database.Pool.Exec(ctx, `delete from doc_room_state where artifact_id = $1`, pair.artifactID); err != nil {
 			t.Fatalf("take the document's room state row out: %v", err)
 		}
@@ -61,11 +60,6 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 			t.Fatal("task A's room was replaced across the first append of a document with no row")
 		}
 
-		// The first replacement raises the generation, and the room closes and loads it again. A's
-		// catch-up lane is held across the prune and the append that regrows the history to the
-		// room's own head, so their notifications are decided, and the room's catch-up reads, only
-		// once both have committed: its lowest stored version below the cursor and its head at it,
-		// the bounds of a history the room could be caught up from.
 		release := holdCatchUpLane(t, pair.taskA)
 		drain(notes.reads)
 		if err := NewPgVersioned(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(head-1), nil); err != nil {
@@ -122,8 +116,6 @@ func TestAFirstAppendToADocumentWithNoRowKeepsItsRoomOpen(t *testing.T) {
 		}
 
 		runCatchUps(t, pair.taskA)
-		// The emptied history holds no document, so the append onto it is a whole document's state,
-		// as a document's seed is, appended by the other process outside a room of its own.
 		seed := newProofHistory(t, 951).write("The first row of the new history.\n")
 		if _, err := pair.taskB.persistence.AppendUpdate(ctx, pair.artifactID, seed); err != nil {
 			t.Fatalf("append onto the emptied history: %v", err)

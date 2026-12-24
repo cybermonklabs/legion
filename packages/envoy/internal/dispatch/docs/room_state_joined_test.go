@@ -15,21 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heardHead is one documentHeadChannel payload of a document as a comparable value: the head it
-// announced, the generation it carried and the process that sent it.
 type heardHead struct {
 	V int64
 	G int64
 	P string
 }
 
-// headsAnnouncedBefore commits an append to fence's document and answers every head announcement
-// of artifactID heard before that append's own, in the order heard. Postgres hands a listening
-// session the notifications of committed transactions in the order they committed, so these are
-// every payload the transactions committed before the fence's sent for the document; it delivers
-// a payload one transaction sends twice on a channel once
-// (https://www.postgresql.org/docs/current/sql-notify.html). A payload with no generation fails
-// the test: every writer of this build announces the one it leaves.
 func headsAnnouncedBefore(t *testing.T, heard <-chan documentHeadNotification, fence *announcementFence, artifactID, what string) []heardHead {
 	t.Helper()
 	if _, err := fence.persist.AppendUpdate(testwait.Context(t), fence.artifactID, paragraphUpdate()); err != nil {
@@ -62,8 +53,6 @@ func headsAnnouncedBefore(t *testing.T, heard <-chan documentHeadNotification, f
 	}
 }
 
-// roomStateOf is the document's room state row: its generation, its head and whether it records
-// the document's removal. A document with no row fails the test.
 func roomStateOf(t *testing.T, database *store.Store, artifactID string) (generation, head int64, removed bool) {
 	t.Helper()
 	if err := database.Pool.QueryRow(testwait.Context(t), `
@@ -87,11 +76,8 @@ func roomStateOf(t *testing.T, database *store.Store, artifactID string) (genera
 func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(t *testing.T) {
 	t.Parallel()
 	ledgers := []struct {
-		name string
-		join func(*Service, context.Context, pgx.Tx) (context.Context, *Ledger)
-		// loadedAfterAppend is the head a rebuild that follows the append reads the stored history
-		// at in the transaction: Join holds the append back until its commit, so the history still
-		// stands at the text's version; joinAtOnce wrote it at once.
+		name              string
+		join              func(*Service, context.Context, pgx.Tx) (context.Context, *Ledger)
 		loadedAfterAppend persistence.Version
 	}{
 		{name: "Join", join: (*Service).Join, loadedAfterAppend: 1},
@@ -102,10 +88,9 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 		appendFirst bool
 		appendAt    int64
 		seedAt      int64
-		// appendKept is whether the appended row is in the history the commit leaves.
-		appendKept bool
-		head       int64
-		heads      []heardHead
+		appendKept  bool
+		head        int64
+		heads       []heardHead
 	}{
 		{
 			name:        "append then rebuild",
@@ -138,7 +123,7 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 				}
 				fence := newAnnouncementFence(t, service.store)
 				heard := listenForDocumentChanges(t, service.store)
-				fence.requireNothingHeardBefore(t, heard, "before the joined transaction")
+				requireNoAnnouncement(t, service.store, heard, "before the joined transaction")
 
 				seedTree, err := parseInput("Rebuilt.\n")
 				if err != nil {
@@ -216,8 +201,6 @@ func TestAJoinedTransactionThatAppendsAndRebuildsLeavesTheRowItsHistoryStandsAt(
 	}
 }
 
-// historyText names each row of history by its version and by which of seed and update it
-// stores, for a failure message.
 func historyText(history []historyRow, seed, update []byte) string {
 	text := "["
 	for index, row := range history {

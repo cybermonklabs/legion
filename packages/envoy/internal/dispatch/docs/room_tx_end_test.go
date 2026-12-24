@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// contextEnder ends the context a room writer runs under at one point of the writer's own
-// transaction: once the pipeline that queued the statement at names for its document has
-// answered. It records the backend that pipeline ran on, which is the writer's connection. pgx
-// reports each statement of a pipeline once its answer is read and the pipeline's end after the
-// last of them, so the context has ended before the writer's next statement is sent.
 type contextEnder struct {
 	room   string
 	at     func(sql string) bool
@@ -60,8 +55,6 @@ func (e *contextEnder) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.Tr
 	}
 }
 
-// opensTheRoomTx is the statement of the pipeline that opens a room writer's transaction
-// (withRoomTx): the document's lock, waited for or tried.
 func opensTheRoomTx(sql string) bool {
 	return sql == lockRoomTxStatement || sql == tryLockRoomTxStatement
 }
@@ -86,9 +79,6 @@ func TestARoomWritersTransactionEndsAndKeepsItsConnectionOnceItsCallersContextHa
 		return NewPgVersioned(storetest.TracedStore(t, database, ender)), database, artifactID, ctx, ender
 	}
 
-	// requireKept requires the writer's connection to be in its pool still, its transaction ended
-	// and no advisory lock held. A connection the pool closed is gone from pg_stat_activity, or
-	// still inside its transaction while the close is under way, and never idle.
 	requireKept := func(t *testing.T, what string, database *store.Store, ender *contextEnder) {
 		t.Helper()
 		if !ender.ended.Load() {

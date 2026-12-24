@@ -1,14 +1,5 @@
 package workflow
 
-// A claim whose run names a task the plan no longer holds - a later version removed the task
-// (record.Store.DeleteTasks) after the claim ran it - is a worker of no task of the plan, and every
-// reader of the merge forward owed to or holding its role reads that task on the plan: the ask sent
-// again at a launch's ready (askAgain), the hold of the sent worker (holdSentWorker) and the clause
-// of a failure's notice (owedAskClause). Each tells, and asks and holds nothing, rather than fail
-// the fact: the daemon's boot replays a claim's ready and failure (replayTerminal) through this
-// same apply, and a fact that fails there ends the boot, at every start, as it ended INFRA's
-// daemon on 2026-12-19 (INFRA-8856's planner, whose last run named the removed task servers).
-
 import (
 	"strings"
 	"testing"
@@ -22,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// taskLeftPlan seeds the root at step at generation 1 whose plan held task a, `implementer
-// checker`, running at its checker's step, and task gone, `implementer`, waiting, which impl-gone
-// ran, and then removed task gone, as a later version of the plan does. It answers the engine the
-// test drives and impl-gone's claim.
 func taskLeftPlan(t *testing.T, pool *pgxpool.Pool) (*Engine, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Step)
@@ -47,17 +34,9 @@ func taskLeftPlan(t *testing.T, pool *pgxpool.Pool) (*Engine, claim.Token) {
 		return record.NewStore().DeleteTasks(t.Context(), tx, root.Key, root.Generation, []string{"gone"})
 	})
 	standAsRows(t, pool, root.Key)
-	return withDeployment(returnEngine()), gone
+	return returnEngine(), gone
 }
 
-// The ready of a launch of impl-gone applies, asks and holds nothing, and tells the architect of
-// task gone in a notice of each reader; the failure of impl-gone's claim applies and its notice
-// names task gone.
-//
-// The control is askAgain and holdSentWorker returning their old errors where scopeOrNoPlan finds
-// no task, and owedAskClause its own: the ready then fails with "ask the merge forward of
-// LEGION-208's task gone again: its plan holds no such task", and the failure with "read the merge
-// owed by task gone of LEGION-208: the plan holds no such task".
 func TestAClaimWhoseRunNamesARemovedTaskAppliesItsReadyAndItsFailure(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -67,19 +46,13 @@ func TestAClaimWhoseRunNamesARemovedTaskAppliesItsReadyAndItsFailure(t *testing.
 	if got := mergeForwardMessages(t, pool); len(got) != 0 {
 		t.Errorf("the ready of impl-gone sent %+v, want no merge-forward message", got)
 	}
-	told := noticesOf(t, pool, "LEGION-208", "checks-red")
-	if len(told) != 2 {
-		t.Fatalf("the ready of impl-gone told %+v, want two checks-red notices, the ask's and the hold's", told)
-	}
-	for _, notice := range told {
-		if !strings.Contains(notice.Reason, "task gone of LEGION-208") || !strings.Contains(notice.Reason, string(gone)) {
-			t.Errorf("the notice %+v names no task gone of LEGION-208 and claim %s", notice, gone)
-		}
+	if told := noticesOf(t, pool, "LEGION-208", "checks-red"); len(told) != 0 {
+		t.Errorf("the ready of impl-gone told %+v, want no checks-red notice: nobody owes the removed task's merge forward", told)
 	}
 
 	applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: gone, Reason: "the process exited"})
 	died := noticesOf(t, pool, "LEGION-208", "worker-died")
-	if len(died) != 1 || !strings.Contains(died[0].Reason, "task gone") {
-		t.Errorf("the failure of impl-gone told %+v, want one worker-died notice that names task gone", died)
+	if len(died) != 1 || strings.Contains(died[0].Reason, "task gone") {
+		t.Errorf("the failure of impl-gone told %+v, want one worker-died notice that names no merge of task gone", died)
 	}
 }

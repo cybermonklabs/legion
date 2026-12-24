@@ -52,8 +52,6 @@ func TestBrowserAppendsWriteNoEventsRows(t *testing.T) {
 		typeOver(t, alice, paragraph, next)
 		paragraph = next
 	}
-	// The room has to have received the last keystroke before its appends can be said to have
-	// landed: waitForLandedAppends alone returns at once while the frames are still in flight.
 	testwait.Until(t, "the browser's last keystroke to reach the stored document", func() (string, bool) {
 		stored := storedMarkdown(t, database, artifactID)
 		return stored, strings.Contains(stored, paragraph)

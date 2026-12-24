@@ -1,7 +1,3 @@
-// Package anthropicsdk is agentloop's AnthropicSDK: the part of a run on anthropic-messages and
-// azure-anthropic that reaches Grafana's Anthropic and Azure providers and Anthropic's own SDK. It
-// imports no part of agentloop, so agentloop's own tests register it with no import cycle. A
-// binary registers it through agentloop/protocols.
 package anthropicsdk
 
 import (
@@ -15,20 +11,15 @@ import (
 	"github.com/grafana/ai-sdk/providers/azure/foundry"
 )
 
-// placeholderKey is the key the anthropic-messages client is built with; agentloop's transport
-// puts the token it reads for the attempt in its place on every request.
 const placeholderKey = "read-per-call"
 
 type SDK struct{}
 
-// Model turns the vendor client's own retries off, so the only retry is the transport's.
 func (SDK) Model(baseURL, modelID string, client *http.Client) provider.LanguageModel {
 	return anthropic.New(placeholderKey, modelID, anthropic.WithRequestOptions(
 		anthropicopt.WithHTTPClient(client), anthropicopt.WithMaxRetries(0), anthropicopt.WithBaseURL(baseURL)))
 }
 
-// AzureModel leaves the base URL to the foundry config, which NewAnthropic applies itself.
-// client takes the place of the one that config builds, and refuses redirects as that one does.
 func (SDK) AzureModel(baseURL, modelID, deployment string, token func(context.Context) (string, error), client *http.Client) (provider.LanguageModel, error) {
 	config := foundry.Config{BaseURL: baseURL, Credential: func(ctx context.Context) (foundry.Credential, error) {
 		read, err := token(ctx)
@@ -41,11 +32,14 @@ func (SDK) AzureModel(baseURL, modelID, deployment string, token func(context.Co
 		anthropicopt.WithHTTPClient(client), anthropicopt.WithMaxRetries(0)))
 }
 
-// Options puts a Final reply's schema in output_config.format rather than in a forced json tool,
-// which would override the tool choice the last call is made with.
 func (SDK) Options(effort string) provider.ProviderOption {
 	options := anthropic.AnthropicOptions{StructuredOutputMode: anthropic.StructuredOutputFormat}
-	if effort == "off" {
+	switch effort {
+	case "off":
+		options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingDisabled}
+		options.Effort = "low"
+		return options
+	case "thinking-off":
 		options.Thinking = &anthropic.ThinkingConfig{Type: anthropic.ThinkingDisabled}
 		return options
 	}

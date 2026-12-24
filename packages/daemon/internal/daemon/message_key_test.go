@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -39,7 +40,7 @@ func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
 
 	payload := record.MessagePost{Body: "A durable message"}
 	row := record.OutboxRow{ID: 42, Issue: "LEGION-1", CreatedAt: time.Now()}
-	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, server.Client().Transport)}
+	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	if err := runner.message(context.Background(), row, payload); err == nil {
 		t.Fatal("the first post unexpectedly succeeded")
 	}
@@ -91,7 +92,7 @@ func TestMessageKeyAnswersSettleOnlyWhenTheySaySo(t *testing.T) {
 			}))
 			defer server.Close()
 			row := record.OutboxRow{ID: 42, Issue: "LEGION-1", Kind: record.OutboxKindDispatchMessage, CreatedAt: time.Now()}
-			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, server.Client().Transport)}
+			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			err := runner.message(context.Background(), row, record.MessagePost{Body: "message"})
 			if (err == nil) != tc.wantNil || permanentRefusal(row, err) != tc.permanent {
 				t.Fatalf("message error = %v, permanent = %v; want nil=%v permanent=%v", err, permanentRefusal(row, err), tc.wantNil, tc.permanent)

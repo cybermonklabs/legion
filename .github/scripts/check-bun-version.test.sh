@@ -11,8 +11,9 @@
 #
 # No case runs the gate over this repository's own tree: the target
 # //.github/scripts:check_bun_version does ("Check every Bun install reads .bun-version"), in a
-# test leg of ci.yaml, on every change (its data is //:tree, the whole tree), so a case here would
-# only run that same check a second time in the same CI run.
+# test leg of ci.yaml, on every change to a file it reads (its data is those files of //:tree,
+# families/tree_checks.bzl), so a case here would only run that same check a second time in the
+# same CI run.
 #
 # Run from anywhere: .github/scripts/check-bun-version.test.sh
 # CI runs it as //.github/scripts:check_bun_version_test, in a test leg of ci.yaml.
@@ -868,5 +869,22 @@ module_bazel "$root" "//:.bun-version" \
 run_check "$root"
 check "a Bun archive beside the rule fails" "$(is "$status" 1)"
 check "names its line" "$(contains "$out" "MODULE.bazel:10: names a Bun archive of its own")"
+
+root=$(fixture bazel-included)
+mkdir -p "$root/bazel/bun"
+module_bazel "$root" "//:.bun-version"
+sed -n '/^bun_toolchain = /,$p' "$root/MODULE.bazel" > "$root/bazel/bun/bun.MODULE.bazel"
+printf 'module(name = "fixture")\n\ninclude("//bazel/bun:bun.MODULE.bazel")\n' > "$root/MODULE.bazel"
+run_check "$root"
+check "a bun_toolchain in a file MODULE.bazel includes passes" "$(is "$status" 0)"
+printf 'http_archive(name = "bun_x64", urls = ["https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip"])\n' \
+  >> "$root/bazel/bun/bun.MODULE.bazel"
+run_check "$root"
+check "a Bun archive in an included file fails" "$(is "$status" 1)"
+check "names the included file and the line" "$(contains "$out" "bazel/bun/bun.MODULE.bazel:9: names a Bun archive of its own")"
+rm "$root/bazel/bun/bun.MODULE.bazel"
+run_check "$root"
+check "an included file that is gone fails" "$(is "$status" 1)"
+check "says MODULE.bazel includes it" "$(contains "$out" "MODULE.bazel includes bazel/bun/bun.MODULE.bazel, which is gone")"
 
 summary "check-bun-version.sh"

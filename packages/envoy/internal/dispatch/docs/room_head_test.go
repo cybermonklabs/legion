@@ -19,14 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The room head contract: the two reads of where a document's
-// stored history stands. ReadRoomHead answers from one statement, over every state the row and
-// the history can be in, including the two a build before this one leaves behind
-// (TestReadRoomHeadAnswersEveryRowState); Service.ResidentRoomHead answers the value a resident
-// room keeps, with no statement, and that value is never ahead of the row
-// (TestTheResidentRoomHeadIsNeverAheadOfTheRow).
-
-// roomHeadThrough is ReadRoomHead through q, failing the test on an error.
 func roomHeadThrough(t *testing.T, ctx context.Context, q store.Queryer, artifactID, what string) RoomHead {
 	t.Helper()
 	head, err := ReadRoomHead(ctx, q, artifactID)
@@ -36,7 +28,6 @@ func roomHeadThrough(t *testing.T, ctx context.Context, q store.Queryer, artifac
 	return head
 }
 
-// requireRoomHead fails unless got is want.
 func requireRoomHead(t *testing.T, got, want RoomHead, what string) {
 	t.Helper()
 	if got != want {
@@ -44,9 +35,6 @@ func requireRoomHead(t *testing.T, got, want RoomHead, what string) {
 	}
 }
 
-// requireKeptRoomHead fails unless the room service holds for artifactID keeps (generation,
-// head). A kept value states nothing about the row's own record of the history or about a
-// removal, so Recorded and Removed must be false in it.
 func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, generation, head int64, what string) {
 	t.Helper()
 	kept, ok := service.ResidentRoomHead(artifactID)
@@ -56,9 +44,6 @@ func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, gene
 	requireRoomHead(t, kept, RoomHead{Generation: generation, Head: head}, what)
 }
 
-// requireKeptNotAheadOfRow fails unless the kept value stands at or behind row, in the order the
-// pair is compared in (the generation first, then the head): the contract's rule, which holds in
-// every state of this build.
 func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
 	t.Helper()
 	if kept.Generation > row.Generation || (kept.Generation == row.Generation && kept.Head > row.Head) {
@@ -67,9 +52,6 @@ func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
 	}
 }
 
-// appendAsTheBuildBefore stores one update of the document as a build before this one does: a
-// doc_updates row at the next version with no doc_room_state write at all, which is what leaves
-// the row's head behind the head the history stands at. It answers the version it wrote.
 func appendAsTheBuildBefore(t *testing.T, database *store.Store, artifactID string) int64 {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -96,8 +78,6 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 	database := storetest.Open(t)
 	persist := NewPgVersioned(database)
 
-	// seeded is a document whose stored history this build's own appends wrote, one row per
-	// markdown, each leaving the room state row at the head it left.
 	seeded := func(t *testing.T, markdowns ...string) (artifactID string, head int64) {
 		t.Helper()
 		artifactID = createDocument(t, database, "# Room head")
@@ -109,9 +89,6 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 		appendUpdates(t, persist, artifactID, updates...)
 		return artifactID, storedHead(t, database, artifactID)
 	}
-	// prunedHere prunes the document's history to target with this build's prune, which raises
-	// the row's generation and writes the head it leaves: the state every row below starts from,
-	// so a generation read off the row cannot be the 0 a missing row would answer.
 	prunedHere := func(t *testing.T, artifactID string, target int64) {
 		t.Helper()
 		if err := persist.PruneAfter(ctx, artifactID, persistence.Version(target), nil); err != nil {
@@ -190,10 +167,6 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 		if version := appendAsTheBuildBefore(t, database, artifactID); version != head {
 			t.Fatalf("the build before appended back to version %d, want the row's head %d", version, head)
 		}
-		// The contract's last row: this state cannot be told from a row that records the history, and the
-		// read says so by answering exactly that. What sees it is the bounds rule that stands
-		// beside the generation under the document's lock (historyReplaced), until a transaction
-		// of this build writes the row again.
 		requireRoomHead(t, roomHeadThrough(t, ctx, database.Pool, artifactID, "the build before's equal-head reuse"),
 			RoomHead{Head: head, Recorded: true}, "the build before's equal-head reuse")
 	})
@@ -227,12 +200,6 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 	})
 }
 
-// heldDecisions lets a test hold a process's notification decisions: a decision the test armed
-// stops the lane once that notification has been decided and before the catch-up it asked for
-// runs (roomCatchUps.headNotified, which notes the decision last), so the test can read a room
-// the catch-up is about to close. decided gets one artifact id per notification decided, the held
-// one once it is let go, so a test can wait for the bare twin a commit announces after its head
-// notification (announceDocumentHead).
 type heldDecisions struct {
 	mu      sync.Mutex
 	armed   string
@@ -241,8 +208,6 @@ type heldDecisions struct {
 	decided chan string
 }
 
-// watchDecisions hooks service's decisions. It must run before its room sync starts, which reads
-// the hook from its own goroutine.
 func watchDecisions(t *testing.T, service *Service) *heldDecisions {
 	t.Helper()
 	decisions := &heldDecisions{decided: make(chan string, 256)}
@@ -267,9 +232,6 @@ func watchDecisions(t *testing.T, service *Service) *heldDecisions {
 	return decisions
 }
 
-// hold arms the next decision for room: the lane stops inside it until the func this answers is
-// called, and reached is closed when it has stopped there. The release is registered as a cleanup
-// too, before the service's own, which cannot shut down while its lane is held.
 func (d *heldDecisions) hold(t *testing.T, room string) (reached <-chan struct{}, release func()) {
 	t.Helper()
 	d.mu.Lock()
@@ -281,8 +243,6 @@ func (d *heldDecisions) hold(t *testing.T, room string) (reached <-chan struct{}
 	return d.reached, release
 }
 
-// holdCatchUpLane stops service's catch-up lane until the func this answers is called: work
-// queued on it meanwhile, a notification's decision included, waits its turn (roomSyncLane).
 func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
 	t.Helper()
 	service.catchUps.mu.Lock()
@@ -303,18 +263,11 @@ func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
 	return release
 }
 
-// readerStatements counts the statements one goroutine starts on the pool it traces
-// (storetest.TracedStore), each one a batch queues among them. A call sends its statements from
-// the goroutine it runs on, so the count is the call's alone while the service's own loops send
-// theirs from their own goroutines on their own clocks, and no wait for the pool to go quiet comes
-// before it.
 type readerStatements struct {
 	reader atomic.Uint64
 	count  atomic.Int64
 }
 
-// during runs read on this goroutine, the one the count is taken on from now on, and answers how
-// many statements it started.
 func (c *readerStatements) during(read func()) int64 {
 	c.reader.Store(goroutinetest.ID())
 	read()
@@ -361,8 +314,6 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	bob := model.Actor{Kind: "user", ID: "bob"}
 
-	// resident is process A holding a room of the seeded document, with its room sync running and
-	// its decisions watched, and process B writing from the other side.
 	resident := func(t *testing.T) (processPair, *heldDecisions) {
 		t.Helper()
 		pair := newSeededProcessPair(t, "Base line.\n")
@@ -373,10 +324,6 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		awaitCatchUpLane(t, pair.taskA)
 		return pair, decisions
 	}
-	// writeOnB is an API write on process B: bob's edit applied in a transaction joined with B's
-	// service and committed through its ledger, as the edits route makes one (joinedApplyOps),
-	// whose commit writes the row and announces it with the generation that write left
-	// (Ledger.announceAppends).
 	writeOnB := func(t *testing.T, pair processPair, paragraph string) {
 		t.Helper()
 		if _, err := joinedApplyOps(pair.taskB, pair.artifactID, []model.EditOp{{Op: "insert", Markdown: paragraph, After: "Base line."}}, bob, nil); err != nil {
@@ -389,8 +336,6 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		loaded := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the load")
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, loaded.Generation, loaded.Head, "after the load")
 
-		// The room's own batch, held between its writes and its commit: nothing is committed, so
-		// neither the row nor the kept value moves.
 		held := armCommitFailure(t, pair.database, pair.artifactID)
 		pair.taskA.addConnection(pair.artifactID, 11, alice)
 		editAsPeer(t, pair.taskA, pair.artifactID, appendBlocks(t, "Alice types.\n"))
@@ -400,9 +345,6 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, loaded.Generation, loaded.Head,
 			"while the room's batch waits in its commit")
 
-		// That batch committed, and its own notification heard: this process's own payload raises
-		// the kept value as another process's does. The lane stops inside that decision, so what
-		// is read here is what the payload itself left.
 		reached, resume := decisions.hold(t, pair.artifactID)
 		held.freeLock(t)
 		testwait.Receive(t, "this process's own head notification to be decided on its lane", reached)
@@ -413,16 +355,11 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, appended.Generation, appended.Head,
 			"after the room's own batch committed")
 		resume()
-		// The hub hands the lane a commit's bare twin after its head notification, and can do so
-		// once the lane has run out, so the next hold would stop at this commit's twin rather than
-		// at the decision it names unless the twin is decided first.
 		waitNote(t, decisions.decided, pair.artifactID, "this process's own head notification to go on once let go")
 		waitNote(t, decisions.decided, pair.artifactID, "the bare twin of this process's own head notification to be decided")
 		waitForLandedAppends(t, pair.taskA, pair.artifactID)
 		pair.taskA.removeConnection(pair.artifactID, 11)
 
-		// The other process's write, with this process's notification not yet decided: the lane
-		// holds the payload, so the kept value stands behind the row.
 		awaitCatchUpLane(t, pair.taskA)
 		reached, resume = decisions.hold(t, pair.artifactID)
 		release := holdCatchUpLane(t, pair.taskA)
@@ -439,8 +376,6 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 			"while the other process's notification waits on the lane")
 		requireKeptNotAheadOfRow(t, kept, written, "while the other process's notification waits on the lane")
 
-		// That notification decided: the kept value is the row again, raised by the payload and
-		// not by the catch-up it asked for, which has not run.
 		release()
 		testwait.Receive(t, "the other process's head notification to be decided", reached)
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, written.Generation, written.Head,
@@ -449,10 +384,6 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		waitNote(t, decisions.decided, pair.artifactID, "the other process's head notification to go on once let go")
 		waitNote(t, decisions.decided, pair.artifactID, "the bare twin of the other process's head notification to be decided")
 
-		// The other process's prune: a lower head at a higher generation, which the kept value
-		// takes because the generation is compared first. The lane is left with nothing of the
-		// write before queued on it, and stops inside the prune's own decision, before the
-		// catch-up it asks for closes the replaced room.
 		awaitCatchUpLane(t, pair.taskA)
 		reached, resume = decisions.hold(t, pair.artifactID)
 		if err := pair.taskB.persistence.PruneAfter(ctx, pair.artifactID, persistence.Version(written.Head-1), nil); err != nil {
@@ -478,8 +409,6 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		loaded := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the load")
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, loaded.Generation, loaded.Head, "after the load")
 
-		// From here process A hears nothing: no notification is delivered and no sweep runs, so
-		// nothing raises the kept value while the other process writes.
 		stop()
 		writeOnB(t, pair, "Bob writes through the API.")
 		row := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "the other process's write")

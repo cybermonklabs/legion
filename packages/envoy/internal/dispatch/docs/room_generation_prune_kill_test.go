@@ -19,16 +19,12 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The copy of this test binary that TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration
-// kills reads its work from these three: the database it prunes on, the document and the target.
-// Only that test sets them, and only in the copy's own environment.
 const (
 	pruneCopyDatabaseEnv = "DOCS_PRUNE_COPY_DATABASE_URL"
 	pruneCopyRoomEnv     = "DOCS_PRUNE_COPY_ROOM"
 	pruneCopyTargetEnv   = "DOCS_PRUNE_COPY_TARGET"
 )
 
-// pruneCopyWork is what the copy was asked to prune, and whether this process is such a copy.
 func pruneCopyWork(t *testing.T) (databaseURL, room string, target int64, isCopy bool) {
 	t.Helper()
 	databaseURL = os.Getenv(pruneCopyDatabaseEnv)
@@ -53,7 +49,7 @@ func pruneCopyWork(t *testing.T) (databaseURL, room string, target int64, isCopy
 // this process.
 //
 // The copy is started with -test.run=^TestPruneInACopyOfThisProcess$ and reads its marker here
-// (docs/testing.md, "A Go test that starts a copy of its own test binary"): a copy of that shape
+// (docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md): a copy of that shape
 // still runs this one test in a build without the package's TestMain, so it starts nothing more
 // and needs no copy-refusal function. Without the marker this test prunes nothing.
 func TestPruneInACopyOfThisProcess(t *testing.T) {
@@ -85,7 +81,8 @@ func TestPruneInACopyOfThisProcess(t *testing.T) {
 // The prune runs in a copy of this test binary so that it can be killed outright, with no
 // rollback and no deferred cleanup: this test holds `for update` on a stored row above the
 // target, which the copy's second transaction has to lock, waits until that backend queues on it
-// (lockwaittest.WaitingOn, read from pg_locks as docs/testing.md requires), and sends SIGKILL.
+// (lockwaittest.WaitingOn, read from pg_locks as
+// docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md requires), and sends SIGKILL.
 func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) {
 	t.Parallel()
 	if _, _, _, isCopy := pruneCopyWork(t); isCopy {
@@ -96,8 +93,6 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 	artifactID := createDocument(t, database, "Line 1.\n")
 	versioned := NewPgVersioned(database)
 	writer := newProofHistory(t, 990)
-	// The prune keeps version 1, this first update, which the append after its recovery
-	// continues from.
 	first := writer.write("Line 1.\n")
 	appendUpdates(t, versioned, artifactID,
 		first,
@@ -109,7 +104,6 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 		t.Fatalf("the seeded appends left the row (%d, %d), want (0, 3)", beforeGeneration, beforeHead)
 	}
 
-	// The row the copy's second transaction has to lock before it can delete it.
 	holder, err := database.Pool.Listener(ctx)
 	if err != nil {
 		t.Fatalf("open the connection that holds a row above the target: %v", err)
@@ -128,8 +122,6 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 	}
 	holderPID := int32(holder.PgConn().PID())
 
-	// The copy's own deadline is a backstop alone: this test kills it as soon as its prune waits
-	// on the held row, and the cleanup below kills it whatever this test does.
 	const copyDeadline = 5 * time.Minute
 	var output bytes.Buffer
 	copied := exec.Command(os.Args[0],
@@ -140,8 +132,6 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 		pruneCopyRoomEnv+"="+artifactID,
 		pruneCopyTargetEnv+"="+strconv.FormatInt(target, 10))
 	copied.Stdout, copied.Stderr = &output, &output
-	// Killing the copy closes its end of the pipe, so Wait returns; a process it started would
-	// hold that pipe open, and WaitDelay bounds that case.
 	copied.WaitDelay = 10 * time.Second
 	if err := copied.Start(); err != nil {
 		t.Fatalf("start the copy that prunes: %v", err)
@@ -174,12 +164,6 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 		return waiting, waiting >= 1
 	})
 	kill()
-	// A backend waiting on a lock reads nothing from its client's socket, so the killed copy's
-	// session outlives its process: it still holds the document's session lock and its second
-	// transaction's delete is still queued on the held row. The server ends such a session when
-	// it next reads that socket, which is after the lock is granted; this test ends it here
-	// instead, so the stranded prune it asserts on is the one a crash leaves - the checkpoint
-	// committed, its deletes never run - rather than one the dying backend ran on its way out.
 	if _, err := database.Pool.Exec(ctx, `
 		select pg_terminate_backend(pid) from pg_stat_activity
 		where datname = current_database() and application_name like 'dispatch-prune %'
@@ -197,7 +181,6 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 		return sessions, sessions == 0
 	})
 
-	// What the checkpoint's transaction left standing, with the deletes its second never ran.
 	if generation, head := prunedRoomStateRow(t, database, artifactID); generation != beforeGeneration+1 || head != target {
 		t.Fatalf("the killed prune left the row (%d, %d), want (%d, %d): the checkpoint's transaction writes it, and the second writes none",
 			generation, head, beforeGeneration+1, target)
@@ -212,8 +195,6 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 		t.Fatalf("the killed prune left the stored rows at %d, want the %d it never deleted", stored, beforeHead)
 	}
 
-	// The recovery, by the next writer to hold the document: it finishes the deletes and writes
-	// no row of its own.
 	if err := holding.Rollback(ctx); err != nil {
 		t.Fatalf("let the held row go: %v", err)
 	}
@@ -236,7 +217,6 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 		t.Fatalf("the recovery left the stored rows at %d, want the rows past the target %d gone", stored, target)
 	}
 
-	// The first append onto the history the prune left.
 	after := newProofHistory(t, 992, first)
 	appendUpdates(t, versioned, artifactID, after.write("Line 1.\n\nWritten after the prune.\n"))
 	if generation, head := prunedRoomStateRow(t, database, artifactID); generation != beforeGeneration+1 || head != target+1 {
@@ -245,8 +225,6 @@ func TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration(t *testing.T) 
 	}
 }
 
-// pruneCheckpointCeiling is the ceiling of the prune checkpoint the document holds, and whether
-// one stands.
 func pruneCheckpointCeiling(t *testing.T, database *store.Store, artifactID string) (ceiling int64, standing bool) {
 	t.Helper()
 	err := database.Pool.QueryRow(testwait.Context(t),
@@ -260,8 +238,6 @@ func pruneCheckpointCeiling(t *testing.T, database *store.Store, artifactID stri
 	return ceiling, true
 }
 
-// prunedRoomStateRow is the generation and the head the document's room state row holds, failing
-// the test where it has none.
 func prunedRoomStateRow(t *testing.T, database *store.Store, artifactID string) (generation, head int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(testwait.Context(t), `

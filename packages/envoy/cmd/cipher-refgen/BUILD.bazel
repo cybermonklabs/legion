@@ -25,6 +25,7 @@ go_binary(
 
 go_test(
     name = "cipher-refgen_test",
+    size = "small",
     srcs = [
         "auth_test.go",
         "codes_test.go",
@@ -33,8 +34,11 @@ go_test(
         "recorder_test.go",
         "routes_test.go",
     ],
-    data = [
-        "//packages/envoy:tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":cipher-refgen_lib"],
+)
+
+exports_files(
+    ["testdata/refusals.json"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )

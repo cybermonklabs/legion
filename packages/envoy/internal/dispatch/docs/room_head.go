@@ -21,6 +21,10 @@ import (
 // stands at all, which is what a build before this one leaves behind - it appends, prunes,
 // rebuilds and deletes without writing the row - and then Head is the head the stored history
 // stands at now and Generation is the generation the row holds, which that build never raised.
+// One case it cannot tell: a build before this one that pruned and appended back to exactly the
+// head the row holds leaves a row that reads as recording the history, at a generation that is
+// no longer the history's. A prune, a rebuild or a history delete of this build raises the
+// generation and ends that case; an append keeps the generation and does not.
 type RoomHead struct {
 	Generation int64
 	Head       int64
@@ -28,12 +32,6 @@ type RoomHead struct {
 	Recorded   bool
 }
 
-// readRoomHeadStatement reads, in one statement and so of one snapshot, everything the room head
-// contract answers for the document $1 names: whether its artifact row stands, whether a room
-// state row stands and what it holds, and the head its stored history stands at - headVersion,
-// the expression every reader of the head builds on (a prune's checkpoint ceiling while one
-// stands, otherwise the greatest stored version), never a bare max(version). It is a primary-key
-// lookup of artifacts and of doc_room_state and the index scans headVersion makes.
 const readRoomHeadStatement = `
 	select exists(select 1 from artifacts where id = $1),
 	       state.artifact_id is not null,
@@ -44,10 +42,19 @@ const readRoomHeadStatement = `
 	from (values (1)) as asked(one)
 	left join doc_room_state as state on state.artifact_id = $1`
 
-// ReadRoomHead is the room head contract's read through the database, whose four answers the
-// package documentation states (api.go): artifactID's artifact row, its room state row and the
-// head its stored history stands at, as q sees them, read in one statement and so of one snapshot
-// (readRoomHeadStatement).
+// ReadRoomHead is where artifactID's stored history stands, read through q in one statement and
+// so of one snapshot (readRoomHeadStatement): through a transaction it sees that transaction's
+// own writes, and through a pool what is committed. It takes no lock, loads no room and answers
+// one of four states:
+//
+//   - a row that records the history, with the artifact present: the row's generation and head,
+//     Recorded true;
+//   - a row whose head is not the head the stored history stands at: the row's generation and the
+//     head the stored history stands at, Recorded false;
+//   - no row at all, with the artifact present: generation 0 and the head the stored history
+//     stands at, Recorded false;
+//   - a row that records a removal, or no artifact row, with or without a room state row:
+//     Removed true, every other field zero.
 func ReadRoomHead(ctx context.Context, q store.Queryer, artifactID string) (RoomHead, error) {
 	var present, stands, removed bool
 	var generation, rowHead, storedHead int64
@@ -70,11 +77,23 @@ func ReadRoomHead(ctx context.Context, q store.Queryer, artifactID string) (Room
 // loads nothing: a document with no resident room is one the caller must read through
 // ReadRoomHead.
 //
-// The value is a watermark, not a verdict on the row: Generation and Head are a pair a committed
-// transaction left on the document's room state row at or before now, so in a process of this
-// build the pair is never ahead of that row and may stand behind it. Recorded and Removed are
-// therefore always false here - whether the row still records the stored history, and whether the
-// document has been removed, are what ReadRoomHead's statement answers and a resident room cannot.
+// The value is a watermark, not a verdict on the row: Generation and Head are a pair the stored
+// history and its room state row held at or before now. Where only this build writes, every writer
+// writes the row in the transaction that moves the head or replaces the history, so the pair is
+// never ahead of that row and may stand behind it. Where the build before's appends or rebuilds
+// were the last to move the head, the row can stand behind the stored history until this build
+// next moves the head or replaces the history, and a load or a catch-up's read of that history can
+// then take the kept head past the row's. Recorded and Removed are always false here - whether the
+// row still records the stored history, and whether the document has been removed, are what
+// ReadRoomHead's statement answers and a resident room cannot.
+//
+// The room records the pair its load read and raises it from every head notification carrying a
+// generation - this process's own included - and from every catch-up read, each only where the
+// pair is greater, the generation first and then the head. The value is not where the room stands
+// either: another process's notification or a catch-up's read raises it before the room applies
+// anything, a catch-up's even where it finds the history replaced and the room is to be closed, so
+// the kept value can stand ahead of what the room has applied, and a kept value equal to what
+// ReadRoomHead answers does not mean the room holds that head.
 func (s *Service) ResidentRoomHead(artifactID string) (RoomHead, bool) {
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {
@@ -88,13 +107,6 @@ func (s *Service) ResidentRoomHead(artifactID string) (RoomHead, bool) {
 	return RoomHead{Generation: generation, Head: head}, true
 }
 
-// raiseResidentRoomHead raises the kept value of the instance resident for room to (generation,
-// head), where that pair is the greater one (roomHeadWatermark.raise). The callers are the two
-// places this process learns of a commit it did not make itself and of its own: the head
-// notification, every payload of which carries the row the committing transaction wrote
-// (roomCatchUps.headNotified), and a catch-up's read of the stored history beside the row's
-// generation (catchUpRoom). A document with no resident room keeps nothing: the room that loads
-// next reads the row itself.
 func (s *Service) raiseResidentRoomHead(room string, generation, head int64) {
 	live := s.srv.GetDoc(room)
 	if live == nil {
@@ -105,28 +117,12 @@ func (s *Service) raiseResidentRoomHead(room string, generation, head int64) {
 	}
 }
 
-// roomHeadWatermark is the committed room head one resident room instance keeps
-// (Service.ResidentRoomHead): the greatest (generation, head) pair this
-// process has seen a committed transaction leave on the document's room state row. It is set
-// where the instance is made, to the generation and head its load read (roomLoad.start), and
-// raised afterwards by every head notification carrying a generation for the document, this
-// process's own included, and by each catch-up's read.
-//
-// Nothing raises it before a commit: an announcement is sent inside the transaction that writes
-// the row, and Postgres delivers it only once that transaction has committed, so a pair that
-// reaches it is a pair the row holds. It is kept apart from the instance's cursor, which is where
-// the room's document stands - what it has applied - and which a writer moves before its commit
-// (recordInFlight) and a catch-up moves as it applies stored rows.
 type roomHeadWatermark struct {
 	mu         sync.Mutex
 	generation int64
 	head       int64
 }
 
-// raise records (generation, head) where that pair is greater than the one held - the generation
-// first, then the head - and changes nothing otherwise: a prune's commit leaves a lower head at a
-// higher generation, and a notification that arrives after a later one, or that names a history
-// the instance's load already read, raises nothing.
 func (w *roomHeadWatermark) raise(generation, head int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -135,7 +131,6 @@ func (w *roomHeadWatermark) raise(generation, head int64) {
 	}
 }
 
-// read is the pair w holds.
 func (w *roomHeadWatermark) read() (generation, head int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

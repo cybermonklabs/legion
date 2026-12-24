@@ -1,15 +1,5 @@
 //go:build twobuild
 
-// The room-writer half of the two-build suite: the document's advisory lock between a browser
-// batch of each build. This build takes that lock for the length of its append's transaction
-// (docs' lockRoomTxStatement, `select pg_advisory_xact_lock(hashtext($1))`), where the build
-// before takes the session-level form on its room-appends connection and gives it back after the
-// commit. The key is the same on both, hashtext(<document id>), so a batch of either build waits
-// for the other's, which is what keeps two builds of a rolling release from appending to one
-// document's history at once (internal/dispatch/docs/persistence.go, lockRoomTxStatement).
-// twobuild_harness_test.go holds the harness the builds start with, and twobuild_documents_test.go
-// the pages, the documents and the socket a page opens.
-
 package main
 
 import (
@@ -29,34 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// roomAppendsApplication is the application_name the connections of a document room's batches
-// carry on either build: the room-appends pool sets it on its own connections (store's
-// roomAppendsApplicationName). It is what tells a
-// room's batch from every other backend of the same process - a settlement's, a live write's, a
-// load's - which run on other pools.
 const roomAppendsApplication = "dispatch-room-appends"
 
-// appendInsertStatement matches the statement a room's batch of either build stands in while it
-// writes its run: the one insert into doc_updates both builds make (docs'
-// appendUpdatesStatement). A batch blocked there holds the document's room lock already.
 var appendInsertStatement = regexp.MustCompile(`insert into doc_updates`)
 
-// transactionRoomLockStatement matches the statement this build's room batch waits for the
-// document's lock in: the transaction-level advisory lock its opening pipeline takes right after
-// its begin (docs' lockRoomTxStatement). A batch of the build before takes the session-level
-// form, pg_advisory_lock, before its transaction, so a room-appends backend waiting in this
-// statement is this build's.
 var transactionRoomLockStatement = regexp.MustCompile(`pg_advisory_xact_lock`)
 
-// roomWriterWait is how long the row waits for the previous build's batch to reach its insert and
-// queue on the artifact row the test holds: a keystroke waits at most 50 ms in the room for the
-// keystrokes after it and then queues for one of the room-appends pool's connections, so the
-// whole way there is milliseconds on an idle machine. The bound is long enough that a loaded CI
-// runner still makes it, and far shorter than the suite's -timeout, so a batch that never gets
-// there fails this row rather than hanging the binary.
 const roomWriterWait = 60 * time.Second
 
-// The seed document both builds then type into, and what either build renders it as.
 const (
 	roomWriterSeed   = "Both builds batch this room"
 	roomWriterRender = roomWriterSeed + "\n"
@@ -68,11 +38,11 @@ const (
 // update`) on a connection of its own. A paragraph typed on the previous build's page makes that
 // build's room batch take the document's lock and go for its insert into doc_updates, whose
 // foreign key to artifacts waits for the row the test holds: that backend is then holding the
-// room's lock and waiting on the test (pg_locks, read as docs/testing.md's "A test reads a lock
-// wait from pg_locks" says). A paragraph typed on this build's page then makes this build's room
-// batch wait for that very lock, behind that backend, which pg_blocking_pids names. The test lets
-// the row go, and both builds' paragraphs are in the stored history and in what either build
-// serves.
+// room's lock and waiting on the test (pg_locks, read as
+// docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md says). A paragraph typed on this build's
+// page then makes this build's room batch wait for that very lock, behind that backend, which
+// pg_blocking_pids names. The test lets the row go, and both builds' paragraphs are in the stored
+// history and in what either build serves.
 //
 // While the two are held apart the stored history holds neither paragraph: a writer that took no
 // lock of the other build's would have stored its own by then.
@@ -101,8 +71,6 @@ func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 	project := uniqueProjectKey(t, "ROOM")
 	current.process.createProject(t, project, "Two builds, one room")
 	_, artifactID := createDocument(t, current.process, project, "Both builds batch its room", roomWriterRender)
-	// The create's own settlement has run by now, so no settlement of this document is on its way
-	// to the room's lock while the row holds the two batches apart.
 	waitForSettled(t, builds, artifactID)
 
 	previousEditor := openPageEditor(t, previous.process, artifactID, previous.page, roomWriterRender)
@@ -163,10 +131,6 @@ func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 	}
 }
 
-// typeParagraph appends paragraph to the editor's copy of the document as its last block, in one
-// keystroke's transaction, and sends the room the update it made, as a person typing it does
-// (replaceText, which types over a paragraph that is there). The room takes it, batches it with
-// whatever follows and appends it to the stored history.
 func typeParagraph(t *testing.T, editor *docstest.Peer, paragraph string) {
 	t.Helper()
 	typed, err := pmdoc.Parse(paragraph + "\n")
@@ -188,12 +152,6 @@ func typeParagraph(t *testing.T, editor *docstest.Peer, paragraph string) {
 	}
 }
 
-// roomLockKey is the document's room lock as pg_locks holds it: the one-key advisory lock on
-// hashtext(<document id>), which every room writer of either build takes (docs'
-// lockRoomTxStatement, and the session-level form the build before takes with the same key).
-// pg_locks splits a one-key advisory lock into classid, the key's high 32 bits, and objid, its
-// low 32, with objsubid 1; the two-key locks of an owner, which carry objsubid 2, are other locks
-// and never match it.
 func roomLockKey(t *testing.T, database *store.Store, artifactID string) (classid, objid int64) {
 	t.Helper()
 	var key int64
@@ -203,7 +161,6 @@ func roomLockKey(t *testing.T, database *store.Store, artifactID string) (classi
 	return int64(uint32(uint64(key) >> 32)), int64(uint32(uint64(key)))
 }
 
-// holdsRoomLock reports whether the backend pid holds the document's room lock, granted.
 func holdsRoomLock(t *testing.T, database *store.Store, pid uint32, classid, objid int64) bool {
 	t.Helper()
 	var holds bool
@@ -218,21 +175,11 @@ func holdsRoomLock(t *testing.T, database *store.Store, pid uint32, classid, obj
 	return holds
 }
 
-// roomLockWaiter is one backend of the room-appends pool waiting for a document's room lock, with
-// the statement it waits in.
 type roomLockWaiter struct {
 	PID   uint32
 	Query string
 }
 
-// waitForRoomLockWaiterBehind waits for a room batch of this build to wait for the document's
-// room lock behind the backend blocker, and answers that backend and the statement it waits in.
-// It reads the wait from pg_locks and pg_blocking_pids, never from a wait event (docs/testing.md,
-// "A test reads a lock wait from pg_locks"), and names the batch by three things at once: its
-// connection is the room-appends pool's, the lock it waits for is this document's own key, and it
-// waits in the transaction-level statement this build's batch takes that lock with, which no
-// batch of the build before sends (transactionRoomLockStatement). So neither a settlement of
-// either build nor a second batch of the build before is ever taken for it.
 func waitForRoomLockWaiterBehind(t *testing.T, database *store.Store, blocker uint32, classid, objid int64) (uint32, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -267,12 +214,6 @@ func waitForRoomLockWaiterBehind(t *testing.T, database *store.Store, blocker ui
 	return found.PID, found.Query
 }
 
-// storedDocumentText is the document as its stored history renders it: every update row of that
-// history folded in version order, which is how a load of the document folds them (docs'
-// readStoredLog), and rendered as a page renders its copy (renderDocument). The documents of this
-// file are created, typed into and read inside one row, so every update they hold is a row of
-// doc_updates: nothing prunes, compacts or snapshots them, and no checkpoint or snapshot state
-// stands in front of those rows.
 func storedDocumentText(t *testing.T, builds *twoBuilds, artifactID string) string {
 	t.Helper()
 	rows, err := builds.database.Pool.Query(context.Background(), `

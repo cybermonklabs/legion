@@ -1,8 +1,5 @@
 package main
 
-// loadgen replay-seed: public.loadtest_replay_ids, the logged-to-local id map a seed writes as it
-// goes and a resumed seed reads (replay_seed.go).
-
 import (
 	"context"
 	"fmt"
@@ -11,12 +8,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// idStore is public.loadtest_replay_ids, cached.
 type idStore struct {
-	pool *pgxpool.Pool
-	mu   sync.Mutex
-	m    map[[2]string]string
-	// byLocal counts, by kind, the logged ids that map to each local id.
+	pool    *pgxpool.Pool
+	mu      sync.Mutex
+	m       map[[2]string]string
 	byLocal map[string]map[string]int
 }
 
@@ -36,7 +31,6 @@ func loadIDStore(ctx context.Context, pool *pgxpool.Pool) (*idStore, error) {
 	return newIDStore(pool, m), nil
 }
 
-// set maps k to local, keeping byLocal; the caller holds s.mu or has not shared s yet.
 func (s *idStore) set(k [2]string, local string) {
 	kind := k[0]
 	if old, ok := s.m[k]; ok {
@@ -68,7 +62,6 @@ func (s *idStore) put(ctx context.Context, kind, logged, local string) error {
 	return nil
 }
 
-// mapped says whether a logged id of kind maps to local.
 func (s *idStore) mapped(kind, local string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

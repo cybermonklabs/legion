@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// docRoomStateRow is the generation and the head the document's room state row holds. A document
-// with no row fails the test: every caller here has one written by the writer it is testing.
 func docRoomStateRow(t *testing.T, database *store.Store, artifactID string) (generation, head int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -27,10 +25,6 @@ func docRoomStateRow(t *testing.T, database *store.Store, artifactID string) (ge
 	return generation, head
 }
 
-// storedUpdatesInOrder is the document's stored updates in version order: what a writer that
-// continues the stored history rather than replacing it opens its own document from
-// (newProofHistory's from), so each update it appends carries the stored document from the state
-// the stored rows fold to.
 func storedUpdatesInOrder(t *testing.T, database *store.Store, artifactID string) [][]byte {
 	t.Helper()
 	rows, err := database.Pool.Query(testwait.Context(t), `
@@ -46,14 +40,6 @@ func storedUpdatesInOrder(t *testing.T, database *store.Store, artifactID string
 	return updates
 }
 
-// pruneAsTheBuildBefore prunes artifactID's stored history down to target with the statements the
-// build before this one runs (PruneAfter's two transactions as they stood at 8539e44): the
-// checkpoint committed first, then the delete of the rows above it and the delete of the
-// checkpoint. It writes no doc_room_state row, which is the point of it - a history the build
-// before replaced leaves the row where it was, and only the bounds tell such a replacement apart.
-// It sends neither announcement: the room sync of the process under test is not running while
-// this runs, so a notification would reach nobody, and what carries the verdict here is the
-// sweep's own read.
 func pruneAsTheBuildBefore(t *testing.T, database *store.Store, artifactID string, target int64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -132,14 +118,10 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 		obsoleteMark = "Obsolete branch."
 	)
 
-	// setupBehind leaves process A holding a resident room at (generation 0, head V) that renders
-	// branchText, with alice's browser on it and no room sync running, and returns that instance
-	// and V.
 	setupBehind := func(t *testing.T) (processPair, *docstest.Peer, *crdt.Doc, int64) {
 		t.Helper()
 		pair := newSeededProcessPair(t, baseText)
 		pair.taskA.settle, pair.taskB.settle = time.Hour, time.Hour
-		// The branch the replacements below take out from under A's room, appended before A loads.
 		writer := newProofHistory(t, 980, storedUpdatesInOrder(t, pair.database, pair.artifactID)...)
 		appendUpdates(t, NewPgVersioned(pair.database), pair.artifactID, writer.write(branchText))
 		V := storedHead(t, pair.database, pair.artifactID)
@@ -165,8 +147,6 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 		return pair, alice, first, V
 	}
 
-	// regrow appends one row per markdown onto the stored history as the other process does
-	// (taskB.persistence), each update carrying the stored document to that whole markdown.
 	regrow := func(t *testing.T, pair processPair, client crdt.ClientID, markdowns ...string) {
 		t.Helper()
 		writer := newProofHistory(t, client, storedUpdatesInOrder(t, pair.database, pair.artifactID)...)
@@ -177,10 +157,6 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 		}
 	}
 
-	// requireRoomReloaded starts A's room sync, whose first sweep makes the follower's decision,
-	// and asserts the replaced room's outcome. It reads the reloaded text before it reports a room left standing:
-	// a room the decision wrongly left open answers the next browser itself, with the branch it
-	// still holds, so that text is what names the defect.
 	requireRoomReloaded := func(t *testing.T, pair processPair, alice *docstest.Peer, first *crdt.Doc, what string) {
 		t.Helper()
 		runCatchUps(t, pair.taskA)
@@ -195,9 +171,6 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 		if ended {
 			_ = reloaded.WaitForText(peerMarkdown, stored, roomWait(t))
 		} else {
-			// The decision left A's first instance standing, so this browser reads that room
-			// rather than the stored history and will never reach the stored text: wait for the
-			// copy it does get, which is what names the defect below.
 			testwait.Until(t, "the browser connecting to process A to receive a document", func() (string, bool) {
 				markdown := peerMarkdown(reloaded)
 				return markdown, markdown != ""
@@ -216,11 +189,6 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 
 	t.Run("prune and regrow past V", func(t *testing.T) {
 		pair, alice, first, V := setupBehind(t)
-		// The prune takes the branch out below the room's cursor, and the appends after it carry
-		// the head past that cursor again: every version the room stands on is stored, the lowest
-		// stored version is below it and the head is above it, so the bounds are those of a
-		// history the room could be caught up from. Only the generation the prune raised says
-		// that the rows at and below the cursor are no longer the ones the room holds.
 		if err := NewPgVersioned(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
 			t.Fatalf("prune below the room's cursor: %v", err)
 		}
@@ -252,11 +220,6 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 
 	t.Run("rebuild", func(t *testing.T) {
 		pair, alice, first, V := setupBehind(t)
-		// A rebuild seeds head+1. The build before's prune, which writes no row and raises no
-		// generation, first lowers the head to V-1, so the rebuild's seed stands at the room's own
-		// version V: the lowest stored version and the head are both V, the bounds of a history
-		// the room already holds all of. Only the generation the rebuild raised says that row V is
-		// no longer the one the room holds.
 		pruneAsTheBuildBefore(t, pair.database, pair.artifactID, V-1)
 		replaceStoredHistory(t, pair.database, pair.artifactID, "Rebuilt on the other process.\n")
 
@@ -275,8 +238,6 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 		if err := NewPgVersioned(pair.database).Delete(ctx, pair.artifactID); err != nil {
 			t.Fatalf("delete the document's stored history: %v", err)
 		}
-		// The emptied history numbers from 1 again, so the appends reuse the versions the room
-		// stands on and carry the head past its cursor: the bounds read as intact here too.
 		regrow(t, pair, 983,
 			"Written after the delete.\n",
 			"Written after the delete.\n\nAnd again.\n",
@@ -324,9 +285,6 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 
 	t.Run("the build before's prune", func(t *testing.T) {
 		pair, alice, first, V := setupBehind(t)
-		// The build before replaces a history and writes no row, so the generation stays where
-		// the room read it and the bounds rule beside it is what closes the room: the head this
-		// prune leaves is below the room's cursor.
 		pruneAsTheBuildBefore(t, pair.database, pair.artifactID, V-1)
 
 		generation, head := docRoomStateRow(t, pair.database, pair.artifactID)
@@ -340,9 +298,6 @@ func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
 	})
 }
 
-// lowestStoredVersion is the lowest version the document's stored history holds, 0 for an empty
-// history: the bound a catch-up reads beside the head to tell a room standing behind an intact
-// history from one whose history was replaced under it.
 func lowestStoredVersion(t *testing.T, database *store.Store, artifactID string) int64 {
 	t.Helper()
 	var low int64

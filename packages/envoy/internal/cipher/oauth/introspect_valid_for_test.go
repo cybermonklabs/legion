@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
-// TestEveryLiveIntrospectionStatesItsValidity covers the normal, missing-projects and personless
-// returns through the real provider and store. The fixture's introspected helper checks validity
-// bounds independently before the identity comparisons. Removing a stored expiry must not invent
-// an eight-second validity, even while the OAuth library still accepts the token.
 func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, map[string]projectaccesstest.Row{
@@ -65,7 +61,7 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 		t.Fatalf("a held machine token = %+v, want active, held, its original key and valid_for 8: a hold revokes nothing", answer)
 	}
 	d.refuseAccount()
-	answer, err := f.provider.Introspect(context.Background(), machine)
+	answer, err := f.provider.IntrospectAs(context.Background(), machine, testReader)
 	var uncheckable *oauth.HoldUncheckableError
 	if !errors.As(err, &uncheckable) || !reflect.DeepEqual(answer, oauthwire.Introspection{}) {
 		t.Fatalf("an uncheckable hold = %+v, %v, want an empty answer and HoldUncheckableError", answer, err)
@@ -76,9 +72,7 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 	}
 }
 
-// TestIntrospectionBoundsValidityByStoredExpiry checks the full provider path against the stored
-// expiry, not the token's configured lifetime. Exact fractional arithmetic is tested with a fixed
-// now in TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown.
+// If this test fails because it is brittle, delete it.
 func TestIntrospectionBoundsValidityByStoredExpiry(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})

@@ -31,8 +31,6 @@ type roomStateRow struct {
 	removedAt  *time.Time
 }
 
-// same is this row compared with other by value: removedAt is a pointer, so == on the struct
-// compares the two addresses rather than the times they hold.
 func (r roomStateRow) same(other roomStateRow) bool {
 	if r.exists != other.exists || r.generation != other.generation || r.head != other.head || r.removed != other.removed {
 		return false
@@ -60,9 +58,6 @@ type docNotifyListener struct {
 	pool *store.Pool
 }
 
-// sentinelChannel carries this listener's drain marker, a channel of the test's own: a marker on
-// dispatch_doc_head reaches every room sync listening on it, which logs a WARN for a payload it
-// cannot read as a head announcement.
 const sentinelChannel = "ta1_sentinel"
 
 func listenDocChannels(t *testing.T, database *store.Store) *docNotifyListener {
@@ -85,10 +80,6 @@ func listenDocChannels(t *testing.T, database *store.Store) *docNotifyListener {
 	return &docNotifyListener{conn: conn, pool: database.Pool}
 }
 
-// collect drains every notification committed on dispatch_doc_head and dispatch_doc_removed
-// before this call by sending a sentinel on sentinelChannel and reading until it arrives:
-// Postgres hands one session its notifications in the order they were sent, whatever channel
-// each went to.
 func (l *docNotifyListener) collect(t *testing.T) []docNotification {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -155,8 +146,6 @@ func readRoomState(t *testing.T, database *store.Store, artifactID string) roomS
 	return row
 }
 
-// readHeadVersion computes the stored head per docs' headVersion expression (checkpoint ceiling
-// when a prune checkpoint stands, otherwise max(version), 0 for none), never bare max(version).
 func readHeadVersion(t *testing.T, ctx context.Context, database *store.Store, artifactID string) int64 {
 	t.Helper()
 	var head int64
@@ -223,13 +212,8 @@ func clearRoomState(t *testing.T, database *store.Store, artifactID string) {
 	}
 }
 
-// standingGeneration is the generation of the row a rollback row's document stands at before its
-// writer runs (standRoomState): past the 0 a first write leaves and the 1 a first replacement
-// does, so a row any writer wrote reads apart from the one standing.
 const standingGeneration = 3
 
-// standRoomState gives artifactID a room state row at (standingGeneration, the head its stored
-// history stands at), the row a writer of this build leaves, and answers it as read back.
 func standRoomState(t *testing.T, ctx context.Context, database *store.Store, artifactID string) roomStateRow {
 	t.Helper()
 	head := readHeadVersion(t, ctx, database, artifactID)
@@ -260,9 +244,6 @@ func makeDocUpdate(t *testing.T, client crdt.ClientID, text string) []byte {
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
-// makeNearCapHistory builds one valid V1 update holding markdown in the prosemirror fragment and
-// enough non-mergeable items in an unused array to sit just under ygo's 1,048,576-item decode cap,
-// so the next whole-document upload pushes the live state past the cap and triggers rebuildUpload.
 func makeNearCapHistory(t *testing.T, markdown string) []byte {
 	t.Helper()
 	const decodeCap = 1 << 20
@@ -287,12 +268,6 @@ func makeNearCapHistory(t *testing.T, markdown string) []byte {
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
-// installRollbackTriggers installs the deferred constraint triggers that make a writer's
-// transaction roll back at its commit for one document: on that document's room state row
-// (ta1_abort_room_state), on its prune checkpoint's delete (ta1_abort_checkpoint_delete), and on
-// each of the writes that change its stored history or remove it, other than the row
-// (ta1_abort_other_writes): an insert or a delete of a doc_updates row, an insert of a
-// doc_checkpoints row, the delete of its artifacts row.
 func installRollbackTriggers(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -393,9 +368,6 @@ func setAbortCheckpointDelete(t *testing.T, database *store.Store, artifactID st
 	}
 }
 
-// setAbortOtherWrites arms ta1_abort_other_writes for artifactID: the transaction that next
-// writes the document's stored history, or removes it, rolls back at its commit for a write
-// other than its room state row.
 func setAbortOtherWrites(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(testwait.Context(t), `
@@ -413,8 +385,6 @@ func setAbortOtherWrites(t *testing.T, database *store.Store, artifactID string)
 // cleans up removed rows older than one day while keeping younger ones.
 func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.T) {
 	// Not parallel: its upload rebuild rows each build a history of about a million items
-	// (makeNearCapHistory, just under ygo's decode cap) and store it, and docs' own upload
-	// rebuild test is serial for a history of that size.
 	ctx := testwait.Context(t)
 
 	newDocument := func(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
@@ -451,7 +421,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		requireRoomState(t, "browser batch from no row", readRoomState(t, database, art.ID), 0, headAfter, false)
 		requireHeadAnnouncement(t, "browser batch from no row", headPayloadsFor(t, notes, art.ID), 0, headAfter)
 
-		// Second batch with an existing row keeps generation and advances head.
 		peer.appendParagraph(t, "Second browser paragraph.\n")
 		testwait.Until(t, "second browser batch to append to doc_updates", func() (int64, bool) {
 			head := readHeadVersion(t, ctx, database, art.ID)
@@ -568,7 +537,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		requireRoomState(t, "rebuild route from no row", readRoomState(t, database, art.ID), 1, head1, false)
 		requireHeadAnnouncement(t, "rebuild route from no row", headPayloadsFor(t, notes, art.ID), 1, head1)
 
-		// Second rebuild raises generation from 1 to 2.
 		broken.failNextLoad(art.ID)
 		rebuilt2 := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/rebuild", map[string]any{}, "alice")
 		if rebuilt2.Code != http.StatusOK {
@@ -584,8 +552,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 		issue := createArtifactIssue(t, handler)
 		art := newDocument(t, handler, issue.Key, "upload-rebuild.md", "Before.\n")
-		// Replace the document's single stored update with a history just under ygo's decode cap
-		// so the upload hits rebuildUpload instead of an ordinary append.
 		nearCap := makeNearCapHistory(t, "Before.\n")
 		if _, err := database.Pool.Exec(ctx, `update doc_updates set update = $2 where artifact_id = $1`, art.ID, nearCap); err != nil {
 			t.Fatalf("seed near-cap history: %v", err)
@@ -626,9 +592,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		clearRoomState(t, database, art.ID)
 		listener := listenDocChannels(t, database)
 
-		// Hold FOR UPDATE on doc_updates above target=1 so PruneAfter commits tx 1 and blocks at
-		// tx 2's delete, letting us observe tx 1's committed row, headVersion and notification
-		// separately from tx 2's.
 		holderConn, err := database.Pool.Listener(ctx)
 		if err != nil {
 			t.Fatalf("open holder connection: %v", err)
@@ -653,7 +616,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			pruneErr <- versioned.PruneAfter(ctx, art.ID, persistence.Version(1), pruneState)
 		}()
 
-		// Wait until tx 2 is queued behind our row lock on doc_updates.
 		testwait.Until(t, "prune tx 2 to wait on holder's row lock on doc_updates", func() (int, bool) {
 			var waiters int
 			if err := database.Pool.QueryRow(ctx, `
@@ -668,8 +630,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			return waiters, waiters >= 1
 		})
 
-		// Transaction 1 committed: checkpoint stands at ceiling=1, max(version) is still 2,
-		// headVersion is 1, doc_room_state is (1, 1), and tx 1 announced {v:1, g:1}.
 		if ceiling, ok := readCheckpointCeiling(t, database, art.ID); !ok || ceiling != 1 {
 			t.Fatalf("after prune tx 1: checkpoint = (%d, %t), want (1, true)", ceiling, ok)
 		}
@@ -680,7 +640,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		tx1Row := readRoomState(t, database, art.ID)
 		tx1Payloads := headPayloadsFor(t, tx1Notes, art.ID)
 
-		// Release the row lock so tx 2 can finish regardless of whether tx 1 assertions fail.
 		if err := holderTx.Rollback(ctx); err != nil {
 			t.Fatalf("release holder lock: %v", err)
 		}
@@ -691,8 +650,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		requireRoomState(t, "prune transaction 1", tx1Row, 1, 1, false)
 		requireHeadAnnouncement(t, "prune transaction 1", tx1Payloads, 1, 1)
 
-		// Transaction 2 committed: checkpoint gone, headVersion still 1, row unchanged at (1, 1),
-		// and tx 2 announced {v:1, g:1} without incrementing generation.
 		if _, ok := readCheckpointCeiling(t, database, art.ID); ok {
 			t.Fatalf("after prune tx 2: doc_checkpoints row still stands")
 		}
@@ -722,7 +679,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		requireRoomState(t, "history delete from no row", readRoomState(t, database, art.ID), 1, 0, false)
 		requireHeadAnnouncement(t, "history delete from no row", headPayloadsFor(t, notes, art.ID), 1, 0)
 
-		// Second delete after an append raises generation from 1 to 2 and resets head to 0.
 		if _, err := versioned.AppendUpdate(ctx, art.ID, makeDocUpdate(t, 61, "Regrown.\n")); err != nil {
 			t.Fatalf("append after delete: %v", err)
 		}
@@ -739,7 +695,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 		issue := createArtifactIssue(t, handler)
 
-		// Removal on an untouched document with no row before: inserts (0, 0, removed=true).
 		docA := emptyDocument(t, handler, issue.Key, "untouched-no-row.md")
 		clearRoomState(t, database, docA.ID)
 		listener := listenDocChannels(t, database)
@@ -753,7 +708,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			t.Fatalf("dispatch_doc_removed payloads for %s = %v, want 1", docA.ID, got)
 		}
 
-		// Removal on an untouched document with an existing row (3, 5): preserves (3, 5) and sets removed=true.
 		docB := emptyDocument(t, handler, issue.Key, "untouched-with-row.md")
 		if _, err := database.Pool.Exec(ctx, `
 			insert into doc_room_state (artifact_id, generation, head, removed, removed_at)
@@ -782,8 +736,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 
 		removedDocument(t, handler, oldDoc.ID)
 		removedDocument(t, handler, youngDoc.ID)
-		// Seed/backdate removed_at so this subtest directly tests the 1-day cleanup rule even if
-		// an earlier removal already wrote the rows, and fail if removal did not write them.
 		requireRoomState(t, "oldDoc removed row before backdate", readRoomState(t, database, oldDoc.ID), 0, 1, true)
 		requireRoomState(t, "youngDoc removed row before backdate", readRoomState(t, database, youngDoc.ID), 0, 1, true)
 		if _, err := database.Pool.Exec(ctx, `
@@ -866,7 +818,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		}
 		clearRoomState(t, database, art.ID)
 
-		// Abort prune tx 2 so tx 1 commits a stranded checkpoint with row (1, 1).
 		setAbortCheckpointDelete(t, database, art.ID, true)
 		if err := versioned.PruneAfter(ctx, art.ID, persistence.Version(1), makeDocUpdate(t, 73, "Keep.\n")); err == nil {
 			t.Fatalf("PruneAfter with tx 2 trigger succeeded, want rollback error")
@@ -919,12 +870,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			}
 		}
 
-		// Each writer's transaction is made to roll back at its commit two ways, from a document
-		// whose row stands at (standingGeneration, its head) (standRoomState). Its room state
-		// row's write fails: its other writes must go back with the row. Another of its writes
-		// fails: the row must go back with them. A writer whose row write ran outside its
-		// transaction keeps that row written in the second; in the first the trigger refuses that
-		// write wherever it runs, so only the second shows it.
 		causes := []struct {
 			name string
 			arm  func(t *testing.T, database *store.Store, artifactID string)
@@ -956,8 +901,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 				arm(t, database, art.ID)
 				peer.appendParagraph(t, "Should roll back.\n")
 
-				// Wait until either the room fails and closes the peer (expected rollback) or the
-				// update committed (a batch whose commit the trigger did not stop).
 				ended := false
 				testwait.Until(t, "browser batch to fail or commit", func() (string, bool) {
 					select {
@@ -1133,9 +1076,6 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if err := versioned.PruneAfter(ctx, art.ID, persistence.Version(1), makeDocUpdate(t, 86, "First.\n")); err == nil {
 				t.Fatalf("PruneAfter tx 2 succeeded under deferred doc_checkpoints delete abort trigger, want error")
 			}
-			// tx 1 committed: checkpoint stands at ceiling=1, both doc_updates rows remain,
-			// doc_room_state holds (standingGeneration+1, 1), and only tx 1's single notification
-			// was heard.
 			if ceiling, ok := readCheckpointCeiling(t, database, art.ID); !ok || ceiling != 1 {
 				t.Fatalf("after prune tx 2 rollback: checkpoint = (%d, %t), want (1, true)", ceiling, ok)
 			}

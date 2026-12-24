@@ -29,31 +29,38 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 	if err != nil {
 		return err
 	}
+	return CheckRegeneratesTrees(ctx, r, head, base, m)
+}
+
+// CheckRegeneratesTrees checks a move against the resolved base and head trees. Both may be
+// named by tree IDs instead of commits, as when the registry test has no Git checkout.
+func CheckRegeneratesTrees(ctx context.Context, r *gitx.Repo, head, base string, m manifest.Loaded) error {
 	want, err := transform.Apply(ctx, r, base+"^{tree}", m.Manifest)
 	if err != nil {
 		return fmt.Errorf("map %s applied to the merge base %s: %w", m.ID, base, err)
 	}
-	var problems []string
-	differ, err := r.DiffPaths(ctx, want, head)
+	differ, err := r.DiffNames(ctx, want, head, []string{".", ":(exclude,literal)" + m.Dir})
 	if err != nil {
 		return err
-	}
-	for _, p := range differ {
-		if p == m.Dir || strings.HasPrefix(p, m.Dir+"/") {
-			continue
-		}
-		if manifest.MatchAny(m.Writes, p) {
-			problems = append(problems, refuse.Path(p)+": the head differs from what the map makes of the merge base")
-		} else {
-			problems = append(problems, refuse.Path(p)+": the head changes this path, which is outside the map's writes and not what the map makes")
-		}
 	}
 	made, err := r.DiffPaths(ctx, base, want)
 	if err != nil {
 		return err
 	}
+	inWrites, err := manifest.Select(ctx, r, m.Writes, append(differ, made...))
+	if err != nil {
+		return err
+	}
+	var problems []string
+	for _, p := range differ {
+		if inWrites[p] {
+			problems = append(problems, refuse.Path(p)+": the head differs from what the map makes of the merge base")
+		} else {
+			problems = append(problems, refuse.Path(p)+": the head changes this path, which is outside the map's writes and not what the map makes")
+		}
+	}
 	for _, p := range made {
-		if !manifest.MatchAny(m.Writes, p) {
+		if !inWrites[p] {
 			problems = append(problems, refuse.Path(p)+": the map writes this path, and its writes do not name it")
 		}
 	}
@@ -84,6 +91,11 @@ func CheckUnedited(ctx context.Context, r *gitx.Repo, head, main string) error {
 	if err != nil {
 		return err
 	}
+	return CheckUneditedPaths(head, main, merged, kept, changed)
+}
+
+// CheckUneditedPaths checks the changed paths against the registry directories at main and head.
+func CheckUneditedPaths(head, main string, merged, kept, changed []string) error {
 	var edited []string
 	for _, p := range changed {
 		rest, ok := strings.CutPrefix(p, manifest.RegistryDir+"/")

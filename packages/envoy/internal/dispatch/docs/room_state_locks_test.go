@@ -23,15 +23,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// backendStatement is one SQL statement sent to Postgres, tagged with its backend PID, whether
-// the connection was dedicated via set_config('application_name', ...) (Pool.Dedicated), and the
-// pool or application_name that identifies where the connection came from.
-//
-// In store/pool.go, Pool.Rooms sets application_name="dispatch-rooms", Pool.RoomAppends sets
-// "dispatch-room-appends", and Pool.Compaction sets "dispatch-compaction". The shared pool
-// (store.Open) sets no application_name in RuntimeParams (""), and Pool.Listener also starts with
-// "" until Pool.Dedicated runs set_config('application_name', $1, false). So a connection with an
-// empty RuntimeParams["application_name"] and no set_config call is recorded as pool "shared".
 type backendStatement struct {
 	seq       int
 	pid       uint32
@@ -141,12 +132,8 @@ func isRollbackSQL(sql string) bool {
 	return strings.EqualFold(strings.TrimSpace(sql), "rollback")
 }
 
-// writeSQL matches a statement that writes rows: an insert, an update or a delete, alone or as a
-// data-modifying CTE.
 var writeSQL = regexp.MustCompile(`(?i)\b(insert\s+into|delete\s+from|update\s+\w+(\s+\w+)?\s+set)\b`)
 
-// transactionEnd is the first `commit` or `rollback` in rest, the statements a connection sent
-// after one of its own, or "<none>" where it sent neither.
 func transactionEnd(rest []backendStatement) string {
 	for _, s := range rest {
 		if isCommitSQL(s.sql) || isRollbackSQL(s.sql) {
@@ -169,13 +156,6 @@ func assertNoPooledSessionLock(t *testing.T, what string, stmts []backendStateme
 	}
 }
 
-// assertSingleTxWriterLock asserts, for one single-transaction room writer:
-// no session advisory lock on any pooled connection; the writer takes pg_advisory_xact_lock
-// (or pg_try_advisory_xact_lock when wantTry is true) as the very first statement after `begin`
-// on a connection of wantPool; and every write that names the room is sent on that connection
-// after that lock and before the `commit` of the lock's transaction. A transaction that sends
-// statements under the lock and commits writes the room in them; one that commits at once after
-// the lock passes the lock on (passRoomLock) and writes nothing.
 func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatement, room, wantPool string, wantTry bool) {
 	t.Helper()
 	assertNoPooledSessionLock(t, what, stmts)
@@ -189,8 +169,6 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 	}
 	found := false
 	for _, seq := range byBackend {
-		// lockedAt is the index in seq of the lock whose transaction is open, -1 while none is;
-		// wrote is whether that transaction has written the room yet.
 		lockedAt, wrote := -1, false
 		for i, s := range seq {
 			switch {
@@ -258,9 +236,6 @@ func waitForNoPruneBackends(t *testing.T, database *store.Store, appName string)
 	})
 }
 
-// statementsOfSecondPrune is what stmts, traced from before the first of two prunes started, hold
-// of the second, on the document doc2: each statement that names doc2, and each one on a prune
-// connection (wantApp) other than the first such connection, which is the first prune's.
 func statementsOfSecondPrune(stmts []backendStatement, wantApp, doc2 string) []string {
 	var first *pgx.Conn
 	var sent []string
@@ -276,10 +251,6 @@ func statementsOfSecondPrune(stmts []backendStatement, wantApp, doc2 string) []s
 	return sent
 }
 
-// waitsForPruneSlot reports whether the goroutine with this id waits for the process's prune slot,
-// with its trace: its state is a select and its innermost frame outside the runtime is
-// holdPruneRoom, whose one select is the wait for that slot. A prune past the slot is in
-// Pool.Dedicated or later, whose frames stand above holdPruneRoom's.
 func waitsForPruneSlot(id uint64) (string, bool) {
 	header := fmt.Sprintf("goroutine %d ", id)
 	for _, trace := range goroutinetest.Traces() {
@@ -301,8 +272,6 @@ func waitsForPruneSlot(id uint64) (string, bool) {
 	return "", false
 }
 
-// parkedUpdate is bytes of a document of its own, which the room never applied: what a commit
-// parks and storeParked stores on its own (AppendParkedUpdate).
 func parkedUpdate(client crdt.ClientID) []byte {
 	other := crdt.New(crdt.WithClientID(client))
 	text := other.GetText("parked")
@@ -473,7 +442,6 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		appendUpdates(t, versioned, doc2, h2.write("Doc2 line 1.\n"), h2.write("Doc2 line 2.\n"))
 		wantApp := "dispatch-prune " + service.ProcessID()
 
-		// Hold FOR UPDATE on doc1's row above target=1 so prune 1 commits tx 1 and parks inside tx 2.
 		holderConn, err := traced.Pool.Listener(ctx)
 		if err != nil {
 			t.Fatalf("open holder connection: %v", err)
@@ -514,11 +482,6 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 			return waiters, waiters >= 1
 		})
 
-		// While prune 1 is parked in tx 2 holding the process's one prune slot, prune 2 on a second
-		// document must wait for that slot in holdPruneRoom and send nothing. That wait is a
-		// goroutine's and no statement's, so it is read from prune 2's own goroutine trace
-		// (goroutinetest), found by its id; a prune 2 that gets a connection of its own or
-		// returns while prune 1 still holds the slot fails here.
 		prune2Goroutine := make(chan uint64, 1)
 		go func() {
 			prune2Goroutine <- goroutinetest.ID()
@@ -535,8 +498,6 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 			return waitsForPruneSlot(prune2ID)
 		})
 
-		// Released, prune 1 finishes and gives back the slot; prune 2 then takes it and finishes,
-		// on a connection that opened after prune 1's last statement (the spans below).
 		if err := holderTx.Rollback(ctx); err != nil {
 			t.Fatalf("release doc1 holder lock: %v", err)
 		}
@@ -550,7 +511,6 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		stmts := tracer.since(mark)
 		assertNoPooledSessionLock(t, "two prunes", stmts)
 
-		// Verify both prunes ran on dedicated dispatch-prune backends whose lifetimes did not overlap.
 		type span struct{ first, last int }
 		spans := make(map[*pgx.Conn]span)
 		for _, s := range stmts {
@@ -580,12 +540,6 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 }
 
-// waitForAdvisoryLockWaiter waits until a backend of the test's own database waits on an advisory
-// lock (lockwaittest.WaitingOn, read from pg_locks, which docs/testing.md's "A test reads a lock
-// wait from pg_locks" requires), or until the writer has answered on done, which it leaves there
-// for its caller to read. Each writer heldOff runs holds a database of its own with no service on
-// it, so the only session that can be waiting on an advisory lock of it is that writer, and a
-// writer that answers first waited on no lock of the document.
 func waitForAdvisoryLockWaiter(t *testing.T, database *store.Store, what string, done <-chan error) {
 	t.Helper()
 	testwait.Until(t, what, func() (int, bool) {
@@ -593,8 +547,6 @@ func waitForAdvisoryLockWaiter(t *testing.T, database *store.Store, what string,
 			return -1, true
 		}
 		var waiting int
-		// Not testwait.Context: a read under it fails at the give-up before the wait can name what
-		// it waited for.
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_stat_activity
 			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
@@ -605,13 +557,6 @@ func waitForAdvisoryLockWaiter(t *testing.T, database *store.Store, what string,
 	})
 }
 
-// waitForRoomBatchOnDocumentLock waits until a connection of the room-appends pool, the one a
-// room's batch runs on, waits for artifactID's own lock, hashtext(artifactID), which the build
-// before holds (holdDocumentLock), or until ended reports that the batch got past that lock
-// without waiting on it. A service runs beside the batch on the database, and its other writers,
-// a settlement or a compaction, take advisory locks too, so a waiter on any advisory lock need not
-// be the batch. The wait is read from pg_locks by the lock's key, split as pg_locks splits a
-// one-key advisory lock: classid its high 32 bits, objid its low 32, objsubid 1.
 func waitForRoomBatchOnDocumentLock(t *testing.T, database *store.Store, artifactID string, ended func() bool) {
 	t.Helper()
 	testwait.Until(t, "the room's batch to wait on the build before's lock", func() (int, bool) {
@@ -619,8 +564,6 @@ func waitForRoomBatchOnDocumentLock(t *testing.T, database *store.Store, artifac
 			return -1, true
 		}
 		var waiting int
-		// Not testwait.Context: a read under it fails at the give-up before the wait can name what
-		// it waited for.
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_stat_activity a join pg_locks l on l.pid = a.pid
 			where a.datname = current_database() and a.application_name = 'dispatch-room-appends'
@@ -646,7 +589,6 @@ func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 
-	// seedDocument is a document of its own database with updates stored updates past its seed.
 	seedDocument := func(t *testing.T, client crdt.ClientID, updates int) (*store.Store, *PgVersioned, string) {
 		t.Helper()
 		database := storetest.Open(t)
@@ -661,8 +603,6 @@ func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
 		return database, versioned, artifactID
 	}
 
-	// heldOff runs the writer while the test holds the build before's lock on the document: it
-	// must queue on that lock, answer nothing while it is held, and finish once it is let go.
 	heldOff := func(t *testing.T, database *store.Store, artifactID, what string, run func() error) {
 		t.Helper()
 		release := holdDocumentLock(t, database, artifactID)
