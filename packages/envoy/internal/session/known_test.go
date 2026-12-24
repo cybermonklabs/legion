@@ -22,6 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func setupHeldNATS(t *testing.T) *bus.Client {
+	t.Helper()
+	return setupNATS(t, bustest.Held(t)...)
+}
+
 // openKnown opens the known-session store on a client of the package's shared NATS server
 // (givenUpClient), with a clock the test moves (openKnownOn).
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
@@ -305,20 +310,18 @@ func (w *forwardedKeyWatcher) Updates() <-chan jetstream.KeyValueEntry { return 
 // If this test fails because it is brittle, delete it.
 func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupNATS(t, bustest.AnsweredOnTheWallClock(t)...)
 	const topic = "notifications.team.timed-out-scan"
 	ids := []string{"ses_timeout_1", "ses_timeout_2", "ses_timeout_3"}
-	filling, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the store that fills the bucket: %v", err)
-	}
+	filling := openKnownOn(t, client.Conn, time.Now)
+	ctx := testwait.Context(t)
 	for _, id := range ids {
-		if err := filling.RecordWithin(context.Background(), KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
+		if err := filling.RecordWithin(ctx, KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
 	filling.StopWatch()
-	raw, err := bus.OpenKeyValue(context.Background(), client.Conn, client.JS(), bus.KnownSessionBucket)
+	raw, err := bus.OpenKeyValue(ctx, client.Conn, client.JS(), bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatalf("open the known-session bucket: %v", err)
 	}
@@ -367,6 +370,8 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
+	// A bus client reports a refusal immediately and selects the no-grant backoff.
+	// A raw connection leaves the move unanswered so these tests exercise the store's retry waits.
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
 		t.Fatalf("connect as the user whose grant carries the bucket: %v", err)
@@ -556,12 +561,10 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 
 	const topic = "notifications.team.late-open-repair"
 	held := []string{"ses_late_repair_1", "ses_late_repair_2", "ses_late_repair_3"}
-	filling, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1))...)
-	if err != nil {
-		t.Fatalf("open the store that fills the bucket: %v", err)
-	}
+	filling := openKnownFillingStore(t, grant.URL, seed)
+	ctx := testwait.Context(t)
 	for _, id := range held {
-		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
+		if err := filling.RecordWithin(ctx, KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
@@ -621,7 +624,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	}
 	const written = "ses_after_the_late_repair"
 	const writtenTopic = "notifications.team.late-open-written"
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: written, Topics: []string{writtenTopic}}, nil); err != nil {
+	if err := known.RecordWithin(ctx, KnownSession{SessionID: written, Topics: []string{writtenTopic}}, nil); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, writtenTopic); !slices.Equal(got, []string{written}) {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -108,14 +109,14 @@ func documentNameExtension(name string) (stem, extension string) {
 // vector (`::tsvector`), which is how it crosses Go to the upsert without a codec of its own, and
 // an author's jsonb does the same.
 type searchItemSource struct {
-	kind string
 	// selected is the select list and the from clause, with no where.
-	selected string
 	// filter is the predicate every row of the kind meets, "" where the joins alone decide.
-	filter string
 	// key is the source's primary key, which the fill's keyset walks and the worker reads by,
 	// and keyType the type its values compare as: text for an issue's key, uuid for the others,
 	// so that the keyset is the order the primary key's index holds.
+	kind         string
+	selected     string
+	filter       string
 	key, keyType string
 	// nameParts makes the name from the two parts the statement answers; nil is the empty name
 	// of a comment, an ask and a message.
@@ -383,6 +384,13 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 // row and waits on nothing of the table's.
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
+func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, lockSearchItemsQuery); err != nil {
+		return fmt.Errorf("take the search items lock: %w", err)
+	}
+	return nil
+}
+
 // ErrSearchItemsFillGone is the row 20261201082431 creates for the fill to record its place in
 // not being there to read: the row absent from search_items_fill, or the table absent from the
 // database. Every read of that row below answers it wrapped around Postgres's own error, as
@@ -394,7 +402,7 @@ var ErrSearchItemsFillGone = errors.New("the search items fill has no progress r
 
 // SearchItemsFillBatch is the most items one transaction of FillSearchItems reads and writes. A
 // pass starts at one item, and each kind at one item again, and climbs to it while its batches
-// run short of SearchItemsFillBatchTarget (nextSearchItemsFillBatch).
+// run short of SearchItemsFillBatchTarget (NextTimedBatch).
 //
 // What a batch costs a person is nothing: it reads the live tables and takes no lock of theirs,
 // and the rows it writes are search_items' alone, which no person's write touches. What it costs
@@ -406,7 +414,7 @@ var ErrSearchItemsFillGone = errors.New("the search items fill has no progress r
 const SearchItemsFillBatch = 200
 
 // SearchItemsFillBatchTarget is how long one batch of the fill may hold the search items lock
-// before the next batch reads fewer items (nextSearchItemsFillBatch).
+// before the next batch reads fewer items (NextTimedBatch).
 //
 // Why a time and not a count. The worker and the fill take one lock (lockSearchItemsQuery), so a
 // worker batch that comes while a fill batch holds it waits for that batch's commit: the fill
@@ -421,49 +429,6 @@ const SearchItemsFillBatch = 200
 // fill batch it can wait behind well inside them, and is still long beside the fixed costs each
 // batch pays, which a shorter target would pay for fewer items.
 const SearchItemsFillBatchTarget = 250 * time.Millisecond
-
-// nextSearchItemsFillBatch is how many items the fill's next batch reads, after a batch that
-// read up to size items held the lock for held, and moved the cursor to the next kind where
-// newKind says so, in a pass whose batches read at most most: one item where the batch moved to
-// the next kind; where the batch held the lock past SearchItemsFillBatchTarget, size scaled down
-// by the target over held, and never fewer than one; where it held it for under half of that
-// target, twice size, and never more than most; and size again in between. FillSearchItems starts
-// every pass at one item, a pass that resumes too, and the size is the running pass's own: it
-// stores none.
-//
-// Why a pass starts at one item and a long batch is corrected at once. A batch's time is set by
-// the size of its items, which the pass does not know before it reads them, and a worker batch
-// that comes meanwhile waits for the whole of it. Measured on a live envoy-dispatch over a
-// database dispatch-seed --scale 0.1 wrote (57,001 items, issue specs and documents of hundreds
-// of KB), with a pass that started at SearchItemsFillBatch and halved the size after a long
-// batch: the first batch, of 200 issues, held the lock about 8 s, and halving took five long
-// batches to get under the target, so the writes made in the first 9 s of the fill waited 2.2 to
-// 6.4 s for their rows. Of the 400 writes made while the fill ran, p50 was 903 ms, p95 1,796 ms
-// and the slowest 6,366 ms, and the 11 slowest were all in those 9 s.
-// Under this rule the first batch costs the worker one item's time; a size doubles only after a
-// batch under half the target, so the doubled batch stays under the target unless its items are
-// larger than the ones before; and a batch past the target sets the next to the size that would
-// have held the lock for the target at that batch's time per item, so a batch of 200 that held
-// it 8 s is followed by one of 6, not by a run of long batches. The band between half the target
-// and the target keeps a size whose batches run near it from swinging at every batch.
-//
-// Why each kind starts at one item again. A batch's time per item is that of the kind it read -
-// an issue's text is its title and its spec, a document's its whole markdown, a comment's its
-// body - so the size one kind's batches reached says nothing of the next kind's items. And the
-// batch that ends a kind reads its short end, which is fast and would double the size, so the
-// next kind's first batch, documents after issues, would read up to most items of a cost the pass
-// has not seen. One item is the first read of each kind, as it is of the pass.
-func nextSearchItemsFillBatch(size, most int, held time.Duration, newKind bool) int {
-	switch {
-	case newKind:
-		return 1
-	case held > SearchItemsFillBatchTarget:
-		return max(int(time.Duration(size)*SearchItemsFillBatchTarget/held), 1)
-	case held < SearchItemsFillBatchTarget/2:
-		return min(size*2, most)
-	}
-	return size
-}
 
 // searchItemsFillProgressEvery is how often a running fill says where it has got to: often
 // enough that a reader of a rolling deploy's log sees the rows climbing, and far short of a line
@@ -498,7 +463,7 @@ func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
 // A pass already finished costs one row: the record 20261201082431 creates says so, and this
 // reads nothing else. Otherwise it loops, each iteration one short transaction
 // (fillSearchItemsBatch), so the worker waits for one batch at most. Each batch reads up to the
-// size the last one's time left (nextSearchItemsFillBatch), from one item at the pass's start and
+// size the last one's time left (NextTimedBatch), from one item at the pass's start and
 // at each kind's, and at most SearchItemsFillBatch. A process that stops mid-pass leaves the
 // cursor at its last committed batch, and the next pass resumes from it, at one item again.
 //
@@ -518,7 +483,7 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 		return 0, nil
 	}
 	// One item, not most: the pass cannot tell what its first batch's items cost until it has
-	// read some, and a worker batch waits behind the whole of it (nextSearchItemsFillBatch).
+	// read some, and a worker batch waits behind the whole of it (NextTimedBatch).
 	size := 1
 	started := time.Now()
 	slog.Info(searchItemsFillBeganLine, "from_kind", fromKind, "from_id", fromID, "batch", size)
@@ -535,7 +500,7 @@ func (s *Store) FillSearchItems(ctx context.Context) (int64, error) {
 			slog.Info(searchItemsFillFinishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
 			return written, nil
 		}
-		size = nextSearchItemsFillBatch(size, SearchItemsFillBatch, batch.held, batch.newKind)
+		size = NextTimedBatch(size, SearchItemsFillBatch, batch.held, SearchItemsFillBatchTarget, batch.newKind)
 		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
 			said = now
 			slog.Info(searchItemsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
@@ -555,9 +520,9 @@ const moveSearchItemsFillQuery = `
 // searchItemsFillBatchResult is what one batch of the fill answers (fillSearchItemsBatch).
 type searchItemsFillBatchResult struct {
 	// written is the rows the batch inserted or changed.
-	written int64
 	// finished is the pass recorded done, and newKind the cursor moved to the start of the next
 	// kind, whose items no batch of the pass has read.
+	written           int64
 	finished, newKind bool
 	// held is how long the batch held the shared lock on the store's clock (clk), from the moment
 	// it had it to its commit: the time a worker batch that came meanwhile waited behind it.
@@ -568,7 +533,7 @@ type searchItemsFillBatchResult struct {
 // answering the rows it inserted or changed, whether the pass is finished, whether it moved the
 // cursor to the next kind, and how long it held the shared lock on the store's clock (clk), from
 // the moment it had it to its commit: the time a worker batch that came meanwhile waited behind
-// it. The last two size the next batch (nextSearchItemsFillBatch).
+// it. The last two size the next batch (NextTimedBatch).
 //
 // It takes the shared lock (lockSearchItemsQuery) before it reads anything, then the cursor,
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
@@ -583,8 +548,8 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 		return searchItemsFillBatchResult{}, fmt.Errorf("begin a search items fill batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, lockSearchItemsQuery); err != nil {
-		return searchItemsFillBatchResult{}, fmt.Errorf("take the search items lock: %w", err)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchItemsFillBatchResult{}, err
 	}
 	locked := s.clk().Now()
 	var kind, id string
@@ -629,6 +594,253 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("commit a search items fill batch: %w", err)
+	}
+	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
+}
+
+// ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
+// table or function a statement uses missing, on the three statements that pass through
+// progressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
+// done (BM25CountsFillDone), the reopen (ReopenStaleBM25CountsFill), which calls
+// search_items_bm25_fingerprint and search_items_bm25_config and reads search_items_bm25_terms,
+// and the read of the batch's cursor in search_items_bm25_terms_fill (fillBM25CountsBatch), all from
+// migration 20261218160046. The batch's scan and write also call search_items_bm25_min_bytes and
+// search_items_bm25_terms_of, and the fingerprint again, and their errors do not pass through it: a
+// missing search_items_bm25_min_bytes or search_items_bm25_terms_of, or a function dropped after
+// the reopen, fails the batch, which the fill logs and tries again after its retry, five minutes
+// (api's searchItemsFillRetry). A fingerprint already missing at the reopen fails the reopen, which
+// stops the fill.
+var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
+
+const (
+	bm25CountsFillBeganLine    = "dispatch: BM25 count fill began"
+	bm25CountsFillWritingLine  = "dispatch: BM25 count fill writing"
+	bm25CountsFillFinishedLine = "dispatch: BM25 count fill finished"
+	bm25CountsFillReopenedLine = "dispatch: BM25 count fill reopened: stored counts carry another fingerprint"
+)
+
+// BM25CountsFillDone reads whether the fill completed.
+func (s *Store) BM25CountsFillDone(ctx context.Context) (bool, error) {
+	var done bool
+	if err := s.Pool.QueryRow(ctx, `select done from search_items_bm25_terms_fill`).Scan(&done); err != nil {
+		return false, fmt.Errorf("read BM25 count fill progress: %w", progressRowGone(ErrBM25CountsFillGone, err))
+	}
+	return done, nil
+}
+
+const reopenStaleBM25CountsFillQuery = `
+	with current_stamp as (select search_items_bm25_fingerprint(search_items_bm25_config()) as stamp)
+	update search_items_bm25_terms_fill f
+	   set kind = '', id = '', done = false, completed_at = null
+	  from current_stamp
+	 where f.done
+	   and ((select min(c.stamp) from search_items_bm25_terms c) <> current_stamp.stamp
+	     or (select max(c.stamp) from search_items_bm25_terms c) <> current_stamp.stamp)`
+
+// ReopenStaleBM25CountsFill reopens a finished fill when the stored counts were computed under
+// another fingerprint: a server major version, a pg_textsearch version, a collation version or a
+// text-search configuration that changed since they were written. The boot calls it before it
+// reads whether the fill is done (api.RunBM25CountsFill), so a fingerprint change repairs itself
+// on the next boot rather than waiting for an operator to reset the record. The ordinary fill
+// then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was. A
+// fill still running is left as it is: rows before its cursor that a fingerprint change made stale
+// keep the old stamp until the first boot after the fill finishes, and the read scores them from
+// their text until then, which costs time and changes no answer.
+// It answers whether it reopened the fill.
+func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, reopenStaleBM25CountsFillQuery)
+	if err != nil {
+		return false, fmt.Errorf("reopen the BM25 count fill for counts of another fingerprint: %w", progressRowGone(ErrBM25CountsFillGone, err))
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	slog.Info(bm25CountsFillReopenedLine)
+	return true, nil
+}
+
+// FillBM25CountsWhen writes the counts of every long search item that has none or whose stamp
+// differs from the current fingerprint (every long one when the record says force), and deletes
+// those of every item at or below the threshold, in keyset batches that share the worker's lock
+// and commit the cursor with their writes. It calls pause before each batch, which waits while the
+// serving process is busy; an error from pause ends the pass. A pass already finished costs one
+// read of the record and writes no line.
+func (s *Store) FillBM25CountsWhen(ctx context.Context, pause func(context.Context) error) (int64, error) {
+	done, err := s.BM25CountsFillDone(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if done {
+		return 0, nil
+	}
+	started, said := time.Now(), time.Now()
+	size := 1
+	var written, batches int64
+	slog.Info(bm25CountsFillBeganLine)
+	for {
+		if pause != nil {
+			if err := pause(ctx); err != nil {
+				return written, err
+			}
+		}
+		batchStarted := time.Now()
+		batch, err := s.fillBM25CountsBatch(ctx, size)
+		if err != nil {
+			return written, err
+		}
+		written += batch.written
+		batches++
+		if batch.finished {
+			slog.Info(bm25CountsFillFinishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
+			return written, nil
+		}
+		size = nextBM25CountsFillBatch(size, batch)
+		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
+			said = now
+			slog.Info(bm25CountsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
+		}
+		if err := clock.Real().Sleep(ctx, time.Since(batchStarted)); err != nil {
+			return written, err
+		}
+	}
+}
+
+func nextBM25CountsFillBatch(size int, batch searchItemsFillBatchResult) int {
+	if batch.newKind || batch.written == 0 {
+		return 1
+	}
+	return NextTimedBatch(min(size, int(batch.written)), SearchItemsFillBatch, batch.held, SearchItemsFillBatchTarget, false)
+}
+
+const bm25CountsFillScanQuery = `
+	select s.kind, s.id,
+	       case when octet_length(s.text) > search_items_bm25_min_bytes()
+	            then $3 or c.kind is null
+	              or c.stamp is distinct from (select search_items_bm25_fingerprint(search_items_bm25_config()))
+	            else c.kind is not null end
+	  from search_items s
+	  left join search_items_bm25_terms c on (c.kind, c.id) = (s.kind, s.id)
+	 where (s.kind, s.id) > ($1, $2)
+	 order by s.kind, s.id
+	 limit $4`
+
+const bm25CountsFillLockQuery = `
+	select 1
+	  from search_items s
+	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
+	   for share of s`
+
+func lockBM25CountsFillRows(ctx context.Context, tx pgx.Tx, kinds, ids []string) error {
+	if err := ExecLockWait(ctx, tx, bm25CountsFillLockQuery, kinds, ids); err != nil {
+		return fmt.Errorf("hold the BM25 fill batch's rows: %w", err)
+	}
+	return nil
+}
+
+const bm25CountsFillWriteQuery = `
+	insert into search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
+	select s.kind, s.id, t.lexemes, t.counts, t.length, (select search_items_bm25_fingerprint(search_items_bm25_config()))
+	  from search_items s
+	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
+	 cross join lateral search_items_bm25_terms_of(s.text) t
+	 where octet_length(s.text) > search_items_bm25_min_bytes()
+	on conflict (kind, id) do update
+	   set lexemes = excluded.lexemes, counts = excluded.counts, length = excluded.length, stamp = excluded.stamp`
+
+const bm25CountsFillClearQuery = `
+	delete from search_items_bm25_terms c
+	 using search_items s
+	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
+	 where (c.kind, c.id) = (s.kind, s.id)
+	   and octet_length(s.text) <= search_items_bm25_min_bytes()`
+
+const moveBM25CountsFillQuery = `
+	update search_items_bm25_terms_fill
+	   set kind = $1, id = $2, done = $3,
+	       force = case when $3 then false else force end,
+	       completed_at = case when $3 then now() end`
+
+func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("begin BM25 count fill: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchItemsFillBatchResult{}, err
+	}
+	locked := s.clk().Now()
+	var kind, id string
+	var done, force bool
+	if err := tx.QueryRow(ctx, `select kind, id, done, force from search_items_bm25_terms_fill for update`).Scan(&kind, &id, &done, &force); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("read BM25 fill cursor: %w", progressRowGone(ErrBM25CountsFillGone, err))
+	}
+	if done {
+		return searchItemsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil
+	}
+	rows, err := tx.Query(ctx, bm25CountsFillScanQuery, kind, id, force, SearchItemsFillBatch)
+	if err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("read BM25 fill batch: %w", err)
+	}
+	var kinds, ids []string
+	lastKind, lastID := kind, id
+	seen, maxWrites := 0, max(1, limit)
+	stopped, newKind := false, false
+	for rows.Next() {
+		var k, i string
+		var needsWork bool
+		if err := rows.Scan(&k, &i, &needsWork); err != nil {
+			rows.Close()
+			return searchItemsFillBatchResult{}, fmt.Errorf("scan BM25 fill batch: %w", err)
+		}
+		if seen == 0 {
+			if kind != "" && k != kind {
+				newKind, maxWrites = true, 1
+			}
+		} else if k != lastKind {
+			newKind, stopped = true, true
+			break
+		}
+		if needsWork && len(ids) >= maxWrites {
+			stopped = true
+			break
+		}
+		if needsWork {
+			kinds, ids = append(kinds, k), append(ids, i)
+		}
+		lastKind, lastID = k, i
+		seen++
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("finish reading BM25 fill batch: %w", err)
+	}
+	var written int64
+	if len(ids) > 0 {
+		if err := lockBM25CountsFillRows(ctx, tx, kinds, ids); err != nil {
+			return searchItemsFillBatchResult{}, err
+		}
+		tag, err := tx.Exec(ctx, bm25CountsFillWriteQuery, kinds, ids)
+		if err != nil {
+			return searchItemsFillBatchResult{}, fmt.Errorf("write BM25 counts: %w", err)
+		}
+		written = tag.RowsAffected()
+		if tag, err = tx.Exec(ctx, bm25CountsFillClearQuery, kinds, ids); err != nil {
+			return searchItemsFillBatchResult{}, fmt.Errorf("clear BM25 counts of short texts: %w", err)
+		}
+		written += tag.RowsAffected()
+	}
+	if seen > 0 {
+		kind, id = lastKind, lastID
+	}
+	finished := !stopped && seen < SearchItemsFillBatch
+	if _, err := tx.Exec(ctx, moveBM25CountsFillQuery, kind, id, finished); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("advance BM25 fill cursor: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("commit BM25 fill: %w", err)
 	}
 	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }

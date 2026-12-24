@@ -38,6 +38,7 @@ const (
 
 type MetadataConfig struct {
 	WorkloadPool, IdentityProvider                string
+	ServiceAccount                                string
 	projectNumber, instanceID, instanceZone       string
 	address, tokenFile, tokenURL                  string
 	readTimeout, idleTimeout, tlsHandshakeTimeout time.Duration
@@ -129,16 +130,17 @@ func metadataEnv(env []string, address string) []string {
 }
 
 type metadataServer struct {
-	ctx                 context.Context
-	pool, audience      string
-	tokenFile, tokenURL string
-	answers             metadataAnswers
-	logf                func(format string, args ...any)
-	now                 func() time.Time
-	mu                  sync.Mutex
-	sources             map[string]oauth2.TokenSource
-	notServed           map[string]bool
-	failureLogged       time.Time
+	ctx                    context.Context
+	accountEmail, audience string
+	impersonationURL       string
+	tokenFile, tokenURL    string
+	answers                metadataAnswers
+	logf                   func(format string, args ...any)
+	now                    func() time.Time
+	mu                     sync.Mutex
+	sources                map[string]oauth2.TokenSource
+	notServed              map[string]bool
+	failureLogged          time.Time
 }
 
 type metadataAnswer struct{ text, json []byte }
@@ -165,7 +167,13 @@ func metadataJSON(v any) []byte {
 }
 
 func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.Starter, logf func(format string, args ...any)) *metadataServer {
-	accounts := []string{"default/", cfg.WorkloadPool + "/"}
+	account := cmp.Or(cfg.ServiceAccount, cfg.WorkloadPool)
+	var impersonationURL string
+	if cfg.ServiceAccount != "" {
+		impersonationURL = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" +
+			url.PathEscape(cfg.ServiceAccount) + ":generateAccessToken"
+	}
+	accounts := []string{"default/", account + "/"}
 	slices.Sort(accounts)
 	project := []string{"project-id"}
 	if cfg.projectNumber != "" {
@@ -191,10 +199,11 @@ func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.
 	}
 	exchange := &http.Client{Timeout: exchangeTimeout, Transport: tlstimeout.Transport(transport, &record)}
 	return &metadataServer{
-		ctx:       context.WithValue(ctx, oauth2.HTTPClient, exchange),
-		pool:      cfg.WorkloadPool,
-		audience:  "identitynamespace:" + cfg.WorkloadPool + ":" + cfg.IdentityProvider,
-		tokenFile: cfg.tokenFile, tokenURL: cmp.Or(cfg.tokenURL, sessionproxy.STSTokenURL),
+		ctx:              context.WithValue(ctx, oauth2.HTTPClient, exchange),
+		accountEmail:     account,
+		impersonationURL: impersonationURL,
+		audience:         "identitynamespace:" + cfg.WorkloadPool + ":" + cfg.IdentityProvider,
+		tokenFile:        cfg.tokenFile, tokenURL: cmp.Or(cfg.tokenURL, sessionproxy.STSTokenURL),
 		answers: metadataAnswers{
 			root:            metadataList("computeMetadata/"),
 			computeMetadata: metadataList("v1/"),
@@ -209,14 +218,14 @@ func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.
 			universe:        metadataList("universe-domain", "universe_domain"),
 			universeDomain:  metadataValue("googleapis.com"),
 			account:         metadataList("aliases", "email", "scopes", "token"),
-			email:           metadataValue(cfg.WorkloadPool),
+			email:           metadataValue(account),
 			aliases:         metadataList("default"),
 			scopes:          metadataList(accountScopes...),
 			recursive: metadataJSON(struct {
 				Aliases []string `json:"aliases"`
 				Email   string   `json:"email"`
 				Scopes  []string `json:"scopes"`
-			}{[]string{"default"}, cfg.WorkloadPool, accountScopes}),
+			}{[]string{"default"}, account, accountScopes}),
 		},
 		logf: logf, now: time.Now,
 		sources: map[string]oauth2.TokenSource{}, notServed: map[string]bool{},
@@ -291,7 +300,7 @@ func (s *metadataServer) optional(w http.ResponseWriter, r *http.Request, answer
 func (s *metadataServer) account(w http.ResponseWriter, r *http.Request, rest string) {
 	path, ok := strings.CutPrefix(rest, "instance/service-accounts/")
 	name, item, directory := strings.Cut(path, "/")
-	if !ok || (name != "default" && name != s.pool) {
+	if !ok || (name != "default" && name != s.accountEmail) {
 		s.notFound(w, r.URL.EscapedPath())
 		return
 	}
@@ -322,6 +331,12 @@ func (s *metadataServer) account(w http.ResponseWriter, r *http.Request, rest st
 
 func (s *metadataServer) token(w http.ResponseWriter, r *http.Request) {
 	scopes := requestedScopes(r.URL.Query()["scopes"])
+	if len(scopes) == 0 {
+		scopes = accountScopes[:1]
+		if s.impersonationURL != "" {
+			scopes = accountScopes
+		}
+	}
 	source, err := s.tokenSource(scopes)
 	var token *oauth2.Token
 	if err == nil {
@@ -353,9 +368,6 @@ func requestedScopes(lists []string) []string {
 			}
 		}
 	}
-	if len(scopes) == 0 {
-		return []string{cloudPlatformScope}
-	}
 	slices.Sort(scopes)
 	return slices.Compact(scopes)
 }
@@ -368,11 +380,12 @@ func (s *metadataServer) tokenSource(scopes []string) (oauth2.TokenSource, error
 		return source, nil
 	}
 	source, err := externalaccount.NewTokenSource(s.ctx, externalaccount.Config{
-		Audience:         s.audience,
-		SubjectTokenType: sessionproxy.JWTTokenType,
-		TokenURL:         s.tokenURL,
-		Scopes:           scopes,
-		CredentialSource: &externalaccount.CredentialSource{File: s.tokenFile},
+		Audience:                       s.audience,
+		SubjectTokenType:               sessionproxy.JWTTokenType,
+		TokenURL:                       s.tokenURL,
+		ServiceAccountImpersonationURL: s.impersonationURL,
+		Scopes:                         scopes,
+		CredentialSource:               &externalaccount.CredentialSource{File: s.tokenFile},
 	})
 	if err != nil {
 		return nil, err
@@ -397,6 +410,11 @@ func (s *metadataServer) exchangeFailed(scopes []string, err error) {
 	}
 	s.mu.Unlock()
 	if quiet {
+		return
+	}
+	if s.impersonationURL != "" {
+		// A token service may echo credential material in a failure response.
+		s.logf("launcher: metadata: could not obtain a Google service account token")
 		return
 	}
 	reason, _ := redact.Bytes(err.Error(), maxFailureReason)

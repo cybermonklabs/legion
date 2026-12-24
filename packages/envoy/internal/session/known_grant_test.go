@@ -317,6 +317,12 @@ func jetStreamMaxWait(t testing.TB, js nats.JetStreamContext) time.Duration {
 	return time.Duration(wait.Int())
 }
 
+func openKnownFillingStore(t *testing.T, uri, seed string) *KnownSessions {
+	t.Helper()
+	client := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	return openKnownOn(t, bustest.Fixture(client.Connection()), time.Now)
+}
+
 func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -330,17 +336,17 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 
 	const records = 12
 	const topic = "notifications.team.late-open"
-	filling, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1))...)
-	if err != nil {
-		t.Fatalf("open the store that fills the bucket: %v", err)
-	}
+	filling := openKnownFillingStore(t, grant.URL, seed)
+	ctx := testwait.Context(t)
 	for index := range records {
 		id := fmt.Sprintf("ses_late_open_%04d", index)
-		if err := filling.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
+		if err := filling.RecordWithin(ctx, KnownSession{SessionID: id, Topics: []string{topic}}, nil); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
-	cacheReady(t, filling)
+	if err := filling.WaitForCacheReady(ctx); err != nil {
+		t.Fatalf("the filling store's cache did not become ready: %v", err)
+	}
 	if held := len(matchedIDs(filling, topic)); held != records {
 		t.Fatalf("the bucket holds %d records, want the %d written: this test proves nothing about a cache filled before the store answers", held, records)
 	}
