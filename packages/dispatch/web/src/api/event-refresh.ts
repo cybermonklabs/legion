@@ -5,6 +5,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { deliveryRankTarget } from "../features/issues-across/issues-across-rank";
+import { issuesAcrossTarget } from "../features/issues-across/issues-across-refresh";
 import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
@@ -1103,6 +1104,15 @@ function issueWriteTargets(
     payloadStrings(event, "blocked_by") ?? []
   );
   if (rankTarget !== undefined) targets.push(rankTarget);
+  targets.push(
+    issuesAcrossTarget({
+      changes,
+      fields: event.payload,
+      key,
+      project,
+      status: payloadString(event, "status"),
+    })
+  );
 
   // Issue details, and the maps the write shows in (`issueMapTargets`). Components, the
   // repository and the parent chain are resolved on read and inherited downward, so moving one

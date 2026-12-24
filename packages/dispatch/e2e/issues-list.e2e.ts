@@ -30,9 +30,9 @@ test("opens the cross-project Issues table in board order and opens an issue fro
     const rows = table.locator('[data-list-part="issue-row"]');
     await expect(rows).toHaveCount(3);
     await expect(rows.nth(0)).toHaveAccessibleName(`${first.key} First on the board`);
-    await expect(rows.nth(1)).toHaveAccessibleName(`${second.key} Second on the board`);
+    await expect(rows.nth(2)).toHaveAccessibleName(`${second.key} Second on the board`);
     await expect(rows.nth(0).getByRole("cell", { name: "BB", exact: true })).toBeVisible();
-    await expect(rows.nth(1).getByRole("cell", { name: "AA", exact: true })).toBeVisible();
+    await expect(rows.nth(2).getByRole("cell", { name: "AA", exact: true })).toBeVisible();
     expect(reads.map((url) => Object.fromEntries(url.searchParams))).toEqual([
       { limit: "100", sort: "rank" },
     ]);

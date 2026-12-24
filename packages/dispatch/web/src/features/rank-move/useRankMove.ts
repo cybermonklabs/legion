@@ -38,7 +38,7 @@ export function useRankMove<Snapshot>(scope: string, cache: MoveCache<Snapshot>)
     networkMode: "always",
     scope: { id: `rank:${scope}` },
     mutationFn: async ({ key, destination }: MoveIntent) => {
-      await client.cancelQueries({ exact: true, queryKey: cache.queryKey });
+      await client.cancelQueries({ queryKey: cache.queryKey });
       const snapshot = cache.read();
       if (snapshot === undefined) return;
       const shown = cache.rows(snapshot);
@@ -71,7 +71,7 @@ export function useRankMove<Snapshot>(scope: string, cache: MoveCache<Snapshot>)
               : "Could not move the issue."
         );
       }
-      await client.invalidateQueries({ exact: true, queryKey: cache.queryKey });
+      await client.invalidateQueries({ queryKey: cache.queryKey });
     },
   });
   return { move: turn.mutate, error, pending: turn.isPending };

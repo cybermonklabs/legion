@@ -3,7 +3,7 @@ import { useQueries } from "@tanstack/react-query";
 import { api } from "../../api/client";
 import type { Json200, Op } from "../../api/paths";
 import type { RefreshTarget } from "../../api/query-refresh";
-import type { IssuesAcrossPageData } from "./list-move-cache";
+import type { IssuesAcrossPageData } from "./issues-across-pages";
 
 export type DeliveryRankPage = Extract<
   Json200<Op<"/api/v2/delivery-rank", "post">>,

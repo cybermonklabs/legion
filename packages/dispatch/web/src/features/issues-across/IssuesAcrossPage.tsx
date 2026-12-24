@@ -7,11 +7,10 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { CellContext } from "@tanstack/react-table";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
-import { api } from "../../api/client";
 import type { IssueSummary } from "../../api/types";
 import {
   DataTable,
@@ -50,8 +49,9 @@ import {
   type IssuesAcrossParams,
   useIssuesAcrossAddress,
 } from "./issues-across-address";
+import { useIssuesAcrossPages } from "./issues-across-pages";
 import { useIssuesAcrossRank } from "./issues-across-rank";
-import { distinctIssues, type IssuesAcrossPageData, listMoveCache } from "./list-move-cache";
+import { distinctIssues, listMoveCache } from "./list-move-cache";
 import { RankedIssueRow } from "./RankedIssueRow";
 
 const COLUMNS = [
@@ -308,24 +308,19 @@ export function IssuesAcrossPage(): ReactNode {
   useDocumentTitle("Issues · Dispatch");
   const [address, changeAddress] = useIssuesAcrossAddress();
   const requestFilters = useMemo(() => acrossParams(address), [address]);
-  const queryKey = ["issues-across", requestFilters] as const;
   const canMove = address.group === undefined && address.sort === "rank";
-  const issues = useInfiniteQuery({
-    getNextPageParam: (page: IssuesAcrossPageData) => page.next_cursor,
-    initialPageParam: undefined as string | undefined,
-    queryKey,
-    queryFn: ({ pageParam, signal }) => api.listIssuesAcross(requestFilters, pageParam, signal),
-    refetchOnWindowFocus: false,
-    staleTime: 0,
-  });
-  const { fetchNextPage } = issues;
+  const issues = useIssuesAcrossPages(requestFilters);
   const client = useQueryClient();
-  const { move, error: moveError, pending } = useRankMove("all", listMoveCache(client, queryKey));
-  const loadMore = useCallback(() => {
-    if (!pending) void fetchNextPage({ cancelRefetch: false });
-  }, [fetchNextPage, pending]);
-  const rows = useMemo(() => distinctIssues(issues.data), [issues.data]);
-  const rankReads = useIssuesAcrossRank(issues.data?.pages ?? []);
+  const {
+    move,
+    error: moveError,
+    pending,
+  } = useRankMove("all", listMoveCache(client, issues.queryKey, issues.cursors));
+  const loadMore = () => {
+    if (!pending) issues.requestMore();
+  };
+  const rows = distinctIssues(issues.pages);
+  const rankReads = useIssuesAcrossRank(issues.pages.map(({ answer }) => answer));
   const rankEntries = new Map<string, RankExplanation>();
   const rankLoans = new Map<string, RankStackLoan[]>();
   for (const read of rankReads) {
@@ -337,7 +332,10 @@ export function IssuesAcrossPage(): ReactNode {
     }
   }
   const rankError = rankReads.find((read) => read.isError);
-  const total = issues.data?.pages.at(-1)?.total;
+  const total = issues.pages.reduce<(typeof issues.pages)[number] | undefined>(
+    (latest, page) => (latest === undefined || page.fetchedAt >= latest.fetchedAt ? page : latest),
+    undefined
+  )?.answer.total;
 
   return (
     <section className="min-w-0">
@@ -350,7 +348,7 @@ export function IssuesAcrossPage(): ReactNode {
         address={address}
         change={changeAddress}
         rows={rows}
-        visibleProjects={issues.data?.pages[0]?.visible_projects}
+        visibleProjects={issues.pages[0]?.answer.visible_projects}
       />
       {rankError === undefined ? null : (
         <QueryError
@@ -361,22 +359,22 @@ export function IssuesAcrossPage(): ReactNode {
           }}
         />
       )}
-      {issues.isError && total === undefined ? (
+      {issues.first?.isError && total === undefined ? (
         <QueryError
-          error={issues.error}
+          error={issues.first.error}
           message="Could not load issues."
-          onRetry={() => void issues.refetch()}
-          retrying={issues.isFetching}
+          onRetry={() => void issues.first?.refetch()}
+          retrying={issues.first.isFetching}
         />
       ) : total === undefined ? (
         <LoadingSkeleton label="Loading issues" />
       ) : (
         <IssuesAcrossTable
           group={address.group}
-          hasMore={issues.hasNextPage}
+          hasMore={issues.hasMore}
           issues={rows}
-          loadingMore={issues.isFetchingNextPage}
-          moreError={issues.isFetchNextPageError ? issues.error : undefined}
+          loadingMore={issues.next?.isFetching ?? false}
+          moreError={issues.next?.isError ? issues.next.error : undefined}
           move={canMove ? move : undefined}
           moveError={moveError}
           onLoadMore={loadMore}
