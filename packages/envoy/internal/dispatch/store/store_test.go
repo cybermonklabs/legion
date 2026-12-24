@@ -1712,7 +1712,12 @@ const storeTestParallelism = 8
 // TestMain sets the package's default -parallel, takes its slots of the server's test connection
 // budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
 // built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
+// Under DISPATCH_SEEDED_TEMPLATE_KEYS it runs no test: it is the writer of a seeded template's
+// Bazel action (writeSeededTemplate).
 func TestMain(m *testing.M) {
+	if keys := os.Getenv(seededTemplateKeys); keys != "" {
+		os.Exit(writeSeededTemplate(keys))
+	}
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}

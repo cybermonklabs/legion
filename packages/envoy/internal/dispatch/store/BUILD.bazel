@@ -1,5 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/postgres:defs.bzl", "postgres_seeded_template")  # keep
 
 # keep
 ISOLATED = {
@@ -56,6 +57,46 @@ ADDED_MIGRATIONS_PARTS = {
         "TestAddedMigrationsRenameOrDropThenMakeTheNameAgain",
         "TestAddedMigrationsTriggerFunctionsOnConflictReliesOnTheMarkedKey",
     ],
+    "added_migrations_restore_test": [
+        "TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay",
+    ],
+}
+
+# keep
+ADDED_MIGRATIONS_TEMPLATE_PARTS = {
+    "added_migrations_change_base_test": {
+        "data": [
+            "@dispatch_migrations_base//:base",
+            ":change_base_seeded_template",
+        ],
+        "env": {
+            "DISPATCH_CHANGE_BASE_SEEDED_TEMPLATE": "$(rlocationpath :change_base_seeded_template)",
+            "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
+        },
+        "tools": ["postgresql"],
+    },
+    "added_migrations_embedded_test": {
+        "data": [
+            "@dispatch_migrations_base//:base",
+            ":embedded_seeded_template",
+        ],
+        "env": {
+            "DISPATCH_EMBEDDED_SEEDED_TEMPLATE": "$(rlocationpath :embedded_seeded_template)",
+            "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
+        },
+        "tools": ["postgresql"],
+    },
+    "added_migrations_restore_test": {
+        "data": [
+            "@dispatch_migrations_base//:base",
+            ":embedded_seeded_template",
+        ],
+        "env": {
+            "DISPATCH_EMBEDDED_SEEDED_TEMPLATE": "$(rlocationpath :embedded_seeded_template)",
+            "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
+        },
+        "tools": ["postgresql"],
+    },
 }
 
 go_library(
@@ -225,7 +266,43 @@ go_test_part(
         deadline = 60,
     )
     for name, tests in ADDED_MIGRATIONS_PARTS.items()
+    if name not in ADDED_MIGRATIONS_TEMPLATE_PARTS
 ]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored(ADDED_MIGRATIONS_PARTS[name]),
+        ],
+        data = part["data"],
+        deadline = 60,
+        env = part["env"],
+        tools = part["tools"],
+    )
+    for name, part in ADDED_MIGRATIONS_TEMPLATE_PARTS.items()
+]
+
+# keep
+postgres_seeded_template(
+    name = "embedded_seeded_template",
+    testonly = True,
+    writer = ":added_migrations_test_inner",
+)
+
+# keep
+postgres_seeded_template(
+    name = "change_base_seeded_template",
+    testonly = True,
+    base = "@dispatch_migrations_base//:base",
+    migrations = "packages/envoy/internal/dispatch/store/migrations",
+    writer = ":added_migrations_test_inner",
+)
 
 # keep
 [

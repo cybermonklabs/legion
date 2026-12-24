@@ -1869,19 +1869,27 @@ const applyOrderPackage = "packages/envoy/internal/dispatch/store"
 
 func migrationSetDigest(t *testing.T, set fs.FS) string {
 	t.Helper()
+	digest, err := setDigest(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func setDigest(set fs.FS) (string, error) {
 	entries, err := fs.ReadDir(set, "migrations")
 	if err != nil {
-		t.Fatalf("list the migrations whose digest the log names: %v", err)
+		return "", fmt.Errorf("list the migrations whose digest the log names: %w", err)
 	}
 	var lines strings.Builder
 	for _, entry := range entries {
 		data, err := fs.ReadFile(set, "migrations/"+entry.Name())
 		if err != nil {
-			t.Fatalf("read migration %s for its digest: %v", entry.Name(), err)
+			return "", fmt.Errorf("read migration %s for its digest: %w", entry.Name(), err)
 		}
 		fmt.Fprintf(&lines, "%x  %s\n", sha256.Sum256(data), entry.Name())
 	}
-	return fmt.Sprintf("%d files, sha256 %x", len(entries), sha256.Sum256([]byte(lines.String())))
+	return fmt.Sprintf("%d files, sha256 %x", len(entries), sha256.Sum256([]byte(lines.String()))), nil
 }
 
 func dropCensusCompanions(files fstest.MapFS) {
@@ -1894,21 +1902,29 @@ func dropCensusCompanions(files fstest.MapFS) {
 
 func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	t.Helper()
-	dir := filepath.Join(changeBaseDirectory(t), "files", filepath.FromSlash(applyOrderPackage), "migrations")
-	entries, err := os.ReadDir(dir)
+	files, err := readMigrationsDirectory(filepath.Join(changeBaseDirectory(t), "files", filepath.FromSlash(applyOrderPackage), "migrations"))
 	if err != nil {
 		t.Fatalf("read the change base's migrations: %v", err)
+	}
+	return files, "the change base's migrations in @dispatch_migrations_base"
+}
+
+// readMigrationsDirectory serves the files of dir as migrations/, without census companions.
+func readMigrationsDirectory(dir string) (fstest.MapFS, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
 	}
 	files := fstest.MapFS{}
 	for _, entry := range entries {
 		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
-			t.Fatalf("read the change base's migration %s: %v", entry.Name(), err)
+			return nil, err
 		}
 		files["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
 	}
 	dropCensusCompanions(files)
-	return files, "the change base's migrations in @dispatch_migrations_base"
+	return files, nil
 }
 
 func changeBaseDirectory(t *testing.T) string {

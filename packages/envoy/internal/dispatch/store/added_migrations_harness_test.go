@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"maps"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -106,149 +106,45 @@ func seededBase(t *testing.T, ctx context.Context, base fs.FS, admitted pgmigrat
 
 func migrateAndSeed(t *testing.T, ctx context.Context, store *Store, base fs.FS) (map[uint32]string, time.Duration, time.Duration) {
 	t.Helper()
-	start := time.Now()
-	made, err := migrateMakingKeys(ctx, store, base)
-	if err != nil {
-		t.Fatalf("migrate the database through the base: %v", err)
-	}
-	migrated := time.Since(start)
-	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect to seed the database: %v", err)
-	}
-	start = time.Now()
-	seeded := seedEveryTable(t.Logf)(ctx, conn)
-	_ = conn.Close(ctx)
-	if seeded != nil {
-		t.Fatalf("seed the database migrated through the base: %v", seeded)
-	}
-	return made, migrated, time.Since(start)
-}
-
-// A statement check makes the runner send each statement alone, and each runner call has a setup
-// of its own, so the steps apply one call each, and only those that make a table are checked.
-func migrateMakingKeys(ctx context.Context, store *Store, set fs.FS) (map[uint32]string, error) {
-	migrations, err := pgmigrate.LoadBuilt(set, "migrations")
-	if err != nil {
-		return nil, err
-	}
-	plan := pgmigrate.PlanRun(migrations, nil, func(int) bool { return true })
-	if plan.Baseline != nil {
-		baseline := map[int]bool{plan.Baseline.Version: true}
-		for _, covered := range plan.Baseline.Baseline.Covers {
-			baseline[covered.Version] = true
-		}
-		for _, m := range migrations {
-			if m.Baseline != nil && m.Version < plan.Baseline.Version {
-				baseline[m.Version] = true
-			}
-		}
-		if err := store.applyPending(ctx, migrations, func(version int) bool { return baseline[version] }); err != nil {
-			return nil, err
-		}
-	} else if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
-		return nil, err
-	}
-	keys := &madeKeys{}
-	if err := keys.baseline(ctx, store.Pool); err != nil {
-		return nil, err
-	}
-	superseded := store.supersededByVersion()
-	defer func() { store.statementCheck = nil }()
-	for _, m := range plan.Steps {
-		if entry, ok := superseded[m.Version]; ok {
-			if err := store.recordSupersededMigration(ctx, store.locking, migrations, m, entry); err != nil {
-				return nil, fmt.Errorf("record superseded migration %d: %w", m.Version, err)
-			}
-			continue
-		}
-		store.statementCheck = nil
-		if makesTable(m) {
-			store.statementCheck = keys
-		}
-		if err := store.applyMigration(ctx, migrations, m); err != nil {
-			return nil, fmt.Errorf("apply migration %d: %w", m.Version, err)
-		}
-	}
-	return keys.made, nil
-}
-
-func makesTable(m pgmigrate.Migration) bool {
-	for piece := range readLater(m.SQL).pieces {
-		if createsTable(m.SQL, piece) {
-			return true
-		}
-	}
-	return false
-}
-
-// migrateMakingKeys reads, by table and name, the keys madeKeys reads when it checks every
-// migration: the baseline's, those of the tables a migration below the baseline that it does not
-// cover creates, and those a create table makes after it, and not a key an alter table adds, in
-// the migration that creates its table or a later one, and not one dropped and added again.
-func TestAddedMigrationsReadTheMadeKeysOnlyWhereATableIsMade(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	const covered = "create table t (id int primary key, k int unique)"
-	set := craftedSet(map[string]string{
-		"0001_t.up.sql":        covered,
-		"0002_u.up.sql":        "create table u (id int primary key)",
-		"0003_baseline.up.sql": baselineCovering(t, func(int) string { return "0001_t.up.sql" }, []string{covered}, covered+";\n"),
-		"0004_t.up.sql":        "alter table t add constraint t_id_k unique (id, k)",
-		"0005_v.up.sql":        "create table v (a int primary key, b int, unique (b));\nalter table v add constraint v_a_b unique (a, b)",
-		"0006_v.up.sql":        "-- pgmigrate:non-transactional\ncreate index concurrently if not exists v_b_idx on v (b)",
-		"0007_x.up.sql":        "create table x (a int primary key)",
-		"0008_x.up.sql":        "alter table x drop constraint x_pkey;\nalter table x add constraint x_pkey primary key (a)",
-	})
-	names := func(store *Store, made map[uint32]string) []string {
-		t.Helper()
-		oids := slices.Collect(maps.Keys(made))
-		var got []string
-		if err := store.Pool.QueryRow(ctx, `select coalesce(array_agg(conrelid::regclass::text || '.' || conname), '{}') from pg_constraint where oid = any($1::oid[])`, oids).Scan(&got); err != nil {
-			t.Fatalf("read the made keys' names: %v", err)
-		}
-		slices.Sort(got)
-		return got
-	}
-	everyMigration := openEmptyTestStore(t)
-	keys := &madeKeys{}
-	everyMigration.statementCheck = keys
-	if err := everyMigration.migrate(ctx, set); err != nil {
-		t.Fatalf("migrate with the check on every migration: %v", err)
-	}
-	everyMigration.statementCheck = nil
-	made, err := keys.keys(ctx, everyMigration.Pool)
+	made, migrated, seeded, err := migrateAndSeedSet(ctx, store, base, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := names(everyMigration, made)
-	onlyWhereMade := openEmptyTestStore(t)
-	made, err = migrateMakingKeys(ctx, onlyWhereMade, set)
+	return made, migrated, seeded
+}
+
+func migrateAndSeedSet(ctx context.Context, store *Store, set fs.FS, logf func(format string, args ...any)) (map[uint32]string, time.Duration, time.Duration, error) {
+	start := time.Now()
+	keys := &madeKeys{}
+	store.statementCheck = keys
+	err := store.migrate(ctx, set)
+	store.statementCheck = nil
 	if err != nil {
-		t.Fatalf("migrate with the check only where a table is made: %v", err)
+		return nil, 0, 0, fmt.Errorf("migrate the database through the base: %w", err)
 	}
-	if got := names(onlyWhereMade, made); !slices.Equal(got, want) {
-		t.Errorf("the made keys with the check only where a table is made are %q, want %q, those of the check on every migration", got, want)
+	migrated := time.Since(start)
+	made, err := keys.keys(ctx, store.Pool)
+	if err != nil {
+		return nil, 0, 0, err
 	}
-	for _, key := range []string{"t.t_pkey", "t.t_k_key", "u.u_pkey", "v.v_pkey", "v.v_b_key"} {
-		if !slices.Contains(want, key) {
-			t.Errorf("the check on every migration reads no made key %s: %q", key, want)
-		}
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("connect to seed the database: %w", err)
 	}
-	for _, key := range []string{"t.t_id_k", "v.v_a_b", "x.x_pkey"} {
-		if slices.Contains(want, key) {
-			t.Errorf("the check on every migration reads %s as made: %q", key, want)
-		}
+	start = time.Now()
+	err = seedEveryTable(logf)(ctx, conn)
+	_ = conn.Close(ctx)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("seed the database migrated through the base: %w", err)
 	}
+	return made, migrated, time.Since(start), nil
 }
 
 type seededTemplate struct {
-	built    chan struct{}
-	failed   bool
-	name     string
-	made     map[uint32]string
-	migrated time.Duration
-	seeded   time.Duration
+	built  chan struct{}
+	failed bool
+	name   string
+	made   map[uint32]string
 }
 
 var seededTemplates = struct {
@@ -256,7 +152,11 @@ var seededTemplates = struct {
 	sets map[string]*seededTemplate
 }{sets: map[string]*seededTemplate{}}
 
-func seededTemplateOf(t *testing.T, what string, set fs.FS) seededTemplate {
+// seededTemplateOf is the template database of set, migrated and seeded once in the test binary:
+// restored from the dump of the seeded template's Bazel action that the variable dump names a
+// runfiles path of (restoreSeededTemplate), or, where it is unset, as under go test, migrated and
+// seeded here.
+func seededTemplateOf(t *testing.T, what string, set fs.FS, dump string) seededTemplate {
 	t.Helper()
 	key := migrationSetDigest(t, set)
 	seededTemplates.Lock()
@@ -278,15 +178,22 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS) seededTemplate {
 	migratedTemplates.made = append(migratedTemplates.made, template.name)
 	migratedTemplates.mu.Unlock()
 	adminExec(t, admin, testdb.WithoutJIT(template.name))
-	ctx := context.Background()
-	store, err := Open(ctx, databaseOn(admin, template.name))
-	if err != nil {
-		t.Fatalf("open the seeded template of %s: %v", what, err)
+	if rel := os.Getenv(dump); rel != "" {
+		start := time.Now()
+		template.made = restoreSeededTemplate(t, admin, template.name, key, rel)
+		t.Logf("added migrations: the seeded template of %s (%s): its restore took %v", what, key, time.Since(start))
+	} else {
+		ctx := context.Background()
+		store, err := Open(ctx, databaseOn(admin, template.name))
+		if err != nil {
+			t.Fatalf("open the seeded template of %s: %v", what, err)
+		}
+		defer store.Pool.Close()
+		var migrated, seeded time.Duration
+		template.made, migrated, seeded = migrateAndSeed(t, ctx, store, set)
+		t.Logf("added migrations: the seeded template of %s (%s): its migration took %v, its seed %v", what, key, migrated, seeded)
+		store.Pool.Close()
 	}
-	defer store.Pool.Close()
-	template.made, template.migrated, template.seeded = migrateAndSeed(t, ctx, store, set)
-	t.Logf("added migrations: the seeded template of %s (%s): its migration took %v, its seed %v", what, key, template.migrated, template.seeded)
-	store.Pool.Close()
 	adminExec(t, admin, "alter database "+template.name+" with allow_connections false")
 	template.failed = false
 	return *template
@@ -295,19 +202,19 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS) seededTemplate {
 func seededChangeBaseTemplate(t *testing.T) seededTemplate {
 	t.Helper()
 	base, _, _, _ := applyOrderSets(t)
-	return seededTemplateOf(t, "the change base", migrationSubset(t, base, func(int) bool { return true }))
+	return seededTemplateOf(t, "the change base", migrationSubset(t, base, func(int) bool { return true }), changeBaseSeededTemplate)
 }
 
 func seededEmbeddedTemplate(t *testing.T) seededTemplate {
 	t.Helper()
-	return seededTemplateOf(t, "the embedded set", migrationFiles)
+	return seededTemplateOf(t, "the embedded set", migrationFiles, embeddedSeededTemplate)
 }
 
 // TestAddedMigrationsPassTheRuleOverTheChangeBase holds the migrations the run's head adds to its
 // change base to addedRule, over a copy of the change base's seeded template: the base and the head
 // are those TestTheAddedAndMergedMigrationsAgreeInBothOrders compares (applyOrderSets). A head
-// that adds no migration passes at once. The log gives the time of the base's migration, of the
-// seed and of the rule's reads apart.
+// that adds no migration passes at once. The log gives the time of the template's build, of the
+// added migrations and of the rule's reads apart.
 func TestAddedMigrationsPassTheRuleOverTheChangeBase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -339,7 +246,7 @@ func TestAddedMigrationsPassTheRuleOverTheChangeBase(t *testing.T) {
 	template := seededChangeBaseTemplate(t)
 	store := openCountingCopy(t, adminDatabaseURL(t), template.name)
 	run := runAdded(t, ctx, store, headMigrations)
-	t.Logf("added migrations: the base's migration took %v, the seed %v, the added migrations %v, of which the rule's catalog reads %v", template.migrated, template.seeded, run.apply, run.reads)
+	t.Logf("added migrations: the added migrations took %v, of which the rule's catalog reads %v", run.apply, run.reads)
 	for _, refusal := range run.refusals {
 		t.Error(refusal)
 	}
