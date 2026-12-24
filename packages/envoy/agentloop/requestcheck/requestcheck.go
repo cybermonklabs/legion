@@ -318,6 +318,14 @@ func OpenAIChatCompletions(data []byte) error {
 	}
 	var state pairs
 	for i, p := range req.Messages {
+		switch p.Role {
+		case "developer", "system", "user", "assistant", "tool":
+		default:
+			return fmt.Errorf("messages[%d]: invalid role %q", i, p.Role)
+		}
+		if p.Type == "reasoning" || p.Type == "thinking" || p.Type == "redacted_thinking" {
+			return fmt.Errorf("messages[%d]: Chat Completions does not accept reasoning items", i)
+		}
 		if len(state.pending) != 0 && p.Role != "tool" {
 			return fmt.Errorf("messages[%d]: missing tool results", i)
 		}
@@ -327,7 +335,7 @@ func OpenAIChatCompletions(data []byte) error {
 			}
 			// The tool may return an empty result string, not an empty structured text block.
 			if len(p.Content) != 0 && p.Content[0] == '"' {
-				continue
+				p.Content = nil
 			}
 		}
 		for _, c := range p.ToolCalls {

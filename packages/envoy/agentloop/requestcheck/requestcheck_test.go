@@ -43,3 +43,14 @@ func TestProviderHistoryChecks(t *testing.T) {
 		t.Fatalf("trailing reasoning: %v", err)
 	}
 }
+
+func TestChatRejectsTopLevelReasoning(t *testing.T) {
+	for _, body := range []string{
+		`{"messages":[{"role":"reasoning","encrypted_content":"x"}]}`,
+		`{"messages":[{"role":"assistant","type":"reasoning","encrypted_content":"x"}]}`,
+	} {
+		if err := OpenAIChatCompletions([]byte(body)); err == nil {
+			t.Fatalf("Chat Completions accepted a Responses reasoning item: %s", body)
+		}
+	}
+}
