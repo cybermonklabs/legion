@@ -1320,7 +1320,7 @@ _LAYOUT_DATA = _BUILT_DATA + [
     ":e2e_harness_data",
 ] + E2E_LAYOUT_SPECS
 
-_LAYOUT_SHARDS = 8
+_LAYOUT_SHARDS = 16
 
 [
     bun_script_test(

@@ -47,9 +47,9 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 const DEEP_NAMES: readonly string[] = DEEP_DOCUMENTS.map(({ name }) => name);
 const SHALLOW = pmdocFixtures.filter(({ name }) => !DEEP_NAMES.includes(name));
 
-const PARTS = 48;
+const PARTS = 96;
 
-const LANES = 4;
+const LANES = 2;
 
 const SEEDED_AT_ONCE = 12;
 

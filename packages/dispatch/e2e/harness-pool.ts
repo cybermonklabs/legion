@@ -308,8 +308,9 @@ function clearRunDir(keepLogs: boolean): void {
     keepLogs &&
     (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
       stacks.some((stack) => stack.logDir !== undefined));
+  const entries = keep ? entriesOf(root) : [];
   const removed = keep
-    ? readdirSync(root).flatMap((entry) => [
+    ? (entries ?? []).flatMap((entry) => [
         join(root, entry, "pgdata"),
         join(root, entry, "nats-store"),
       ])
@@ -322,7 +323,16 @@ function clearRunDir(keepLogs: boolean): void {
     }
   }
   stopReaping(directoryKey(root));
-  if (keep) console.error(`${named}: the stacks' logs are in ${root}`);
+  if (keep && entries !== undefined) console.error(`${named}: the stacks' logs are in ${root}`);
+}
+
+function entriesOf(root: string): string[] | undefined {
+  try {
+    return readdirSync(root);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
 function reapRunDir(root: string, count: number): void {
