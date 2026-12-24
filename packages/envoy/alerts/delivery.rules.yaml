@@ -6,7 +6,7 @@
 rules:
   - name: envoy_registration_refused
     summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
-    expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > ${count}
+    expr: sum by (cause) (increase(envoy_unserved_control_total[10m])) > ${count}
     for: 0s
     params:
       count:
