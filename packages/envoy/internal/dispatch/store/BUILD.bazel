@@ -10,6 +10,33 @@ ISOLATED = {
 # keep
 ADDED_MIGRATIONS = "^TestAddedMigrations"
 
+# keep
+ADDED_MIGRATIONS_PARTS = {
+    "added_migrations_embedded_test": [
+        "TestAddedMigrationsLeaveEachOwedBuildBuildable",
+        "TestAddedMigrationsOfTheChangeKeepOffTheOwedIndexes",
+        "TestAddedMigrationsPassTheRuleOverTheChangeBase",
+    ],
+    "added_migrations_later_test": [
+        "TestAddedMigrationsAlterTableSpellingOfAlterIndex",
+        "TestAddedMigrationsBeginAtomicBodysOnConflictReliesOnTheMarkedKey",
+        "TestAddedMigrationsCallOfAnOverloadAQuotedTypeNameLeavesStandingReliesOnTheMarkedKey",
+        "TestAddedMigrationsCallOfAnOverloadATypeCopyDefinedBeforeItsColumnChangedReliesOnTheMarkedKey",
+        "TestAddedMigrationsCallOfTheIntegerOverloadBesideAPublicInt4ReliesOnTheMarkedKey",
+        "TestAddedMigrationsCallOfTheOverloadOfARenamedTypeReliesOnTheMarkedKey",
+        "TestAddedMigrationsDropOfAKeyColumnByACascadeOfItsType",
+        "TestAddedMigrationsForeignKeyWithNoColumnListReliesOnTheMarkedKey",
+        "TestAddedMigrationsListedBodysTemplateHidesNoRelianceOnAMarkedUniqueBuild",
+        "TestAddedMigrationsOnConflictInEveryQueryShapeReliesOnTheMarkedKey",
+        "TestAddedMigrationsOnConflictOnAConstraintOfTheMarkedKey",
+        "TestAddedMigrationsRelianceThroughANameAListedRenameMade",
+        "TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey",
+        "TestAddedMigrationsRenameOrDropOfAnInheritedKeyColumnThroughItsParent",
+        "TestAddedMigrationsRenameOrDropThenMakeTheNameAgain",
+        "TestAddedMigrationsTriggerFunctionsOnConflictReliesOnTheMarkedKey",
+    ],
+}
+
 go_library(
     name = "store",
     srcs = glob(
@@ -157,9 +184,27 @@ go_test_part(
     args = [
         "-test.run",
         ADDED_MIGRATIONS,
+        "-test.skip",
+        anchored([test for tests in ADDED_MIGRATIONS_PARTS.values() for test in tests]),
     ],
     deadline = 60,
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+    )
+    for name, tests in ADDED_MIGRATIONS_PARTS.items()
+]
 
 # keep
 [

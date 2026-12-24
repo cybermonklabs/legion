@@ -68,6 +68,8 @@ type pieceCheck struct {
 	rewrites  []rewriteCheck
 }
 
+func (c *pieceCheck) judgesEffect() bool { return !c.refused && !c.waived }
+
 type rewriteCheck struct {
 	table   int64
 	form    string
@@ -98,8 +100,7 @@ type ruleSnapshot struct {
 	tied     map[string]string
 }
 
-// tiedOn reads the ties once, so it is called only while the catalog stands as the snapshot read
-// it: before the statement for the snapshot of before, after it for the snapshot of after.
+// tiedOn reads the live catalog, so call it only while the catalog stands as s was read.
 func (s *ruleSnapshot) tiedOn(ctx context.Context, q pgmigrate.Querier) (map[string]string, error) {
 	if s.tied == nil {
 		tied, err := readTied(ctx, q)
@@ -233,8 +234,6 @@ func (r *addedRule) before(ctx context.Context, q pgmigrate.Querier, m pgmigrate
 		}
 	}
 	check.waived = check.waived || lifted
-	// ExecEach runs nothing on the migration's transaction between one piece's after and the next
-	// piece's before, so the catalog the last piece left is the one this piece starts from.
 	if left != nil && left.version == m.Version && left.piece == piece-1 {
 		check.before = *left.snapshot
 	} else {
@@ -255,7 +254,7 @@ func (r *addedRule) before(ctx context.Context, q pgmigrate.Querier, m pgmigrate
 			check.refused = true
 		}
 	}
-	if !check.refused && !check.waived {
+	if check.judgesEffect() {
 		if _, err := check.before.tiedOn(ctx, q); err != nil {
 			return err
 		}
@@ -313,7 +312,7 @@ func (r *addedRule) after(ctx context.Context, q pgmigrate.Querier, m pgmigrate.
 		r.refusals = append(r.refusals, refusal)
 		return nil
 	}
-	if check.waived {
+	if !check.judgesEffect() {
 		return nil
 	}
 	refusal, err := r.judgeEffect(ctx, q, check, now, &snapshot, reach)

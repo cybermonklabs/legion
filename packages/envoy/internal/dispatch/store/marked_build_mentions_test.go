@@ -171,11 +171,9 @@ func baselineRows(t *testing.T, rule func(set []pgmigrate.Migration) []string, w
 	covered := []string{"create table ib_t (a int)", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists ib_t_a on ib_t (a)"}
 	const drop = "drop index if exists ib_t_a"
 	t.Run("takes a baseline's text", func(t *testing.T) {
-		t.Parallel()
 		checkRefusals(t, rule(setWithBaseline(t, covered, drop)), 3, nil, words)
 	})
 	t.Run("refuses an alter index of an index a baseline's text drops", func(t *testing.T) {
-		t.Parallel()
 		set := setWithBaseline(t, covered, drop, "alter index ib_t_a set (fillfactor = 90)")
 		checkRefusals(t, rule(set), 4, []wantRefusal{atLine(4, 1, "public.ib_t_a")}, words)
 	})
@@ -255,13 +253,11 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 	}
 	for _, row := range laterRuleRows() {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			got := laterRuleVerdict(embedded.with(addedMigrations(t, row.files...)), row.retired, row.noLongerOwed)
 			checkRefusals(t, got, len(row.files), row.want, row.words)
 		})
 	}
 	t.Run("reads no baseline", func(t *testing.T) {
-		t.Parallel()
 		baselineRows(t, func(set []pgmigrate.Migration) []string { return laterRuleVerdict(readLaterMigrations(set), nil, nil) }, saysWritten)
 	})
 }
@@ -279,9 +275,12 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 // reads it, and a migration that fails where the owed indexes are absent is refused.
 func TestAddedMigrationsLeaveEachOwedBuildBuildable(t *testing.T) {
 	t.Parallel()
-	if got := laterRefusals(t, laterCase{onEmbedded: true}); len(got) != 0 {
-		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
-	}
+	t.Run("the embedded set alone", func(t *testing.T) {
+		t.Parallel()
+		if got := laterRefusals(t, laterCase{onEmbedded: true}); len(got) != 0 {
+			t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
+		}
+	})
 	listed := []string{graphEdgeIndex}
 	owedOn := []string{"graph_tuples"}
 	embeddedFiles := func(sql ...string) laterCase { return laterCase{files: sql, onEmbedded: true, owedOn: owedOn} }
@@ -827,26 +826,21 @@ func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 	const words = "the listing ships in a release of its own first"
 	for _, row := range releaseOrderRows() {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			withAdded := embedded.with(addedMigrations(t, row.files...))
 			t.Run("refused where the released list leaves it out", func(t *testing.T) {
-				t.Parallel()
 				got := withAdded.refusals(row.retired, nil)
 				checkRefusals(t, got, len(row.files), []wantRefusal{row.want}, words)
 			})
 			t.Run("taken where the released list holds it", func(t *testing.T) {
-				t.Parallel()
 				got := withAdded.refusals(row.retired, []string{row.index})
 				checkRefusals(t, got, len(row.files), nil, words)
 			})
 		})
 	}
 	t.Run("reads no baseline", func(t *testing.T) {
-		t.Parallel()
 		baselineRows(t, func(set []pgmigrate.Migration) []string { return ReleaseOrderRefusals(set, nil, nil) }, words)
 	})
 	t.Run("judges only the builds owed before each migration", func(t *testing.T) {
-		t.Parallel()
 		set := loadFiles(t, "create table ib_t (a int)", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists ib_t_a on ib_t (a)",
 			"drop index if exists ib_t_a", "alter table ib_t rename to ib_t_old")
 		got := ReleaseOrderRefusals(set, nil, nil)
