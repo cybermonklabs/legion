@@ -12,40 +12,31 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Run is one check run at a head, as GitHub's listing gives it (the results read) or the
-// listener's CI record keeps it (the settler).
+// Run is one check run at a head, as a CI record keeps it: the listener's in legacy serving mode,
+// Dispatch's in event mode (cievents.SelectionInput).
 type Run struct {
-	ID int64
-	// Name is the check run's name, matched to an asked name exactly.
-	Name string
-	// AppID is the GitHub App that created the run, 0 where GitHub named none; AppSlug is that
-	// App's slug, "" where the caller does not know it. A detail names an App by both.
-	AppID   int64
-	AppSlug string
-	// SuiteID is the run's check suite, 0 where it is not known.
-	SuiteID int64
-	// Status and Conclusion are GitHub's: a run has completed where Status is "completed" and
-	// Conclusion is one, as the results read takes it (cievidence.Conclusion.Class is not
-	// ClassNotCompleted).
-	Status     string
-	Conclusion string
-	// StartedAt and CompletedAt are zero where the run has none.
+	ID          int64
+	Name        string
+	AppID       int64
+	AppSlug     string
+	SuiteID     int64
+	Status      string
+	Conclusion  string
 	StartedAt   time.Time
 	CompletedAt time.Time
 	URL         string
 }
 
-// SuiteState is what the listener's CI record holds of a GitHub Actions check suite.
+// SuiteState is what the record holds of a GitHub Actions check suite.
 type SuiteState int
 
 const (
-	// SuiteMissing is a suite the record holds no facts of, and that no listing of the head's
-	// workflow runs has run for: a whole read of the head can fill it. A suite absent from
-	// Head.Suites is missing.
+	// SuiteMissing is a suite the record holds no facts of. A suite absent from Head.Suites is
+	// missing.
 	SuiteMissing SuiteState = iota
 	// SuiteKnown is a suite whose facts the record holds.
 	SuiteKnown
-	// SuiteListed is a suite that the reconcile's listing of the head's workflow runs did not
+	// SuiteListed is a suite that the CI reconcile's listing of the head's workflow runs did not
 	// give: a later delivery can fill it, and no whole read is asked again for it.
 	SuiteListed
 )
@@ -69,23 +60,14 @@ type Suite struct {
 
 // Head is what Select reads at one head.
 type Head struct {
-	// Map is the version of the CI checks map that the head row of the head's repository names.
-	Map Map
-	// Runs are the head's check runs of each asked name and of each name the map maps one to
-	// (Map.RunNames), of every App and suite, in any order.
-	Runs []Run
-	// Suites are the facts of the GitHub Actions suites of Runs, by suite id.
-	Suites map[int64]Suite
-	// OpenCurrent says the head is the current head of an open pull request: every GitHub Actions
-	// suite of an asked name is then needed. At any other head, only a suite whose facts can
-	// change the answer is needed.
+	Map         Map
+	Runs        []Run
+	Suites      map[int64]Suite
 	OpenCurrent bool
-	// RunsWhole says Runs holds every run of the head. Where it is false, every name reads unread.
-	RunsWhole bool
-	// Repo names the head's repository, and Place the head (the commit, and the pull request whose
-	// head it is), in the words of a detail.
-	Repo  string
-	Place string
+	RunsWhole   bool
+	Unread      func(name string, app int64) (reason string, touched bool)
+	Repo        string
+	Place       string
 }
 
 // The cases of an Answer that no run decides. CaseReadFailed is the state unread; every other
@@ -99,32 +81,14 @@ const (
 
 // Answer is how Select decides one asked name at a head.
 type Answer struct {
-	// Case is "" where Runs decide, else one of the cases above, and Detail says why.
-	Case string
-	// Detail is the `ci` detail of a case, and of a decision through the map (Mapped); "" where
-	// one run of the name decides, which the caller words from that run.
-	Detail string
-	// Runs decide where Case is "": the one run of the name, which can be a run not yet
-	// completed or a skipped run; or, through the map, the deciding run of each mapped name that
-	// has completed, in the file's order.
-	Runs []Run
-	// Conclusion decides where Case is "": the one run's, "" while it has not completed; through
-	// the map, the first fail's in the file's order, else the first that proves nothing, else
-	// success.
-	Conclusion string
-	// Mapped says the name resolved through the map (R3's rule 2).
-	Mapped bool
-	// Missing are the needed suites that are SuiteMissing, sorted: a whole read of a current head
-	// can fill them.
-	Missing []int64
-	// AttemptsUnrecorded says an ambiguous answer stands because the record holds no attempt for a
-	// run of the suite that decides (R7's rule 4), as for a suite whose earlier attempts ended
-	// before the record kept them: no whole read gives them, and a new head decides.
+	Case               string
+	Detail             string
+	Runs               []Run
+	Conclusion         string
+	Mapped             bool
 	AttemptsUnrecorded bool
-	// CIOKProvesNothing says an absent answer stands because the head holds runs of a name of
-	// ci-ok's by its App and none of them proves a check (contracts.CIOKRunProves), not because the
-	// head holds no run of the name that counts.
-	CIOKProvesNothing bool
+	Missing            []int64
+	CIOKProvesNothing  bool
 }
 
 // RunNames is each name whose runs Select reads for names: each of them, and each name the map
@@ -140,8 +104,7 @@ func (m Map) RunNames(names []string) map[string]struct{} {
 	return runNames
 }
 
-// Select decides each of names at head, by name. A head whose check runs GitHub could not be read
-// for (github_unreadable) is the caller's: it calls Select for no such head.
+// Select decides each of names at head, by name.
 func Select(head Head, names []string) map[string]Answer {
 	s := selection{head: head, runs: make(map[string][]Run)}
 	for _, run := range head.Runs {
@@ -161,23 +124,15 @@ func Select(head Head, names []string) map[string]Answer {
 
 type selection struct {
 	head Head
-	// runs are head's runs of each name, by id.
 	runs map[string][]Run
 }
 
-// choice is how the runs of one name decide it, the map aside.
 type choice struct {
-	answer Answer
-	// held says the head holds a run of the name that the App, workflow and event rules keep, a
-	// skipped one included, or one whose facts they lack: the name's own runs then decide, and
-	// the map is not read for it (R3's rule 1).
-	held bool
-	// dropped says the head holds runs of the name by its App that the workflow or event rule
-	// dropped, every one of them.
+	answer  Answer
+	held    bool
 	dropped bool
-	// app is the App whose runs count for the name, and others the runs of it by any other App.
-	app    int64
-	others []Run
+	app     int64
+	others  []Run
 }
 
 func (s *selection) answer(name string) Answer {
@@ -193,11 +148,13 @@ func (s *selection) answer(name string) Answer {
 	return own.answer
 }
 
-// choose applies the rules to the runs of name: its App's (R2), then for a name of ci-ok's the end
-// of its evidence (contracts.CIOKRunProves), then the map's workflow for it or the events GitHub
-// counts for a pull request (R7's rules 2 and 3), then decide.
 func (s *selection) choose(name string) choice {
 	app := s.head.Map.AppOf(name)
+	if s.head.Unread != nil {
+		if reason, touched := s.head.Unread(name, app); touched {
+			return choice{answer: Answer{Case: CaseReadFailed, Detail: s.gapDetail(name, reason)}, held: true, app: app}
+		}
+	}
 	var kept, others []Run
 	for _, run := range s.runs[name] {
 		if run.AppID == app {
@@ -210,10 +167,6 @@ func (s *selection) choose(name string) choice {
 		return choice{answer: Answer{Case: CaseAbsent, Detail: s.noRunDetail(name, app, others)}, app: app, others: others}
 	}
 	if contracts.NamesCIOK(name) {
-		// From contracts.CIOKEvidenceEnd a run of ci-ok's proves no check, since a check names the
-		// job or the test target that proves it and ci-ok, which judges every job of its run, names
-		// neither; so only a run of ci-ok's that started before it counts, whatever later run of the
-		// name the head holds, and with none, the newest run reads as no run.
 		proving := slices.DeleteFunc(slices.Clone(kept), func(run Run) bool { return !contracts.CIOKRunProves(run.StartedAt) })
 		if len(proving) == 0 {
 			return choice{answer: Answer{Case: CaseAbsent, Detail: s.ciOKProvesNothingDetail(kept[len(kept)-1]), CIOKProvesNothing: true}, held: true, app: app, others: others}
@@ -243,8 +196,6 @@ func (s *selection) choose(name string) choice {
 		case known && !contracts.CountedWorkflowEvent(suite.Event):
 			dropped = append(dropped, run)
 		default:
-			// Another App's run, and a run whose suite's event is not known, count, as GitHub
-			// counts them for a pull request.
 			counted = append(counted, run)
 		}
 	}
@@ -257,12 +208,6 @@ func (s *selection) choose(name string) choice {
 	return choice{answer: s.decide(name, counted), held: true, app: app, others: others}
 }
 
-// unknownNeeded is each suite of kept, the runs of name by its App, whose facts Select needs and
-// the record does not hold, sorted. At an open pull request's current head every GitHub Actions
-// suite of the name is needed, since its event says whether its runs count. At any other head,
-// where no listing comes, only a suite whose facts can change the answer is: each suite of a name
-// whose runs stand in two or more suites or that the map names a workflow for, and a suite whose
-// runs that are not skipped did not all conclude alike, which its attempts may decide.
 func (s *selection) unknownNeeded(name string, kept []Run) []int64 {
 	var suites, actions []int64
 	for _, run := range kept {
@@ -287,7 +232,6 @@ func (s *selection) unknownNeeded(name string, kept []Run) []int64 {
 	return unknown
 }
 
-// decide is the answer of counted, the runs of name that count, by id: R7's rules 4 to 7.
 func (s *selection) decide(name string, counted []Run) Answer {
 	var ran []Run
 	bySuite := map[int64][]Run{}
@@ -301,7 +245,6 @@ func (s *selection) decide(name string, counted []Run) Answer {
 	counting := withoutSkipped(ran)
 	switch {
 	case len(counting) == 0:
-		// Every run was skipped, so the check has no result, as the newest run says.
 		return decided(ran[len(ran)-1])
 	case len(counting) == 1:
 		return decided(counting[0])
@@ -320,13 +263,9 @@ func (s *selection) decide(name string, counted []Run) Answer {
 	case len(files) > 1:
 		return Answer{Case: CaseAmbiguous, Detail: s.filesDetail(name, counting, len(files))}
 	}
-	// A suite of another App has no workflow run, so rule 5's two readings are of GitHub Actions'
-	// suites alone: another App's suites are decided by the name's latest counting run.
 	if latest := counting[len(counting)-1]; latest.AppID != GitHubActionsAppID {
 		return decided(latest)
 	}
-	// Rule 5 reads two suites: the newest, whose runs GitHub's required check reads, and the suite
-	// of the latest run, a copy included, which a reader of the head's runs sees last.
 	newest := slices.MaxFunc(counting, func(a, b Run) int { return cmp.Compare(a.SuiteID, b.SuiteID) })
 	latest := slices.MaxFunc(withoutSkipped(counted), byID)
 	byLatest := s.suiteOutcome(name, bySuite[latest.SuiteID])
@@ -334,8 +273,6 @@ func (s *selection) decide(name string, counted []Run) Answer {
 		return byLatest
 	}
 	byNewest := s.suiteOutcome(name, bySuite[newest.SuiteID])
-	// A reading that decided carries its run's conclusion and an ambiguous one carries none, so a
-	// decided byLatest whose conclusion byNewest shares means both decided alike.
 	if byLatest.Case == "" && byLatest.Conclusion == byNewest.Conclusion {
 		return byLatest
 	}
@@ -343,10 +280,6 @@ func (s *selection) decide(name string, counted []Run) Answer {
 		AttemptsUnrecorded: byNewest.AttemptsUnrecorded || byLatest.AttemptsUnrecorded}
 }
 
-// readingsDetail is the ambiguous detail of name where the newest suite of its workflow, newest's,
-// and the suite of its latest run, latest's, give no one outcome: it names each suite, in a sentence
-// of its own, with its workflow run and the run it gives, or its own ambiguity, whose detail carries
-// its recovery. Where both decided, the two outcomes' recovery follows.
 func (s *selection) readingsDetail(name string, newest Run, byNewest Answer, latest Run, byLatest Answer) string {
 	reading := func(of Run, answer Answer) string {
 		where := fmt.Sprintf("check suite %d", of.SuiteID)
@@ -371,9 +304,6 @@ func (s *selection) readingsDetail(name string, newest Run, byNewest Answer, lat
 		name, s.head.Place, s.workflowWords(latest), outcome, reading(newest, byNewest), reading(latest, byLatest), recovery)
 }
 
-// suiteOutcome is the outcome of one GitHub Actions suite whose runs of name, copies left out and
-// every counting one completed, are ran, by id (R7's rule 4); decide reads another App's runs by
-// their latest.
 func (s *selection) suiteOutcome(name string, ran []Run) Answer {
 	counting := withoutSkipped(ran)
 	latest := counting[len(counting)-1]
@@ -394,7 +324,6 @@ func (s *selection) suiteOutcome(name string, ran []Run) Answer {
 			continue
 		}
 		held[numbers[index]]++
-		// A skipped run counts here: two jobs of one name, one skipped by its `if`, are two jobs.
 		twoJobs = twoJobs || held[numbers[index]] > 1
 		if !skipped(run) && numbers[index] > newestAttempt {
 			newest, newestAttempt = run, numbers[index]
@@ -406,9 +335,6 @@ func (s *selection) suiteOutcome(name string, ran []Run) Answer {
 	return Answer{Case: CaseAmbiguous, Detail: s.suiteDetail(name, suite, ran, numbers, unplaced), AttemptsUnrecorded: unplaced}
 }
 
-// recordedAttempts is attempts by number where they run from 1 without a gap, each with a start,
-// and nil otherwise: a run of an attempt the record lacks would fall in the window of another, and
-// a re-run there could hide the fail of another job.
 func recordedAttempts(attempts []Attempt) []Attempt {
 	sorted := slices.SortedFunc(slices.Values(attempts), func(a, b Attempt) int { return a.Number - b.Number })
 	for index, attempt := range sorted {
@@ -419,9 +345,6 @@ func recordedAttempts(attempts []Attempt) []Attempt {
 	return sorted
 }
 
-// attemptOf is the number of the attempt run belongs to: the one whose start it is at or after,
-// and before the next one's, since GitHub starts a re-run only once the run before it completed.
-// It is 0 where run has no start or starts before every attempt, or where attempts is nil.
 func attemptOf(run Run, attempts []Attempt) int {
 	if run.StartedAt.IsZero() {
 		return 0
@@ -435,8 +358,6 @@ func attemptOf(run Run, attempts []Attempt) int {
 	return 0
 }
 
-// throughMap decides name, which own's runs do not decide, by the names the map maps it to, in the
-// file's order (R3's rule 2).
 func (s *selection) throughMap(name string, own choice, mapped []string) Answer {
 	answer := Answer{Mapped: true}
 	states := make([]string, len(mapped))
@@ -517,7 +438,6 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer 
 	return answer
 }
 
-// mappedState is how a mapped detail names name, a mapped name, and what its runs gave it.
 func mappedState(name string, sub choice) string {
 	switch sub.answer.Case {
 	case CaseAmbiguous:
@@ -560,8 +480,6 @@ func (s *selection) ciOKProvesNothingDetail(run Run) string {
 		run.Name, s.head.Place, run.StartedAt.UTC().Format(time.RFC3339), end)
 }
 
-// droppedDetail is the absent detail of name where the map's workflow or the counted events drop
-// each of dropped, its App's runs, and others are its runs by another App, which R2 left out.
 func (s *selection) droppedDetail(name, workflow string, named bool, dropped, others []Run) string {
 	items := make([]string, len(dropped))
 	for index, run := range dropped {
@@ -589,6 +507,11 @@ func (s *selection) droppedDetail(name, workflow string, named bool, dropped, ot
 	return detail
 }
 
+func (s *selection) gapDetail(name, reason string) string {
+	return fmt.Sprintf("Dispatch's CI record of %s does not hold every fact of the runs named %s: %s. It reads unread until a GitHub delivery, a repair or the backfill fills it.",
+		s.head.Place, name, reason)
+}
+
 func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64) string {
 	var missing, listed []string
 	for _, suite := range unknown {
@@ -614,7 +537,7 @@ func (s *selection) unknownSuitesDetail(name string, kept []Run, unknown []int64
 	}
 	var parts []string
 	if len(missing) > 0 {
-		parts = append(parts, "the listener's CI record holds no facts of "+joinAnd(missing))
+		parts = append(parts, "the CI record holds no facts of "+joinAnd(missing))
 	}
 	if len(listed) > 0 {
 		parts = append(parts, "the CI reconcile's listing of the head's workflow runs did not give "+joinAnd(listed))
@@ -674,8 +597,6 @@ func (s *selection) suiteDetail(name string, suite Suite, ran []Run, numbers []i
 		name, s.head.Place, suite.Path, suite.WorkflowRunID, joinAnd(items), recovery)
 }
 
-// factsOf is the facts of run's suite, and whether the record holds them: only a GitHub Actions
-// suite has a workflow run.
 func (s *selection) factsOf(run Run) (Suite, bool) {
 	if run.AppID != GitHubActionsAppID {
 		return Suite{}, false
@@ -684,9 +605,6 @@ func (s *selection) factsOf(run Run) (Suite, bool) {
 	return suite, suite.State == SuiteKnown
 }
 
-// fileOf is the workflow file of run's suite, as rule 5 tells suites apart. Every suite of another
-// App is that App's, which has no workflow: its latest run decides, as GitHub's required check
-// reads it. A suite whose workflow is not known counts as a file of its own.
 func (s *selection) fileOf(run Run) string {
 	if run.AppID != GitHubActionsAppID {
 		return "app " + strconv.FormatInt(run.AppID, 10)
@@ -707,7 +625,6 @@ func (s *selection) workflowWords(run Run) string {
 	return "of a workflow not known"
 }
 
-// suitesOf is runs, by id, in a group for each suite, in the order of each suite's first run.
 func suitesOf(runs []Run) [][]Run {
 	var suites [][]Run
 	index := map[int64]int{}
@@ -723,13 +640,6 @@ func suitesOf(runs []Run) [][]Run {
 	return suites
 }
 
-// withoutCopies is suite, the runs of one name in one suite by id, less GitHub's copies: a partial
-// re-run copies each job it does not run into its attempt, with the run's start, end and
-// conclusion. c runs that share those, whose start falls in attempt s of attempts (the suite's
-// recorded attempts, recordedAttempts), are one job's run and its copies only where no other run
-// of the name, skipped or not, starts in attempts s+1 to s+c-1: a job that later re-runs leave
-// alone has exactly one such run in each attempt from s on. Otherwise two jobs of the name share
-// them, and none is dropped, so the rules for two runs in one attempt decide.
 func withoutCopies(suite []Run, attempts []Attempt) []Run {
 	type shared struct {
 		start, end int64
@@ -781,7 +691,6 @@ func withoutSkipped(runs []Run) []Run {
 	return counting
 }
 
-// concludedAlike says whether runs, at most one, or each completed with one conclusion.
 func concludedAlike(runs []Run) bool {
 	for _, run := range runs {
 		if len(runs) > 1 && (!completed(run) || run.Conclusion != runs[0].Conclusion) {
@@ -803,14 +712,12 @@ func completed(run Run) bool {
 	return run.Status == "completed" && cievidence.Conclusion(run.Conclusion).Class() != cievidence.ClassNotCompleted
 }
 
-// skipped says whether run ran nothing: it completed skipped.
 func skipped(run Run) bool {
 	return completed(run) && cievidence.Conclusion(run.Conclusion).RanNothing()
 }
 
 func byID(a, b Run) int { return cmp.Compare(a.ID, b.ID) }
 
-// appNames names the App of each of runs once, in the order of their first runs.
 func appNames(runs []Run) string {
 	var ids []int64
 	var names []string
@@ -830,7 +737,6 @@ func appName(run Run) string {
 	return fmt.Sprintf("App %d (%s)", run.AppID, run.AppSlug)
 }
 
-// joinAnd lists items as a sentence does: "a", "a and b", "a, b and c".
 func joinAnd(items []string) string {
 	if len(items) == 1 {
 		return items[0]

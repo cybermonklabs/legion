@@ -75,8 +75,8 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
+			fake := standingFake()
+			s := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			build := recordRunsCheck("build", 50, "completed", "success", at+"1:00Z")
 			build.AppID = appsActions
 			recordAll(t, s, append([]contracts.CIObservation{build}, row.first...)...)
@@ -84,7 +84,7 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 			fake.Advance(time.Second)
 			recordAll(t, s, row.then)
 			st, written := recordRunsStored(t, s)
-			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted || st.SettledHash != "" ||
+			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted ||
 				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
 				t.Fatalf("run %d of App %s did not change the record as a change does: before %+v, after %+v", row.then.CheckRunID, row.then.AppID, settled, st)
 			}
@@ -102,14 +102,16 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 			}
 
 			recordAll(t, s, appsRun(90, appsActions, "completed", "failure", at+"2:00Z"))
-			older, olderRevision := recordRunsStored(t, s)
-			if older.Hash() != st.Hash() || older.Generation != st.Generation || !slices.Equal(SummaryOf(older).CheckRuns, wantRuns) ||
-				!slices.ContainsFunc(older.Runs[appsCIOK], func(run Check) bool { return run.CheckRunID == 90 }) {
-				t.Fatalf("an older run 90 of Actions' changed what the settlement reads, or is not among the name's other runs: before %+v, after %+v", st, older)
+			archived, archiveRevision := recordRunsStored(t, s)
+			if archiveRevision <= written || archived.Hash() != st.Hash() || archived.Generation != st.Generation ||
+				archived.LastEventAt != st.LastEventAt || !slices.Equal(SummaryOf(archived).CheckRuns, wantRuns) ||
+				!slices.Equal(settledRunsByApp(t, archived), wantByApp) ||
+				!slices.ContainsFunc(archived.Runs[appsCIOK], func(run Check) bool { return run.CheckRunID == 90 }) {
+				t.Fatalf("archiving App %s's older run 90 changed its published evidence, or left it out of the name's other runs: before %+v, after %+v", appsActions, st, archived)
 			}
 			recordAll(t, s, row.then)
-			if _, again := recordRunsStored(t, s); again != olderRevision {
-				t.Fatalf("run %d delivered again moved the record's revision from %d to %d", row.then.CheckRunID, olderRevision, again)
+			if _, again := recordRunsStored(t, s); again != archiveRevision {
+				t.Fatalf("redelivering run %d moved the record's revision from %d to %d", row.then.CheckRunID, archiveRevision, again)
 			}
 		})
 	}
@@ -142,6 +144,8 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 		t.Fatalf("decode the record: %v", err)
 	}
 	delete(wire, "checks_by_app")
+	delete(wire, "runs")
+	delete(wire, "runs_whole")
 	raw, err := json.Marshal(wire)
 	if err != nil {
 		t.Fatalf("encode the record: %v", err)
@@ -185,7 +189,7 @@ func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
+			fake := standingFake()
 			s := openStore(t, conn, WithClock(stampsOn(t, fake)), row.option)
 			own := func(status, conclusion, observedAt string) contracts.CIObservation {
 				run := recordRunsCheck(row.name, 300, status, conclusion, observedAt)
@@ -301,23 +305,23 @@ func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
 	}
 }
 
-func TestAReadWithoutAnAppCompletesAKnownSecondaryRun(t *testing.T) {
+// A later observation of a run that names no App, of a run the record keeps beside the name's own
+// run (State.ChecksByApp), completes that run under the App it was kept for, and leaves the name's
+// own run, another App's newer one, in its place.
+func TestAWriteWithoutAnAppCompletesAKnownSecondaryRun(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
-	writer := dispatchWriter(t, conn)
 	const namedApp = "98765"
 	run := appsRun(100, namedApp, "in_progress", "", "2026-12-20T00:03:00Z")
 	recordAll(t, s, run, appsRun(200, appsOther, "completed", "failure", "2026-12-20T00:05:00Z"))
 	run.AppID, run.Status, run.Conclusion, run.ObservedAt = "", "completed", "success", "2026-12-20T00:06:00Z"
-	if _, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil {
-		t.Fatal(err)
-	}
+	recordAll(t, s, run)
 	st, _ := recordRunsStored(t, s)
 	if got := st.ChecksByApp[appsCIOK][namedApp]; got.CheckRunID != 100 || got.Status != "completed" || got.Conclusion != "success" {
-		t.Fatalf("the verify read left App %s's run %+v, want run 100 completed with success", namedApp, got)
+		t.Fatalf("the write without an App left App %s's run %+v, want run 100 completed with success", namedApp, got)
 	}
 	if got := st.Checks[appsCIOK]; got.CheckRunID != 200 || got.AppID != appsOther {
-		t.Fatalf("the verify read replaced the other App's newer run: %+v", got)
+		t.Fatalf("the write without an App replaced the other App's newer run: %+v", got)
 	}
 }

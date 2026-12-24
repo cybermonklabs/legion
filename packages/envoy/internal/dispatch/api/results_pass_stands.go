@@ -97,8 +97,6 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	reason := ""
 	for head, ci := range compared.ci {
 		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
-			// A read that failed decides over a run the record could not decide, whichever head
-			// comes first.
 			if reason = unreadReason(ci); reason == model.PassStandsReasonReadFailed {
 				break
 			}
@@ -115,11 +113,6 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	return stands
 }
 
-// passStandsReasonRecordUndecided is why a check is unknown at a commit where the merge gate's read
-// of the listener's record there (readCIRecordsAt) could not decide it: unread, as a failed read
-// is, so no pass there stands and a run in another repository at that commit can still fail it,
-// but no read failed, so the gate keeps the results read (gateResultsOf). Only the gate's read at
-// a commit answers it, so no route serves this reason.
 const passStandsReasonRecordUndecided = "record_undecided"
 
 func unreadReason(ci *model.CheckCI) string {

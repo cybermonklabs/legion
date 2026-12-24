@@ -21,10 +21,8 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	writeHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", issue.Key)
-	github.set("acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "success"))
-	github.deliver(t, "acme/widgets", 70, ciEachHeadH1)
-	github.set("acme/widgets", ciEachHeadH2, completedRun(82, "lint", "success"))
-	github.deliver(t, "acme/widgets", 71, ciEachHeadH2)
+	github.deliver(t, "acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", ciEachHeadH2, completedRun(82, "lint", "success"))
 
 	atNewest := checkOf(t, readResults(t, handler, issue.Key), "c1").CI
 	want := &model.CheckCI{
@@ -54,7 +52,7 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 		t.Fatalf("the read at H1 answers pass_stands %+v, want yes from the pass derived at H1", atH1.PassStands)
 	}
 
-	asked := github.requests("acme/widgets", ciAtCommitNoHead)
+	github.deliver(t, "acme/widgets", ciAtCommitNoHead, completedRun(83, "go-checks", "success"))
 	atNoHead := checkOf(t, readResultsAt(t, handler, issue.Key, ciAtCommitNoHead), "c1")
 	want = &model.CheckCI{
 		Run: "go-checks", State: model.CIStateNoResult, Case: "not_derived_at",
@@ -69,20 +67,51 @@ func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 	if atNoHead.PassStands.Answer == model.PassStandsYes {
 		t.Fatalf("the read at a commit no pull request heads answers pass_stands %+v, want no pass standing", atNoHead.PassStands)
 	}
-	if again := github.requests("acme/widgets", ciAtCommitNoHead); again != asked {
-		t.Fatalf("the read at %s asked GitHub for its check runs %d times, want none", ciAtCommitNoHead, again-asked)
-	}
+	github.requireNoCIRead(t, "the reads at H2, at H1 and at "+ciAtCommitNoHead)
 }
 
-// TestAReadAtASHA256HeadAnswersItsCheckCIProves: #70 is open at sha256Head, a pull request's head
-// in a SHA-256 repository, and carries a run of go-checks that passed. The read that names no
-// commit, the /api/v1 read at that head and the /api/v2 read at it each derive the pass at that
-// head, and a pass stands there. A value of 63 or 65 hex digits, or the head in upper case, is 400
-// INVALID_QUERY on both.
-func TestAReadAtASHA256HeadAnswersItsCheckCIProves(t *testing.T) {
+func TestAReadAtASHA256HeadAnswersACheckFromStoredCI(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true}, github)
+	issue := issueInRepository(t, handler, "RESCI256", "acme/widgets", "A stored CI result at a SHA-256 head")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
+	head := strings.Repeat("a7", 32)
+	writeHead(t, database, "acme/widgets", 70, head, "open", issue.Key)
+	github.deliver(t, "acme/widgets", head, completedRun(81, "go-checks", "success"))
+
+	for _, path := range []string{"/api/v1/issues/" + issue.Key + "/results", "/api/v2/issues/" + issue.Key + "/checks"} {
+		response := dispatchRequest(t, handler, http.MethodGet, path+"?at="+head, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s at %s: status=%d body=%s", path, head, response.Code, response.Body.String())
+		}
+		var body issueResults
+		if strings.HasPrefix(path, "/api/v2/") {
+			body.Checks = decodeBody[page[displaymodel.CheckBlock]](t, response).Items
+		} else {
+			body = decodeBody[issueResults](t, response)
+		}
+		check := checkOf(t, body, "c1")
+		if check.CI == nil || check.CI.Commit != head || check.CI.Result != ciResultIDPrefix+"81" ||
+			check.CI.State != model.CIStatePass || check.PassStands.Answer != model.PassStandsYes {
+			t.Errorf("GET %s at %s: ci=%+v pass_stands=%+v, want stored run 81 passing there", path, head, check.CI, check.PassStands)
+		}
+		for _, invalid := range []string{head[:63], head + "0", strings.ToUpper(head)} {
+			refused := dispatchRequest(t, handler, http.MethodGet, path+"?at="+invalid, nil, "alice")
+			if refused.Code != http.StatusBadRequest {
+				t.Errorf("GET %s at %s: status=%d body=%s, want 400", path, invalid, refused.Code, refused.Body.String())
+			} else if code, _ := refusalOf(t, refused); code != "INVALID_QUERY" {
+				t.Errorf("GET %s at %s: code=%s, want INVALID_QUERY", path, invalid, code)
+			}
+		}
+	}
+	github.requireNoCIRead(t, "the reads at a SHA-256 head")
+}
+
+func TestAReadAtASHA256HeadAnswersItsCheckCIProves(t *testing.T) {
+	t.Parallel()
+	github := newLegacyEachHeadGitHub()
+	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true}, github)
 	issue := issueInRepository(t, handler, "RESCI256", "acme/widgets", "A check CI proves at a SHA-256 head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, sha256Head, "open", issue.Key)
@@ -110,17 +139,8 @@ func TestAReadAtASHA256HeadAnswersItsCheckCIProves(t *testing.T) {
 			t.Errorf("%s answers pass_stands %+v, want yes", read.what, read.check.PassStands)
 		}
 	}
-	for _, at := range []string{sha256Head[:63], sha256Head + "0", strings.ToUpper(sha256Head)} {
-		for _, path := range []string{"/api/v1/issues/" + issue.Key + "/results?at=" + at, "/api/v2/issues/" + issue.Key + "/checks?at=" + at} {
-			refused := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-			if code, _ := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
-				t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_QUERY", path, refused.Code, refused.Body.String())
-			}
-		}
-	}
 }
 
-// readChecksV2At is readChecksV2 with ?at=<commit>.
 func readChecksV2At(t *testing.T, handler http.Handler, issue, at string) issueResults {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/checks?at="+at, nil, "alice")

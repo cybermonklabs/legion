@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The import of `.dispatch/ci-checks.yaml` stores a SHA-256 repository's map at its default
-  branch's 64-digit commit, as it stores a SHA-1 repository's at a 40-digit one.
-time: 2026-12-21T04:00:00Z
-custom:
-    Issue: INFRA-7388

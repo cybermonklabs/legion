@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -57,9 +58,12 @@ type checkStatesSettler struct {
 	pool              *store.Pool
 	events            *events.Broker
 	docs              docs.API
+	evidence          cievents.Reader
+	stagedCI          bool
 	ciRecords         delivery.CIRecords
-	heads             *delivery.Attributor
 	currentHeadExpiry bool
+	dispatch          cievents.DispatchChecks
+	heads             *delivery.Attributor
 	leases            duty.Leases
 	schedule          checkStatesSchedule
 	hooks             checkStatesHooks
@@ -106,9 +110,10 @@ func (r *refusedIssues) list() []string {
 
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
-		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor,
-		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
-		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
+		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
+		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
+		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
+		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.Store != nil {
 		settler.pool = deps.Store.Pool
@@ -485,8 +490,6 @@ type checkStatesComputed struct {
 	expiresAt  time.Time
 }
 
-// checkStateWholeReads is what one read of a subject asks of the CI reconcile: the subject's
-// repository and commit, and each pull request's (ciWholeReads).
 type checkStateWholeReads struct {
 	repo, head string
 	reads      ciWholeReads
@@ -558,21 +561,39 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			mapRepos = append(mapRepos, key)
 		}
 	}
-	ciMaps, mapFailed := cichecks.ReadHeads(ctx, c.pool, mapRepos)
+	event := true
+	var modeErr error
+	if c.stagedCI && len(mapRepos) > 0 {
+		event, modeErr = cievents.Serving(ctx, c.pool)
+	}
+	var ciMaps map[string]cichecks.Map
+	mapFailed := modeErr
+	if modeErr == nil {
+		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
+	}
 	derived := map[string]map[string][]displaymodel.CheckResult{}
 	for index, subject := range subjects {
-		cis, expiry, whole, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head,
-			checks: reads[index].ciChecks, pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed})
+		head := checkStateHead{repo: subject.repo, sha: subject.head, checks: reads[index].ciChecks,
+			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed}
+		var cis map[string]checkStateCI
+		var err error
+		if event || modeErr != nil {
+			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
+		} else {
+			var expiry ciExpiry
+			var whole ciWholeReads
+			cis, expiry, whole, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
+			if len(expiry.byPR) > 0 {
+				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
+			}
+			if len(whole.ask) > 0 || len(whole.clear) > 0 {
+				computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.repo, head: subject.head, reads: whole})
+			}
+		}
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
 		reads[index].cis = cis
-		if len(expiry.byPR) > 0 {
-			computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
-		}
-		if len(whole.ask) > 0 || len(whole.clear) > 0 {
-			computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.repo, head: subject.head, reads: whole})
-		}
 		for block, read := range cis {
 			if read.result == nil {
 				continue
@@ -871,8 +892,6 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 	return placed
 }
 
-// A recreated record may contain only recent webhook writes. Keep a passed deadline
-// so the reconciler reads the whole head even if that record has a later expiry.
 func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
 	for _, subject := range computed.expiries {
 		for row, pr := range subject.byPR {
@@ -904,13 +923,6 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 	return nil
 }
 
-// askWholeReads writes what each read of a subject asks of the CI reconcile, before the settle's
-// transaction opens, as recordCIExpiry does: a request for a whole read of the subject's commit on
-// each pull request's row that asks one, every one of them in one statement
-// (delivery.RequestCIWholeReads), and a clear of it on each that clears one
-// (delivery.ClearCIWholeRead). Each is a conditional statement, so a row whose head moved since the
-// compute keeps what it holds. A process with no GitHub App key writes them too, for the reconcile
-// of a process that holds one.
 func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
 	var asks []delivery.CIWholeRead
 	for _, subject := range wholeReads {
@@ -960,7 +972,6 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 func noResultYet(state checkStateAt) bool {
 	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult &&
 		!cicase.Ended(state.ciCase) &&
-		// cicase counts ambiguous as not ended, but it comes only once the counting runs ended.
 		state.ciCase != cichecks.CaseAmbiguous
 }
 
@@ -1107,8 +1118,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			select $1, due.at from due
 			where not exists (
 				select 1 from check_states_owed owed
-				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`,
-			issue, computed.expiresAt); err != nil {
+				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`, issue, computed.expiresAt); err != nil {
 			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}

@@ -9,10 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// wholeReadRepo is the repository of this file's pull requests.
 const wholeReadRepo = "acme/widgets"
 
-// storeWholeReadHead stores repo's pull request number in state at sha, with plain SQL.
 func storeWholeReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, state, sha string) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -22,8 +20,6 @@ func storeWholeReadHead(t *testing.T, ctx context.Context, pool *store.Pool, rep
 	}
 }
 
-// wholeReadRow is what the row stored under repo holds of pull request number's whole-read request:
-// the commit it names, "" for none, and the row's version (xmin), which moves at each write of it.
 func wholeReadRow(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) (asked, version string) {
 	t.Helper()
 	var named *string

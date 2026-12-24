@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// workflowRunsPath is the path GitHub lists the harness repository's workflow runs at, each head's
-// by its head_sha.
 const workflowRunsPath = "/repos/" + gitHubRepository + "/actions/runs"
 
-// workflowRun is one GitHub Actions workflow run of the harness's repository as GET
-// /repos/{owner}/{repo}/actions/runs lists it: its id, its check suite, the event that started it,
-// its workflow file, and its attempt with that attempt's start.
 func workflowRun(id, suiteID int64, event, path string, attempt int, startedAt string) object {
 	return object{
 		"id": id, "name": "CI", "check_suite_id": suiteID, "event": event, "path": path,
@@ -30,8 +25,6 @@ func workflowRun(id, suiteID int64, event, path string, attempt int, startedAt s
 	}
 }
 
-// workflowRunListings is how many listings of pull's workflow runs GitHub was sent from index from
-// on.
 func (h *harness) workflowRunListings(from int, pull fakePull) int {
 	h.t.Helper()
 	listed := 0
@@ -48,8 +41,6 @@ func (h *harness) workflowRunListings(from int, pull fakePull) int {
 	return listed
 }
 
-// askWholeRead asks for a whole read of pull, as a settle or a writer's results read asks
-// (delivery.RequestCIWholeReads).
 func (h *harness) askWholeRead(pull fakePull) {
 	h.t.Helper()
 	if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{{Repo: gitHubRepository, Number: int(pull.number), SHA: pull.sha}}); err != nil {
@@ -60,8 +51,6 @@ func (h *harness) askWholeRead(pull fakePull) {
 	}
 }
 
-// wholeReadAsked is the commit pull's row asks a whole read of (pull_request_heads.ci_read_whole_sha),
-// "" for none.
 func (h *harness) wholeReadAsked(pull fakePull) string {
 	h.t.Helper()
 	var asked *string
@@ -75,8 +64,6 @@ func (h *harness) wholeReadAsked(pull fakePull) string {
 	return *asked
 }
 
-// ciReadVersion is the head version the row of repository's pull request number is stamped read
-// at (pull_request_heads.ci_read_version), not valid for none.
 func (h *harness) ciReadVersion(repository string, number int64) pgtype.Int8 {
 	h.t.Helper()
 	var version pgtype.Int8
@@ -87,19 +74,15 @@ func (h *harness) ciReadVersion(repository string, number int64) pgtype.Int8 {
 	return version
 }
 
-// actionsRun is check run id of name, completed with success, of GitHub Actions' suite 900 at pull's
-// head, as GitHub's listing and its webhook carry it.
 func actionsRun(pull fakePull, id int64, name string) object {
 	return atHead(gitHubRepository, pull.sha, checkRun(id, name, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
 }
 
-// ciFacts are suite 900's facts as the listing of ciRun gives them.
 var ciFacts = cistore.SuiteFacts{
 	Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "5001",
 	Attempts: []cistore.Attempt{{Number: 1, StartedAt: "2026-11-05T03:00:00Z"}},
 }
 
-// ciRun is the workflow run of GitHub Actions' suite 900 at a head, whose facts are ciFacts.
 func ciRun() object {
 	return workflowRun(5001, 900, "pull_request", ".github/workflows/ci.yaml", 1, "2026-11-05T03:00:00Z")
 }

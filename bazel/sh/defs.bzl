@@ -59,7 +59,8 @@ no-remote-exec to each, so a new one cannot forget it, and to no other test.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
-load("@rules_itest//:itest.bzl", "service_test")
+load("@rules_itest//:itest.bzl", "service_test", "service_test_binary")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "BUILT_IMAGE_LOADERS", "BUILT_IMAGE_REPOSITORY", "IMAGE_TAGS", "built_image_tag")
@@ -254,16 +255,22 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
     data = {native.package_relative_label(label): label for label in [src] + service_data(services, list(data))}.values()
     env_inherit = kwargs.pop("env_inherit", [])
     run_attrs = {attr: kwargs.pop(attr) for attr in ["shard_count", "flaky", "visibility", "target_compatible_with"] if attr in kwargs}
-    sh_test(
+    sh_binary(
         name = name + "_run",
         srcs = [src],
         data = data,
-        tags = ["manual", "ci-service-inner"],
+        tags = ["ci-service-inner"],
+        testonly = True,
         **kwargs
     )
     public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable))
     service_name = name + "_service" if deadline != None else name
-    service_test(
+    service_rule = service_test if deadline == None else service_test_binary
+    service_attrs = dict(run_attrs, timeout = timeout, size = size) if deadline == None else dict(
+        {key: value for key, value in run_attrs.items() if key not in _RUN_ATTRS},
+        testonly = True,
+    )
+    service_rule(
         name = service_name,
         test = ":" + name + "_run",
         services = [SERVICES[service].label for service in services],
@@ -271,10 +278,8 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         data = data,
         args = args,
         env_inherit = env_inherit,
-        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
-        timeout = None if deadline != None else timeout,
-        size = None if deadline != None else size,
-        **run_attrs
+        tags = ["ci-service-inner"] if deadline != None else public_tags,
+        **service_attrs
     )
     if deadline != None:
         service_deadline_test(
@@ -414,12 +419,10 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     (bazel/go/services.bzl): harness_test's service owners, bazel/bun/defs.bzl's bun_test's and
     packages/envoy/scripts/defs.bzl's dispatch_build_test's.
 
-    The manual `<name>_inner` sh_test, tagged ci-service-inner and inner_tags (a tag a graph check
-    reads off every test whose src is runner), holds the runner and data. The
-    service_test (with a deadline, the manual `<name>_service`, which the public timed_service_test
-    `<name>` bounds) carries args, env with each server's URL beside it (service_env, whose refusal
-    names caller), the run attributes and the public tags: the owner runs in the sandbox under
-    block-network, without the sandbox exits, but for the one exception service_test_tags names.
+    The `<name>_inner` executable holds the runner and data, with ci-service-inner and inner_tags.
+    The service runner passes the arguments and server URLs. With a deadline it is a
+    `<name>_service` executable; the timed test is the only test target. The owner runs
+    under block-network unless service_test_tags says otherwise.
     test_tags comes first, so a target tagged with an exit keeps its external
     (bazel/go/services.bzl's service_test_tags says why). A requires-docker owner is refused: this
     runner loads no images, which a Go test's service owner does (bazel/go/defs.bzl).
@@ -429,17 +432,24 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
     given = service_env(caller, services, env)
     data = {native.package_relative_label(label): label for label in service_data(services, data + [runner])}.values()
     env_inherit = kwargs.pop("env_inherit", [])
-    sh_test(
+    run_attrs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
+    runner_attrs = {key: value for key, value in kwargs.items() if key not in _RUN_ATTRS}
+    sh_binary(
         name = name + "_inner",
         srcs = [runner],
         data = data,
-        tags = ["manual", "ci-service-inner"] + inner_tags,
-        **kwargs
+        tags = ["ci-service-inner"] + inner_tags,
+        testonly = True,
+        **runner_attrs
     )
     public_tags = service_test_tags(test_tags(tags, cacheable = cacheable))
-    run_attrs = {attr: kwargs[attr] for attr in _RUN_ATTRS + ["visibility", "target_compatible_with"] if attr in kwargs}
     service_name = name + "_service" if deadline != None else name
-    service_test(
+    service_rule = service_test if deadline == None else service_test_binary
+    service_attrs = run_attrs if deadline == None else dict(
+        {key: value for key, value in run_attrs.items() if key not in _RUN_ATTRS},
+        testonly = True,
+    )
+    service_rule(
         name = service_name,
         test = ":" + name + "_inner",
         services = [SERVICES[service].label for service in services],
@@ -447,8 +457,8 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         data = data,
         args = args,
         env_inherit = env_inherit,
-        tags = ["manual", "ci-service-inner"] if deadline != None else public_tags,
-        **run_attrs
+        tags = ["ci-service-inner"] if deadline != None else public_tags,
+        **service_attrs
     )
     if deadline != None:
         service_deadline_test(

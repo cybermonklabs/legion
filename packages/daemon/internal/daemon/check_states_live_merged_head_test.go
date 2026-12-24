@@ -484,6 +484,20 @@ func (r *statesProof) awaitClaim(delivery, assertion string) {
 	}
 }
 
+func (r *statesProof) awaitSettlement(number int, from time.Time, assertion string) statesSettlement {
+	r.t.Helper()
+	deadline := from.Add(statesWait)
+	for {
+		if settled := r.bus.settlementsOf(number, from); len(settled) > 0 && !settled[0].at.After(deadline) {
+			return settled[0]
+		}
+		if time.Now().After(deadline) {
+			r.fail(assertion, "the listener published no settlement of #%d within %s of %s", number, statesWait, from.UTC().Format("15:04:05.000"))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 func (r *statesProof) awaitIntakeIdle(assertion string) {
 	deadline := time.Now().Add(statesWait)
 	last := ""

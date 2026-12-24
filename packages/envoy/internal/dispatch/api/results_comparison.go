@@ -27,11 +27,9 @@ func (s *server) resultsNow() time.Time {
 	return time.Now()
 }
 
-// refuseUnknownCommit takes the commit to be that repository's; results_linked.go) is walked
 type comparisonReader struct {
-	server *server
-	words  checkWordsMemo
-	// gate put on the request's context (refuseLimitedToken): the gate puts every caller that can
+	server            *server
+	words             checkWordsMemo
 	readOnly          bool
 	at                string
 	repos             map[string]repositoryAnswer
@@ -125,8 +123,6 @@ type defaultBranchAnswer struct {
 	read   delivery.RepositoryRead
 }
 
-// newComparisonReader is the reader of one results read at at, holding repos, the repositories
-// the read already resolved by issue key (repositoryOf).
 func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer) *comparisonReader {
 	reader := &comparisonReader{
 		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: repos,

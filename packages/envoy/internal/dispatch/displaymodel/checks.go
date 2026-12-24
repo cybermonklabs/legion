@@ -64,61 +64,37 @@ type CheckPassStands struct {
 // producer, never a role a session held). A row recorded by an earlier release holds the role its
 // request named.
 type CheckResult struct {
-	ID              string      `json:"id"`
-	IssueKey        string      `json:"issue_key"`
-	CheckIssueKey   string      `json:"check_issue_key"`
-	CheckArtifactID string      `json:"check_artifact_id"`
-	CheckBlockID    string      `json:"check_block_id"`
-	CheckVersion    int         `json:"check_version"`
-	CheckSHA256     string      `json:"check_sha256"`
-	Role            string      `json:"role"`
-	Surface         string      `json:"surface"`
-	Run             string      `json:"run"`
-	Observed        string      `json:"observed"`
-	CommitSHA       string      `json:"commit_sha"`
-	NegativeControl string      `json:"negative_control"`
-	Failed          int         `json:"failed"`
-	Skipped         int         `json:"skipped"`
-	Excluded        int         `json:"excluded"`
-	Verdict         string      `json:"verdict"`
-	Screenshots     []string    `json:"screenshots"`
-	Session         string      `json:"session"`
-	Actor           model.Actor `json:"actor"`
-	CreatedAt       time.Time   `json:"created_at"`
-	EventSeq        *int64      `json:"event_seq,omitempty"`
-	// NotCounted is why this result counts for nothing, where it does. No surface counts such a
-	// result as evidence, a reader prints it after "It counts for nothing: ", and it is left out of
-	// the JSON on every result that counts.
-	NotCounted string `json:"not_counted,omitempty"`
-	// CommitRepo is the linked repository the record route took CommitSHA to be of
-	// (check_results.commit_repo), one the check's issue links a pull request in and does not
-	// resolve to: one with an open or merged linked pull request that GitHub said holds the
-	// commit, and no other. A linked read that did not answer, where no repository was shown to
-	// hold the commit, and a failed read of the issue's links store no row at all. It is nil for
-	// every other result: a commit of the issue's own repository, a commit whose read there did
-	// not answer and that no linked repository was shown to hold, and a result nothing was asked
-	// about. The results read compares a branch check's result with that repository's branches,
-	// reads a `before_merge` result's pull requests through it, and decides such a result by it
-	// where it is set, and names it in CommitStands.Repo where it decided an other_commit or
-	// unknown answer. It is no part of the wire shape.
-	CommitRepo *string `json:"-"`
-	// CheckSubject and CheckProgram snapshot the resolved block for deploy event recipients.
-	// They are stored facts, not recorder input or fields on a result's wire shape.
-	CheckSubject string `json:"-"`
-	CheckProgram string `json:"-"`
-	// ObservedTree is the ProseMirror tree Observed is shown as, present only on the results read
-	// for a caller that sent `Dispatch-Trees: 1`.
-	ObservedTree DisplayTree `json:"observed_tree,omitempty"`
-	// CommitStands is where the commit stands against the check's basis. CheckWordsMoved is
-	// independent: changing only branches can change the basis without changing the words.
+	ID              string                      `json:"id"`
+	IssueKey        string                      `json:"issue_key"`
+	CheckIssueKey   string                      `json:"check_issue_key"`
+	CheckArtifactID string                      `json:"check_artifact_id"`
+	CheckBlockID    string                      `json:"check_block_id"`
+	CheckVersion    int                         `json:"check_version"`
+	CheckSHA256     string                      `json:"check_sha256"`
+	Role            string                      `json:"role"`
+	Surface         string                      `json:"surface"`
+	Run             string                      `json:"run"`
+	Observed        string                      `json:"observed"`
+	CommitSHA       string                      `json:"commit_sha"`
+	NegativeControl string                      `json:"negative_control"`
+	Failed          int                         `json:"failed"`
+	Skipped         int                         `json:"skipped"`
+	Excluded        int                         `json:"excluded"`
+	Verdict         string                      `json:"verdict"`
+	Screenshots     []string                    `json:"screenshots"`
+	Session         string                      `json:"session"`
+	Actor           model.Actor                 `json:"actor"`
+	CreatedAt       time.Time                   `json:"created_at"`
+	EventSeq        *int64                      `json:"event_seq,omitempty"`
+	NotCounted      string                      `json:"not_counted,omitempty"`
+	CommitRepo      *string                     `json:"-"`
+	CheckSubject    string                      `json:"-"`
+	CheckProgram    string                      `json:"-"`
+	ObservedTree    DisplayTree                 `json:"observed_tree,omitempty"`
 	CommitStands    *model.ResultCommitStands   `json:"commit_stands,omitempty"`
 	CheckWordsMoved *bool                       `json:"check_words_moved,omitempty"`
 	Retracted       *model.CheckResultRetracted `json:"retracted,omitempty"`
-	// Currency is a compatibility field, derived from the three above only on GET
-	// /api/v1/issues/{key}/results with no ?at=, for dispatch clients older than pi-envoy
-	// 17.1.0. It is left out wherever neither word is true (api/results_currency.go), and
-	// removed once no client older than pi-envoy 17.1.0 is in use.
-	Currency string `json:"currency,omitempty" enum:"current,older" description:"A compatibility field answered only by GET /api/v1/issues/{key}/results with no ?at=, for dispatch clients older than pi-envoy 17.1.0, which print it beside each result and read none of commit_stands, check_words_moved and retracted; read those instead. current: commit_stands is at_basis, check_words_moved is false and no retraction stands. older: commit_stands is other_commit, or it is at_basis and check_words_moved is true. Left out otherwise (commit_stands unknown, a retracted result at its basis under the check's words now). It is removed once no client older than pi-envoy 17.1.0 is in use."`
+	Currency        string                      `json:"currency,omitempty" enum:"current,older" description:"A compatibility field answered only by GET /api/v1/issues/{key}/results with no ?at=, for dispatch clients older than pi-envoy 17.1.0, which print it beside each result and read none of commit_stands, check_words_moved and retracted; read those instead. current: commit_stands is at_basis, check_words_moved is false and no retraction stands. older: commit_stands is other_commit, or it is at_basis and check_words_moved is true. Left out otherwise (commit_stands unknown, a retracted result at its basis under the check's words now). It is removed once no client older than pi-envoy 17.1.0 is in use."`
 }
 
 // CheckBlock is one `check` block of a Verification document as a result read shows it: where it
@@ -144,32 +120,27 @@ type CheckResult struct {
 // absent where no repository resolves for the issue, where the resolve did not answer, and in a
 // read at a cut.
 type CheckBlock struct {
-	BlockID         string      `json:"block_id"`
-	Ref             string      `json:"ref"`
-	IssueKey        string      `json:"issue_key"`
-	Repo            string      `json:"repo,omitempty"`
-	ArtifactID      string      `json:"artifact_id"`
-	Text            string      `json:"text"`
-	TextTree        DisplayTree `json:"text_tree,omitempty"`
-	When            string      `json:"when"`
-	Surface         string      `json:"surface"`
-	Run             string      `json:"run"`
-	NegativeControl string      `json:"negative_control"`
-	Serves          []string    `json:"serves,omitempty"`
-	// Branches lists the block's branch names and <owner>/<repo>:<branch> entries as written.
-	Branches []string       `json:"branches,omitempty"`
-	CICheck  string         `json:"ci_check,omitempty"`
-	CIRepo   string         `json:"ci_repo,omitempty"`
-	Subject  string         `json:"subject,omitempty" enum:"code,production,graph"`
-	Program  string         `json:"program,omitempty"`
-	CI       *model.CheckCI `json:"ci,omitempty"`
-	Version  int            `json:"version"`
-	SHA256   string         `json:"sha256"`
-	Results  []CheckResult  `json:"results"`
-	// ComparedWith is every commit and branch this check's results are compared with, in the
-	// order they are asked about, and ComparedNothing is why there are none where it is empty.
-	// no_pull_request_on_branches means no open or merged pull request is on a branch the
-	// check applies to: one it names, or, when it names none, one no check names.
+	BlockID         string             `json:"block_id"`
+	Ref             string             `json:"ref"`
+	IssueKey        string             `json:"issue_key"`
+	Repo            string             `json:"repo,omitempty"`
+	ArtifactID      string             `json:"artifact_id"`
+	Text            string             `json:"text"`
+	TextTree        DisplayTree        `json:"text_tree,omitempty"`
+	When            string             `json:"when"`
+	Surface         string             `json:"surface"`
+	Run             string             `json:"run"`
+	NegativeControl string             `json:"negative_control"`
+	Serves          []string           `json:"serves,omitempty"`
+	Branches        []string           `json:"branches,omitempty"`
+	CICheck         string             `json:"ci_check,omitempty"`
+	CIRepo          string             `json:"ci_repo,omitempty"`
+	Subject         string             `json:"subject,omitempty" enum:"code,production,graph"`
+	Program         string             `json:"program,omitempty"`
+	CI              *model.CheckCI     `json:"ci,omitempty"`
+	Version         int                `json:"version"`
+	SHA256          string             `json:"sha256"`
+	Results         []CheckResult      `json:"results"`
 	ComparedWith    []model.CheckBasis `json:"compared_with"`
 	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 	PassStands      CheckPassStands    `json:"pass_stands"`

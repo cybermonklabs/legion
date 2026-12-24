@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -388,7 +387,8 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			ciVerdictLineOf("c1", ciCheckRun, model.CIStatePass, headCommit))
 		assertDerived(t, derived, 11, ciCheckRun, "success", model.CIStatePass, headCommit)
 		first.calls(t, parityPulls, 1)
-		first.calls(t, parityCheckRuns, 1)
+		requireNoCIReadOfGitHub(t, pair.writer.counter, "the writer's first read")
+		requireNoCIReadOfGitHub(t, pair.readOnly.counter, "the read-only first read")
 	})
 
 	t.Run("17 a read-through whose commit-message read is refused for a rate limit after the heads were read", func(t *testing.T) {
@@ -770,8 +770,7 @@ func ciCheckAtLearnedHead(t *testing.T, appKey, project string) (pair *parityPai
 	issue = pair.issue(t, project, ciCheckBlock("c1", ciCheckKept)+"\n"+parityBeforeMergeCheck)
 	pair.record(t, issue, "k1", headCommit)
 	pair.github.answersPulls(func(string) string { return parityOpenPull(5, headCommit, issue) })
-	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
-	pair.github.delivers(5, headCommit)
+	pair.github.deliversRuns(headCommit, completedRun(11, ciCheckRun, "success"))
 	return pair, issue, fmt.Sprintf("pull request 5 at %.7s", headCommit)
 }
 
@@ -782,8 +781,9 @@ func ciCheckAtLearnedHead(t *testing.T, appKey, project string) (pair *parityPai
 // (newParityPair's two), of an issue whose newest pull request head no stored row holds. k1's
 // result is recorded at that head itself, so the read-through finds the result's commit as the
 // head and reads the bases again in the same read (comparisonReader.learn). Each read must derive
-// c1 from the run at that head, and stand c1's derived result and k1's result at the one pull
-// request headed there. Derived before the reader learns, each read answers c1 no_head.
+// c1 from the run Dispatch's CI record holds at that head, asking GitHub for no CI, and stand c1's
+// derived result and k1's result at the one pull request headed there. Derived before the reader
+// learns, each read answers c1 no_head.
 func TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -815,10 +815,10 @@ func TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned(t *testing.T) {
 			if stands.Basis == nil || parityBasisName(stands.Basis) != atHead {
 				t.Errorf("%s stands k1's result at %+v, want %s", stack.who, stands.Basis, atHead)
 			}
-			if calls[parityPulls] != 1 || calls[parityCheckRuns] != 1 {
-				t.Errorf("%s made the GitHub calls %v, want one of %s and one of %s",
-					stack.who, calls, parityPulls, parityCheckRuns)
+			if calls[parityPulls] != 1 {
+				t.Errorf("%s made the GitHub calls %v, want one of %s", stack.who, calls, parityPulls)
 			}
+			requireNoCIReadOfGitHub(t, stack.counter, stack.who)
 		})
 	}
 }
@@ -847,7 +847,6 @@ const (
 	parityPull         = "GET /repos/{owner}/{repo}/pulls/{number}"
 	parityPullCommits  = "GET /repos/{owner}/{repo}/pulls/{number}/commits"
 	parityCompare      = "GET /repos/{owner}/{repo}/compare/{basehead}"
-	parityCheckRuns    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 )
 
 func parityLinkedCall(route string) string {
@@ -890,7 +889,6 @@ type parityGitHub struct {
 	pulls       func(sha string) string
 	compare     func(base, head string) (int, string)
 	limited     map[int]bool
-	runs        map[string][]map[string]any
 	details     map[int]string
 	linked      *parityLinked
 	parentPulls map[string]string
@@ -933,15 +931,6 @@ func (g *parityGitHub) limitsCommitsOf(number int) {
 		g.limited = map[int]bool{}
 	}
 	g.limited[number] = true
-}
-
-func (g *parityGitHub) listsRuns(sha string, runs ...map[string]any) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.runs == nil {
-		g.runs = map[string][]map[string]any{}
-	}
-	g.runs[sha] = runs
 }
 
 func (g *parityGitHub) loseRepository() {
@@ -994,12 +983,8 @@ func (s parityScript) limitsCommitsOf(number int) {
 	s.pair.each(func(stack *parityStack) { stack.github.limitsCommitsOf(number) })
 }
 
-func (s parityScript) listsRuns(sha string, runs ...map[string]any) {
-	s.pair.each(func(stack *parityStack) { stack.github.listsRuns(sha, runs...) })
-}
-
-func (s parityScript) delivers(number int, sha string) {
-	s.pair.each(func(stack *parityStack) { stack.deliver(number, sha) })
+func (s parityScript) deliversRuns(sha string, runs ...map[string]any) {
+	s.pair.each(func(stack *parityStack) { stack.deliversRuns(sha, runs...) })
 }
 
 func (s parityScript) loseRepository() {
@@ -1055,7 +1040,7 @@ func (c *parityCalls) since(before map[string]int) map[string]int {
 	return made
 }
 
-func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) string {
+func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) *githubtest.Counter {
 	t.Helper()
 	mux := http.NewServeMux()
 	repoOf := func(r *http.Request) string { return r.PathValue("owner") + "/" + r.PathValue("repo") }
@@ -1196,24 +1181,6 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		}
 		fmt.Fprint(w, `[]`)
 	})
-	route(parityCheckRuns, func(w http.ResponseWriter, r *http.Request) {
-		if unread(w, r) {
-			return
-		}
-		script.mu.Lock()
-		listed := script.runs[r.PathValue("sha")]
-		script.mu.Unlock()
-		runs := []map[string]any{}
-		if repoOf(r) == parityRepo && r.URL.Query().Get("page") == "1" && listed != nil {
-			runs = listed
-		}
-		body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		_, _ = w.Write(body)
-	})
 	route(parityCompare, func(w http.ResponseWriter, r *http.Request) {
 		if unread(w, r) {
 			return
@@ -1240,7 +1207,7 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		}
 		fmt.Fprintf(w, `{"status":%q}`, comparison)
 	})
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return githubtest.NewCounter(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
 func parityOpenPull(number int, head, issueKey string) string {
@@ -1276,54 +1243,22 @@ func parityParentPull(number int, head, issueKey string) string {
 		number, parityParentRepo, number, issueKey+"-fix", head, parityRepo, parityParentRepo)
 }
 
-// parityStack is one stack a row runs: its server, its stand-in's script and calls, the listener's
-// CI record its server reads, the token its own reads present, and the id of each result recorded
-// on it, in the order recorded. t is the test that built it, which its deliveries fail.
 type parityStack struct {
 	t             *testing.T
 	who           string
 	rig           *brokerTokenRig
 	github        *parityGitHub
 	calls         *parityCalls
-	records       *parityRecords
+	counter       *githubtest.Counter
+	record        *ciRecordRig
 	token         string
 	ids           []string
 	documentClock *clocktest.Fake
 }
 
-// parityRecords is a stack's listener CI record, which its server reads (Deps.CIRecords): it holds
-// no record until the row first delivers runs to it (parityStack.deliver), which opens the
-// listener's bucket, so a row whose checks CI proves none starts no NATS server.
-type parityRecords struct {
-	mu  sync.Mutex
-	rig *ciRecordRig
-}
-
-func (r *parityRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
-	r.mu.Lock()
-	rig := r.rig
-	r.mu.Unlock()
-	if rig == nil {
-		return cistore.State{}, false, nil
-	}
-	return rig.reader.Head(ctx, owner, repo, number, sha)
-}
-
-// deliver writes the runs this stack's GitHub lists at sha into the listener's record of
-// parityRepo's pull request number at sha, as GitHub's webhooks do (deliverCIRuns), opening the
-// record at the stack's first delivery.
-func (s *parityStack) deliver(number int, sha string) {
+func (s *parityStack) deliversRuns(sha string, runs ...map[string]any) {
 	s.t.Helper()
-	s.records.mu.Lock()
-	if s.records.rig == nil {
-		s.records.rig = newCIRecordRig(s.t)
-	}
-	rig := s.records.rig
-	s.records.mu.Unlock()
-	s.github.mu.Lock()
-	runs := s.github.runs[sha]
-	s.github.mu.Unlock()
-	deliverCIRuns(s.t, rig, parityRepo, number, sha, runs)
+	deliverCIRuns(s.t, s.record, parityRepo, sha, runs)
 }
 
 type parityPair struct {
@@ -1368,15 +1303,16 @@ func newParityIdentity(t *testing.T, appKey string) *parityPair {
 func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	t.Helper()
 	stack := &parityStack{t: t, who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}},
-		records: &parityRecords{}, documentClock: clocktest.New(time.Now())}
+		record: newCIRecordRig(t), documentClock: clocktest.New(time.Now())}
+	stack.counter = parityStandIn(t, stack.github, stack.calls)
 	pageWaits := clocktest.New(time.Now())
 	pageWaits.MoveAtEachArm(t)
 	stack.rig = newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
-		githubAPIBase: parityStandIn(t, stack.github, stack.calls),
+		githubAPIBase: stack.counter.URL(),
 		documentClock: stack.documentClock,
 		pageWaits:     pageWaits,
-		ciRecords:     stack.records,
+		ciRecord:      stack.record,
 	})
 	stack.rig.served.resultsClock = p.clock.now
 	stack.rig.broker.Says(parityWriterToken, p.writing)

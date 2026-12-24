@@ -35,16 +35,15 @@ import (
 
 func newAcceptanceGateRig(t *testing.T, acceptance bool) (gateRig, *mergewindowtest.Harness) {
 	t.Helper()
-	github := newCIEachHeadGitHub()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{mergewindowtest.Repo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "GATE", mergewindowtest.Repo, "The owner's acceptance at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n")
 	h := mergewindowtest.NewHarness(t, database)
 	writeHead(t, database, mergewindowtest.Repo, 70, h.Origin.SHA("p11"), "open", issue.Key)
 	deps := served.deps
 	deps.GitHub = h.GitHubClient()
-	r := gateRig{handler: handler, served: served, gate: NewGateReader(deps, h.Evaluator.Worker), github: github, issue: issue.Key,
+	r := gateRig{handler: handler, served: served, gate: NewGateReader(deps, h.Evaluator.Worker), issue: issue.Key,
 		repo: mergewindowtest.Repo, base: h.Origin.SHA("main")}
 	steps := []string{"implementer"}
 	if acceptance {
@@ -445,7 +444,6 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfAnotherTask(t *testing.T
 	requireAcceptanceReadiness(t, r, accepted, true)
 	work := h.Origin.Clone(t)
 	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
-	// p14 is another pull request's head, not a commit of main.
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", h.Origin.SHA("p14"))
 	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
 	h.Origin.Push(t, work, head)

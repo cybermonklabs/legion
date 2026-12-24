@@ -82,7 +82,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
 			"and retracted where a " +
 			"retraction stands against it, which makes it no evidence. A check CI proves carries ci, " +
-			"read from that check run at the head of each open pull request of " +
+			"read from that check run in legacy mode and from Dispatch's CI record in event mode, at the head of each open pull request of " +
 			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
 			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
@@ -91,7 +91,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. One selection decides each check at each head, as the check-state settler " +
-			"decides it from the listener's CI record. A run of a name counts only by the CI App of that name: " +
+			"and the merge bot gate decide it: in legacy mode from the listener's CI record, and in event mode from " +
+			"Dispatch's CI record, which only the CI lane's events write " +
+			"(GitHub's check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs of " +
+			"them and the backfill) when event serving is enabled. In event mode the read sends GitHub no request for CI; " +
+			"in legacy mode it reads each head's check runs from GitHub and each GitHub Actions suite's facts from the listener's record. In event mode a run Dispatch writes itself is " +
+			"never CI evidence: the merge window's own runs, legion-verdict by the verdict App where the server " +
+			"names one, and the merge window's approval check by its App where the server names both. A run " +
+			"of a name counts only by the CI App of that name: " +
 			"the App that the repository's .dispatch/ci-checks.yaml names for the name under apps, else the " +
 			"file's app_id, else GitHub Actions (App 15368); a run of that name by any other App proves nothing. " +
 			"The run of the check's own name decides where the head holds one; else each name that the file's " +
@@ -125,11 +132,22 @@ var _ = declareRow(func(s *server) routeRow {
 			"that repository; for two or more runs of the name in one attempt of one suite, distinct job names or " +
 			"a new head; where earlier attempts of the suite are not recorded, a new head; for two suites of one " +
 			"workflow file that give two outcomes, a re-run of the job in the newest workflow run or a new head. " +
-			"Where the record lacks " +
-			"the facts of a GitHub Actions suite that the check needs, ci reads unread for read_failed. " +
-			"At an open pull request's current head where GitHub lists a GitHub Actions run whose " +
+			"In legacy mode, where the listener's record lacks " +
+			"the facts of a GitHub Actions suite that the check needs, ci reads unread for read_failed, and " +
+			"at an open pull request's current head where GitHub lists a GitHub Actions run whose " +
 			"check suite holds no run in that record, a writer's read asks the CI reconcile for a whole read of " +
-			"the head (pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none. ci's line, on " +
+			"the head (pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none. In event mode, a name a gap of the " +
+			"record touches (two completed states of a run that no read of GitHub settled, a delivery the CI lane " +
+			"carried without its body, an expired copy whose repair is unreadable, a check suite whose completion, " +
+			"workflow run, attempts or runs the record lacks, a fact made before the CI lane's latest activation " +
+			"that no backfill read since covered, or no activation of the lane, or its suspension, which touches " +
+			"every name) reads unread for read_failed whatever its runs say, " +
+			"and its detail names the gap, where a gap of a suite the record knows touches only a name whose CI " +
+			"App is that suite's App; so does every name at a head the record holds no row of, or only commit " +
+			"statuses of, and a name whose GitHub Actions suite's facts the record lacks. A name the record " +
+			"holds a commit status of and no check run of reads unread for read_failed, since a commit status " +
+			"proves no check: a status never decides a check, and no gap a status alone holds keeps a check run " +
+			"from deciding one. ci's line, on " +
 			"the check and on each subject, marks each run of consecutive " +
 			"dropped words with one … in its place. A check takes these reads only at the heads of the pull requests " +
 			"it applies to. Where Dispatch holds no head of " +

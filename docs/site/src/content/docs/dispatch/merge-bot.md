@@ -178,16 +178,14 @@ A failed attribution read instead leaves the rank unread, because the bot cannot
 
 One exception holds while no check of the issue names branches (`branches`): a `before_merge`
 check that names no branch keeps no pull request out where its answer at the head is no result,
-and either CI proves no part of it or the CI read of it at the head is the case `absent` because
-every run of its name is a run of ci-ok's that proves no check. This is the owner's interim of
-INFRA-7964, until checks name their branches. A fail at the head, a pass and a fail at one
-commit, a read that failed, a CI run that has not finished, a record that holds no run of the
-check's name that counts (none, only another App's, or only runs of a workflow or event the read
-does not count, so also a CI job that has not started), a record that cannot decide the check
-(`record_undecided`) or that reads it `ambiguous`, a head at which Dispatch read no run of the
-check, a head that is not the pull request's stored open head, and a check whose `ci_repo`
-Dispatch cannot read as `owner/repo` still keep the pull request out. The interim ends for an
-issue once any of its checks names branches. The results routes still answer such a check.
+and either CI proves no part of it or each absent answer at the head comes from a `ci-ok` run
+that proves no check. An absent answer because no counting run exists still keeps the pull
+request out, including when the check names `ci-ok`. So do a fail at the head, a pass and a fail
+at one commit, a read that failed, an unfinished CI run, a head whose CI record the gate cannot
+decide (`record_undecided`), a head at which Dispatch read no run of the check, a head that is not
+the pull request's stored open head, and a check whose `ci_repo` Dispatch cannot read as
+`owner/repo`. The interim ends for an issue once any of its checks names branches. The results
+routes still answer such a check.
 
 In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
 The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
@@ -206,33 +204,44 @@ admits current ready members or re-read beyond-size heads, not a head excluded b
 
 ### Where the bot's CI evidence comes from
 
-The bot reads a pull request's issue results only after Ready passed at the head its checks were
-read at. For each `before_merge` check that CI proves (`ci_check`), that read answers from the
-listener's CI record of each of the issue's pull requests at that head, by the same selection
-that the results routes and the stored check states apply, and asks GitHub for no check run:
+The bot reads a pull request's issue results only after Ready passed at the head its checks were read at.
+For each `before_merge` check that CI proves (`ci_check`), that read uses the same selection as the results routes and the stored check states, and makes no GitHub check-run listing.
+In legacy serving, the default, it answers from the listener's CI record of each of the issue's pull requests at that head.
+After [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches readers, it reads Dispatch's CI record of that head instead.
+Only the [CI intake](/legion/dispatch/server/ci-intake/) writes that record, from CI deliveries, repairs and backfill.
+By that selection:
 
 - only a run of the App that the repository's `.dispatch/ci-checks.yaml` gives the name counts
   (else its `app_id`, else GitHub Actions), so a passing run of the same name by another App,
   which the window's own lists show as successful, proves nothing;
+- in event serving, a run Dispatch writes itself proves nothing: the window's own runs
+  (`merge-window`, `Legion merge order` and `merge-bot`), `legion-verdict` by the verdict App, and
+  the window's approval check by its App (`DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and
+  `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID`);
 - a check that names a renamed job is read through the map's `checks` entry;
 - a failed or running run fails the check, a run that concluded success passes it, and a run
   that proves nothing fails it.
 
-Where the record is missing, overflowed, not whole, or lacks the facts of a GitHub Actions suite
-that the selection needs, the check reads `record_undecided`: it fails, and the pull request is
-left out with `issue_results_not_passed`, but the results stay read, so a lower pull request that
-conflicts with it is judged rather than not judged. Two runs of one suite that did not conclude
-alike, where the record holds no attempt for one of them, as for a suite whose earlier attempts
-ended before the record kept them, read `ambiguous` until a new head. Each check of either kind is
-logged at INFO as `dispatch: merge gate: the listener's CI record cannot decide a check`, with the
-head, the pull requests, the suites the record lacks and `fact`: `suite facts missing`,
-`record overflowed`, `no record`, `runs not whole`, `no CI bucket` or
-`earlier attempts not recorded`. A record gap is never `read_failed` at the gate; a failed read of
-the record stays `read_failed`, which leaves the results not read. Each check such a read decides
-is logged at INFO as
+In legacy serving, where the record is missing, overflowed, not whole, or lacks the facts of a
+GitHub Actions suite that the selection needs, the check reads `record_undecided`; in event serving
+it does so where a gap of the record touches the check's name, or the record holds no row of the
+head. Such a check fails, and the pull request is left out with `issue_results_not_passed`, but the
+results stay read, so a lower pull request that conflicts with it is judged rather than not judged.
+Two runs of one suite that did not conclude alike, where the record holds no attempt for one of
+them, as for a suite whose earlier attempts ended before the record kept them, read `ambiguous`
+until a new head. In legacy serving each check of either kind is logged at INFO as
+`dispatch: merge gate: the listener's CI record cannot decide a check`, with the head, the pull
+requests, the suites the record lacks and `fact`: `suite facts missing`, `record overflowed`,
+`no record`, `runs not whole`, `no CI bucket` or `earlier attempts not recorded`. In event serving
+it is logged as `dispatch: merge gate: Dispatch's CI record cannot decide a check`, with `issue`,
+`repo`, `head`, `check_run`, `fact` (`a gap of the record` or `earlier attempts not recorded`) and
+`detail`, the selection's detail, which names the gap. A record gap is never `read_failed` at the
+gate; a failed read of the record or of the CI checks maps, and the read's other failed reads, of a
+commit's pull requests and of branches, stay `read_failed`, which leaves the results not read. Each
+check such a read decides is logged at INFO as
 `dispatch: merge gate: a read that failed decides a check, so the issue's results are not read`,
-with the check, the read that decided it (`at head`) and the `cause` that read carries. Each read
-at a head where a check CI proves selected a head logs
+with the check, the read that decided it (`at head`) and the `cause` that read carries. In legacy
+serving, each read at a head where a check CI proves selected a head logs
 `dispatch: merge gate: read the listener's CI record at a head` with `ci_heads` and the record's
 `watches` and `gets`, counted at each watch of a head's keys and each get of a key that the
 record's reader sends: one watch of the keys of each of the issue's pull requests at the head and
@@ -257,18 +266,8 @@ A fork's claim decides the fork's own issue, rank and readiness, and an unlinked
 For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
 If neither supplies a fact, the stored branch stays eligible.
 All three treat a pull request they know comes from a fork as having no branch.
-The routes, `?at=` included, read check runs from GitHub, and a check reads `read_failed` there where its selection needs the facts of a GitHub Actions suite that the record lacks.
-
-Each step that read results for the window's judgements logs
-`dispatch: merge bot: read the issues' results` with `repo`, `reads`, `failed`, `ci_reads`, `ci_heads` and
-`issues`. It counts those reads, one for each pull request with an issue that Ready passed in a
-judgement and whose design gate, where the bot reads one, reads open. It counts neither the read
-when a staging run ends nor the landing's read again before each merge. `ci_heads` is the number
-of heads that a read listing check runs would have listed for the counted reads, each head once a
-read; `ci_reads` is the number of counted reads with at least one such head. A read that failed
-after its read at the head, in the read of the stored heads or in the read of the owner's acceptance,
-counts its heads, since a listing read had listed them by then. One that failed within the read at the
-head counts none, since a listing read fails there before it lists.
+In legacy serving the results routes, `?at=` included, read check runs from GitHub, and a check reads `read_failed` there where its selection needs the facts of a GitHub Actions suite that the listener's record lacks.
+In event serving the results routes, `?at=` included, read the same record as the gate and answer a name it cannot decide `read_failed`.
 
 ## Mergeability freshness
 

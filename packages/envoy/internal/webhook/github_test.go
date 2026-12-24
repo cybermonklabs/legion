@@ -1313,12 +1313,8 @@ func TestGitHubHandlerPublishesTheDefaultBranchWorkflowCopyBeforeTheWorkflowEnve
 	}
 }
 
-// A workflow_run delivery is folded into the CI record of each pull request it lists, with its
-// suite, workflow file, event, run id and attempt with its start, before its envelopes are
-// published, and the fold publishes no envelope of its own: the handler publishes what it publishes
-// for the delivery with no fold. The head here is a SHA-256 repository's, 64 hex digits, and is
-// folded as a 40-digit one is. A fold that fails answers 503 and publishes nothing, so GitHub's
-// redelivery is folded again.
+// The listener records one workflow attempt on each listed pull request without
+// adding an ordinary GitHub envelope for a non-results workflow.
 func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T) {
 	body := githubFixture(t, "workflow-run-with-pr")
 	run := body["workflow_run"].(map[string]any)
@@ -1332,14 +1328,6 @@ func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T)
 	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		t.Fatal(err)
-	}
-	wantTopics := []string{}
-	for _, item := range contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "workflow_run", Delivery: "delivery-fold", Body: payload}, "@legion") {
-		wantTopics = append(wantTopics, item.Topic)
 	}
 
 	recorder, publisher := &mockRecorder{}, &mockPublisher{}
@@ -1356,31 +1344,12 @@ func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T)
 			t.Errorf("folded %+v, want %+v", got, expected)
 		}
 	}
-	gotTopics := []string{}
-	for _, item := range publisher.published {
-		gotTopics = append(gotTopics, item.Topic)
-	}
-	if strings.Join(gotTopics, " ") != strings.Join(wantTopics, " ") {
-		t.Fatalf("published %q, want only the delivery's own envelopes %q", gotTopics, wantTopics)
-	}
-
-	failing, untouched := &mockRecorder{eventErr: errors.New("the CI bucket is unreachable")}, &mockPublisher{}
-	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
-	req.Header.Set("X-GitHub-Delivery", "delivery-fold-fails")
-	req.Header.Set("X-GitHub-Event", "workflow_run")
-	req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
-	rec := httptest.NewRecorder()
-	GitHubHandler("s", "@legion", "", untouched, failing, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)).ServeHTTP(rec, req)
-	if rec.Code != http.StatusServiceUnavailable || len(untouched.published) != 0 {
-		t.Fatalf("a fold that failed answered %d and published %d envelopes, want 503 and none", rec.Code, len(untouched.published))
+	if len(publisher.published) != 0 {
+		t.Fatalf("published %+v with both CI copy paths off; want no envelopes", publisher.published)
 	}
 }
 
-// A workflow_run the CI record refuses to fold for good, as a record at its bound refuses it, which
-// every redelivery meets again, is still published as with no fold: the CI lane takes the pull
-// request's run, and the delivery answers 200. The control is a handler that stops at the refusal:
-// it answers 422 and the lane takes nothing.
-func TestAWorkflowRunTheRecordRefusesIsStillPublished(t *testing.T) {
+func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 	body := githubFixture(t, "workflow-run-with-pr")
 	run := body["workflow_run"].(map[string]any)
 	run["check_suite_id"] = 131569172323
@@ -1389,22 +1358,41 @@ func TestAWorkflowRunTheRecordRefusesIsStillPublished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refusing, lane := &mockRecorder{eventErr: bus.ErrTooLarge}, &recordingLane{}
-	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, refusing, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		WithCILane(lane, metrics.New().NewCounter(ciLaneCounter, "test")))
-	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
-	req.Header.Set("X-GitHub-Delivery", uuid.NewString())
-	req.Header.Set("X-GitHub-Event", "workflow_run")
-	req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if len(refusing.eventCalls) != 1 || rec.Code != http.StatusOK || len(lane.published) != 1 {
-		t.Fatalf("a run whose fold the record refused was folded %d times, answered %d and reached the CI lane %d times, want once, 200 and once",
-			len(refusing.eventCalls), rec.Code, len(lane.published))
+	const repository = "notifications.github.example-org.example-repo"
+	for _, row := range []struct {
+		name       string
+		foldErr    error
+		wantStatus int
+	}{
+		{"transient failure", errors.New("CI bucket unavailable"), http.StatusServiceUnavailable},
+		{"permanent refusal", bus.ErrTooLarge, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			recorder, publisher, lane := &mockRecorder{eventErr: row.foldErr}, &mockPublisher{}, &recordingLane{}
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+				WithCICopies(true), WithCILane(lane, metrics.New().NewCounter(ciLaneCounter, "test")))
+			rec := serveSigned(handler, "workflow_run", uuid.NewString(), raw, "", "")
+			if len(recorder.eventCalls) != 1 || rec.Code != row.wantStatus {
+				t.Fatalf("folds = %d, status = %d %q; want one fold and status %d", len(recorder.eventCalls), rec.Code, rec.Body.String(), row.wantStatus)
+			}
+			if row.wantStatus == http.StatusServiceUnavailable {
+				if len(publisher.published) != 0 || len(lane.published) != 0 {
+					t.Fatalf("failed fold published %d shared-stream messages and %d legacy CI-lane messages", len(publisher.published), len(lane.published))
+				}
+				return
+			}
+			var topics []string
+			for _, item := range publisher.published {
+				topics = append(topics, item.Topic)
+			}
+			want := []string{repository + ".ci.workflow_run.completed", repository + ".ci.receipt"}
+			if !slices.Equal(topics, want) || len(lane.published) != 1 {
+				t.Fatalf("after refusal: shared-stream topics = %q and %d legacy CI-lane messages; want %q and one", topics, len(lane.published), want)
+			}
+		})
 	}
 }
 
-// recordingLane is a CI lane that stores each envelope it is given.
 type recordingLane struct{ published []contracts.Envelope }
 
 func (l *recordingLane) PublishCI(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {

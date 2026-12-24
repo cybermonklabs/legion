@@ -20,6 +20,7 @@ go_library(
 go_test(
     name = "cichecks_test",
     size = "small",
+    timeout = "short",
     srcs = [
         "cichecks_test.go",
         "read_heads_test.go",

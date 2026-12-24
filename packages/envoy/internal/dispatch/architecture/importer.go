@@ -64,25 +64,12 @@ type Importer struct {
 
 	ScheduledLog *slog.Logger
 
-	// Clock is the clock each flight's deadline (syncTimeout) runs on, and the one the default
-	// branches the importer read are believed on (defaultBranchTTL). Nil, which every deployment
-	// leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it past the deadline once
-	// the flight has armed it, rather than waiting the deadline out on the wall clock.
 	Clock clock.Clock
 
 	PushIntakeHold string
 
-	// refusedMaps holds, for each repository key whose .dispatch/ci-checks.yaml this process
-	// refused, the blob it refused and the newest commit it listed that blob at
-	// (refusedCIChecksMap). A refused file stores no row and moves no head row, so without it every
-	// sync would read the same refused blob again and log it again, and a repository with no head
-	// row would list .dispatch at every pass of an unmoved head (readCIChecksMap, syncOnce). It is
-	// this process's memory alone, one entry for each repository, so a restart reads each refused
-	// file once more.
 	refusedMaps sync.Map
 
-	// defaultBranches holds what the importer knows of each repository's default branch, by its
-	// key (mapAuthority). defaultBranchesMu guards it, and is never held over a read of GitHub.
 	defaultBranchesMu sync.Mutex
 	defaultBranches   map[string]*defaultBranchState
 

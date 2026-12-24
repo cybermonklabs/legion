@@ -68,7 +68,6 @@ var writeStatement = regexp.MustCompile(`(?is)^\s*(insert|update|delete)\b`)
 
 var transactionStatement = regexp.MustCompile(`(?is)^\s*(begin|commit|rollback)\b`)
 
-// touchStatement is the unchanged-head short-circuit's write of the source row (Importer.touch).
 var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\s+set\s+last_sync_at\s*=\s*now\(\),\s*last_commit\s*=\s*\$5\b`)
 
 var mapReadStatement = regexp.MustCompile(`(?is)^\s*update\s+ci_check_map_heads\b`)

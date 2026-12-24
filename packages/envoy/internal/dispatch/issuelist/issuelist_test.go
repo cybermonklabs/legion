@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -55,5 +56,18 @@ func TestTermsOrderRowsByRankThenCreationThenKey(t *testing.T) {
 	slices.Reverse(want)
 	if got := read(Keys{Sort: SortRank, Descending: true}); !slices.Equal(got, want) {
 		t.Errorf("the order rank read backwards reads %v, want %v", got, want)
+	}
+}
+
+func TestIssueListQTrimsAndBoundsUnicode(t *testing.T) {
+	t.Parallel()
+	full := strings.Repeat("Σ", 200)
+	for _, test := range []struct {
+		text, want string
+		fits       bool
+	}{{"  \t", "", true}, {" " + full + " ", full, true}, {full + "Σ", full + "Σ", false}} {
+		if got, fits := (BoardFilters{Q: test.text}).Text(); got != test.want || fits != test.fits {
+			t.Errorf("Text() for %q returned %q, %t; want %q, %t", test.text, got, fits, test.want, test.fits)
+		}
 	}
 }

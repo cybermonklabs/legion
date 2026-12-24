@@ -70,25 +70,20 @@ func writeNoCommit(w http.ResponseWriter, r *http.Request) {
 }
 
 type fakeSource struct {
-	t                  *testing.T
-	installationID     int64
-	installationStatus int
-	contents           string
-	commit             string
-	files              map[string]string
-	ciChecks           *string
-	branchMissing      bool
-	treeFailure        bool
-	treeStatus         int
-	blobStatus         int
-	ciChecksBlobStatus int
-	// ciChecksSize, when not zero, is the size the .dispatch listing names for the CI checks map in
-	// place of its text's length, so the listing can name one size while the blob holds another.
-	ciChecksSize int
-	repos        map[string]*fakeRepo
-	// defaultBranch is every repository's default branch in the repository object, main where it
-	// is empty, and defaultBranchStatus, when not zero, answers each read of that object with that
-	// status and GitHub's error body instead.
+	t                    *testing.T
+	installationID       int64
+	installationStatus   int
+	contents             string
+	commit               string
+	files                map[string]string
+	ciChecks             *string
+	branchMissing        bool
+	treeFailure          bool
+	treeStatus           int
+	blobStatus           int
+	ciChecksBlobStatus   int
+	ciChecksSize         int
+	repos                map[string]*fakeRepo
 	defaultBranch        string
 	defaultBranchStatus  int
 	treeShaFollowsCommit bool
@@ -147,10 +142,7 @@ type fakeRepo struct {
 	ciChecks      *string
 	branchMissing bool
 	treeFailure   bool
-	// treeStatus and blobStatus, when not zero, answer each subtree read and
-	// an answer the client leaves to its caller. ciChecksBlobStatus, when not
-	// zero, answers the read of the CI checks map's blob alone so, and
-	// ciChecksSize is fakeSource.ciChecksSize for this repository.
+
 	treeStatus         int
 	blobStatus         int
 	ciChecksBlobStatus int
@@ -174,8 +166,6 @@ func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
 	return *repo, true
 }
 
-// archTreeSHA is the subtree sha the fakes answer for the architecture files of commit: derived
-// from the files alone, or from the commit too where followsCommit.
 func archTreeSHA(commit string, files map[string]string, followsCommit bool) string {
 	names := make([]string, 0, len(files))
 	for name := range files {
@@ -192,15 +182,11 @@ func archTreeSHA(commit string, files map[string]string, followsCommit bool) str
 	return "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
 }
 
-// ciChecksBlobSHA is the blob sha fakeSource answers for a .dispatch/ci-checks.yaml of content.
 func ciChecksBlobSHA(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
 }
 
-// dispatchTree answers the .dispatch listing of the fakes: the architecture subtree of id subSHA,
-// and the CI checks map of blob sha mapSHA and size mapSize where mapSHA is not empty, under a
-// tree sha derived from both.
 func dispatchTree(t *testing.T, w http.ResponseWriter, subSHA, mapSHA string, mapSize int) {
 	digest := sha256.New()
 	_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", archSubdirName, subSHA)
@@ -230,8 +216,6 @@ func (f *fakeSource) lookups() (installations, heads int) {
 	return f.installationReads, f.headReads
 }
 
-// repositoryReadCount is how many reads of a repository object (GET /repos/{owner}/{repo}) the
-// fake answered.
 func (f *fakeSource) repositoryReadCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1906,9 +1890,6 @@ func TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut(t *testing.T) {
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, installationID: 11}
 	client := newGitHubClient(t, fake.handler())
 	database := storetest.Open(t)
-	// One multi-statement Exec takes no parameters, so the commit is spelled into the text. The
-	// repository's head row names a version of its CI checks map at this commit, so the source is
-	// past its first read of the map and takes the unchanged-head shortcut.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by, last_sync_at, last_commit, last_tree_sha)
@@ -1986,27 +1967,19 @@ type movingBranch struct {
 	t    *testing.T
 	hold releasableHold
 
-	mu             sync.Mutex
-	head           string
-	commits        map[string]map[string]string
-	ciChecks       map[string]string
-	holdHead       bool
-	heldHeadStatus int
-	holdBlobsOf    string
-	// branches holds the head of each branch other than the one head moves, by name, and "" for a
-	// branch GitHub no longer has; a lookup of a branch it does not name answers head.
-	// defaultBranch is the repository object's default branch, main where it is empty, and
-	// repositoryReads counts the reads of that object. holdRepository holds the next of those
-	// reads, which answers the default branch as it stood when the read arrived, or
-	// heldRepositoryStatus where that is not zero.
+	mu                   sync.Mutex
+	head                 string
+	commits              map[string]map[string]string
+	ciChecks             map[string]string
+	holdHead             bool
+	heldHeadStatus       int
+	holdBlobsOf          string
 	branches             map[string]string
 	defaultBranch        string
 	repositoryReads      int
 	holdRepository       bool
 	heldRepositoryStatus int
-	// treeStatus, when not zero, answers every tree read with that status and GitHub's error body
-	// for it (failTrees).
-	treeStatus int
+	treeStatus           int
 }
 
 func newMovingBranch(t *testing.T, head string, commits map[string]map[string]string) *movingBranch {
@@ -2019,7 +1992,6 @@ func (b *movingBranch) moveHead(commit string) {
 	b.head = commit
 }
 
-// moveBranch pushes commit as the head of the branch name, which head does not move.
 func (b *movingBranch) moveBranch(name, commit string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -2029,15 +2001,12 @@ func (b *movingBranch) moveBranch(name, commit string) {
 	b.branches[name] = commit
 }
 
-// setDefaultBranch makes name the repository's default branch, as a change of the repository's
-// settings does.
 func (b *movingBranch) setDefaultBranch(name string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.defaultBranch = name
 }
 
-// repositoryReadCount is how many reads of the repository object the branch answered.
 func (b *movingBranch) repositoryReadCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -2057,8 +2026,6 @@ func (b *movingBranch) holdNextHeadLookupAnswering(status int) {
 	b.heldHeadStatus = status
 }
 
-// holdNextRepositoryRead holds the next read of the repository object, which then answers status
-// where it is not zero, else the default branch as it stood when the read arrived.
 func (b *movingBranch) holdNextRepositoryRead(status int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -2071,7 +2038,6 @@ func (b *movingBranch) holdBlobs(commit string) {
 	b.holdBlobsOf = commit
 }
 
-// failTrees answers every tree read from now on with status, and 0 ends it.
 func (b *movingBranch) failTrees(status int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -2220,9 +2186,6 @@ func twoProcesses(t *testing.T, branch *movingBranch) (a, b *Importer, database 
 	return a, b, database
 }
 
-// processOn is one more server process on database, whose GitHub is branch alone: a test that holds
-// a read of two processes at once gives each process a branch of its own, since a movingBranch
-// holds one read at a time. It is closed when the test ends, as twoProcesses' are.
 func processOn(t *testing.T, database *store.Store, branch *movingBranch) *Importer {
 	t.Helper()
 	process := NewImporter(database, newGitHubClient(t, branch.handler()), events.NewBroker())
@@ -2239,8 +2202,6 @@ func syncInBackground(process *Importer) <-chan syncAnswer {
 	return syncProjectInBackground(process, "CORE", archRepo)
 }
 
-// syncProjectInBackground starts process's sync of project's source from repo and answers it on
-// the channel.
 func syncProjectInBackground(process *Importer, project, repo string) <-chan syncAnswer {
 	answer := make(chan syncAnswer, 1)
 	go func() {
