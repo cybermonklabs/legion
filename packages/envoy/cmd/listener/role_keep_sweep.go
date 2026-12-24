@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -52,8 +53,11 @@ type keptRoleSweep struct {
 	// copy below it was passed by its lane's cursor when the last completed pass read the lane.
 	from    uint64
 	adopted bool
-	// now is the wall clock that spaces the record's writes (keptSweepRecordRefresh).
-	now func() time.Time
+	// now is the wall clock that spaces the record's writes (keptSweepRecordRefresh), and recorded
+	// the held state this listener last wrote in the record, at recordedAt by that clock.
+	now        func() time.Time
+	recorded   []byte
+	recordedAt time.Time
 }
 
 // keptOpenRange is a lane's stretch, from through through, whose copies past the lane's cursor
@@ -818,6 +822,7 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 
 func (s *keptRoleSweep) reset() {
 	s.from, s.through, s.throughAt, s.held, s.adopted = 0, 0, time.Time{}, keptCopyWalk{}, false
+	s.recorded, s.recordedAt = nil, time.Time{}
 }
 
 func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) (uint64, bool) {
@@ -954,11 +959,13 @@ func (w keptCopyWalk) oldest(past uint64) uint64 {
 const keptSweepRecordHeadroom = 4 << 10
 
 // record writes the state of the pass that just completed on bus.KeptSweepSubject, for the next
-// listener that starts. It writes on every completed pass, so a listener that starts walks at
-// most one pass interval of the stream again in one read of the kept prefix. A state too large
-// for the server's max_payload keeps the copies of its largest lanes as one open range each
-// (fitKeptSweepLanes); one still too large leaves its unseen lanes out and marks the record to
-// list them again (bus.KeptSweepStart.Relist).
+// listener that starts: when its held state differs from the one this listener last wrote, or
+// keptSweepRecordRefresh after that write by the wall clock, so a listener that starts walks at
+// most about that much of the stream again in one read of the kept prefix. Each write stays in the
+// stream for its retention, since the stream takes no rollup header, and counts toward the read
+// floor's bytes. A state too large for the server's max_payload keeps the copies of its largest
+// lanes as one open range each (fitKeptSweepLanes); one still too large leaves its unseen lanes
+// out and marks the record to list them again (bus.KeptSweepStart.Relist).
 func (s *keptRoleSweep) record(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 	if s.stream == "" || s.through == 0 {
 		return
@@ -979,22 +986,34 @@ func (s *keptRoleSweep) record(ctx context.Context, cfg listenerDeliveryHandlerC
 			slog.Int64("max_payload", cfg.client.Conn.MaxPayload()))
 		return
 	}
+	start.Held = held
+	key, err := json.Marshal(struct {
+		Held   []bus.KeptSweepLane
+		Relist bool
+	}{held, start.Relist})
+	now := s.now()
+	if err == nil && bytes.Equal(key, s.recorded) && now.Sub(s.recordedAt) < keptSweepRecordRefresh {
+		return
+	}
 	if start.Relist {
 		cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep recorded its state without its unseen lanes, which the next listener that starts lists again: the whole state is larger than the server's max_payload",
 			slog.Uint64("through", s.through),
 			slog.Int("lanes", len(held)),
 			slog.Int64("max_payload", cfg.client.Conn.MaxPayload()))
 	}
-	start.Held = held
 	writeCtx, cancel := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	defer cancel()
-	if err := cfg.client.PublishKeptSweepStart(writeCtx, start); err != nil && ctx.Err() == nil {
-		cfg.roleKeptSweepRecordFailures.Inc()
-		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not record its state for the next listener that starts",
-			slog.Uint64("through", s.through),
-			slog.Int("lanes", len(start.Held)),
-			slog.String("error", err.Error()))
+	if err := cfg.client.PublishKeptSweepStart(writeCtx, start); err != nil {
+		if ctx.Err() == nil {
+			cfg.roleKeptSweepRecordFailures.Inc()
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not record its state for the next listener that starts",
+				slog.Uint64("through", s.through),
+				slog.Int("lanes", len(start.Held)),
+				slog.String("error", err.Error()))
+		}
+		return
 	}
+	s.recorded, s.recordedAt = key, now
 }
 
 // fitKeptSweepLanes keeps the record start with lanes at most limit bytes long: while it is
