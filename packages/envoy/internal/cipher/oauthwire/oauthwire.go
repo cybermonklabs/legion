@@ -15,6 +15,9 @@ import (
 
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
 
+// DispatchJudge names the read account's fixed service and session.
+const DispatchJudge = "dispatch-judge"
+
 const (
 	ClientID                       = "agent-secrets-helper"
 	Scope                          = "machine"

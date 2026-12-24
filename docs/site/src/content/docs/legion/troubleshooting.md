@@ -1704,7 +1704,9 @@ So the daemon tells the step again, with one more `owner-step`, while the run of
 - at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed. The daemon runs that repair at every boot, where it releases pods and where it does not (tmux, or `idle_minutes: 0`), and tries it again until it lands; a later boot finds nothing more to repair. Where the daemon releases pods, the first wake tick after the boot also arms the backstop of an owner that a release before released with none.
 
 So a notice that reached no turn, or that the listener refused, opens a silence of its own, and the next pass after that silence tells the step once more.
-No report of an architect names a later reminder, so the periodic pass tells the step once the silence bound passes, unless the architect's last report names background work of its own still running.
+The architect's own plugin asks for the step too: its boot and each of its settles arm a timer, at `resumeMs` (2 minutes by default) after a boot and at `reminderMs` (5 minutes) after a settle, that asks the daemon for the task it records for the architect (`POST /legion/v1/claims/task`) and sends that task into the session, uncounted.
+A timer that finds no task recorded asks again at `reminderMs` for as long as the architect is between turns, so an acceptance that opens after that timer asked is still sent its step.
+While a timer that will send is armed the architect's report names its time, which the periodic pass reads as a reason for the quiet, as it reads background work of the architect's own still running; a timer that only asks again reports no time, so the periodic pass tells the step when the silence bound passes.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
@@ -3130,44 +3132,10 @@ tells nothing: that completion decides the issue.
     `record_unread`, the read's error, and names the head and its holds without `running`,
     `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
-  - Where that record waits on a check run that has not finished or a suite that holds it, and a
-    webhook wrote it (the record's `webhook` mark), the listener also asks Dispatch to read the
-    head from GitHub, and writes `checks asked Dispatch to read a held head from GitHub` with
-    `asks` and `next_ask_in`; `pending` is true where the request it wrote before is still
-    waiting. It asks again after 20 minutes, then a wait that doubles up to 6 hours, while the
-    record keeps the same snapshot. Dispatch writes `ci verify read a held head from GitHub` for
-    each request it answers; a run GitHub finished then reaches the record and the head settles.
-  - A record without the `webhook` mark asks nothing: a fork's head, whose webhooks name no pull
-    request, held on a workflow run waiting for approval or not, and a head whose record a
-    listener of a release before #6376 wrote, until a webhook of a listener that marks records
-    marks it. Dispatch's CI reconcile reads such a head itself, while its pull request is open at
-    that commit. Beside a listener that marks records it does so only while its read shows that a
-    check run or suite names the head's pull request in no webhook of the repository (one that
-    lists pull requests but not the head's with the repository read as its base, whatever its head
-    branch, or one that lists none and is in no `refs/pull/<number>/head` suite, as for a fork's
-    pull request whose CI has started), GitHub answered commit statuses alone where its token holds
-    Commit statuses, the head's CI still runs, a commit status is pending, its status listing
-    failed or a verify stop holds it; otherwise it stamps the head, also where GitHub answered
-    nothing at all, a fork's head included, and writes `ci reconcile stamped a head from its read`
-    with `answer` and `expires`, the time it reads the head again. A fork's CI that starts
-    after such a stamp with no push reaches the record at that time. A head it does read itself it
-    reads 10 minutes after its first read and then on a wait that doubles up to 6 hours, and writes
-    `ci reconcile reads a head again later: its record carries nothing on by itself` with
-    `retry_in` at each read. Beside a listener
-    of the release before, which marks no record, it reads every open head again in turn, stamped
-    or not, those it has not read first, the newest event first, and then those it read longest
-    ago, and its pass line reads `listener_marks=false`; so a head it stamped beside a listener
-    that marks records is read again too, from an hour after the last mark a listener's webhook
-    wrote, and a head it gave up is read again once in each round. It tells the two listeners apart
-    by the newest webhook mark the CI bucket holds, which no write of Dispatch's moves, so a restart
-    of Dispatch beside a listener that marks records reads no head an event left read. No pass
-    clears the stamps of other heads. A pass whose read of those marks fails writes `ci reconcile
-    did not read the webhook marks of the CI bucket`, its line reads `marks_read=false`, and it goes
-    on with what the reads before it found; a process none of whose reads has succeeded, and one
-    whose last read that succeeded is more than an hour old and that has not served every period
-    of the last hour, as after a gap, reads every unread head in turn and no stamped head until a
-    read succeeds or it has served a whole hour. Approved or rerun CI reaches the record at its
-    next read.
+  - Such a head waits for a webhook of the run that holds it: the listener's record takes the
+    run's end only from a webhook of that run, so the head stays held until GitHub delivers one,
+    as it does when the run is re-run.
+  - Dispatch's own CI record is separate from the listener's record. [CI repair](/legion/dispatch/server/ci-repair/) reads an object only when a retained receipt names its lost copy. If the broker still has the copy, repair leaves it to the normal intake.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the

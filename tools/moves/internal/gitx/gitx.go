@@ -50,7 +50,7 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 	}
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel", "--absolute-git-dir")
 	cmd.Dir = abs
-	cmd.Env = environment(nil)
+	cmd.Env = environment(ctx, nil)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, gitErr := cmd.Output()
@@ -89,6 +89,9 @@ func within(inner, outer string) bool {
 func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "jj", args...)
 	cmd.Dir = dir
+	if extra := CommandEnv(ctx); len(extra) != 0 {
+		cmd.Env = append(cmd.Environ(), extra...)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -100,9 +103,23 @@ func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
 
 var keptGit = []string{"GIT_SSH", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "GIT_TRACE", "GIT_AUTHOR_", "GIT_COMMITTER_"}
 
-func environment(extra []string) []string {
-	env := make([]string, 0, len(os.Environ())+len(extra)+5)
-	for _, kv := range os.Environ() {
+type commandEnvKey struct{}
+
+// WithCommandEnv adds per-invocation environment settings for checkout commands.
+func WithCommandEnv(ctx context.Context, settings ...string) context.Context {
+	return context.WithValue(ctx, commandEnvKey{}, slices.Concat(CommandEnv(ctx), settings))
+}
+
+// CommandEnv returns the per-invocation environment additions, if any.
+func CommandEnv(ctx context.Context) []string {
+	settings, _ := ctx.Value(commandEnvKey{}).([]string)
+	return settings
+}
+
+func environment(ctx context.Context, extra []string) []string {
+	inherited := append(os.Environ(), CommandEnv(ctx)...)
+	env := make([]string, 0, len(inherited)+len(extra)+5)
+	for _, kv := range inherited {
 		name, _, _ := strings.Cut(kv, "=")
 		if strings.HasPrefix(name, "GIT_") && !slices.ContainsFunc(keptGit, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			continue
@@ -138,7 +155,7 @@ func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...s
 	full := append([]string{"--git-dir=" + r.GitDir, "-c", "core.attributesFile=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = r.Dir
-	cmd.Env = environment(extra)
+	cmd.Env = environment(ctx, extra)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}

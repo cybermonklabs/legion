@@ -704,6 +704,13 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err != nil {
 		return "", oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).WithWrap(err).WithDebugError(err)
 	}
+	if claims.Session == oauthwire.DispatchJudge || claims.Service == oauthwire.DispatchJudge {
+		if subjectTokenType != oauthwire.SubjectTokenTypeKubernetes ||
+			claims.Session != oauthwire.DispatchJudge || claims.Service != oauthwire.DispatchJudge ||
+			claims.Scope != exchange.ProjectScopeNone || claims.Person != "" || len(claims.Projects) != 0 {
+			return "", oauth2.ErrInvalidRequest.WithHint("The dispatch-judge session and service are reserved for the broker's Kubernetes read account.")
+		}
+	}
 	if claims.PersonPod {
 		if refused := p.personPodKind(ctx, claims.Person); refused != nil {
 			return "", refused
