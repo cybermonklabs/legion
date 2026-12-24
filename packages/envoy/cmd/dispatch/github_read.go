@@ -11,18 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 )
 
-type gitHubReadRequest struct {
-	profile, repository, service string
-}
-
-func readGitHubReadRequest(env settingValues) gitHubReadRequest {
-	return gitHubReadRequest{
-		profile:    strings.TrimSpace(env.get(gitHubReadProfileSetting)),
-		repository: strings.TrimSpace(env.get(gitHubReadRepositorySetting)),
-		service:    strings.TrimSpace(env.get(gitHubReadServiceSetting)),
-	}
-}
-
 // gitHubReadRequested reads every member, never stopping at the first unset one:
 // the three decide together whether a read is requested, so a judgment that asks
 // is open while any of them is refused.
@@ -95,14 +83,16 @@ func collectResultsGitHub(env settingValues, problems *settingProblems) {
 		if !requested || broker == "" || tokenFile == "" {
 			return nil
 		}
-		request := readGitHubReadRequest(view)
+		profile := strings.TrimSpace(view.get(gitHubReadProfileSetting))
+		repository := strings.TrimSpace(view.get(gitHubReadRepositorySetting))
+		service := strings.TrimSpace(view.get(gitHubReadServiceSetting))
 		return func(boot *bootConfig) error {
-			target, err := cipherclient.NewGitHubRepositoryTarget(request.repository)
+			target, err := cipherclient.NewGitHubRepositoryTarget(repository)
 			if err != nil {
 				return fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err)
 			}
 			identity := cipherclient.ProjectedToken{Path: tokenFile, Setting: cipher.TokenFileSetting}
-			source, err := brokertokens.NewRepositoryReader(broker, identity, request.service, request.profile, target)
+			source, err := brokertokens.NewRepositoryReader(broker, identity, service, profile, target)
 			if err != nil {
 				return fmt.Errorf("configure the broker-backed GitHub comparison reader: %w", err)
 			}

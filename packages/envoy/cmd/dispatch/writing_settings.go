@@ -298,11 +298,7 @@ func refuseQuotaNoCallFits(env settingValues, problems *settingProblems) {
 				var names []string
 				if spec.listed {
 					deployment = testModelsSetting
-					entries, err := testModelsOfKind(env, spec.soleKind)
-					if err != nil {
-						return nil
-					}
-					for _, entry := range entries {
+					for _, entry := range testModelsOfKind(env, spec.soleKind) {
 						names = append(names, entry.id)
 					}
 				} else {
@@ -379,7 +375,7 @@ func modelSignInReader(env settingValues) azureModelReading {
 
 func azureModelReader(env settingValues) azureModelReading {
 	if kind, _ := env.fact(rewriteDefineModelSpec.prefix+"KIND", nil); strings.TrimSpace(kind) != modelKindAzure {
-		if entries, _ := testModelsOfKind(env, modelKindAzure); len(entries) > 0 {
+		if entries := testModelsOfKind(env, modelKindAzure); len(entries) > 0 {
 			return azureTestModel
 		}
 	}
@@ -400,10 +396,10 @@ func usableStandIn(env settingValues) (string, error) {
 	if raw, _ := env.fact(name, nil); strings.TrimSpace(raw) == "" {
 		return "", nil
 	}
-	var standIn string
-	if hooks, _ := env.fact("DISPATCH_TEST_HOOKS", nil); hooks != "1" {
-		return "", usableTestHook(env, name, &standIn)
+	if env.get("DISPATCH_TEST_HOOKS") != "1" {
+		return "", nil
 	}
+	var standIn string
 	err := testHookURL(env, name, &standIn)
 	return standIn, err
 }
@@ -461,7 +457,7 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 		})
 	}
 	kind, _ := modelGroupKind(env, rewriteDefineModelSpec)
-	azureEntries, _ := testModelsOfKind(env, modelKindAzure)
+	azureEntries := testModelsOfKind(env, modelKindAzure)
 	listedAzure := len(azureEntries) > 0
 	standIn, standInErr := usableStandIn(env)
 	neededBy := modelSignInReader(env)
@@ -638,7 +634,7 @@ func resolveModelGroup(env settingValues, spec modelGroupSpec, problems *setting
 	listed := false
 	if spec.listed {
 		refuseUnlistedTestModelKind(env, spec, problems)
-		entries, _ := testModelsOfKind(env, spec.soleKind)
+		entries := testModelsOfKind(env, spec.soleKind)
 		listed = len(entries) > 0
 	}
 	needed := []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"}
@@ -718,10 +714,14 @@ func parseTestModelEntry(entry string, seen map[string]bool) (testModelEntry, er
 }
 
 func parseTestModels(env settingValues) ([]testModelEntry, error) {
+	return parseTestModelList(env.get(testModelsSetting))
+}
+
+func parseTestModelList(list string) ([]testModelEntry, error) {
 	var entries []testModelEntry
 	var refusals []error
 	seen := map[string]bool{}
-	for _, entry := range strings.Split(strings.TrimSpace(env.get(testModelsSetting)), ",") {
+	for _, entry := range strings.Split(strings.TrimSpace(list), ",") {
 		if entry = strings.TrimSpace(entry); entry == "" {
 			continue
 		}
@@ -738,11 +738,24 @@ func parseTestModels(env settingValues) ([]testModelEntry, error) {
 	return entries, nil
 }
 
-func testModelsOfKind(env settingValues, kind string) ([]testModelEntry, error) {
+// testModelsOfKind gives the listed models of kind to a reader that takes a
+// refused list as no models: the hooks gate can change its answer only where the
+// list parses and names that kind.
+func testModelsOfKind(env settingValues, kind string) []testModelEntry {
+	entries, _ := readTestModelsOfKind(env, kind, func(listed []testModelEntry, err error) bool {
+		return err == nil && len(listed) > 0
+	})
+	return entries
+}
+
+func readTestModelsOfKind(env settingValues, kind string, gateDecides func([]testModelEntry, error) bool) ([]testModelEntry, error) {
 	list, _ := env.fact(testModelsSetting, nil)
 	hooks, _ := env.fact("DISPATCH_TEST_HOOKS", nil)
-	if namesTestModelKind(list, kind) {
-		hooks = env.get("DISPATCH_TEST_HOOKS")
+	if strings.TrimSpace(list) != "" {
+		listed, err := parseTestModelList(list)
+		if gateDecides(testModelEntriesOfKind(listed, kind), err) {
+			hooks = env.get("DISPATCH_TEST_HOOKS")
+		}
 	}
 	if hooks != "1" {
 		return nil, nil
@@ -751,16 +764,11 @@ func testModelsOfKind(env settingValues, kind string) ([]testModelEntry, error) 
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(entries, func(entry testModelEntry) bool { return entry.kind != kind }), nil
+	return testModelEntriesOfKind(entries, kind), nil
 }
 
-func namesTestModelKind(list, kind string) bool {
-	for _, entry := range strings.Split(list, ",") {
-		if _, entryKind, _ := strings.Cut(entry, "="); strings.TrimSpace(entryKind) == kind {
-			return true
-		}
-	}
-	return false
+func testModelEntriesOfKind(entries []testModelEntry, kind string) []testModelEntry {
+	return slices.DeleteFunc(entries, func(entry testModelEntry) bool { return entry.kind != kind })
 }
 
 func resolveTestModels(env settingValues, problems *settingProblems) map[string]modelGroup {
@@ -802,7 +810,11 @@ func refuseUnlistedTestModelKind(env settingValues, spec modelGroupSpec, problem
 			if strings.TrimSpace(env.get(name)) == "" {
 				return nil
 			}
-			entries, err := testModelsOfKind(env, spec.soleKind)
+			// With the hooks off a refused list reads as no models, so the gate can change
+			// this verdict wherever the list is set, unless it parses and names no model of kind.
+			entries, err := readTestModelsOfKind(env, spec.soleKind, func(listed []testModelEntry, err error) bool {
+				return err != nil || len(listed) > 0
+			})
 			if err != nil {
 				return nil
 			}

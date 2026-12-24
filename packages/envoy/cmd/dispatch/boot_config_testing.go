@@ -310,13 +310,6 @@ func testHookDeadline(env settingValues, name string, target *clock.Deadline) er
 	return nil
 }
 
-func usableTestHook(env settingValues, name string, target *string) error {
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
-		return nil
-	}
-	return testHookURL(env, name, target)
-}
-
 func testHookURL(env settingValues, name string, target *string) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {

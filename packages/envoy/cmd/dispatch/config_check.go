@@ -319,14 +319,11 @@ func collectConfigJudgedLogged(env settingValues, names []string, logger *slog.L
 	cfg := collectEnvoyConfig(env, problems)
 	boot := collectBootConfig(env, problems)
 	for _, row := range settings() {
-		if !row.File {
+		if !row.File || row.Name == natscred.NkeySeedEnvVar {
 			continue
 		}
 		problems.judge(env, row.fileVariable(), "invalid", func(env settingValues) error {
 			if strings.TrimSpace(env.get(row.fileVariable())) == "" {
-				return nil
-			}
-			if row.Name == natscred.NkeySeedEnvVar && env.get("DISPATCH_NATS_DISABLED") != "1" {
 				return nil
 			}
 			_, err := fileSetting(env, row.Name)
@@ -556,6 +553,15 @@ func collectNATSSettings(env settingValues, problems *settingProblems) {
 			return nil
 		}
 		return natsurl.ErrRemoteNATS
+	})
+	problems.judge(env, natscred.NkeySeedFileEnvVar, "invalid", func(env settingValues) error {
+		if strings.TrimSpace(env.get(natscred.NkeySeedFileEnvVar)) == "" || !disabled(env) {
+			return nil
+		}
+		if _, err := fileSetting(env, natscred.NkeySeedEnvVar); err != nil {
+			return err
+		}
+		return nil
 	})
 	type readCredential struct {
 		credential natscred.Credential
