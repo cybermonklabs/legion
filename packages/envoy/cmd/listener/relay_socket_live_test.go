@@ -217,15 +217,6 @@ type tradeAnswer struct {
 	description string
 }
 
-func (r *relayLiveRig) trade(t *testing.T, s *relayLiveSession) tradeAnswer {
-	t.Helper()
-	answer, err := r.tradeInWait(t, s)
-	if err != nil {
-		t.Fatalf("trade %s's device login: %v", s.id, err)
-	}
-	return answer
-}
-
 func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnswer, error) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -257,7 +248,7 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	asked := time.Now()
-	response, err := s.signer.Do(request)
+	response, err := (&http.Client{Transport: s.signer.Transport}).Do(request)
 	if err != nil {
 		if pastGiveUp() {
 			return tradeAnswer{}, err
@@ -282,7 +273,10 @@ func (r *relayLiveRig) tradeInWait(t *testing.T, s *relayLiveSession) (tradeAnsw
 
 func (r *relayLiveRig) mustTrade(t *testing.T, s *relayLiveSession) tradeAnswer {
 	t.Helper()
-	answer := r.trade(t, s)
+	answer, err := r.tradeInWait(t, s)
+	if err != nil {
+		t.Fatalf("trade %s's device login: %v", s.id, err)
+	}
 	if answer.status != http.StatusOK || answer.token == "" {
 		t.Fatalf("the trade of %s was answered %d %q", s.id, answer.status, answer.description)
 	}
