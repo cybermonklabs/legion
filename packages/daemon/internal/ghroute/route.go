@@ -178,12 +178,19 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if err := refusedCommand(cmd.path); err != nil {
 		return Target{}, err
 	}
-	sel := selectors{api: cmd.isAPI()}
-	if err := sel.fromCommand(cmd, parsed); err != nil {
+	watches := slices.Equal(cmd.path, []string{"run", "watch"}) || parsed.booleans["watch"] && !parsed.booleans["web"]
+	unrouted := func(err error) (Target, error) {
+		if watches {
+			return Target{Command: cmd.path, Sent: &leakguard.GhSent{}, Watches: true}, nil
+		}
 		return Target{}, err
 	}
+	sel := selectors{api: cmd.isAPI()}
+	if err := sel.fromCommand(cmd, parsed); err != nil {
+		return unrouted(err)
+	}
 	if err := sel.fromOwnRepository(cmd, parsed, env, remotes); err != nil {
-		return Target{}, err
+		return unrouted(err)
 	}
 	reads := writesNothing(argv, cmd.path)
 	graphQLRead := !reads && graphQLQueryRead(argv)
@@ -193,7 +200,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	}
 	dir, err := sel.dir(dirFor, fallback)
 	if err != nil {
-		return Target{}, err
+		return unrouted(err)
 	}
 	var privateNames, graphQL bool
 	var content leakguard.GhAPIContent
@@ -241,7 +248,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	return Target{
 		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
 		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
-		RewrittenArgs: rewritten, Watches: slices.Equal(cmd.path, []string{"run", "watch"}) || parsed.booleans["watch"] && !parsed.booleans["web"],
+		RewrittenArgs: rewritten, Watches: watches,
 	}, nil
 }
 

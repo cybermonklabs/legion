@@ -33,7 +33,16 @@ var deniedSubcommands = map[string]map[string]bool{
 	"run": {"download": true},
 }
 
-const allowedList = "api, pr (not pr checkout), run (not run download), workflow, repo view, release view|list, search, issue view|list|comment, label list, cache list"
+const allowedList = "api, pr (not pr checkout, and no pr checks --watch), run (not run download or run watch), workflow, repo view, release view|list, search, issue view|list|comment, label list, cache list"
+
+func watchRefusal(command []string) string {
+	if slices.Equal(command, []string{"pr", "checks"}) {
+		return "`gh pr checks --watch` reads the checks from GitHub again and again until they finish, which the gh tool never does; " +
+			"read the checks once with `gh pr checks <n> -R <owner>/<repo>` and answer with what that read shows"
+	}
+	return "`gh run watch` reads the run from GitHub again and again until it ends, which the gh tool never does; " +
+		"read the run once with `gh run view <run_id> -R <owner>/<repo>` and answer with what that read shows"
+}
 
 type Usage struct {
 	Repository  ghrepo.Repository

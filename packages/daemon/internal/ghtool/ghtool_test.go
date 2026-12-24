@@ -1363,15 +1363,19 @@ func TestTheGhToolRefusesAWatchAndNamesTheEnvoyEventThatEndsIt(t *testing.T) {
 		argv []string
 		want string
 	}{
-		{[]string{"run", "watch", "5", "-R", "acme/widgets"}, "notifications.github.<owner>.<repo>.workflow.<file>.completed"},
-		{[]string{"run", "watch", "5", "-R", "acme/widgets", "--interval", "120", "--exit-status"}, "notifications.github.<owner>.<repo>.workflow.<file>.completed"},
-		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch"}, "notifications.github.<owner>.<repo>.pr.<n>.checks"},
-		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true", "-i", "5"}, "notifications.github.<owner>.<repo>.pr.<n>.checks"},
+		{[]string{"run", "watch", "5", "-R", "acme/widgets"}, "read the run once with `gh run view <run_id> -R <owner>/<repo>`"},
+		{[]string{"run", "watch", "5", "-R", "acme/widgets", "--interval", "120", "--exit-status"}, "read the run once with `gh run view <run_id> -R <owner>/<repo>`"},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch"}, "read the checks once with `gh pr checks <n> -R <owner>/<repo>`"},
+		{[]string{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true", "-i", "5"}, "read the checks once with `gh pr checks <n> -R <owner>/<repo>`"},
 	} {
 		seq++
 		f.clearInvocations()
-		if got := f.run(seq, tc.argv...); got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: ") || !strings.Contains(got.Output, tc.want) {
-			t.Errorf("gh %q = %+v; want a refusal naming %s, gh never run", tc.argv, got, tc.want)
+		got := f.run(seq, tc.argv...)
+		if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: ") || !strings.Contains(got.Output, tc.want) {
+			t.Errorf("gh %q = %+v; want a refusal saying to %s, gh never run", tc.argv, got, tc.want)
+		}
+		if strings.Contains(got.Output, "notifications.") {
+			t.Errorf("gh %q is refused with %q, which tells the answer to subscribe to Envoy, which it cannot", tc.argv, got.Output)
 		}
 		if ran := f.invocations(false); len(ran) != 0 {
 			t.Errorf("gh %q ran gh: %+v", tc.argv, ran)
