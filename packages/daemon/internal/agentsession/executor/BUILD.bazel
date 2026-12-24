@@ -86,6 +86,7 @@ go_test(
         "directory_test.go",
         "executor_test.go",
         "follow_test.go",
+        "follower_stop_test.go",
         "identity_test.go",
         "main_test.go",
         "pglog_test.go",

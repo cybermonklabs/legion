@@ -187,7 +187,7 @@ type Executor struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
-	incarnation  string // set before publishing the executor; empty for an unregistered embedding
+	incarnation  string // set before publishing the executor; required by Postgres for every start
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*session
@@ -762,7 +762,7 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 	case toolwrap.StateStarting:
 		return e.killStarting(k.Session, k.Call, rec)
 	case toolwrap.StateExited:
-		return nil
+		return e.stopExited(path, rec)
 	}
 	if toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
 		if err := syscall.Kill(rec.Supervisor, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -772,8 +772,11 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 			now, err := toolwrap.ReadRecord(path)
 			return err != nil || now == nil || now.State == toolwrap.StateExited || !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart)
 		})
-		if rec, err = toolwrap.ReadRecord(path); err != nil || rec == nil || rec.State == toolwrap.StateExited {
+		if rec, err = toolwrap.ReadRecord(path); err != nil || rec == nil {
 			return err
+		}
+		if rec.State == toolwrap.StateExited {
+			return e.stopExited(path, rec)
 		}
 	}
 	if start, ok := toolwrap.StartTime(rec.PID); !ok || start == rec.Start {
@@ -790,6 +793,22 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 	}
 	e.follow(k.Session, k.Call, nil)
 	return nil
+}
+
+// stopExited retries process cleanup without replacing the tool's result.
+func (e *Executor) stopExited(path string, rec *toolwrap.Record) error {
+	if rec.GroupStopped {
+		return nil
+	}
+	if err := toolwrap.StopExitedGroup(rec, e.cfg.Grace); err != nil {
+		if len(rec.GroupRemaining) != 0 {
+			return errors.Join(err, toolwrap.WriteRecord(path, rec))
+		}
+		return err
+	}
+	rec.GroupStopped = true
+	rec.GroupRemaining = nil
+	return toolwrap.WriteRecord(path, rec)
 }
 
 // killStarting ends a call whose record still says starting, for a cancel: toolwrap is killed,

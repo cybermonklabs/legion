@@ -278,6 +278,9 @@ type caller struct {
 	// raw is whether the stream's raw provider chunks are read, and blocks whether an Anthropic
 	// call's content blocks are built from them (callSpec.blocks).
 	raw, blocks bool
+	// nativeChat keeps the original JSON stream chunks of a Chat Call; legacy Run only needs
+	// those chunks for refusal detection.
+	nativeChat bool
 	// transport carries every model call, model is what they call, and opts are the stream
 	// options every one of them carries. messages are the request's history and input converted
 	// for the protocol, the history's cache marks placed, and history is how many of them the
@@ -398,7 +401,8 @@ func newCaller(spec callSpec) (*caller, error) {
 	blocks := spec.blocks && anthropicKind(kind)
 	c := &caller{
 		kind: kind, raw: readsRawChunks(kind) || blocks, blocks: blocks,
-		transport: transport, model: model, messages: messages, history: len(history), clock: clk,
+		nativeChat: spec.blocks && kind == OpenAIChat,
+		transport:  transport, model: model, messages: messages, history: len(history), clock: clk,
 		at:    at,
 		price: spec.model.Price, replyLimit: spec.replyLimit,
 		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep,
@@ -471,13 +475,14 @@ func readsRawChunks(kind Kind) bool {
 // openai-chat stream carried, pieced together as the model wrote it.
 type rawCall struct {
 	items   []json.RawMessage
+	wire    []json.RawMessage
 	content AnthropicContent
 	unread  error
 	refusal []byte
 }
 
-// native is the call's own output items: an openai-responses call's items, an Anthropic call's
-// content blocks, and none of an openai-chat call.
+// native is the call's own output: Responses output items, Anthropic content blocks, or the
+// original JSON stream chunks of a Chat Call.
 func (c rawCall) native() []json.RawMessage {
 	if c.content != nil {
 		return c.content.Blocks()
@@ -576,6 +581,7 @@ func (c *caller) readRaw(raw json.RawMessage) {
 	call := &c.calls[len(c.calls)-1]
 	switch {
 	case call.content != nil:
+		call.wire = append(call.wire, raw)
 		if err := call.content.Add(raw); err != nil && call.unread == nil {
 			call.unread = err
 		}
@@ -600,6 +606,9 @@ func (c *caller) readRaw(raw json.RawMessage) {
 		}
 		if json.Unmarshal(raw, &chunk) != nil {
 			return
+		}
+		if c.nativeChat {
+			call.items = append(call.items, raw)
 		}
 		for _, choice := range chunk.Choices {
 			call.refusal = append(append(call.refusal, choice.Delta.Refusal...), choice.Message.Refusal...)
@@ -792,6 +801,13 @@ func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextRes
 // Run or the Call whose output token bound, outputTokens, a length fault's detail names. It runs
 // once drain has returned, so every chunk of every call is in by now.
 func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, string) {
+	reason := c.lastReason()
+	if reason.Unified == provider.FinishReasonLength {
+		// A positive length stop can cut the last tool arguments mid-JSON. Keep the
+		// partial reply and the provider's stop even if a native block could not be built.
+		return FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the %s's output token bound at %d",
+			reason.Raw, what, outputTokens)
+	}
 	if c.raw {
 		// A step whose chunks never came is a step that cannot be given its own, which is an
 		// error rather than a guess, and so is one whose chunks could not be read.
@@ -814,14 +830,7 @@ func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, st
 			return FaultRefusal, fmt.Sprintf("the last reply is a refusal: %.500q", refusal)
 		}
 	}
-	reason := c.lastReason()
 	switch reason.Unified {
-	case provider.FinishReasonLength:
-		// The provider's own reason is in the detail because more than one maps to
-		// length: Anthropic ends a reply this way both for max_tokens, the caller's own
-		// bound, and for a prompt past the model's context window.
-		return FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the %s's output token bound at %d",
-			reason.Raw, what, outputTokens)
 	case provider.FinishReasonContentFilter:
 		if reason.Raw == "refusal" {
 			return FaultRefusal, fmt.Sprintf("the provider stopped the last reply: %s", reason.Raw)
@@ -875,6 +884,7 @@ func (c *caller) native(steps []Step) {
 	for i := range steps {
 		if i < len(c.calls) {
 			steps[i].Native = c.calls[i].native()
+			steps[i].Wire = c.calls[i].wire
 		}
 	}
 }

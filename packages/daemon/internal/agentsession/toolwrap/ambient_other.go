@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"time"
 )
 
 // startDroppingAmbient starts cmd. Ambient capabilities exist on Linux only, so there are none to
@@ -19,5 +20,7 @@ func waitToolLeader(_ int) error { return errors.ErrUnsupported }
 
 func enterToolDirectory(dir string) error { return os.Chdir(dir) }
 
-func adoptToolChildren() error { return nil }
-func waitToolGroup(_ int) error { return nil }
+func adoptToolChildren() error                         { return nil }
+func finishToolGroup(_ *Record, _ time.Duration) error { return nil }
+func StopExitedGroup(_ *Record, _ time.Duration) error { return errors.ErrUnsupported }
+func groupMembers(_, _ int) ([]ProcessRef, error)      { return nil, errors.ErrUnsupported }

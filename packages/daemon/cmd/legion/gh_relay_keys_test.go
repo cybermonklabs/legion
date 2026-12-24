@@ -1,9 +1,7 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -254,29 +252,32 @@ func ghRelayAgeJournal(t *testing.T, env map[string]string, age time.Duration) {
 
 const ghRelayCloseGrace = 2 * time.Second
 
-func ghRelayHoldJournalLock(ctx context.Context, env map[string]string, arrived <-chan struct{}, held chan<- struct{}, done string) <-chan error {
-	result := make(chan error, 1)
-	hold := func() (err error) {
+func ghRelayHoldJournalLock(t *testing.T, env map[string]string, arrived <-chan struct{}, held chan<- struct{}, done string) <-chan struct{} {
+	t.Helper()
+	given := make(chan struct{})
+	go func() {
+		defer close(given)
 		var release sync.Once
 		defer release.Do(func() { close(held) })
 		select {
 		case <-arrived:
-		case <-ctx.Done():
-			return ctx.Err()
 		case <-time.After(time.Minute):
-			return errors.New("the post never reached GitHub")
+			t.Error("the post never reached GitHub")
+			return
 		}
 		lock, err := os.OpenFile(filepath.Join(filepath.Dir(ghRelayJournalPath(env)), ".lock"), os.O_CREATE|os.O_RDONLY, 0o600)
 		if err != nil {
-			return fmt.Errorf("open the journal's lock: %w", err)
+			t.Errorf("open the journal's lock: %v", err)
+			return
 		}
 		defer lock.Close()
 		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-			return fmt.Errorf("take the journal's lock: %w", err)
+			t.Errorf("take the journal's lock: %v", err)
+			return
 		}
 		defer func() {
-			if unlockErr := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); unlockErr != nil {
-				err = errors.Join(err, fmt.Errorf("give the journal's lock back: %w", unlockErr))
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+				t.Errorf("give the journal's lock back: %v", err)
 			}
 		}()
 		release.Do(func() { close(held) })
@@ -285,23 +286,14 @@ func ghRelayHoldJournalLock(ctx context.Context, env map[string]string, arrived 
 				break
 			}
 			if time.Now().After(deadline) {
-				return errors.New("gh never closed its connection to the relay")
+				t.Error("gh never closed its connection to the relay")
+				return
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(10 * time.Millisecond):
-			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(ghRelayCloseGrace):
-			return nil
-		}
-	}
-	go func() { result <- hold() }()
-	return result
+		time.Sleep(ghRelayCloseGrace)
+	}()
+	return given
 }
 
 // If this test fails because it is brittle, delete it.
@@ -313,25 +305,12 @@ func TestAPostAnsweredWhileTheJournalIsLockedIsStillJournaled(t *testing.T) {
 	env["GH_STANDIN_RELAY_DONE"] = filepath.Join(t.TempDir(), "done")
 	arrived, held := make(chan struct{}, 1), make(chan struct{})
 	proxy.relayReplies("api.github.com", "POST", comments, ghRelayReply{Status: 201, Body: `{"id":42}`, Arrived: arrived, After: held})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var lockErr error
-	given := ghRelayHoldJournalLock(ctx, env, arrived, held, env["GH_STANDIN_RELAY_DONE"])
-	run := func() (run ghShimRun) {
-		defer func() {
-			if t.Failed() || run.code != 0 {
-				cancel()
-			}
-			lockErr = testwait.Receive(t, "the journal's lock to be given back", given)
-		}()
-		return ghRelayRun(t, env, "api", "--method", "POST", comments[1:], "-f", "body=Review done.")
-	}()
-	if run.code != 0 {
-		t.Fatalf("the post = exit %d: %s (journal lock: %v)", run.code, run.stderr, lockErr)
+	given := ghRelayHoldJournalLock(t, env, arrived, held, env["GH_STANDIN_RELAY_DONE"])
+
+	if run := ghRelayRun(t, env, "api", "--method", "POST", comments[1:], "-f", "body=Review done."); run.code != 0 {
+		t.Fatalf("the post = exit %d: %s", run.code, run.stderr)
 	}
-	if lockErr != nil {
-		t.Fatal(lockErr)
-	}
+	testwait.Receive(t, "the journal's lock to be given back", given)
 
 	if attempt := ghRelayJournalAttempt(t, env); !attempt.Answered {
 		t.Fatalf("the journal's attempt = %+v, want it answered: GitHub answered 201 while the lock was held", attempt)

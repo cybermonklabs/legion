@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -58,8 +59,9 @@ type Window struct {
 	Checkpoint *event.Checkpoint
 	Events     []event.Event
 	// A window built as a literal has events without decoded bodies; match a body by sequence before using it.
-	bodies      []body
-	projections map[Target]*projection
+	bodies          []body
+	projections     map[Target]*projection
+	workspaceNotice bool
 }
 
 type body struct {
@@ -90,6 +92,19 @@ func decodeBody(ev event.Event) body {
 		decodes.Add(1)
 		result, err := event.Decode[event.ToolResult](ev.Body)
 		b.result, b.err = &result, err
+	case event.KindWorkspaceSet:
+		set, err := event.Decode[event.WorkspaceSet](ev.Body)
+		if err != nil {
+			b.err = err
+			break
+		}
+		item := event.Text(event.RoleUser, "[The workspace was detached. Workspace tools cannot run.]")
+		item.ID = event.WorkspaceDetachedItem
+		if set.Workspace != nil {
+			item = event.Text(event.RoleUser, "[A workspace is attached. Workspace tools can run.]")
+			item.ID = event.WorkspaceAttachedItem
+		}
+		b.input = &event.Input{Items: []event.Item{item}}
 	}
 	return b
 }
@@ -97,10 +112,12 @@ func decodeBody(ev event.Event) body {
 // Append keeps the decoded body alongside ev for later requests.
 func (w *Window) Append(ev event.Event) {
 	for i := len(w.bodies); i < len(w.Events); i++ {
+		w.workspaceNotice = w.workspaceNotice || w.Events[i].Kind == event.KindWorkspaceSet
 		w.bodies = append(w.bodies, decodeBody(w.Events[i]))
 	}
 	w.bodies = append(w.bodies[:len(w.Events)], decodeBody(ev))
 	w.Events = append(w.Events, ev)
+	w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 }
 
 func (w Window) body(i int) body {
@@ -146,6 +163,7 @@ func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 		w := Window{Events: tail, bodies: make([]body, len(tail))}
 		for i, ev := range tail {
 			w.bodies[i] = decodeBody(ev)
+			w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 		}
 		return w, nil
 	}
@@ -214,6 +232,60 @@ func request(head event.WindowHead, msgs []agentloop.Message, split int) modelca
 	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split:split], Input: msgs[split:len(msgs):len(msgs)], Tools: tools}
 }
 
+// WorkspaceChanges renders provider-native tool changes without editing the window's tools
+// array. Anchor each change after the last message of a user/tool group, which is where
+// Anthropic permits changes. The workspace event also has prose for routes with no native change.
+func (w Window) WorkspaceChanges(head event.WindowHead, req modelcall.Request) []agentloop.ToolChange {
+	if len(head.WorkspaceTools) == 0 || head.WorkspaceAtOpen && !w.workspaceNotice {
+		return nil
+	}
+	var changes []agentloop.ToolChange
+	var all, local []string
+	available, sent := head.WorkspaceAtOpen, true
+	last := -1
+	flush := func() {
+		if last < 0 || sent == available {
+			return
+		}
+		if all == nil {
+			all = make([]string, 0, len(req.Tools))
+			local = make([]string, 0, len(req.Tools)-len(head.WorkspaceTools))
+			for _, tool := range req.Tools {
+				all = append(all, tool.Name)
+				if !slices.Contains(head.WorkspaceTools, tool.Name) {
+					local = append(local, tool.Name)
+				}
+			}
+		}
+		allowed := local
+		if available {
+			allowed = all
+		}
+		changes = append(changes, agentloop.ToolChange{After: last, Allowed: allowed})
+		sent = available
+	}
+	index := 0
+	for _, messages := range [2][]agentloop.Message{req.History, req.Input} {
+		for _, msg := range messages {
+			if msg.Role == agentloop.Assistant {
+				flush()
+				last = -1
+			} else if len(msg.Blocks) > 0 {
+				last = index
+				switch msg.Blocks[0].ItemID {
+				case event.WorkspaceAttachedItem:
+					available = true
+				case event.WorkspaceDetachedItem:
+					available = false
+				}
+			}
+			index++
+		}
+	}
+	flush()
+	return changes
+}
+
 // noResult answers a call the log holds no result for once its reply is over, as one its turn's
 // cancel stopped before it ran: every provider needs an answer for each call.
 const noResult = "No result was recorded for this call: it did not run to its end."
@@ -272,7 +344,7 @@ func (f *itemFold) event(ev event.Event, b body, target Target) error {
 		return fmt.Errorf("seq %d: %w", ev.Seq, b.err)
 	}
 	switch ev.Kind {
-	case event.KindInput:
+	case event.KindInput, event.KindWorkspaceSet:
 		if len(f.pending) > 0 {
 			f.deferred = append(f.deferred, b.input.Items...)
 		} else {
@@ -340,7 +412,7 @@ func placeInputs(w Window) ([]int, error) {
 	out := make([]int, 0, len(events))
 	var held []int
 	for i, ev := range events {
-		if ev.Kind == event.KindInput && nextRequestSeq[i] > 0 && ev.Seq > nextRequestSeq[i] {
+		if (ev.Kind == event.KindInput || ev.Kind == event.KindWorkspaceSet) && nextRequestSeq[i] > 0 && ev.Seq > nextRequestSeq[i] {
 			held = append(held, i)
 			continue
 		}

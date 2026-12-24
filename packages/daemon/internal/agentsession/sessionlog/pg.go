@@ -220,6 +220,17 @@ func (l *PG) CheckSchema(ctx context.Context) error {
 // Create records a new session. Its id is a version 7 UUID, so ids grow with time and new rows
 // land at the end of the primary key's index.
 func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error) {
+	return l.create(ctx, creator, s, nil, "")
+}
+
+func (l *PG) CreateTaskChild(ctx context.Context, s SessionSpec, parentEpoch int64, task string) (uuid.UUID, error) {
+	if s.Parent == nil || s.Key == "" || task == "" {
+		return uuid.Nil, fmt.Errorf("sessionlog: create task child: parent, task key and text are required")
+	}
+	return l.create(ctx, event.SessionActor(*s.Parent), s, &parentEpoch, task)
+}
+
+func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, parentEpoch *int64, task string) (uuid.UUID, error) {
 	if !creator.CanAct() {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: invalid actor %q (via %q): %w", creator, creator.Via, ErrWriter)
 	}
@@ -275,13 +286,13 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 		if s.Parent != nil {
 			var parentRoot uuid.UUID
 			var parentOwner, parentExecutor, parentDir string
-			var parentHoldsWorkspace bool
+			var parentOpen, closePending, parentHoldsWorkspace bool
 			// Keep the parent's claim in place until the child is visible, even if
 			// the parent is closing or changing workspaces in another transaction.
-			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors, state = 'open' and workspace is not null,
-				coalesce(workspace ->> 'executor_id', ''), coalesce(workspace ->> 'dir', '')
-				from sessions where id = $1 for share`, *s.Parent)).
-				Scan(&parentRoot, &parentOwner, &ancestors, &parentHoldsWorkspace, &parentExecutor, &parentDir)
+			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors, state = 'open',
+				close_pending, workspace is not null, coalesce(workspace ->> 'executor_id', ''),
+				coalesce(workspace ->> 'dir', '') from sessions where id = $1 for share`, *s.Parent)).
+				Scan(&parentRoot, &parentOwner, &ancestors, &parentOpen, &closePending, &parentHoldsWorkspace, &parentExecutor, &parentDir)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNoSession
 			}
@@ -295,6 +306,20 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 			relation := access.Relate(*s.Parent, owner, ancestors, l.operators, creator)
 			if !access.Permits(relation, access.StartChild) {
 				return forbidden(*s.Parent, creator, relation, access.StartChild)
+			}
+			if !parentOpen || parentEpoch != nil && closePending {
+				return ErrEnded
+			}
+			if parentEpoch != nil {
+				// Check after locking: the parent may have been busy while we waited for it.
+				var live bool
+				if err := tx.QueryRow(ctx, pg.Read(`select coalesce(`+fence("$2", "clock_timestamp()")+`, false) from sessions where id = $1`,
+					*s.Parent, *parentEpoch)).Scan(&live); err != nil {
+					return err
+				}
+				if !live {
+					return ErrFenced
+				}
 			}
 			inheritedWorkspace = s.Workspace != nil && parentHoldsWorkspace && s.Workspace.ExecutorID == parentExecutor &&
 				s.Workspace.Dir == parentDir
@@ -322,9 +347,20 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 				return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,
 					ownerText, key)).Scan(&created)
 			}
-			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
+			err = tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
 				*s.Parent, key)).Scan(&created)
 		}
+		if err != nil || parentEpoch == nil {
+			return err
+		}
+		in, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
+			DeliveryID: "task:" + created.String(), Source: event.SourceParent, Wake: true,
+			Items: []event.Item{event.Text(event.RoleUser, task)},
+		})
+		if err != nil {
+			return err
+		}
+		_, _, err = appendEvents(ctx, tx, created, nil, gatewayDoor, creator, l.operators, AppendOpts{}, []event.Event{in})
 		return err
 	})
 	if err != nil {

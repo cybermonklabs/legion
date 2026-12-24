@@ -286,6 +286,10 @@ type ModelEntry struct {
 	RemoteCompaction bool
 	ContextWindow    int
 	ToolChanges      bool
+	// OutputTokens budgets the answer; ThinkingTokens is additional room for reasoning
+	// where the provider counts both toward one limit. Zero output uses the driver's default.
+	OutputTokens   int
+	ThinkingTokens int
 }
 
 // Entry is the deployment's entry for the route's model.

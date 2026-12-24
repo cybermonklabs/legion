@@ -849,10 +849,14 @@ func (r *rig) memoryWithToolsHeld(p *proc, n int) int64 {
 }
 
 func (r *rig) sampleBusyMemory(p *proc) int64 {
-	var most int64
-	for range 5 {
+	r.t.Helper()
+	most := anonMemory(r.t, p.pid())
+	// Sample the live process on a fixed cadence while the tools stay held.
+	ticks := time.NewTicker(500 * time.Millisecond)
+	defer ticks.Stop()
+	for range 4 {
+		testwait.Receive(r.t, "the next busy memory sample", ticks.C)
 		most = max(most, anonMemory(r.t, p.pid()))
-		time.Sleep(500 * time.Millisecond)
 	}
 	return most
 }
@@ -936,25 +940,36 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64)
 	if events == 0 || chunks == 0 || logicalBytes < minBytes {
 		t.Fatalf("history fixture %s is incomplete: %d events, %d output chunks, %d logical bytes (want at least %d)", source, events, chunks, logicalBytes, minBytes)
 	}
+	var id, dir, incarnation string
+	if err := tx.QueryRow(r.ctx, `select body ->> 'executor_id', body ->> 'workspace_dir', body ->> 'executor_incarnation'
+		from events where session_id = $1 and kind = 'tool_started' and author = 'executor' order by seq limit 1`,
+		source).Scan(&id, &dir, &incarnation); err != nil {
+		t.Fatalf("read seed registration from %s: %v", source, err)
+	}
+	removeSeed := seedHistoricalExecutor(t, r, tx, id, incarnation)
 	for _, copy := range []struct {
 		table, sql string
+		args       []any
 		rows       int64
 	}{
 		{"sessions", `insert into sessions
 			(id, root_id, depth, agent, agent_digest, workspace, tools, env, lease_epoch,
 			 head_seq, checkpoint_seq, owner, ancestors, definition_origin, definition_digest)
-			select id_copy, id_copy, depth, agent, agent_digest, workspace, tools, env, lease_epoch,
+			select id_copy, id_copy, depth, agent, agent_digest, jsonb_build_object('executor_id', $3::text, 'dir', $4::text), tools, env, lease_epoch,
 			 head_seq, checkpoint_seq, owner, ancestors, definition_origin, definition_digest
 			from sessions cross join unnest($2::uuid[]) as copy(id_copy)
-			where id = $1 and parent_id is null and not unfinished and lease_owner is null and state = 'open'`, 1},
+			where id = $1 and parent_id is null and not unfinished and lease_owner is null and state = 'open'`,
+			[]any{source, copies, id, dir}, 1},
 		{"events", `insert into events (session_id, seq, kind, at, author, epoch, body, raw, actor, actor_via)
 			select id_copy, seq, kind, at, author, epoch, body, raw, actor, actor_via
-			from events cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, events},
+			from events cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, []any{source, copies}, events},
 		{"output_chunks", `insert into output_chunks (session_id, call_id, n, bytes)
 			select id_copy, call_id, n, bytes
-			from output_chunks cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, chunks},
+			from output_chunks cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, []any{source, copies}, chunks},
+		{"workspace", `update sessions as copied set workspace = src.workspace from sessions as src
+			where src.id = $1 and copied.id = any($2::uuid[])`, []any{source, copies}, 1},
 	} {
-		result, err := tx.Exec(r.ctx, copy.sql, source, copies)
+		result, err := tx.Exec(r.ctx, copy.sql, copy.args...)
 		if err != nil {
 			t.Fatalf("copy history fixture %s: %v", copy.table, err)
 		}
@@ -962,6 +977,7 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64)
 			t.Fatalf("copied %d history fixture rows into %s, want %d", result.RowsAffected(), copy.table, want)
 		}
 	}
+	removeSeed()
 	if err := tx.Commit(r.ctx); err != nil {
 		t.Fatal(err)
 	}

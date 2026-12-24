@@ -207,6 +207,24 @@ func TestACallReturnsTheToolCallsUnrun(t *testing.T) {
 	}
 }
 
+func TestChatCallKeepsNativeChunksByteForByte(t *testing.T) {
+	wire := chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "Visible ", "answer.")
+	s := newStandIn(t, wire)
+	result, err := Call(t.Context(), callRequest(t, s, OpenAIChat))
+	if err != nil || result.Fault != "" {
+		t.Fatalf("call returned %+v, %v", result, err)
+	}
+	var want []json.RawMessage
+	for _, line := range bytes.Split(wire.body, []byte{'\n'}) {
+		if data, ok := bytes.CutPrefix(line, []byte("data: ")); ok && json.Valid(data) {
+			want = append(want, data)
+		}
+	}
+	if len(want) < 3 || !slices.EqualFunc(result.Step.Native, want, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+		t.Fatalf("native chunks %s; want all %d original JSON chunks", result.Step.Native, len(want))
+	}
+}
+
 // A Call whose stream is cut in the middle of the reply, inside its first tool call, is a
 // provider fault and no part of a reply: the step holds no block, no output item and no usage,
 // so a caller saves nothing of the reply and runs no tool of it. The stream is cut both ways a

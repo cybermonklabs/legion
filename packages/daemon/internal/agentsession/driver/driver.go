@@ -51,9 +51,10 @@ const (
 	DefaultExecutorCallTimeout = 10 * time.Second
 	// DefaultModelTime bounds one model attempt, its one retry included.
 	DefaultModelTime = 10 * time.Minute
-	// DefaultOutputTokens bounds each reply: agentloop makes no call without a bound, and every
-	// provider the harness calls takes this many.
+	// DefaultOutputTokens is the answer allowance for a route whose catalog does not set it.
 	DefaultOutputTokens = 16384
+	// DefaultMaxModelSteps leaves headroom for the single-turn, 1,000-step workload.
+	DefaultMaxModelSteps = 5_000
 	// DefaultDepth is the recursion limit of a root session created with none.
 	DefaultDepth = 3
 	// CompactAtWindow, as Config.CompactAt, compacts at windowShare of the serving model's
@@ -108,6 +109,9 @@ type Config struct {
 	// DefaultOutputTokens when 0.
 	ModelTime    time.Duration
 	OutputTokens int
+	// MaxModelSteps bounds a turn. A zero-valued Go Config uses DefaultMaxModelSteps;
+	// a deployment that sets the limit must give a positive integer.
+	MaxModelSteps int
 	// CompactAt is the size of a request, in estimated tokens, above which the driver compacts
 	// before the model call. CompactAtWindow is 85% of the serving model's context window, where
 	// the deployment knows it; 0 compacts only on a client's request, or when a reply is cut by
@@ -238,6 +242,12 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	}
 	if cfg.OutputTokens <= 0 {
 		cfg.OutputTokens = DefaultOutputTokens
+	}
+	if cfg.MaxModelSteps < 0 {
+		return nil, errors.New("driver: MaxModelSteps must be positive")
+	}
+	if cfg.MaxModelSteps == 0 {
+		cfg.MaxModelSteps = DefaultMaxModelSteps
 	}
 	if cfg.Depth <= 0 {
 		cfg.Depth = DefaultDepth

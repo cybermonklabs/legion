@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -43,6 +42,76 @@ func mustWrite(t *testing.T, l *PG, sid uuid.UUID, epoch int64, evs ...event.Eve
 		t.Fatal(err)
 	}
 	return seqs
+}
+
+func registeredToolWorkspace(t *testing.T, l *PG, id string) (uuid.UUID, event.ToolStarted) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	dir, err := canonicalDirectory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := &event.WorkspaceRef{ExecutorID: id, Dir: dir}
+	sid, err := l.Create(ctx, testOwner, SessionSpec{Agent: "implementer", Workspace: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	incarnation, err := l.RegisterExecutor(ctx, Executor{ID: id, URL: "http://127.0.0.1:1", Token: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sid, event.ToolStarted{ExecutorID: id, WorkspaceDir: dir, ExecutorIncarnation: incarnation.String()}
+}
+
+func TestExecutorStartRequiresLiveRegistrationAndClaimedWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, valid := registeredToolWorkspace(t, l, "claimed")
+	_, other := registeredToolWorkspace(t, l, "other")
+	epoch := acquire(t, l, sid, "driver")
+	valid.CallID = "tool"
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: valid.CallID, Name: "bash", Placement: event.PlacementExecutor}))
+
+	refuse := func(t *testing.T, b event.ToolStarted, reason string) {
+		t.Helper()
+		_, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, b))
+		if !errors.Is(err, ErrWriter) || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("tool start %+v: %v, want ErrWriter naming %q", b, err, reason)
+		}
+	}
+	for _, tc := range []struct {
+		name, reason string
+		change       func(*event.ToolStarted)
+	}{
+		{"omitted incarnation", "registration", func(b *event.ToolStarted) { b.ExecutorIncarnation = "" }},
+		{"malformed incarnation", "registration", func(b *event.ToolStarted) { b.ExecutorIncarnation = "not-a-uuid" }},
+		{"unknown incarnation", "registration", func(b *event.ToolStarted) { b.ExecutorIncarnation = uuid.NewString() }},
+		{"wrong directory", "workspace", func(b *event.ToolStarted) { b.WorkspaceDir = other.WorkspaceDir }},
+		{"wrong executor", "workspace", func(b *event.ToolStarted) {
+			b.ExecutorID, b.ExecutorIncarnation = other.ExecutorID, other.ExecutorIncarnation
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := valid
+			tc.change(&b)
+			refuse(t, b, tc.reason)
+		})
+	}
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`update executors set expires_at = '-infinity' where id = $1`, valid.ExecutorID))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refuse(t, valid, "registration")
+	next, err := l.RegisterExecutor(ctx, Executor{ID: valid.ExecutorID, URL: "http://127.0.0.1:1", Token: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid.ExecutorIncarnation = next.String()
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, valid))
 }
 
 func isPermissionDenied(err error) bool {
@@ -354,52 +423,63 @@ func TestTheGatewaysInputsKeepTheirRules(t *testing.T) {
 	}
 }
 
-// IfBusy is judged under the session row's lock: while a turn ends at a random moment, every
-// IfBusy append either commits before the turn's end or is refused with ErrIdle. Control: take the
-// row without its lock and appends race the turn's end for one seq.
+// IfBusy must read the turn state under the session row's lock. An append that starts while the
+// turn still looks open, but waits behind its end, must see the committed end and refuse the input.
 func TestIfBusyRacesATurnEnd(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
 	sid := newSession(t, l)
 	epoch := acquire(t, l, sid, "driver")
-	const senders, each, rounds = 8, 6, 10
-	for round := 1; round <= rounds; round++ {
-		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: round}))
-		var (
-			mu       sync.Mutex
-			appended []int64
-			idle     int
-			wg       sync.WaitGroup
-		)
-		for g := range senders {
-			wg.Go(func() {
-				for i := range each {
-					seq, _, err := l.AppendInput(ctx, sid, testOwner, input(t, fmt.Sprintf("r%d-g%d-%d", round, g, i), false, "x"), AppendOpts{IfBusy: true})
-					mu.Lock()
-					switch {
-					case err == nil:
-						appended = append(appended, seq)
-					case errors.Is(err, ErrIdle):
-						idle++
-					default:
-						t.Errorf("an IfBusy append: %v", err)
-					}
-					mu.Unlock()
-				}
-			})
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	opts := AppendOpts{IfBusy: true}
+	before, _ := mustAppend(t, l, sid, input(t, "before", false, "x"), opts)
+	end := mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone})
+	in := input(t, "racing", false, "x")
+	done := make(chan error, 1)
+	var ended int64
+	if err := l.pool.Write(ctx, func(ending context.Context, tx pg.Tx) error {
+		seqs, err := l.Write(ending, sid, epoch, end)
+		if err != nil {
+			return err
 		}
-		time.Sleep(time.Duration(round) * time.Millisecond)
-		ended := mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: round, Code: event.CodeDone}))[0]
-		wg.Wait()
-		for _, seq := range appended {
-			if seq > ended {
-				t.Fatalf("round %d: an IfBusy append took seq %d after the turn ended at %d", round, seq, ended)
+		ended = seqs[0]
+		var holder int32
+		if err := tx.QueryRow(ending, pg.Observe(`select pg_backend_pid()`)).Scan(&holder); err != nil {
+			return err
+		}
+		go func() {
+			_, _, err := l.AppendInput(ctx, sid, testOwner, in, opts)
+			done <- err
+		}()
+		testwait.Eventually(t, "IfBusy append to wait for the turn end's session lock", func() bool {
+			select {
+			case err := <-done:
+				t.Fatalf("IfBusy append answered before the turn end committed: %v", err)
+			default:
 			}
-		}
-		if len(appended)+idle != senders*each {
-			t.Fatalf("round %d: %d appended and %d refused of %d", round, len(appended), idle, senders*each)
-		}
+			var waiting bool
+			err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+				return tx.QueryRow(ctx, pg.Observe(`select exists (
+					select 1 from pg_stat_activity where datname = current_database()
+					  and $1 = any(pg_blocking_pids(pid))
+					  and query like '%for no key update%')`, holder)).Scan(&waiting)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return waiting
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("commit turn end: %v", err)
+	}
+	if err := testwait.Receive(t, "IfBusy append to see the committed turn end", done); !errors.Is(err, ErrIdle) {
+		t.Fatalf("IfBusy append after the turn end returned %v, want ErrIdle", err)
+	}
+	if seq := actorHead(t, l, sid).HeadSeq; before >= ended || seq != ended {
+		t.Fatalf("input before turn end at %d; turn ended at %d; head after refusal at %d", before, ended, seq)
 	}
 }
 
@@ -541,13 +621,18 @@ func TestEachPlacementStartsItsOwnCalls(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
-	sid := newSession(t, l)
+	sid, registered := registeredToolWorkspace(t, l, "placement")
 	epoch := acquire(t, l, sid, "driver")
 	plan := func(call string, placement event.Placement) event.Event {
 		return mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: call, Name: "task", Placement: placement})
 	}
 	start := func(call string, author event.Author) event.Event {
-		return mustEvent(t, event.KindToolStarted, author, event.ToolStarted{CallID: call})
+		body := event.ToolStarted{CallID: call}
+		if author == event.AuthorExecutor {
+			body = registered
+			body.CallID = call
+		}
+		return mustEvent(t, event.KindToolStarted, author, body)
 	}
 	mustWrite(t, l, sid, epoch, plan("in-driver", event.PlacementDriver), plan("in-executor", event.PlacementExecutor))
 	if _, err := l.Write(ctx, sid, epoch, start("in-executor", event.AuthorDriver)); !errors.Is(err, ErrWriter) {
@@ -605,21 +690,20 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
-	sid := newSession(t, l)
+	sid, registered := registeredToolWorkspace(t, l, "exec-1")
 	epoch := acquire(t, l, sid, "driver")
-	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret"}
-	first, err := l.RegisterExecutor(ctx, endpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := uuid.MustParse(registered.ExecutorIncarnation)
+	endpoint := Executor{ID: registered.ExecutorID, URL: "http://127.0.0.1:1", Token: "secret"}
 	start := func(turn int, calls ...string) {
 		t.Helper()
 		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}))
 		for _, call := range calls {
+			body := registered
+			body.CallID = call
 			mustWrite(t, l, sid, epoch,
 				mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
 					event.ToolPlanned{Turn: turn, CallID: call, Name: "bash", Placement: event.PlacementExecutor}),
-				mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: call, ExecutorID: endpoint.ID}))
+				mustEvent(t, event.KindToolStarted, event.AuthorExecutor, body))
 		}
 	}
 	mayHaveRun := func(call string) event.Event {
@@ -648,13 +732,11 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	epoch = acquire(t, l, sid, "next-driver")
-	if err := l.RetireExecutor(ctx, endpoint.ID, first); err != nil {
-		t.Fatal(err)
-	}
 	current, err := l.RegisterExecutor(ctx, endpoint)
 	if err != nil || current == first {
 		t.Fatalf("replacement incarnation: %s, %v", current, err)
 	}
+	registered.ExecutorIncarnation = current.String()
 	stop := ExecutorStop{Session: sid, Call: "cancelled", Epoch: epoch}
 	checkStops(first)
 	if err := l.FinishExecutorStop(ctx, endpoint.ID, first, stop); !errors.Is(err, ErrNoExecutor) {

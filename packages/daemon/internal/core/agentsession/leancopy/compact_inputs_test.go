@@ -26,7 +26,18 @@ func coversUnanswered(step stepFn, name string, r run) (checked int, faults []st
 			s.Session == agentsession.SessionOpen && !s.Lost {
 			waiting = append(waiting, in.Seq)
 		}
-		if _, ok := e.(agentsession.Reply); ok && calling {
+		if reply, ok := e.(agentsession.Reply); ok && calling && reply.Seq > s.Seq &&
+			reply.Turn == s.Turn && reply.Step == s.Step {
+			if reply.Fault == agentsession.FaultNone || reply.Fault == agentsession.FaultOutputLimit ||
+				reply.Fault == agentsession.FaultRefusedLoop {
+				unseen := waiting[:0]
+				for _, seq := range waiting {
+					if seq > reply.RequestSeq {
+						unseen = append(unseen, seq)
+					}
+				}
+				waiting = unseen
+			}
 			open, calling = nil, false
 		}
 		if te, ok := e.(agentsession.TurnEnded); ok && te.Turn == s.Turn && s.Phase != agentsession.Idle {

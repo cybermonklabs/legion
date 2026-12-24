@@ -111,14 +111,6 @@ func (l *PG) RenewExecutor(ctx context.Context, id string, incarnation uuid.UUID
 	})
 }
 
-// RetireExecutor removes only the incarnation that is shutting down.
-func (l *PG) RetireExecutor(ctx context.Context, id string, incarnation uuid.UUID) error {
-	return l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`delete from executors where id = $1 and incarnation = $2`, id, incarnation))
-		return err
-	})
-}
-
 // reapExecutors removes expired registrations, not sessions or call records.
 func (l *PG) reapExecutors(ctx context.Context) error {
 	return l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {

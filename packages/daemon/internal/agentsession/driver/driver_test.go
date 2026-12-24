@@ -11,10 +11,12 @@ import (
 	"image/png"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -41,6 +43,202 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestLiveToolStartDoesNotCopyTheCallWindow(t *testing.T) {
+	calls := make([]core.Call, 1000)
+	for i := range calls {
+		calls[i] = core.Call{ID: core.CallID(fmt.Sprintf("earlier-%d", i)), Status: core.Done}
+	}
+	last := len(calls) - 1
+	calls[last] = core.Call{ID: "current", Status: core.Planned}
+	s := &session{d: &Driver{}, state: core.State{Calls: calls}}
+	var start core.Event = core.ToolStarted{Seq: 10, Call: "current"}
+	if allocs := testing.AllocsPerRun(20, func() {
+		s.state.Calls[last].Status = core.Planned
+		s.apply(start)
+	}); allocs != 0 {
+		t.Errorf("applying a start to the live core allocated %g times per call; want none", allocs)
+	}
+	if got := s.state.Calls[last].Status; got != core.Started {
+		t.Fatalf("the current call is %v after its start; want Started", got)
+	}
+	if got := s.state.Calls[last-1].Status; got != core.Done {
+		t.Fatalf("an earlier call became %v; want Done", got)
+	}
+}
+
+func TestLiveCoreMatchesReplayAndKeepsObservedStates(t *testing.T) {
+	var observed []core.State
+	var encoded [][]byte
+	hooked := &session{d: &Driver{cfg: Config{Stepped: func(_ uuid.UUID, s core.State, _ core.Event) {
+		observed = append(observed, s)
+		encoded = append(encoded, core.EncodeState(s))
+	}}}}
+	live := &session{d: &Driver{}}
+	var replay core.State
+	events := []core.Event{
+		core.Input{Seq: 1, Wake: true},
+		core.TurnStarted{Seq: 2, Turn: 1},
+		core.Reply{Seq: 3, Turn: 1, Step: 1, Calls: []core.ToolCall{{ID: "a"}, {ID: "b"}}},
+		core.ToolPlanned{Seq: 4, Call: "a"},
+		core.ToolPlanned{Seq: 5, Call: "b"},
+		core.ToolStarted{Seq: 6, Call: "a"},
+		core.Recovered{Live: []core.CallID{"a"}},
+		core.ToolResult{Seq: 7, Call: "a"},
+		core.ToolStarted{Seq: 8, Call: "b"},
+		core.ToolResult{Seq: 9, Call: "b"},
+		core.ToolStarted{Seq: 6, Call: "a"}, // a repeated start must not reopen the call
+		core.Checkpoint{Seq: 10, CoversTo: 9},
+		core.Reply{Seq: 11, Turn: 1, Step: 2, Calls: []core.ToolCall{{ID: "c"}}},
+		core.ToolPlanned{Seq: 12, Call: "c"},
+		core.CancelRequested{Seq: 13},
+		core.CancelApplied{Seq: 14, Turn: 1},
+	}
+	for _, event := range events {
+		var want []core.Effect
+		replay, want = core.Step(replay, event)
+		for _, s := range []*session{live, hooked} {
+			got := s.apply(event)
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(s.state, replay) {
+				t.Fatalf("after %T: effects %+v, state %+v; want effects %+v, state %+v", event, got, s.state, want, replay)
+			}
+		}
+	}
+	if len(observed) != len(events) {
+		t.Fatalf("observer saw %d states; want %d", len(observed), len(events))
+	}
+	for i, s := range observed {
+		if !bytes.Equal(core.EncodeState(s), encoded[i]) {
+			t.Fatalf("the driver changed the state retained by its observer at event %d", i)
+		}
+	}
+}
+
+func BenchmarkToolTurnCore(b *testing.B) {
+	const calls = 999
+	events := make([]core.Event, 0, 2+4*calls)
+	events = append(events, core.Input{Seq: 1, Wake: true}, core.TurnStarted{Seq: 2, Turn: 1})
+	for i := range calls {
+		id := core.CallID(fmt.Sprintf("call-%d", i))
+		seq := int64(3 + 4*i)
+		events = append(events,
+			core.Reply{Seq: seq, Turn: 1, Step: int64(i + 1), Calls: []core.ToolCall{{ID: id}}},
+			core.ToolPlanned{Seq: seq + 1, Call: id},
+			core.ToolStarted{Seq: seq + 2, Call: id},
+			core.ToolResult{Seq: seq + 3, Call: id},
+		)
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{"shared", Config{Stepped: func(uuid.UUID, core.State, core.Event) {}}},
+		{"owned", Config{}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			s := &session{d: &Driver{cfg: tc.cfg}}
+			for b.Loop() {
+				s.state = core.State{}
+				for _, e := range events {
+					s.apply(e)
+				}
+			}
+			if s.state.Step != calls+1 || len(s.state.Calls) != calls {
+				b.Fatalf("the core reached step %d with %d calls; want %d steps and %d calls", s.state.Step, len(s.state.Calls), calls+1, calls)
+			}
+		})
+	}
+}
+
+type replyPlanLog struct {
+	sessionlog.Log
+	batch func(context.Context, uuid.UUID, int64, []event.Event) ([]int64, error)
+}
+
+func (l replyPlanLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	if len(evs) == 2 && evs[0].Kind == event.KindModelReply && evs[1].Kind == event.KindToolPlanned {
+		return l.batch(ctx, sid, epoch, evs)
+	}
+	return l.Log.Write(ctx, sid, epoch, evs...)
+}
+
+func TestAReplyAndItsFirstToolPlanCommitTogether(t *testing.T) {
+	for _, when := range []string{"no cancel", "before", "after"} {
+		t.Run(when, func(t *testing.T) {
+			r := newRig(t, rigOptions{lease: time.Minute})
+			r.agent("coder", "You code.")
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if len(req.results()) != 0 {
+					return say("finished"), nil
+				}
+				return calls(toolCall{"call", "bash", `{"command":"echo finished"}`}), nil
+			}
+			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+			cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"})
+			var batches atomic.Int32
+			r.start("driver", func(c *Config) {
+				c.Log = replyPlanLog{Log: r.log, batch: func(ctx context.Context, sid uuid.UUID, epoch int64, evs []event.Event) ([]int64, error) {
+					batches.Add(1)
+					appendCancel := func() error {
+						_, _, err := r.log.AppendInput(ctx, sid, testOwner, cancel, sessionlog.AppendOpts{})
+						return err
+					}
+					if when == "before" {
+						if err := appendCancel(); err != nil {
+							return nil, err
+						}
+					}
+					seqs, err := r.log.Write(ctx, sid, epoch, evs...)
+					if err == nil && when == "before" {
+						t.Error("the reply and plan committed after the observed head advanced")
+					}
+					if err == nil && when == "after" {
+						err = appendCancel()
+					}
+					return seqs, err
+				}}
+			})
+			r.send(sid, "d1", "go")
+			end := r.await(sid, "turn to end", turnEnded(1))
+			if got := batches.Load(); got != 1 {
+				t.Fatalf("the driver attempted %d reply-and-plan writes, want one", got)
+			}
+			var reply, plan int64
+			var starts, results int
+			for _, ev := range r.events(sid) {
+				switch ev.Kind {
+				case event.KindModelReply:
+					if reply == 0 {
+						reply = ev.Seq
+					}
+				case event.KindToolPlanned:
+					plan = ev.Seq
+				case event.KindToolStarted:
+					starts++
+				case event.KindToolResult:
+					results++
+				}
+			}
+			code := decode[event.TurnEnded](t, end).Code
+			if when == "before" {
+				if code != event.CodeCancelled || plan != 0 || starts != 0 || results != 0 {
+					t.Fatalf("cancel before the write: code %s, plan %d, starts/results %d/%d", code, plan, starts, results)
+				}
+				return
+			}
+			if reply == 0 || plan != reply+1 {
+				t.Fatalf("reply and plan are not consecutive: %d, %d", reply, plan)
+			}
+			if when == "after" && (code != event.CodeCancelled || starts != 0 || results != 0) {
+				t.Fatalf("cancel after the write: code %s, starts/results %d/%d", code, starts, results)
+			}
+			if when == "no cancel" && (code != event.CodeDone || starts != 1 || results != 1) {
+				t.Fatalf("without cancel: code %s, starts/results %d/%d", code, starts, results)
+			}
+		})
+	}
+}
 
 type wakeTestLog struct {
 	sessionlog.Log
@@ -259,7 +457,7 @@ func TestHungExecutorDoesNotBlockTheLoop(t *testing.T) {
 		{"resume", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newRig(t, rigOptions{})
+			r := newRig(t, rigOptions{deferRegistration: true})
 			r.agent("coder", "You code.")
 			r.model.script = func(ctx context.Context, _ request) (agentloop.CallResult, error) {
 				if tc.name == "resume" {
@@ -299,15 +497,15 @@ func TestHungExecutorDoesNotBlockTheLoop(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: server.URL, Token: "token"}
+			r.registerExecutor(reg.URL, reg.Token)
 			var sid uuid.UUID
 			if tc.name == "renewal" {
-				_, sid, _, _ = startCallAcrossRenewals(t, r, reg, func(c *Config) {
+				_, sid, _, _ = startCallAcrossRenewals(t, r, false, func(c *Config) {
 					dir := NewExecutorDirectory(r.log, timeout)
 					c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
 				})
 				registerForRenewalTest(t, r, reg)
 			} else {
-				registerForRenewalTest(t, r, reg)
 				dir := NewExecutorDirectory(r.log, timeout)
 				r.start("driver", func(c *Config) {
 					c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
@@ -457,13 +655,18 @@ func TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor(t *testing.T)
 
 type incarnationReads struct {
 	sessionlog.Log
-	count atomic.Int32
+	count            atomic.Int32
+	hideRegistration bool
 }
 
 func (l *incarnationReads) ExecutorIncarnations(ctx context.Context, ids []string) (map[string]uuid.UUID, error) {
 	got, err := l.Log.ExecutorIncarnations(ctx, ids)
 	if err == nil {
 		l.count.Add(1)
+	}
+	if l.hideRegistration {
+		// This case tests the driver's missing registry view, not permission to start.
+		return nil, err
 	}
 	return got, err
 }
@@ -482,11 +685,8 @@ func (o observedRunReply) Run(ctx context.Context, run executor.Run) error {
 	return err
 }
 
-func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endpoints func(*Config)) (*Driver, uuid.UUID, event.Event, *incarnationReads) {
+func startCallAcrossRenewals(t *testing.T, r *rig, hideRegistration bool, endpoints func(*Config)) (*Driver, uuid.UUID, event.Event, *incarnationReads) {
 	t.Helper()
-	if reg.ID != "" {
-		registerForRenewalTest(t, r, reg)
-	}
 	r.agent("coder", "You code.")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if len(req.results()) > 0 {
@@ -494,7 +694,7 @@ func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endp
 		}
 		return calls(toolCall{"call", "bash", `{"command":"sleep 300"}`}), nil
 	}
-	reads := &incarnationReads{Log: r.log}
+	reads := &incarnationReads{Log: r.log, hideRegistration: hideRegistration}
 	runReply := make(chan error, 1)
 	d, _ := r.start("driver", func(c *Config) {
 		c.Renew = 100 * time.Millisecond
@@ -533,6 +733,7 @@ func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endp
 }
 
 func registerForRenewalTest(t *testing.T, r *rig, reg sessionlog.Executor) {
+	// Publish a fake restart only after the first Run has returned.
 	t.Helper()
 	if _, err := r.log.RegisterExecutor(testwait.Context(t), reg); err != nil {
 		t.Fatal(err)
@@ -584,10 +785,9 @@ func waitForMayHaveRun(t *testing.T, r *rig, sid uuid.UUID, started event.Event)
 
 func TestARenewalReconcilesCallsOfARestartedExecutor(t *testing.T) {
 	r := newRig(t, rigOptions{})
-	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
 	current := &countedReconcile{Commander: r.exec}
 	var replacement atomic.Pointer[countedReconcile]
-	_, sid, started, reads := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	_, sid, started, reads := startCallAcrossRenewals(t, r, false, func(c *Config) {
 		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
 			if next := replacement.Load(); next != nil {
 				return next, nil
@@ -604,7 +804,7 @@ func TestARenewalReconcilesCallsOfARestartedExecutor(t *testing.T) {
 	restartWithoutRecord(t, r, sid, started)
 	next := &countedReconcile{Commander: r.exec}
 	replacement.Store(next)
-	registerForRenewalTest(t, r, reg)
+	r.registerExecutor("http://127.0.0.1:1", "token")
 	waitForMayHaveRun(t, r, sid, started)
 	if n := next.open.Load(); n != 1 {
 		t.Fatalf("Reconcile called %d times after the incarnation changed; want once", n)
@@ -612,7 +812,7 @@ func TestARenewalReconcilesCallsOfARestartedExecutor(t *testing.T) {
 }
 
 func TestARestartAtTheSameAddressIsReconciledOnce(t *testing.T) {
-	r := newRig(t, rigOptions{})
+	r := newRig(t, rigOptions{deferRegistration: true})
 	current := &countedReconcile{Commander: r.exec}
 	const token = "token"
 	handler, err := executor.Handler(current, token)
@@ -622,8 +822,9 @@ func TestARestartAtTheSameAddressIsReconciledOnce(t *testing.T) {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: server.URL, Token: token}
+	r.registerExecutor(reg.URL, reg.Token)
 	dir := executor.NewDirectory(r.log.ResolveExecutor, server.Client())
-	_, sid, _, reads := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	_, sid, _, reads := startCallAcrossRenewals(t, r, false, func(c *Config) {
 		c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
 	})
 	registerForRenewalTest(t, r, reg)
@@ -641,9 +842,8 @@ func TestARestartAtTheSameAddressIsReconciledOnce(t *testing.T) {
 
 func TestARenewalSettlesCallsOfARemovedExecutor(t *testing.T) {
 	r := newRig(t, rigOptions{})
-	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
 	var absent atomic.Int32
-	_, sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	_, sid, started, _ := startCallAcrossRenewals(t, r, false, func(c *Config) {
 		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
 			_, err := r.log.ResolveExecutor(ctx, id)
 			if errors.Is(err, sessionlog.ErrNoExecutor) {
@@ -652,7 +852,7 @@ func TestARenewalSettlesCallsOfARemovedExecutor(t *testing.T) {
 			return r.exec, err
 		}
 	})
-	if err := r.log.RemoveExecutor(testwait.Context(t), reg.ID); err != nil {
+	if err := r.log.RemoveExecutor(testwait.Context(t), r.ws.ExecutorID); err != nil {
 		t.Fatal(err)
 	}
 	waitForMayHaveRun(t, r, sid, started)
@@ -685,10 +885,9 @@ func (c *failOpenReconcile) Reconcile(ctx context.Context, req executor.Reconcil
 
 func TestAFailedReconcileIsTriedAgainAtTheNextRenewal(t *testing.T) {
 	r := newRig(t, rigOptions{})
-	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
 	var replacement atomic.Pointer[failOpenReconcile]
 	original := r.exec
-	_, sid, started, reads := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	_, sid, started, reads := startCallAcrossRenewals(t, r, false, func(c *Config) {
 		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
 			if next := replacement.Load(); next != nil {
 				return next, nil
@@ -699,7 +898,7 @@ func TestAFailedReconcileIsTriedAgainAtTheNextRenewal(t *testing.T) {
 	restartWithoutRecord(t, r, sid, started)
 	next := &failOpenReconcile{Commander: r.exec, reads: reads}
 	replacement.Store(next)
-	registerForRenewalTest(t, r, reg)
+	r.registerExecutor("http://127.0.0.1:1", "token")
 	waitForMayHaveRun(t, r, sid, started)
 	if n := next.attempts.Load(); n != 3 {
 		t.Fatalf("attempted to reconcile the open call %d times: want two failures and a third attempt that settled the call", n)
@@ -713,7 +912,7 @@ func TestAFailedReconcileIsTriedAgainAtTheNextRenewal(t *testing.T) {
 func TestAnUnregisteredExecutorIsNotReconciledOnEveryRenewal(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	current := &countedReconcile{Commander: r.exec}
-	_, sid, _, reads := startCallAcrossRenewals(t, r, sessionlog.Executor{}, func(c *Config) {
+	_, sid, _, reads := startCallAcrossRenewals(t, r, true, func(c *Config) {
 		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return current, nil }
 	})
 	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "three registry reads including resume", func() bool {
@@ -743,16 +942,15 @@ func (l *refusedSettlement) Write(ctx context.Context, sid uuid.UUID, epoch int6
 
 func TestARenewalSettlementErrorStopsTheSession(t *testing.T) {
 	r := newRig(t, rigOptions{})
-	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
 	fault := &refusedSettlement{}
-	d, sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	d, sid, started, _ := startCallAcrossRenewals(t, r, false, func(c *Config) {
 		fault.Log, c.Log = c.Log, fault
 		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
 			_, err := r.log.ResolveExecutor(ctx, id)
 			return r.exec, err
 		}
 	})
-	if err := r.log.RemoveExecutor(testwait.Context(t), reg.ID); err != nil {
+	if err := r.log.RemoveExecutor(testwait.Context(t), r.ws.ExecutorID); err != nil {
 		t.Fatal(err)
 	}
 	testwait.WithinPolling(t, 2*time.Second, 20*time.Millisecond, "the session to stop after the failed settlement", func() bool {
@@ -807,7 +1005,7 @@ func TestAnUnconfirmedKillIsRetriedAndEndsTheTurn(t *testing.T) {
 		t.Run(fmt.Sprintf("close=%v", closeSession), func(t *testing.T) {
 			r := newRig(t, rigOptions{})
 			broken := &failedKill{Commander: r.exec}
-			_, sid, started, _ := startCallAcrossRenewals(t, r, sessionlog.Executor{}, func(c *Config) {
+			_, sid, started, _ := startCallAcrossRenewals(t, r, true, func(c *Config) {
 				c.Executor = func(context.Context, string) (executor.Commander, error) { return broken, nil }
 			})
 			ev := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"})
@@ -831,8 +1029,7 @@ func TestAnUnconfirmedKillIsRetriedAndEndsTheTurn(t *testing.T) {
 
 func TestAnExpiredExecutorSettlesItsStartedCalls(t *testing.T) {
 	r := newRig(t, rigOptions{})
-	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
-	_, sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
+	_, sid, started, _ := startCallAcrossRenewals(t, r, false, func(c *Config) {
 		c.CurrentExecutor = func(ctx context.Context, id string) (executor.Commander, error) {
 			_, err := r.log.ResolveExecutor(ctx, id)
 			return r.exec, err
@@ -844,7 +1041,7 @@ func TestAnExpiredExecutorSettlesItsStartedCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := conn.Exec(ctx, `update executors set expires_at = '-infinity' where id = $1`, reg.ID); err != nil {
+	if _, err := conn.Exec(ctx, `update executors set expires_at = '-infinity' where id = $1`, r.ws.ExecutorID); err != nil {
 		t.Fatal(err)
 	}
 	waitForMayHaveRun(t, r, sid, started)
@@ -876,13 +1073,9 @@ func TestACancelAfterATokenChangeKillsTheTool(t *testing.T) {
 		event.CancelRequested{DeliveryID: "cancel"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for !toolwrap.GroupGone(pgid) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the cancelled tool's process group %d was still running after five seconds", pgid)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, fmt.Sprintf("cancelled tool process group %d to exit", pgid), func() bool {
+		return toolwrap.GroupGone(pgid)
+	})
 	end := r.await(sid, "the turn to end", turnEnded(1))
 	if got := decode[event.TurnEnded](t, end).Code; got != event.CodeCancelled || end.Epoch != start.Epoch || refused.Load() != 1 {
 		t.Fatalf("turn ended %s at epoch %d (started %d), %d refused commands; want cancelled at original epoch, one refusal", got, end.Epoch, start.Epoch, refused.Load())
@@ -1116,7 +1309,7 @@ func TestNoModelCallStartsBetweenTheCostLimitAndItsCancel(t *testing.T) {
 	r.start("second", func(c *Config) { c.CompactAt = 1; c.CostLimit = 1.5 })
 	r.send(sid, "d2", "second")
 	end := r.await(sid, "turn 2 to end", turnEnded(2))
-	time.Sleep(1500 * time.Millisecond)
+	r.awaitRelease(sid)
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCostLimit {
 		t.Fatalf("turn 2 ended %s with usage $%.2f, want cost_limit; log %v", b.Code, b.Usage.CostUSD, kinds(r.events(sid)))
 	}
@@ -1322,6 +1515,7 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.openExecutor()
+	r.registerExecutor("http://127.0.0.1:1", "token")
 	observed := &observedRuns{Commander: r.exec}
 	r.start("next", func(c *Config) {
 		resolve := c.Executor
@@ -1567,6 +1761,220 @@ func TestReplyFreeTurnHasNoModel(t *testing.T) {
 	}
 }
 
+func TestFaultedAttemptDoesNotNameTheTurnModel(t *testing.T) {
+	var f facts
+	f = f.add(mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}), nil)
+	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "never answered", Fault: &event.Fault{}, Usage: event.Usage{Input: 3}}), nil)
+	if f.turn.Model != "" || f.turn.Usage.Input != 3 {
+		t.Fatalf("turn facts %+v; want no model and the failed attempt's usage", f.turn)
+	}
+	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "answered"}), nil)
+	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "failed", Fault: &event.Fault{}}), nil)
+	if f.turn.Model != "answered" {
+		t.Fatalf("turn facts %+v; the failed attempt replaced the model that answered", f.turn)
+	}
+}
+
+func TestSDKRefusalGivesTheModelAnotherStep(t *testing.T) {
+	var s session
+	const args = `{"command":"ls"}`
+	items := []event.Item{
+		{Type: event.ItemFunctionCall, CallID: "call", Name: "bash", Arguments: args},
+		{Type: event.ItemFunctionCallOutput, CallID: "call", Status: "incomplete"},
+	}
+	for i := 1; i <= 3; i++ {
+		ev := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: i, Items: items})
+		s.facts.open, s.facts.turn.Turn = true, 1
+		got, err := s.translate(ev, s.facts.turn.Refusal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply := got.(core.Reply)
+		wantFault := core.FaultNone
+		if i == 3 {
+			wantFault = core.FaultRefusedLoop
+		}
+		if reply.Final || len(reply.Calls) != 0 || reply.Fault != wantFault {
+			t.Fatalf("attempt %d: %+v; want no calls, not final and %v", i, reply, wantFault)
+		}
+		s.facts = s.facts.add(ev, nil)
+	}
+}
+
+func TestFailedAttemptStopsFallbackAtTheTurnCostLimit(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/paid", "fake/fallback")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.model == "paid" {
+			return agentloop.CallResult{Fault: agentloop.FaultRefusal, Step: agentloop.Step{
+				Usage: agentloop.Usage{Input: 5, CostUSD: 1, Metered: true},
+			}}, nil
+		}
+		return say("fallback should not run"), nil
+	}
+	r.start("driver", func(c *Config) { c.CostLimit = 0.5 })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "p1", "do it")
+	end := decode[event.TurnEnded](t, r.await(sid, "cost limit to end turn", turnEnded(1)))
+	if end.Code != event.CodeCostLimit || end.Model != "" || end.Usage.CostUSD != 1 || len(r.model.seen()) != 1 {
+		t.Fatalf("turn ended %+v after %d requests; want one paid failure and a cost-limit stop", end, len(r.model.seen()))
+	}
+	if !slices.Contains(kinds(r.events(sid)), event.KindCancelApplied) {
+		t.Fatal("cost stop did not commit cancel_applied")
+	}
+}
+
+func TestPolicyKeepsRoutesAndPromptTogetherAcrossTakeover(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "Original prompt.", "fake/m1")
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		return say("done"), nil
+	}
+	_, stop := r.start("first", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "one", "first turn")
+	r.await(sid, "first turn to end", turnEnded(1))
+	stop()
+	r.agent("coder", "New prompt.", "fake/m2")
+	r.start("second", nil)
+	r.send(sid, "two", "after takeover")
+	r.await(sid, "second turn to end", turnEnded(2))
+	got := r.model.seen()
+	if len(got) != 2 || got[1].system != "Original prompt." || got[1].model != "m1" {
+		t.Fatalf("requests %+v; takeover should keep the original window's prompt and route together", got)
+	}
+}
+
+func TestWorkspaceAttachKeepsTheToolsArrayAndChangesAvailability(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) == 0 || (req.lastUser() == "after attach" && len(req.results()) == 1) {
+			return calls(toolCall{"bash-call", "bash", `{"command":"echo still-authorized"}`}), nil
+		}
+		return say("done"), nil
+	}
+	r.start("driver", func(c *Config) {
+		p := c.Deployment.Providers["fake"]
+		p.Models = map[string]agentdef.ModelEntry{"m1": {ToolChanges: true}}
+		c.Deployment.Providers["fake"] = p
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash", "history"}})
+	r.send(sid, "before", "before attach")
+	r.await(sid, "the workspace-free turn to end", turnEnded(1))
+	before := decode[event.ToolResult](t, r.await(sid, "the unavailable workspace refusal", kind(event.KindToolResult)))
+	if !before.Refused || before.Status != event.StatusError {
+		t.Fatalf("workspace-free tool result %+v; want a refusal", before)
+	}
+	attach := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway,
+		event.WorkspaceSet{DeliveryID: "attach", Workspace: r.ws})
+	if _, _, err := r.log.AppendInput(t.Context(), sid, testOwner, attach, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.send(sid, "after", "after attach")
+	r.await(sid, "the attached turn to end", turnEnded(2))
+	requests := r.model.seen()
+	if len(requests) != 4 {
+		t.Fatalf("got %d requests; want an attempt and a result in each turn", len(requests))
+	}
+	for i, req := range requests {
+		if !slices.Equal(req.tools, []string{"bash", "history"}) {
+			t.Fatalf("request %d rewrote its tool array: %v", i, req.tools)
+		}
+	}
+	first, last := requests[0].toolChanges, requests[2].toolChanges
+	if len(first) != 1 || !slices.Equal(first[0].Allowed, []string{"history"}) ||
+		len(last) != 2 || !slices.Equal(last[1].Allowed, []string{"bash", "history"}) {
+		t.Fatalf("tool changes before=%+v and after=%+v; want withdrawal and re-addition", first, last)
+	}
+	if before := requests[1].results(); len(before) != 1 || !before[0].isError || !strings.Contains(before[0].text, "No workspace is attached") {
+		t.Fatalf("workspace-free call returned %+v; want refusal before execution", before)
+	}
+	if after := requests[3].results(); len(after) != 2 || after[1].isError || !strings.Contains(after[1].text, "still-authorized") {
+		t.Fatalf("attached call returned %+v; want the authorized Bash command's result", after)
+	}
+}
+
+func TestTurnStopsAtTheModelStepLimitWithoutACharge(t *testing.T) {
+	const limit = 4
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	var calls atomic.Int32
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		if calls.Add(1) > limit {
+			return say("the step limit did not stop me"), nil
+		}
+		return agentloop.CallResult{FinishRaw: "pause_turn"}, nil
+	}
+	r.start("driver", func(cfg *Config) { cfg.MaxModelSteps = limit })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "step-limit", "continue as long as allowed")
+	end := decode[event.TurnEnded](t, r.await(sid, "the turn to hit its model-step limit", turnEnded(1)))
+	if end.Code != event.CodeStepLimit || end.Model != "m1" || calls.Load() != limit {
+		t.Fatalf("end %+v after %d model calls; want step_limit after %d calls", end, calls.Load(), limit)
+	}
+}
+
+func TestPartialOutputEndsTurnWithoutLosingTheReply(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/m1", "fake/fallback")
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "max_tokens", Step: agentloop.Step{
+			Blocks: []agentloop.Block{
+				{Kind: agentloop.TextBlock, Text: "the partial answer"},
+				{Kind: agentloop.ToolCallBlock, ToolCallID: "unfinished", Name: "bash", Input: []byte(`{"command":"false"}`)},
+			},
+		}}, nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	seq := r.send(sid, "cut", "give me a long answer")
+	end := decode[event.TurnEnded](t, r.await(sid, "the output limit to end the turn", turnEnded(1)))
+	if end.Code != event.CodeOutputLimit || end.Model != "m1" || !slices.Equal(end.InputSeqs, []int64{seq}) || len(r.model.seen()) != 1 {
+		t.Fatalf("end %+v after %d requests; want the one partial answer", end, len(r.model.seen()))
+	}
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindModelReply:
+			reply := decode[event.ModelReply](t, ev)
+			if reply.Fault != nil || len(reply.Items) != 1 || text(reply.Items) != "the partial answer" {
+				t.Fatalf("recorded reply %+v; want only the partial answer", reply)
+			}
+		case event.KindToolStarted, event.KindToolPlanned:
+			t.Fatalf("cut reply scheduled a tool: %+v", ev)
+		}
+	}
+}
+
+func TestChildNoticeSurvivesCoveredRepliesAndSessionEnd(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	d, _ := r.start("driver", nil)
+	f := facts{child: true}
+	f = f.add(mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}), nil)
+	f = f.add(mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, ServedModel: "m1", Items: []event.Item{event.Text(event.RoleAssistant, "the child found it")},
+		Usage: event.Usage{Input: 10, Output: 5},
+	}), nil)
+	cp := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Turn: &f.turn, Totals: f.totals})
+	state := core.State{Parent: "parent", Session: core.SessionEnding, Turn: 1}
+	s := session{d: d, state: state, facts: factsOf(decode[event.Checkpoint](t, cp), state),
+		head: sessionlog.Head{CreatedAt: d.cfg.Clock.Now()}}
+	end := s.sessionEnded(core.CodeDone)
+	if text(end.FinalMessage) != "the child found it" || end.Summary.Model != "m1" || end.Summary.Tokens != 15 {
+		t.Fatalf("child end after compacted reply: %+v", end)
+	}
+	f = s.facts.add(mustEvent(t, event.KindSessionEnded, event.AuthorDriver, end), nil)
+	state.Session = core.SessionPublishing
+	cp = mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Turn: &f.turn, Totals: f.totals, ChildEnd: f.childEnd})
+	s.facts = factsOf(decode[event.Checkpoint](t, cp), state)
+	if got := s.endOfSession(); !reflect.DeepEqual(got, end) {
+		t.Fatalf("publication after the checkpoint has %+v; want original notice %+v", got, end)
+	}
+}
+
 // A cancel read in the same catch-up as the tool result that asks for the next model call stops
 // the turn with no further model call: the queued CallModel is withdrawn by the cancel fed after
 // it. Control: a driver that runs every queued effect calls the model a second time, and its reply
@@ -1604,7 +2012,7 @@ func TestACancelReadWithAResultStartsNoModelCall(t *testing.T) {
 	}
 	close(release)
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
-	time.Sleep(1500 * time.Millisecond)
+	r.awaitRelease(sid)
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {
 		t.Errorf("turn 1 ended %s, want cancelled", b.Code)
 	}
@@ -1642,7 +2050,7 @@ func TestAFailedCompactionStartsNoModelCall(t *testing.T) {
 	r.start("second", func(c *Config) { c.CompactAt = 1 })
 	r.send(sid, "d2", "two")
 	end := r.await(sid, "turn 2 to end", turnEnded(2))
-	time.Sleep(1500 * time.Millisecond)
+	r.awaitRelease(sid)
 	got := kinds(r.events(sid))
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeContextOverflow {
 		t.Errorf("turn 2 ended %s, want context_overflow; log %v", b.Code, got)
@@ -1688,7 +2096,7 @@ func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
 	}
 	close(release)
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
-	time.Sleep(500 * time.Millisecond)
+	r.awaitRelease(sid)
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {
 		t.Errorf("turn 1 ended %s, want cancelled", b.Code)
 	}
@@ -1977,11 +2385,9 @@ func withWindows(big, small int) func(*Config) {
 	}
 }
 
-// A fallback route whose context window cannot hold the request is skipped, with no request sent
-// to it: big fails, small is too small for a 4000-character tool output, so the session compacts
-// and calls the step again, and small answers the compacted request. A request small can hold is
-// sent to it at once, with no compaction. Control: a driver that skips nothing sends small the
-// over-size request.
+// Both routes are too small for the large tool result, so the session compacts and retries.
+// When the smaller result fits a fallback, a provider error on the primary still lets the
+// fallback answer without compaction. A provider error is not itself a sizing signal.
 func TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts(t *testing.T) {
 	t.Parallel()
 	r := sizedRig(t)
@@ -2009,7 +2415,7 @@ func TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts(t *testing.T) {
 		res.Step.Usage = agentloop.Usage{Input: 50, Output: 20, Metered: true}
 		return res, nil
 	}
-	r.start("driver", withWindows(4000, 400))
+	r.start("driver", withWindows(800, 400))
 	for _, c := range []struct {
 		input     string
 		compacted bool
@@ -2140,7 +2546,7 @@ func TestTheRequestSizeCountsWhatTheRequestCarries(t *testing.T) {
 		return failed("big is down"), nil
 	}
 	r.start("driver", withWindows(100000, 1000))
-	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
 	look := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "d2", Source: event.SourceACP, Wake: true,
@@ -2251,7 +2657,7 @@ func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
 			b.Code, b.InputSeqs, first, kinds(r.events(sid)))
 	}
 	r.await(sid, "turn 2 to end", turnEnded(2))
-	time.Sleep(1500 * time.Millisecond)
+	r.awaitRelease(sid)
 	var starts [][]int64
 	for _, ev := range r.events(sid) {
 		if ev.Kind == event.KindTurnStarted {
@@ -2475,9 +2881,18 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 		const prompt = "You code."
 		r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + prompt + "\n")
 		inCall, release := make(chan struct{}), make(chan struct{})
-		var replies atomic.Int32
+		var replies, summaries atomic.Int32
+		sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 		r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
 			if req.system != prompt {
+				summaries.Add(1)
+				evs, err := r.log.Range(ctx, sid, 1, math.MaxInt64)
+				if err != nil {
+					return agentloop.CallResult{}, err
+				}
+				if !slices.ContainsFunc(evs, kind(event.KindCancelApplied)) {
+					return agentloop.CallResult{}, errors.New("summary started before cancel_applied committed")
+				}
 				return say("SUMMARY"), nil
 			}
 			switch replies.Add(1) {
@@ -2500,7 +2915,6 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 			}
 		}
 		r.start("driver", func(c *Config) { c.CostLimit = limit })
-		sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 		r.send(sid, "go", "go")
 		testwait.Receive(t, "the second model request", inCall)
 		if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
@@ -2521,8 +2935,9 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 				}
 			}
 		}
-		if checkpoint == 0 {
-			t.Fatalf("no soft checkpoint answered the compact_requested; log %v", kinds(r.events(sid)))
+		if checkpoint == 0 || summaries.Load() != 1 {
+			t.Fatalf("want one summary and its checkpoint after cancel_applied, got %d summaries; log %v",
+				summaries.Load(), kinds(r.events(sid)))
 		}
 		if len(cancels) != 0 && checkpoint < cancels[0] {
 			t.Errorf("the soft checkpoint at seq %d committed before cancel_applied at seq %d", checkpoint, cancels[0])
@@ -2531,13 +2946,13 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 			t.Fatalf("the turn ended %s with cancellations at %v, want cost_limit and one cancellation", b.Code, cancels)
 		}
 	})
-	t.Run("fallback_answers", func(t *testing.T) {
+	t.Run("fallback_answers_below_limit", func(t *testing.T) {
 		r := newRig(t, rigOptions{lease: time.Minute})
 		r.agent("coder", "You code.", "fake/m1", "fake/m2")
 		r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 			if req.model == "m1" {
 				res := agentloop.CallResult{Fault: agentloop.FaultRefusal, FinishRaw: "refusal"}
-				res.Step.Usage = agentloop.Usage{Input: 10, Output: 10, CostUSD: limit, Metered: true}
+				res.Step.Usage = agentloop.Usage{Input: 10, Output: 10, CostUSD: limit - 1, Metered: true}
 				return res, nil
 			}
 			return say("answered by the fallback"), nil
@@ -2547,9 +2962,9 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 		r.send(sid, "go", "go")
 		end := decode[event.TurnEnded](t, r.await(sid, "the fallback answer to end the turn", turnEnded(1)))
 		got := kinds(r.events(sid))
-		if end.Code != event.CodeDone || end.Model != "m2" || end.Usage.CostUSD != limit || slices.Contains(got, event.KindCancelApplied) {
+		if end.Code != event.CodeDone || end.Model != "m2" || end.Usage.CostUSD != limit-1 || slices.Contains(got, event.KindCancelApplied) {
 			t.Fatalf("the turn ended %s on %s at $%.2f; log %v; want done on m2 at $%d without cancel_applied",
-				end.Code, end.Model, end.Usage.CostUSD, got, limit)
+				end.Code, end.Model, end.Usage.CostUSD, got, limit-1)
 		}
 	})
 }
@@ -2632,6 +3047,9 @@ func TestChildAuthority(t *testing.T) {
 		if ev.Kind == event.KindToolResult {
 			b := decode[event.ToolResult](t, ev)
 			results[b.CallID] = b
+		}
+		if ev.Kind == event.KindToolStarted && decode[event.ToolStarted](t, ev).CallID == "t1s1_c1" {
+			t.Error("the refused task committed tool_started before checking its requested authority")
 		}
 		if ev.Kind == event.KindInput && ev.Seq != childEnd.Seq && decode[event.Input](t, ev).Source == event.SourceChildEnd {
 			t.Errorf("a second child end at seq %d", ev.Seq)
@@ -2784,17 +3202,21 @@ func TestInputUsedOnlyAfterCommit(t *testing.T) {
 		}
 		return true
 	})
-	child := onlyChild(t, r, parent)
+	if children, err := r.log.Children(ctx, parent); err != nil || len(children) != 0 {
+		t.Fatalf("a child became visible before the transaction with its first task committed: %v (%v)", children, err)
+	}
 	if childCalls.Load() != 0 || toolRuns.Load() != 0 {
 		t.Fatal("an input was used before its commit")
-	}
-	if evs := r.events(child); len(evs) != 0 {
-		t.Fatalf("the child log was not empty while its first commit was held: %v", kinds(evs))
 	}
 	var unlocked bool
 	if err := conn.QueryRow(ctx, "select pg_advisory_unlock(41903)").Scan(&unlocked); err != nil || !unlocked {
 		t.Fatalf("release the task input commit: unlocked=%t, err=%v", unlocked, err)
 	}
+	testwait.Eventually(t, "the child to be visible after the task input commits", func() bool {
+		children, err := r.log.Children(ctx, parent)
+		return err == nil && len(children) == 1
+	})
+	child := onlyChild(t, r, parent)
 	input := r.await(child, "the child's task input to commit", kind(event.KindInput))
 	start := decode[event.TurnStarted](t, r.await(child, "the child's turn to start", kind(event.KindTurnStarted)))
 	if !slices.Equal(start.InputSeqs, []int64{input.Seq}) {
@@ -2867,7 +3289,7 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	}
 	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}, Depth: 1, Workspace: r.ws})
 
-	// Pause StartChild before Create, while the running task still has the old workspace.
+	// Pause definition validation before the task starts, while it still sees the old workspace.
 	loading, moved := make(chan struct{}), make(chan struct{})
 	var pause sync.Once
 	r.start("driver", func(c *Config) {
@@ -2887,21 +3309,25 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	})
 	r.send(parent, "task", "start a child")
 	testwait.Receive(t, "the child definition load to start", loading)
-	start := r.await(parent, "the task call to start", kind(event.KindToolStarted))
+	plan := r.await(parent, "the task call to be planned", kind(event.KindToolPlanned))
 	ctx := testwait.Context(t)
 	change := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
 		DeliveryID: "move-parent", Reason: event.WorkspacePause,
 		Workspace: &event.WorkspaceRef{ExecutorID: r.ws.ExecutorID, Dir: t.TempDir()},
 	})
 	moveSeq, dup, err := r.log.AppendInput(ctx, parent, testOwner, change, sessionlog.AppendOpts{})
-	if err != nil || dup || moveSeq <= start.Seq {
-		t.Fatalf("move the parent's workspace after task start at seq %d: seq %d, dup %t, err %v", start.Seq, moveSeq, dup, err)
+	if err != nil || dup || moveSeq <= plan.Seq {
+		t.Fatalf("move the parent's workspace after task plan at seq %d: seq %d, dup %t, err %v", plan.Seq, moveSeq, dup, err)
 	}
 	other, err := r.log.Create(ctx, event.Person("other@example.com"), sessionlog.SessionSpec{Agent: "lead", Workspace: r.ws})
 	if err != nil {
 		t.Fatalf("claim the old workspace as another owner: %v", err)
 	}
 	close(moved)
+	start := r.await(parent, "the task call to start after validation", kind(event.KindToolStarted))
+	if start.Seq <= moveSeq {
+		t.Fatalf("task started at %d while its agent was still being validated; moved at %d", start.Seq, moveSeq)
+	}
 
 	want := "is in use by session " + other.String() + " of another owner"
 	answer := r.await(parent, "the task call's result", kind(event.KindToolResult))
@@ -3241,7 +3667,7 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 		}
 		return say("both started"), nil
 	}
-	d, _ := r.start("driver", nil)
+	d, stop := r.start("driver", nil)
 	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}})
 	r.send(parent, "d1", "start two")
 	r.await(parent, "turn 1 to end", turnEnded(1))
@@ -3272,16 +3698,49 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 		if b := decode[event.SessionEnded](t, r.await(child, "child "+child.String()+" to end", kind(event.KindSessionEnded))); b.Code != event.CodeClosed {
 			t.Errorf("child %s ended %s, want closed", child, b.Code)
 		}
+		r.awaitRelease(child)
 	}
 	for _, ev := range r.events(parent) {
 		if ev.Kind == event.KindInput && decode[event.Input](t, ev).Source == event.SourceChildEnd {
 			t.Errorf("the ended parent took a child's end at seq %d", ev.Seq)
 		}
 	}
+	r.awaitRelease(parent)
 	testwait.Eventually(t, "the driver to let every session go", func() bool { return d.Held() == 0 })
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if n := d.Held(); n != 0 {
-			t.Fatalf("the driver took %d sessions again after every one ended: one still owes work", n)
+	stop()
+
+	// A fresh Wake runs its first sweep before delivering the next commit notice. Leave
+	// one unrelated session unfinished to prove the sweep can find work in this database.
+	pending := r.session(sessionlog.SessionSpec{Agent: "lead"})
+	r.send(pending, "probe", "leave this turn pending")
+	marker := r.session(sessionlog.SessionSpec{Agent: "lead"})
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	wakes, err := r.log.Wake(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq, _, err := r.log.AppendInput(ctx, marker, testOwner, mustEvent(t, event.KindInput, event.AuthorGateway,
+		event.Input{DeliveryID: "sweep-done", Source: event.SourceACP, Items: []event.Item{event.Text(event.RoleUser, "quiet marker")}}),
+		sessionlog.AppendOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawPending := false
+	for {
+		n := testwait.Receive(t, "the initial sweep followed by the quiet commit notice", wakes)
+		switch {
+		case n.Session == pending && n.Seq == 0:
+			sawPending = true
+		case n.Session == marker && n.Seq == 0:
+			// The marker append may commit while the initial sweep is running.
+		case n.Session == marker && n.Seq == seq:
+			if !sawPending {
+				t.Fatalf("the initial sweep did not find the pending session %s", pending)
+			}
+			return
+		default:
+			t.Fatalf("the wake stream yielded %v before the quiet marker; want only the pending session %s", n, pending)
 		}
 	}
 }
@@ -3289,9 +3748,9 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 // The notes tool writes a doc_revision fenced by the lease, and a soft compaction asked for by a
 // client carries the latest revision and a summary into the next window: a driver that resumes the
 // session from that checkpoint opens its next request with them, and with none of the covered
-// exchange, and goes on with turn 2 from the checkpoint's core state. The session has no
-// workspace, so it is offered only the driver's tools. Control: a driver that offers every tool of
-// the session's authority without a workspace fails the test.
+// exchange, and goes on with turn 2 from the checkpoint's core state. Workspace tools stay in
+// the window's tool array, but the provider is told they are unavailable and the driver refuses
+// one the model tries before a workspace is attached.
 func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -3303,18 +3762,32 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 		switch req.lastUser() {
 		case "plan":
 			if len(req.results()) == 0 {
-				return calls(toolCall{"n1", "notes", `{"text":"the plan: A then B"}`}), nil
+				return calls(toolCall{"before-attach", "bash", `{"command":"echo should-not-run"}`},
+					toolCall{"n1", "notes", `{"text":"the plan: A then B"}`}), nil
 			}
 			return say("noted"), nil
 		}
 		return say("continuing"), nil
 	}
-	_, stop := r.start("first", nil)
+	withToolChanges := func(c *Config) {
+		p := c.Deployment.Providers["fake"]
+		p.Models = map[string]agentdef.ModelEntry{"m1": {ToolChanges: true}}
+		c.Deployment.Providers["fake"] = p
+	}
+	_, stop := r.start("first", withToolChanges)
 	sid := r.session(sessionlog.SessionSpec{Agent: "planner"})
 	r.send(sid, "d1", "plan")
 	ended := r.await(sid, "turn 1 to end", turnEnded(1))
-	if offered := r.model.seen()[0].tools; !slices.Equal(offered, []string{"task", "notes", "history"}) {
-		t.Fatalf("the session with no workspace was offered %v, want only the driver's task, notes and history", offered)
+	first := r.model.seen()
+	if len(first) != 2 || !slices.Contains(first[0].tools, "bash") || !slices.Equal(first[0].tools, first[1].tools) {
+		t.Fatalf("workspace-free requests must keep the same tool array including Bash: %+v", first)
+	}
+	if changes := first[0].toolChanges; len(changes) != 1 || !slices.Equal(changes[0].Allowed, []string{"task", "notes", "history"}) {
+		t.Fatalf("workspace-free request has tool changes %+v; want workspace tools withdrawn", changes)
+	}
+	if results := first[1].results(); len(results) != 2 || !results[0].isError ||
+		!strings.Contains(results[0].text, "No workspace is attached") {
+		t.Fatalf("workspace-free Bash call was not refused: %+v", results)
 	}
 	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
 		event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), sessionlog.AppendOpts{}); err != nil {
@@ -3343,11 +3816,18 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 	if err != nil || state.Turn != 1 || state.Phase != core.Idle {
 		t.Fatalf("the checkpoint's core state is %+v, %v; want turn 1, idle", state, err)
 	}
-	r.start("second", nil)
+	r.start("second", withToolChanges)
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindWorkspaceSet,
+		event.AuthorGateway, event.WorkspaceSet{DeliveryID: "attach-after-notes", Workspace: r.ws}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
 	r.send(sid, "d2", "next")
 	r.await(sid, "turn 2 to end", turnEnded(2))
 	seen := r.model.seen()
 	last := seen[len(seen)-1]
+	if !slices.Equal(last.tools, first[0].tools) || !strings.Contains(last.userText(), "A workspace is attached") {
+		t.Fatalf("attachment changed the tool array or gave no notice: tools=%v, user=%q", last.tools, last.userText())
+	}
 	if text := last.userText(); !strings.Contains(text, "the plan: A then B") || !strings.Contains(text, "SUMMARY") || !strings.Contains(text, "next") {
 		t.Fatalf("turn 2's request holds the user text %q, want the summary, the notes and the new input", text)
 	}
@@ -3662,4 +4142,132 @@ func (g *auditWriteGate) mustBlocked(t *testing.T) bool {
 		t.Fatalf("read the commit barrier's blocked backend: %v", err)
 	}
 	return blocked
+}
+
+func TestRepeatingAnUnavailableWorkspaceToolStopsAsARefusedLoop(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		return calls(toolCall{"bash-call", "bash", `{"command":"ls"}`}), nil
+	}
+	r.start("driver", func(c *Config) { c.MaxModelSteps = 8 })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash", "history"}})
+	r.send(sid, "p1", "list files")
+	end := decode[event.TurnEnded](t, r.await(sid, "the refused loop to end", turnEnded(1)))
+	if end.Code != event.CodeRefusedLoop || len(r.model.seen()) != 3 {
+		t.Fatalf("turn ended %s after %d requests; want refused_loop after three", end.Code, len(r.model.seen()))
+	}
+	var refused int
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindToolStarted {
+			t.Fatal("a command started without a workspace")
+		}
+		if ev.Kind == event.KindToolResult && decode[event.ToolResult](t, ev).Refused {
+			refused++
+		}
+	}
+	if refused != 3 {
+		t.Fatalf("recorded %d refusals; want three", refused)
+	}
+}
+
+func TestCostStopReplaysUnansweredInputIntoTheNextTurn(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
+	var queued atomic.Int64
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		switch len(req.results()) {
+		case 0:
+			if req.lastUser() == "first" {
+				queued.Store(r.send(sid, "second", "second"))
+				return calls(toolCall{"notes", "notes", `{"text":"keep this"}`}), nil
+			}
+			return say("second turn"), nil
+		default:
+			if req.lastUser() == "second" && len(r.model.seen()) == 2 {
+				a := failed("failed after spending the limit")
+				a.Step.Usage = agentloop.Usage{CostUSD: 1, Metered: true}
+				return a, nil
+			}
+			return say("second turn"), nil
+		}
+	}
+	d, _ := r.start("driver", func(c *Config) { c.CostLimit = 0.5 })
+	first := r.send(sid, "first", "first")
+	end := r.await(sid, "the cost-limited turn to end", turnEnded(1))
+	turnEnd := decode[event.TurnEnded](t, end)
+	if turnEnd.Code != event.CodeCostLimit || !slices.Equal(turnEnd.InputSeqs, []int64{first}) || queued.Load() == 0 {
+		t.Fatalf("live turn end %+v; want cost_limit consuming only the first input", turnEnd)
+	}
+	next := r.await(sid, "the second turn to start", func(ev event.Event) bool {
+		return ev.Kind == event.KindTurnStarted && decode[event.TurnStarted](t, ev).Turn == 2
+	})
+	want := decode[event.TurnStarted](t, next).InputSeqs
+	if !slices.Equal(want, []int64{queued.Load()}) {
+		t.Fatalf("live second turn has inputs %v; want the queued input", want)
+	}
+	// Stop replay at turn_ended, as a replacement driver would if the holder had died
+	// before committing its next turn_started.
+	evs := r.events(sid)
+	tail := evs[:slices.IndexFunc(evs, func(ev event.Event) bool { return ev.Seq == end.Seq })+1]
+	replay := session{d: d, terminal: terminalReplies(tail), planned: map[core.CallID]event.ToolPlanned{},
+		replyCalls: map[core.CallID]event.Item{}, startedOn: map[core.CallID]string{}}
+	var replayed []core.Effect
+	for _, ev := range tail {
+		replay.index(ev)
+		e, err := replay.translate(ev, replay.facts.turn.Refusal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e != nil {
+			replay.state, replayed = core.Step(replay.state, e)
+		}
+		replay.facts = replay.facts.add(ev, replay.planned)
+	}
+	if len(replayed) != 1 {
+		t.Fatalf("replay ended with effects %v; want a new turn for %v", replayed, want)
+	}
+	start, ok := replayed[0].(core.StartTurn)
+	if !ok || start.Turn != 2 || !slices.Equal(start.Inputs, want) {
+		t.Fatalf("replay ended with effects %v; want turn 2 for %v", replayed, want)
+	}
+}
+
+func TestInputCommittedDuringSummaryJoinsTheRequestThatActuallySawIt(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	const system = "You code."
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + system + "\n")
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
+	var requests atomic.Int32
+	var queued atomic.Int64
+	var once sync.Once
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != system {
+			if requests.Load() != 0 {
+				once.Do(func() { queued.Store(r.send(sid, "late", "added during summary")) })
+			}
+			return say("summarized"), nil
+		}
+		if requests.Add(1) == 1 {
+			return calls(toolCall{"notes", "notes", `{"text":"keep this"}`}), nil
+		}
+		if req.lastUser() != "added during summary" {
+			return agentloop.CallResult{}, fmt.Errorf("request did not include the input committed during summary")
+		}
+		return say("answered both"), nil
+	}
+	d, _ := r.start("driver", func(c *Config) { c.CompactAt = 1 })
+	first := r.send(sid, "first", "start")
+	end := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1)))
+	if end.Code != event.CodeDone || requests.Load() != 2 || queued.Load() == 0 ||
+		!slices.Equal(end.InputSeqs, []int64{first, queued.Load()}) {
+		t.Fatalf("end %+v after %d requests, input during summary %d; want both inputs answered in two requests", end, requests.Load(), queued.Load())
+	}
+	testwait.Eventually(t, "the answered session to go idle", func() bool { return d.Held() == 0 })
+	if slices.ContainsFunc(r.events(sid), func(ev event.Event) bool {
+		return ev.Kind == event.KindTurnStarted && decode[event.TurnStarted](t, ev).Turn != 1
+	}) {
+		t.Fatal("an input already answered by the request started a new turn")
+	}
 }

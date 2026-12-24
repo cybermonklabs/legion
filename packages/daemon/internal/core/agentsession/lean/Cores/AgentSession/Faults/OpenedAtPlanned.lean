@@ -27,15 +27,15 @@ def running : State := (runWith step default [.input 1 true, .turnStarted 2 1]).
 
 theorem breaks_checkpointKeepsPairs : ¬ CheckpointKeepsPairs stepOpenedAtPlanned := by
   intro h
-  have := h.2 running 3 1 1 [⟨"a", .executor⟩] false .none "a" .executor (by decide)
+  have := h.2 running 3 1 1 2 [⟨"a", .executor⟩] false .none "a" .executor (by decide)
   revert this
   decide
 
 /-- The control: the copy records "a" as opened at the reply's seq 3; the fault does not. -/
 theorem valid :
-    (step running (.reply 3 1 1 [⟨"a", .executor⟩] false .none)).1.calls =
+    (step running (.reply 3 1 1 2 [⟨"a", .executor⟩] false .none)).1.calls =
         [⟨"a", .executor, 1, .planning, 3, 0, false⟩] ∧
-      (stepOpenedAtPlanned running (.reply 3 1 1 [⟨"a", .executor⟩] false .none)).1.calls =
+      (stepOpenedAtPlanned running (.reply 3 1 1 2 [⟨"a", .executor⟩] false .none)).1.calls =
         [⟨"a", .executor, 1, .planning, notYet, 0, false⟩] := by
   decide
 

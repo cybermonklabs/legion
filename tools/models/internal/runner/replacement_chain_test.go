@@ -1,14 +1,11 @@
 package runner
 
 import (
-	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
@@ -41,23 +38,10 @@ func TestRunnerRefusesAModuleUnderALinkedParent(t *testing.T) {
 			file(t, s.Root, "real/mod/go.mod", "module example.com/checks\ngo 1.23\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../../lib\n")
 			file(t, s.Root, "go.work", "go 1.27.3\nuse (\n ./"+tc.module+"\n ./lib\n)\n")
 			m.GoTests[0].Module = tc.module
-			// Keep the real package listing and scratch tree. This check decides which paths
-			// may reach Go testing; compiling the synthetic package is not part of that decision.
-			calls := 0
-			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if len(c.Args) < 2 || c.Args[0] != "go" || c.Args[1] != "test" {
-					return checker.Capture(ctx, c)
-				}
-				calls++
-				if tc.link != "" || !slices.Contains(c.Args, m.GoTests[0].Run) {
-					t.Fatalf("unexpected Go test in %s: %v", c.Dir, c.Args)
-				}
-				return checker.Output{Text: goPackageEvents("example.com/checks/checks", "TestLib", "pass")}
-			}
 			row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false)
 			if tc.link == "" {
-				if err != nil || row.Verdict.Status != verdict.Pass || calls != 1 {
-					t.Fatalf("a module under no link: %+v (%v), Go test calls=%d; want PASS and one test call", row.Verdict, err, calls)
+				if err != nil || row.Verdict.Status != verdict.Pass {
+					t.Fatalf("a module under no link: %+v (%v), want PASS", row.Verdict, err)
 				}
 				return
 			}

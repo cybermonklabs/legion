@@ -913,6 +913,7 @@ func (r *replayRun) probe(s modelState) error {
 			}
 		}
 		if planned && (started || resultSeq > 0 || cancelled) && s.LeaseLive {
+			// These starts have no registration by design: call-state refusals must take precedence.
 			ts := mustEvent(r.t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: c, ExecutorID: "probe"})
 			_, err := r.db.log.Write(r.ctx, r.sid, s.LeaseEpoch, ts)
 			if !errors.Is(err, sessionlog.ErrStarted) && !errors.Is(err, sessionlog.ErrResultExists) && !errors.Is(err, sessionlog.ErrCancelled) {

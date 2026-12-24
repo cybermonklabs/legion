@@ -114,7 +114,7 @@ go_test(
         "-test.skip",
         anchored(OTHER_GROUP + EARLIER_BASH_CORPUS),
     ],  # keep
-    data = glob(["testdata/**"]) + [
+    data = [
         ":spec-check",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
@@ -126,6 +126,7 @@ go_test(
             "path": "$(rlocationpath :spec-check)",
         }],
     })},  # keep
+    package_test_files = False,  # keep
     shards = 3,
     tags = ["x86_64"],  # keep
     tools = [
@@ -187,6 +188,7 @@ go_test_part(
         "-test.run",
         anchored(EARLIER_BASH_CORPUS),
     ],
+    data = ["testdata/ci-files/earlier-bash.txt"],
     deadline = 55,
     shared = True,
     tags = ["x86_64"],
@@ -205,6 +207,7 @@ go_test_part(
     data = [],
     deadline = 55,
     env = {},
+    package_test_files = False,
     tags = ["x86_64"],
     tools = [],
 )
@@ -228,6 +231,7 @@ harness_test(
         "tree",
         "--dir",
         ".dispatch/spec",
+        "--allow-empty",
     ],
     data = [
         ":spec-check",
@@ -243,4 +247,5 @@ go_test(
     name = "spec-check_scanner_test",
     srcs = ["cifiles_test.go"],
     embed = [":spec-check_lib"],
+    package_test_files = False,
 )

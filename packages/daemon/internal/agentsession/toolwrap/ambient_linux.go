@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -51,27 +50,4 @@ func enterToolDirectory(dir string) error {
 
 func adoptToolChildren() error {
 	return unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
-}
-
-// The exited leader's descendants in its group became our children. Reap them
-// rather than publishing the tool result while any of them can still run.
-func waitToolGroup(pgid int) error {
-	deadline := time.Now().Add(KillBound)
-	for {
-		pid, err := unix.Wait4(-pgid, nil, unix.WNOHANG, nil)
-		switch {
-		case errors.Is(err, unix.ECHILD):
-			return nil
-		case errors.Is(err, unix.EINTR):
-			continue
-		case err != nil:
-			return err
-		case pid > 0:
-			continue
-		case !time.Now().Before(deadline):
-			return fmt.Errorf("process group %d did not exit after SIGKILL", pgid)
-		default:
-			time.Sleep(pollEvery)
-		}
-	}
 }

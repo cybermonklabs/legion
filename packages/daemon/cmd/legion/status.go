@@ -10,7 +10,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/cli"
 )
 
 func newIssueStatusCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -22,7 +21,7 @@ func newIssueStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 	c := newOperatorCall(cmd, "file holding the operator bearer, which mints the controller grant (required)", stdout, stderr)
 	sequence := cmd.Flags().Int64("sequence", 0,
 		"last_seq of your newest reading of the issue (dispatch api --path /api/v1/issues/<issue>), the sequence the status was decided on (required, at least 1)")
-	cmd.RunE = cli.Runs(func(ctx context.Context, args []string) int {
+	cmd.RunE = runs(func(ctx context.Context, args []string) int {
 		return runIssueStatus(ctx, c, args[0], args[1], *sequence)
 	})
 	return cmd
@@ -33,10 +32,10 @@ func runIssueStatus(ctx context.Context, c *operatorCall, issue, status string, 
 		return code
 	}
 	if status != "todo" && status != "backlog" && status != "icebox" {
-		return cli.Refuse(c.cmd, "the status is todo, backlog or icebox, not %q", status)
+		return refuse(c.cmd, "the status is todo, backlog or icebox, not %q", status)
 	}
 	if sequence < 1 {
-		return cli.Refuse(c.cmd, "--sequence is required and at least 1: the last_seq of your newest reading of %s (dispatch api --path /api/v1/issues/%s)", issue, issue)
+		return refuse(c.cmd, "--sequence is required and at least 1: the last_seq of your newest reading of %s (dispatch api --path /api/v1/issues/%s)", issue, issue)
 	}
 	op, ok := c.connect()
 	if !ok {

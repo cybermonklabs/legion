@@ -135,6 +135,28 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 	}
 }
 
+// collectExited makes one recovery attempt. A failed process stop is a result,
+// not a reason to strand the turn; the saved identities keep the stop retryable.
+func (e *Executor) collectExited(out *output, path string, rec *toolwrap.Record, stop func(string, *toolwrap.Record) error) error {
+	if len(rec.GroupRemaining) != 0 {
+		s := e.lockFollowerSession(out.sid)
+		if s == nil {
+			return e.ctx.Err()
+		}
+		current, err := toolwrap.ReadRecord(path)
+		if err == nil && current != nil {
+			rec = current
+			err = stop(path, rec)
+		}
+		s.unlock()
+		if err != nil {
+			rec.Ended = toolwrap.EndedLost
+			e.cfg.Logf("executor: stop exited group for %s/%s: %v", out.sid, out.call, err)
+		}
+	}
+	return out.finish(rec)
+}
+
 // lookNext is what a follower does after one look at its call.
 type lookNext int
 
@@ -156,7 +178,8 @@ func (r *recordError) Unwrap() error { return r.err }
 // look reads the call's record once and acts on it: it appends the output that grew, the result
 // of a call that ended, or the end of a call whose toolwrap is gone.
 func (e *Executor) look(out *output, sid uuid.UUID, call string) (lookNext, error) {
-	rec, err := toolwrap.ReadRecord(recordPath(e.cfg.Dir, sid, call))
+	path := recordPath(e.cfg.Dir, sid, call)
+	rec, err := toolwrap.ReadRecord(path)
 	if err != nil && !errors.Is(err, syscall.ENOTDIR) && !errors.Is(err, syscall.EISDIR) {
 		return lookWait, &recordError{err}
 	}
@@ -172,7 +195,7 @@ func (e *Executor) look(out *output, sid uuid.UUID, call string) (lookNext, erro
 	out.path = rec.Output
 	out.epoch = rec.Epoch
 	if rec.State == toolwrap.StateExited {
-		return lookDone, out.finish(rec)
+		return lookDone, e.collectExited(out, path, rec, e.stopExited)
 	}
 	if err := out.pump(false); err != nil {
 		return lookWait, err
@@ -358,8 +381,8 @@ func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 	}
 }
 
-// finish appends the rest of the output and the call's result, then deletes the call's record and
-// files: the log holds its bytes and its result now, so the record has nothing left to tell.
+// finish appends the remaining output and the result. It retains the call's record
+// only if it still names processes that need to be stopped.
 func (o *output) finish(rec *toolwrap.Record) error {
 	if err := o.pump(true); err != nil {
 		return err
@@ -406,6 +429,12 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	// Toolwrap writes its own failures only to its stderr log, which goes with the call's files.
 	if failures, err := os.ReadFile(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && len(bytes.TrimSpace(failures)) > 0 {
 		o.e.cfg.Logf("executor: toolwrap of %s/%s wrote: %s", o.sid, o.call, bytes.TrimSpace(failures))
+	}
+	if len(rec.GroupRemaining) != 0 {
+		current, err := toolwrap.ReadRecord(recordPath(o.e.cfg.Dir, o.sid, o.call))
+		if err != nil || (current != nil && len(current.GroupRemaining) != 0) {
+			return nil
+		}
 	}
 	o.e.removeCall(o.sid, o.call, rec.Output)
 	return nil
@@ -457,12 +486,22 @@ func (o *output) text() (string, error) {
 // the model why. A call whose tool never ran is StatusNotStarted, which readers match on; its line
 // is for the model alone.
 func ending(rec *toolwrap.Record) (event.ResultStatus, string) {
+	if len(rec.GroupRemaining) != 0 {
+		pids := make([]int, 0, len(rec.GroupRemaining))
+		for _, member := range rec.GroupRemaining {
+			pids = append(pids, member.PID)
+		}
+		return event.StatusError, fmt.Sprintf("the tool exited, but the executor could not stop these processes: %v", pids)
+	}
 	switch rec.Ended {
 	case toolwrap.EndedCancelled:
 		return event.StatusCancelled, "cancelled"
 	case toolwrap.EndedTimeout:
 		return event.StatusTimeout, "timed out"
 	case toolwrap.EndedLost:
+		if rec.ExitCode != nil {
+			return event.StatusError, "the tool exited, but the executor could not confirm that its process group stopped"
+		}
 		return event.StatusError, "the tool's supervisor ended before it recorded how the tool ended, so the exit status is unknown"
 	case toolwrap.EndedNotStarted:
 		return event.StatusNotStarted, "the tool did not run: its executor ended before it released the tool"

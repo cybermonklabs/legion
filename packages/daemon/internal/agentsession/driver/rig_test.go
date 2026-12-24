@@ -112,6 +112,8 @@ type rigOptions struct {
 	operators []string
 	// poll is how often the executor reads a running call's record.
 	poll time.Duration
+	// deferRegistration lets a test register its own HTTP endpoint before the driver starts.
+	deferRegistration bool
 }
 
 func newRig(t *testing.T, opts rigOptions) *rig {
@@ -139,6 +141,9 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	}
 	r.openExecutor()
 	t.Cleanup(func() { _ = r.exec.Close() })
+	if !opts.deferRegistration {
+		r.registerExecutor("http://127.0.0.1:1", "token")
+	}
 	return r
 }
 
@@ -149,6 +154,17 @@ func (r *rig) openExecutor() {
 		r.t.Fatal(err)
 	}
 	r.exec = ex
+}
+
+func (r *rig) registerExecutor(url, token string) {
+	r.t.Helper()
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
+		ID: r.ws.ExecutorID, URL: url, Token: token,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.exec.BindRegistration(incarnation)
 }
 
 // agent adds a definition file whose role prompt is prompt, calling models in order.
@@ -190,6 +206,9 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	if tweak != nil {
 		tweak(&cfg)
 	}
+	if cfg.CostLimit > 0 {
+		r.priceSyntheticModels(&cfg.Deployment)
+	}
 	d, err := New(cfg, opts...)
 	if err != nil {
 		r.t.Fatal(err)
@@ -208,6 +227,37 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	}
 	r.t.Cleanup(stop)
 	return d, stop
+}
+
+// priceSyntheticModels declares prices for the fake routes used by the budget fixtures.
+// The fake model still scripts usage; the driver applies the real catalog admission rule.
+func (r *rig) priceSyntheticModels(deployment *agentdef.Deployment) {
+	r.t.Helper()
+	p := deployment.Providers["fake"]
+	if p.Models == nil {
+		p.Models = make(map[string]agentdef.ModelEntry)
+	}
+	for _, body := range r.agents {
+		def, err := agentdef.Parse(body)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		routes, err := deployment.Resolve(def)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for _, route := range routes {
+			if route.Provider != "fake" {
+				continue
+			}
+			entry := p.Models[route.Model]
+			if entry.Price.Input == 0 && entry.Price.Output == 0 {
+				entry.Price = agentloop.Price{Input: 1, Output: 1}
+				p.Models[route.Model] = entry
+			}
+		}
+	}
+	deployment.Providers["fake"] = p
 }
 
 type testWriter struct {
@@ -271,6 +321,15 @@ func (r *rig) await(sid uuid.UUID, what string, match func(event.Event) bool) ev
 	})
 }
 
+// awaitRelease waits for the session loop to drain its queued effects and model calls and
+// naturally release the lease. A turn_ended commit alone does not show that the loop is done.
+func (r *rig) awaitRelease(sid uuid.UUID) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, 10*time.Second, testwait.Poll, "the driver to release session "+sid.String(), func() bool {
+		return r.head(sid).LeaseOwner == ""
+	})
+}
+
 func (r *rig) head(sid uuid.UUID) sessionlog.Head {
 	r.t.Helper()
 	snap, err := r.log.Load(testwait.Context(r.t), sid)
@@ -329,10 +388,11 @@ type model struct {
 
 // request is what one model call was sent.
 type request struct {
-	system string
-	model  string
-	tools  []string
-	msgs   []agentloop.Message
+	system      string
+	model       string
+	tools       []string
+	toolChanges []agentloop.ToolChange
+	msgs        []agentloop.Message
 }
 
 func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
@@ -340,7 +400,7 @@ func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.
 		// agentloop.Call refuses such a call before any request.
 		return agentloop.CallResult{}, errors.New("agentloop: the call has no output token or time bound")
 	}
-	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input)}
+	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input), toolChanges: req.ToolChanges}
 	for _, t := range req.Tools {
 		r.tools = append(r.tools, t.Name)
 	}

@@ -374,8 +374,12 @@ func newRig(t *testing.T) *rig {
 // newRigIn is a rig whose tools run in work as user, nil for the executor's own.
 func newRigIn(t *testing.T, work string, user *toolwrap.Identity) *rig {
 	t.Helper()
+	work, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
 	log := newTestLog(t)
-	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t), epoch: 1, user: user}
+	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t, work), epoch: 1, user: user}
 	r.e = r.open()
 	return r
 }
@@ -404,6 +408,13 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = e.Close() })
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
+		ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	e.BindRegistration(incarnation)
 	return e
 }
 
@@ -798,8 +809,8 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 
 func TestRunUsesTheRequestedDirectory(t *testing.T) {
 	t.Parallel()
-	r := newRig(t)
-	dir := t.TempDir()
+	r := newRigIn(t, t.TempDir(), nil)
+	dir := r.work
 	ctx := testwait.Context(t)
 	command := func(call, name, cwd string, args json.RawMessage) Run {
 		r.log.plan(t, r.sid, call)
@@ -824,15 +835,16 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 	if res := r.result(write.Call); res.Status != event.StatusOK {
 		t.Fatalf("file write: %+v", res)
 	}
-	sh := command("read-session-file", "sh", dir, json.RawMessage(`{"command":"cat marker"}`))
+	marker := filepath.Join(dir, "marker")
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "session" {
+		t.Fatalf("write at %s: %q, %v; want session", marker, data, err)
+	}
+	sh := command("read-session-file", "sh", dir, json.RawMessage(`{"command":"pwd -P; cat marker"}`))
 	if err := r.e.Run(ctx, sh); err != nil {
 		t.Fatal(err)
 	}
-	if got := text(r.result(sh.Call)); got != "session" {
-		t.Errorf("session command read %q, want session", got)
-	}
-	if _, err := os.Stat(r.file("marker")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("relative write reached the executor's default directory: %v", err)
+	if got, want := text(r.result(sh.Call)), dir+"\nsession"; got != want {
+		t.Errorf("session command output %q, want %q", got, want)
 	}
 	missing := filepath.Join(dir, "no-directory")
 	bad := command("missing-directory", "sh", missing, json.RawMessage(`{"command":"touch unexpected"}`))
@@ -844,21 +856,116 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 	}
 }
 
+func TestReconcileOneMalformedRecordDoesNotHideARunningCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("running", waitForGo)
+	r.stopRunningToolAtCleanup(r.record("running"))
+	path := recordPath(r.dir, r.sid, "malformed")
+	if err := os.WriteFile(path, []byte(`{"state":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.e.Reconcile(testwait.Context(t), Reconcile{
+		Session: r.sid, Epoch: r.epoch, Calls: []string{"malformed", "running"},
+	})
+	if err != nil || len(got.Missing) != 1 || got.Missing[0] != "malformed" ||
+		len(got.Live) != 1 || got.Live[0] != "running" || len(got.Exited) != 0 {
+		t.Fatalf("Reconcile answered %+v, %v; want malformed missing and running live", got, err)
+	}
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result("running"); res.Status != event.StatusOK || text(res) != "done\n" {
+		t.Fatalf("the running call returned %+v; want its successful result", res)
+	}
+}
+
 func TestToolExitStopsItsGroup(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	r.run("background", `sleep 30 & echo $! > child.pid; while [ ! -e exit ]; do sleep .02; done`)
+	r.run("background", `sh -c 'trap "echo term > term; exit" TERM; touch ready; while :; do sleep .02; done' &
+		echo $! > child.pid
+		sh -c 'trap "" TERM; touch stubborn-ready; exec sleep 30' &
+		echo $! > stubborn.pid
+		while [ ! -e ready ] || [ ! -e stubborn-ready ] || [ ! -e exit ]; do sleep .02; done`)
 	child, start := r.pidIn("child.pid")
+	stubborn, stubbornStart := r.pidIn("stubborn.pid")
 	t.Cleanup(func() {
 		if toolwrap.Alive(child, start) {
 			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+		if toolwrap.Alive(stubborn, stubbornStart) {
+			_ = syscall.Kill(stubborn, syscall.SIGKILL)
 		}
 	})
 	if err := os.WriteFile(r.file("exit"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if res := r.result("background"); res.Status != event.StatusOK || toolwrap.Alive(child, start) {
+	if res := r.result("background"); res.Status != event.StatusOK || toolwrap.Alive(child, start) || toolwrap.Alive(stubborn, stubbornStart) {
 		t.Fatalf("normal tool exit left its child running or failed: %+v", res)
+	}
+	if data, err := os.ReadFile(r.file("term")); err != nil || string(data) != "term\n" {
+		t.Fatalf("background child did not get a chance to handle SIGTERM: %q, %v", data, err)
+	}
+}
+
+func TestKillOfAnExitedRecordStopsItsVerifiedGroup(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	call := "exited"
+	r.log.plan(t, r.sid, call)
+	cmd := exec.Command("/bin/sh", "-c", treeScript)
+	cmd.Dir = r.work
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+		}
+	})
+	child, childStart := r.pidIn("grandchild.pid")
+	t.Cleanup(func() {
+		if toolwrap.Alive(child, childStart) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+	})
+	pid := cmd.Process.Pid
+	start, ok := toolwrap.StartTime(pid)
+	if !ok {
+		t.Fatal("fixture's group leader vanished")
+	}
+	path := recordPath(r.dir, r.sid, call)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := &toolwrap.Record{State: toolwrap.StateExited, Session: r.sid, Call: call,
+		Supervisor: pid, SupervisorStart: start + 1, PID: pid, PGID: pid, Start: start + 1}
+	if err := toolwrap.WriteRecord(path, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err == nil ||
+		!toolwrap.Alive(child, childStart) {
+		t.Fatalf("Kill trusted an exited record with no matching process identity: %v", err)
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if !toolwrap.Alive(child, childStart) {
+		t.Fatal("fixture child did not survive the leader")
+	}
+	record.GroupRemaining = []toolwrap.ProcessRef{{PID: child, Start: childStart}}
+	if err := toolwrap.WriteRecord(path, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: call, Epoch: r.epoch}); err != nil {
+		t.Fatal(err)
+	}
+	if toolwrap.Alive(child, childStart) {
+		t.Fatal("Kill left the exited record's background child running")
 	}
 }
 

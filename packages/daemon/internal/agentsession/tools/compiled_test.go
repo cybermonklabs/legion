@@ -31,7 +31,7 @@ func runWithin(t *testing.T, ctx context.Context, reg *Registry, name string, bo
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		res, err := reg.RunDriver(ctx, &fakeSession{}, Env{}, "c1", name, json.RawMessage(`{}`))
+		res, err := reg.RunDriver(ctx, &fakeSession{}, Env{}, allowToolStart, "c1", name, json.RawMessage(`{}`))
 		done <- outcome{res, err}
 	}()
 	select {

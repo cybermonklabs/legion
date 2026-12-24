@@ -2,7 +2,7 @@
 # nothing and writes nothing, whatever the log holds next.
 input 1 wake
 turn_started 2 1
-reply 3 1 1 more none "call-1" executor
+reply 3 1 1 2 more none "call-1" executor
 tool_planned 4 "call-1"
 tool_started 5 "call-1"
 lease_lost

@@ -60,3 +60,33 @@ func TestNotStartedResultClosesItsCall(t *testing.T) {
 	}
 	t.Log("the result calls the model again and the turn ends; the planted core does neither")
 }
+
+func TestOnlySuccessfulEndingToolEndsTheTurn(t *testing.T) {
+	for _, status := range []agentsession.ResultStatus{
+		agentsession.ResultOK, agentsession.ResultError, agentsession.ResultNotStarted,
+		agentsession.ResultMayHaveRun, agentsession.ResultTimeout, agentsession.ResultCancelled,
+	} {
+		t.Run(status.String(), func(t *testing.T) {
+			s := agentsession.State{Phase: agentsession.Running, Turn: 1, Step: 1,
+				Calls: []agentsession.Call{
+					{ID: "end", Turn: 1, Status: agentsession.Started, EndsTurn: true},
+					{ID: "other", Turn: 1, Status: agentsession.Started},
+				}}
+			s, effects := agentsession.Step(s, agentsession.ToolResult{Seq: 1, Call: "end", Status: status})
+			if len(effects) != 0 {
+				t.Fatalf("ending tool returned with another call open: %v", effects)
+			}
+			_, effects = agentsession.Step(s, agentsession.ToolResult{Seq: 2, Call: "other", Status: agentsession.ResultOK})
+			if len(effects) != 1 {
+				t.Fatalf("want one effect, got %v", effects)
+			}
+			if status == agentsession.ResultOK {
+				if end, ok := effects[0].(agentsession.EndTurn); !ok || end.Code != agentsession.CodeDone || end.EndedBy != "end" {
+					t.Fatalf("successful terminal call did not end the turn: %v", effects)
+				}
+			} else if next, ok := effects[0].(agentsession.CallModel); !ok || next.Step != 2 {
+				t.Fatalf("failed terminal call did not return control to the model: %v", effects)
+			}
+		})
+	}
+}

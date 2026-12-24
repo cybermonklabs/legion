@@ -36,20 +36,17 @@ type session struct {
 	// historySeq is the last observed history revision, or -1 before any read.
 	historySeq int64
 
-	// From the agent definition. setupErr is why the session cannot call a model; each model
-	// call then records it as the turn's failure. bound is the tools the session's row limits it
-	// to (nil for none); base is the tools its authority allows; allowed is those it may call now:
-	// the tools its window's head offers, and only the driver-placed ones while it has no
-	// workspace.
-	def       agentdef.Definition
-	routes    []modelcall.Route
-	reqHead   reqctx.Head
-	setupErr  error
-	bound     []string
-	base      []string
-	allowed   []string
-	depth     int
-	workspace *event.WorkspaceRef
+	// The window's durable definition. setupErr is recorded if a model cannot be called.
+	// bound is the session row's authority limit; base is the authority of this window.
+	def        agentdef.Definition
+	routes     []modelcall.Route
+	reqHead    reqctx.Head
+	setupErr   error
+	bound      []string
+	base       []string
+	policyHead *event.WindowHead
+	depth      int
+	workspace  *event.WorkspaceRef
 
 	state core.State
 	// fed is the newest seq the driver has fed to Step, or read up to.
@@ -244,6 +241,9 @@ func (s *session) resume() error {
 	}
 	s.head = loaded.Head
 	s.workspace = loaded.Head.Spec.Workspace
+	if err := s.restoreReplay(loaded); err != nil {
+		return fmt.Errorf("%w: %w", sessionlog.ErrHistory, err)
+	}
 	s.setup()
 	if err := s.replay(loaded); err != nil {
 		return fmt.Errorf("%w: %w", sessionlog.ErrHistory, err)
@@ -271,8 +271,8 @@ func (s *session) resume() error {
 	return nil
 }
 
-// replay interprets the loaded bytes without calling the database or the executor.
-func (s *session) replay(loaded sessionlog.Snapshot) error {
+// restoreReplay decodes the committed window before setup reads its policy.
+func (s *session) restoreReplay(loaded sessionlog.Snapshot) error {
 	for _, group := range [...][]event.Event{loaded.Tail, loaded.Inputs, loaded.Calls} {
 		for _, ev := range group {
 			if err := ev.CheckLayout(); err != nil {
@@ -307,11 +307,19 @@ func (s *session) replay(loaded sessionlog.Snapshot) error {
 	if s.window, err = reqctx.Resume(loaded.Checkpoint, loaded.Tail); err != nil {
 		return err
 	}
+	baseFacts.child = s.head.Spec.Parent != nil
 	for i := range s.window.Events {
 		s.window.Events[i].Raw = nil
 	}
 	s.fed = floor
 	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
+	// The live state reuses its call array; the window's replay base keeps its own.
+	s.state.Calls = slices.Clone(s.state.Calls)
+	return nil
+}
+
+// replay feeds the tail in order without running any of its effects.
+func (s *session) replay(loaded sessionlog.Snapshot) error {
 	// Every plan of the tail is read first, so a reply fed before its calls' plans takes the
 	// placement they were planned with.
 	for _, ev := range slices.Concat(loaded.Calls, loaded.Tail) {
@@ -339,6 +347,10 @@ func (s *session) setup() {
 	s.depth = spec.Depth
 	if spec.Parent == nil && s.depth == 0 {
 		s.depth = s.d.cfg.Depth
+	}
+	if cp := s.window.Checkpoint; cp != nil && cp.WindowHead != nil && len(cp.WindowHead.Models) != 0 {
+		// Restore the running window from the committed definition, not from mutable files.
+		return
 	}
 	def, err := s.definition(spec.Agent, spec.AgentDigest)
 	if err != nil {
@@ -391,43 +403,63 @@ func (s *session) definition(name, digest string) (agentdef.Definition, error) {
 	return def, nil
 }
 
-// refreshAllowed sets the tools the session may call now, after its window or workspace changed.
+// refreshAllowed installs a newly committed window's definition and tool authority.
 func (s *session) refreshAllowed() {
-	names := s.base
-	if cp := s.window.Checkpoint; cp != nil && cp.WindowHead != nil {
-		names = make([]string, len(cp.WindowHead.Tools))
+	if cp := s.window.Checkpoint; cp != nil && cp.WindowHead != nil && cp.WindowHead != s.policyHead {
+		s.policyHead = cp.WindowHead
+		s.base = make([]string, len(cp.WindowHead.Tools))
 		for i, t := range cp.WindowHead.Tools {
-			names[i] = t.Name
+			s.base[i] = t.Name
+		}
+		if len(cp.WindowHead.Models) != 0 {
+			s.def.Compaction = cp.WindowHead.Compaction
+			s.routes, s.setupErr = modelcall.Routes(s.d.cfg.Deployment, agentdef.Definition{
+				Name: s.head.Spec.Agent, Models: cp.WindowHead.Models,
+			})
 		}
 	}
-	s.allowed = s.placeable(names)
 }
 
-// placeable is the tools of names a call can run in now: every one in a workspace, the
-// driver-placed ones without one.
-func (s *session) placeable(names []string) []string {
-	if s.workspace != nil {
-		return names
+func (s *session) workspaceTools(names []string) []string {
+	var workspace []string
+	for _, name := range names {
+		if tool, ok := s.d.tools.Lookup(name); ok && tool.Placement == event.PlacementExecutor {
+			workspace = append(workspace, name)
+		}
 	}
-	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
-		t, ok := s.d.tools.Lookup(name)
-		return !ok || t.Placement != event.PlacementDriver
-	})
+	return workspace
 }
 
-// newWindowHead is the head of a window that opens now: the system prompt and tools read afresh
-// from the agent definition, the skill files, the session's authority and its workspace. Within
-// the window every request keeps it, so a file changed mid-window leaves the prompt cache whole.
-// A definition that cannot be read now leaves the head read on acquire.
+// newWindowHead reads one definition and resolves the entire next-window policy from it.
+// A definition that cannot be read now leaves the last usable window policy in place.
 func (s *session) newWindowHead() event.WindowHead {
-	head, base := s.reqHead, s.base
-	if def, err := s.definition(s.head.Spec.Agent, s.head.Spec.AgentDigest); err == nil {
-		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err == nil {
-			head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
-			base = s.d.tools.Allowed(def.Tools, s.bound)
+	head, base, routes, order := s.reqHead, s.base, s.routes, s.def.Compaction
+	if s.policyHead != nil {
+		previous := *s.policyHead
+		previous.WorkspaceAtOpen = s.workspace != nil
+		def, err := s.definition(s.head.Spec.Agent, s.head.Spec.AgentDigest)
+		if err != nil {
+			return previous
 		}
+		skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills)
+		if err != nil {
+			return previous
+		}
+		routes, err = modelcall.Routes(s.d.cfg.Deployment, def)
+		if err != nil || len(routes) == 0 {
+			return previous
+		}
+		head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
+		base, order = s.d.tools.Allowed(def.Tools, s.bound), def.Compaction
 	}
-	return reqctx.WindowHead(head, s.d.tools.Specs(s.placeable(base)))
+	snapshot := reqctx.WindowHead(head, s.d.tools.Specs(base))
+	snapshot.Compaction = order
+	snapshot.WorkspaceAtOpen = s.workspace != nil
+	snapshot.WorkspaceTools = s.workspaceTools(base)
+	for _, r := range routes {
+		snapshot.Models = append(snapshot.Models, r.Route.String())
+	}
+	return snapshot
 }
 
 // reconcile reads unfinished calls under the new lease. A failed request is not evidence
@@ -518,11 +550,13 @@ func (s *session) reconcileWith(ctx context.Context, id string, calls []string) 
 // The loop does not feed new events while a model call runs; catchUp aborts the call if it
 // sees a cancel or close request in the meantime.
 func (s *session) apply(e core.Event) []core.Effect {
-	if s.d.cfg.Stepped != nil {
-		s.d.cfg.Stepped(s.id, s.state, e)
-	}
 	var effects []core.Effect
-	s.state, effects = core.Step(s.state, e)
+	if observe := s.d.cfg.Stepped; observe != nil {
+		observe(s.id, s.state, e)
+		s.state, effects = core.Step(s.state, e)
+	} else {
+		effects = core.StepOwned(&s.state, e)
+	}
 	if _, ok := e.(core.CancelApplied); ok {
 		s.stopping = false
 	}
@@ -564,14 +598,13 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 				return fmt.Errorf("seq %d (%s): %w", ev.Seq, ev.Kind, err)
 			}
 			s.workspace = set.Workspace
-			s.refreshAllowed()
 			s.window.Append(ev)
 		default:
 			s.window.Append(ev)
 		}
 	}
 	s.index(ev)
-	ce, err := s.translate(ev)
+	ce, err := s.translate(ev, s.facts.turn.Refusal)
 	if err != nil {
 		return fmt.Errorf("seq %d (%s): %w", ev.Seq, ev.Kind, err)
 	}
@@ -655,7 +688,7 @@ func (s *session) at(seq int64) (core.State, facts) {
 		if ev.Seq > seq {
 			break
 		}
-		if ce, err := s.translate(ev); err == nil && ce != nil {
+		if ce, err := s.translate(ev, f.turn.Refusal); err == nil && ce != nil {
 			st, _ = core.Step(st, ce)
 		}
 		f = f.add(ev, s.planned)

@@ -6,6 +6,7 @@ go_library(
         "ambient_linux.go",
         "ambient_other.go",
         "gate.go",
+        "group_linux.go",
         "record.go",
         "toolwrap.go",
     ],

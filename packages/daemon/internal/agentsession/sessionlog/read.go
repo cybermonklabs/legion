@@ -49,21 +49,23 @@ func forbidden(sid uuid.UUID, actor event.Actor, relation access.Relation, actio
 	return fmt.Errorf("%s, %s to session %s, may not %s: %w", actor, relation, sid, action, ErrForbidden)
 }
 
-// InputAgent reads the immutable agent reference and its inline definition, if any, without
-// loading any event. AppendInput separately authorizes the actor before using an admission result.
-func (l *PG) InputAgent(ctx context.Context, sid uuid.UUID) (SessionSpec, []byte, error) {
+// InputAgent reads the committed window policy or the agent reference before the first window.
+// AppendInput separately authorizes the actor before using an admission result.
+func (l *PG) InputAgent(ctx context.Context, sid uuid.UUID) (SessionSpec, []byte, *event.WindowHead, error) {
 	var spec SessionSpec
 	var body []byte
+	var window *event.WindowHead
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		err := tx.QueryRow(ctx, pg.Read(`select s.agent, s.agent_digest, d.body from sessions s
-			left join agent_definitions d on d.digest = s.agent_digest where s.id = $1`, sid)).
-			Scan(&spec.Agent, &spec.AgentDigest, &body)
+		err := tx.QueryRow(ctx, pg.Read(`select s.agent, s.agent_digest, d.body, e.body -> 'window_head'
+			from sessions s left join agent_definitions d on d.digest = s.agent_digest
+			left join events e on e.session_id = s.id and e.seq = s.checkpoint_seq where s.id = $1`, sid)).
+			Scan(&spec.Agent, &spec.AgentDigest, &body, &window)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoSession
 		}
 		return err
 	})
-	return spec, body, err
+	return spec, body, window, err
 }
 
 // Load reads a session's snapshot in one REPEATABLE READ transaction, so the head row, the

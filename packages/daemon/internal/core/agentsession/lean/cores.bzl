@@ -222,13 +222,25 @@ def _lean_link_impl(ctx):
     headers = [f for f in files if f.path.startswith(include + "/lean/")]
     group = [ctx.file.archive] + [_toolchain_file(files, "/lib/lean/" + name) for name in ["libInit.a", "libleanrt.a"]]
     runtime = [_toolchain_file(files, "/lib/" + name) for name in ["libc++.a", "libc++abi.a", "libgmp.a", "libuv.a"]]
+    # Lean's C++ archives name pthread and rt in ELF .deplibs. Zig resolves
+    # explicit -l flags to files but does not forward -L to LLD for those
+    # embedded requests. Give LLD a search path containing only those two
+    # declared SDK libraries, without replacing Zig's libc or C++ link setup.
+    glibc = [_toolchain_file(files, "/lib/glibc/" + name) for name in ["libpthread.so", "librt.so"]]
+    autolink = []
+    for source in glibc:
+        lib = ctx.actions.declare_file(ctx.label.name + "_autolink/" + source.basename)
+        ctx.actions.symlink(output = lib, target_file = source)
+        autolink.append(lib)
+    search = ctx.actions.declare_file(ctx.label.name + "_autolink.ld")
+    ctx.actions.write(search, 'SEARCH_DIR("%s")\n' % autolink[0].dirname)
 
     # The static C++ runtime by its file: with -lc++ the linker takes the toolchain's libc++.so,
     # and the binary does not start (README.md). -static-libstdc++ is how rules_go is told to drop
     # the -lstdc++ of the C toolchain's link flags (rules_go's cgo_configure, #2545), which would
     # otherwise answer libleanrt's hidden references to the C++ runtime from libstdc++.so, and gold
     # refuses a hidden symbol a shared library defines.
-    flags = ["-static-libstdc++", "-Wl,--start-group"] + [f.path for f in group] + ["-Wl,--end-group"] + [f.path for f in runtime] + ["-lpthread", "-ldl", "-lm", "-lrt"]
+    flags = ["-static-libstdc++", "-Wl,-T," + search.path, "-Wl,--start-group"] + [f.path for f in group] + ["-Wl,--end-group"] + [f.path for f in runtime] + ["-lpthread", "-ldl", "-lm", "-lrt"]
     return [CcInfo(
         compilation_context = cc_common.create_compilation_context(
             headers = depset(headers),
@@ -238,7 +250,7 @@ def _lean_link_impl(ctx):
             linker_inputs = depset([cc_common.create_linker_input(
                 owner = ctx.label,
                 user_link_flags = depset(flags),
-                additional_inputs = depset(group + runtime),
+                additional_inputs = depset(group + runtime + glibc + autolink + [search]),
             )]),
         ),
     )]
@@ -385,6 +397,7 @@ def _runner_attributes(mode_args, entry, data, go_tests, fuzz_binary):
 _TOOLS = [
     "go",
     "lean",
+    "tar",
 ]
 
 def _runner(name, mode_args, entry, data, go_tests, deadline):

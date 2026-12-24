@@ -12,7 +12,7 @@ import (
 
 func TestReplayRefusesUnknownEvent(t *testing.T) {
 	s := &session{}
-	if _, err := s.translate(event.Event{Kind: "future_session_event", Seq: 1, Body: []byte(`{}`)}); err == nil {
+	if _, err := s.translate(event.Event{Kind: "future_session_event", Seq: 1, Body: []byte(`{}`)}, event.RefusalStreak{}); err == nil {
 		t.Fatal("replay silently accepted an unknown event kind")
 	}
 }
@@ -50,7 +50,10 @@ func FuzzReplayStoredEvents(f *testing.F) {
 			planned: map[core.CallID]event.ToolPlanned{}, replyCalls: map[core.CallID]event.Item{},
 			startedOn: map[core.CallID]string{},
 		}
-		err := s.replay(snap)
+		err := s.restoreReplay(snap)
+		if err == nil {
+			err = s.replay(snap)
+		}
 		for _, ev := range tail {
 			if (ev.Version != 0 || !ev.Kind.Valid() || ev.Kind == event.KindOutputChunk) && err == nil {
 				t.Fatalf("replay accepted unsupported seq %d kind %q version %d", ev.Seq, ev.Kind, ev.Version)

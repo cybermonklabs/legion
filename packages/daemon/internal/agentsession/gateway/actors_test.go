@@ -145,7 +145,9 @@ func TestCallerActors(t *testing.T) {
 	if err := bob.conn.Cancel(bob.ctx, cancel); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2 * time.Second)
+	// The SDK runs the state request after it handles Bob's earlier cancel notification.
+	_, err = bob.conn.CallExtension(bob.ctx, legionacp.MethodState, state)
+	requireRefusal(t, err, -32600, "forbidden", id)
 	if evs, err := r.log.Range(r.ctx, sid, 1, 100); err != nil || len(evs) != 0 {
 		t.Fatalf("refused requests added events: %+v (%v)", evs, err)
 	}

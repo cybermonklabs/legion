@@ -9,7 +9,7 @@ diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/da
  	"slices"
  	"strings"
  	"sync/atomic"
-@@ -64,7 +65,24 @@
+@@ -74,8 +75,25 @@
  	}
  	sid, turn, step := s.id, int(e.Turn), int(e.Step)
  	live := s.d.live
@@ -27,10 +27,11 @@ diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/da
 +			}
 +		}
 +	}
- 	configure := func(req modelcall.Request) modelcall.Request {
+ 	workspaceChanges := s.window.WorkspaceChanges
+ 	configure := func(req modelcall.Request, route modelcall.Route) modelcall.Request {
 +		if rootNotes != "" {
 +			req.System += "\n\nYour notes document:\n" + rootNotes
 +		}
  		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
- 		req.OnText = func(text string) error {
- 			live.Delta(sid, turn, step, false, text)
+ 		if route.Model.ToolChanges {
+ 			req.ToolChanges = workspaceChanges(current, req)

@@ -393,7 +393,8 @@ module agentsession {
   action exCollect(c: str): bool = {
     val t = oRunning
     val ends = t > 0 and oTurnOf(c) == t and
-      anyIn(log, e => e.kind == "tool_planned" and e.turn == t and e.status == "ends_turn") and
+      anyIn(log, e => e.kind == "tool_planned" and e.turn == t and e.status == "ends_turn" and
+        (if (e.call == c) P::records.get(c) == "ok" else oStatuses(e.call).contains("ok"))) and
       CALLS.forall(other => oTurnOf(other) != t or other == c or oFinished(other))
     val result = { ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: P::records.get(c), epoch: oStartedEpoch(c) }
     val ending = if (ends) [{ ...oDriverEntry("turn_ended", P::leaseEpoch), turn: t, status: "done" }] else []
@@ -963,6 +964,20 @@ module agentsession {
 
   run endsTurnTwoResults = twoEndingResults
   run endsTurnTwoResultsTest = twoEndingResults
+
+  run failedEndingToolKeepsTurnOpenTest =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWithEnding("d1", Set("c1"), "c1"))
+      .then(sendRun("d1", "c1"))
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+      .then(toolwrapGateClosed("c1"))
+      .then(exCollect("c1"))
+      .expect(oStatuses("c1") == Set("not_started") and oRunning == 1 and not(oTurnEnded(1)))
+      .expect(Agrees)
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the

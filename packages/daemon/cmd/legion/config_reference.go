@@ -8,7 +8,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/cli"
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
@@ -16,12 +15,12 @@ func newConfigReferenceCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reference --json",
 		Short: "print legion.yaml's key table as JSON: every top-level key with its default, whether it is required and what it does, and the described nested keys under it",
-		Args:  cli.NoArguments,
+		Args:  noArguments,
 	}
 	asJSON := cmd.Flags().Bool("json", false, "print the key table as JSON, the one shape this command prints")
-	cmd.RunE = cli.Runs(func(context.Context, []string) int {
+	cmd.RunE = runs(func(context.Context, []string) int {
 		if !*asJSON {
-			return cli.Refuse(cmd, "--json is required: JSON is the one shape this command prints")
+			return refuse(cmd, "--json is required: JSON is the one shape this command prints")
 		}
 		encoder := json.NewEncoder(stdout)
 		encoder.SetIndent("", "  ")
