@@ -85,10 +85,9 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 }
 
 // TestASweepListsUpToFiftyRunsInOneRequest: a process's first pass sweeps CIResultsSweepReach of
-// runs, and asks GitHub for a window of up to 50 runs in one request. With windows and pages of 10
-// runs, a sweep of cybermonklabs/legion's 2,500 CI-results runs was hundreds of halved windows and
-// pages, each a request: about 52 listing requests a pass that read no run (INFRA-3663). The pass
-// still reads at most CIResultsReadsPerPass runs (TestADailySweepCutShortGoesOnFromItsOwnPosition).
+// runs, and asks GitHub for a window of up to 50 runs in one request, so a sweep costs a request
+// for each 50 runs, not halved windows and pages of 10. The pass still reads at most
+// CIResultsReadsPerPass runs (TestADailySweepCutShortGoesOnFromItsOwnPosition).
 func TestASweepListsUpToFiftyRunsInOneRequest(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

@@ -97,14 +97,6 @@ const CIResultsQueueLimit = 24 * time.Hour
 // to the passes after it rather than reading faster.
 const CIResultsRequestPace = 500 * time.Millisecond
 
-// ciResultsRunsPerWindow is the most runs a listing asks GitHub for in one window, and the page
-// size of its requests, so a window is one request. A window that holds more runs is halved
-// (walkWindowed), and each half is a request of its own: windows and pages of 10 runs made a sweep
-// of CIResultsSweepReach over cybermonklabs/legion's 2,500 runs hundreds of requests, about 52 a
-// pass while no run was read (INFRA-3663). 50 is githubapp.MaxWorkflowRunsPage, the largest page
-// that fits one read. The reads a window leads to stay bounded by CIResultsReadsPerPass. This is
-// interim: the delivery reconcile's cut replaces the recurring listing with workflow_run events and
-// one bounded re-read after a failed intake.
 const ciResultsRunsPerWindow = githubapp.MaxWorkflowRunsPage
 
 var ciResultsPaths = [...]string{contracts.CIResultsPushPath, contracts.CIResultsPath}

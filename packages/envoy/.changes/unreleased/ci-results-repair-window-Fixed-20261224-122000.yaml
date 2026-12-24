@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The CI-results repair lists CI-results runs in windows of up to 50 runs, 50 runs to a page (`githubapp.MaxWorkflowRunsPage`), so one request lists a window. With windows and pages of 10 runs, a sweep of a repository's last 72 days of runs needed a request for each 10 runs, plus a request for each halved window: in production, about 52 listing requests in each delivery reconcile pass on cybermonklabs/legion, in passes that read no run. Each pass still reads at most 100 runs (`CIResultsReadsPerPass`). `githubapp.Client.ListWorkflowRuns` and `delivery.ListWorkflowRuns` take a page size; every other listing of workflow runs keeps pages of 10 runs (`githubapp.WorkflowRunsPageSize`). This change is interim: the delivery reconcile's cut replaces the recurring listing with `workflow_run` events.
+custom:
+  Issue: INFRA-3663

@@ -275,8 +275,8 @@ func (c *Client) WorkflowPath(ctx context.Context, token, owner, repo, workflow 
 const WorkflowRunsPageSize = 10
 
 // MaxWorkflowRunsPage is the largest page a listing of workflow runs asks for. One run's object is
-// about 13 KB (cybermonklabs/legion's CI-results runs, 2026-12-24), so a page of 50 runs is about
-// 640 KB, inside the 1 MiB bound of one read (responseLimit); a page of 100 would pass it.
+// up to about 13 KB, so a page of 50 runs is about 640 KB, inside the 1 MiB bound of one read
+// (responseLimit); a page of 100 would pass it.
 const MaxWorkflowRunsPage = 50
 
 // ListWorkflowRuns lists runs in a created window, of the runs event started where event is not
