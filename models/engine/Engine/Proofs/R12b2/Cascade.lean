@@ -105,10 +105,7 @@ private def working (merge : OpaqueMerge.State) : RuleRunner.State :=
 private def linked (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := working merge
   let w := world s
-  captured s linkLabel (withWorld s.fleet { w with dispatch := {
-    w.dispatch with
-    parents := put w.dispatch.parents 0 (some 1)
-    issues := put w.dispatch.issues 0 (some related) } })
+  captured s linkLabel (withWorld s.fleet { w with dispatch := w.dispatch.reparentIssue 0 1 child })
 
 private def submitted (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := linked merge
