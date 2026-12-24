@@ -49,6 +49,23 @@ var scratchFormsFenced = `
 		where f.created_at >= $2
 	), ` + itemSources(presentAnswerEvents, false, scratchNoDeliveries) + itemRows("$4", false) + itemOrder
 
+var scratchProbeWindowed = `
+	select e.type, e.payload->>'id' as id
+	from events e
+	where ` + personWords + `
+	  and e.created_at >= $2
+	  and e.published_destinations && $1::text[]`
+
+var scratchProbeFenced = `
+	select type, id from (
+		select e.type, e.payload->>'id' as id, e.created_at
+		from events e
+		where ` + personWords + `
+		  and e.published_destinations && $1::text[]
+		offset 0
+	) f
+	where f.created_at >= $2`
+
 func TestScratchRenderMainCurrentQuery(t *testing.T) {
 	if path := os.Getenv("SCRATCH_RENDER"); path != "" {
 		if err := os.WriteFile(path, []byte(mainCurrentQuery), 0o644); err != nil {
@@ -74,12 +91,14 @@ func TestScratchCandidates(t *testing.T) {
 		oneArray := benchtime.Statement{SQL: scratchOneArray, Args: []any{session.Session, subjects.AnswersSince, topic, serverVisibility, forms}}
 		windowed := benchtime.Statement{SQL: scratchFormsWindowed, Args: []any{session.Session, subjects.AnswersSince, forms, serverVisibility}}
 		fenced := benchtime.Statement{SQL: scratchFormsFenced, Args: []any{session.Session, subjects.AnswersSince, forms, serverVisibility}}
+		probeWindowed := benchtime.Statement{SQL: scratchProbeWindowed, Args: []any{forms, subjects.AnswersSince}}
+		probeFenced := benchtime.Statement{SQL: scratchProbeFenced, Args: []any{forms, subjects.AnswersSince}}
 		for _, candidate := range []struct {
 			name      string
 			statement benchtime.Statement
 		}{
 			{"main's text", mains}, {"main's current read", current}, {"the union", union}, {"one array", oneArray},
-			{"forms windowed", windowed}, {"forms fenced", fenced},
+			{"forms windowed", windowed}, {"forms fenced", fenced}, {"probe windowed", probeWindowed}, {"probe fenced", probeFenced},
 		} {
 			rows, err := database.Pool.Query(ctx, candidate.statement.SQL, candidate.statement.Args...)
 			if err != nil {
@@ -112,7 +131,7 @@ func TestScratchCandidates(t *testing.T) {
 		for _, candidate := range []struct {
 			name      string
 			statement benchtime.Statement
-		}{{"forms windowed", windowed}, {"forms fenced", fenced}} {
+		}{{"forms windowed", windowed}, {"forms fenced", fenced}, {"probe windowed", probeWindowed}, {"probe fenced", probeFenced}} {
 			name := base + ": main's current read before main's current read then " + candidate.name
 			runner.PairWithin(t, name, []benchtime.Statement{current}, []benchtime.Statement{current, candidate.statement})
 			t.Run(base+": "+candidate.name+", buffers", func(t *testing.T) {
