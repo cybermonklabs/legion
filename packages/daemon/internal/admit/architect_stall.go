@@ -310,7 +310,7 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 	}
 	from, counted := floor.count(since)
 	if letOut.After(from) {
-		from, counted = letOut, fmt.Sprintf(" That time is counted from %s, when the wake pacing let out its architect's launch, which pause %d held.",
+		from, counted = letOut, fmt.Sprintf(" That time is counted from %s, when the daemon let out its architect's launch, which pause %d held.",
 			letOut.UTC().Format(time.RFC3339), floor.pause)
 	}
 	if held := run.Claim; held != nil && row.Entry != 0 && held.Handshake.Entry == row.Entry &&

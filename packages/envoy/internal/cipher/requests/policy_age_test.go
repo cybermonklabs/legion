@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/policy_age_test.go
-// Approvals and releases need the committed head's shared full-validation observation, of the
-// head's revision and younger than PolicyAgeLimit by the machine's clock. Create and denials are
-// exempt from that bound alone. Every row runs the machine and its policy on one fake clock
-// (clocktest.Fake, through policy.NewCurrentOn), as cmd/cipherd gives both one clock, so an age
-// is exactly what the row moves the clock by.
 package requests
 
 import (
@@ -120,7 +114,7 @@ func agedRows() []agedRow {
 			fake, view := onAFakeClock(t, m, "")
 			compact := signRequest(t, m, key, "read it", "AUTO_TOKEN")
 			return m, fake, view, func(ctx context.Context) error {
-				req, err := m.Create(ctx, enr, compact, "")
+				req, err := m.Create(ctx, fixturePrincipal(t, m, enr), compact, "")
 				if err == nil && req.State != "granted" {
 					return fmt.Errorf("Create answered %s; want a grant at once", req.State)
 				}
@@ -134,7 +128,7 @@ func agedRows() []agedRow {
 // which waits for the operator.
 func askDeel(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey) Request {
 	t.Helper()
-	req, err := m.Create(t.Context(), enr, signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "close the books", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", req, err)
 	}
@@ -190,7 +184,7 @@ func TestAPodWhosePolicyIsTenMinutesOldRefusesApprovalsAndReleases(t *testing.T)
 			before, lists := committedOf(t, m), view.ListCount.Load()
 			var err error
 			if path == "create" {
-				_, err = m.Create(t.Context(), enr, compact, "")
+				_, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), compact, "")
 			} else {
 				_, err = m.ApplyDecision(t.Context(), *req.RecordID, false, approver)
 			}
@@ -368,7 +362,7 @@ func TestMatchingFollowersUseOnlyARealFullValidation(t *testing.T) {
 	head := headOf(t, m)
 	decide := func(t *testing.T, f follower, period int) (approval, release error) {
 		t.Helper()
-		req, err := f.m.Create(t.Context(), f.enr, signRequestFor(t, f.m, f.key, 3600+period, "DEEL_API_KEY"), "")
+		req, err := f.m.Create(t.Context(), fixturePrincipal(t, f.m, f.enr), signRequestFor(t, f.m, f.key, 3600+period, "DEEL_API_KEY"), "")
 		if err != nil || req.RecordID == nil {
 			t.Fatalf("Create(DEEL_API_KEY) on a follower = %+v, %v; want it pending", req, err)
 		}
@@ -448,7 +442,7 @@ func TestPartialReadsNeverRefreshFullValidation(t *testing.T) {
 			var err error
 			switch path {
 			case "create":
-				_, err = m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "SHARED_KEY"), "")
+				_, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "SHARED_KEY"), "")
 			case "approval":
 				_, err = m.ApplyDecision(t.Context(), *req.RecordID, true, approver)
 			case "release":

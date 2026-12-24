@@ -240,7 +240,7 @@ func xidHoldWindowMemory() (unheld string) {
 			}
 		}
 	}
-	tracer := xidFindTracerMemory(maps)
+	tracer := xidTracerRanges(maps)
 	for _, r := range tracer {
 		unix.Syscall(unix.SYS_MADVISE, r.start, r.end-r.start, unix.MADV_POPULATE_WRITE)
 	}
@@ -258,8 +258,6 @@ func xidHoldWindowMemory() (unheld string) {
 }
 
 func xidHoldMemory() bool { return xidHoldWindowMemory() == "" }
-
-var xidFindTracerMemory = xidTracerRanges
 
 type xidTracerRange struct{ start, end uintptr }
 

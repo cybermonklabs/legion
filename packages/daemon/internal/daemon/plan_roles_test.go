@@ -1,20 +1,3 @@
-// The whole daemon runs a role an owner's plan defines with a role block, and a role its issue's
-// repository defines with a role file: the role's prompt, its model and a step record of its type.
-// An issue that ran before a plan could define a role goes on.
-//
-// The file holds two tests. TestARoleThePlanDefinesRunsWithItsPromptAndModel boots the whole daemon
-// over the rig of an owner's plan (newPlanRolesRig over newOwnerStepsRig, owner_steps_rig_test.go):
-// the real store, the real outbox and the real Dispatch of this package's tests, each role's agent
-// over the worker stream, the owner's plan given with register_plan. GitHub's REST API and the
-// panes are stood in for, each pane answering with the model its launch's spec named; the GitHub
-// stand-in holds the repository's role file .legion/roles/fuzzer.md. It lists the model
-// prober-model. TestAnIssueThatRanBeforePlanRolesGoesOn boots it over the rig of an earlier
-// release's store (newEarlierReleaseRig, deployment_roles_test.go), stopped below the migration of
-// the roles a plan defines.
-//
-// Dispatch's block-schema manifest reads plan_role from version 13, its since, and this build
-// creates it (pmdoc/schema/blocks.json), so each test that defines a role writes the role block
-// through Dispatch's own routes.
 package daemon
 
 import (
@@ -146,26 +129,6 @@ func (r *planRolesRig) requirePlanRoleCreatable() {
 	t.Fatalf("Dispatch serves a schema at version %d that declares no plan_role", served.Version)
 }
 
-// The deployment lists prober-model; the owner's plan defines prober (type testing,
-// that model, a prompt) and task a with `implementer prober`. The prober starts after the
-// implementer's step passed, with the plan's prompt between Legion's parts and the plan's model; its
-// task holds the task block's text and the implementer's report; it completes with the verdict
-// pass and its commit, as a step of a role outside Legion's six does, and the read of the issue's
-// steps names step 2 prober, type testing, model prober-model, the model that answered, ended
-// passed. A plan that gives
-// prober another model is refused, naming the model and the list. A plan whose task a names
-// `implementer fuzzer` with no role block is taken with the role the repository's file
-// .legion/roles/fuzzer.md defines, and walks as the prober's plan does: the fuzzer starts with the
-// file's prompt and its model, and its step record has the file's type. A role of a file is the
-// plan's from the first version that names it: on an issue whose task a, `implementer fuzzer`,
-// runs fuzzer's step while task b, which needs a, waits, the file changes, and version 2 of the
-// plan, which adds task c, needing b, and leaves task a as it was, is taken (a running task's steps
-// may not change), and the plan in force still defines fuzzer with the prompt and type the file held
-// at version 1.
-//
-// Control (the check's own): the plan without its role block is refused, naming prober and the
-// three places a role comes from, so no plan is in force and the issue's gate opens at planning,
-// which the walk's assertion fails on.
 func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -245,14 +208,6 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	}
 }
 
-// A role a block of the plan in force defines is no role a role file gave it: a later version
-// that drops the block reads the role's file, and is judged with the role the file defines, never
-// with the block's role the plan in force records. On each of two issues, version 1 defines
-// fuzzer by a block (type testing, the block's prompt) for task b, `implementer fuzzer`, which
-// waits on task a, and version 2 drops the block. Where the repository's file defines fuzzer (type
-// review, the file's prompt), version 2 is taken and the plan in force defines fuzzer as the file
-// does. Where the repository holds no file for fuzzer, version 2 is refused, naming fuzzer and the
-// three places a role comes from, and the plan in force still defines fuzzer as the block did.
 func TestAVersionThatDropsARoleBlockReadsTheRoleFile(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -293,20 +248,6 @@ func TestAVersionThatDropsARoleBlockReadsTheRoleFile(t *testing.T) {
 	}
 }
 
-// An issue that ran before a plan could define a role goes on under this release. The store holds
-// every migration below plan_roles, applied by hand (storeBelow), and the record of one issue
-// whose owner's plan `implementer tester reviewer` stands at step 2, the implementer's step done
-// and the tester's claim a launch the earlier daemon began (seedEarlierReleaseIssue). This release's
-// migrations then run on it, plan_roles among them, as a deploy runs them, and the whole daemon
-// boots on it. The tester's pass moves task a to step 3, the reviewer starts with the task of step 3
-// of 3, and plan_roles holds no row of the issue: the plan of the release before stays a plan that
-// defines no role.
-//
-// The fault: a daemon that needs a plan_roles row of the plan in force could not read the issue's
-// plan, since that plan has none, and the issue would not go on. The control is a mutation of the
-// release's code, run by hand: record.Postgres.Plan failing where the generation's plan has no
-// plan_roles row; the daemon's boot then fails at its read of the issue's plan, and the test fails
-// before the tester's pass.
 func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newEarlierReleaseRig(t, planRolesMigration)

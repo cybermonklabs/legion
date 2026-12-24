@@ -1,11 +1,3 @@
-// The retro beside the merge declares a wait on its own run (Spec v147 R34; the parallel retro's
-// part of v-wait-acceptance, Verification v102), through the whole daemon over the real Dispatch of
-// this package's tests (ownerStepsRig, owner_steps_rig_test.go), the fake runtime and a test clock
-// (hourClock): the retro's agent declares through POST /legion/v1/claims/wait with its registration
-// secret, and the wait is stored on the retro's own run, of kind retro, while the merger, another
-// session, merges the task and the issue closes. Neither waits on it. The wait's time then reaches
-// the retro's agent while its run is open, and a report of the retro before that time ends the wait
-// with the run, and nothing is delivered.
 package daemon
 
 import (
@@ -32,20 +24,6 @@ const (
 	retroWaitOutboxSweep = time.Second
 )
 
-// TestAParallelRetroWaitsOnItsOwnRun is the retro beside the merge declaring a wait while the
-// merger merges its task. In both cases the route answers 200 and stores the wait on the retro's
-// own run (its step_starts run of kind retro, of task a, under the implementer's claim) and on no
-// run of the merger's.
-//
-// In the first case the retro's agent ends its turn with the retro open; the merger, another
-// session, registers and takes its task of the merging phase, GitHub's merge of the pull request
-// moves the issue on, and the issue closes, each within the walk's bound while the wait stands. At
-// the wait's time on the test clock the retro's agent is sent the task that says its wait's time
-// came, and the wait ends with the cause "its time came", the retro's run still open.
-//
-// In the second case the retro reports before the wait's time: the report ends the retro's run,
-// and the wait ends with it ("run ended"). At the wait's time the timer finds no standing wait:
-// no start naming the wait is written, and the retro's agent is sent nothing.
 func TestAParallelRetroWaitsOnItsOwnRun(t *testing.T) {
 	t.Parallel()
 	t.Run("its time reaches the retro's agent after the merge and the close", func(t *testing.T) {

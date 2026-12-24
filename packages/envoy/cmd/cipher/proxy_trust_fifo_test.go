@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestProxyRootsTrustedSkipsANamedPipeInACertificateDirectory: the directory holds the root and a
-// named pipe; the pipe is passed over, the root is read, and the answer comes.
 func TestProxyRootsTrustedSkipsANamedPipeInACertificateDirectory(t *testing.T) {
 	t.Parallel()
 	root := proxyTestRoot(t, "test proxy root")
@@ -119,9 +117,6 @@ func TestProxyRootsTrustedDoesNotWaitOnAPipeSwappedInForACertificateDirectory(t 
 	}
 }
 
-// runPrepareAirlock runs prepareAirlock for environ and a release carrying caPEM, bounded by the
-// test's deadline so that a read that waits forever fails the test rather than hanging it, and
-// answers the files it wrote.
 func runPrepareAirlock(t *testing.T, what string, environ []string, caPEM string) airlockFiles {
 	t.Helper()
 	type answer struct {
@@ -169,10 +164,6 @@ func TestPrepareAirlockDoesNotWaitOnANamedPipeWithNoWriter(t *testing.T) {
 	}
 }
 
-// pipeSending answers a path that opens the read end of a pipe whose writer sends body and then
-// closes, as bash gives a process substitution: CURL_CA_BUNDLE=<(cat corp.pem) names /dev/fd/63.
-// The writer writes from a goroutine, so a body larger than the pipe's buffer waits for a reader;
-// the test's own read end keeps the pipe whole until the test ends.
 func pipeSending(t *testing.T, body string) string {
 	t.Helper()
 	r, w, err := os.Pipe()

@@ -15,22 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// cmdEnroll implements the three enrollments this CLI makes.
-//
-// --helper is the one a launcher asks for: the broker's HTTP API has no launcher bearer token,
-// so the host's one launcher credential lives only in agent-secrets-helper's memory (a human
-// installs it with `agent-secrets machine login`). It enrolls a session key a launcher keeps
-// outside the helper's process tree (agentbox's, for a box); a session the helper registers
-// enrolls itself through `agent-secrets register`, and a Legion pod's enrollment is its own
-// launcher's job.
-//
-// --pod is a Kubernetes pod enrolling itself (pod.go): it holds no credential a person
-// installed, and proves who it is with the projected ServiceAccount token its own kubelet
-// mounts, so it needs no helper and no launcher. It is how a pod an operator launches by hand
-// gets a broker identity with no daemon enrolling it.
-//
-// The two are mutually exclusive: each is a whole, different way of proving the caller may
-// enrol.
 func cmdEnroll(args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, map[string]bool{
 		"runtime-id": true, "thumbprint": true, "session-id": true,
@@ -81,24 +65,6 @@ func cmdEnroll(args []string, stdout, stderr io.Writer) int {
 	return cmdEnrollHelper(clock.Real(), *runtimeID, *thumbprint, *sessionID, projects, stdout, stderr)
 }
 
-// cmdEnrollHelper asks the local agent-secrets-helper daemon, over its unix socket, to enroll a
-// session key using the machine credential `agent-secrets machine login` installed. It makes
-// AGENT_SECRETS_KEY_DIR before it asks, so a directory it cannot make fails before the broker
-// makes any enrollment. On success it writes the enrollment id into
-// AGENT_SECRETS_KEY_DIR/enrollment (buildSigner reads it back for every later
-// session-authenticated subcommand) and prints the enrollment id alone on stdout — the contract
-// scripts/agentbox parses.
-//
-// A failure after the usage checks exits 1. A refusal prints the helper's code and error as they
-// came: ENROLL_OUTCOME_UNKNOWN's error says the broker may have made the enrollment. Two failures
-// of the command's own come after the broker may have made it, and each says so on stderr. A
-// helper that gives no answer (helper.ErrNoReply) leaves it unknown whether the broker made the
-// enrollment: the same command again gets the enrollment the broker made, if it made one,
-// because the broker answers the same key under the same launcher credential and runtime id with
-// its live enrollment. And when the helper answers with an enrollment that this command then
-// cannot write, the error names that enrollment's id and the write that failed. clk bounds each
-// of its calls to the helper, and the deadline and the retry of its wait on a draining helper
-// (enrollRetryingDrain).
 func cmdEnrollHelper(clk clock.Clock, runtimeID, thumbprint, sessionID string, projects []string, stdout, stderr io.Writer) int {
 	if runtimeID == "" || thumbprint == "" {
 		fmt.Fprintln(stderr, "agent-secrets enroll: --helper needs --runtime-id and --thumbprint")
@@ -141,16 +107,8 @@ func cmdEnrollHelper(clk clock.Clock, runtimeID, thumbprint, sessionID string, p
 	return 0
 }
 
-// enrollDrainWait is how long `enroll --helper` retries a DRAINING answer (a helper install is
-// about to restart the helper): helper.BrokerCallWait, the wait it gives one call, so a box
-// launched inside install's drain-to-restart window enrolls with the restarted helper. Only
-// tests shorten it.
 var enrollDrainWait = helper.BrokerCallWait
 
-// enrollRetryingDrain asks the helper req, again every 250 ms while it answers DRAINING, until
-// enrollDrainWait has passed; the last answer is returned as it came. clk bounds each call, which
-// waits helper.BrokerCallWait, the wait of a broker-call op (helper.CallContext), and the drain's
-// deadline is read and its 250 ms retry slept on it.
 func enrollRetryingDrain(clk clock.Clock, sock string, req helper.Request) (helper.Response, error) {
 	deadline := clk.Now().Add(enrollDrainWait)
 	for {
@@ -164,8 +122,6 @@ func enrollRetryingDrain(clk clock.Clock, sock string, req helper.Request) (help
 	}
 }
 
-// cmdUnenroll implements "unenroll --helper --enrollment <id>". --helper is required for the
-// same reason cmdEnroll requires it: the broker's HTTP API has no launcher bearer token.
 func cmdUnenroll(args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, map[string]bool{"enrollment": true})
 	if len(positional) > 0 {
@@ -188,12 +144,6 @@ func cmdUnenroll(args []string, stdout, stderr io.Writer) int {
 	return cmdUnenrollHelper(*enrollmentID, stderr)
 }
 
-// cmdUnenrollHelper asks the local agent-secrets-helper daemon to end an enrollment
-// `enroll --helper` made, over its unix socket, using the machine credential `agent-secrets
-// machine login` installed. Idempotent: the helper treats the broker's 204 and 404 as done.
-// Prints nothing on success, matching the exit-code-only unenroll contract. A helper that gives
-// no answer (helper.ErrNoReply) leaves it unknown whether the broker revoked the enrollment, and
-// stderr says so and that the same command is safe to run again.
 func cmdUnenrollHelper(enrollmentID string, stderr io.Writer) int {
 	sock, _ := helperSocket()
 	resp, err := helper.Call(sock, helper.Request{Op: "unenroll-session-key", EnrollmentID: enrollmentID}, helper.BrokerCallWait)

@@ -37,7 +37,6 @@ type secretForm struct {
 	run  func(secretstore.WriterOptions, []string, io.Writer, io.Writer) int
 }
 
-// secretForms is the one table for dispatch, form names and help text.
 var secretForms []secretForm
 
 func init() {
@@ -76,21 +75,12 @@ func secretFormNames() string {
 	return names.String()
 }
 
-// sharedRetagRefused is what a refused retag of a shared secret, or of one the person asked to make
-// shared, adds to AWS's own refusal: IAM lets only an administrator set a shared secret's owner or
-// tier.
 const sharedRetagRefused = "a shared secret's owner and tier are an administrator's to change"
 
-// cmdSecret dispatches the secret forms, each opening its store with each store's production
-// collaborators (the zero options of every store) and running every child it starts through
-// runChild.
 func cmdSecret(args []string, stdout, stderr io.Writer) int {
 	return runSecretForms(secretstore.WriterOptions{Run: runChild}, args, stdout, stderr)
 }
 
-// runSecretForms dispatches the secret forms, each opening its store with opts: the writer
-// options, whose stores' zero values are their production collaborators; a test passes the fakes
-// it arms (runSecretOn).
 func runSecretForms(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintf(stderr, "agent-secrets secret: a form is required: %s\n", secretFormNames())
@@ -132,11 +122,8 @@ func runSecretForms(opts secretstore.WriterOptions, args []string, stdout, stder
 	return exitUsageError
 }
 
-// profileRefusalPrefix opens the --profile refusal, whatever stores the registry holds.
 const profileRefusalPrefix = "agent-secrets secret: --profile is not a flag: agent-secrets reads the store credential from the environment, as the cloud's own tools do. "
 
-// profileRefusal is the --profile refusal: profileRefusalPrefix, then each store's clause in the
-// order of its Rank, joined by "; ", the first letter upper-cased, and a full stop.
 func profileRefusal(hints []secretstore.ProfileHint) string {
 	hints = slices.Clone(hints)
 	slices.SortStableFunc(hints, func(a, b secretstore.ProfileHint) int { return cmp.Compare(a.Rank, b.Rank) })
@@ -151,15 +138,6 @@ func profileRefusal(hints []secretstore.ProfileHint) string {
 	return profileRefusalPrefix + strings.ToUpper(text[:1]) + text[1:] + "."
 }
 
-// requireTrustedBrokerURL refuses a non-https broker URL unless the broker's host is loopback
-// (127.0.0.0/8, ::1 or localhost), for the two paths that act on the broker's settings: the
-// secret forms, which openSession gates, and the machine source, which reads the audience its
-// identity token is minted for (machineSource). The exec form's other calls and the pod paths
-// keep today's behaviour, and a form's -h, which never opens a session, is unaffected. The
-// settings steer a write and choose whom the machine's identity token is good for, so a
-// plain-http broker a network attacker can answer is refused before the first call; an
-// unparseable URL is left to the client, which names it. It reads the address (Raw) only to
-// parse its scheme and host, and names it as the Address prints.
 func requireTrustedBrokerURL(base cipheraddr.Address) error {
 	if base.Empty() {
 		return nil
@@ -174,8 +152,6 @@ func requireTrustedBrokerURL(base cipheraddr.Address) error {
 	return usageErr{fmt.Errorf("AGENT_SECRETS_URL %q must be https, or http only when the broker's host is loopback (127.0.0.1, [::1] or localhost): this client acts on the broker's settings (the store a secret form writes, the audience of the identity token this machine mints), so a plain-http broker on the network is refused", base)}
 }
 
-// isLoopbackHost reports whether host is "localhost" (any case) or a loopback IP literal
-// (127.0.0.0/8 or ::1).
 func isLoopbackHost(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true
@@ -184,11 +160,8 @@ func isLoopbackHost(host string) bool {
 	return err == nil && addr.IsLoopback()
 }
 
-// usageErr is a secret form's usage error, which exits 2.
 type usageErr struct{ error }
 
-// secretFail prints a secret form's failure and answers its exit code: 2 for a usage error, 1 for
-// anything else.
 func secretFail(stderr io.Writer, form string, err error) int {
 	fmt.Fprintf(stderr, "agent-secrets %s: %v\n", form, err)
 	var usage usageErr
@@ -198,19 +171,12 @@ func secretFail(stderr io.Writer, form string, err error) int {
 	return 1
 }
 
-// secretFlagValues are the secret forms' flags that take a value.
 var secretFlagValues = map[string]bool{"owner": true, "tier": true, "type": true, "github-owners": true, "requesters": true, "scopes": true, "admin": true, "project": true, "project-channels": true, "max-grant": true, "default-grant": true, "judge": true, "guidance": true, "proxy": true, "proxy-narrowed": true}
 
-// secretFlags is form's flag set. The store credential comes from the environment, never a flag
-// (cmdSecret refuses --profile), so no form registers one for it.
 func secretFlags(form string, stderr io.Writer) *flagSet {
 	return newFlagSet(form, stderr)
 }
 
-// secretName is the one NAME a form takes, and its slug: the secret's name under the prefix. A
-// NAME that is no secret name is refused with the rule it broke and not printed, as a tag flag's
-// value is not (valueNotPrinted): a NAME is where a person who pasted the value in place of the
-// name puts it.
 func secretName(positional []string) (name, slug string, err error) {
 	if len(positional) != 1 {
 		return "", "", usageErr{errors.New("exactly one secret NAME is required")}
@@ -222,11 +188,8 @@ func secretName(positional []string) (name, slug string, err error) {
 	return positional[0], slug, nil
 }
 
-// secretStdin is where create and set read a secret's value from; tests replace it.
 var secretStdin io.Reader = os.Stdin
 
-// stdinTerminal answers r's file descriptor when r is a terminal, where create and set prompt for
-// the value instead of reading r to its end; tests replace it.
 var stdinTerminal = func(r io.Reader) (fd int, ok bool) {
 	f, isFile := r.(*os.File)
 	if !isFile || !term.IsTerminal(int(f.Fd())) {
@@ -235,52 +198,22 @@ var stdinTerminal = func(r io.Reader) (fd int, ok bool) {
 	return int(f.Fd()), true
 }
 
-// Unix core protection stays in place for the process lifetime, including after
-// a prompt or piped value reaches the AWS client.
 var disableCoreDumps = sync.OnceValue(preventCoreDumps)
 
-// readHidden reads one hidden line from terminal fd, less its line ending; tests
-// replace it. It calls prompt to show the label once it holds the terminal with echo
-// off, so a prompt started in the background shows nothing over the shell's own line.
-// The reader drains bracketed pastes through their end, and input following an
-// unbracketed line through a bounded quiet window. deadline, when it is not the zero
-// time, is when the read gives up with errValueTimedOut; the zero time sets no bound.
 var readHidden = readHiddenAtTerminal
 
-// onSignalDeath, while set, runs once just before a hang-up, an interrupt, a quit or a termination
-// ends the form by that signal (endBySignal). Create sets it from before it asks the store to make
-// the secret until that secret holds its value or the discard has run (pendingCreate.watch,
-// pendingCreate.interrupted), so a signal in that stretch deletes the empty secret rather than
-// leaving it, and says what the create left; nil otherwise.
 var onSignalDeath func()
 
-// errMoreThanOneLine is readHidden's answer when more input followed the first line at the prompt,
-// as a paste of a value of more than one line does: the prompt reads one line, and the rest would
-// reach the shell once the form exits.
 var errMoreThanOneLine = errors.New("more than one line was entered at the prompt")
 
-// errPasteCutShort is readHidden's answer when the terminal hung up inside a bracketed paste,
-// before its closing mark, or when the paste fell quiet for maxPasteDrain without its closing mark
-// coming: what was read is not the whole value, so none of it is.
 var errPasteCutShort = errors.New("the paste was cut short before its closing mark")
 
-// errValueCutShort is readHidden's answer when the terminal hung up outside a paste, before the
-// person ended the value: what was typed is not necessarily all they meant to enter.
 var errValueCutShort = errors.New("the terminal hung up before the value ended")
 
-// A stop discards what the terminal holds unread (the watcher's flush) without a count of
-// how much. The entire entry must be refused, even when the reader had already received a prefix.
 var errPromptStopped = errors.New("the terminal stopped while reading the value")
 
-// errValueTimedOut is readSecretValue's answer, from either arm, when no whole value came before
-// its deadline.
 var errValueTimedOut = errors.New("no value came in time")
 
-// valueDeadlineNotice is the reason the value prompt hands onDiscard when the value deadline passes
-// with an entry under way (it is errValueTimedOut): whether a bracketed paste was open then, inside
-// which a signal key is pasted text, and the byte of the interrupt key that ends the process by
-// SIGINT, 0 where no key does (none set, SIGINT inherited as ignored, or a terminal that is not
-// this process's controlling one). The notice names only what ends the entry from there.
 type valueDeadlineNotice struct {
 	inPaste   bool
 	interrupt byte
@@ -290,9 +223,6 @@ func (valueDeadlineNotice) Error() string { return errValueTimedOut.Error() }
 
 func (valueDeadlineNotice) Is(target error) bool { return target == errValueTimedOut }
 
-// ends says how the entry under way ends, and so when a create deletes the empty secret it made:
-// a paste must end before Enter can end the entry; the interrupt key, where it ends the process,
-// deletes it at once; and where it does not, ending the process does.
 func (n valueDeadlineNotice) ends() string {
 	switch {
 	case n.inPaste:
@@ -303,9 +233,6 @@ func (n valueDeadlineNotice) ends() string {
 	return "you press Enter to end this entry, or end this process (close this terminal, or send it SIGTERM), and the create deletes it then"
 }
 
-// keyName is what a person calls the key that sends c: a control byte by its own name or its
-// Ctrl- chord (promptControlByteError.name, "Ctrl-C" for 0x03), a printable character as that key
-// ("the Z key", the space bar), and any other byte by its number.
 func keyName(c byte) string {
 	switch {
 	case c < 0x20 || c == 0x7f:
@@ -318,41 +245,19 @@ func keyName(c byte) string {
 	return fmt.Sprintf("the key that sends byte 0x%02x", c)
 }
 
-// valueReadWindow is how long `secret create` reads the value of the secret it made before it
-// gives up and discards that secret: policy.PendingValueWindow, the time the broker holds such a
-// secret as waiting for its value (pending-value), so the create ends its read when the broker
-// stops waiting. The create counts it from before the store made the secret, so its read never
-// outlasts the broker's window, and hands readSecretValue the moment it ends. Tests shorten it.
 var valueReadWindow = policy.PendingValueWindow
 
-// promptClock is the clock of a create's value window and of the prompt's value deadline: the
-// window's start (runCreate), the refusal of a value read whole after its deadline
-// (readSecretValue), the bound of a piped value's read (readAllBy), and the prompt's reads of the
-// deadline and the timer that wakes it there (readHiddenAtTerminal). Tests swap it for a
-// clocktest fake; production never sets it.
 var promptClock = clock.Real()
 
-// errNoForeground is readHidden's answer when its process group is orphaned while it waits in the
-// background (the shell that started it has gone): no shell can ever hand it the terminal, so it
-// refuses before showing anything rather than waiting forever.
 var errNoForeground = errors.New("no shell can bring the value prompt to the foreground of this terminal")
 
-// errNoValuePrompt is readHidden's answer on a platform the value prompt does not run on
-// (secret_prompt_other.go): the value must be piped in.
 var errNoValuePrompt = errors.New("no value prompt is available on this platform")
 
-// promptControlByteError is an unhandled control byte typed or pasted at the prompt: c, the first
-// one the line held, and whether the value held text before it (textBefore) and after it
-// (textAfter), which say where it came. Its parts let the form turn the reader error into a usage
-// error that names the invisible input and where it is, so a person can tell a Tab a paste added
-// at an end from one inside the value.
 type promptControlByteError struct {
 	c                     byte
 	textBefore, textAfter bool
 }
 
-// Error names the byte by its number and its name, and where it came, with the note, for a Tab at
-// one end, that a paste often adds one there.
 func (e promptControlByteError) Error() string {
 	name := e.name()
 	article := "a"
@@ -375,8 +280,6 @@ func (e promptControlByteError) Error() string {
 	return fmt.Sprintf("the control byte 0x%02x cannot be typed at the prompt: %s %s %s%s", e.c, article, name, where, note)
 }
 
-// name is what a person calls the byte: the key that sends it where it has a name of its own, and
-// the Ctrl- chord that types it otherwise.
 func (e promptControlByteError) name() string {
 	switch e.c {
 	case 0x00:
@@ -397,23 +300,6 @@ func (e promptControlByteError) name() string {
 	return "Ctrl-" + string(rune('@'+e.c))
 }
 
-// readSecretValue reads the value of the secret name for a form, giving up with
-// errValueTimedOut at deadline, or never where deadline is the zero time; a value read whole only
-// after deadline is refused the same way. At a terminal it prompts on stderr, once it holds the
-// terminal with echo off, naming deadline where there is one, and reads one line (readHidden),
-// as `gh secret set` does, so the value never shows on the screen; a value of more than one line
-// is refused there, naming pipeTo, the form's own command line (shellword.Command) with the value piped
-// in. Otherwise it reads all of secretStdin.
-//
-// Both arms then meet one tail: it refuses a value that is not valid UTF-8, whichever arm read
-// it, and then reads the value once, by policy.TrimLineEnding, the broker's own rule, so a value
-// stored through this client and a value stored by any other writer are spent alike — the broker
-// reads what it releases by that same rule, and a reader of its own here would drift from it.
-// Where the rule changed nothing — a value the rule leaves alone, a PEM one among them — one
-// final line feed goes, which is what
-// this reader has always removed, so `echo` and a file ending in a newline give the value without
-// one. A line typed at the prompt carries no ending at all, so the terminal arm meets the
-// fallback and nothing else. An empty value is a usage error either way, in its own arm's words.
 func readSecretValue(name, pipeTo string, deadline time.Time, stderr io.Writer) (string, error) {
 	if err := disableCoreDumps(); err != nil {
 		return "", err
@@ -484,15 +370,10 @@ func readSecretValue(name, pipeTo string, deadline time.Time, stderr io.Writer) 
 	return stored, nil
 }
 
-// valueTimedOut is the error a create's read of its value ends with at its deadline: nothing was
-// stored, how long the read lasted, and the command to run again. It is no usage error: the
-// command was right, and the person or the pipe was too slow.
 func valueTimedOut(pipeTo string) error {
 	return fmt.Errorf("nothing was stored: %w, within %s of the create, as long as the broker holds a new secret waiting for its value, so the create gave up; run %s again", errValueTimedOut, valueWindowText(), pipeTo)
 }
 
-// valueWindowText is valueReadWindow as a line says it: whole minutes as such ("10 minutes"), any
-// other length as Go writes it.
 func valueWindowText() string {
 	if valueReadWindow >= time.Minute && valueReadWindow%time.Minute == 0 {
 		return fmt.Sprintf("%d minutes", valueReadWindow/time.Minute)
@@ -500,9 +381,6 @@ func valueWindowText() string {
 	return valueReadWindow.String()
 }
 
-// readAllBy reads all of r, or answers errValueTimedOut at deadline when r has not ended by then;
-// the zero deadline reads with no bound. A read it gives up on stays blocked, which costs nothing:
-// the form ends at once.
 func readAllBy(r io.Reader, deadline time.Time) ([]byte, error) {
 	if deadline.IsZero() {
 		return io.ReadAll(r)
@@ -526,11 +404,6 @@ func readAllBy(r io.Reader, deadline time.Time) ([]byte, error) {
 	}
 }
 
-// noteEdgeSpaces prints, once a form has stored value as name's value, one line on stderr when
-// value starts or ends with a space: a space can be part of a secret, so the form stores the value
-// as given, neither trimmed nor refused, but one at an end is more often a paste's or a typing
-// slip than the secret's own, and nothing else shows it. The line names the secret and the end,
-// never the value.
 func noteEdgeSpaces(stderr io.Writer, form, name, value string) {
 	starts, ends := strings.HasPrefix(value, " "), strings.HasSuffix(value, " ")
 	var where string
@@ -547,13 +420,6 @@ func noteEdgeSpaces(stderr io.Writer, form, name, value string) {
 	fmt.Fprintf(stderr, "agent-secrets %s: the value of %s %s with a space; it was stored as given, the space included\n", form, name, where)
 }
 
-// checkValueFor refuses value, which a secret of type (a policy.Types entry) holds or is about to
-// hold, when the broker's minter for type would refuse it: it decodes
-// the value by the broker's own rule (policy.DecodeValue: the value its release hands that
-// minter, decoded with secrets.ParseValue, the decoder every minter calls), so the refusal names
-// what is wrong in the minter's own words and never quotes the value. Create and set call it
-// before they write, and retag on the value it read (checkRetagValue); a refusal is a usage
-// error, as readSecretValue's refusals of a value are.
 func checkValueFor(secretType, value string) error {
 	if err := policy.DecodeValue(secretType, value); err != nil {
 		return usageErr{fmt.Errorf("the broker refuses this value as %s secret's, so nothing is written: %w", withArticle(secretType), err)}
@@ -561,9 +427,6 @@ func checkValueFor(secretType, value string) error {
 	return nil
 }
 
-// withArticle is type, a type tag's value, after the article it takes, by its first letter: "a
-// github-app", "an azure-login". A message that names a type it holds in a variable writes it
-// through this, since the types do not all take "a".
 func withArticle(secretType string) string {
 	if secretType != "" && strings.ContainsRune("aeiou", rune(secretType[0])) {
 		return "an " + secretType
@@ -571,7 +434,6 @@ func withArticle(secretType string) string {
 	return "a " + secretType
 }
 
-// formatTime is t in UTC as RFC 3339, or "-" when Secrets Manager answered none.
 func formatTime(t *time.Time) string {
 	if t == nil {
 		return "-"
@@ -579,7 +441,6 @@ func formatTime(t *time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// orDash is s, or "-" when it is empty.
 func orDash(s string) string {
 	if s == "" {
 		return "-"
@@ -587,30 +448,18 @@ func orDash(s string) string {
 	return s
 }
 
-// secretSession is one secret form's connection: the broker and the store's writer (backend)
-// opened for it; src, the store those reads and writes go to, which every answer and every
-// refusal of the form names (source.go); and readsTypeTag, whether the broker's settings say it
-// reads a secret's type from the type tag (Settings.SecretTypeTag, requireTypeTag).
 type secretSession struct {
 	ctx          context.Context
 	broker       *client
 	backend      secretstore.Writer
 	src          source
 	readsTypeTag bool
-	// settings are the broker's GET /v1/settings, whose judge_keys `secret show` reads.
-	settings Settings
-	// signerOnce finds, at the first reread, the broker identity every reread is signed with,
-	// signer, or why this process holds none, noSigner (rereadSigner).
-	signerOnce sync.Once
-	signer     proofSigner
-	noSigner   error
+	settings     Settings
+	signerOnce   sync.Once
+	signer       proofSigner
+	noSigner     error
 }
 
-// rereadSigner is the signer this session's rereads are sent under: a broker identity this process
-// already holds (heldSigner, not buildSigner, which the session forms use and which may wait on a
-// launcher, trade or register), looked up the first time a reread needs it, so a form that rereads
-// nothing looks for none, and one with no identity waits on nothing and trades nothing. It
-// answers nil and why where the process holds none; askReread then sends the reread unsigned.
 func (s *secretSession) rereadSigner() (proofSigner, error) {
 	s.signerOnce.Do(func() { s.signer, s.noSigner = heldSigner() })
 	return s.signer, s.noSigner
@@ -618,17 +467,6 @@ func (s *secretSession) rereadSigner() (proofSigner, error) {
 
 var errSignedRereadMissingProof = errors.New("the broker received no Proof header on the signed reread")
 
-// askReread asks the broker to reread name on ctx, signed by the identity this process holds
-// (rereadSigner), which the broker answers with what it now serves; a person's sign-in whose
-// lease lapsed registers again once on the way (doProofBuilt). Where the process holds none, or
-// the signed call failed for its proof alone (proofFailed), the call goes again with no proof,
-// which the broker takes whatever it can check and rereads after answering. A signed reread that
-// ran and failed, or that the broker refused for another reason, is the answer as it stands: the
-// write is served only from the broker's next reload, and a second call would fail the same way
-// and spend a second token of both reread buckets. unsigned is why the call that answered carried
-// no proof, nil for a signed one the broker answered in full. A signed call the broker answered
-// 202, as it answers a call with no proof, is the broker's answer as it stands, and unsigned then
-// says so: a front between this command and the broker dropped the Proof header on the way.
 func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, unsigned, err error) {
 	signer, unsigned := s.rereadSigner()
 	if signer != nil {
@@ -645,13 +483,6 @@ func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, u
 	return r, unsigned, err
 }
 
-// proofFailed reports whether a signed reread failed for its proof and not for the reread: the
-// proof could not be signed (signError), the broker did not accept it (401, a lapsed enrollment
-// the sign-in could not register again among them), or the broker could not check it (503
-// DATABASE_UNAVAILABLE, which it answers before it reads anything). A reread that ran and failed
-// (500, 503 REQUEST_ENDED), one a broker process behind the committed policy revision could not
-// use (503 POLICY_STALE), a name no secret can carry (400), a spent reread limit (429) and a
-// broker that could not be reached are not: an unsigned call would meet each of them too.
 func proofFailed(err error) bool {
 	var unsigned *signError
 	if errors.As(err, &unsigned) {
@@ -665,25 +496,6 @@ func proofFailed(err error) bool {
 		refused.Status == http.StatusServiceUnavailable && refused.Code == "DATABASE_UNAVAILABLE"
 }
 
-// whoDecides is secret show's decides line: who decides a request for the key, so an agent can
-// meet the guidance on its first request. It reads the key's own tags and the broker's judge_keys
-// (GET /v1/settings), the live policy's answer, which holds while the tags are unchanged:
-//
-//   - an administrator's key or an Anthropic federation key is a person's, on the broker page,
-//     whatever its judge tag says, since a person approves every release of one
-//     (policy.Secret.PersonApprovesEveryRelease);
-//   - a key whose judge tag gives the judge seconds of it is the model judge's, up to those
-//     seconds, against its guidance, and its person's only if the judge cannot decide;
-//   - a source the broker serves only through profiles of other names (always so for a GitHub
-//     App's key) is not in judge_keys by its own name: the judge decides the profiles judge_keys
-//     names as made from it (JudgeKey.Source), on this key's tags;
-//   - a key that carries a judge tag the broker gives nothing of is a person's, and the line says
-//     so: the broker may serve no name from it, or be older than the judge tags and read none;
-//   - any other key is a person's, on the broker page.
-//
-// An agent-tier key is granted at once to a session its tags allow, so for one of those the line
-// says nobody decides, and names who decides any other session's request. The profile names are
-// text of the broker's answer, so they print through settings.words, as every such text does.
 func whoDecides(view secretView, settings Settings) string {
 	judged := settings.JudgeKeys
 	entry, hasJudge := judged[view.Name]
@@ -717,20 +529,12 @@ func whoDecides(view secretView, settings Settings) string {
 	return decides
 }
 
-// Close releases the session's backend connection.
 func (s *secretSession) Close() error { return s.backend.Close() }
 
-// id is the store's name of the secret whose name under the prefix is slug.
 func (s *secretSession) id(slug string) string { return s.settings.SecretsPrefix + slug }
 
-// storeName is the store this session reads and writes, for a line that names where an answer
-// came from: the secret forms call the store directly under the environment's cloud credential,
-// so the store, not the broker, is the source of what they print.
 func (s *secretSession) storeName() string { return s.src.storeName() }
 
-// refusedAs is err, and where err is the store's own access-denied refusal, the sign-in the form
-// called the store as (backend.Identity) beside it, so a refusal of IAM's names whom IAM refused,
-// and how to choose another (backend.ChooseAnother).
 func (s *secretSession) refusedAs(err error) error {
 	if !s.backend.AccessDenied(err) {
 		return err
@@ -738,11 +542,6 @@ func (s *secretSession) refusedAs(err error) error {
 	return fmt.Errorf("%w; the store refused %s; %s", err, s.backend.Identity(), s.backend.ChooseAnother())
 }
 
-// tagReadRefusal is err, the failure of a form's read of the secret name's tags, said as the
-// form must say it: a store that refused the read names the permission that read needs
-// (backend.TagReadPermission), since whoever may store a value may read that secret's tags, and
-// a person whose grant predates that rule is refused here with nothing written. Any other
-// failure is said as it is.
 func (s *secretSession) tagReadRefusal(name string, err error) error {
 	if !s.backend.AccessDenied(err) {
 		return fmt.Errorf("read %s's tags for its type: %w", name, err)
@@ -750,18 +549,10 @@ func (s *secretSession) tagReadRefusal(name string, err error) error {
 	return fmt.Errorf("read %s's tags for its type, which needs %s: %w", name, s.backend.TagReadPermission(), err)
 }
 
-// tagValueChecker is a writer that refuses, before any write, a tag value its store would refuse
-// (AWS: 256 characters of a fixed set). A store with no such limit implements none: Secret
-// Manager's annotations take any value the tag rules allow, within one 16 KiB budget for the
-// whole map, which the longest tag this client writes (guidance, policy.MaxGuidanceRunes) stays
-// under.
 type tagValueChecker interface {
 	CheckTagValues(tags map[string]string) error
 }
 
-// checkTagValues refuses, before any write, a tag value w's store would refuse, naming the tag
-// and the store's limit; tags is every tag the write sends. A refusal is a usage error: the value
-// a flag named is what the store would refuse.
 func checkTagValues(w secretstore.Writer, tags map[string]string) error {
 	checker, ok := w.(tagValueChecker)
 	if !ok {
@@ -773,19 +564,6 @@ func checkTagValues(w secretstore.Writer, tags map[string]string) error {
 	return nil
 }
 
-// requireTypeTag refuses a write after which the secret name holds the type secretType ("" for
-// none) unless the broker's settings said it reads the type tag (Settings.SecretTypeTag). A
-// broker from before the tag sends no such setting and reads no type tag. Every broker from
-// legion-envoy-v16.0.0 to the release before the tag reads only the old kind tag and ignores the
-// rollback guard (policy.TagRollbackGuard), so it serves a secret that carries type alone as a
-// stored secret and every grant of it would release the key or login it stores; only the brokers
-// from legion-envoy-v13.19.0 to the release before v16.0.0 read the guard, and refuse the secret.
-// No broker before the tag names a type in its reread that this CLI can compare (rereadRetag,
-// rereadValue). The first release that reads the type tag is therefore the broker's rollback
-// floor. Create, set and retag ask requireTypeTag before they read a value or write anything. A
-// write that leaves no type is safe on every broker, and is never refused. The refusal names the
-// release this binary was built as (buildversion), whose broker reads the tag, since the CLI and
-// the broker ship in one legion-envoy release.
 func (s *secretSession) requireTypeTag(name, secretType string) error {
 	if secretType == "" || s.readsTypeTag {
 		return nil
@@ -794,11 +572,6 @@ func (s *secretSession) requireTypeTag(name, secretType string) error {
 		name, secretType, s.src.brokerAt(), buildversion.String())
 }
 
-// ownerTag is the owner tag --owner names, as checkOwnerTier answered it: shared, a person's
-// email, a group's group: form, or, for me, the email of the person the sign-in names
-// (backend.PersonEmail), which only --owner me asks for. A sign-in that names no person, or names
-// one by an email the broker does not accept as an owner, is refused naming --owner <email>,
-// which names the owner instead.
 func (s *secretSession) ownerTag(owner string) (string, error) {
 	if owner != ownerMe {
 		return owner, nil
@@ -813,16 +586,10 @@ func (s *secretSession) ownerTag(owner string) (string, error) {
 	return email, nil
 }
 
-// secretFailIn is secretFail for a failure met once the session is open: it names the store the
-// form looked in, so no refusal of this CLI's reads as another secrets CLI's answer about the
-// name, and the sign-in the store refused (refusedAs). It is a function rather than a method on
-// secretSession because broker-refgen reads every exit code this package returns, and it follows a
-// plain call, never a method's.
 func secretFailIn(stderr io.Writer, form string, s *secretSession, err error) int {
 	return secretFail(stderr, form, fmt.Errorf("%w; looked in %s", s.refusedAs(err), s.storeName()))
 }
 
-// failWrite and failOpen are plain functions so cipher-refgen can follow their exit codes.
 func failWrite(s *secretSession, stdout, stderr io.Writer, form, name string, err error, valueWrite bool) int {
 	if secretstore.Unknown(err) {
 		return failOpen(s, stdout, stderr, form, name, err, valueWrite)
@@ -830,9 +597,6 @@ func failWrite(s *secretSession, stdout, stderr io.Writer, form, name string, er
 	return secretFailIn(stderr, form, s, err)
 }
 
-// failOpen prints the store's error and the next step, asks the broker to reread, and exits 1
-// without claiming what the store holds. It prints err without refusedAs: an open outcome is no
-// refusal. After a set, secret show reads no value, so only another set ensures it was stored.
 func failOpen(s *secretSession, stdout, stderr io.Writer, form, name string, err error, valueWrite bool) int {
 	show := secretShowCommand(s, name)
 	var next string
@@ -846,13 +610,6 @@ func failOpen(s *secretSession, stdout, stderr io.Writer, form, name string, err
 	return 1
 }
 
-// openSession reads the broker's settings from AGENT_SECRETS_URL, opens the backend its `store`
-// field names (openSecretBackend) and, where the backend can tell (secretstore.AccountGuard,
-// AWS's), refuses a sign-in in another account, whose secrets are not the agent secrets; GCP needs
-// no equivalent: every call it makes names projects/<gcp_project>/... in the resource. It
-// refuses no sign-in for the kind of identity it is, a read's or a write's: the store's IAM
-// decides what it may do. Once the backend is open, and before any store call, it prints on
-// stderr the one line that names the sign-in form's calls run under (backend.Identity).
 func openSession(ctx context.Context, opts secretstore.WriterOptions, stderr io.Writer, form string) (*secretSession, error) {
 	base := brokerBaseURL()
 	if base.Empty() {
@@ -881,20 +638,8 @@ func openSession(ctx context.Context, opts secretstore.WriterOptions, stderr io.
 	return s, nil
 }
 
-// openSecretBackend opens the writer of the store the broker's settings name (openStoreWriter).
-// Nothing in this program replaces it: onepassword_rig_test.go does, wrapping the 1Password writer
-// so its rig counts and refuses the forms' value reads, which on that store answer the item a
-// read of its tags just kept and so make no call the rig's client sees.
 var openSecretBackend = openStoreWriter
 
-// openStoreWriter opens the writer of the store settings.Store names, from the store registry
-// (backends.Lookup), AWS Secrets Manager where the settings name none (secretstore.DefaultName): a
-// broker that predates `store` names none. Each store's OpenWriter checks the settings before any
-// call of its store, and signs in from the environment, not a flag; every child it starts runs
-// through opts.Run. A store this build does not register is refused before any store is opened,
-// and so is a development store (Backend.Development, the memory store) named by a broker not on
-// this machine: such a store is a local stack's, and its settings would have this command write a
-// file a remote broker chose.
 func openStoreWriter(ctx context.Context, opts secretstore.WriterOptions, base cipheraddr.Address, settings Settings) (secretstore.Writer, error) {
 	backend, err := backends.Lookup(cmp.Or(settings.Store, secretstore.DefaultName))
 	if err != nil {
@@ -906,18 +651,11 @@ func openStoreWriter(ctx context.Context, opts secretstore.WriterOptions, base c
 	return backend.OpenWriter(ctx, settings.store(), opts)
 }
 
-// loopbackBroker reports whether base's host is loopback (isLoopbackHost); an address it cannot
-// parse is not.
 func loopbackBroker(base cipheraddr.Address) bool {
 	u, err := url.Parse(base.Raw())
 	return err == nil && isLoopbackHost(u.Hostname())
 }
 
-// rereadAfter asks the broker to reread name after a form's write that leaves no type to check,
-// and prints its answer: exit 0 when the broker now does what the write meant (serves the secret,
-// or, after a delete, does not), or took a reread it says no more of (reread); 1 when its answer
-// contradicts the write or it could not be asked. restorable is when a deleted secret stops being
-// restorable, which only delete names.
 func rereadAfter(s *secretSession, stdout, stderr io.Writer, form, name string, wantServed bool, restorable *time.Time) int {
 	if _, ok := reread(s, stdout, stderr, form, name, "", wantServed, restorable); !ok {
 		return 1
@@ -925,14 +663,6 @@ func rereadAfter(s *secretSession, stdout, stderr io.Writer, form, name string, 
 	return 0
 }
 
-// rereadValue is rereadAfter for a write of name's value, create's or set's, which also exits 1
-// when the secret does not hold secretType, the type it holds once the write lands ("" for a
-// stored secret), as rereadRetag does for a retag: a broker that serves a type secret as stored
-// releases the key or login it stores to every grant of it, and one that serves a stored secret
-// as a type mints from a value nobody checked as that type's. The store's own type tag is checked
-// whatever the broker answers (reread); the broker's view is checked where it answered in full.
-// The value stands, and the line names the retag that writes the secret's type as this form read
-// it and asks the broker to reread it.
 func rereadValue(s *secretSession, stdout, stderr io.Writer, form, name, secretType string) int {
 	r, ok := reread(s, stdout, stderr, form, name, secretType, true, nil)
 	if !ok {
@@ -954,18 +684,6 @@ func rereadValue(s *secretSession, stdout, stderr io.Writer, form, name, secretT
 	return 1
 }
 
-// reread is every form's reread after its write: it asks the broker (askReread), prints the
-// broker's answer, checks it against the write (wantServed: served, or after a delete not), and,
-// for a write that leaves name holding secretType, reads the type tag back from the store under
-// the sign-in that wrote it (typeTagHolds), whatever the broker answered, a reread it refused or
-// could not be asked for among them. ok is false where the form exits 1, which it printed: the
-// broker could not be asked, its answer contradicts the write, or the store holds another type. A
-// reread the broker took and said no more of, all a call with no proof is answered (r.Told false),
-// contradicts nothing, so the form exits on the type tag alone; it prints the one line that says
-// the broker's view was not checked, why, and the command that checks it (sayUnchecked).
-// Otherwise r is the broker's own answer to a session's reread, whose type the caller holds to
-// secretType. It is for a write known to have landed: a write whose outcome is open is reread by
-// rereadOpen, which claims nothing of it.
 func reread(s *secretSession, stdout, stderr io.Writer, form, name, secretType string, wantServed bool, restorable *time.Time) (Reread, bool) {
 	r, unsigned, err := s.askReread(s.ctx, name)
 	ok := true
@@ -994,11 +712,6 @@ func reread(s *secretSession, stdout, stderr io.Writer, form, name, secretType s
 	return r, ok
 }
 
-// typeTagHolds reads name's type tag back from the store, under the sign-in the form wrote with,
-// and reports whether it is secretType, the type the form just wrote. When it is not, or the read
-// fails, it prints why, naming the secret, the type the form asked for and the tag it found
-// ("none" for no tag): a type secret whose tag the store did not keep is served as stored by any
-// broker that reads it, releasing what it stores as it is.
 func typeTagHolds(s *secretSession, stderr io.Writer, form, name, secretType string) bool {
 	slug, err := policy.NameToSlug(name)
 	var held secretstore.HeldTags
@@ -1022,12 +735,6 @@ func typeTagHolds(s *secretSession, stderr io.Writer, form, name, secretType str
 	return false
 }
 
-// sayUnchecked is the one line a form prints for a reread the broker took and said no more of: a
-// call that carried no proof, and why (unsigned). It says what the form's exit 0 then proves, and
-// names the command to run where this command has a broker identity to check the broker's own
-// view: for a write that leaves a type, the retag that writes it again and rereads it, before
-// which no key or login is to be stored in the secret, since a broker that still read the secret
-// as stored would release it as it is; for any other write, a signed reread.
 func sayUnchecked(s *secretSession, stderr io.Writer, form, name, secretType string, unsigned error) {
 	if secretType != "" {
 		fmt.Fprintf(stderr, "agent-secrets %s: %s carries the type tag %s in %s, but whether %s serves it as %s was not checked (%v), so this exit 0 says only that the store holds the tag. Store no key or login in %s until `%s`, run where this command has a broker identity (`%s`), prints `broker: serving %s from … (type %s)`\n",
@@ -1040,9 +747,6 @@ func sayUnchecked(s *secretSession, stderr io.Writer, form, name, secretType str
 		form, s.src.brokerAt(), name, name, unsigned, route, route, cipherclient.SignInCommand)
 }
 
-// printReread prints the broker's answer to a reread of name: taken and nothing more (a call with
-// no proof, r.Told false), served (with its type), deleted (after a delete, which deleted is;
-// restorable is when it stops being restorable), or refused with its reason.
 func printReread(s *secretSession, stdout io.Writer, name string, r Reread, deleted bool, restorable *time.Time) {
 	switch {
 	case !r.Told:
@@ -1058,12 +762,6 @@ func printReread(s *secretSession, stdout io.Writer, name string, r Reread, dele
 	}
 }
 
-// rereadOpen asks the broker to reread name after a write whose answer left open whether it
-// landed (secretstore.Unknown), as every reread is asked (askReread), and prints the broker's answer
-// without judging it, since either outcome is possible. When the broker cannot be asked, it says
-// so and names the reread to ask for once the store holds what the person wants, and nothing of
-// when the broker would serve a change on its own: that depends on the write, which may not have
-// landed.
 func rereadOpen(s *secretSession, stdout, stderr io.Writer, form, name string) {
 	r, _, err := s.askReread(s.ctx, name)
 	if err != nil {
@@ -1073,23 +771,10 @@ func rereadOpen(s *secretSession, stdout, stderr io.Writer, form, name string) {
 	printReread(s, stdout, name, r, false, nil)
 }
 
-// rereadCommand is the shell command that asks the broker to reread name: POST
-// /v1/secrets/{name}/reread at the address brokerURLVar holds, without the slashes it ends in, as
-// brokerBaseURL reads it (the broker's mux answers a path with a doubled slash with a redirect,
-// which curl would not follow and -f would not fail on). It stops naming the config file where
-// the shell has no such variable, since this CLI may have read the address from that file, and
-// curl exits non-zero naming the status of a broker's refusal (-sSf). It sends no proof, so the
-// broker takes the reread and answers only that (202, api.RereadAcceptedReason), with a reason
-// written for an agent-secrets from before that answer which says the write stands; the command
-// drops that body (-o /dev/null), since it follows a write whose outcome was open, and its exit
-// says whether the reread was taken. The CLI prints no broker address itself, and name has passed
-// policy.NameToSlug, so it holds no shell metacharacter.
 func rereadCommand(name string) string {
 	return fmt.Sprintf(`u=${%s:?set it to the broker address in ~/.config/agent-secrets/config} && curl -sSf -o /dev/null -X POST "${u%%"${u##*[!/]}"}/v1/secrets/%s/reread"`, brokerURLVar, name)
 }
 
-// secretShowCommand is the `secret show` that reads name's tags and versions under the sign-in
-// this session used: the command every line names that sends a person to read what a write left.
 func secretShowCommand(s *secretSession, name string) string {
 	return shellword.Command(s.backend.RerunPrefix(), "secret", "show", name)
 }
@@ -1186,7 +871,6 @@ type secretView struct {
 	Duplicates []string `json:"duplicates,omitempty"`
 }
 
-// withTags is v with the fields a secret's tags (AWS tags, or Secret Manager annotations) give.
 func (v secretView) withTags(tags map[string]string) secretView {
 	v.Owner, v.Tier = tags[policy.TagOwner], tags[policy.TagTier]
 	v.Type, v.GitHubOwners, v.MaxGrant, v.DefaultGrant = policy.TypeFromTags(tags), tags[policy.TagGitHubOwners], tags[policy.TagMaxGrant], tags[policy.TagDefaultGrant]
@@ -1203,8 +887,6 @@ func (v secretView) withTags(tags map[string]string) secretView {
 	return v
 }
 
-// viewOf is what list and show print of l, a listing of a secret under prefix: each time only
-// where the store answered one, and the versions as listed, which only show asks for.
 func viewOf(l secretstore.Listing, prefix string) secretView {
 	return secretView{
 		Name: policy.DisplayName(prefix, l.ID), SecretName: l.ID, HasValue: l.HasCurrentValue,
@@ -1214,7 +896,6 @@ func viewOf(l secretstore.Listing, prefix string) secretView {
 	}.withTags(l.Tags)
 }
 
-// timeOrNil is t, or nil for the zero time a store answers where it holds no such time.
 func timeOrNil(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
@@ -1222,7 +903,6 @@ func timeOrNil(t time.Time) *time.Time {
 	return &t
 }
 
-// writeIndentedJSON writes v as indented JSON.
 func writeIndentedJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -1510,9 +1190,6 @@ func cmdSecretSet(opts secretstore.WriterOptions, args []string, stdout, stderr 
 	return rereadValue(s, stdout, stderr, form, name, secretType)
 }
 
-// cmdSecretDelete schedules a secret's deletion with its store's recovery window (30 days on AWS,
-// as RecoveryWindowInDays, and on GCP, as expire_time), never forcing it, so restore can bring the
-// secret back until the window ends.
 func cmdSecretDelete(opts secretstore.WriterOptions, args []string, stdout, stderr io.Writer) int {
 	const form = "secret delete"
 	flagArgs, positional := splitArgs(args, secretFlagValues)

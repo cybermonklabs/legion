@@ -217,16 +217,6 @@ func jsonEqual(value, allowed any) bool {
 	return false
 }
 
-// DispatchPayloadIsEvent reports whether payload, a Dispatch envelope's payload, is one a host reads
-// as an event and shows (readDispatchPayload's kind "event"): a targeted frame, `{event, delivery}`,
-// whose event header holds, whose delivery line is a comment's or a message's, and whose payload is
-// a complete comment for a comment.created event with a comment's line or a complete message for a
-// message.created event with a message's - DispatchTargetedFrameSchema's refinement, which JSON
-// Schema cannot say, made here by hand - or, for a payload with no "delivery" key, an event whose
-// header holds. The union of the two delivery lines is read as zod reads it: a comment's line
-// first, then a message's, whose reading drops the comment's fields. A payload that is no JSON
-// encoding/json reads, or that holds a "__proto__" key at any depth, which JSON.parse reads as an
-// own key and zod's passthrough copies onto a prototype, is none.
 func DispatchPayloadIsEvent(payload []byte) bool {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.UseNumber()

@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/azure_echo_test.go
-// A token endpoint that sends the real federated token back as an answer no client reads, which
-// the transport's error quotes. The broker sends the endpoint that token in every exchange it
-// makes: the refusal of the exchange, its line and the answer the command is given, must hold
-// none of it.
 package proxy
 
 import (

@@ -57,11 +57,6 @@ func requireOneIssueReads(t *testing.T, path, target string, reads []claimsRead,
 	}
 }
 
-// The pod update the controller asks for counts open rounds across the project, so it reads the
-// project's live claims (store.LiveClaims) and refuses under pod_update_max_open_rounds as
-// TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits holds; on the fixture's history,
-// poisoned, and with a pause hold of another issue's pod, its read of the pause holds names the
-// requested issue alone (store.PausePodHoldsSince), and no read names the other issue.
 func TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims(t *testing.T) {
 	t.Parallel()
 	drifted, asked := "LEGION-501", "LEGION-502"
@@ -107,18 +102,6 @@ func TestARequestedPodUpdateCountsOpenRoundsOverLiveClaims(t *testing.T) {
 	}
 }
 
-// Each path of one issue's pod reads that issue's claims and that issue's pause holds alone: the
-// sweep's replacement of a pod whose round every worker answered, which reads the issue's claims
-// again before it replaces the pod (TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod), the
-// keep of a pod whose round found unpushed work (TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead),
-// and the notice of a start that waits behind a standing decline with no claim in the pod
-// (TestAStartThatWaitsBehindAStandingDeclineIsToldOnce). On the fixture's history, poisoned, beside
-// another issue's live claim whose locator scanClaim refuses and a pause hold of that issue's pod,
-// over a store that traces each statement, every claims read names the path's issue and none the
-// other issue; the sweep's own pass alone reads the holds of every issue. Each sweep's list of
-// claims is read outside the trace, so nothing the trace holds is left out before it is held. The
-// control: a keep that reads every claim of the project (store.EveryClaimOfProject in
-// keepPodForRound) fails the kept pod's case.
 func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 	t.Parallel()
 	t.Run("the sweep's replacement", func(t *testing.T) {
@@ -189,20 +172,6 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 
 var idleCandidateReads = []string{"internal/store Store.LeftPods 1", "internal/store Store.UnownedPods 1", "internal/store Store.IdlePods 1"}
 
-// The idle tick's three rules — the close of a left pod (closeLeftPods), the release of a pod no
-// claim owns (releaseUnownedPods) and the idle release (releaseIdlePods) — each read their
-// candidate list and then the claims of the pod they decide alone. Over a store that traces each
-// statement, on the fixture's history of other issues and trees, poisoned, one tick (idlePasses)
-// runs over each kind of quiet pod whose Sandbox the runtime holds: a live implementer's, which
-// the idle release releases; one whose one claim failed, which the release of a pod no claim owns
-// releases; and a parked child's, whose close queues its workspace check. Each tick queues what
-// main queues, reads each candidate list once, and reads no other claims than the pod's issue's
-// (requireOneIssueReads): no read of every claim of the project, of its live claims or of a page of
-// its claims. store.IdlePods reads the live claims, and the idle release may read them for its
-// candidate list alone. The controls: a read of every claim of the project
-// (store.EveryClaimOfProject), of its live claims (store.LiveClaims) or of a page of its claims
-// (store.ClaimsPage) where each rule reads the pod the runtime holds for the issue (livePod) fails
-// each case.
 func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

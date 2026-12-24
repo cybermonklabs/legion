@@ -42,8 +42,6 @@ func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim) {
 	}
 }
 
-// An after-close retro has no workflow phase or stored step run. Its descriptor routes the rated
-// call to RetroReport independently of the omitted completionPhase.
 func TestTheClaimedRecordDescribesAnAfterCloseRetroWithoutChangingItsCompletionPhase(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
@@ -149,12 +147,6 @@ func TestAnUnratedReportWithCompletionRetroMetadataTakesThePhaseRefusalRoute(t *
 	}
 }
 
-// The workflow, not the route, decides what a rating on a completion means, inside the fact's
-// transaction: a rating on a completion that ends no retro is taken and dropped
-// (retroRatingOptionalContract). The harness's fact recorder runs beside the engine and logs that
-// attempt whatever the engine answers (intake.ApplyHandlers), so it is no evidence of an effect.
-// What the completion leaves is persisted: the implementer's row completed, the issue moved on to
-// testing, no rated step record, and the completion's one processed key (completionKeys).
 func TestARatingWithoutAServedRetroHasFalseCompletionMetadata(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)

@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/minted_installations_test.go
-// A profile served from a github-installations secret: installation tokens a minter outside the
-// broker minted ahead of any request, which the broker hands over and never mints. A target may
-// choose one account of such a profile and never repositories, since a token cannot be cut after
-// it is minted; Create's check before an approval reads the stored tokens as a release would.
 package requests
 
 import (
@@ -56,7 +51,7 @@ func mintedFixture(t *testing.T, tier, value, file string) (*Machine, string, *e
 	m, enrollmentID, key, _ := newAppFixture(t)
 	fixtureStore(m).Put(policytest.TypeSecret("APP_TOKENS", fixtureOperator, tier, policy.TypeGitHubInstallations, value))
 	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
-	m.Minters = map[string]Minter{policy.TypeGitHubInstallations: secrets.GitHubInstallations{}.Mint}
+	m.Minters = map[string]TypeMinter{policy.TypeGitHubInstallations: {Mint: secrets.GitHubInstallations{}.Mint, Metadata: secrets.GitHubInstallations{}.Metadata}}
 	return m, enrollmentID, key
 }
 
@@ -85,7 +80,7 @@ func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIsRefusedWithItsO
 	t.Parallel()
 	m, enrollmentID, key := mintedFixture(t, policy.TierAgent, storedTokens(t, readPermissions, "acme", "ada"), tokensRead)
 
-	_, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada/proofs"), "")
+	_, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada/proofs"), "")
 	if !errors.Is(err, ErrTargetRepositoriesRefused) || !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "--target ada") {
 		t.Fatalf("Create(TOKENS_READ --target ada/proofs) = %v; want ErrTargetRepositoriesRefused, an ErrTargetRefused, telling the caller --target ada", err)
 	}
@@ -93,12 +88,12 @@ func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIsRefusedWithItsO
 		t.Fatalf("the refused target left %d request rows and %d records; want none", rows, records)
 	}
 
-	_, err = m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ"), "")
+	_, err = m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_READ"), "")
 	if !errors.Is(err, ErrTargetRefused) || errors.Is(err, ErrTargetRepositoriesRefused) || !strings.Contains(err.Error(), "--target ACCOUNT") || strings.Contains(err.Error(), "REPOSITORY") {
 		t.Fatalf("Create(TOKENS_READ) with no target = %v; want ErrTargetRefused telling the caller to name one with --target ACCOUNT alone", err)
 	}
 
-	request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(TOKENS_READ --target ada) = %+v, %v; want a grant", request, err)
 	}
@@ -122,7 +117,7 @@ func TestAMintedInstallationsProfileIsCheckedAgainstItsStoredTokensBeforeAnyoneI
 	wider := maps.Clone(readPermissions)
 	wider["administration"] = "write"
 	m, enrollmentID, key := mintedFixture(t, policy.TierHuman, storedTokens(t, wider, "acme", "ada"), tokensRead)
-	_, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
+	_, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
 	if !errors.Is(err, secrets.ErrMintStoredWider) || !strings.Contains(err.Error(), "administration:write") {
 		t.Fatalf("Create(TOKENS_READ --target ada) over a token wider than the profile = %v; want ErrMintStoredWider naming administration:write", err)
 	}
@@ -131,7 +126,7 @@ func TestAMintedInstallationsProfileIsCheckedAgainstItsStoredTokensBeforeAnyoneI
 	}
 
 	fixtureStore(m).Put(policytest.TypeSecret("APP_TOKENS", fixtureOperator, policy.TierHuman, policy.TypeGitHubInstallations, storedTokens(t, readPermissions, "acme", "ada")))
-	request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
 	if err != nil || request.State != "pending" {
 		t.Fatalf("Create(TOKENS_READ --target ada) over a token within the profile = %+v, %v; want it pending on its approver", request, err)
 	}

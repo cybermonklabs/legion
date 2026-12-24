@@ -57,8 +57,6 @@ func cmdSign(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// fileModeKeyForSign loads the box's own key.pem for --enrollment's cross-enrollment
-// substitution.
 func fileModeKeyForSign() (*ecdsa.PrivateKey, error) {
 	dir := os.Getenv("AGENT_SECRETS_KEY_DIR")
 	if dir == "" {

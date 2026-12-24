@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# The livecommits analyzer reports an unclassified document write in a file
-# omitted by build constraints and reports writes marked with either form of
-# //nolint. This exercises the rules_go patches that supply and open ignored
-# files and disable nolint suppression.
-#
-# Usage: nogocheck.test.sh <the fixture's nogo findings directory>
 set -euo pipefail
 dir=${1:?usage: nogocheck.test.sh <nogo findings directory>}
 fixture=packages/envoy/internal/lint/nogocheck/testdata/internal/dispatch/nogotest

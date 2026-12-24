@@ -21,8 +21,7 @@ import (
 )
 
 const rootMarker = ".bazelversion"
-const installHint = "Use the Bazel target with the declared Quint tool. For a direct run, use " +
-	"`bash .github/actions/install-model-tools/install.sh <tools dir>`, put the printed QUINT on PATH, and export QUINT_HOME."
+const toolHint = "Run the Bazel target that declares Quint and its evaluator."
 
 // QuintRunner runs pinned Quint with an explicit model root.
 type QuintRunner struct {
@@ -37,7 +36,7 @@ func Quint(t testing.TB) QuintRunner {
 	t.Helper()
 	runner, err := findQuint(t.Context())
 	if err != nil {
-		t.Fatalf("model replay unavailable: %v. %s", err, installHint)
+		t.Fatalf("model replay unavailable: %v. %s", err, toolHint)
 	}
 	return runner
 }
@@ -299,7 +298,7 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace
 	cmd.Env = append(q.environment(), "PWD="+cmd.Dir)
 	out, err := cmd.CombinedOutput()
 	if text := string(out); strings.Contains(text, "Fetching Rust evaluator") || strings.Contains(text, "Downloading Apalache") {
-		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", installHint, out)
+		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", toolHint, out)
 	}
 	if err != nil {
 		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)

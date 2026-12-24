@@ -51,7 +51,7 @@ type boundLanesDispatch struct {
 	plans   map[string][]string
 }
 
-func (d *boundLanesDispatch) PostMessage(ctx context.Context, issue, body, key string) error {
+func (d *boundLanesDispatch) PostComment(ctx context.Context, issue, body, key string) error {
 	d.mu.Lock()
 	refuse := issue == d.refuse && !d.refused
 	if refuse {
@@ -61,7 +61,7 @@ func (d *boundLanesDispatch) PostMessage(ctx context.Context, issue, body, key s
 	if refuse {
 		return errors.New("temporary refusal")
 	}
-	return d.postingDispatch.PostMessage(ctx, issue, body, key)
+	return d.postingDispatch.PostComment(ctx, issue, body, key)
 }
 
 func (d *boundLanesDispatch) PutPlan(_ context.Context, issue, id string, _ dispatch.PlanWrite) error {

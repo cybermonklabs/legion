@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/requests/kindreach.go
-// What a grant was decided under of the kind its name is behind: the kind's hosts and headers. A
-// kind that loses a host or a header ends the grants decided under it, and one that only gains one
-// ends none. No fingerprint of the profiles file alone tells the two apart: a value that stays the
-// same across a gain stays the same across the loss that undoes it, and the broker reads the file
-// only at start, so it never holds the file before. So each name a request names records its
-// kind's hosts and headers (request_secrets.airlock_kind) when the request is decided and again
-// when it is approved, and a release compares them with the kind the policy holds then.
 package requests
 
 import (

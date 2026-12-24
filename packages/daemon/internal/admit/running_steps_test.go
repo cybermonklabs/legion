@@ -87,8 +87,6 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// Each promotion must start both workers on their own task scopes, even though the issue's
-// displayed phase is the implementer's.
 func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -233,15 +231,6 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// A promotion starts the worker of a step of a role the issue's plan defines beside the worker of a
-// step of Legion's: LEGION-306, in implementing with task a at the implementer's step 1 and task b
-// at the checker's step 2 (putCheckerBesideImplementer), each worker's claim suspended by the
-// daemon, has both the implementer and the checker started (promoteMemberOfTasks). The member
-// stands in implementing, the phase of a's step, where no step of the checker runs.
-//
-// The fault it catches is a promotion that reads the owners at the member's own phase alone, so
-// the checker, the owner of b's step, is never started (its control: workflow.PromotedOwners
-// reading the steps at record.StandsAt(member) alone).
 func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

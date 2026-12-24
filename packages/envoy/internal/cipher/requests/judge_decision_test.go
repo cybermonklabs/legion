@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/judge_decision_test.go
-// The model judge's own decisions against the real database: what an approval of its leaves on
-// the record, the request and the grant, what a verdict that decides nothing leaves, what its
-// keys' judge tags refuse it, and what happens when a person and the judge both answer one request.
 package requests
 
 import (
@@ -85,7 +81,7 @@ func signJudgeable(t *testing.T, m *Machine, key *ecdsa.PrivateKey, reason strin
 // decides from.
 func pendingJudgeable(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKey, reason string, lifetime int, names ...string) Request {
 	t.Helper()
-	req, err := m.Create(t.Context(), enrollmentID, signJudgeable(t, m, key, reason, lifetime, names...), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signJudgeable(t, m, key, reason, lifetime, names...), "")
 	if err != nil || req.RecordID == nil || req.State != "pending" {
 		t.Fatalf("Create(%v) = %+v, %v; want a pending request", names, req, err)
 	}

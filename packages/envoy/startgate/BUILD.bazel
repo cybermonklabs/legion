@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # gazelle:build_tags natslive
 
@@ -20,20 +19,25 @@ go_test(
     embed = [":startgate"],
     deps = [
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "@com_github_docker_docker//api/types/container",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],
+)
+
+filegroup(
+    name = "startgate_image_archive",
+    srcs = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    output_group = "tarball",
 )
 
 # keep
 go_tagged_test(
     name = "startgate_image_test",
     of = "startgate_test",
+    data = [":startgate_image_archive"],
     deadline = 60,
-    env = {"STARTGATE_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"]},
-    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    env = {"STARTGATE_IMAGE_ARCHIVE": "$(rlocationpath :startgate_image_archive)"},
     tag = "natslive",
-    tags = ["requires-docker"],
+    tags = ["block-network"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = ["crane"],
 )

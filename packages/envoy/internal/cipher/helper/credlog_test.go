@@ -21,16 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proofShaped matches what a bearer in a log line would look like: a JWS or JWT (base64url JSON,
-// "eyJ…", dot-separated segments) or PEM key material.
 var proofShaped = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|-----BEGIN`)
 
-// TestTheHelperLogsEveryChangeOfTheLauncherCredential: a machine login installing the credential
-// and a broker refusal clearing it each leave one line in the journal, carrying identifiers only —
-// the credential id, its expiry, the operator the login was signed with, the broker's code — and
-// never a proof, a request object or key material. The refusal is an ERROR: from then on no
-// session can enroll until a human approves a new login. The operator file changes while the login
-// is pending, and the line still names the operator the login was signed with.
 // If this test fails because it is brittle, delete it.
 func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
 	t.Parallel()

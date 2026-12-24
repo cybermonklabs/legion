@@ -42,10 +42,6 @@ const (
 
 var testNow = time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 
-// fakeGate is the daemon's gate as the loop sees it: a session whose claim runs it, one whose
-// claim started (Write refused), and one whose claim the daemon released, each set by the test;
-// started may be set while an answer is generated, as a claim's start would. writing are the
-// sessions whose Write runs its write now.
 type fakeGate struct {
 	mu       sync.Mutex
 	running  map[string]bool
@@ -86,14 +82,12 @@ func (g *fakeGate) set(field map[string]bool, session string, on bool) {
 	field[session] = on
 }
 
-// request is one request a stand-in took: its method, path and decoded body.
 type request struct {
 	Method string
 	Path   string
 	Body   map[string]any
 }
 
-// standIn is an httptest server recording every request; answer writes its response.
 type standIn struct {
 	*httptest.Server
 	mu       sync.Mutex
@@ -131,8 +125,6 @@ func (s *standIn) posts() []request {
 	return posts
 }
 
-// fakeTool is the gh tool: no call runs (the stub answer makes none), and Lookup answers what the
-// test says GitHub holds for each seq, recording each seq it was asked of.
 type fakeTool struct {
 	found  map[int]ghtool.Found
 	err    map[int]error
@@ -152,15 +144,12 @@ func (f *fakeTool) Lookup(_ context.Context, seq int) (ghtool.Found, error) {
 }
 func (f *fakeTool) Close() error { return nil }
 
-// lookedUp are the seqs Lookup was asked of, in order.
 func (f *fakeTool) lookedUp() []int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.looked)
 }
 
-// toolsFunc opens the gh tool f gives agent, and refuses, as ghtool.Open does, an agent whose
-// issue's repository is unknown.
 type toolsFunc func(ghtool.Agent) Tool
 
 func (f toolsFunc) Open(_ context.Context, agent ghtool.Agent, _ string) (Tool, error) {
@@ -170,8 +159,6 @@ func (f toolsFunc) Open(_ context.Context, agent ghtool.Agent, _ string) (Tool, 
 	return f(agent), nil
 }
 
-// openedTools has the rig's gh tool record the agent each answer opens it as, and answers a read
-// of those agents so far, in order. It sets the rig's configuration, so a restart follows it.
 func (r *rig) openedTools() func() []ghtool.Agent {
 	var mu sync.Mutex
 	var opened []ghtool.Agent
@@ -192,9 +179,6 @@ type issuesFunc func(string) IssueFacts
 
 func (f issuesFunc) Facts(_ context.Context, issue string) (IssueFacts, error) { return f(issue), nil }
 
-// failMark is the loop's store with one failure in it: the write that moves a question to state
-// fails the first time, as a connection reset, a statement timeout or the daemon's own stop fails
-// it. Everything else is the real store.
 type failMark struct {
 	Store
 	state  store.QuestionState
@@ -213,14 +197,6 @@ type passed struct {
 	ID, Reason, Asker, Ref string
 }
 
-// recorder is the loop's PassOn, Decisions and Wakes. At each pass it reads the question's row and
-// keeps its pass_reason in rowReasons, by the pass's index in passed: the reason `legion state`
-// lists the question with once the pass marks it passed (questionsForController). It keeps every
-// decision passed on, by Decide and by Pass alike, in decisions, and counts in passes those Pass
-// passed; Relayed answers relay, and keeps the id of each decision it was asked of in relayReads.
-// At each wake it keeps the wake once by its key, as the daemon's outbox row is written once by
-// it, and in atWake what onWake, where the test sets it, reads as the wake is asked for, so a test
-// reads what was posted by then.
 type recorder struct {
 	mu         sync.Mutex
 	st         *store.Store
@@ -269,7 +245,6 @@ func (r *recorder) Pass(_ context.Context, d Decision) error {
 	return nil
 }
 
-// setRelay sets what Relayed answers from now on.
 func (r *recorder) setRelay(relay bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -291,8 +266,6 @@ func (r *recorder) Wake(_ context.Context, w Wake) error {
 	return nil
 }
 
-// rig is one loop over a real store, session files at its conversations' locations, a Dispatch
-// stand-in and a listener stand-in, with a stand-in engine in internal/answer's place.
 type rig struct {
 	t        *testing.T
 	ctx      context.Context
@@ -306,21 +279,19 @@ type rig struct {
 	cfg      Config
 	loop     *Loop
 
-	mu       sync.Mutex
-	answer   func(req answer.Request) (answer.Reply, error)
-	requests []answer.Request
-	// ask is what GET /api/v1/asks/{id} answers, thread what GET /api/v1/comments/{id} does, and
-	// unreadable the paths whose GET answers 503 instead; held makes a role publish 404 unclaimed,
-	// holder is the session a role publish's 200 names, and unknown are the sessions a direct send
-	// to which the listener refuses 404, as it does a session it knows nothing of.
+	mu         sync.Mutex
+	answer     func(req answer.Request) (answer.Reply, error)
+	requests   []answer.Request
 	ask        map[string]any
 	thread     map[string]any
 	unreadable map[string]bool
+	noRoute    map[string]int
 	held       bool
 	holder     string
 	unknown    map[string]bool
-	// tick moves the clock a millisecond each time it is read, so questions are received in order.
-	tick atomic.Int64
+	waits      []time.Duration
+	factor     float64
+	tick       atomic.Int64
 }
 
 func TestMain(m *testing.M) {
@@ -336,7 +307,6 @@ func newRig(t *testing.T) *rig {
 			writing: map[string]bool{}},
 		tool: &fakeTool{found: map[int]ghtool.Found{}, err: map[int]error{}}, rec: &recorder{st: st}, dir: t.TempDir(),
 	}
-	// Every path that passes a question on writes its reason into the row first (post).
 	t.Cleanup(func() {
 		r.rec.mu.Lock()
 		defer r.rec.mu.Unlock()
@@ -357,6 +327,19 @@ func newRig(t *testing.T) *rig {
 		var body []byte
 		r.mu.Lock()
 		switch {
+		case req.Method == http.MethodPost && r.noRoute[req.Path] != 0:
+			if r.noRoute[req.Path] > 0 {
+				r.noRoute[req.Path]--
+			}
+			r.mu.Unlock()
+			code := "NOT_FOUND"
+			if strings.HasPrefix(req.Path, "/api/v2/") {
+				code = "NO_ROUTE"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":"` + code + `","error":"no route for POST ` + req.Path + `"}`))
+			return
 		case req.Method == http.MethodGet && r.unreadable[req.Path]:
 			r.mu.Unlock()
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -414,7 +397,6 @@ func newRig(t *testing.T) *rig {
 				PullRequest: &PullRequestFacts{Number: 7, State: "merged", Head: "abc123"}}
 		}),
 		PassOn: r.rec, Decisions: r.rec, Wakes: r.rec,
-		// The stand-in engine: every answer runs under the gate (Gate.Write).
 		Answer: func(_ context.Context, req answer.Request) (answer.Reply, error) {
 			r.gate.mu.Lock()
 			gated := r.gate.writing[req.Agent.Session]
@@ -429,14 +411,23 @@ func newRig(t *testing.T) *rig {
 			return answerFn(req)
 		},
 		Now: func() time.Time { return testNow.Add(time.Duration(r.tick.Add(1)) * time.Millisecond) },
+		Sleep: func(_ context.Context, d time.Duration) error {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.waits = append(r.waits, d)
+			return nil
+		},
+		Rand: func() float64 {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.factor
+		},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	r.restart()
 	return r
 }
 
-// restart is a new loop over the same store, as a daemon restart builds it; a config New refuses
-// fails the test.
 func (r *rig) restart() {
 	r.t.Helper()
 	loop, err := New(r.cfg)
@@ -446,7 +437,6 @@ func (r *rig) restart() {
 	r.loop = loop
 }
 
-// answered is a reply in the form, from one model call, as the engine returns it.
 func answered(_ answer.Request, text string) answer.Reply {
 	return answer.Reply{Kind: answer.Answered, Text: text, Calls: 1, CostUSD: 0.25}
 }
@@ -457,9 +447,6 @@ func (r *rig) answerCount() int {
 	return len(r.requests)
 }
 
-// conversation records an OMP conversation of session for token, started at minute, in a session
-// file of its own on a files store, and returns its path. The stand-in engine reads nothing of it;
-// the loop reads only that it is kept (sessionStore).
 func (r *rig) conversation(session string, token claim.Token, minute int) string {
 	r.t.Helper()
 	path := filepath.Join(r.dir, session+".jsonl")
@@ -480,7 +467,6 @@ func (r *rig) conversation(session string, token claim.Token, minute int) string
 	return path
 }
 
-// receive hands h to the loop as the consumer would.
 func (r *rig) receive(h intake.Handoff) {
 	r.t.Helper()
 	raw, err := json.Marshal(h)
@@ -492,22 +478,18 @@ func (r *rig) receive(h intake.Handoff) {
 	}
 }
 
-// drain works every question the loop can work now, each conversation's in order.
 func (r *rig) drain() {
 	for range 3 {
 		r.scheduleOnce()
 	}
 }
 
-// scheduleOnce runs one schedule of the loop and waits, within testwait's span, for the workers
-// it started to end.
 func (r *rig) scheduleOnce() {
 	r.t.Helper()
 	r.loop.schedule(r.ctx)
 	testwait.Returns(r.t, "the loop's workers of one schedule to end", r.loop.workers.Wait)
 }
 
-// questions is every question the store holds, by id.
 func (r *rig) questions() map[string]store.AnswerQuestion {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(r.ctx, `select id from answer_questions`)
@@ -534,7 +516,6 @@ func (r *rig) questions() map[string]store.AnswerQuestion {
 	return found
 }
 
-// only is the one question the store holds.
 func (r *rig) only() store.AnswerQuestion {
 	r.t.Helper()
 	all := r.questions()
@@ -547,7 +528,6 @@ func (r *rig) only() store.AnswerQuestion {
 	return store.AnswerQuestion{}
 }
 
-// frame is a Dispatch targeted send's envelope payload.
 func frame(eventType string, actor intake.DispatchActor, issue *string, payload map[string]any, delivery map[string]any) string {
 	encoded, _ := json.Marshal(map[string]any{
 		"event":    map[string]any{"type": eventType, "actor": actor, "issue_key": issue, "project": "LEGION", "payload": payload},
@@ -556,14 +536,11 @@ func frame(eventType string, actor intake.DispatchActor, issue *string, payload 
 	return string(encoded)
 }
 
-// bare is a Dispatch event as a follower or author route carries it.
 func bare(eventType string, actor intake.DispatchActor, issue *string, payload map[string]any) string {
 	encoded, _ := json.Marshal(map[string]any{"type": eventType, "actor": actor, "issue_key": issue, "project": "LEGION", "payload": payload})
 	return string(encoded)
 }
 
-// answeredEvent is Dispatch's ask.answered of ask as a follower route carries it, event id the
-// Dispatch event's, with the person's selected options and text (nil for none).
 func answeredEvent(id int64, actor intake.DispatchActor, ask, kind string, selected []string, text *string) string {
 	encoded, _ := json.Marshal(map[string]any{"id": id, "type": "ask.answered", "actor": actor, "issue_key": "LEGION-9", "project": "LEGION",
 		"payload": map[string]any{"id": ask, "issue_key": "LEGION-9", "kind": kind, "state": "answered",
@@ -595,14 +572,11 @@ func envoyHandoff(topic, target, eventID, dedupeKey, text string) intake.Handoff
 	}
 }
 
-// threadReplyHandoff is a person's reply id with body in the comment thread of threadRoot, which
-// mentions nobody, as Dispatch's author route carries it to the agent that wrote in the thread.
 func threadReplyHandoff(session, id, body string) intake.Handoff {
 	return dispatchHandoff(session, bare("comment.created", person, new("LEGION-9"),
 		map[string]any{"id": id, "issue_key": "LEGION-9", "body": body, "ask_id": nil, "reply_to": threadRoot}))
 }
 
-// fileContent is the content of the file at path.
 func fileContent(t *testing.T, path string) string {
 	t.Helper()
 	content, err := os.ReadFile(path)

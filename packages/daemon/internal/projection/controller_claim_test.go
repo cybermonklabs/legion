@@ -17,20 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The daemon's own controller (`controller: daemon`) holds a claim on no issue and no tree. It is
-// the project's controller, which the state shows as controllerLocator, and no issue's worker: an
-// issue keyed "" with a `controller` worker refuses the whole document at every client, which
-// reads an issue's `key` as a non-empty string — among them the daemon-launched controller's own
-// claim, which reads the state before it registers, and every agent's read_record. This holds
-// Project to that for the claim beside a tree's architect. packages/contracts'
-// state-controller-claim fixture is the daemon's whole state over the same case, composed by
-// internal/daemon's TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds (seedDaemonController).
-//
-// It carries what Legion is waiting for too (INFRA-225), judged from the project's mirror: the
-// child LEGION-209, held at `admitted` behind an issue still in progress, and the waiting root
-// LEGION-210, behind one the daemon has never observed and so cannot call finished. LEGION-211
-// waits in the same line on an issue of its own, and is in neither `blocked` nor any judgement:
-// a root carrying a run is work already under way.
 func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 	const issue = "LEGION-208"
 	architect, err := claim.NewToken("legion", issue, claim.RoleArchitect)
@@ -41,10 +27,6 @@ func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 	admitted := time.Date(2026, 10, 6, 18, 2, 11, 0, time.UTC)
 	store := controllerClaimStore(architect, admitted)
 	architectLocator := sandboxLocator(architect, "legion-legion-legion-208", "4b7e1c2a-0d93-4f6e-8a51-3c2f9e7d1b04", 1)
-	// The architect's session sent its live rows on a `claims/ready` of its own, measured at an
-	// idle tick of its own interval rather than at its boot (LEGION-663, INFRA-927), from the
-	// process the locator names, so the state carries a claim's capability report. The
-	// controller measures nothing and sends none, and its claim is on no issue besides.
 	reports := map[claim.Token]capabilities.Report{
 		architect: {
 			Claim: architect, Generation: 1, Locator: *architectLocator,
@@ -59,10 +41,6 @@ func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 			},
 		},
 	}
-	// What the daemon last saw each agent do (supervise.StepRecord): the architect is in a
-	// `dispatch` call whose start the daemon received and whose end it has not, and the
-	// controller in a `bash` call of its own. The controller's reaches no claim view — its claim
-	// is on no issue — which is why `legion claims list` carries the record too.
 	architectStep := supervise.StepRecord{
 		At:            admitted.Add(50 * time.Second),
 		TurnStartedAt: admitted.Add(40 * time.Second),
@@ -105,8 +83,6 @@ func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 		t.Errorf("%s's architect step = %+v, want the call the daemon last saw it make, %+v",
 			issue, view.Architect.Step, api.StepViewOf(architectStep))
 	}
-	// The controller's own record reaches no claim view, because its claim is on no issue: an
-	// operator reads it on the operator claim routes (api.OperatorClaim.Step) and nowhere here.
 	if encoded, err := json.Marshal(state); err != nil {
 		t.Fatalf("marshal the state: %v", err)
 	} else if bytes.Contains(encoded, []byte("toolu_ctl_2")) {
@@ -121,9 +97,6 @@ func TestTheControllersClaimIsOnNoIssue(t *testing.T) {
 	}
 }
 
-// sandboxLocator is one role process in a Sandbox: the Sandbox's name, the pod's uid, the pod's one
-// container (`roles` in an issue pod, `controller` in the controller's) and the process generation,
-// its incarnation `<pod uid>/<generation>`.
 func sandboxLocator(token claim.Token, sandbox, podUID string, generation uint64) *runtime.Locator {
 	container := runtime.IssuePodContainer
 	if token.IsController() {
@@ -135,9 +108,6 @@ func sandboxLocator(token claim.Token, sandbox, podUID string, generation uint64
 	}
 }
 
-// controllerClaimStore is the store TestTheControllersClaimIsOnNoIssue projects: the tree of
-// LEGION-208, its architect's phases row under architect and its slot admitted at admitted, the
-// two roots waiting in the line, and the mirror of what each waits on.
 func controllerClaimStore(architect claim.Token, admitted time.Time) projectionStore {
 	const issue = "LEGION-208"
 	return projectionStore{
@@ -147,10 +117,8 @@ func controllerClaimStore(architect claim.Token, admitted time.Time) projectionS
 			{Key: "LEGION-210", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-210", Status: "todo", Phase: phase.Admitted, Generation: 1, Rank: "00010", HandedOver: true},
 			{Key: "LEGION-211", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-211", Status: "todo", Phase: phase.Implementing, Generation: 2, Rank: "00011", HandedOver: true, HandedOverFrom: "LEGION-200"},
 		},
-		phases: map[string][]record.PhaseRow{issue: {{Issue: issue, Role: claim.RoleArchitect, Claim: architect}}},
-		slots:  []record.Slot{{Issue: issue, Index: 0, AdmittedAt: admitted}},
-		// The tree the architect runs stands open under the workflow, which is what makes it a
-		// live tree now that its slot no longer says so.
+		phases:     map[string][]record.PhaseRow{issue: {{Issue: issue, Role: claim.RoleArchitect, Claim: architect}}},
+		slots:      []record.Slot{{Issue: issue, Index: 0, AdmittedAt: admitted}},
 		lifecycles: []string{issue},
 		mirror: []record.DispatchIssueRow{
 			{Key: issue, Project: "LEGION", Status: "in_progress", Blockers: []string{}, Seq: 4},

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -82,7 +82,6 @@ go_test(
     tags = [
         "x86_64",
     ],  # keep
-    # TestMain's fixtures run jj (fixtureenv): the declared tool, first on PATH.
     tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
@@ -150,15 +149,12 @@ go_test(
     ],
 )
 
-go_test_part(
+go_tagged_inner(
     name = "rig_binary",
     of = "api_test",
-    args = [],
     data = [],
-    deadline = 0,
-    gotags = ["e2e"],
-    services = [],
-    tags = [],
+    standalone = True,
+    tag = "e2e",
     visibility = ["//packages/daemon:__pkg__"],
 )
 
@@ -177,7 +173,6 @@ go_test_part(
     deadline = 60,
     services = [],
     tags = ["x86_64"],
-    # The package's fixtures run jj (fixturegit): the declared tool, first on PATH.
     tools = ["jj"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )

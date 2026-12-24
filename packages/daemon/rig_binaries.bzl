@@ -13,7 +13,7 @@ def _rig_binaries_impl(ctx):
             fail("%s is not an executable" % target.label)
         wrappers = [f.short_path for f in target[DefaultInfo].default_runfiles.files.to_list() if f.short_path in _WRAPPERS]
         if wrappers:
-            fail("%s is a wrapper (%s in its runfiles), not the Go test binary the rig calls with test flags: give the part deadline = 0, no check, no tools and services = []" % (target.label, ", ".join(wrappers)))
+            fail("%s is a wrapper (%s in its runfiles), not the Go test binary the rig calls with test flags: use go_tagged_inner" % (target.label, ", ".join(wrappers)))
         inputs.append(executable)
         args.add(name)
         args.add(executable)

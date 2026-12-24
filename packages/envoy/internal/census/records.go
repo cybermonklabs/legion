@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// Window is how long an absence counts, in observed clock.
 const Window = 72 * time.Hour
 
-// Tick is the unit of the clock lease, 20 seconds. The owner writes the clock a little more often
-// than once a tick (stepEvery) and exports only while its last clock write landed within one
-// tick. A contender takes the clock only after its revision has not changed for takeoverTicks
-// ticks, 60 seconds, of the contender's own monotonic clock.
 const (
 	Tick          = 20 * time.Second
 	takeoverTicks = 3

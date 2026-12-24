@@ -23,30 +23,18 @@ import (
 )
 
 const (
-	docsPackage       = report.ModulePath + "/internal/dispatch/docs"
-	copyLockConstant  = "projectCopiesLock"
-	graphstorePackage = report.ModulePath + "/internal/dispatch/graphstore"
-	// DecisionBlockRefusal over a call of DecisionBlockCheck is the shared check of a body's
-	// decision block, each named as a Func's Name names a function: its package's name, then its
-	// own. The summaries keep both functions, so a rule can tell one gone.
+	docsPackage          = report.ModulePath + "/internal/dispatch/docs"
+	copyLockConstant     = "projectCopiesLock"
+	graphstorePackage    = report.ModulePath + "/internal/dispatch/graphstore"
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
 )
 
-// Each pattern writes the space between two words of SQL as \s+, so this package's own source
-// folds to no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+
-// matches the one space it holds.
 var (
-	pendingRowWrite = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
-	// EventInsertStatement is an insert into the table events (EventInsert). A name that events.
-	// qualifies, such as events.legion_schema_versions, is a table of a schema or a database named
-	// events (the ClickHouse event store's, internal/dispatch/telemetry), not the event log, so the
-	// match stops at the dot.
+	pendingRowWrite      = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
 	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b(?:[^.]|$)`)
 )
 
-// AdvisoryLockWord is the word every statement that takes an advisory lock holds (AdvisoryLock):
-// the summaries keep the text of those statements alone.
 const AdvisoryLockWord = "pg_advisory"
 
 var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}

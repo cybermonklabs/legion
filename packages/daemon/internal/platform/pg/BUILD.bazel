@@ -1,8 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-_SOURCE_WALK = ["TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard"]
-
-_TYPE_WALK = ["TestNoFileOutsidePlatformPgOpensAConnection"]
+_GATE_WALK = ["TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate"]
 
 go_library(
     name = "pg",
@@ -14,10 +12,13 @@ go_library(
         "counts.go",
         "dial.go",
         "doc.go",
+        "first.go",
+        "gate.go",
         "keys.go",
         "locks.go",
         "migrate.go",
         "open.go",
+        "opening.go",
         "pool.go",
         "retry.go",
         "session.go",
@@ -29,6 +30,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
@@ -47,14 +49,18 @@ go_test(
     srcs = [
         "class_test.go",
         "codecs_test.go",
+        "commit_first_test.go",
         "commit_test.go",
         "distinct_test.go",
         "from_raw_test.go",
+        "gate_package_loader_test.go",
+        "gate_test.go",
         "guard_test.go",
         "keys_test.go",
         "lock_options_test.go",
-        "open_boundary_test.go",
+        "opening_test.go",
         "query_refusal_test.go",
+        "readonly_test.go",
         "retry_test.go",
         "rewriter_test.go",
         "row_test.go",
@@ -67,16 +73,19 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SOURCE_WALK + _TYPE_WALK),
+        anchored(_GATE_WALK),
     ],  # keep
     embed = [":pg"],
     services = ["postgres"],
     deps = [
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -87,45 +96,19 @@ go_test(
     ],
 )
 
-# The source check, in the tree of the files declared here (source_tree_git, testcheckout), a git
-# repository of one commit: the guard check reads Envoy's store from its non-test Go files
-# (go_files) with go/build and go/parser, running no go command, and opens a database on pg_test's
-# own Postgres server (services, inherited). So it runs in the sandbox under block-network, reaches
-# no server a job runs, and its passes are cached.
 # keep
 go_test_part(
-    name = "pg_source_walk_test",
+    name = "pg_gate_walk_test",
     timeout = "long",
     of = "pg_test",
     args = [
         "-test.run",
-        anchored(_SOURCE_WALK),
-    ],
-    data = ["//packages/envoy/internal/dispatch/store:go_files"],
-    tags = [],
-    tools = ["source_tree_git"],
-)
-
-# The connection-open scan loads every package of the daemon module and everything it imports from
-# source with the declared go and module proxy (the go tool, with //:go_work), in the tree of the
-# files declared here (source_tree, testcheckout): //packages/daemon:tree, every file under
-# packages/daemon, and //packages/envoy:go_tree, the Envoy sources the daemon imports. It opens no
-# database, so it starts none of pg_test's services. So it runs in the sandbox, which denies it the
-# network, and its passes are cached.
-# keep
-go_test_part(
-    name = "pg_type_walk_test",
-    timeout = "long",
-    of = "pg_test",
-    args = [
-        "-test.run",
-        anchored(_TYPE_WALK),
+        anchored(_GATE_WALK),
     ],
     data = [
         "//packages/daemon:tree",
         "//packages/envoy:go_tree",
     ],
-    services = [],
     tags = [],
     tools = [
         "go",
