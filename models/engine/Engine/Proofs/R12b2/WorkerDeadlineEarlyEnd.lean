@@ -3,6 +3,8 @@ import Engine.Proofs.R12b2.EmptyFleetServices
 import Engine.Proofs.R12b2.ModeDutyFrame
 import Engine.Proofs.R12b2.WorkInputs
 import Engine.Proofs.R12b2.WorkerDeadlineStatement
+import Engine.Proofs.R12b2.WorkerMeter
+import Engine.Proofs.R12a.AttemptIdentity
 
 namespace Engine.V7.Proofs.R12b2.WorkerDeadlineEarlyEnd
 
@@ -575,6 +577,7 @@ private structure Witness (merge : OpaqueMerge.State) where
   fair : Temporal run
   states : ∀ n ≤ 25, run.state n = (receipted merge).state n
   events : ∀ n, run.event n = event n
+  owners : ∀ n, run.owner n = owner n
   tail : ∀ n, run.state (25 + n) = (view merge n).state
 
 private theorem witness (merge : OpaqueMerge.State) : Nonempty (Witness merge) := by
@@ -603,7 +606,7 @@ private theorem witness (merge : OpaqueMerge.State) : Nonempty (Witness merge) :
       (states 0 (by decide)).2.2.1.trans rfl, rfl⟩
   exact ⟨⟨r, boot, fitted r (fun n le => (states n le).1) (fun n => (labels n).1)
     (fun n => (labels n).2.1) (fun n => (labels n).2.2),
-    fair, fun n le => (states n le).1, fun n => (labels n).1, fun n => (final n).1⟩⟩
+    fair, fun n le => (states n le).1, fun n => (labels n).1, fun n => (labels n).2.1, fun n => (final n).1⟩⟩
 
 private theorem Witness.atState {merge : OpaqueMerge.State} (w : Witness merge)
     (n : Nat) (late : 25 ≤ n) : w.run.state n = (view merge (n - 25)).state := by
@@ -641,11 +644,8 @@ private theorem noSourceEver {merge : OpaqueMerge.State} (w : Witness merge) (n 
 
 /-- Unlike the prior-source trace, this worker has never opened the exact
 window's duty. Its ordinary departure below budget leaves no future arm. -/
-theorem earlyEndRefutesRevisedWorkerDeadline (merge : OpaqueMerge.State) :
-    ∃ r : Runner Original, Boots r ∧ CausalInputs r script ∧ Temporal r ∧
-      ¬ RevisedWorkerDeadline r (project r script) := by
-  obtain ⟨w⟩ := witness merge
-  refine ⟨w.run, w.boot, w.inputs, w.fair, ?_⟩
+private theorem Witness.refutesSourceTiming {merge : OpaqueMerge.State} (w : Witness merge) :
+    ¬ RevisedWorkerDeadline w.run (project w.run script) := by
   intro revised
   have atDue := w.states 17 (by decide)
   have live : (world (w.run.state 17)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ := by rw [atDue]; rfl
@@ -670,6 +670,81 @@ theorem earlyEndRefutesRevisedWorkerDeadline (merge : OpaqueMerge.State) :
     rw [(noFuture w (m + 1) (by omega)).2.2] at written
     cases written
   · exact noSourceEver w m owed source
+
+theorem earlyEndRefutesRevisedWorkerDeadline (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, Boots r ∧ CausalInputs r script ∧ Temporal r ∧
+      ¬ RevisedWorkerDeadline r (project r script) := by
+  obtain ⟨w⟩ := witness merge
+  exact ⟨w.run, w.boot, w.inputs, w.fair, w.refutesSourceTiming⟩
+
+private theorem ordinaryAt17 {merge : OpaqueMerge.State} (w : Witness merge) :
+    OrdinaryWorkerEnd w.run (project w.run script) 17 7 key 0 := by
+  have before := w.states 17 (by decide)
+  have after := w.states 18 (by decide)
+  refine ⟨(by rw [w.events]; rfl), (by rw [w.owners]; rfl),
+    (by rw [before]; rfl), (by rw [after]; rfl), (by rw [before]; rfl),
+    (by rw [before, after]; rfl), ?_⟩
+  change (w.run.state 17).native.spent 7 < w.run.limits.workerBudget 0
+  unfold Runner.limits
+  rw [w.states 0 (by decide), before]
+  exact (by decide : 1 < 4)
+
+private theorem runningWindow {merge : OpaqueMerge.State} (w : Witness merge) (n id : Nat) (k : EscalationKey)
+    (live : (world (w.run.state n)).daemon.attempts id = some ⟨k, .worker, .running⟩) :
+    id = 7 ∧ k = key ∧ n ≤ 17 ∧ (world (w.run.state n)).daemon.clocks 7 = some 0 ∧
+      (w.run.state n).native.spent 7 ≤ 1 := by
+  have early : n ≤ 25 := by
+    by_cases bound : n ≤ 25
+    · exact bound
+    · rw [w.atState n (by omega)] at live
+      exact (noLiveWorker merge (n - 25) id k live).elim
+  obtain ⟨phase, retained⟩ := Contracts.Proofs.R12a.originalAttemptIdentity w.run early live
+  have atTail : w.run.state 25 = (view merge 0).state := w.tail 0
+  rw [atTail, attempts] at retained
+  have who : id = 7 ∧ k = key := by
+    split at retained
+    · cases retained
+    · split at retained
+      · exact ⟨by assumption, (congrArg Attempt.key (Option.some.inj retained)).symm⟩
+      · cases retained
+  obtain ⟨rfl, rfl⟩ := who
+  refine ⟨rfl, rfl, ?_⟩
+  rw [w.states n early] at live ⊢
+  split_wait_sample n <;> first | omega |
+    exact ⟨(by decide), rfl, Nat.le_refl 1⟩ |
+    exact ⟨(by decide), rfl, (by decide : 0 ≤ 1)⟩ |
+    cases live
+
+private theorem Witness.meetsCombined {merge : OpaqueMerge.State} (w : Witness merge) :
+    CombinedWorkerDeadline w.run (project w.run script) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro n id k since live clock _
+    obtain ⟨rfl, rfl, later, known, _⟩ := runningWindow w n id k live
+    have same : since = 0 := Option.some.inj (clock.symm.trans known)
+    subst since
+    exact Or.inl ⟨17, later, Or.inr (Or.inr (Or.inr (ordinaryAt17 w)))⟩
+  · intro n id k live spend
+    obtain ⟨rfl, rfl, _, _, bound⟩ := runningWindow w n id k live
+    have cap : w.run.limits.workerBudget 0 = 4 := by
+      unfold Runner.limits
+      rw [w.states 0 (by decide)]; rfl
+    change w.run.limits.workerBudget 0 ≤ (w.run.state n).native.spent 7 at spend
+    rw [cap] at spend
+    omega
+  · intro n id _ _
+    exact ⟨workerSpentNondecreasing w.run n id, originalWorkerStillWorkingNoActivity w.run script n id⟩
+
+/-- The same fair run refutes both the original and the source-only wording,
+but meets the combined wording through its actual ordinary end. -/
+theorem earlyEndMeetsCombinedWorkerDeadline (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, Boots r ∧ CausalInputs r script ∧ Temporal r ∧
+      ¬ WorkerDeadline r (project r script) ∧ ¬ RevisedWorkerDeadline r (project r script) ∧
+      CombinedWorkerDeadline r (project r script) := by
+  obtain ⟨w⟩ := witness merge
+  exact ⟨w.run, w.boot, w.inputs, w.fair, fun old => w.refutesSourceTiming (originalTimingImpliesSourceTiming old),
+    w.refutesSourceTiming, w.meetsCombined⟩
+
+#print axioms earlyEndMeetsCombinedWorkerDeadline
 
 #print axioms earlyEndRefutesRevisedWorkerDeadline
 

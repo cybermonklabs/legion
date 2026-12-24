@@ -493,6 +493,15 @@ theorem belowBudgetEndMeetsRevisedWorkerDeadline (merge : OpaqueMerge.State) :
   obtain ⟨w⟩ := belowBudgetEndRun merge
   exact ⟨w.run, w.boot, w.inputs, w.fair, w.refutesOld, w.meetsRevised⟩
 
+theorem belowBudgetEndMeetsCombinedWorkerDeadline (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, Boots r ∧ CausalInputs r BudgetFair.budgetScript ∧ Temporal r ∧
+      ¬ WorkerDeadline r (project r BudgetFair.budgetScript) ∧
+      CombinedWorkerDeadline r (project r BudgetFair.budgetScript) := by
+  obtain ⟨r, boot, inputs, fair, old, revised⟩ := belowBudgetEndMeetsRevisedWorkerDeadline merge
+  exact ⟨r, boot, inputs, fair, old, sourceTimingImpliesCombined revised⟩
+
+#print axioms belowBudgetEndMeetsCombinedWorkerDeadline
+
 #print axioms belowBudgetEndMeetsRevisedWorkerDeadline
 
 #print axioms belowBudgetEndRefutesWorkerDeadline
