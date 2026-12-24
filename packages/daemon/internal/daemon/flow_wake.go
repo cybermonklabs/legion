@@ -26,7 +26,7 @@ func (w *workflowRuntime) wakeAtFlowDeadlines(ctx context.Context) {
 		})
 	}
 	var timer, retry supervise.Cancel
-	var armed, owed time.Time
+	var armed, owed, covered time.Time
 	defer func() {
 		for _, pending := range []supervise.Cancel{timer, retry} {
 			if pending != nil {
@@ -35,30 +35,36 @@ func (w *workflowRuntime) wakeAtFlowDeadlines(ctx context.Context) {
 		}
 	}()
 	for {
+		var due time.Time
 		if next := w.flowWake.next(); !next.Equal(armed) {
-			armed = next
 			if timer != nil {
-				timer.Stop()
+				if timer.Stop() && !armed.After(clock.Now()) {
+					due = armed
+				}
 				timer = nil
 			}
+			armed = next
 			if !next.IsZero() {
 				timer = fireAt(next, next)
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-w.flowWake.moved:
-			continue
-		case at := <-fired:
-			switch {
-			case at.Equal(armed) && at.Equal(w.flowWake.next()):
-				w.flowWake.fired(at)
-				armed, owed = time.Time{}, at
-			case !at.Equal(owed):
+		if due.IsZero() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-w.flowWake.moved:
 				continue
+			case due = <-fired:
+			}
+			if due.Equal(armed) {
+				w.flowWake.fired(due)
+				armed = time.Time{}
 			}
 		}
+		if !due.After(covered) || due.Before(owed) {
+			continue
+		}
+		owed = due
 		if retry != nil {
 			retry.Stop()
 			retry = nil
@@ -73,6 +79,6 @@ func (w *workflowRuntime) wakeAtFlowDeadlines(ctx context.Context) {
 			retry = fireAt(again, owed)
 			continue
 		}
-		owed = time.Time{}
+		covered, owed = owed, time.Time{}
 	}
 }
