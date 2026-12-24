@@ -244,6 +244,26 @@ func TestBlockReadinessAgreesWithSocketAdmission(t *testing.T) {
 	}
 }
 
+func TestBlockReadinessDoesNotOfferWritesToReadOnlyPerson(t *testing.T) {
+	service, artifactID, _ := newAdmissionServer(t, false)
+	_, blocks, err := service.TextWithBlocks(context.Background(), artifactID)
+	if err != nil || len(blocks) == 0 {
+		t.Fatalf("read the document's blocks: %v %v", blocks, err)
+	}
+	query := page(pmdoc.SchemaVersion()+1, pmdoc.SchemaCreatable())
+	caller := PersonCaller("alice")
+	for _, want := range []string{"writable", "read_only"} {
+		caller.ReadOnly = want == "read_only"
+		got, err := service.BlockReadiness(context.Background(), caller, artifactID, blocks[0].ID, query.Get("schema_version"), new(query.Get("schema_creatable")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got.Admission.State) != want {
+			t.Fatalf("read-only caller %t: readiness = %q, want %q", caller.ReadOnly, got.Admission.State, want)
+		}
+	}
+}
+
 func TestBlockReadinessAnswersARetiredDocumentAsTheSocketsRefusal(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ship")

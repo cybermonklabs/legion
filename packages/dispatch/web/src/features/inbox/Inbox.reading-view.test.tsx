@@ -116,6 +116,7 @@ test.each(["page", "drawer"])(
 );
 
 test("a drawer card held through a newer Inbox read seeds its thread at the older snapshot time", async () => {
+  const user = userEvent.setup();
   const old = inboxIssue("held", "CORE-1", "Older question");
   const getInbox = spyOn(api, "getInbox")
     .mockResolvedValueOnce([old])
@@ -130,7 +131,7 @@ test("a drawer card held through a newer Inbox read seeds its thread at the olde
     const oldTime = queryClient.getQueryState(thread)?.dataUpdatedAt;
     expect(oldTime).toBeGreaterThan(0);
     await afterFrameAndTasks();
-    fireEvent.pointerMove(shortRow(old.id), { pointerType: "mouse" });
+    await user.hover(shortRow(old.id));
     await act(async () => {
       await queryClient.refetchQueries({ exact: true, queryKey: inbox });
     });
@@ -139,7 +140,7 @@ test("a drawer card held through a newer Inbox read seeds its thread at the olde
     expect(shortRow(old.id)).toHaveTextContent("Older question");
 
     act(() => queryClient.removeQueries({ exact: true, queryKey: thread }));
-    fireEvent.click(within(shortRow(old.id)).getByRole("checkbox"));
+    await user.click(within(shortRow(old.id)).getByRole("checkbox"));
     await waitFor(() => expect(queryClient.getQueryState(thread)?.data).toBeDefined());
     expect(queryClient.getQueryState(thread)?.dataUpdatedAt).toBe(oldTime);
   } finally {
