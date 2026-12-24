@@ -375,3 +375,12 @@ filegroup(
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
+
+# keep
+exports_files(
+    [
+        "consume.go",
+        "giveup.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

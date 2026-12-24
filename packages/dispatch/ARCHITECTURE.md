@@ -63,6 +63,9 @@ Each concern goes through one module (paths under `web/src/`):
 The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
 No release keeps an earlier build's tab working against it: such a tab is owed only safe degradation, a reload offered by the new-version notice and no lost write.
 
+The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
+Its script has no build-specific imports or data, so the same worker runs through a rolling release.
+
 ## Where to start
 
 - `web/src/route-data.ts`: every page.

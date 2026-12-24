@@ -5,8 +5,6 @@
     "extensions/claim-boot-order-omp.test.ts": 17010,
     "extensions/controller-start-omp-handover-live.test.ts": 19900,
     "extensions/controller-start-omp-handover.test.ts": 19100,
-    "extensions/controller-start-omp-records.test.ts": 21100,
-    "extensions/controller-start-omp-reread-refusal.test.ts": 10200,
     "extensions/controller-start-omp-terminal.test.ts": 24000,
     "extensions/controller-start-omp.test.ts": 40000,
     "extensions/legion-background-subagent-omp.test.ts": 5701,

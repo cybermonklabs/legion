@@ -101,9 +101,9 @@ type outbox struct {
 	pauseStopViews          func(issue string) stopViews
 	readPullRequest         func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error)
 	followHead              func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest) (record.PullRequest, error)
-	applyMergeability       func(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error)
+	applyMergeability       func(context.Context, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
 	readMergeabilityAnswer  func(context.Context, record.PullRequest, githubPullRequest, time.Time) (githubPullRequest, time.Time)
-	applyMergeabilityAnswer func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
+	applyMergeabilityAnswer func(context.Context, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
 	mergeStateWait          func() time.Duration
 	queueMergeStateFollow   func(follow *record.PullRequest)
 	readLinkedPullRequest   func(ctx context.Context, issue, repo string, number int) (linkRead, error)
@@ -134,7 +134,6 @@ type outbox struct {
 	refreshPause            func(context.Context) error
 	unheldWarned            sync.Map
 	controllerLaunched      bool
-	beforeUndeliveredEnd    func(record.OutboxRow)
 	marks                   runtime.GatewayClassWriter
 	runs                    func(record.OutboxLane) bool
 	mu                      sync.Mutex
@@ -1043,8 +1042,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:
 		return r.conflictConfirm(ctx, row, value)
-	case record.MergeForwardMessage:
-		return r.mergeForwardMessage(ctx, row, value)
 	case record.PullRequestLinkRead:
 		return r.pullRequestLinkRead(ctx, row, value)
 	case record.PullRequestBranchRead:
@@ -2995,6 +2992,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 				payload = started
 			}
+			if !retroStartTaskHolds(payload, roleRun) {
+				r.log.Info("outbox retro start names another task than its claim's run; finished without acting", "row", row.ID, "issue", issue.Key,
+					"task", payload.PlanTask, "runTask", roleRun.Ref.Task().String(), "entry", payload.Entry, "role", payload.Role)
+				return r.owedRowDropped(ctx, issue.Key, payload)
+			}
 		}
 	}
 	if payload.FirstMessage {
@@ -4600,7 +4602,7 @@ func (r *outbox) releaseStoppedInRun(ctx context.Context, token claim.Token, pay
 }
 
 func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
-	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase)
+	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase, payload.PlanTask)
 	if err != nil || stands || payload.Op != "start" || payload.Task != "" ||
 		payload.Entry != 0 || payload.News || payload.ResumeTask {
 		return stands, err
@@ -5348,7 +5350,7 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 		if err != nil || issue == nil || generation != 0 && generation != issue.Generation {
 			return err
 		}
-		stands, err := stepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging)
+		stands, err := stepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging, "")
 		if err != nil || !stands {
 			return err
 		}

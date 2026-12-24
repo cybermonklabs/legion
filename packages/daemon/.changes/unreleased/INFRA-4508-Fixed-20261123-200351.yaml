@@ -5,8 +5,9 @@ body: |-
   default), with `the provider refused <n> turns in a row: <message>`, before the controller's
   notice at six such turns. That ended the provider-error ladder, which sends the task to the same
   session again with no attempt limit. Each refused turn is now judged once, by the HTTP status the
-  provider answered: an error that cannot clear, a 4xx other than 401, 403, 408 and 429, fails the
-  claim at once with cause `provider_error` and holds the issue for its architect; any other
+  provider answered, except a refusal with the code `cyber_policy`, which can clear whatever status
+  came with it, a 400 included: otherwise an error that cannot clear, a 4xx other than 401, 403, 408
+  and 429, fails the claim at once with cause `provider_error`; any other
   error, or one with no status, fails nothing, and the project's controller is told once when the
   claim's turns that ended in a provider error reach six in a row, and not again until a turn ends
   with none. A turn the daemon's prompt ran is judged by that prompt's result, and its task goes to
@@ -17,7 +18,7 @@ body: |-
   too): a refusal that cannot clear fails the claim, which ends the plugin's reminders; one that
   can clear, or whose report carries no status, fails nothing, and the reminders keep their pace
   of one every 5 minutes. The answer's `failed` is true only for the report that failed the claim.
-  A retry, whoever makes it (the architect's `retry_or_escalate`, the next start of the role, an
+  A retry, whoever makes it (the next start of the role, an
   operator), now resumes the recorded session with fresh budgets, whatever the claim's run of
   refused turns, and starts a new session only when it asks for one (`legion claims retry
   --fresh-session`, the controller's `fresh_session`). A claim whose provider had refused its
