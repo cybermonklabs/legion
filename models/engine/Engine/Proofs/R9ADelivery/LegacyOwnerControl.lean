@@ -235,7 +235,8 @@ private theorem idleFleet (merge : OpaqueMerge.State) (n : Nat) :
     funext i
     by_cases same : i = 0
     · subst i; rfl
-    · simpa only [put, same, ite_false] using lateReverseAbortedHasNoOtherIssue merge i same
+    · rw [show put (fun _ => none) 0 (some finalIssue) i = none by simp [put, same]]
+      exact lateReverseAbortedHasNoOtherIssue merge i same
   case asked =>
     intro id ask authored
     have matched :
@@ -731,7 +732,12 @@ theorem lateReverseLegacyTailTemporal (merge : OpaqueMerge.State) : Temporal (se
 
 #print axioms lateReverseLegacyTailTemporal
 
-private abbrev joinedBefore (merge : OpaqueMerge.State) :=
+private theorem joinedBefore (merge : OpaqueMerge.State) :
+    (∀ n ≤ 34, (lateReverseRun merge).state n = lateReverseTapeState merge n ∧
+      (lateReverseRun merge).sender n = prefixSender n) ∧
+    (∀ n < 34, (lateReverseRun merge).owner n = prefixOwner n ∧
+      (lateReverseRun merge).event n = prefixEvent n ∧
+      (lateReverseRun merge).senderEvent n = prefixSenderEvent n) :=
   (lateReversePrefix merge).joinBefore (sealedTail merge) rfl (clockTailJoinsTape merge) rfl
 
 private theorem joinedAfter (merge : OpaqueMerge.State) (n : Nat) (later : 34 ≤ n) :
@@ -746,7 +752,7 @@ private theorem joinedAfter (merge : OpaqueMerge.State) (n : Nat) (later : 34 �
     p.joinEventAtTail (sealedTail merge) rfl agrees rfl offset,
     p.joinSenderEventAtTail (sealedTail merge) rfl agrees rfl offset⟩
   rw [p.joinStateAtTail (sealedTail merge) rfl agrees rfl offset]
-  simp only [Nat.add_sub_cancel_left]
+  simp only [Nat.add_sub_cancel_left] <;> rfl
 
 private theorem prefixRelease (merge : OpaqueMerge.State) : (lateReversePrefix merge).ReleaseCarry := by
   intro n early episode active _
@@ -882,7 +888,7 @@ private theorem noTypedWorkEvent (merge : OpaqueMerge.State) (n : Nat) :
     all_goals
       first
       | omega
-      | exact ⟨fun _ eq => by cases eq, fun _ _ eq => by cases eq⟩
+      | exact ⟨(by intro _ eq; cases eq), (by intro _ _ eq; cases eq)⟩
   · rw [(joinedAfter merge n (by omega)).2.2.1]
     constructor
     · intro id eq; cases eq
