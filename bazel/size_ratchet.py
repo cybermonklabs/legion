@@ -358,7 +358,7 @@ def compare(head, budgets, before, caps, problems):
             compare_budget(label, budgets[label], old.budget, caps, problems)
 
 
-def files_at(base, scratch):
+def files_at(base, scratch, extra_paths=()):
     result = subprocess.run(
         [
             "bash",
@@ -368,6 +368,7 @@ def files_at(base, scratch):
             str(scratch),
             str(EXCEPTIONS),
             str(RC),
+            *extra_paths,
         ],
         capture_output=True,
         text=True,
@@ -408,7 +409,7 @@ def base_exceptions(base, files):
     )
 
 
-def check(graph, scratch):
+def check(graph, scratch, *, check_cases=None):
     problems = []
     budgets = graph_budgets(graph, problems)
     head = caps = None
@@ -465,14 +466,18 @@ def check(graph, scratch):
             problems.append(
                 f"{label}: stale exception; no runnable test with an exceptional budget"
             )
+    base = None
+    files = None
     try:
         base = change_base()
         if not base:
             print(
                 "test size ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
             )
-        elif head is not None and caps is not None:
-            files = files_at(base, scratch)
+        else:
+            extra = ("bazel/casecap/graph.py",) if check_cases else ()
+            files = files_at(base, scratch, extra) if extra else files_at(base, scratch)
+        if base and head is not None and caps is not None:
             old_caps = limits(files / RC)
             for category in TIMEOUTS:
                 if caps[category] > old_caps[category]:
@@ -494,3 +499,21 @@ def check(graph, scratch):
     )
     if summary is not None:
         print(f"test size ratchet: {summary}")
+    if check_cases and caps is not None:
+        ceilings = {
+            label: min(caps[budget.timeout], budget.deadline or caps[budget.timeout])
+            for label, budget in budgets.items()
+        }
+        case_problems = []
+        check_cases(
+            graph,
+            Path("."),
+            ceilings,
+            base if files is not None else None,
+            files,
+            case_problems,
+        )
+        (scratch / "test-case-problems").write_text(
+            "".join(f"{problem}\n" for problem in case_problems)
+        )
+    return base if files is not None else None

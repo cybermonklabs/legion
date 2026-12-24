@@ -10,7 +10,7 @@ import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
 import { textHead } from "../ask-answer";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
-import { declinedAskLines, relatedCheckLines } from "../related-check";
+import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
 import { ToolInputError } from "../tool-input-errors";
 import {
   handBackApprovalCommand,
@@ -27,6 +27,7 @@ import {
   type CommandContext,
   type DispatchToolResult,
   optionalBoolean,
+  optionalNumber,
   optionalString,
   type ReadingContext,
   type ResolvedArtifact,
@@ -44,6 +45,7 @@ import {
   followsAsk,
   withWriteRecipients,
 } from "./results";
+import { deleteCountOf } from "./text-asks";
 
 function askUrgency(args: ToolArguments): AskUrgency | undefined {
   const value = args.urgency;
@@ -341,6 +343,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       text: [
         `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
         ...checkLines,
+        DECISION_SUPPORT_LINE,
         ...declinedLines,
         await followsAsk(askOwner, input.subscriptions),
         ...adviceLines,
@@ -360,12 +363,18 @@ export async function editAskCommand(context: CommandContext): Promise<DispatchT
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
-  const { id } = await resolveAskArgument(input.tool, args, client, hostSession);
+  const given = optionalNumber(args, "delete_count");
+  const { id, read } = await resolveAskArgument(input.tool, args, client, hostSession);
+  const block =
+    given === undefined ? (read ?? (await client.getAsk(id))).ask.block_artifact?.id : undefined;
+  const deleteCount =
+    given ?? (block === undefined ? undefined : await deleteCountOf(client.docRead(block)));
   const ask = await client.editAsk(id, {
     ...(question === undefined ? {} : { question }),
     ...(Array.isArray(options) ? { options: options as NonNullable<EditAskInput["options"]> } : {}),
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
+    ...(deleteCount === undefined ? {} : { delete_count: deleteCount }),
     actor,
   });
   return withWriteRecipients(
