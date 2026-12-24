@@ -318,7 +318,8 @@ func newWriterBlockSeed(t *testing.T) writtenLinkSeed {
 	s := beginReferencedBySeed(t, database)
 	createReferenceProject(t, s.tx, "ACME")
 	for _, key := range []string{"ACME-29", "ACME-291", "ACME-292", "ACME-33", "ACME-331", "ACME-332", "ACME-34", "ACME-341", "ACME-342",
-		"ACME-35", "ACME-351", "ACME-352", "ACME-353", "ACME-354", "ACME-36", "ACME-361", "ACME-362", "ACME-363", "ACME-364"} {
+		"ACME-35", "ACME-351", "ACME-352", "ACME-353", "ACME-354", "ACME-36", "ACME-361", "ACME-362", "ACME-363", "ACME-364",
+		"ACME-37", "ACME-371", "ACME-372", "ACME-373", "ACME-374", "ACME-38", "ACME-381", "ACME-382", "ACME-383", "ACME-384", "ACME-39", "ACME-391"} {
 		s.issue(key, nil, s.at(0))
 	}
 	var items []referencedByItem
@@ -331,24 +332,31 @@ func newWriterBlockSeed(t *testing.T) writtenLinkSeed {
 	s.causedBlockLinks(owning, 2, s.at(4), "A reserved note.\n")
 	items = append(items, s.reserveBlock(owning, "b1"))
 
-	movedWriter := func(issue string, retracts bool) {
-		live, _ := s.indexedDocument(issue+"1", "shared-md", s.at(40), "A note[^1] on dispatch://"+issue+".\n", "[^1]: The note.\n")
+	movedWriter := func(issue, block string, retracts bool) {
+		live, _ := s.document(issue+"1", "shared-md", s.at(40))
+		s.indexedNamedBlockLinks(live, 1, s.at(40), []string{block, "b2"}, "A note[^1] on dispatch://"+issue+".\n", "[^1]: The note.\n")
 		s.moveDocument(live, issue+"2")
-		s.indexedBlockLinks(live, 2, s.at(41), "A note[^1] on dispatch://"+issue+", indexed again.\n", "[^1]: The note, indexed again.\n")
+		s.indexedNamedBlockLinks(live, 2, s.at(41), []string{block, "b2"}, "A note[^1] on dispatch://"+issue+", indexed again.\n", "[^1]: The note, indexed again.\n")
 		s.sourceMention(issue, issue+"4", 43)
 		moving, _ := s.document(issue+"1", "shared-md", s.at(45))
-		s.causedBlockLinks(moving, 1, s.at(45), "A reserved note on dispatch://"+issue+".\n")
-		kept := "A reserved note on dispatch://" + issue + ", indexed again.\n"
+		s.causedNamedBlockLinks(moving, 1, s.at(45), []string{block}, "A reserved note on dispatch://"+issue+".\n")
+		version, kept := 2, "A reserved note on dispatch://"+issue+", indexed again.\n"
 		if retracts {
-			s.causedBlockLinks(moving, 2, s.at(46), "A reserved note.\n")
-			kept = "A reserved note, indexed again.\n"
+			s.causedNamedBlockLinks(moving, 2, s.at(46), []string{block}, "A reserved note.\n")
+			version, kept = 3, "A reserved note, indexed again.\n"
 		}
 		s.moveDocument(moving, issue+"3")
-		s.causedBlockLinks(moving, len(s.written[moving])+1, s.at(47), kept)
-		items = append(items, s.reserveBlock(moving, "b1"))
+		s.causedNamedBlockLinks(moving, version, s.at(47), []string{block}, kept)
+		items = append(items, s.reserveBlock(moving, block))
 	}
-	movedWriter("ACME-35", false)
-	movedWriter("ACME-36", true)
+	movedWriter("ACME-35", "b1", false)
+	movedWriter("ACME-36", "b1", true)
+	movedWriter("ACME-37", "a#b", false)
+	movedWriter("ACME-38", "a#b", true)
+
+	siblings, _ := s.document("ACME-391", "sibling-md", s.at(50))
+	s.causedNamedBlockLinks(siblings, 1, s.at(50), []string{"a", "a#b"}, "A reserved note.\n", "A readable note on dispatch://ACME-39.\n")
+	items = append(items, s.reserveBlock(siblings, "a"))
 
 	tie := func(issue string, minute int, readableSeq, reservedSeq any) {
 		readable, _ := s.document(issue+"1", "tied-md", s.at(minute))
@@ -379,6 +387,12 @@ func newWriterBlockSeed(t *testing.T) writtenLinkSeed {
 			row: "ACME-351/shared-md#b1", bobRow: "ACME-351/shared-md#b1", footnotes: 2},
 		{name: "a retraction, recorded with the event that names its document, by a block since moved, indexed again and reserved for alice at its new address, of its link at an address a readable document's live link also holds, another source's link between them", issue: "ACME-36",
 			row: "ACME-361/shared-md#b1", absent: true, bobRow: "ACME-361/shared-md#b1", footnotes: 2},
+		{name: "the same assertion by a block whose id a#b holds the address separator", issue: "ACME-37",
+			row: "ACME-371/shared-md#a#b", bobRow: "ACME-371/shared-md#a#b", footnotes: 2},
+		{name: "the same retraction by a block whose id a#b holds the address separator", issue: "ACME-38",
+			row: "ACME-381/shared-md#a#b", absent: true, bobRow: "ACME-381/shared-md#a#b", footnotes: 2},
+		{name: "a link, recorded with the event that names its document, by a readable block a#b beside its document's block a reserved for alice", issue: "ACME-39",
+			row: "ACME-391/sibling-md#a#b", bobRow: "ACME-391/sibling-md#a#b"},
 	}}
 }
 
@@ -393,11 +407,13 @@ func newWriterBlockSeed(t *testing.T) writtenLinkSeed {
 // to a third issue, was indexed again and is reserved for alice at its new address, with another
 // source's footnoted link between the two links' times: the write an assertion, its link kept, a
 // reader who may not read the block gets the live link's row at its own time and place; the write
-// a retraction, he keeps the live link's row and its count, alice the whole read's no row; and two
-// documents' links of one node at one time, the reserved one indexed later recording no event, one
-// of their sequences null: the readable link's null and the reserved one's 9, and the readable
-// link's 7 and the reserved one's null. A reader who may not read the reserved document is shown
-// the readable link's own sequence.
+// a retraction, he keeps the live link's row and its count, alice the whole read's no row; the
+// same two lists with the block's id a#b, which holds the address separator; a link, recorded
+// with the event that names its document, by a readable block a#b beside its document's block a
+// reserved for alice, the row kept for every reader; and two documents' links of one node at one
+// time, the reserved one indexed later recording no event, one of their sequences null: the
+// readable link's null and the reserved one's 9, and the readable link's 7 and the reserved one's
+// null. A reader who may not read the reserved document is shown the readable link's own sequence.
 func TestReferencedByPagesAndCountDecideALinkByItsWritersBlockAndSequence(t *testing.T) {
 	t.Parallel()
 	requireWrittenLinks(t, newWriterBlockSeed(t))

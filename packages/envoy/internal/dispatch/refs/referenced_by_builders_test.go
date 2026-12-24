@@ -23,10 +23,20 @@ func (s *referencedBySeed) documentWithID(id, issue, slug string, at time.Time) 
 
 func (s *referencedBySeed) indexedBlockLinks(document string, version int, at time.Time, paragraphs ...string) {
 	s.t.Helper()
-	s.indexBlockLinks(document, version, at, nil, paragraphs)
+	s.indexBlockLinks(document, version, at, nil, nil, paragraphs)
+}
+
+func (s *referencedBySeed) indexedNamedBlockLinks(document string, version int, at time.Time, ids []string, paragraphs ...string) {
+	s.t.Helper()
+	s.indexBlockLinks(document, version, at, nil, ids, paragraphs)
 }
 
 func (s *referencedBySeed) causedBlockLinks(document string, version int, at time.Time, paragraphs ...string) {
+	s.t.Helper()
+	s.causedNamedBlockLinks(document, version, at, nil, paragraphs...)
+}
+
+func (s *referencedBySeed) causedNamedBlockLinks(document string, version int, at time.Time, ids []string, paragraphs ...string) {
 	s.t.Helper()
 	issue := scanFixture(s.t, s.tx, "read the issue of "+document, `select issue_key from artifacts where id = $1::uuid`, document)
 	written := model.Event{IssueKey: &issue, Type: "artifact.version", Actor: model.Actor{Kind: "user", ID: "alice"},
@@ -34,24 +44,28 @@ func (s *referencedBySeed) causedBlockLinks(document string, version int, at tim
 	if version == 1 {
 		written.Type, written.Payload = "artifact.created", map[string]any{"artifact": map[string]any{"id": document}}
 	}
-	s.indexBlockLinks(document, version, at, &written, paragraphs)
+	s.indexBlockLinks(document, version, at, &written, ids, paragraphs)
 }
 
 func (s *referencedBySeed) issueCreatedBlockLinks(document string, at time.Time, paragraphs ...string) {
 	s.t.Helper()
 	issue := scanFixture(s.t, s.tx, "read the issue of "+document, `select issue_key from artifacts where id = $1::uuid`, document)
 	s.indexBlockLinks(document, 1, at, &model.Event{IssueKey: &issue, Type: "issue.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{"key": issue, "primary_artifact_id": document}}, paragraphs)
+		Payload: map[string]any{"key": issue, "primary_artifact_id": document}}, nil, paragraphs)
 }
 
-func (s *referencedBySeed) indexBlockLinks(document string, version int, at time.Time, written *model.Event, paragraphs []string) {
+func (s *referencedBySeed) indexBlockLinks(document string, version int, at time.Time, written *model.Event, ids, paragraphs []string) {
 	s.t.Helper()
 	after := s.lastTupleSeq()
 	markdown := strings.Join(paragraphs, "\n")
 	var blocks []model.ArtifactBlock
 	from := 0
 	for index, paragraph := range paragraphs {
-		blocks = append(blocks, model.ArtifactBlock{ID: "b" + strconv.Itoa(index+1), Type: "paragraph", From: from, To: from + len(paragraph)})
+		id := "b" + strconv.Itoa(index+1)
+		if ids != nil {
+			id = ids[index]
+		}
+		blocks = append(blocks, model.ArtifactBlock{ID: id, Type: "paragraph", From: from, To: from + len(paragraph)})
 		from += len(paragraph) + 1
 	}
 	located := text.ExtractAt(markdown, referencedByOrigins)
@@ -169,7 +183,7 @@ func referencedByHiddenBlock(name string, hidden func(referencedByReader) bool, 
 	for _, tuples := range written {
 		item.removal = append(item.removal, referencedByRemoval{`
 			delete from graph_tuples t
-			where t.from_kind = 'block' and split_part(t.from_id, '#', 2) = $1
+			where t.from_kind = 'block' and substr(t.from_id, strpos(t.from_id, '#') + 1) = $1
 			  and t.seq > $2 and t.seq <= $3 and ` + referencedByAttributed("t"), []any{blockID, tuples.after, tuples.through}})
 	}
 	item.removal = append(item.removal,

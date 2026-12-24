@@ -223,7 +223,7 @@ func rowArmLinks(toKind, toID string) string {
 
 func tupleArmLinks(toKind, toID, seen string, viewer func() string) string {
 	sameLink := `link_writer.kind = t.kind and link_writer.to_kind = t.to_kind and link_writer.to_id = t.to_id`
-	byEvent := `(select bool_or(not ` + writtenBlockReadable(`writing_document.id`, `split_part(t.from_id, '#', 2)`, seen, viewer) + `) from events writing_event
+	byEvent := `(select bool_or(not ` + writtenBlockReadable(`writing_document.id`, `substr(t.from_id, strpos(t.from_id, '#') + 1)`, seen, viewer) + `) from events writing_event
 						join artifacts writing_document on writing_document.id = ` + store.CastableUUID(`case writing_event.type
 							when 'artifact.version' then writing_event.payload->>'artifact_id' when 'artifact.created' then writing_event.payload->'artifact'->>'id'
 							when 'issue.created' then writing_event.payload->>'primary_artifact_id' end`) + `
