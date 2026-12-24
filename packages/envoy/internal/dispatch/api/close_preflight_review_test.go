@@ -196,3 +196,45 @@ func TestInvalidEngineCloseBodyIsRefusedBeforePreflight(t *testing.T) {
 		requireTaken(t, "refuse invalid close wire data", response, http.StatusBadRequest)
 	}
 }
+
+func TestProjectlessCustodianCannotCancelOrSettleAnUnseenChild(t *testing.T) {
+	t.Parallel()
+	for _, visibility := range []string{"private", "public"} {
+		t.Run(visibility, func(t *testing.T) {
+			t.Parallel()
+			rig, caller, parent, revision := newWorkLedgerRigOn(t, testServerOptions{documentClock: clocktest.Held()})
+			token := liveJobPublicToken(caller.jkt)
+			token.Session = "architect"
+			rig.broker.Says("public-architect", token)
+			createTestProject(t, rig.handler, "OTHER")
+			child := createdIssue(t, "create the cross-project child",
+				createIssueUnder(t, rig.handler, "OTHER", "Child", parent, nil)).Key
+			document := uploadDocument(t, rig.handler, "/api/v1/issues/"+child, "decision.md", closeDecision).Artifact.ID
+			if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility=$1 where key='OTHER'`, visibility); err != nil {
+				t.Fatal(err)
+			}
+			read := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/issues/"+child, "public-architect", nil))
+			wantRead, wantClose := http.StatusOK, http.StatusOK
+			if visibility == "private" {
+				wantRead, wantClose = http.StatusNotFound, http.StatusForbidden
+			}
+			requireTaken(t, "check the public token's view of the child", read, wantRead)
+			body := workLedgerBody(revision)
+			body["actions"] = []engineevent.EngineCloseAction{{
+				ActionID: uuid.NewString(), Kind: "close", Result: "cancelled", TargetIssue: child,
+				Reason: new("The parent takes the work."),
+			}}
+			response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+parent+"/work-record/decisions", "public-architect", body))
+			var closed bool
+			var askState string
+			err := rig.database.Pool.QueryRow(t.Context(), `select status='done',
+				coalesce((select state::text from asks where issue_key=$1 and block_artifact_id=$2 and block_id='close-decision'),'')
+				from issues where key=$1`, child, document).Scan(&closed, &askState)
+			if err != nil || closed != (visibility == "public") ||
+				(visibility == "public" && askState != "resolved") || (visibility == "private" && askState != "") {
+				t.Errorf("%s child: closed=%t, ask state=%q, error=%v", visibility, closed, askState, err)
+			}
+			requireTaken(t, "cancel the child only when the credential sees it", response, wantClose)
+		})
+	}
+}

@@ -129,20 +129,16 @@ func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIss
 	}
 	target, revision := origin, decision.RecordRevision-1
 	if action.TargetIssue != origin.Key {
-		if caller := projectOfWorkActor(actor); caller != "" {
-			project, private, err := issueProject(ctx, tx, action.TargetIssue)
-			if err != nil {
-				return engineevent.EngineHTTPAnswer{}, err
-			}
-			if project == "" || !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
-				return engineevent.EngineHTTPAnswer{}, outsideProjectScopeError(caller)
-			}
+		child, visible, err := workCloseChild(ctx, tx, origin.Key, action.TargetIssue, actor)
+		if err != nil {
+			return engineevent.EngineHTTPAnswer{}, err
 		}
-		var parent *string
-		if err := tx.QueryRow(ctx, `select parent_key from issues where key=$1`, action.TargetIssue).Scan(&parent); err != nil || parent == nil || *parent != origin.Key {
+		if caller := projectOfWorkActor(actor); !visible && caller != "" {
+			return engineevent.EngineHTTPAnswer{}, outsideProjectScopeError(caller)
+		}
+		if !child || !visible {
 			return engineAnswerRefused("writer_not_permitted"), nil
 		}
-		var err error
 		target, err = scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key=$1`, action.TargetIssue))
 		if err != nil {
 			return engineevent.EngineHTTPAnswer{}, err
@@ -155,6 +151,29 @@ func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIss
 		return engineAnswerRefused("writer_not_permitted"), nil
 	}
 	return s.tryEngineClose(ctx, tx, target, actor, decision.DecisionID, action.Result, revision, origin.Mode == "a2" || target.Key != origin.Key)
+}
+
+func workCloseChild(ctx context.Context, q queryer, origin, target string, actor model.Actor) (child, visible bool, err error) {
+	var parent *string
+	var project string
+	var private bool
+	err = q.QueryRow(ctx, `select i.parent_key, i.project_key, p.visibility='private'
+		from issues i join projects p on p.key=i.project_key where i.key=$1`, target).Scan(&parent, &project, &private)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	child = parent != nil && *parent == origin
+	if caller := projectOfWorkActor(actor); caller != "" {
+		return child, seesAnswerProject(ctx, caller, project, private), nil
+	}
+	if !child {
+		return false, false, nil
+	}
+	viewer, err := access.Resolve(ctx, q, actor)
+	return true, err == nil && viewerReads(viewer, project), err
 }
 
 func (s *server) preloadWorkDecisionCloses(r *http.Request, request engineevent.EngineWorkDecisionRequest, targets []string, verify map[string]bool) (map[string]*closeCheckPlacement, error) {
@@ -185,26 +204,13 @@ func (s *server) preloadWorkDecisionCloses(r *http.Request, request engineevent.
 		if target == origin && !verify[target] {
 			continue
 		}
-		var parent *string
 		if target != origin {
-			err := pool.QueryRow(ctx, `select parent_key from issues where key=$1`, target).Scan(&parent)
-			if errors.Is(err, pgx.ErrNoRows) {
-				continue
-			}
+			child, visible, err := workCloseChild(ctx, pool, origin, target, actor)
 			if err != nil {
 				return nil, err
 			}
-			if parent == nil || *parent != origin {
+			if !child || !visible {
 				continue
-			}
-			if caller := projectOfWorkActor(actor); caller != "" {
-				project, private, err := issueProject(ctx, pool, target)
-				if err != nil {
-					return nil, err
-				}
-				if project == "" || !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
-					continue
-				}
 			}
 		}
 		s.settleIssueBeforeClose(outlivingTheClient(r), target)
