@@ -142,6 +142,7 @@ theorem ParentDutyKey.historicalAfterReturn (key : ParentDutyKey) (before : Disp
   rw [Dispatch.changedParentLinkAdvances _ _ _ _ returning]
   change key.linkGeneration ≠ (before.reparentIssue child away outward).parentLinkGeneration child + 1
   rw [Dispatch.changedParentLinkAdvances _ _ _ _ leaving, generation]
+  change before.parentLinkGeneration child ≠ before.parentLinkGeneration child + 1 + 1
   omega
 
 #print axioms ParentDutyKey.notCurrentOfDifferentLinkGeneration
