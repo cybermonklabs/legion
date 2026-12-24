@@ -423,19 +423,16 @@ change_base(
     archive = True,
     paths = [
         "packages/envoy/checknames/",
-        "packages/envoy/commitid/",
         "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
         "packages/envoy/httpoutage/",
         "packages/envoy/internal/alonetest/",
-        "packages/envoy/internal/cipher/oauthwire/",
         "packages/envoy/internal/contracts/",
         "packages/envoy/internal/cputest/",
         "packages/envoy/internal/dispatch/blockwire/",
         "packages/envoy/internal/dispatch/bytelru/",
         "packages/envoy/internal/dispatch/memorybudget/",
-        "packages/envoy/internal/dispatch/model/",
         "packages/envoy/internal/dispatch/pmdoc/",
         "packages/envoy/internal/dispatch/text/",
         "packages/envoy/internal/fold/",
@@ -542,7 +539,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
-    commit = "19b8b24d8406cd015eec9dcdcb704413f36a697a",
+    commit = "fa5f4daa449c6e8b867c156c8599c9a9b769ab49",
     include_pi_shared = True,
 )
 use_repo(
