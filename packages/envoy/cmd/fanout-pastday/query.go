@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,13 +23,19 @@ import (
 var pastdayFiles = []string{"pastday_fanout.sql", "pastday_absent.sql", "pastday_registrations.sql"}
 
 type queryRun struct {
-	duckdb   string
-	stream   string
-	logs     string
-	gauge    string
-	prepared string
-	from, to time.Time
+	duckdb     string
+	stream     string
+	logs       string
+	gauge      string
+	prepared   string
+	from, to   time.Time
+	liveWindow time.Duration
 }
+
+// provenLag is how much older a registration record's stamp can be than its line: the
+// registration's budget (3.5 s), then the record's write (1 s) and the bucket's read (250 ms)
+// (cmd/listener/api.go), so a line proves its session live for the live window less this.
+const provenLag = 4750 * time.Millisecond
 
 func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fanout-pastday query", flag.ContinueOnError)
@@ -42,6 +49,7 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	flags.StringVar(&run.duckdb, "duckdb", "duckdb", "the DuckDB command-line program")
 	flags.StringVar(&from, "from", "2026-12-23T00:00:00Z", "the start of the day, RFC 3339")
 	flags.StringVar(&to, "to", "2026-12-24T00:00:00Z", "the end of the day, RFC 3339, not included")
+	flags.DurationVar(&run.liveWindow, "live-window", 0, "the listener's session live window, in place of the one its start lines name")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -97,13 +105,28 @@ func (run queryRun) variables(empty string, stderr io.Writer) (map[string]string
 		{"gauge", filepath.Join(run.gauge, "gauge-*.jsonl")},
 		{"lines", filepath.Join(run.prepared, "lines.jsonl")},
 		{"lifetime", filepath.Join(run.logs, "lifetime-*.jsonl")},
+		{"relay_gone", filepath.Join(run.logs, "relay-gone-*.jsonl")},
+		{"role_claims", filepath.Join(run.logs, "role-*.jsonl")},
+		{"pods", filepath.Join(run.prepared, "pods.jsonl")},
 		{"epochs", filepath.Join(run.prepared, "epochs.jsonl")},
 		{"subjects", filepath.Join(run.prepared, "subjects.jsonl")},
 		{"matches", filepath.Join(run.prepared, "matches.jsonl")},
 	}
+	live := run.liveWindow
+	if live == 0 {
+		var err error
+		if live, err = liveWindowOf(filepath.Join(run.logs, "lifetime-*.jsonl"), run.to); err != nil {
+			return nil, err
+		}
+	}
+	if live <= provenLag {
+		return nil, fmt.Errorf("the live window %s is no longer than the %s a line can lag its record", live, provenLag)
+	}
 	variables := map[string]string{
-		"window_start": "TIMESTAMPTZ " + sqlString(run.from.UTC().Format(time.RFC3339Nano)),
-		"window_end":   "TIMESTAMPTZ " + sqlString(run.to.UTC().Format(time.RFC3339Nano)),
+		"window_start":  "TIMESTAMPTZ " + sqlString(run.from.UTC().Format(time.RFC3339Nano)),
+		"window_end":    "TIMESTAMPTZ " + sqlString(run.to.UTC().Format(time.RFC3339Nano)),
+		"live_window":   strconv.FormatFloat(live.Seconds(), 'f', -1, 64),
+		"proven_window": strconv.FormatFloat((live - provenLag).Seconds(), 'f', -1, 64),
 	}
 	for _, input := range inputs {
 		files, err := filepath.Glob(input.pattern)
@@ -131,6 +154,35 @@ func (run queryRun) variables(empty string, stderr io.Writer) (map[string]string
 		variables[input.name] = "[" + strings.Join(quoted, ", ") + "]"
 	}
 	return variables, nil
+}
+
+// liveWindowOf is the one live window the start lines in the files pattern names, of the lines
+// written before end.
+func liveWindowOf(pattern string, end time.Time) (time.Duration, error) {
+	var named []string
+	err := eachRow(pattern, func(data []byte) error {
+		var line struct {
+			Timestamp  time.Time `json:"timestamp"`
+			LiveWindow string    `json:"live_window"`
+		}
+		if err := json.Unmarshal(data, &line); err != nil {
+			return err
+		}
+		if line.LiveWindow != "" && line.Timestamp.Before(end) && !slices.Contains(named, line.LiveWindow) {
+			named = append(named, line.LiveWindow)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", pattern, err)
+	}
+	switch len(named) {
+	case 0:
+		return 0, fmt.Errorf("no start line in %s names a live window; read lifetime again, or set -live-window", pattern)
+	case 1:
+		return time.ParseDuration(named[0])
+	}
+	return 0, fmt.Errorf("the start lines in %s name the live windows %q; set -live-window", pattern, named)
 }
 
 func sqlString(s string) string {

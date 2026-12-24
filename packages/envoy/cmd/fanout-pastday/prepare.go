@@ -82,15 +82,17 @@ func runPrepare(_ context.Context, args []string, stderr io.Writer) int {
 const (
 	subscribeKind = iota
 	refusalKind
+	keptKind
 	reapedKind
 )
 
-var kindNames = []string{"subscribe", "refusal", "reaped"}
+var kindNames = []string{"subscribe", "refusal", "kept", "reaped"}
 
 var kindReads = map[string]int{
 	"subscribe":         subscribeKind,
 	"refused-principal": refusalKind,
 	"refused-store":     refusalKind,
+	"kept":              keptKind,
 	"reaped":            reapedKind,
 }
 
@@ -99,6 +101,7 @@ type sessionLine struct {
 	at      time.Time
 	kind    int
 	session string
+	pod     string
 	topics  []string
 }
 
@@ -138,6 +141,7 @@ type sessionRead struct {
 	topics        []string
 	subscribed    bool
 	newestBefore  *sessionLine
+	keptBefore    *sessionLine
 	reapedBefore  *sessionLine
 	lastBeforeDay time.Time
 	reapBeforeDay time.Time
@@ -146,9 +150,11 @@ type sessionRead struct {
 
 // prepare writes, from the copies:
 //
-//   - lines.jsonl: each subscribe, refusal and reaper line from 72 hours before the day on, and,
-//     for each session, its newest subscribe or refusal line and its newest reaper line before
-//     then, which are all a candidacy from 72 hours before the day on reads;
+//   - lines.jsonl: each subscribe, refusal, kept and reaper line from 72 hours before the day on,
+//     with its pod, and, for each session, its newest subscribe or refusal line, kept line and
+//     reaper line before then, which are all a candidacy from 72 hours before the day on reads;
+//   - pods.jsonl: each pod's first subscribe or refusal line in the log read, which shows from when
+//     it took registrations;
 //   - epochs.jsonl: each session that can be a candidate in the day, its topics and the filter the
 //     listener builds for them;
 //   - subjects.jsonl: each subject the day's stream copy holds, with its family;
@@ -161,9 +167,10 @@ func prepare(run prepareRun, stderr io.Writer) error {
 	cutoff := run.from.Add(-72 * time.Hour)
 	sessions := map[string]*sessionRead{}
 	var lines []any
+	firstMarks := map[string]time.Time{}
 	read := 0
 	keep := func(line sessionLine) {
-		lines = append(lines, map[string]any{"timestamp": line.at, "session_id": line.session, "kind": kindNames[line.kind]})
+		lines = append(lines, map[string]any{"timestamp": line.at, "session_id": line.session, "pod": line.pod, "kind": kindNames[line.kind]})
 	}
 	err := eachSpan(run.logs, func(span []sessionLine) {
 		for _, line := range span {
@@ -177,12 +184,16 @@ func prepare(run prepareRun, stderr io.Writer) error {
 				s.subscribed = true
 				s.topics = store.Merge(store.Interest{Topics: s.topics}, line.topics).Topics
 			}
+			marks := line.kind == subscribeKind || line.kind == refusalKind
+			if first, seen := firstMarks[line.pod]; marks && line.pod != "" && (!seen || line.at.Before(first)) {
+				firstMarks[line.pod] = line.at
+			}
 			switch {
 			case !line.at.Before(run.from) && line.at.Before(run.to):
-				s.lineInDay = s.lineInDay || line.kind != reapedKind
+				s.lineInDay = s.lineInDay || marks
 			case line.at.Before(run.from) && line.kind == reapedKind:
 				s.reapBeforeDay = line.at
-			case line.at.Before(run.from):
+			case line.at.Before(run.from) && marks:
 				s.lastBeforeDay = line.at
 			}
 			if !line.at.Before(cutoff) {
@@ -190,9 +201,12 @@ func prepare(run prepareRun, stderr io.Writer) error {
 				continue
 			}
 			copied := line
-			if line.kind == reapedKind {
+			switch line.kind {
+			case reapedKind:
 				s.reapedBefore = &copied
-			} else {
+			case keptKind:
+				s.keptBefore = &copied
+			default:
 				s.newestBefore = &copied
 			}
 		}
@@ -209,7 +223,7 @@ func prepare(run prepareRun, stderr io.Writer) error {
 	})
 	for _, id := range ids {
 		s := sessions[id]
-		for _, line := range []*sessionLine{s.newestBefore, s.reapedBefore} {
+		for _, line := range []*sessionLine{s.newestBefore, s.keptBefore, s.reapedBefore} {
 			if line != nil {
 				keep(*line)
 			}
@@ -285,7 +299,19 @@ func prepare(run prepareRun, stderr io.Writer) error {
 	for i, e := range epochs {
 		epochRows[i] = e
 	}
-	for name, rows := range map[string][]any{"lines.jsonl": lines, "epochs.jsonl": epochRows, "subjects.jsonl": subjectRows, "matches.jsonl": matchRows} {
+	var podRows []any
+	for _, pod := range slices.Sorted(func(yield func(string) bool) {
+		for pod := range firstMarks {
+			if !yield(pod) {
+				return
+			}
+		}
+	}) {
+		podRows = append(podRows, map[string]any{"pod": pod, "first_mark": firstMarks[pod]})
+	}
+	for name, rows := range map[string][]any{
+		"lines.jsonl": lines, "pods.jsonl": podRows, "epochs.jsonl": epochRows, "subjects.jsonl": subjectRows, "matches.jsonl": matchRows,
+	} {
 		if err := writeRows(filepath.Join(run.out, name), rows); err != nil {
 			return err
 		}
@@ -468,6 +494,7 @@ func eachSpan(logs string, each func([]sessionLine)) error {
 			err := eachLine(path, func(data []byte) error {
 				var row struct {
 					Timestamp time.Time `json:"timestamp"`
+					Pod       string    `json:"pod"`
 					SessionID string    `json:"session_id"`
 					Topics    []string  `json:"topics"`
 				}
@@ -479,7 +506,7 @@ func eachSpan(logs string, each func([]sessionLine)) error {
 					return nil
 				}
 				seen[key] = true
-				lines = append(lines, sessionLine{at: row.Timestamp, kind: kind, session: row.SessionID, topics: row.Topics})
+				lines = append(lines, sessionLine{at: row.Timestamp, kind: kind, session: row.SessionID, pod: row.Pod, topics: row.Topics})
 				return nil
 			})
 			if err != nil {

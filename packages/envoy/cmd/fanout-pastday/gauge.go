@@ -213,8 +213,8 @@ func runGauge(ctx context.Context, args []string, stderr io.Writer) int {
 	var gauges, namespaces, from, to string
 	flags.StringVar(&cfg.out, "out", "", "the directory the files go in (required)")
 	flags.StringVar(&namespaces, "namespaces", "", "the namespaces of the listener workloads, comma-separated (required)")
-	flags.StringVar(&gauges, "gauges", "envoy_active_sessions,envoy_active_interests", "the gauges to read, comma-separated")
-	flags.StringVar(&from, "from", "2026-12-20T00:00:00Z", "the start of the read, RFC 3339")
+	flags.StringVar(&gauges, "gauges", "envoy_active_sessions", "the gauges to read, comma-separated")
+	flags.StringVar(&from, "from", "2026-12-19T22:59:00Z", "the start of the read, RFC 3339: the day's 72 hours and the S window before them")
 	flags.StringVar(&to, "to", "2026-12-24T00:00:00Z", "the end of the read, RFC 3339, not included")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -313,7 +313,7 @@ func runEntries(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.StringVar(&cfg.out, "out", "", "the directory the files go in (required)")
 	flags.StringVar(&namespaces, "namespaces", "", "the namespaces of the listener workloads, comma-separated (required)")
 	flags.StringVar(&containers, "containers", "", "the containers of the listener workloads, comma-separated (required)")
-	flags.StringVar(&from, "from", "2026-12-23T00:00:00Z", "the start of the read, RFC 3339")
+	flags.StringVar(&from, "from", "2026-12-19T22:59:00Z", "the start of the read, RFC 3339: the day's 72 hours and the S window before them")
 	flags.StringVar(&to, "to", "2026-12-24T00:00:00Z", "the end of the read, RFC 3339, not included")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

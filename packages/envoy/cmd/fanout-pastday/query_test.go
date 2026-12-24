@@ -26,8 +26,10 @@ var (
 func at(offset time.Duration) time.Time { return dayStart.Add(offset) }
 
 // The pods of the synthetic copy: p1 and p2 serve the day; p3 has gauge points and writes no line;
-// old served long before it and wrote the oldest session line.
+// p0 ran three hours before the day and wrote one line; old served long before it and wrote the
+// oldest session lines.
 const (
+	pod0   = "envoy-listener-6b1-p0zzz"
 	pod1   = "envoy-listener-7d9-p1aaa"
 	pod2   = "listener-5c4-p2bbb"
 	pod3   = "envoy-listener-7d9-p3ccc"
@@ -61,9 +63,12 @@ func message(seq uint64, offset time.Duration, subject string, bytes int, source
 	return streamRow{Seq: seq, Time: at(offset), Subject: subject, DataBytes: bytes, HeaderNames: []string{}, Source: source, DeadLetter: deadLetter, RoleForward: roleForward}
 }
 
-// writeCopy writes the synthetic copy. Pod 1 runs through the day and started 30 hours before
-// it, so S(t) is that start at each minute of the day; no pod has a point or a count in the 72
-// hours before the day, where S bounds nothing.
+// writeCopy writes the synthetic copy. Pods 1 and 2 run through the day. Pod 0, started 35 hours
+// before it, ran for the hour from three hours before it and no pod ran after that until the day,
+// so the 61 minutes in which a pod ran before each minute of the day reach back to pod 0, and S is
+// its start through minute 7. Pod 3, started 60 hours before the day, has a gauge point at minute
+// 5, and its first subscribe line, ses_q's, at minute 8, so its start is S from minute 8 and not
+// before: at minute 6, ses_v is older than S. Before pod 0 ran, S bounds nothing.
 //
 //   - ses_a follows a GitHub repository's wildcard, which the listener expands without its CI kind;
 //     it registers again at 2:30;
@@ -71,13 +76,20 @@ func message(seq uint64, offset time.Duration, subject string, bytes int, source
 //   - ses_c names a controller notice lane, which only the kept lane gives it;
 //   - ses_d follows team.beta and holds a role, whose forward is stored on its agent subject; it
 //     registers again three minutes before the day;
-//   - ses_e (80 hours before, unsubscribed after) and ses_h (100 hours before) registered before
-//     S, so neither is a candidate in the day, though both were in the 72 hours before it;
-//   - ses_f registered at S itself and later unsubscribed, which ends nothing;
+//   - ses_e (80 hours before, unsubscribed after), ses_h (100 hours) and ses_v (45 hours) registered
+//     before S, so none is a candidate in the day, though each was in the 72 hours before it;
+//   - ses_f registered after S and later unsubscribed, which ends nothing; it registers again at
+//     2:02, which the proven window of 295.25 s holds from minute 3 to 6, and a window of 300 s
+//     to 7;
 //   - ses_g follows team.alpha, adds team.beta at minute 6 and unsubscribes team.alpha at 8:30; its
 //     topics are the union of its subscribe lines, at every time;
 //   - ses_r was refused twenty minutes before the day and has no subscribe line, so it takes the
-//     day's heaviest topic set, ses_g's union.
+//     day's heaviest topic set, ses_g's union;
+//   - ses_k registered 40 hours before the day, before S, but the reaper kept its record, so it
+//     stays a candidate;
+//   - ses_w registered through pod 0, 32 hours before, after S;
+//   - ses_v holds a role at minute 4 and ses_h claims one at 6:30, though neither is a candidate;
+//     ses_d's claim at minute 1 is a candidate's.
 func writeCopy(t *testing.T) copyFiles {
 	t.Helper()
 	dir := t.TempDir()
@@ -99,10 +111,16 @@ func writeCopy(t *testing.T) copyFiles {
 		message(9, 7*time.Minute+30*time.Second, "notifications.team.alpha", 20, "legion", false, ""),
 		message(10, 9*time.Minute+30*time.Second, "notifications.agent.ses_b", 40, "envoy", true, ""),
 		message(11, 11*time.Minute, "notifications.team.alpha", 100, "legion", false, ""),
+		message(12, 3*time.Minute, "notifications.team.epsilon", 5, "legion", false, ""),
+		message(13, 4*time.Minute, "notifications.team.zeta", 7, "legion", false, ""),
+		message(14, 6*time.Minute, "notifications.team.eta", 3, "legion", false, ""),
 	)
 	const span = "2026-12-19T00-00-00Z.jsonl"
 	writeLines(t, filepath.Join(files.logs, "subscribe-"+span),
 		sessionRow(-100*time.Hour, podOld, "ses_h", "notifications.team.gamma"),
+		sessionRow(-45*time.Hour, podOld, "ses_v", "notifications.team.eta"),
+		sessionRow(-40*time.Hour, podOld, "ses_k", "notifications.team.epsilon"),
+		sessionRow(-32*time.Hour, pod0, "ses_w", "notifications.team.zeta"),
 		sessionRow(-80*time.Hour, podOld, "ses_e", "notifications.team.alpha"),
 		sessionRow(-30*time.Hour, pod1, "ses_f", "notifications.team.delta"),
 		sessionRow(-2*time.Hour, pod1, "ses_b", "notifications.team.alpha"),
@@ -111,8 +129,10 @@ func writeCopy(t *testing.T) copyFiles {
 		sessionRow(-10*time.Minute, pod1, "ses_c", "notifications.legion.proj.controller"),
 		sessionRow(-5*time.Minute, pod1, "ses_d", "notifications.team.beta"),
 		sessionRow(-3*time.Minute, pod1, "ses_d", "notifications.team.beta"),
+		sessionRow(2*time.Minute+2*time.Second, pod1, "ses_f", "notifications.team.delta"),
 		sessionRow(2*time.Minute+30*time.Second, pod1, "ses_a", "notifications.github.acme.widgets.>"),
 		sessionRow(6*time.Minute, pod2, "ses_g", "notifications.team.beta"),
+		sessionRow(8*time.Minute, pod3, "ses_q", "notifications.team.theta"),
 	)
 	writeLines(t, filepath.Join(files.logs, "refused-principal-"+span), sessionRow(-20*time.Minute, pod2, "ses_r"))
 	writeLines(t, filepath.Join(files.logs, "unsubscribe-"+span),
@@ -121,11 +141,17 @@ func writeCopy(t *testing.T) copyFiles {
 		sessionRow(8*time.Minute+30*time.Second, pod2, "ses_g", "notifications.team.alpha"),
 	)
 	writeLines(t, filepath.Join(files.logs, "reaped-"+span), sessionRow(3*time.Minute, pod1, "ses_b"))
+	writeLines(t, filepath.Join(files.logs, "kept-"+span), sessionRow(-35*time.Hour-30*time.Minute, pod0, "ses_k"))
+	writeLines(t, filepath.Join(files.logs, "relay-gone-"+span),
+		sessionRow(-time.Hour, pod1, "ses_x"), sessionRow(time.Minute, pod1, "ses_x"), sessionRow(9*time.Minute, pod2, "ses_y"))
+	writeLines(t, filepath.Join(files.logs, "role-send-"+span), sessionRow(4*time.Minute, pod1, "ses_v"))
+	writeLines(t, filepath.Join(files.logs, "role-claims-"+span),
+		sessionRow(time.Minute, pod1, "ses_d"), sessionRow(6*time.Minute+30*time.Second, pod2, "ses_h"))
+	started := func(offset time.Duration, pod string) any {
+		return map[string]any{"timestamp": at(offset), "namespace": "ns", "pod": pod, "container": "listener", "live_window": "5m0s"}
+	}
 	writeLines(t, filepath.Join(files.logs, "lifetime-"+span),
-		map[string]any{"timestamp": at(-30 * time.Hour), "namespace": "ns", "pod": pod1, "container": "listener"},
-		map[string]any{"timestamp": at(-time.Hour), "namespace": "ns", "pod": pod2, "container": "listener"},
-		map[string]any{"timestamp": at(-2 * time.Hour), "namespace": "ns", "pod": pod3, "container": "listener"},
-	)
+		started(-35*time.Hour, pod0), started(-30*time.Hour, pod1), started(-time.Hour, pod2), started(-60*time.Hour, pod3))
 	// Pod 2's count at minute 2 is 0: it wrote no line then.
 	var entries []any
 	for minute := range 10 {
@@ -144,18 +170,15 @@ func writeCopy(t *testing.T) copyFiles {
 	sessions := func(minute int, pod string, value float64) any {
 		return point("envoy_active_sessions", minute, pod, value)
 	}
-	interests := func(minute int, pod string, value float64) any {
-		return point("envoy_active_interests", minute, pod, value)
+	pod0Ran := []any{}
+	for minute := -180; minute < -120; minute++ {
+		pod0Ran = append(pod0Ran, sessions(minute, pod0, 3))
 	}
-	writeLines(t, filepath.Join(files.gauge, "gauge-envoy_active_sessions-2026-12-23T00-00-00Z.jsonl"),
+	writeLines(t, filepath.Join(files.gauge, "gauge-envoy_active_sessions-2026-12-23T00-00-00Z.jsonl"), append(pod0Ran,
 		sessions(0, pod1, 5), sessions(0, pod2, 6), sessions(1, pod1, 7), sessions(2, pod1, 2), sessions(2, pod2, 3),
 		sessions(3, pod1, 6), sessions(4, pod1, 6), sessions(5, pod1, 6), sessions(5, pod3, 1), sessions(6, pod1, 6),
 		sessions(8, pod1, 4), sessions(8, pod2, 6), sessions(9, pod1, 6),
-	)
-	writeLines(t, filepath.Join(files.gauge, "gauge-envoy_active_interests-2026-12-23T00-00-00Z.jsonl"),
-		interests(0, pod1, 6), interests(1, pod1, 9), interests(2, pod1, 6), interests(3, pod1, 5), interests(4, pod1, 6),
-		interests(5, pod1, 5), interests(6, pod1, 4), interests(7, pod1, 5), interests(8, pod1, 5), interests(9, pod2, 8),
-	)
+	)...)
 	return files
 }
 
@@ -241,26 +264,26 @@ func knownAnswers(results map[string][]map[string]any) []string {
 	const fanout, absent, registrations = "pastday_fanout.sql", "pastday_absent.sql", "pastday_registrations.sql"
 
 	// κ_f: each family's messages at each number of session recipients. team.alpha reaches ses_b
-	// until it is reaped, ses_g and ses_r; team.beta ses_d, ses_g and ses_r; ses_e and ses_h, older
-	// than S, reach nothing.
+	// until it is reaped, ses_g and ses_r; team.beta ses_d, ses_g and ses_r; team.epsilon the kept
+	// ses_k; team.zeta ses_w; team.eta no one: ses_v, like ses_e and ses_h, is older than S.
 	for _, h := range []struct {
 		family               string
 		recipients, messages int
 	}{
 		{"agent", 1, 1}, {"github", 0, 1}, {"github", 1, 1}, {"legion", 1, 1}, {"sender_notice", 0, 1},
-		{"team", 2, 3}, {"team", 3, 2},
+		{"team", 0, 1}, {"team", 1, 2}, {"team", 2, 3}, {"team", 3, 2},
 	} {
 		expect(fanout, map[string]any{"part": "histogram", "family": h.family, "recipients": h.recipients}, "messages", h.messages)
 	}
-	if n := len(find2(results[fanout], "histogram")); n != 7 {
-		wrong = append(wrong, fmt.Sprintf("%s: %d histogram rows, want 7", fanout, n))
+	if n := len(find2(results[fanout], "histogram")); n != 9 {
+		wrong = append(wrong, fmt.Sprintf("%s: %d histogram rows, want 9", fanout, n))
 	}
 	// Session copies and β_f, a second over the 600 seconds.
 	for _, c := range []struct {
 		family        string
 		copies, bytes int
 	}{
-		{"agent", 1, 30}, {"github", 1, 200}, {"legion", 1, 50}, {"sender_notice", 0, 0}, {"team", 12, 770},
+		{"agent", 1, 30}, {"github", 1, 200}, {"legion", 1, 50}, {"sender_notice", 0, 0}, {"team", 14, 782},
 	} {
 		expect(fanout, map[string]any{"part": "copies", "family": c.family}, "copies", c.copies)
 		expect(fanout, map[string]any{"part": "copies", "family": c.family}, "per_second", float64(c.copies)/600)
@@ -272,23 +295,26 @@ func knownAnswers(results map[string][]map[string]any) []string {
 	expect(fanout, map[string]any{"part": "role_forwards", "family": "agent"}, "copies", 1)
 	expect(fanout, map[string]any{"part": "role_forwards", "family": "agent"}, "bytes", 30)
 
-	// A: nine sessions were candidates in the 72 hours (ses_e and ses_h before the day, where S
-	// bounds nothing); A(m) leaves out those with a line in the 300 seconds before m. Minute 2 masks
-	// for pod 2's count of 0, minute 5 for pod 3, which has a point and no count; minute 7 has no
-	// envoy_active_sessions point, so no diagnostic.
+	// A: twelve sessions were candidates in the 72 hours (ses_e, ses_h and ses_v before pod 0 ran,
+	// where S bounds nothing), and ses_q from minute 8; A(m) leaves out those with a line in the
+	// proven window of 295.25 s before m (the start lines' live window of 5m0s less 4.75 s), which
+	// are also the sessions the window proves live. From minute 8, S is pod 3's start, so ses_v is
+	// a candidate again. Minute 2 masks for pod 2's count of 0, minute 5 for pod 3, which has a
+	// point and no count; minute 7 has no envoy_active_sessions point.
 	for m, want := range []struct {
-		recent, candidates int
-		live, diagnostic   any
-		masked             bool
+		seen, recent, candidates int
+		live, diagnostic         any
+		masked                   bool
 	}{
-		{1, 7, 5.0, 4.0, false}, {1, 7, 7.0, 2.0, false}, {0, 7, 2.0, 7.0, true}, {1, 6, 6.0, 3.0, false}, {1, 6, 6.0, 3.0, false},
-		{1, 6, 1.0, 8.0, true}, {2, 6, 6.0, 3.0, false}, {2, 6, nil, nil, false}, {1, 6, 4.0, 5.0, false}, {1, 6, 6.0, 3.0, false},
+		{12, 1, 9, 5.0, 7.0, false}, {12, 1, 9, 7.0, 5.0, false}, {12, 0, 9, 2.0, 10.0, true}, {12, 2, 8, 6.0, 6.0, false},
+		{12, 2, 8, 6.0, 6.0, false}, {12, 2, 8, 1.0, 11.0, true}, {12, 3, 8, 6.0, 6.0, false}, {12, 2, 8, nil, nil, false},
+		{13, 2, 10, 4.0, 9.0, false}, {13, 2, 10, 6.0, 7.0, false},
 	} {
 		keys := map[string]any{"part": "minute", "minute": at(time.Duration(m) * time.Minute).Format("2006-01-02 15:04:05+00")}
-		expect(absent, keys, "candidates_72h", 9)
+		expect(absent, keys, "candidates_72h", want.seen)
 		expect(absent, keys, "recent", want.recent)
 		expect(absent, keys, "candidates", want.candidates)
-		expect(absent, keys, "absent", float64(9-want.recent))
+		expect(absent, keys, "absent", float64(want.seen-want.recent))
 		expect(absent, keys, "live", want.live)
 		expect(absent, keys, "diagnostic", want.diagnostic)
 		expect(absent, keys, "masked", want.masked)
@@ -298,33 +324,39 @@ func knownAnswers(results map[string][]map[string]any) []string {
 	if n := len(find2(results[absent], "masked")); n != 2 {
 		wrong = append(wrong, fmt.Sprintf("%s: %d masked rows, want 2", absent, n))
 	}
-	expect(absent, map[string]any{"part": "a"}, "absent", 8.0)
-	expect(absent, map[string]any{"part": "a"}, "diagnostic", 5.0)
-	expect(absent, map[string]any{"part": "live"}, "ratio", 7.0/3)
+	expect(absent, map[string]any{"part": "a"}, "absent", 11.0)
+	expect(absent, map[string]any{"part": "a"}, "diagnostic", 9.0)
+	expect(absent, map[string]any{"part": "a"}, "ratio", 295.25)
+	expect(absent, map[string]any{"part": "live"}, "ratio", 3.0)
+	expect(absent, map[string]any{"part": "proven"}, "ratio", 0.5)
+	if row := find(results[absent], map[string]any{"part": "proven"}); row == nil || !strings.Contains(fmt.Sprint(row["note"]), " line in the 295.25 seconds before; ") ||
+		!strings.Contains(fmt.Sprint(row["note"]), " over 9 minutes") {
+		wrong = append(wrong, fmt.Sprintf("%s: proven note %v", absent, row))
+	}
+	expect(absent, map[string]any{"part": "relay_gone"}, "candidates_72h", 2)
 	if row := find(results[absent], map[string]any{"part": "live"}); row == nil || !strings.Contains(fmt.Sprint(row["note"]), " over 9 minutes; gone horizon 1h0m0s plus a reap interval of 1m0s") {
 		wrong = append(wrong, fmt.Sprintf("%s: live note %v", absent, row))
 	}
-	// Shortfall: interests above the candidates at minutes 1 and 9, by 2 each, counted with the
-	// heaviest topic set, ses_g's union, which has one message in each of those minutes.
-	shortfall := map[string]any{"part": "shortfall"}
-	expect(absent, shortfall, "pod", "notifications.team.alpha notifications.team.beta")
-	expect(absent, shortfall, "candidates_72h", 2)
-	expect(absent, shortfall, "recent", 4)
-	expect(absent, shortfall, "candidates", 4)
-	expect(absent, shortfall, "ratio", 400.0)
-	expect(absent, map[string]any{"part": "start_spacing"}, "pod", pod1)
-	expect(absent, map[string]any{"part": "start_spacing"}, "minute", at(-30*time.Hour).Format("2006-01-02 15:04:05+00"))
-	if n := len(find2(results[absent], "start_spacing")); n != 1 {
-		wrong = append(wrong, fmt.Sprintf("%s: %d start_spacing rows, want 1", absent, n))
+	// Role claims: ses_v's held role shows it alive at minutes 4 to 7 (a candidate from 8) and
+	// ses_h's claim at 7 to 9, neither a candidate then; ses_d's claim is a candidate's.
+	expect(absent, map[string]any{"part": "role_claims"}, "candidates_72h", 2)
+	expect(absent, map[string]any{"part": "role_claims"}, "recent", 2)
+	expect(absent, map[string]any{"part": "inputs", "pod": "role_claims"}, "candidates_72h", 3)
+	// S is pod 3's start at minutes 8 and 9 and pod 0's, 25 hours later, before them.
+	expect(absent, map[string]any{"part": "start_spacing", "pod": pod3}, "minute", at(-60*time.Hour).Format("2006-01-02 15:04:05+00"))
+	expect(absent, map[string]any{"part": "start_spacing", "pod": pod0}, "minute", at(-35*time.Hour).Format("2006-01-02 15:04:05+00"))
+	expect(absent, map[string]any{"part": "start_spacing", "pod": pod0}, "ratio", 90000.0)
+	if n := len(find2(results[absent], "start_spacing")); n != 2 {
+		wrong = append(wrong, fmt.Sprintf("%s: %d start_spacing rows, want 2", absent, n))
 	}
 	expect(absent, map[string]any{"part": "pod", "pod": pod1}, "minute", at(-30*time.Hour).Format("2006-01-02 15:04:05+00"))
 	expect(absent, map[string]any{"part": "pod", "pod": pod2}, "minute", at(-time.Hour).Format("2006-01-02 15:04:05+00"))
-	expect(absent, map[string]any{"part": "pod", "pod": pod3}, "minute", at(-2*time.Hour).Format("2006-01-02 15:04:05+00"))
-	expect(absent, map[string]any{"part": "oldest_pod"}, "pod", pod1)
+	expect(absent, map[string]any{"part": "pod", "pod": pod3}, "minute", at(-60*time.Hour).Format("2006-01-02 15:04:05+00"))
+	expect(absent, map[string]any{"part": "oldest_pod"}, "pod", pod3)
 	expect(absent, map[string]any{"part": "oldest_pod"}, "note", "every pod started inside the 30 days the log keeps")
 
-	expect(registrations, map[string]any{"part": "registrations"}, "full_lines", 7)
-	expect(registrations, map[string]any{"part": "registrations"}, "per_second", 7.0/259200)
+	expect(registrations, map[string]any{"part": "registrations"}, "full_lines", 10)
+	expect(registrations, map[string]any{"part": "registrations"}, "per_second", 10.0/259200)
 	return wrong
 }
 
@@ -356,12 +388,18 @@ func TestThePastDayQueriesAnswerTheHandKnownNumbers(t *testing.T) {
 		edit     [2]string
 	}{
 		{name: "a filter built without the listener's code", filterOf: rawTopics},
-		{name: "a candidacy that no reaper line ends", filterOf: listenerFilter, file: "pastday_fanout.sql",
-			edit: [2]string{" AND (e.reap_ts IS NULL OR e.reap_ts > e.time)", ""}},
-		{name: "a candidacy that S does not bound", filterOf: listenerFilter, file: "pastday_fanout.sql",
-			edit: [2]string{"e.mark_ts >= coalesce(b.since, TIMESTAMPTZ '-infinity') AND ", ""}},
+		{name: "a window of 61 clock minutes, not widened over minutes no pod ran in", filterOf: listenerFilter, file: "pastday_fanout.sql",
+			edit: [2]string{"rm.idx > i.k - 61 AND rm.idx <= i.k", "rm.minute > i.minute - INTERVAL 61 MINUTE AND rm.minute <= i.minute"}},
+		{name: "a kept record that S bounds", filterOf: listenerFilter, file: "pastday_fanout.sql",
+			edit: [2]string{" OR (e.kept_ts IS NOT NULL AND e.kept_ts < coalesce(e.next_ts, TIMESTAMPTZ 'infinity'))", ""}},
+		{name: "S over pods that wrote no subscribe or refusal line", filterOf: listenerFilter, file: "pastday_fanout.sql",
+			edit: [2]string{" AND p.first_mark < i.minute + INTERVAL 1 MINUTE", ""}},
 		{name: "A over every minute, the masked ones among them", filterOf: listenerFilter, file: "pastday_absent.sql",
 			edit: [2]string{"WHERE NOT masked", "WHERE true"}},
+		{name: "a proven window of 300 seconds, not the live window less the line's lag", filterOf: listenerFilter, file: "pastday_absent.sql",
+			edit: [2]string{"k.ts > m.minute - proven", "k.ts > m.minute - INTERVAL 300 SECOND"}},
+		{name: "role claims of candidates counted", filterOf: listenerFilter, file: "pastday_absent.sql",
+			edit: [2]string{"    ANTI JOIN candidate_minutes cm ON cm.minute = m.minute AND cm.session_id = c.session_id\n", ""}},
 	} {
 		t.Run("control: "+control.name, func(t *testing.T) {
 			var edits map[string][2]string
@@ -374,5 +412,34 @@ func TestThePastDayQueriesAnswerTheHandKnownNumbers(t *testing.T) {
 			}
 			t.Logf("the control fails the known answers at:\n%s", strings.Join(wrong, "\n"))
 		})
+	}
+}
+
+// The proven window is the live window the listener's start lines before the day's end name,
+// less 4.75 s; start lines that name none, or several, stop the run unless -live-window names one.
+func TestTheProvenWindowIsTheStartLinesLiveWindowLessTheLag(t *testing.T) {
+	variables := func(liveWindow time.Duration, windows ...string) (map[string]string, error) {
+		logs := t.TempDir()
+		var lines []any
+		for i, window := range windows {
+			lines = append(lines, map[string]any{"timestamp": at(-time.Duration(i+1) * time.Hour), "pod": pod1, "live_window": window})
+		}
+		lines = append(lines, map[string]any{"timestamp": dayEnd, "pod": pod2, "live_window": "9m0s"})
+		writeLines(t, filepath.Join(logs, "lifetime-2026-12-23T00-00-00Z.jsonl"), lines...)
+		run := queryRun{stream: t.TempDir(), logs: logs, gauge: t.TempDir(), prepared: t.TempDir(), from: dayStart, to: dayEnd, liveWindow: liveWindow}
+		return run.variables(t.TempDir(), io.Discard)
+	}
+	got, err := variables(0, "5m0s", "5m0s")
+	if err != nil || got["live_window"] != "300" || got["proven_window"] != "295.25" {
+		t.Errorf("start lines of 5m0s give live_window %q and proven_window %q (%v), want 300 and 295.25", got["live_window"], got["proven_window"], err)
+	}
+	if _, err := variables(0, "5m0s", "4m0s"); err == nil || !strings.Contains(err.Error(), "-live-window") {
+		t.Errorf("start lines of two live windows gave %v, want an error naming -live-window", err)
+	}
+	if _, err := variables(0); err == nil || !strings.Contains(err.Error(), "-live-window") {
+		t.Errorf("no start line before the day's end gave %v, want an error naming -live-window", err)
+	}
+	if got, err := variables(2*time.Minute, "5m0s", "4m0s"); err != nil || got["proven_window"] != "115.25" {
+		t.Errorf("-live-window 2m0s gives proven_window %q (%v), want 115.25", got["proven_window"], err)
 	}
 }

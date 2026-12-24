@@ -38,6 +38,8 @@ const (
   "resource":{"labels":{"namespace_name":"ns-a","container_name":"listener-a","pod_name":"listener-a-7d9-x1"}},"timestamp":"2026-12-01T00:30:00Z"}`
 	lifetimeEntry = `{"jsonPayload":{"msg":"session record lifetime resolved; a session record is dropped this long after its last write","lifetime":"secret-lifetime","ttl":"2h0m0s","live_window":"5m0s","gone_horizon":"1h0m0s","reap_interval":"1m0s"},
   "resource":{"labels":{"namespace_name":"ns-b","container_name":"listener-b","pod_name":"listener-b-5c4-y2"}},"timestamp":"2026-12-01T00:00:05Z"}`
+	roleClaimEntry = `{"jsonPayload":{"msg":"listener role taken from a live predecessor because one side carries no client instance id","role":"secret-role","session_id":"ses_c","previous_session_id":"ses_secret"},
+  "resource":{"labels":{"namespace_name":"ns-a","container_name":"listener-a","pod_name":"listener-a-7d9-x1"}},"timestamp":"2026-12-01T00:40:00Z"}`
 )
 
 // loggingCall is one entries.list call the fake Logging took: when the client sent it, its
@@ -145,11 +147,12 @@ func page(next string, entries ...string) string {
 }
 
 // The logs command reads each kind of line one span at a time through entries.list, over the
-// listener's containers named by namespace and container, asks for the fields it keeps alone,
-// follows each page, calls a page Logging refused with 429 again, keeps at least the page pace
-// between calls, keeps of each entry its time, namespace, pod and container, the session of a
-// session line and the topics of a subscribe or unsubscribe line, and on a second run reads no
-// span whose file is written.
+// listener's containers named by namespace and container, asks for each entry's time, resource
+// labels and payload alone (the API refuses a path to one key inside them), follows each page,
+// calls a page Logging refused with 429 again, keeps at least the page pace between calls, keeps
+// of each entry its time, namespace, pod and container, the session of a session line, the topics
+// of a subscribe or unsubscribe line and the settings of a start line, and on a second run reads
+// no span whose file is written.
 func TestTheLogReadKeepsTheAgreedFieldsOfEachSpan(t *testing.T) {
 	refused := false
 	rig := newLoggingRig(t, func(call loggingCall) (int, string) {
@@ -168,6 +171,8 @@ func TestTheLogReadKeepsTheAgreedFieldsOfEachSpan(t *testing.T) {
 			return http.StatusOK, page("", unsubscribeEntry)
 		case strings.Contains(call.body.Filter, `jsonPayload.msg="session record lifetime resolved; a session record is dropped this long after its last write"`):
 			return http.StatusOK, page("", lifetimeEntry)
+		case strings.Contains(call.body.Filter, `jsonPayload.msg="listener role taken from a live predecessor because one side carries no client instance id"`):
+			return http.StatusOK, page("", roleClaimEntry)
 		}
 		return http.StatusOK, "{}"
 	})
@@ -183,6 +188,8 @@ func TestTheLogReadKeepsTheAgreedFieldsOfEachSpan(t *testing.T) {
 		"unsubscribe-2026-12-01T00-00-00Z.jsonl": `{"timestamp":"2026-12-01T00:30:00Z","namespace":"ns-a","pod":"listener-a-7d9-x1","container":"listener-a","session_id":"ses_a","topics":["notifications.github.acme.widgets.>"]}
 `,
 		"lifetime-2026-12-01T00-00-00Z.jsonl": `{"timestamp":"2026-12-01T00:00:05Z","namespace":"ns-b","pod":"listener-b-5c4-y2","container":"listener-b","live_window":"5m0s","gone_horizon":"1h0m0s","reap_interval":"1m0s"}
+`,
+		"role-claims-2026-12-01T00-00-00Z.jsonl": `{"timestamp":"2026-12-01T00:40:00Z","namespace":"ns-a","pod":"listener-a-7d9-x1","container":"listener-a","session_id":"ses_c"}
 `,
 		"reaped-2026-12-01T01-00-00Z.jsonl": "",
 	} {
@@ -210,7 +217,8 @@ func TestTheLogReadKeepsTheAgreedFieldsOfEachSpan(t *testing.T) {
 		t.Fatalf("entries.list was called %d times, want each read's two spans, the subscribe span's second page and its refused first page again", len(calls))
 	}
 	for i, call := range calls {
-		if call.token != "token-1" || call.fields != entryFields || !slices.Equal(call.body.ResourceNames, []string{"projects/example-project"}) ||
+		if call.token != "token-1" || call.fields != "nextPageToken,entries(timestamp,resource/labels,jsonPayload)" ||
+			!slices.Equal(call.body.ResourceNames, []string{"projects/example-project"}) ||
 			call.body.OrderBy != "timestamp asc" || call.body.PageSize != 1000 {
 			t.Errorf("call %d took token %q, fields %q and body %+v", i, call.token, call.fields, call.body)
 		}
@@ -297,18 +305,28 @@ func TestARefusedCallWaitsItsRetryAfter(t *testing.T) {
 	}
 }
 
-// A filter's `=` on jsonPayload.msg matches the whole message, so each read names its line's
-// message whole, as the listener writes it.
+// A filter's `=` on jsonPayload.msg matches the whole message, so each read names its lines'
+// messages whole, as the listener writes them, and the role-send read only a send forwarded to
+// the holder.
 func TestEachLogReadFiltersOnItsWholeMessage(t *testing.T) {
-	want := map[string]string{
-		"subscribe":         "listener subscribe",
-		"unsubscribe":       "listener unsubscribe",
-		"reaped":            "session reaper deleted the record of a session that reached the gone horizon with no clean stop",
-		"refused-principal": "listener known-session record not written; the record may name another principal",
-		"refused-store":     "listener known-session record not written; the registration is refused with the store's answer",
-		"lifetime":          "session record lifetime resolved; a session record is dropped this long after its last write",
-		"kept":              "session reaper kept a record it could not delete",
-		"relay-gone":        "session relay stopped; the session has no record, so nothing relays it; the messages it held stand on the session's consumer, which delivers them when the session registers again, and nobody is delivered them where a stop or a reap deleted that consumer with the record",
+	want := map[string][]string{
+		"subscribe":         {"listener subscribe"},
+		"unsubscribe":       {"listener unsubscribe"},
+		"reaped":            {"session reaper deleted the record of a session that reached the gone horizon with no clean stop"},
+		"refused-principal": {"listener known-session record not written; the record may name another principal"},
+		"refused-store":     {"listener known-session record not written; the registration is refused with the store's answer"},
+		"lifetime":          {"session record lifetime resolved; a session record is dropped this long after its last write"},
+		"kept":              {"session reaper kept a record it could not delete"},
+		"relay-gone":        {"session relay stopped; the session has no record, so nothing relays it; the messages it held stand on the session's consumer, which delivers them when the session registers again, and nobody is delivered them where a stop or a reap deleted that consumer with the record"},
+		"role-send":         {"listener publish role send"},
+		"role-claims": {
+			"listener role claim refused: the grant guard cannot vouch that the process holding the role under this session id stopped renewing it",
+			"listener role taken from a live predecessor because one side carries no client instance id",
+			"listener role claim refused: the role is held under this session id by another process",
+			"listener role claim landed, but the handover of the session it replaces was not judged or its record did not store; the claim is answered 503 so its client claims again",
+			"listener role claim refused: the takeover record of the claim did not store, so the role stays with its holder",
+			"listener role claim hands over no message of the session it replaces: the rule that holds a handover to one principal refused it, for the reason logged",
+		},
 	}
 	if len(logReads) != len(want) {
 		t.Fatalf("the logs command makes %d reads, want %d", len(logReads), len(want))
@@ -316,9 +334,17 @@ func TestEachLogReadFiltersOnItsWholeMessage(t *testing.T) {
 	cfg := logCopy{project: "example-project", containers: []container{{"ns", "listener"}}}
 	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for _, read := range logReads {
-		if filter := cfg.filter(read, day, day.Add(time.Hour)); !strings.Contains(filter, `jsonPayload.msg="`+want[read.name]+`" AND`) {
-			t.Errorf("the %s read's filter %q names no whole message %q", read.name, filter, want[read.name])
+		filter := cfg.filter(read, day, day.Add(time.Hour))
+		quoted := make([]string, len(want[read.name]))
+		for i, msg := range want[read.name] {
+			quoted[i] = `jsonPayload.msg="` + msg + `"`
 		}
+		if !strings.Contains(filter, " AND ("+strings.Join(quoted, " OR ")+") AND ") {
+			t.Errorf("the %s read's filter %q names not exactly the whole messages %q", read.name, filter, want[read.name])
+		}
+	}
+	if filter := cfg.filter(logReads[slices.IndexFunc(logReads, func(r logRead) bool { return r.name == "role-send" })], day, day.Add(time.Hour)); !strings.Contains(filter, `) AND jsonPayload.delivery_status="delivered" AND timestamp>=`) {
+		t.Errorf("the role-send read's filter %q keeps sends that were not forwarded to the holder", filter)
 	}
 }
 

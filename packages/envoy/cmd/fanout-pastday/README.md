@@ -54,17 +54,19 @@ The day's messages are deleted from the stream 72 hours after they were stored, 
 ```
 
 `-containers` names each listener workload that serves the shared session registry by its namespace and container, since a container elsewhere (a test's) writes the same lines.
-The read calls Cloud Logging's `entries:list` REST method on their standard error, one span of `-split` (1 hour) of each read at a time, from `-from` (2026-11-24T00:00:00Z) to `-to` (2026-12-24T00:05:00Z); `relay-gone` reads the day alone, `-day-from` to `-day-to`.
-Each call asks for 1,000 entries, oldest first, and for a partial response of the fields the read keeps and the message, so each page stays small.
+The read calls Cloud Logging's `entries:list` REST method on their standard error, one span of `-split` (1 hour) of each read at a time, from `-from` (2026-11-24T00:00:00Z) to `-to` (2026-12-24T00:05:00Z); `relay-gone`, `role-send` and `role-claims` read the day alone, `-day-from` to `-day-to`.
+Each call asks for 1,000 entries, oldest first, and for a partial response of each entry's time, resource labels and payload: the API selects no single key inside a map or a payload, so the read drops the rest itself.
 
-Each read names its line's whole message, since a filter's `=` on `jsonPayload.msg` matches the whole of it:
+Each read names its lines' whole messages, since a filter's `=` on `jsonPayload.msg` matches the whole of it:
 
 - `subscribe`: `listener subscribe`, a registration answered 200 on its full path; an unchanged heartbeat writes its line at DEBUG, which the log does not keep;
 - `unsubscribe`: `listener unsubscribe`, written before the topics it names are removed;
 - `reaped`: `session reaper deleted the record of a session that reached the gone horizon with no clean stop`, and `kept`: `session reaper kept a record it could not delete`;
 - `refused-principal` and `refused-store`: the two refusals the registration route logs after it stored the session's record, `listener known-session record not written; the record may name another principal` and `listener known-session record not written; the registration is refused with the store's answer`;
 - `lifetime`: `session record lifetime resolved; a session record is dropped this long after its last write`, which a listener process writes at its start, so it dates each pod and names its `live_window`, `gone_horizon` and `reap_interval`;
-- `relay-gone`: the relay's stop of a session that has no record.
+- `relay-gone`: the relay's stop of a session that has no record;
+- `role-send`: `listener publish role send` with `delivery_status` `delivered`, a role message forwarded to the session that holds the role;
+- `role-claims`: the six role-claim lines that name the claimant, `listener role claim refused: the grant guard cannot vouch that the process holding the role under this session id stopped renewing it`, `listener role taken from a live predecessor because one side carries no client instance id`, `listener role claim refused: the role is held under this session id by another process`, `listener role claim landed, but the handover of the session it replaces was not judged or its record did not store; the claim is answered 503 so its client claims again`, `listener role claim refused: the takeover record of the claim did not store, so the role stays with its holder` and `listener role claim hands over no message of the session it replaces: the rule that holds a handover to one principal refused it, for the reason logged`; a claim or renewal answered 200 writes no line.
 
 Each keeps an entry's `timestamp`, `namespace`, `pod` and `container`, the `session_id` of a session line, the topics of a subscribe or unsubscribe line and the settings of a lifetime line, in `<read>-<span start>.jsonl`.
 A span whose file exists is read already, so a read started again goes on from the first span it lacks.
@@ -79,7 +81,7 @@ The token is `gcloud auth print-access-token`'s, printed again once it is `-toke
 <bin>/fanout-pastday gauge -project <project> -namespaces <namespace>,... -out <gauge>
 ```
 
-The read asks Cloud Monitoring's `timeSeries.list` for the raw points of `prometheus.googleapis.com/<gauge>/gauge` for each of `-gauges` (`envoy_active_sessions`, `envoy_active_interests`) in `-namespaces`, from `-from` (2026-12-20T00:00:00Z) to `-to` (2026-12-24T00:00:00Z), with `gcloud auth print-access-token`'s token.
+The read asks Cloud Monitoring's `timeSeries.list` for the raw points of `prometheus.googleapis.com/<gauge>/gauge` for each of `-gauges` (`envoy_active_sessions`) in `-namespaces`, from `-from` (2026-12-19T22:59:00Z: the day's 72 hours and the S window before them) to `-to` (2026-12-24T00:00:00Z), with `gcloud auth print-access-token`'s token.
 It keeps each point's gauge, time, value, namespace and pod (the series' `pod` label, or its instance without the port), in `gauge-<gauge>-<day>.jsonl`; a file that exists is read already.
 
 ## The entries read
@@ -96,12 +98,14 @@ It keeps each pod's lines in each minute, the 60 seconds that end at the point's
 
 ```sh
 <bin>/fanout-pastday prepare -stream <stream> -logs <logs> -out <prepared>
-<bin>/fanout-pastday query -stream <stream> -logs <logs> -gauge <gauge> -prepared <prepared> -duckdb <duckdb>
+<bin>/fanout-pastday query -stream <stream> -logs <logs> -gauge <gauge> -prepared <prepared> -duckdb <duckdb> [-live-window <duration>]
 ```
 
 `prepare` gives each session its topics, the union of all its subscribe lines in the log read (`store.Merge`), which an unsubscribe does not narrow, and a session with a refusal line and no subscribe line the day's most recipient-heavy topic set.
 For each session that can be a candidate in the day, it builds the filter the listener builds (`bus.SessionTopicFilter`, then `bus.SessionConsumerReduction`), keeping each controller notice lane named, since no copy holds role claims, and matches it to each subject of the day's stream copy with nats-server's own subject list.
 It keeps each subscribe, refusal and reaper line from 72 hours before the day on, and each session's newest older ones, which the queries read candidacy from: a session is a candidate at a time when its newest subscribe or refusal line is at or after S, the earliest start of the pods then running, and no reaper line after it has come.
 
-`query` runs `docs/queries/pastday_fanout.sql` (κ_f and β_f), `pastday_absent.sql` (A and its diagnostic, the mask, the candidates against the live count, the shortfall, the spacing of the pod starts behind S, and the pods' starts) and `pastday_registrations.sql`, and prints, for each, its SQL, the files of each input, its rows (the `inputs` part counts each input's rows) and what it cannot see.
+`query` runs `docs/queries/pastday_fanout.sql` (κ_f and β_f), `pastday_absent.sql` (A and its diagnostic, the mask, the candidates against the live count, the share the proven window proves live, the role-claim shortfall, the relay's stops, the spacing of the pod starts behind S, and the pods' starts) and `pastday_registrations.sql`, and prints, for each, its SQL, its variables, among them each input's files, its rows (the `inputs` part counts each input's rows) and what it cannot see.
+A subscribe or refusal line proves its session live for `proven_window` seconds: the `live_window` the listener's start lines before the day's end name (5m0s on 2026-12-23), less 4.75 s, the most a line can lag its record's stamp (the registration's 3.5 s budget, the record's 1 s write and the bucket's 250 ms read).
+The run stops when those lines name no live window, or several; `-live-window` then names it.
 An input with no file is read as empty, which the run says on stderr.

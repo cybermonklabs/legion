@@ -1,16 +1,20 @@
 -- κ_f and β_f of one past day, from the stream copy and the listener's lines
 -- (cmd/fanout-pastday).
 --
--- Parameters: window_start and window_end, the day; stream, the stream copy; lines, subjects and
--- matches, what `fanout-pastday prepare` wrote; lifetime, the log read's start lines of the
+-- Parameters: window_start and window_end, the day; stream, the stream copy; lines, pods, subjects
+-- and matches, what `fanout-pastday prepare` wrote; lifetime, the log read's start lines of the
 -- listener pods; gauge and entries, the Cloud Monitoring reads, which show the minutes each pod
 -- ran.
--- S(t) is the earliest start, by its start line, of the listener pods that ran in the 300 seconds
--- before t, read at t's minute: a pod ran in a minute with a gauge point or an entry count, and
--- the minutes from five before t's minute through it are read. A pod with no start line in the
--- log read started before it, and a minute no pod ran in has no bound.
--- A session is a candidate at t when it has a subscribe or refusal line at or after S(t) and at
--- or before t, and no reaper line after its newest such line, up to t. Its topics are the union of
+-- S(t) is the earliest start, by its start line, of the listener pods that ran in the window
+-- before t and wrote a subscribe or refusal line at or before t (pods.jsonl), read at t's minute.
+-- A pod ran in a minute with a gauge point or an entry count. The window is the gone horizon plus
+-- one reap interval, 61 minutes, widened by each minute in it no pod ran in: the 61 minutes up to
+-- t's in which some pod ran. A pod with no start line in the log read started before it, and a
+-- minute with no such pod has no bound.
+-- A session is a candidate at t when it has a subscribe or refusal line at or before t and no
+-- reaper delete line after its newest such line, up to t, and that line is at or after S(t) or a
+-- kept line (the reaper kept a record it could not delete) follows it before its next one: a kept
+-- record stays a candidate until its delete line, whatever S is. Its topics are the union of
 -- all its subscribe lines in the log read, which an unsubscribe does not narrow; a session with a
 -- refusal line alone takes the day's most recipient-heavy topic set (epochs.jsonl). A candidate is
 -- a recipient of each message whose subject the filter the listener builds for those topics
@@ -80,10 +84,19 @@ reaps AS (
     SELECT ts, session_id FROM lines WHERE kind = 'reaped'
 ),
 
+kepts AS (
+    SELECT ts, session_id FROM lines WHERE kind = 'kept'
+),
+
 starts AS (
     SELECT pod, min(timestamp) AS started
     FROM read_json(getvariable('lifetime'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', pod: 'VARCHAR'})
     GROUP BY pod
+),
+
+pods AS (
+    SELECT pod, first_mark
+    FROM read_json(getvariable('pods'), format = 'newline_delimited', columns = {pod: 'VARCHAR', first_mark: 'TIMESTAMPTZ'})
 ),
 
 running AS (
@@ -95,12 +108,24 @@ running AS (
     WHERE lines > 0
 ),
 
-bound AS (
-    SELECT m.minute, min(coalesce(s.started, TIMESTAMPTZ '-infinity')) AS since
+run_minutes AS (
+    SELECT minute, row_number() OVER (ORDER BY minute) AS idx FROM (SELECT DISTINCT minute FROM running)
+),
+
+indexed AS (
+    SELECT m.minute, r.idx AS k
     FROM (SELECT DISTINCT minute FROM messages) m
-    JOIN running r ON r.minute >= m.minute - INTERVAL 300 SECOND AND r.minute <= m.minute
-    LEFT JOIN starts s USING (pod)
-    GROUP BY m.minute
+    ASOF JOIN run_minutes r ON r.minute <= m.minute
+),
+
+bound AS (
+    SELECT i.minute, min(coalesce(s.started, TIMESTAMPTZ '-infinity')) AS since
+    FROM indexed i
+    JOIN run_minutes rm ON rm.idx > i.k - 61 AND rm.idx <= i.k
+    JOIN running r ON r.minute = rm.minute
+    JOIN pods p ON p.pod = r.pod AND p.first_mark < i.minute + INTERVAL 1 MINUTE
+    LEFT JOIN starts s ON s.pod = r.pod
+    GROUP BY i.minute
 ),
 
 matches AS (
@@ -130,11 +155,24 @@ ended AS (
     ASOF LEFT JOIN reaps r ON r.session_id = n.session_id AND r.ts > n.mark_ts
 ),
 
+followed AS (
+    SELECT e.*, k.ts AS next_ts
+    FROM ended e
+    ASOF LEFT JOIN marks k ON k.session_id = e.session_id AND k.ts > e.mark_ts
+),
+
+kept AS (
+    SELECT f.*, k.ts AS kept_ts
+    FROM followed f
+    ASOF LEFT JOIN kepts k ON k.session_id = f.session_id AND k.ts > f.mark_ts
+),
+
 recipients AS (
     SELECT DISTINCT e.seq, e.session_id, e.lane_only
-    FROM ended e
+    FROM kept e
     LEFT JOIN bound b USING (minute)
-    WHERE e.mark_ts >= coalesce(b.since, TIMESTAMPTZ '-infinity') AND (e.reap_ts IS NULL OR e.reap_ts > e.time)
+    WHERE (e.reap_ts IS NULL OR e.reap_ts > e.time)
+        AND (e.mark_ts >= coalesce(b.since, TIMESTAMPTZ '-infinity') OR (e.kept_ts IS NOT NULL AND e.kept_ts < coalesce(e.next_ts, TIMESTAMPTZ 'infinity')))
 ),
 
 per_message AS (

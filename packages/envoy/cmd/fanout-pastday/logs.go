@@ -18,31 +18,44 @@ import (
 	"time"
 )
 
-// logRead is one read the logs command makes: the listener's lines of one message, and the file
+// logRead is one read the logs command makes: the listener's lines of its messages, and the file
 // prefix it writes under.
 type logRead struct {
 	name string
-	msg  string
+	msgs []string
+	// where is one more condition of the filter, or none.
+	where string
 	// day reads the measured day (-day-from, -day-to) in place of the whole log read.
 	day bool
 }
 
-// logReads are the reads, each by the whole message, which a filter's `=` matches: a registration
+// logReads are the reads, each by whole messages, which a filter's `=` matches: a registration
 // the listener answered 200 on its full path (an unchanged heartbeat's line is at DEBUG, below
 // what the log keeps), a session's removal of topics, the reaper's delete of a session that
 // reached the gone horizon without a clean stop and its keep of a record it could not delete, the
 // two refusals answerRegistration logs after registerSession stored the session's record, the line
 // a listener process writes once at its start, which dates each pod, and, over the day, the
-// relay's stop of a session that has no record.
+// relay's stop of a session that has no record, and the lines that show a session holding or
+// claiming a role: a role send forwarded to its holder, and every role-claim line that names the
+// claimant (a claim or renewal answered 200 writes none).
 var logReads = []logRead{
-	{name: "subscribe", msg: "listener subscribe"},
-	{name: "unsubscribe", msg: "listener unsubscribe"},
-	{name: "reaped", msg: "session reaper deleted the record of a session that reached the gone horizon with no clean stop"},
-	{name: "kept", msg: "session reaper kept a record it could not delete"},
-	{name: "refused-principal", msg: "listener known-session record not written; the record may name another principal"},
-	{name: "refused-store", msg: "listener known-session record not written; the registration is refused with the store's answer"},
-	{name: "lifetime", msg: "session record lifetime resolved; a session record is dropped this long after its last write"},
-	{name: "relay-gone", day: true, msg: "session relay stopped; the session has no record, so nothing relays it; the messages it held stand on the session's consumer, which delivers them when the session registers again, and nobody is delivered them where a stop or a reap deleted that consumer with the record"},
+	{name: "subscribe", msgs: []string{"listener subscribe"}},
+	{name: "unsubscribe", msgs: []string{"listener unsubscribe"}},
+	{name: "reaped", msgs: []string{"session reaper deleted the record of a session that reached the gone horizon with no clean stop"}},
+	{name: "kept", msgs: []string{"session reaper kept a record it could not delete"}},
+	{name: "refused-principal", msgs: []string{"listener known-session record not written; the record may name another principal"}},
+	{name: "refused-store", msgs: []string{"listener known-session record not written; the registration is refused with the store's answer"}},
+	{name: "lifetime", msgs: []string{"session record lifetime resolved; a session record is dropped this long after its last write"}},
+	{name: "relay-gone", day: true, msgs: []string{"session relay stopped; the session has no record, so nothing relays it; the messages it held stand on the session's consumer, which delivers them when the session registers again, and nobody is delivered them where a stop or a reap deleted that consumer with the record"}},
+	{name: "role-send", day: true, msgs: []string{"listener publish role send"}, where: `jsonPayload.delivery_status="delivered"`},
+	{name: "role-claims", day: true, msgs: []string{
+		"listener role claim refused: the grant guard cannot vouch that the process holding the role under this session id stopped renewing it",
+		"listener role taken from a live predecessor because one side carries no client instance id",
+		"listener role claim refused: the role is held under this session id by another process",
+		"listener role claim landed, but the handover of the session it replaces was not judged or its record did not store; the claim is answered 503 so its client claims again",
+		"listener role claim refused: the takeover record of the claim did not store, so the role stays with its holder",
+		"listener role claim hands over no message of the session it replaces: the rule that holds a handover to one principal refused it, for the reason logged",
+	}},
 }
 
 // logRow is the whole of what the read keeps of one entry. Topics is kept for a subscribe line and
@@ -61,11 +74,10 @@ type logRow struct {
 	ReapInterval json.RawMessage `json:"reap_interval,omitempty"`
 }
 
-// entryFields is the partial response entries.list is asked for: the fields logRow keeps and the
-// message, which the read checks against the filter's, and no other, so each page stays small.
-const entryFields = "nextPageToken,entries(timestamp,resource/labels/namespace_name,resource/labels/pod_name," +
-	"resource/labels/container_name,jsonPayload/session_id,jsonPayload/topics,jsonPayload/msg," +
-	"jsonPayload/live_window,jsonPayload/gone_horizon,jsonPayload/reap_interval)"
+// entryFields is the partial response entries.list is asked for: the entry's time, resource labels
+// and payload. The API selects no single key of a map or a struct payload (it refuses
+// resource/labels/pod_name), so the read keeps logRow's fields from these whole.
+const entryFields = "nextPageToken,entries(timestamp,resource/labels,jsonPayload)"
 
 // container is one listener workload's namespace and container, which the filters name: a
 // container elsewhere can write the same lines.
@@ -100,7 +112,7 @@ func runLogs(ctx context.Context, args []string, stderr io.Writer) int {
 	flags.StringVar(&cfg.project, "project", "", "the project whose logs hold the listener's lines (required)")
 	flags.StringVar(&cfg.out, "out", "", "the directory the files go in (required)")
 	flags.StringVar(&containers, "containers", "", "the listener workloads' containers, each <namespace>/<container>, comma-separated (required)")
-	flags.StringVar(&reads, "reads", "subscribe,unsubscribe,reaped,kept,refused-principal,refused-store,lifetime,relay-gone", "the reads to make, comma-separated")
+	flags.StringVar(&reads, "reads", "subscribe,unsubscribe,reaped,kept,refused-principal,refused-store,lifetime,relay-gone,role-send,role-claims", "the reads to make, comma-separated")
 	flags.StringVar(&cfg.credentialFile, "credential-file", "", "a credential file gcloud uses in place of its active account")
 	flags.StringVar(&cfg.gcloud, "gcloud", "gcloud", "the gcloud program, which prints the access token")
 	flags.StringVar(&cfg.root, "logging-url", "https://logging.googleapis.com", "the Cloud Logging API's root")
@@ -170,20 +182,29 @@ func runLogs(ctx context.Context, args []string, stderr io.Writer) int {
 }
 
 // filter is the Logging filter of read over [from, to): standard error of the listener's
-// containers, each named by its namespace and container, and the lines of read's message.
+// containers, each named by its namespace and container, and the lines of read's messages.
 func (cfg logCopy) filter(read logRead, from, to time.Time) string {
 	workloads := make([]string, len(cfg.containers))
 	for i, c := range cfg.containers {
 		workloads[i] = fmt.Sprintf("(resource.labels.namespace_name=%q AND resource.labels.container_name=%q)", c.namespace, c.name)
 	}
-	return strings.Join([]string{
+	msgs := make([]string, len(read.msgs))
+	for i, msg := range read.msgs {
+		msgs[i] = fmt.Sprintf("jsonPayload.msg=%q", msg)
+	}
+	parts := []string{
 		`resource.type="k8s_container"`,
 		fmt.Sprintf("logName=%q", "projects/"+cfg.project+"/logs/stderr"),
 		"(" + strings.Join(workloads, " OR ") + ")",
-		fmt.Sprintf("jsonPayload.msg=%q", read.msg),
+		"(" + strings.Join(msgs, " OR ") + ")",
+	}
+	if read.where != "" {
+		parts = append(parts, read.where)
+	}
+	return strings.Join(append(parts,
 		fmt.Sprintf("timestamp>=%q", from.UTC().Format(time.RFC3339)),
 		fmt.Sprintf("timestamp<%q", to.UTC().Format(time.RFC3339)),
-	}, " AND ")
+	), " AND ")
 }
 
 // entriesRequest is the body of one entries.list call.
@@ -320,8 +341,8 @@ func (r *entriesReader) span(ctx context.Context, read logRead, from, to time.Ti
 			return nil, 0, 0, fmt.Errorf("entries.list answered no JSON page: %w", err)
 		}
 		for _, entry := range page.Entries {
-			if entry.JSONPayload.Msg != read.msg {
-				return nil, 0, 0, fmt.Errorf("entries.list answered a line of the message %q, not the filter's", entry.JSONPayload.Msg)
+			if !slices.Contains(read.msgs, entry.JSONPayload.Msg) {
+				return nil, 0, 0, fmt.Errorf("entries.list answered a line of the message %q, none of the filter's", entry.JSONPayload.Msg)
 			}
 			if err := appendLine(&data, projectEntry(entry, read)); err != nil {
 				return nil, 0, 0, err
