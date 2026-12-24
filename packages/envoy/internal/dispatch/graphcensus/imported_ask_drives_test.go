@@ -490,32 +490,33 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 	}); err != nil || emptied != nil {
 		t.Fatalf("empty the question of %s in alice's browser: send %v, edit %v", block, err, emptied)
 	}
-	asked, ended := false, false
-	testwait.Until(t, "the room of "+document+" to hold alice's edit", func() (string, bool) {
+	ctx := testwait.Context(t)
+	what := "the room of " + document + " to hold alice's edit"
+	for {
 		select {
 		case answer := <-peer.Answers:
 			if roomHolds(answer) {
-				return "the room's last answer holds the edit", true
+				return
 			}
-			asked = false
-		default:
-		}
-		select {
 		case <-peer.Ended:
-			ended = true
-			return "alice's browser let go", true
+			t.Fatalf("alice's browser was let go before the room of %s held her edit", document)
 		default:
 		}
-		if asked {
-			return "no answer yet to the last ask for the room's document", false
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("waiting for %s: %v", what, err)
 		}
 		if err := peer.AskForDocument(); err != nil {
 			t.Fatalf("ask the room of %s for its document: %v", document, err)
 		}
-		asked = true
-		return "asked for the room's document; its answers so far do not hold the edit", false
-	})
-	if ended {
-		t.Fatalf("alice's browser was let go before the room of %s held her edit", document)
+		select {
+		case answer := <-peer.Answers:
+			if roomHolds(answer) {
+				return
+			}
+		case <-peer.Ended:
+			t.Fatalf("alice's browser was let go before the room of %s held her edit", document)
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s: %v", what, ctx.Err())
+		}
 	}
 }
