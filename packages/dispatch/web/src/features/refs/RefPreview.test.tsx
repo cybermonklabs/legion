@@ -1094,7 +1094,9 @@ test.each([
       });
       const card = screen.getByRole("tooltip");
       await waitFor(() => expect(card).toHaveTextContent("Design.md"));
-      expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-p1@v2");
+      expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-p1@v2", {
+        view: "node",
+      });
       expect(card).toHaveTextContent("CORE-1 · Design.md");
       expect(card).toHaveTextContent("Version 2");
       expect(card).toHaveTextContent(standing);
@@ -1150,7 +1152,7 @@ test("an unpinned block's card shows its current text, and a block that cannot b
       screen.getByRole("link", { name: "the deleted block" }).focus();
     });
     await waitFor(() =>
-      expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-gone")
+      expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-gone", { view: "node" })
     );
     await act(async () => {});
     expect(screen.getByRole("tooltip").textContent).toBe("CORE-1 spec block");
@@ -1341,7 +1343,9 @@ test("a comment or message block's card names its item and author, a comment's p
     });
     const card = screen.getByRole("tooltip");
     await waitFor(() => expect(card).toHaveTextContent("Beta, as first written."));
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${comment}#b-b2@v1`);
+    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${comment}#b-b2@v1`, {
+      view: "node",
+    });
     expect(card).toHaveTextContent("CORE-1 · Comment · alice");
     expect(card).toHaveTextContent("Revision 1");
     expect(card).toHaveTextContent("Changed in revision 2");
@@ -1370,7 +1374,8 @@ test("a comment or message block's card names its item and author, a comment's p
     });
     await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Comment · alice"));
     expect(getReferences).toHaveBeenCalledWith(
-      `dispatch://CORE/artifact/plan-md/comment/${comment}#b-b2`
+      `dispatch://CORE/artifact/plan-md/comment/${comment}#b-b2`,
+      { view: "node" }
     );
     expect(getComment).not.toHaveBeenCalled();
     expect(getMessage).not.toHaveBeenCalled();
@@ -1436,7 +1441,9 @@ test("an ask part's card names the ask and its author, its pin a revision, and t
     });
     const card = screen.getByRole("tooltip");
     await waitFor(() => expect(card).toHaveTextContent("Tuesday — Ship once the review lands."));
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/ask/${ask}#b-b3@v1`);
+    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/ask/${ask}#b-b3@v1`, {
+      view: "node",
+    });
     expect(card).toHaveTextContent("CORE-1 · Ask · alice");
     expect(card).toHaveTextContent("Revision 1");
     expect(card).toHaveTextContent("Changed in revision 2");

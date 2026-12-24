@@ -351,6 +351,35 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	}
 }
 
+func stepGuidanceAfterMarker(t *testing.T, role claim.Role, at phase.Phase, sections int) string {
+	t.Helper()
+	const issue, task = "LEGION-208", "task-guidance-control"
+	sup, _ := newOutboxSupervisor(t, podUpdateProject, t.TempDir())
+	token := mustClaimToken(t, issue, role)
+	m := launchedClaimAs(t, sup, issue, issue, role, "ses-guidance-control", token)
+	registered, ok := sup.deps.Conns.Conn(token)
+	conn, fakeConn := registered.(*fake.Conn)
+	if !ok || !fakeConn {
+		t.Fatal("the task guidance control has no fake connection")
+	}
+	handleAll(t, m, supervise.RequestDeliver{Claim: token, Task: task, Phase: at,
+		Generation: 1, Entry: 1, PhaseAssignment: true, PhaseAssignmentEntry: 1})
+	return phasePromptGuidance(t, conn.Prompts(), task, sections)
+}
+
+func phasePromptGuidance(t *testing.T, prompts []fake.Prompt, task string, sections int) string {
+	t.Helper()
+	if len(prompts) != 1 {
+		t.Fatalf("the control task was sent %+v, want one prompt", prompts)
+	}
+	guidance, ok := strings.CutPrefix(prompts[0].Message, task)
+	if !ok || !strings.HasPrefix(guidance, "\n\n**") ||
+		strings.Count(guidance, "\n\n**") != sections || strings.Count(guidance, "\n") != 2*sections {
+		t.Fatalf("the control task was sent as %q, want %q followed by %d guidance sections", prompts[0].Message, task, sections)
+	}
+	return guidance
+}
+
 func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)

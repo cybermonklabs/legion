@@ -1079,22 +1079,30 @@ export function createLegionTool(deps: {
         "\n#### Pods\n\n" +
         "- `replace_pod (issue)`: Request replacement of a pod in your project as controller, or on an issue you own as architect. " +
         "Use this instead of deleting the Sandbox and risking unpushed work. " +
-        "Before requesting, read the issue and note `locator.sandbox.podUid`. Use `read_state` as controller or `read_record` as architect. Push work you can save. " +
+        "Before requesting, read the issue and note `locator.sandbox.podUid`. Give `issue` to `read_state` as controller or to `read_record` as architect. Push work you can save. " +
         "Legion asks affected roles to push and answer `ready_for_update`. " +
-        "The round can end early if all roles answer, no turn runs and their latest reports show no background work. " +
-        "Legion checks the workspace at the end of the round, even if some roles did not answer.\n" +
+        "The round can proceed early if every role it asks answers, no turn runs and activity reports since the last turns show no running background work. " +
+        "At the bound Legion stops waiting for these conditions. It still checks the workspace before replacement.\n" +
         "  - Use this response's `reasons`, even if `opened` is false and the round was already open. " +
-        "A failed read or work missing from origin normally keeps the pod. " +
+        "The round normally keeps the pod if the read fails or finds work that no branch or tag on origin holds. " +
         "If the reasons start with `[breaks the pod]`, an ordinary read can fail or find work and the round can still replace the pod. " +
         "A valid `confirm_pod_release` can also allow replacement when no reader can read the pod. Preserve work rather than relying on a failed read.\n" +
         "  - If a project pause stopped a role in the pod, replacement needs a clean read of every head on its disk. " +
         "Neither `[breaks the pod]` nor release confirmation bypasses that check. " +
         "An unused post-pause pod also needs a read of every head. If that read finds no reader, valid confirmation can permit release if no pause stop covers the pod. " +
-        "The all-head check can keep the pod without notifying a worker. A notice to the controller can instead name launches waiting for the round.\n" +
-        "  - Lift a suspension that you can lift, or ask the controller or operator to lift theirs. A suspension can hold the round beyond the deadline. " +
-        "Legion sends `update-stalled` to the issue's architect. The round may still be waiting. " +
-        "After it ends, read the full issue record again and compare the pod UID. " +
-        "An unchanged UID means Legion kept the pod. The request result alone does not prove replacement.\n" +
+        "If an all-head read keeps the pod and a launch waits for the round, Legion sends `update-stalled` to the issue's architect. " +
+        "The notice says the round ended without replacement.\n" +
+        "  - A suspension or an unready repository cache that the replacement needs can hold the round past its bound. " +
+        "Lift a suspension you can lift, or ask the controller or operator to lift theirs. " +
+        "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
+        "Legion still checks the cache resources needed for provisioning. " +
+        "Legion sends the issue's architect one `update-stalled` notice if an open round remains blocked past its bound. " +
+        "A `pod-wait-held` notice can instead report that an automatic round has not opened because its cache is not ready.\n" +
+        "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
+        "Read the same issue again with your role's read operation. While any claim's `updateRound` matches `round`, the round is still open. " +
+        "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry just because the bound passed. " +
+        "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means Legion kept the pod. " +
+        "A failed read or a record with no current pod UID does not show whether Legion kept the pod.\n" +
         "  - Wait for resume if the project is paused. On `POD_HELD_BY_PAUSE`, check again at a later wake. " +
         "After resume, a pod a role still needs can stay held until a role is ready. " +
         "Legion can run a round without waking roles when no role needs the held pod, including launches waiting only for its replacement. " +

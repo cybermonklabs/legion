@@ -151,6 +151,7 @@ func TestPodUpdateTheArchitectAsksForNamesTheArchitectInItsReasons(t *testing.T)
 	t.Parallel()
 	asked := []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect), readyWorker(claim.RoleImplementer))
+	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt}
 	architect := rig.claimOf(claim.RoleArchitect).Token
 
 	stale := mustClaimToken(t, "LEGION-991", claim.RoleArchitect)

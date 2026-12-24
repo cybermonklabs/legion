@@ -16,6 +16,8 @@ import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import { askFollowerWrites, issueFieldWrites } from "./dispatch-route-tools/writes-fields";
 import {
+  ARTIFACT_ATTRIBUTE_SPELLING_RULE,
+  ARTIFACT_STORED_TEXT_RULE,
   ASK_URGENCIES,
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
@@ -2160,6 +2162,7 @@ export const dispatchToolSpecs = [
       "The check owner's issue receives the event and lists the result. " +
       "If either issue is closed, only after_merge and default_branch checks accept new results. " +
       "A pass cannot report failed, skipped or excluded cases. " +
+      "A before_merge pass requires --negative-control. Dispatch returns 400 NEGATIVE_CONTROL_REQUIRED if it is missing, empty or only whitespace. " +
       "Use the check's canonical reference if CHECK_AMBIGUOUS lists more than one document. " +
       "A versioned reference (…#b-<id>@v<N>) returns 400 UNKNOWN_CHECK if that version does not contain the check's current words. " +
       "If the words match but the block index still cannot confirm them after one retry, Dispatch returns 409 BLOCK_INDEX_OWED and records nothing. " +
@@ -2194,7 +2197,7 @@ export const dispatchToolSpecs = [
       "The command retries server errors from the proxy. It reuses the same key when the proxy may have forwarded the request. " +
       "The command also retries when Dispatch reports BROKER_TOKEN_RATE_LIMITED, BROKER_UNAVAILABLE or PROOF_STORE_UNAVAILABLE. " +
       "Those refusals store nothing. It waits for Retry-After or one second. " +
-      `After validation, the command has ${SPEC_CHECK_RESULT_BOUND_MS / 1000} seconds for the write. It starts no retry in the last nine seconds. ` +
+      `After validation, the command has ${SPEC_CHECK_RESULT_BOUND_MS / 1000} seconds for the write. It starts no retry in the last 14 seconds. ` +
       "If every attempt is refused, it exits 1 with the last refusal.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -2233,7 +2236,9 @@ export const dispatchToolSpecs = [
       negative_control: z
         .string()
         .describe(
-          "For a before_merge pass, say how you broke the behavior and saw the check fail. Remove the property the check proves or use an input the rule must reject. Missing or invalid input alone is not enough. A fail, after_merge pass or default_branch pass can omit it."
+          "Required for a before_merge pass. Say how you broke the behavior and saw the check fail. " +
+            "Remove the property the check proves or use an input the rule must reject. Missing or invalid input alone is not enough. " +
+            "A fail, after_merge pass or default_branch pass can omit it."
         )
         .optional(),
       failed: z
@@ -2393,7 +2398,9 @@ export const dispatchToolSpecs = [
       "A pass and a fail at the same deciding commit remain unknown until one stops counting. " +
       "Retract the wrong result rather than adding another pass. A failed read that could change the verdict leaves it unknown. " +
       "After a push changes the head, record an ordinary check again there if its pass no longer stands. " +
-      "\n\nAn after_merge check needs a known merge. A result must contain the work's merge on the compared branch. " +
+      "\n\nAn after_merge result counts only on the repository's default branch. Its commit must contain the newest merge of the work into that branch. " +
+      "Work merged to another branch needs a pull request that brings it to the default branch. " +
+      "Without an eligible merge, the check has no commit to compare. " +
       "A default_branch check uses the default branch alone. Once the work merges, the result must contain that merge. " +
       "For ordinary branch checks, the newest result that counts selects the deciding commit. " +
       "The verdict is unknown if both pass and fail count there. A newer result Dispatch cannot place can also leave it unknown. " +
@@ -2402,11 +2409,20 @@ export const dispatchToolSpecs = [
       "The report names the deployment and explains why an excluded result does not count. " +
       "\n\nCI can prove a before_merge check only when it has a negative control and no run command. " +
       `${CHECK_PROVED_BY_CI}. Dispatch reads the named check run at each required head. ` +
-      "Dispatch reads again when a push changes the head. " +
+      "In event mode, Dispatch uses its CI record of GitHub events, repairs and backfills. It does not query GitHub for CI. " +
+      "The same selection rule serves the results, check state and merge gate. In legacy mode, Dispatch reads CI from GitHub. " +
+      "\n\nIn event mode, Dispatch's own runs and GitHub commit statuses prove no check. " +
+      "Only the selected GitHub App's runs count. In .dispatch/ci-checks.yaml, an entry in apps overrides app_id. The default is GitHub Actions. " +
+      "The named run takes precedence over the checks map. If Dispatch uses the map, every mapped run must pass. " +
+      "Use workflows to select one workflow file for a name. Without that entry, a workflow_dispatch run does not count. " +
+      "A skipped run never replaces a result. Dispatch ignores copies of jobs that a partial rerun did not run when it can identify them. " +
+      "If Dispatch cannot choose among eligible runs, ambiguous lists the runs and explains how to resolve them. " +
+      "A gap in the record that affects the run name returns read_failed, even if the record contains a run. " +
+      "\n\nDispatch reads again when a push changes the head. " +
       "Read each head's `Pull request line:` and the run's conclusion, output and URL when available. " +
       "The line says `the CI run the check names` if it cannot include the full run name. " +
-      "An unfinished, neutral, skipped, cancelled or missing run supplies no result. An unreadable run is unknown. " +
-      "With no head to read, there is no pull request line. " +
+      "An unfinished, neutral, skipped, cancelled or missing run supplies no result. A failed GitHub CI read in legacy mode is github_unreadable. " +
+      "With no eligible head, the check reports no_head and prints no pull request line. " +
       "\n\nUse --project and --commit for stored CI results from jobs or Dispatch's reads of their runs. " +
       "Each line shows the record number, check, verdict, job, matrix leg, run, attempt and commit in newest-first order. " +
       "Use --reads instead to see Dispatch's attempts to read those runs.",
@@ -2437,7 +2453,11 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          `Compare against this commit alone: ${COMMIT_ID_RULE_WORDS}. This ignores branch filters and current deployments. Only checks proved by CI make GitHub reads. Dispatch reads their open heads or latest merged head, looking up missing merge times if needed. It also checks the named commit if it is an open or merged head for the issue. A check with ci_repo reads only that repository. At the named commit, no_head means there are no eligible pull request heads. not_derived_at means eligible heads exist, but none matches the commit.`
+          `Compare against this commit alone: ${COMMIT_ID_RULE_WORDS}. This ignores branch filters and current deployments. ` +
+            "For CI checks, Dispatch reads open heads or the latest merged head. It also reads the named commit if it is an open or merged head for the issue. " +
+            "A check with ci_repo reads only that repository. Only runs at the named commit count. " +
+            "In event mode, runs come from Dispatch's CI record. Dispatch can still ask GitHub for missing merge times. " +
+            "At the named commit, no_head means no eligible pull request head exists. not_derived_at means no eligible head matches the commit."
         )
         .optional(),
       brief: z
@@ -2454,7 +2474,9 @@ export const dispatchToolSpecs = [
       json: z
         .boolean()
         .describe(
-          "With issue, print the full response and ignore brief. Historical-read notices go to standard error. With project, print result records with their in-toto statements in `.[].attestation`. With reads, print the run_reads array or a notice if the server omits it."
+          "With issue, print the full response and ignore brief. A CI-derived result has actor.kind github_app and the App slug in actor.id. " +
+            "Historical-read notices go to standard error. With project, print result records with their in-toto statements in `.[].attestation`. " +
+            "With reads, print the run_reads array or a notice if the server omits it."
         )
         .optional(),
     }),
@@ -2469,7 +2491,9 @@ export const dispatchToolSpecs = [
     example: { issue: "DSP-1", name: "design.md", content: "# Design\n" },
     dryRunHelp:
       "Validate the arguments and print them as JSON without uploading. The local Markdown byte checks also run without Dispatch. " +
-      "The command asks Dispatch to check Markdown. It compares the stored text for --content and --content-file, not for --path. " +
+      "For --content and --content-file, including stdin, the dry run refuses the same Markdown spelling changes as the upload. " +
+      `${ARTIFACT_ATTRIBUTE_SPELLING_RULE} ` +
+      "For a Markdown --path file, the dry run checks whether Dispatch accepts the file, not whether its spelling changes. " +
       "Without --force, it checks rules for new documents, including duplicate block IDs. With --force, a dry run can pass a duplicate ID the upload refuses. " +
       "The dry run does not check whether the name exists. A pass does not guarantee the upload succeeds. " +
       "If Dispatch cannot check a nonempty text or Markdown file, the dry run passes with a warning. Empty inline text needs no server check.",
@@ -2482,6 +2506,7 @@ export const dispatchToolSpecs = [
       "Use a new name to change the kind, except for a file or picture at an issue's plan or Verification slug. Convert it by uploading Markdown with --force and no token.\n\n" +
       `A Markdown document can hold ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB. A file or picture can hold 25 MiB. ` +
       `The command and dry run check Markdown from --content-file (including stdin) and Markdown --path files before contacting Dispatch, ${ARTIFACT_DOCUMENT_BYTES_ORDER} ` +
+      `${ARTIFACT_STORED_TEXT_RULE} ` +
       "On CAP_EXCEEDED for more than 65,536 weighted Markdown elements or too much stored text, shorten the document or split it. " +
       "Dispatch also refuses a replacement that grows the stored document beyond either limit. " +
       "Use each block ID at most once in the uploaded Markdown. In table rows, escape pipes inside cells as \\|, including in code. " +
@@ -2504,7 +2529,8 @@ export const dispatchToolSpecs = [
         .string()
         .describe(
           "Store this text as Markdown. Use a .md or .markdown name, or a name without an extension. Ignore trailing numeric extensions. " +
-            "Use line feeds, not carriage returns. Dispatch adds a missing final line feed. It orders typed block attributes and names the blocks it reordered. " +
+            "Use line feeds, not carriage returns. Dispatch adds a missing final line feed. " +
+            `${ARTIFACT_ATTRIBUTE_SPELLING_RULE} ` +
             "If Dispatch would change other text, it refuses the upload and shows the first difference. " +
             "Resend the displayed text only if the refusal shows it in full. If it says the text is cut, edit the original and resend the full text. " +
             "To keep the original bytes, upload with --path as a non-Markdown file."

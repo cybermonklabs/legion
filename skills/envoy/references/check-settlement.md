@@ -14,7 +14,7 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
 | `snapshot` | The record's hash. |
 | `concluded_runs` | For each check whose `check_runs` run concluded `skipped`, the newest older run with that name that concluded otherwise, as `{name, id, conclusion, group}`. Omitted if there are none. `group` is the group that older run would be in: `passed`, `failed`, `cancelled`, or `skipped` for a `neutral` run. |
 | `check_runs_by_app` | The newest run of each check name by each App, as `{name, id, conclusion, app_id}`, sorted by name and then `app_id`. Omitted if it would repeat `check_runs`. |
-| `statuses` | Each commit status the record holds, as `{context, state, created_at}`. Dispatch's CI reconcile records these from GitHub when its App token has Commit statuses permission. The listener drops GitHub's `status` event. |
+| `statuses` | Each commit status the record holds, as `{context, state, created_at}`. The listener records `success`, `failure` and `error` deliveries from the configured GitHub App webhook (`ENVOY_MERGE_WINDOW_APP_ID`) on every record it holds for that commit. It ignores `pending` deliveries and deliveries from other webhooks. |
 
 - **Show the conclusion.** `conclusion` is GitHub's own word (`success`, `skipped`, `neutral`, `timed_out`, or any other word GitHub uses, including a new one).
   Show that word. Order and decide by run IDs and status groups.

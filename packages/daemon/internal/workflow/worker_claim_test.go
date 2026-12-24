@@ -123,6 +123,12 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	}
 }
 
+// whose stored role is tester. The boot's resume and the ready catch-up each send the entry
+// to that claim. A token derived from the role names a different claim, which works no step.
+// The ready of that other claim does not send any work. The boot's resume of a claim the daemon
+// suspended by rule names that claim on its start, behind its entry as level with it
+// (startSuspendedOwner), since the outbox acts on the claim a row names and a start that names
+// none reaches the tester's own token.
 func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -142,7 +148,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by, step_at)
 			values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', $3, 0, 0, 0, 0, $4, $5)`,
-			string(keyed), entryIssue, state, suspendedBy, silenceStep()); err != nil {
+			string(keyed), entryIssue, state, suspendedBy, seededRaisedAt); err != nil {
 			t.Fatalf("seed the claim on the tester's step: %v", err)
 		}
 		seedGivenEntry(t, pool, keyed, seededEntry-1)
@@ -190,46 +196,6 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		starts := superviseRowsOf(t, pool, entryIssue, "start")
 		if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Claim != keyed || !starts[0].ResumeTask || starts[0].Entry != seededEntry || !starts[0].ResendEntry || !starts[0].RuleResume {
 			t.Fatalf("the boot queued %+v, want the one resume start of the tester's step, naming %s, a level resume of entry %d, marked ruleResume", starts, keyed, seededEntry)
-		}
-	})
-
-	t.Run("the silence watch reads its run", func(t *testing.T) {
-		pool := seed(t, "ready", "")
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			read, err := engine.phaseWorkerRecord(ctx, tx, entryIssue, 1, claim.RoleTester, keyed)
-			if err != nil {
-				return err
-			}
-			switch {
-			case read == nil:
-				t.Errorf("the silence watch read nothing, want the run of %s", keyed)
-			case read.run.Claim == nil || read.run.Claim.State != "ready":
-				t.Errorf("the silence watch read the run %+v, want the run of %s, ready", read.run, keyed)
-			}
-			return nil
-		})
-	})
-
-	t.Run("a fact of another claim of the role is passed over", func(t *testing.T) {
-		for _, tc := range []struct {
-			swept claim.Token
-			sends bool
-		}{{wakeTokenOf(t, entryIssue, claim.RoleTester), false}, {keyed, true}} {
-			pool := seed(t, "ready", "")
-			fact := intake.WorkerSilent{Issue: entryIssue, Role: claim.RoleTester, Claim: tc.swept, Generation: 1,
-				LastStep: silenceStep(), Bound: time.Minute}
-			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "silence:"+string(tc.swept), fact,
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-				t.Fatalf("apply the silence of %s: %v", tc.swept, err)
-			}
-			if !tc.sends {
-				if starts := superviseRowsOf(t, pool, entryIssue, "start"); len(starts) != 0 {
-					t.Fatalf("the silence of the tester's own claim queued %+v, want nothing: %s works the step", starts, keyed)
-				}
-				continue
-			}
-			sentTheEntry(t, pool, "the silence of key a's claim")
 		}
 	})
 

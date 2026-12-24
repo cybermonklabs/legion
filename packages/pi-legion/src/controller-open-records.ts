@@ -9,8 +9,9 @@ import {
   sideTurnStart,
   userTextMessage,
 } from "@legion/pi-shared/context-request";
-import { customEntries } from "@legion/pi-shared/custom-entry";
 import { withinBudget } from "@legion/pi-shared/daemon-client";
+import { grownWalk } from "@legion/pi-shared/grown-fold";
+import { readOnce } from "@legion/pi-shared/read-once";
 
 export const REQUEST_LABEL = "person-request";
 
@@ -484,6 +485,22 @@ function isReread(data: unknown): data is Reread {
   );
 }
 
+const rereadOnce = readOnce((entry) => {
+  const data: unknown = Reflect.get(entry, "data");
+  return isReread(data) ? data : undefined;
+});
+
+const rereadsOf = grownWalk((entry) =>
+  typeof entry === "object" &&
+  entry !== null &&
+  "type" in entry &&
+  entry.type === "custom" &&
+  "customType" in entry &&
+  entry.customType === REREAD_ENTRY
+    ? rereadOnce(entry)
+    : undefined
+);
+
 export interface RereadRequest {
   readonly messages: readonly unknown[];
   readonly branch: readonly unknown[];
@@ -508,12 +525,12 @@ function anchorOf(messages: readonly unknown[]): unknown {
 function withRereadsSent(
   messages: readonly unknown[],
   branch: readonly unknown[]
-): { rebuilt: unknown[]; present: Reread[]; recorded: Reread[] } {
+): { rebuilt: unknown[]; present: Reread[]; recorded: readonly Reread[] } {
   const lastAt = new Map<string, number>();
   for (const [index, message] of messages.entries()) {
     if (!isPerRequestMessage(message)) lastAt.set(messageKey(message), index);
   }
-  const recorded = customEntries(branch, REREAD_ENTRY).filter(isReread);
+  const recorded = rereadsOf(branch);
   const after = new Map<number, Reread[]>();
   const present: Reread[] = [];
   for (const reread of recorded) {

@@ -1619,6 +1619,17 @@ for (const { label, warning, ...terminal } of terminalModes)
       );
   });
 
+function runWalFlush(script: string, db: string, log: string) {
+  const st = statSync(db, { bigint: true });
+  const result = spawnSync(
+    node,
+    ["-e", script, db, String(st.dev), String(st.ino), "-1", log, "0"],
+    { encoding: "utf8" }
+  );
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(readFileSync(log, "utf8").trim());
+}
+
 describe("worker checkpoint warm-up lease", () => {
   test("a fresh lease skips before opening, and a stale lease allows an attempted open", async () => {
     const { WAL_FLUSH_SCRIPT } = await import(join(pluginSrc, "wal_flush.ts"));
@@ -1629,25 +1640,14 @@ describe("worker checkpoint warm-up lease", () => {
       const log = join(dir, "flush.jsonl");
       writeFileSync(db, "not a database");
       writeFileSync(lease, "lease");
-      const st = statSync(db, { bigint: true });
-      const run = () =>
-        spawnSync(
-          node,
-          ["-e", WAL_FLUSH_SCRIPT, db, String(st.dev), String(st.ino), "-1", log, "0"],
-          {
-            encoding: "utf8",
-          }
-        );
-      expect(run().status).toBe(0);
-      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+      expect(runWalFlush(WAL_FLUSH_SCRIPT, db, log)).toMatchObject({
         flush: "skipped",
         why: "a warm-up lease is active",
       });
       rmSync(log);
       const old = new Date(Date.now() - 120_000);
       utimesSync(lease, old, old);
-      expect(run().status).toBe(0);
-      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+      expect(runWalFlush(WAL_FLUSH_SCRIPT, db, log)).toMatchObject({
         flush: "failed",
         error: "file is not a database",
       });
@@ -1664,33 +1664,26 @@ describe("worker checkpoint warm-up lease", () => {
       const lease = join(dir, "legion-warm.lock");
       const log = join(dir, "flush.jsonl");
       writeFileSync(db, "not a database");
-      const st = statSync(db, { bigint: true });
-      const anchor =
-        "// A rebuild can replace the file while we wait. Do not open a changed target.";
-      expect(WAL_FLUSH_SCRIPT).toContain(anchor);
-      const instrumented = WAL_FLUSH_SCRIPT.replace(
-        anchor,
-        `fs.writeFileSync(${JSON.stringify(lease)}, "lease");\n${anchor}`
-      );
-      const preOpenGuard =
-        'if (warm_lease_active()) {\n\t\treturn record({ flush: "skipped", why: "a warm-up lease is active" });\n\t}';
-      expect(instrumented).toContain(preOpenGuard);
-      const withoutGuard = instrumented.replace(preOpenGuard, "");
-      expect(
-        spawnSync(node, ["-e", withoutGuard, db, String(st.dev), String(st.ino), "-1", log, "0"])
-          .status
-      ).toBe(0);
-      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+      expect(runWalFlush(WAL_FLUSH_SCRIPT, db, log)).toMatchObject({
         flush: "failed",
         error: "file is not a database",
       });
       rmSync(log);
-      rmSync(lease);
-      expect(
-        spawnSync(node, ["-e", instrumented, db, String(st.dev), String(st.ino), "-1", log, "0"])
-          .status
-      ).toBe(0);
-      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+      const acquireDuringWalStat = `
+        (() => {
+          const fs = require("node:fs");
+          const stat = fs.statSync;
+          fs.statSync = function (file, options) {
+            if (file === ${JSON.stringify(`${db}-wal`)}) {
+              fs.writeFileSync(${JSON.stringify(lease)}, "lease");
+            }
+            return stat(file, options);
+          };
+        })();
+      `;
+      const result = runWalFlush(acquireDuringWalStat + WAL_FLUSH_SCRIPT, db, log);
+      expect(existsSync(lease)).toBe(true);
+      expect(result).toMatchObject({
         flush: "skipped",
         why: "a warm-up lease is active",
       });
@@ -1702,31 +1695,45 @@ describe("worker checkpoint warm-up lease", () => {
   test("a lease acquired after the passive checkpoint prevents truncate", async () => {
     const { WAL_FLUSH_SCRIPT } = await import(join(pluginSrc, "wal_flush.ts"));
     const dir = mkdtempSync(join(tmpdir(), "codegraph-warm-before-truncate-"));
+    const db = join(dir, "codegraph.db");
+    const lease = join(dir, "legion-warm.lock");
+    const log = join(dir, "flush.jsonl");
+    const writer = new Database(db);
     try {
-      const db = join(dir, "codegraph.db");
-      const lease = join(dir, "legion-warm.lock");
-      const log = join(dir, "flush.jsonl");
-      const created = new Database(db);
-      created.exec(
+      writer.exec(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; CREATE TABLE t (x); INSERT INTO t VALUES (1)"
       );
-      created.close();
-      const st = statSync(db, { bigint: true });
-      const anchor = 'const passive = con.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();';
-      expect(WAL_FLUSH_SCRIPT).toContain(anchor);
-      const instrumented = WAL_FLUSH_SCRIPT.replace(
-        anchor,
-        `${anchor}\nfs.writeFileSync(${JSON.stringify(lease)}, "lease");`
-      );
-      expect(
-        spawnSync(node, ["-e", instrumented, db, String(st.dev), String(st.ino), "-1", log, "0"])
-          .status
-      ).toBe(0);
-      expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({
+      const wal = `${db}-wal`;
+      const walBytes = statSync(wal).size;
+      expect(walBytes).toBeGreaterThan(0);
+      const acquireAfterPassive = `
+        (() => {
+          const { DatabaseSync } = require("node:sqlite");
+          const prepare = DatabaseSync.prototype.prepare;
+          DatabaseSync.prototype.prepare = function (sql) {
+            const statement = prepare.call(this, sql);
+            if (/^PRAGMA\\s+wal_checkpoint\\(PASSIVE\\)$/i.test(sql)) {
+              const get = statement.get.bind(statement);
+              statement.get = () => {
+                const result = get();
+                require("node:fs").writeFileSync(${JSON.stringify(lease)}, "lease");
+                return result;
+              };
+            }
+            return statement;
+          };
+        })();
+      `;
+      const result = runWalFlush(acquireAfterPassive + WAL_FLUSH_SCRIPT, db, log);
+      expect(existsSync(lease)).toBe(true);
+      expect(result).toMatchObject({
         flush: "skipped",
         why: "a warm-up lease is active",
+        passive: { busy: 0 },
       });
+      expect(statSync(wal).size).toBe(walBytes);
     } finally {
+      writer.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
