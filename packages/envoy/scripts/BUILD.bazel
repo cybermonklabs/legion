@@ -401,7 +401,7 @@ go_srcs(
 # keep
 tool_harness_test(
     name = "forced_order_script_test",
-    size = "medium",
+    size = "small",
     src = "forced-order.test.sh",
     args = ["$(rootpath :forced_order_script_plan)"],
     data = glob(["testdata/forced-order/**"]) + [
@@ -411,7 +411,7 @@ tool_harness_test(
     ],
     tags = ["cpu:2"],
     tools = [
-        "go_sdk",
+        "go_stdlib_trimpath",
         "jq",
         "patch",
     ],

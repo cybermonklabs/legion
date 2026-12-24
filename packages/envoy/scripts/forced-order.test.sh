@@ -33,7 +33,6 @@ planner=$(readlink -f "$planner")
 unset GOWORK GOFLAGS
 export GOMODCACHE=$work/modcache GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOENV=off CGO_ENABLED=0
 export GOFLAGS=-modcacherw GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
-[ -z "${TEST_TMPDIR:-}" ] || export GOCACHE=$TEST_TMPDIR/go-build GOPATH=$TEST_TMPDIR/go
 go_version=$(go env GOVERSION)
 go_version=${go_version#go}
 
