@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -116,7 +117,7 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	if err != nil {
 		t.Fatalf("build the held candidate's routes: %v", err)
 	}
-	router, background := routes.New(app)
+	router, background := routes.New(app, dispatchapp.MountAPI)
 	waitRoutes = background.Wait
 	handler := goneHandler{dispatchHandler(router, metrics.New(), database, nil, clock.Deadline{},
 		natsHealth{}, nil, nil, headBuildStamp, nil, step, issuers{}, nil)}
