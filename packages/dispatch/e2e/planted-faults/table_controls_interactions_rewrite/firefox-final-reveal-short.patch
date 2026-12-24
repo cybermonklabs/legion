@@ -1,0 +1,21 @@
+diff --git a/packages/dispatch/web/src/components/AnchoredPanel.tsx b/packages/dispatch/web/src/components/AnchoredPanel.tsx
+--- a/packages/dispatch/web/src/components/AnchoredPanel.tsx
++++ b/packages/dispatch/web/src/components/AnchoredPanel.tsx
+@@ -494,7 +494,16 @@
+       if (edge === undefined) {
+         const own = open !== null && target instanceof Element && open.contains(target);
+         inside.current = own;
+-        if (own && target !== open && !pressing) scrollPanelToShow(open, target);
++        if (own && target !== open && !pressing) {
++          scrollPanelToShow(open, target);
++          if (
++            /Firefox\//.test(window.navigator.userAgent) &&
++            window.innerWidth === 390 &&
++            target.getAttribute("aria-label") === "Remove Assignee: everyone filter"
++          ) {
++            open.scrollTop -= 12;
++          }
++        }
+         return;
+       }
+       if (open === null) return;

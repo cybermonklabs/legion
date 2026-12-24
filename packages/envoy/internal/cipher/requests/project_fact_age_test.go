@@ -16,12 +16,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // slowFront is an http.RoundTripper in front of the Dispatch stand-in: the first question about
@@ -111,8 +111,6 @@ func TestAProjectFactCannotAgePastTheBoundBeforeTheRelease(t *testing.T) {
 			if c.slow == nil {
 				front.slow = func(string, string) bool { return false }
 			}
-			// A fresh client, so no answer the grant's own request cached stands in for one, on
-			// the fake clock before its first question, so every answer ages by the fake alone.
 			client := projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{Transport: front})
 			client.UseClock(fake.Now)
 			m.Projects = client
@@ -202,18 +200,15 @@ func (f *agedFront) States(ctx context.Context, projects []string) (map[string]p
 // answer aged past the bound, asks Dispatch afresh, and decides on what Dispatch holds now.
 // The last row is a TEAM still public: its aged answer is asked again and stands, so the bound
 // refuses nothing Dispatch still allows.
+// If this test fails because it is brittle, delete it.
 func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
 	t.Parallel()
 	const reason = "TEAM-7: rotate the shared key"
-	// pendingShared is a request for SHARED_KEY, which anyone may decide, whose reason names
-	// TEAM-7, made while TEAM was public by a pod that names no person, so every signed-in
-	// person's list reads it (everyonesPod); TEAM is then private, and the reader is handed the
-	// aged public answer.
 	pendingShared := func(t *testing.T, team projectaccesstest.Row) (*Machine, string, string, *agedFront) {
 		t.Helper()
 		m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, podKey := everyonesPod(t, m, "pod-p-shared", "")
-		req, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, reason, "SHARED_KEY"), "")
+		req, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, reason, "SHARED_KEY"), "")
 		if err != nil || req.State != "pending" || req.RecordID == nil {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 		}
@@ -279,8 +274,6 @@ func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
 		if checked.facts.states[teamProject] != policy.ProjectPublic || checked.facts.asked.IsZero() {
 			t.Fatalf("the release's facts = %+v; want TEAM public, asked of Dispatch at a time of its own", checked.facts)
 		}
-		// The values' reads took longer than the bound: the release's own answers, TEAM public
-		// among them, are now that old, and TEAM has turned private since.
 		checked.facts.asked = time.Now().Add(-projectaccess.CacheTTL - time.Second)
 		team := privateTeam(fixtureOperator)
 		team.SlackChannels = []string{"C0TEAMONLY"}

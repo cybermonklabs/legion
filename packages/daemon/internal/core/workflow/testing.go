@@ -21,12 +21,9 @@ const (
 // testing event carries.
 const causeReport = "report"
 
-// ToldTestingOnMain and ToldTestingBound are the sources of the once-only notices that the check
-// states fail work already on main, and that a testing move still waits at its bound.
-const (
-	ToldTestingOnMain = "testing-failure-on-main"
-	ToldTestingBound  = "testing-wait-bound"
-)
+// ToldTestingBound is the source of the once-only notice that a testing move still waits at its
+// bound.
+const ToldTestingBound = "testing-wait-bound"
 
 // statesDecide says whether r, a report of the step at place on t whose own run ran at reported,
 // is decided by the check states: a report on a test record that carries a serial, of a step of
@@ -163,9 +160,11 @@ func testingWaitOf(t Task, row Row, entry Run, head string) TestingWait {
 // through the report's serial (the fence), then until a set of checks is held at the tested head,
 // then until every judged check is conclusive (judgeStates). It passes when every judged check
 // reads yes, and otherwise sends the work back naming each check that does not pass: to the step
-// the report named where the task's walk still takes it, else by the walk's default. A task whose
-// work is already on main is not sent back: its failing checks move nothing, and the owner is told
-// once. Where the pull request stands at another head that no read sent after the report answered,
+// the report named where the task's walk still takes it, else by the walk's default. A fail of work
+// already on main stands, as a fail verdict does: a defect is recorded for each merged task the
+// fail names (recordNamedMergedDefects), and where every task it names is on main the step ends
+// failed with its report and the task goes on (goesOnFailed); work not on main still goes back.
+// Where the pull request stands at another head that no read sent after the report answered,
 // and the move reads CI checks, it asks for a read of the pull request at the report and at a head
 // move.
 // A move that waits at the report asks for the bound of its wait (EffectWaitBound), so that the
@@ -231,12 +230,6 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 		st.testingWaits(t, row, entry, cause, move)
 		return false
 	}
-	if len(move.Failing) > 0 {
-		if failed, main := st.failedOnMain(t, row); main {
-			st.tellTestingOnMain(t, row, entry, move, failed)
-			return false
-		}
-	}
 	st.settleTesterEvidence(ti, row, entry, len(move.Failing) > 0)
 	stands := standing(t)
 	word, _ := handoffOf(stands)
@@ -250,6 +243,10 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	}
 	why := move.sentence()
 	ended.Why, ended.Head, ended.Failing = why, move.Head, move.Failing
+	if st.recordNamedMergedDefects(t, row, statesFailed(st.s, t, row)) {
+		st.goesOnFailed(ti, carried, ended, worked)
+		return true
+	}
 	st.returnWork(ti, namedReturn(st.s.Issue, st.s.Tasks[ti], row), carried, why, ended, worked)
 	return true
 }
@@ -310,35 +307,18 @@ func (st *stepping) tellTestingWait(t Task, row Row, move testingMove) {
 		Phase: standing(t), Summary: row.Summary, Why: move.sentence(), Head: move.Head, WaitsFor: move.WaitsFor, Waiting: move.Waiting}})
 }
 
-// failedOnMain says whether a fail of the check states would send back only work that is already
-// on main: the task's own, or every input the report names as failed (every input it attests,
-// where it names none). No step changes such work except to close it, so the fail moves nothing,
-// as the same report with a fail verdict is refused (attestationOf, FAILED_INPUTS_ON_MAIN). It
-// names the failed inputs, none where the task's own work is on main.
-func (st *stepping) failedOnMain(t Task, row Row) ([]string, bool) {
-	if onMain(t) {
-		return nil, true
+// statesFailed is the work a fail of the check states names, as namedFailed names a fail verdict's:
+// the task's own where its step attests no input, else the inputs the report named, or every input
+// the step attests where it named none, as settleTesterEvidence fails them.
+func statesFailed(s State, t Task, row Row) []string {
+	inputs := attestedInputs(s, t, t.At)
+	if !isStepPlace(t, t.At) || len(inputs) == 0 {
+		return []string{t.ID}
 	}
-	if !st.s.Attests || !isStepPlace(t, t.At) {
-		return nil, false
+	if len(row.FailedTasks) > 0 {
+		return row.FailedTasks
 	}
-	failed := row.FailedTasks
-	if len(failed) == 0 {
-		failed = attestedInputs(st.s, t, t.At)
-	}
-	return failed, onMainFailure(st.s, failed)
-}
-
-// tellTestingOnMain tells the owner once, for the report of row, that the check states fail work
-// that is already on main (the task's own, or its failed inputs), which therefore moves nothing.
-func (st *stepping) tellTestingOnMain(t Task, row Row, entry Run, move testingMove, failed []string) {
-	told := Told{Kind: ToldTestingOnMain, Key: testingReportKey(st.s, t, row)}
-	if slices.Contains(st.s.Told, told) {
-		return
-	}
-	st.s.Told = putTold(st.s.Told, told)
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: row.Role,
-		Phase: standing(t), Summary: row.Summary, Why: testingOnMainWords(st.s.Issue, t.ID, failed, move), Head: move.Head, Failing: move.Failing}})
+	return inputs
 }
 
 // namedReturn is the step the tester's report named for a fail (row.ReturnTo) where t's walk still

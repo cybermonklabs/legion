@@ -37,27 +37,6 @@ func (e *Engine) QueueTestingWait(ctx context.Context, tx pgx.Tx, issue string, 
 	}
 	return fmt.Errorf("queue a testing move's row of %s: %s is no read and no bound of a testing move", issue, payload.OutboxKind())
 }
-
-// checkState holds one of Dispatch's check.state_changed events of an issue, recorded or not, in
-// the fact's own transaction, so the state, the head's set and the serial commit together with the
-// event's record as processed, and never apart from it: the head's set (record.Store.PutCheckSet)
-// and the state of the check it names (PutCheckState), each behind the store's guard that a lower
-// Dispatch sequence changes nothing, and the serial, which counts toward the testing move's fence
-// (PutCheckStateSerial). It logs a changed set or state. An event of an issue the workflow does not
-// record yet is held the same way, and the states the issue is recorded with are the ones its first
-// testing move reads. An event whose payload does not read whole is no fact
-// (intake.ErrUnreadableCheckState), so its serial stays unheld and the fence waits for it.
-//
-// So each issue of the project costs rows whether or not the workflow ever records it: one
-// check_state_sets row for each repository and head a set was told at, one check_states row for
-// each repository, head and check a state was told of, and one check_state_through row, the serial
-// through which the daemon holds every serial of its log. A serial held above one the daemon has
-// not applied keeps a check_state_serials row until the gap fills, and the put that fills it
-// deletes the rows it joins. Nothing prunes the other rows.
-//
-// The workflow core decides the tester's move on what the record then holds: the event is the
-// core's testing event (workflow.CauseState) of a recorded issue with a task in testing, under a
-// key of its own Dispatch sequence and serial. Nothing here judges a state.
 func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil {

@@ -15,38 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheDecisionsStepsWritersTakeTheStoreLockOrder drives the decisions step's sites of the node
-// and tuple store along the passes that reach them, with the machinery of
-// TestEveryDocsStoreWriterTakesTheStoreLockOrder: each path lists its steps in the order it takes
-// them, the list is checked against the order written on api/inbox_read.go's
-// markInboxReadThreads (requireTheDocsOrderAdmits), and each step is held in turn while the
-// path's backend is read at the statement it waits at and at the table locks it holds
-// (requireEachDocsStepIsWaitedAtInTurn). The paths are:
-//
-//   - the third phase's conversion of an issue whose decisions document holds one section, which a
-//     person kept (restoreIssueDecisions): under the issue's owner lock, the decisions document's
-//     version without the section (writeVersion: its fence row, its block index, its
-//     artifact.version and what the index stated under it), the spec's version holding the
-//     section as a decision (writeVersion again, under the spec's own fence row), then the
-//     section's move and the Keep carried onto the decision's node, with the keeper's node, under
-//     the spec's event, and the decision_keeps row that projects the Keep (writeFacts), and last
-//     the decisions document's retirement (RetireDocument, writeRetiredNode): its artifact node
-//     stated gone, its artifact_retirements row and artifacts role clear, the document.retired
-//     and the node's facts under it;
-//   - the catch-up of a follow a process of the release before recorded (asks.CatchUpFollower,
-//     run by catchUpAsk): the issue's owner lock, the ask's row, the follower row marked, and the
-//     session's node and the ask node's followed_by under that build's ask.follower_added, an event
-//     the log held before the pass began, so no event of this path orders them.
-//
-// Each path takes its issue's owner lock first, the transaction advisory lock every writer of the
-// issue takes (lockArtifactOwner, store.LockOwner), which locks no table and no row; the issue's
-// row is the event append's, in its write phase.
-//
-// Each document the conversion versions is under its own revision fence, which orders that
-// document's block statement alone, as a version write's does (api's documentEdit): the version's
-// insert takes the row, and its block index writes the document's block nodes, rows and tuples
-// after it. A step whose table the path wrote at an earlier step is held by a gate
-// (gatedDocsWrites).
 func TestTheDecisionsStepsWritersTakeTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

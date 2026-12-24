@@ -65,8 +65,6 @@ func TestClassifyReadsAPathWithSpacesAndGlobCharacters(t *testing.T) {
 	}
 }
 
-// TestClassifyUnderReadsTheGivenFileAlone: the replay classes each path under one census file, so
-// neither the work tree's .gitattributes nor a commit's counts.
 func TestClassifyUnderReadsTheGivenFileAlone(t *testing.T) {
 	repo := testgit.Init(t, map[string]string{".gitattributes": "*.sh quality-class=text\n", "a.sh": "echo\n"})
 	attrs := filepath.Join(t.TempDir(), "census")

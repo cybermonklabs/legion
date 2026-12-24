@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -46,7 +45,8 @@ import (
 // each refusal of testerRefusals the judgment and the apply each run on a copy of their own of the
 // same seeded store, under the same key, since the judgment commits a refusal and spends the key of
 // a spent one: each answers the case's code, the judgment and the apply answer the same, and so do
-// the record with a serial and its twin.
+// the record with a serial and its twin. Each fail of work on main of onMainFails, which the core
+// takes on either record, is judged a take on both.
 //
 // The faults it catches: a serial that lets the core take a completion its twin is refused (a
 // return the step cannot make, taken on the record with a serial, fails the RETURN_REFUSED case);
@@ -83,6 +83,18 @@ func TestTheSerialChangesNoJudgmentOfATestersCompletion(t *testing.T) {
 			}
 		}
 	})
+	for _, taken := range onMainFails {
+		t.Run("taken: "+taken.name, func(t *testing.T) {
+			t.Parallel()
+			for _, serial := range []bool{true, false} {
+				r, runner, judged, _ := taken.copyOf(t, serial)
+				if _, err := r.judge(runner, judged); !errors.Is(err, workflowcore.ErrTakes) {
+					t.Errorf("the judgment of %s answered %v, want ErrTakes: the core takes a fail of work on main and records its defect",
+						recordOf(serial), err)
+				}
+			}
+		})
+	}
 	for _, refusal := range testerRefusals {
 		t.Run(refusal.code+": "+refusal.name, func(t *testing.T) {
 			t.Parallel()
@@ -195,7 +207,7 @@ type testerRefusal struct {
 }
 
 // testerRefusals is a case of each refusal the workflow core gives a tester's completion
-// (TestTheSerialTableNamesEveryTesterRefusal), FAILED_INPUTS_ON_MAIN in both its forms.
+// (TestTheSerialTableNamesEveryTesterRefusal).
 var testerRefusals = []testerRefusal{
 	{code: "INVALID_RETURN_TO", name: "a fail naming a step below the first",
 		change: func(f *intake.HandoffComplete) { testerFails(f); f.ReturnTo = -1 }},
@@ -214,14 +226,6 @@ var testerRefusals = []testerRefusal{
 	{code: "TREE_LINGERING", name: "a tree that lingers", shape: func(s *workflow.State) { s.Lingers = true }},
 	{code: "RETURN_REFUSED", name: "a fail naming the tester's own step",
 		change: func(f *intake.HandoffComplete) { testerFails(f); f.ReturnTo = 3 }},
-	{code: "HANDOFF_HEAD_MERGED_FORWARD", name: "a head a landed merge forward replaced",
-		pr: record.PullRequest{State: record.PullRequestOpen, HeadSHA: "m1", MergeForward: &record.MergeForward{Head: "c4", Base: "main",
-			Role: claim.RoleImplementer, Phase: phase.Testing, AskedAt: epoch.Add(-time.Hour), Landed: "m1"}}},
-	{code: "FAILED_INPUTS_ON_MAIN", name: "a fail of the task whose own pull request merged",
-		pr: record.PullRequest{State: record.PullRequestMerged, HeadSHA: "c4"}, change: testerFails},
-	{code: "FAILED_INPUTS_ON_MAIN", name: "a fail naming only an input whose own pull request merged",
-		shape:  attesting(func(s *workflow.State) { s.Tasks[0].PullState = workflow.PullRequestMerged }),
-		change: attestingRead(func(f *intake.HandoffComplete) { testerFails(f); f.FailedTasks = []string{"a"} })},
 	{code: "FAILED_TASKS_UNEXPECTED", name: "failed tasks on a plan that attests none",
 		change: func(f *intake.HandoffComplete) { f.FailedTasks = []string{"b"} }},
 	{code: "FAILED_TASKS_NEED_FAILURE", name: "a pass naming a failed input", shape: attesting(nil),
@@ -241,6 +245,16 @@ var testerRefusals = []testerRefusal{
 	{code: "HANDOFF_REPORT_UNEXPECTED", name: "a report from a step whose phase ends with no handoff record", shape: testerAtAStepOfNoHandoff},
 }
 
+// onMainFails are the two forms of a tester's fail of work on main, which the workflow core takes
+// on the record with a serial and on its twin alike, recording the defect as its verdict path does.
+var onMainFails = []testerRefusal{
+	{name: "a fail of the task whose own pull request merged",
+		pr: record.PullRequest{State: record.PullRequestMerged, HeadSHA: "c4"}, change: testerFails},
+	{name: "a fail naming only an input whose own pull request merged",
+		shape:  attesting(func(s *workflow.State) { s.Tasks[0].PullState = workflow.PullRequestMerged }),
+		change: attestingRead(func(f *intake.HandoffComplete) { testerFails(f); f.FailedTasks = []string{"a"} })},
+}
+
 // refusalsNoTesterReaches is each refusal code the workflow core's step gives that no tester's
 // completion reaches, with the completion it answers.
 var refusalsNoTesterReaches = map[string]string{
@@ -258,7 +272,7 @@ func testerAtTesting(t *testing.T, pr record.PullRequest) (*rig, intake.HandoffC
 	if pr.State == "" {
 		pr = record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c4"}
 	}
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test the work", Given: "test the work"})
 	r.seedPullRequest(pr)
 	token := claim.Token(runOf(t, r.load(workflow.Event{}), string(claim.RoleTester)).Claim)

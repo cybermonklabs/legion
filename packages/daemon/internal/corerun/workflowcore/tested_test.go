@@ -19,7 +19,7 @@ import (
 // does not hold, waits for the fence through serial 2.
 func TestAReportAtAStandingReportsHeadReadsTheFenceOfItsOwnSerial(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if _, err := records.PutCheckSet(ctx, tx, issueKey, "sjawhar/legion", "c3", []string{"k1"}, 1001); err != nil {
@@ -51,7 +51,7 @@ func TestAReportAtAStandingReportsHeadReadsTheFenceOfItsOwnSerial(t *testing.T) 
 // asked.
 func TestAReportNamingNoTaskReadsTheStatesOfTheTaskItIsReadOn(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Admitted, nil)
+	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putContractPlan(ctx, tx, false, contractTask{id: "a", roles: []string{"implementer"}},
 			contractTask{id: "b", roles: []string{"tester"}}, contractTask{id: "merge", needs: []string{"a", "b"}, roles: []string{"implementer"}}); err != nil {

@@ -19,7 +19,7 @@ import (
 // that changes no row queues nothing more, since saveEvidence writes only a row that changed.
 func TestPendingEvidenceLoadsBackAndItsDecisionUpdatesItsRows(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	pending := []workflow.Attestation{
 		{Task: "default", Attester: "default", Position: 3, Entry: 1, SourceHead: "h1", ReadHead: "h3", Report: "rec-test"},
 		{Task: "default", Attester: "default", Position: 4, Entry: 1, SourceHead: "h1", ReadHead: "h4", Verdict: workflow.VerdictRead, Report: "rec-review"},

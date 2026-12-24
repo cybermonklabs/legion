@@ -124,7 +124,6 @@ func (t table) row(w Workflow, c string) (entry, bool) {
 	return entry{}, false
 }
 
-// Commands is the table's Commands.
 func (t table) Commands(w Workflow) []string {
 	var out []string
 	for _, e := range t.rows[w] {
@@ -133,7 +132,6 @@ func (t table) Commands(w Workflow) []string {
 	return out
 }
 
-// Admits is the table's Admits.
 func (t table) Admits(w Workflow, c string) bool {
 	if c == CommandSet {
 		return t.Rules.SetCommand
@@ -142,19 +140,14 @@ func (t table) Admits(w Workflow, c string) bool {
 	return ok
 }
 
-// Final is the table's Final.
 func (t table) Final(w Workflow, c string) bool { e, _ := t.row(w, c); return e.final }
 
-// Requires is the table's Requires.
 func (t table) Requires(w Workflow, c string) []string { e, _ := t.row(w, c); return e.requires }
 
-// Excludes is the table's Excludes.
 func (t table) Excludes(w Workflow, c string) []string { e, _ := t.row(w, c); return e.excludes }
 
-// Repeatable is the table's Repeatable.
 func (t table) Repeatable(w Workflow, c string) bool { e, _ := t.row(w, c); return e.repeatable }
 
-// Stoppable is the table's Stoppable.
 func (t table) Stoppable(w Workflow, c string) bool {
 	switch c {
 	case CommandRelease:
@@ -166,7 +159,6 @@ func (t table) Stoppable(w Workflow, c string) bool {
 	return e.stoppable
 }
 
-// Epochal is the table's Epochal.
 func (t table) Epochal(w Workflow, c string) bool { e, _ := t.row(w, c); return e.epochal }
 
 type modelRequest struct {
@@ -174,7 +166,6 @@ type modelRequest struct {
 	Plain bool
 }
 
-// Decide is the table's Decide.
 func (t table) Decide(d Done, req modelRequest) error {
 	w, c := d.Workflow, req.Command
 	if req.RowReleased {

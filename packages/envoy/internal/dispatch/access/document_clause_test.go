@@ -7,21 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument: DocumentClause, which reads a
-// document's own row, answers every seeded viewer exactly as ItemOwnerClause does over the same
-// document by its issue and its id - an issue's spec in PRIV, a document of PUB, a file of an
-// agent's conversation whose session acted in PRIV, and a file of carol's session that acted in PUB
-// alone - since a document's project_key is its issue's project, written with the row and never
-// changed after. And it answers the rule: bob, bob's token and carol's token read PRIV's spec,
-// alice does not; alice and carol's token, a full member's, whose list decides only which private
-// projects it reads, read PUB's document, bob and his token do not; the conversation's file, whose
-// session acted in PRIV, is read by carol's token, an open viewer that sees PRIV, and by none of
-// the others, its session's own conversation, and by the server, which reads every one.
-//
-// A file can hold whatever its session read, so it follows the session content rule
-// (SessionContentClause), not the agents list's: carol proved the PUB session and carol sees PRIV,
-// so alice, who lists that session among the agents (SessionClause), does not read its file, and
-// carol's token does. With no private project alice reads both files, as before (R9).
 func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)

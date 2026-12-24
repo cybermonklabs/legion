@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// statesCase is one case of the proof and the fixture it needs. Project is the Dispatch project key
-// its fixtures name, empty where any key does; Repo is the repository Dispatch files its issues in;
-// Panes, for a case whose Stack holds the tester pane, names each issue and pull request whose
-// tester runs in a pane of its own once the issues are filed.
 type statesCase struct {
 	Name    string
 	Order   int
@@ -124,8 +120,6 @@ func (r *statesProof) startStack(cases []statesCase) {
 	}
 }
 
-// paneTargets is every pane target the selected cases name (statesCase.Panes), once the issues are
-// filed. The seed records each target's issue on its pull request, with its tester's run started.
 func (r *statesProof) paneTargets() []statesPaneTarget {
 	var targets []statesPaneTarget
 	for _, c := range r.cases {

@@ -865,71 +865,173 @@ func testingAttesterSequences() []sequence {
 	}
 }
 
-// testingOnMainSequences is the testing move's cases of a fail of work already on main, which sends
-// nothing back and tells the owner once, beside the same fail of work that is not on main.
+// testingOnMainSequences is the testing move's cases of a fail of work already on main, which stands
+// as main's fail verdict does: a defect for each merged task the fail names, the step ended failed
+// and the task gone on; beside them, the same fail of work that is not on main goes back.
 func testingOnMainSequences() []sequence {
-	const onMainWords = "the check states fail task a of LEG-7 at h2, and its work is already on main, so it is not sent back and nothing moves: " + failedWords
 	onMain := with(statesTesting(unitFails), func(s *State) {
 		s.PullRequest.State, s.Tasks[0].PullState = PullRequestMerged, PullRequestMerged
 	})
-	onMainTold := with(waitingOn(onMain, r3, "h2", 1), func(s *State) {
-		s.Told = []Told{{Kind: ToldTestingOnMain, Key: "LEG-7:3:a:200"}}
-	})
-	const ownOnMainRefusal = "task a's own pull request is merged to main, so its work is already on main: the failure is main's, and no return " +
-		"can take that work back. Pass this step (a reviewer approves the pull request first, since a review that requests changes fails the " +
-		"step), and tell the architect what fails on main. Nothing was recorded."
-	failOnMain := statesReport(3, func(r *Report) {
-		r.Key, r.Verdict, r.Summary, r.Body = "tester-states-fail", VerdictFail, "tests fail", failBody
-	})
-	// onMainNotice is the owner's one notice, from effect id, that unit's fail at h2 sends nothing
-	// back, since task a's work is on main.
-	onMainNotice := func(id core.EffectID) Effect {
-		return Effect{ID: id, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePhaseFinished, Task: "a", Place: 3, Role: Tester,
-			Phase: Testing, Summary: "tests pass", Why: onMainWords, Head: "h2", Failing: []FailingCheck{unitFailed}}}
+	// defectOf is the defect, at effect id, of failed by the step at place of task by role, at head,
+	// on that step's report record and summary.
+	defectOf := func(id core.EffectID, task string, place int64, failed, head, record, summary string) Effect {
+		return Effect{ID: id, Kind: EffectRecordDefect, Defect: Defect{Task: failed, Role: Tester, Head: head,
+			Why: fmt.Sprintf("Step %d (tester) of task %s of LEG-7 failed task %s, whose work is already on main, so no return can take it back. "+
+				"Its report (record %s): %s", place, task, failed, record, summary)}}
 	}
-	onMainLintPasses := with(onMain, bringing(statesHeld("a", "h2", true, []string{"lint", "unit"}, yes("lint"), no("unit", "failed"))))
+	// wentOn is start once a states fail at 200 of task a's own work on main, on r at head, recorded
+	// its defect at effect 1 and moved a on to its reviewer: the tester's row keeps that failure.
+	wentOn := func(start State, r Report, head string) State {
+		return with(movedOn(waitingOn(start, r, head, 0), 200, 2), func(s *State) {
+			for i := range s.Rows {
+				if s.Rows[i].Task == "a" && s.Rows[i].Place == 3 && s.Rows[i].Role == Tester {
+					s.Rows[i].MainFailureRecorded, s.Rows[i].MainFailureEntry = true, 1
+				}
+			}
+		})
+	}
+	// wentOnEffects is what that move emits from effect id after its defect: the reviewer's task owed
+	// with the tester's report, its open, the tester's phase-finished notice naming each failing
+	// check, and the tester's run ended failed, returning nowhere.
+	wentOnEffects := func(id core.EffectID, carried Handoff, failing ...FailingCheck) []Effect {
+		owe := numbered(oweReviewer(), id)
+		owe.Owe.Report = carried
+		end := testerEnd(id+3, 1, ResultFailed, 0)
+		end.Step.Commit = carried.Head
+		return []Effect{owe, openStep(id+1, reviewerSubject, int64(id)),
+			{ID: id + 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePhaseFinished, Task: "a", Place: 3, Role: Tester, Phase: Testing,
+				Summary: carried.Summary, Why: failedWords, Head: "h2", Failing: failing}},
+			end}
+	}
+	ownDefect := defectOf(1, "a", 3, "a", "h2", "rec-test", "tests pass")
+
+	mergedOutside := with(statesTesting(unitFails), func(s *State) { s.Tasks[0].PassedHead, s.Tasks[0].PassedHeadOnMain = "h1", true })
+	noCommit := statesReport(3, func(r *Report) { r.Commit = "" })
+	noCommitCarried := passHandoff
+	noCommitCarried.Head = ""
+
+	lintPasses := with(onMain, bringing(statesHeld("a", "h2", true, []string{"lint", "unit"}, yes("lint"), no("unit", "failed"))))
 	bothFail := statesHeld("a", "h2", true, []string{"lint", "unit"}, no("lint", "failed"), no("unit", "failed"))
-	lintPassesTold := with(waitingOn(onMainLintPasses, r3, "h2", 1), func(s *State) {
-		s.Told = []Told{{Kind: ToldTestingOnMain, Key: "LEG-7:3:a:200"}}
+	lintWentOn := wentOn(lintPasses, r3, "h2")
+
+	failing := func(r *Report) {
+		r.Key, r.Verdict, r.Summary, r.Body = "tester-fail", VerdictFail, "tests fail", failBody
+	}
+	byVerdict := testerReport(failing)
+	byStates := statesReport(3, failing)
+	verdictState, verdictEffects := Step(onMain, NewReport(200, byVerdict))
+	// sameAsVerdict is the outcome of byStates built from byVerdict's, as main decides that fail: the
+	// same defect, tasks, runs and owed task; the tester's row holds the serial, the tested head and
+	// no verdict, and the move carries no verdict and names the failing checks.
+	sameAsVerdict, sameEffects := with(verdictState, func(s *State) {
+		for i := range s.Rows {
+			if s.Rows[i].Task == "a" && s.Rows[i].Place == 3 && s.Rows[i].Role == Tester {
+				s.Rows[i].Verdict, s.Rows[i].Serial, s.Rows[i].SerialKnown, s.Rows[i].TestedHead = "", 3, true, "h2"
+			}
+		}
+	}), slices.Clone(verdictEffects)
+	for i, e := range sameEffects {
+		switch e.Kind {
+		case EffectOweTask:
+			sameEffects[i].Owe.Report.Verdict = ""
+		case EffectNotice:
+			sameEffects[i].Notice.Verdict, sameEffects[i].Notice.Why = "", failedWords
+			sameEffects[i].Notice.Head, sameEffects[i].Notice.Failing = "h2", []FailingCheck{unitFailed}
+		}
+	}
+
+	threeInputs := with(attesting(), func(s *State) {
+		s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestMerged, "a2"
+		s.Tasks[1].PassedHeadOnMain = true
+		s.Tasks[2].Needs = []string{"a", "b", "d"}
+		s.Tasks[2].JoinedInputs = []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}, {Key: "d", Head: "d0"}}
+		s.Tasks = append(s.Tasks, Task{ID: "d", Line: implementing(cImplD), At: 1, State: TaskPassed, PassedHead: "d1", JoinedHead: "d1",
+			JoinedInputs: []Input{{Key: "head:d", Head: "d1"}}, ReadComparedKnown: true})
+		s.Runs = append(s.Runs, Run{Task: "d", Place: 1, Role: Implementer, Claim: cImplD, Entry: 3, Given: true})
+		s.Tested = []TestedStates{statesHeld("c", "c1", true, []string{"unit"}, no("unit", "failed"))}
+	})
+	threeInputsRead := []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}, {Key: "d", Head: "d1"}}
+	threeFail := statesC(func(r *Report) {
+		cFail(r)
+		r.Commit, r.FailedTasks, r.Read.Inputs = "", []string{"a", "b", "d"}, threeInputsRead
+	})
+	// threeWaiting is threeInputs once c's fail of a, b and d, on a serial record and naming no
+	// commit, was taken at 200 and waits on the states at c1, its evidence pending: the record holds
+	// such a report as the route wrote it, which no completion through this step's fence can name.
+	threeWaiting := with(threeInputs, func(s *State) {
+		s.Applied = []Applied{{Key: threeFail.Key, Report: threeFail.Body}}
+		row := cRow(threeFail, 200)
+		row.Verdict, row.Serial, row.SerialKnown, row.TestedHead = "", 2, true, "c1"
+		s.Rows = []Row{row}
+		s.MovedAt = 200
+		s.Evidence = []Attestation{evidenceOfC("a", "a1", ""), evidenceOfC("b", "b1", ""), evidenceOfC("d", "d1", "")}
+		s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", threeInputsRead
+		s.LastEffect = 2
+	})
+	const cFailedWords = "these checks do not pass at c1: unit: no (failed)"
+	cCarried := cHandoff("tests fail", failBody)
+	cCarried.Head = ""
+	dReturned := with(threeWaiting, func(s *State) {
+		s.MovedAt = 300
+		s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictFail), evidenceOfC("b", "b1", VerdictFail), evidenceOfC("d", "d1", VerdictFail)}
+		s.Tasks[2].Wait = WaitAttestation
+		s.Tasks[3].State, s.Tasks[3].Pass = TaskRunning, 1
+		s.Runs = []Run{s.Runs[0], s.Runs[1], s.Runs[2], s.Runs[3],
+			{Task: "d", Place: 1, Role: Implementer, Claim: cImplD, Entry: 4, MovedBack: true, Given: true}}
+		s.Owed = []Owed{{Effect: 5, Claim: cImplD, Task: "d", Place: 1, Role: Implementer, Entry: 4}}
+		s.LastEffect = 7
 	})
 	return []sequence{
 		{
-			name:    "a failing check of a task whose work is on main sends nothing back and tells the owner once",
-			control: "a states fail sends back work on main; or the owner is told at every decision",
+			name:    "a failing check of a task whose work is on main stands: the step ends failed, a defect is recorded and the task goes on",
+			control: "a states fail sends work on main back; or records no defect of it; or leaves the step in testing and tells the owner",
 			start:   onMain,
+			steps: []step{{NewReport(200, r3), wentOn(onMain, r3, "h2"),
+				append([]Effect{ownDefect}, wentOnEffects(2, passHandoff, unitFailed)...)}},
+		},
+		{
+			name:    "a failing check of a task whose work is on main, on a completion that names no commit, records its defect at the task's head on main",
+			control: "the defect is recorded at the completion's commit alone, which it does not name",
+			start:   mergedOutside,
+			steps: []step{{NewReport(200, noCommit), wentOn(mergedOutside, noCommit, "h2"),
+				append([]Effect{defectOf(1, "a", 3, "a", "h1", "rec-test", "tests pass")}, wentOnEffects(2, noCommitCarried, unitFailed)...)}},
+		},
+		{
+			name:    "a later failing state of another check of a task whose work is on main records no second defect and moves nothing",
+			control: "a defect is recorded at each failing state; or a second failing check moves the task again",
+			start:   lintPasses,
 			steps: []step{
-				{NewReport(200, r3), onMainTold, []Effect{{ID: 1, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePhaseFinished, Task: "a",
-					Place: 3, Role: Tester, Phase: Testing, Summary: "tests pass", Why: onMainWords, Head: "h2", Failing: []FailingCheck{unitFailed}}}}},
-				{stateEvent(300), onMainTold, nil},
+				{NewReport(200, r3), lintWentOn, append([]Effect{ownDefect}, wentOnEffects(2, passHandoff, unitFailed)...)},
+				{stateEvent(300), with(lintWentOn, bringing(bothFail)), nil},
 			},
+			changes: map[int]func(*State){1: bringing(bothFail)},
+		},
+		{
+			name:    "a fail of a task whose work is on main by its verdict and by its check states records the same defect and goes on",
+			control: "the check states' fail of work on main records another defect, or none, or moves the task elsewhere than the verdict's fail",
+			start:   onMain,
+			steps:   []step{{NewReport(200, byStates), sameAsVerdict, sameEffects}},
+		},
+		{
+			name: "an attesting step's failing check that names no commit and two merged inputs and one not merged records each merged input's " +
+				"defect at its own head on main and sends back only the one not merged",
+			control: "the merged inputs' defects are recorded only where every input the fail names is on main; or one merged input's defect is " +
+				"left out, or recorded at another input's head; or a merged input is sent back",
+			start: threeWaiting,
+			steps: []step{{stateEvent(300), dReturned, []Effect{
+				defectOf(3, "c", 1, "a", "a2", "rec-c", "tests fail"),
+				defectOf(4, "c", 1, "b", "b1", "rec-c", "tests fail"),
+				{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplD, Role: Implementer, Task: "d", Place: 1, Phase: Implementing, Entry: 4, MovedBack: true,
+					Report: cCarried, Failed: FailedInput{Task: "c", Place: 1, Input: "d", Head: "d1", Checks: cFailedWords}}},
+				openStep(6, "LEG-7/d/1/implementer/4", 5),
+				stepEnd(7, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Record: "rec-c"}),
+			}}},
 		},
 		{
 			name:    "the same failing check of the same report sends a task whose work is not on main back to the implementer, naming the check",
-			control: "failedOnMain reads every task as on main, so no failing check sends work back",
+			control: "every task reads as on main, so the failing check records a defect and sends nothing back",
 			start:   statesTesting(unitFails),
 			steps:   []step{{NewReport(200, r3), unitFailReturned, statesReturned(1, 2, passHandoff, failedWords, unitFailed)}},
-		},
-		{
-			name: "a fail of a task whose work is on main is refused, and the same tester's pass is then taken: the failing check moves nothing " +
-				"and tells the owner once",
-			control: "the fail of work on main is taken, or recorded, not refused unspent; or the refusal reaches the pass too, so no " +
-				"completion of the tester is taken; or the taken pass sends work on main back, or tells the owner at every decision",
-			start: onMain,
-			steps: []step{
-				{NewReport(150, failOnMain), refused(onMain, 1), []Effect{refuse(1, 409, "FAILED_INPUTS_ON_MAIN", ownOnMainRefusal)}},
-				{NewReport(200, r3), lastAt(onMainTold, 2), []Effect{onMainNotice(2)}},
-				{stateEvent(300), lastAt(onMainTold, 2), nil},
-			},
-		},
-		{
-			name:    "a new failing state of another check of a task whose work is on main tells the owner nothing more and moves nothing",
-			control: "the owner is told again where a new check fails; or a second failing check sends work on main back",
-			start:   onMainLintPasses,
-			steps: []step{
-				{NewReport(200, r3), lintPassesTold, []Effect{onMainNotice(1)}},
-				{stateEvent(300), with(lintPassesTold, bringing(bothFail)), nil},
-			},
-			changes: map[int]func(*State){1: bringing(bothFail)},
 		},
 	}
 }

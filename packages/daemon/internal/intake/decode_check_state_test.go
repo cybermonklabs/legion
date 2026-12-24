@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// checkStateChangedFixture is packages/contracts/fixtures/dispatch-events/check-state-changed.json,
-// which Envoy's TestCheckStateChangedEventPayloadGolden writes from the Go payload struct: the
-// event's type and actor, and its payload in the check form and in the set form.
 type checkStateChangedFixture struct {
 	Type      string          `json:"type"`
 	Actor     json.RawMessage `json:"actor"`
@@ -40,7 +37,6 @@ func readCheckStateChangedFixture(t *testing.T) checkStateChangedFixture {
 	return fixture
 }
 
-// checkStateEventAt is when Dispatch wrote each event these tests build.
 var checkStateEventAt = time.Date(2026, 11, 21, 6, 0, 0, 0, time.UTC)
 
 // The check artifact and the result the shared fixture's check form names.
@@ -49,8 +45,6 @@ const (
 	checkResult   = "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 )
 
-// checkStateEvent is one event of key's Dispatch event log at seq, as the log serves it and the
-// durable stream carries it: the fixture's type and actor, with payload.
 func checkStateEvent(t *testing.T, fixture checkStateChangedFixture, key string, seq int64, payload json.RawMessage) []byte {
 	t.Helper()
 	event, err := json.Marshal(map[string]any{
@@ -63,7 +57,6 @@ func checkStateEvent(t *testing.T, fixture checkStateChangedFixture, key string,
 	return event
 }
 
-// withPayloadField is payload with field set to value, or taken out where value is nil.
 func withPayloadField(t *testing.T, payload json.RawMessage, field string, value any) json.RawMessage {
 	t.Helper()
 	var fields map[string]any
@@ -82,19 +75,6 @@ func withPayloadField(t *testing.T, payload json.RawMessage, field string, value
 	return changed
 }
 
-// A check.state_changed event decodes to one DispatchCheckState, from the live consumer's decoder
-// and from DecodeDispatchEvent alike: each field of the payload, and the event's place in the
-// issue's event log. The fact has one field for each key of the payload Envoy's golden writes,
-// beside Mark, and the cases below give each such field a value that is not its zero. Both forms
-// of the shared fixture decode, the set form with no check, no check version, no state and no check
-// artifact. A head of a SHA-256 repository, 64 lowercase hex digits, decodes as a SHA-1
-// repository's 40 do. An event of another project's issue is no fact. A CI case outside contracts'
-// closed list that is a word of the list's form is one a later contract added, kept as Dispatch
-// wrote it and named unread. Each reason the event's schema accepts decodes as itself. If the
-// payload names another issue or has no serial from 1 up, the consumer terminates it as poison, an
-// error that is neither ErrUnreadableCheckState nor, unless it names a state word of the contract's
-// form outside the three, ErrUnknownCheckStateWord. A payload whose issue and serial read but whose
-// rest does not is TestTheIntakeTakesAnUnreadableCheckStateAsAGap's.
 func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	t.Parallel()
 	fixture := readCheckStateChangedFixture(t)
@@ -102,13 +82,9 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 	if err := json.Unmarshal(fixture.CheckForm, &keys); err != nil {
 		t.Fatalf("read the keys of the fixture's check form: %v", err)
 	}
-	// Mark is the event's place in the log; every other field of the fact is a key of the payload.
 	if fields := reflect.TypeFor[DispatchCheckState]().NumField() - 1; len(keys) != fields {
 		t.Fatalf("the payload has %d keys and DispatchCheckState %d fields beside Mark, want one field for each key of the payload", len(keys), fields)
 	}
-	// sha256Head is a commit of a SHA-256 repository, which GitHub names a pull request's head there
-	// by and Dispatch publishes as it is (Dispatch's migration
-	// 20261217175329_check_states_sha256_heads).
 	const sha256Head = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b"
 	type decodeCase struct {
 		form    string
@@ -126,8 +102,6 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 			Key: "ACME-2", Mark: record.EventMark{Seq: 42, At: checkStateEventAt}, CheckArtifactID: "", Repo: "acme/widgets",
 			Head: "2222222222222222222222222222222222222222", PullRequests: []int{71}, Checks: []string{},
 			Check: "", CheckVersion: 0, State: "", Reason: "", Roles: []string{}, Results: []string{}, CICase: "", Serial: 1}},
-		// The fixture's forms carry no role, no CI case and serial 1, so a decoder that dropped the
-		// roles or the case, or took every serial as 1, would pass both; this form names each.
 		{"the check form with roles, a CI run going on and serial 7", "ACME-1", 44,
 			withPayloadField(t, withPayloadField(t, withPayloadField(t, fixture.CheckForm, "roles", []string{"implementer", "tester"}), "ci_case", "not_completed"), "serial", 7),
 			DispatchCheckState{

@@ -45,7 +45,7 @@ var testingMoveMigrations = []int{20261220145249, 20261220145250, 20261220145251
 // rule answers owed, and the send queues the tester's start of entry 2.
 func TestTheVerdictWayBackOwesAWaitingTesterItsStartAgain(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test the work", Given: "test the work"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c4"})
 	tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
@@ -100,7 +100,7 @@ func TestTheVerdictWayBackOwesAWaitingTesterItsStartAgain(t *testing.T) {
 // which the route answers HANDOFF_ALREADY_RECORDED.
 func TestTheTesterTheWayBackReopenedCompletesAgainAtTheSameHeadAndVerdict(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test the work", Given: "test the work"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c4"})
 	tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
@@ -201,7 +201,7 @@ func TestTheTesterTheWayBackReopenedCompletesAgainAtTheSameHeadAndVerdict(t *tes
 // where the first completion spent it, and the route answers the retest HANDOFF_ALREADY_RECORDED.
 func TestTheHeldTesterTheWayBackReopenedCompletesAgainOnceItsHoldIsReleased(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test the work", Given: "test the work"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c4"})
 	tester := runOf(t, r.load(workflow.Event{}), string(claim.RoleTester))
@@ -370,7 +370,7 @@ func TestTheVerdictWayBackReopensAPlanTestingStepWhoseRetestMovesItsTask(t *test
 // at the checker's step 2 with the checker given entry 1, and a's own pull request open at c4.
 func checkerAtItsStep(t *testing.T) *rig {
 	t.Helper()
-	r := newRig(t, phase.Admitted, nil)
+	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}
@@ -718,8 +718,8 @@ func (r *rig) rollForward() {
 // engine is the workflow engine the admission pass sends with, wired to the core as the rig's
 // adapter's is.
 func (r *rig) engine() *engine.Engine {
-	return engine.New(record.NewStore(), engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch },
-		ReadMergeState: func(pr engine.PullRequestKey) { r.reads <- pr }}, slog.New(slog.DiscardHandler), workflowtest.Core)
+	return engine.New(record.NewStore(), engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }},
+		slog.New(slog.DiscardHandler), workflowtest.Core)
 }
 
 // roleRun is the issue as the record holds it, the role run of role's claim token, and the open run

@@ -112,15 +112,3 @@ func failingWords(c FailingCheck) string {
 	}
 	return c.Check + ": " + c.State + " (" + c.Reason + ")"
 }
-
-// testingOnMainWords tells the owner that the check states fail work that is already on main, the
-// task's own where failed is empty, else the failed inputs: no step sends such work back, so the
-// failing checks move nothing.
-func testingOnMainWords(issue, task string, failed []string, m testingMove) string {
-	if len(failed) == 0 {
-		return fmt.Sprintf("the check states fail task %s of %s at %s, and its work is already on main, so it is not sent back and nothing moves: %s",
-			task, issue, m.Head, m.sentence())
-	}
-	return fmt.Sprintf("the check states fail task %s of %s at %s, and the work of every input the fail names (%s) is already on main, so no "+
-		"input is sent back and nothing moves: %s", task, issue, m.Head, strings.Join(failed, ", "), m.sentence())
-}

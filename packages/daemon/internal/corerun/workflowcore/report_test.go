@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// Every field of the completion fact reaches the core's report, each where the core reads it, and
-// every field of the report is filled: a field either side gains fails here until the conversion
-// carries it. The issue is the apply's subject, and the moment the route received the completion
-// the source time of the report's event. The commit reaches it as the store keeps it.
 func TestEveryFieldOfTheCompletionReachesTheReport(t *testing.T) {
 	t.Parallel()
 	serial := int64(4)
@@ -26,9 +22,6 @@ func TestEveryFieldOfTheCompletionReachesTheReport(t *testing.T) {
 		Report: `{"head":"h1"}`, Session: "ses-tester", PlanRating: &record.PlanRating{Rating: 4, Reason: "it fit"},
 		ReturnTo: 2, Entry: 5, FailedTasks: []string{"b"}, Received: time.UnixMilli(1811840460000).UTC(), StatesSerial: &serial,
 		AttestationRead: &intake.AttestationRead{Task: "a", Position: 2, Entry: 5, Attempt: 1, Head: "h1", Inputs: map[string]string{"c": "h2", "b": "h0"}}}
-	// The issue is the apply's subject, and Received the source time of the report's event
-	// (workflowcore.Completion), which the runner stores beside its runner time: neither is a field of
-	// the report.
 	reachesNoField := map[string]bool{"Issue": true, "Received": true}
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[intake.HandoffComplete]()) {
 		if reflect.ValueOf(fact).FieldByIndex(field.Index).IsZero() {

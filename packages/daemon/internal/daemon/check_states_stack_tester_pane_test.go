@@ -16,9 +16,6 @@ import (
 
 const statesTesterPaneStack = "tester-pane"
 
-// statesPaneTarget is one issue whose tester runs in a pane of its own, the pull request it tests,
-// and the handoff_complete calls the pane's testing turn makes, in order, each held until the case
-// releases it (statesPane.calls).
 type statesPaneTarget struct {
 	issue *statesIssue
 	pull  statesPull
@@ -47,8 +44,6 @@ func init() {
 	registerStatesStack(statesTesterPaneStack, startStatesTesterPane)
 }
 
-// startStatesTesterPane checks what the panes run, the real Oh My Pi (LEGION_OMP_PATH) and the
-// checkout's dispatch CLI under bun, before it starts anything.
 func startStatesTesterPane(r *statesProof) {
 	t := r.t
 	omp := os.Getenv(liveOmpPathEnv)
@@ -78,10 +73,6 @@ func startStatesTesterPane(r *statesProof) {
 	r.pane = &statesTesterPane{runtime: rt, agent: agent, work: work, root: root}
 }
 
-// prepareStatesTesterPanes gives each target a model stand-in of its own, which makes the target's
-// calls in its tester's testing turn, writes the profile that names every stand-in and the overlay
-// that routes each tester to its own, and makes each target's pull request known to the GitHub
-// stand-in. Every claim but the targets' testers runs a placeholder (localRuntime.standsIn).
 func (r *statesProof) prepareStatesTesterPanes(targets []statesPaneTarget) {
 	p := r.pane
 	var providers, enabled strings.Builder

@@ -7,7 +7,7 @@ import (
 
 // A tester's report whose test record carries a serial is judged as it was sent: every refusal of
 // its verdict twin, the same report with no serial, refuses it with the same effects and leaves the
-// same state, FAILED_INPUTS_ON_MAIN included. The serial changes only what a taken report does.
+// same state. The serial changes only what a taken report does.
 func TestTestingSerialReportIsRefusedAsItsVerdictTwin(t *testing.T) {
 	t.Parallel()
 	allYes := statesHeld("a", "h2", true, []string{"unit"}, yes("unit"))
@@ -18,9 +18,6 @@ func TestTestingSerialReportIsRefusedAsItsVerdictTwin(t *testing.T) {
 		}
 		return testerReport(change)
 	}
-	failing := func(r *Report) { r.Verdict, r.Summary, r.Body = VerdictFail, "tests fail", failBody }
-	ownOnMain := with(at, func(s *State) { s.PullRequest.State, s.Tasks[0].PullState = PullRequestMerged, PullRequestMerged })
-	inputOnMain := with(attesting(), func(s *State) { s.Tasks[0].PullState = PullRequestMerged })
 	for _, c := range []struct {
 		name, code string
 		start      State
@@ -40,9 +37,6 @@ func TestTestingSerialReportIsRefusedAsItsVerdictTwin(t *testing.T) {
 			report(func(r *Report) { r.Commit = "h1" })},
 		{"a lingering tree", "TREE_LINGERING", with(at, func(s *State) { s.Lingers = true }), report(nil)},
 		{"a return to a step not before the tester's", "RETURN_REFUSED", at, report(func(r *Report) { r.ReturnTo = 3 })},
-		{"a head a landed merge forward replaced", "HANDOFF_HEAD_MERGED_FORWARD", fenced(landed), report(func(r *Report) { r.Commit = "h1" })},
-		{"a fail of a task whose work is on main", "FAILED_INPUTS_ON_MAIN", ownOnMain, report(failing)},
-		{"a fail naming only inputs on main", "FAILED_INPUTS_ON_MAIN", inputOnMain, cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })},
 		{"failed tasks of a step that attests none", "FAILED_TASKS_UNEXPECTED", at, report(func(r *Report) { r.FailedTasks = []string{"b"} })},
 		{"a pass naming failed inputs", "FAILED_TASKS_NEED_FAILURE", attesting(), cReport(func(r *Report) { r.FailedTasks = []string{"a"} })},
 		{"a failed task that is no input", "FAILED_TASK_INVALID", attesting(), cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"z"} })},

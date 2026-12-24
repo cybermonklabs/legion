@@ -22,15 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestALoginPollSettlesOnTheBrokersRefusal: a poll the broker answers access_denied settles the
-// login "denied", and one it answers expired_token "expired", at any status that is a refusal
-// (oauthrefusal.Refusal). The real broker answers access_denied 403, as authelia's OAuth library
-// does, which is the fake's own status for it; expired_token is 400 there.
 func TestALoginPollSettlesOnTheBrokersRefusal(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		status  int    // the answer's status in place of the fake's own; 0 keeps it
-		outcome string // the device code grant's answer: "denied" (access_denied) or "expired" (expired_token)
+		status  int
+		outcome string
 	}{
 		{0, "denied"},
 		{0, "expired"},
@@ -50,16 +46,11 @@ func TestALoginPollSettlesOnTheBrokersRefusal(t *testing.T) {
 	}
 }
 
-// TestALoginPollTheBrokerCouldNotAnswerSettlesNothing: the device code grant settles a login only
-// from an answer whose status is a refusal (oauthrefusal.Refusal). A 5xx, a 408 or a 429 whose
-// body names access_denied or expired_token is a broker that could not answer, so the login stays
-// pending and the helper polls again, 5 s further apart; the same error at the broker's own status
-// then settles it, at that next poll.
 func TestALoginPollTheBrokerCouldNotAnswerSettlesNothing(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		status  int
-		outcome string // the device code grant's answer: "denied" (access_denied) or "expired" (expired_token)
+		outcome string
 	}{
 		{http.StatusServiceUnavailable, "denied"},
 		{http.StatusServiceUnavailable, "expired"},
@@ -84,10 +75,8 @@ func TestALoginPollTheBrokerCouldNotAnswerSettlesNothing(t *testing.T) {
 	}
 }
 
-// pollAnswer answers one device code poll of the fake broker (fakeBroker.devicePollAnswer).
 type pollAnswer func(w http.ResponseWriter)
 
-// answering is an OAuth error answer of status naming code ("" names none), with header's pairs.
 func answering(status int, code string, header ...string) pollAnswer {
 	return func(w http.ResponseWriter) {
 		for i := 0; i+1 < len(header); i += 2 {
@@ -97,14 +86,12 @@ func answering(status int, code string, header ...string) pollAnswer {
 	}
 }
 
-// hangingUp answers a poll with no answer at all: the connection closes once the request is read.
 func hangingUp(w http.ResponseWriter) {
 	if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 		conn.Close()
 	}
 }
 
-// answeringBody answers a poll with status and body, typed contentType.
 func answeringBody(status int, contentType, body string) pollAnswer {
 	return func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", contentType)
@@ -113,8 +100,6 @@ func answeringBody(status int, contentType, body string) pollAnswer {
 	}
 }
 
-// cutOff answers a poll 200 with a JSON body cut off while it is read: the connection closes
-// partway through the body its Content-Length names.
 func cutOff(w http.ResponseWriter) {
 	conn, sent, err := w.(http.Hijacker).Hijack()
 	if err != nil {
@@ -125,18 +110,13 @@ func cutOff(w http.ResponseWriter) {
 	conn.Close()
 }
 
-// pollRig is a Broker logged in against the fake broker, whose first polls are answered in turn
-// by answers and every later one by the fake itself (an approval), and whose waits before each
-// poll are recorded, not waited (Broker.testLoginWait). lapseAt, when not 0, is the wait that
-// lapses the code, after which the helper polls no more; a negative one also leaves the code 2 s
-// at the first wait, and lapses it at the wait -lapseAt.
 type pollRig struct {
 	f       *fakeBroker
 	b       *Broker
-	started time.Time // read just before the login started
+	started time.Time
 	mu      sync.Mutex
 	waits   []time.Duration
-	until   []time.Duration // each wait's time left of the code's lifetime, read as it was handed over
+	until   []time.Duration
 }
 
 func newPollRig(t *testing.T, lapseAt int, answers ...pollAnswer) *pollRig {
@@ -144,16 +124,11 @@ func newPollRig(t *testing.T, lapseAt int, answers ...pollAnswer) *pollRig {
 	return newPollRigNaming(t, nil, lapseAt, answers...)
 }
 
-// newPollRigNaming is newPollRig whose device authorization answers fields in place of the fake's
-// own pairs (fakeBroker.deviceAuthFields).
 func newPollRigNaming(t *testing.T, fields map[string]any, lapseAt int, answers ...pollAnswer) *pollRig {
 	t.Helper()
 	return newPollRigTuned(t, fields, nil, lapseAt, answers...)
 }
 
-// newPollRigTuned is newPollRigNaming with tune run on the fake under its lock before the login,
-// so a row sets what the fake itself answers a poll (its loginOutcome, its oauthErrorStatus)
-// before the first poll can read it.
 func newPollRigTuned(t *testing.T, fields map[string]any, tune func(*fakeBroker), lapseAt int, answers ...pollAnswer) *pollRig {
 	t.Helper()
 	r := &pollRig{f: newFakeBroker(t)}
@@ -202,8 +177,6 @@ func (r *pollRig) polls() int {
 	return r.f.devicePolls
 }
 
-// settles uses testwait to wait for the login to leave pending, then fails t at once with the
-// settled state and its reason if the state is not want.
 func (r *pollRig) settles(t *testing.T, want string) {
 	t.Helper()
 	ls := testwait.Until(t, "the login to settle", func() (loginState, bool) {
@@ -215,18 +188,12 @@ func (r *pollRig) settles(t *testing.T, want string) {
 	}
 }
 
-// TestALoginPollGrowsItsIntervalAsRFC8628Has: each poll waits the interval first, the fake's 1 s.
-// RFC 8628 section 3.5 grows it by 5 s for that poll and every later one on a slow_down, at
-// whatever status its body names it, and on a poll the broker did not answer or answered with an
-// outage, once for an answer that is both; a 2xx that holds no token and names no error is no
-// token endpoint's answer, so an outage too. authorization_pending, and a refusal naming no
-// deciding error, keep it. These are the TypeScript device login's rules.
 func TestALoginPollGrowsItsIntervalAsRFC8628Has(t *testing.T) {
 	t.Parallel()
 	const s = time.Second
 	for _, c := range []struct {
 		name    string
-		answers []pollAnswer // the first polls' answers; the next is the approval
+		answers []pollAnswer
 		want    []time.Duration
 	}{
 		{"no answer, then a 503, then the approval", []pollAnswer{hangingUp, answering(http.StatusServiceUnavailable, "")}, []time.Duration{s, 6 * s, 11 * s}},
@@ -251,11 +218,6 @@ func TestALoginPollGrowsItsIntervalAsRFC8628Has(t *testing.T) {
 	}
 }
 
-// TestALoginPollWaitsOutAnOutagesRetryAfter: an outage's Retry-After, in seconds or as an HTTP
-// date, is waited before the next poll where it asks longer than the interval, though never past
-// the code's lifetime. The broker's own 429 on its token endpoint asks 1 s (its token limit
-// refills one request every 500 ms, which Retry-After rounds up); a proxy before it may ask
-// longer, and 30 s is such a value.
 func TestALoginPollWaitsOutAnOutagesRetryAfter(t *testing.T) {
 	t.Parallel()
 	t.Run("Retry-After: 30 on a 429", func(t *testing.T) {
@@ -284,15 +246,11 @@ func TestALoginPollWaitsOutAnOutagesRetryAfter(t *testing.T) {
 	})
 }
 
-// TestALoginThatLapsesAfterUnansweredPollsNamesThem: a code whose lifetime passes after polls the
-// broker did not answer, or answered with an outage, records "expired" with a Reason naming how
-// many came in a row just before; the lapse itself is no poll. An answered poll since the last
-// outage, and the lapse names none.
 func TestALoginThatLapsesAfterUnansweredPollsNamesThem(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name    string
-		answers []pollAnswer // the polls' answers; the wait after them lapses the code
+		answers []pollAnswer
 		reason  string
 	}{
 		{"a 503, then no answer", []pollAnswer{answering(http.StatusServiceUnavailable, ""), hangingUp}, "the broker was unreachable or busy for the last 2 polls"},
@@ -315,10 +273,6 @@ func TestALoginThatLapsesAfterUnansweredPollsNamesThem(t *testing.T) {
 	}
 }
 
-// TestALoginPollsWaitEndsAtTheCodesLifetime: no wait passes the code's lifetime. With 2 s of it
-// left, a 503 that grows the interval to 6 s waits what is left, and a code that lapses in that
-// wait is polled no more and records the outage before it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // its code lapses 2 s of the wall clock after its first wait, and pollLogin reads the wall clock again before the one poll it makes then, so a stall of the process past 2 s between the two leaves no poll, and the row asserts exactly one; the package's parallel tests beside it make such a stall likelier.
@@ -334,13 +288,6 @@ func TestALoginPollsWaitEndsAtTheCodesLifetime(t *testing.T) {
 	}
 }
 
-// TestALoginPollHoldsTheBrokersIntervalAndTheCodesLifetime: the poll starts at the broker's
-// interval, 1 s at least and 5 s where it names none, and the code lives at most an hour, so long
-// where the broker names no lifetime, as the TypeScript device login holds them. A negative
-// interval would poll as fast as the broker answers authorization_pending. A longer interval is
-// waited whole, as RFC 8628 section 3.5 has it. x/oauth2 reads an interval or a lifetime of 0 as
-// none.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // its 890 s row asserts two whole waits of 890 s on a code of 900 s, and pollLogin waits min(interval, what is left of the code), so a stall of the process past 10 s before the second wait shortens it; the package's parallel tests beside it make such a stall likelier.
@@ -348,7 +295,7 @@ func TestALoginPollHoldsTheBrokersIntervalAndTheCodesLifetime(t *testing.T) {
 	const s = time.Second
 	for _, c := range []struct {
 		name     string
-		interval any // the device authorization's interval; nil names none
+		interval any
 		want     time.Duration
 	}{
 		{"a negative interval", -3, s},
@@ -368,7 +315,7 @@ func TestALoginPollHoldsTheBrokersIntervalAndTheCodesLifetime(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name      string
-		expiresIn any // the device authorization's expires_in; nil names none
+		expiresIn any
 	}{
 		{"a lifetime of two hours", 7200},
 		{"no lifetime", nil},
@@ -384,16 +331,6 @@ func TestALoginPollHoldsTheBrokersIntervalAndTheCodesLifetime(t *testing.T) {
 	}
 }
 
-// TestALoginWhoseCodeLapsesBeforeItsFirstPollIsRefused: a code that lapses no later than its first
-// poll, the broker's interval on, could never be polled, so Login refuses it at once, before any
-// code is returned, starts no poll and records no login, rather than wait the code out and record
-// it expired; one that had already lapsed is refused so too. The line names the interval the
-// broker named, or none, with the one used where the bounds set it, and what ends the code
-// first: the broker's lifetime, the hour this machine polls a code at most where the broker names
-// a longer lifetime or none, or the answer's round trip, which x/oauth2 takes off the lifetime.
-// It names what must change at the broker, worded from that cause, not asking again, which would
-// meet the same answer, but where the round trip ended the code, which a faster answer cures.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // its wrapped-lifetime rows read x/oauth2's own wall-clock dating of the device authorization against testLoginNow's readings, inside a window of about 210 ms, which the package's parallel tests can take from it.
@@ -407,8 +344,8 @@ func TestALoginWhoseCodeLapsesBeforeItsFirstPollIsRefused(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		fields map[string]any
-		trip   time.Duration // the round trip Login measures: it asks at t0 and reads the clock at t0 plus this after the answer
-		answer string        // what the line says the broker answered and what must change, a regular expression
+		trip   time.Duration
+		answer string
 	}{
 		{"an interval as long as the code", map[string]any{"interval": 900}, 0, `a device code that lives 900 s, with a poll interval of 900 s` + lapses + `its poll interval is shorter than its codes' lifetime` + outlive},
 		{"an interval of a day", map[string]any{"interval": 86400}, 0, `a device code that lives 900 s, with a poll interval of 86400 s, so one of 3600 s` + lapses + `its poll interval is shorter than its codes' lifetime` + outlive},
@@ -523,12 +460,6 @@ func TestALoginWhoseCodeLapsesBeforeItsFirstPollIsRefused(t *testing.T) {
 	})
 }
 
-// TestADevicePollReadsItsAnswerAsXOAuth2Does: devicePoll reads a token endpoint's answer as
-// x/oauth2 v0.38.0 reads it (internal/token.go:258-333). A 2xx whose JSON, form or text body holds
-// an access_token and names no error is the token. Any other status, and a 2xx naming an error,
-// is the broker's answer, an *oauth2.RetrieveError with the error its body names. A 2xx whose body
-// does not parse or holds no access_token, and an answer cut off while it is read, is a plain
-// error, which pollLogin counts as an outage.
 func TestADevicePollReadsItsAnswerAsXOAuth2Does(t *testing.T) {
 	t.Parallel()
 	const (

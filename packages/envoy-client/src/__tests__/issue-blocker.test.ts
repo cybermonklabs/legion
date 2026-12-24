@@ -100,6 +100,7 @@ const ADD = ["issue", "blocker", "add", "--issue", "ACME-1"];
 const REMOVE = ["issue", "blocker", "remove", "--issue", "ACME-1"];
 
 describe("issue-update takes no blocked-by flag", () => {
+  // If this test fails because it is brittle, delete it.
   test.each([[["--blocked-by", "ACME-2"]], [["--blocked-by=ACME-2"]], [["--clear-blocked-by"]]])(
     "issue-update %p exits 2, sends nothing and names both blocker commands",
     async (flags) => {
@@ -163,6 +164,7 @@ describe("issue blocker add and remove", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a write that changes no link prints none changed, and a list left empty as none", async () => {
     answer = { needs: [], blocked_by: [], needs_change: { added: [], removed: [] } };
 
@@ -189,6 +191,7 @@ describe("issue blocker add and remove", () => {
 });
 
 describe("against a Dispatch older than the blocker commands", () => {
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["add", [...ADD, "--blocked-by", "ACME-2"], "needs_add"],
     ["remove", [...REMOVE, "--blocked-by", "ACME-3"], "needs_remove"],
@@ -274,6 +277,7 @@ describe("a PATCH whose answer is lost", () => {
     lost.map(([landed, answer]) => [verb, landed, argv, member, answer] as const)
   );
 
+  // If this test fails because it is brittle, delete it.
   test.each(rows)(
     "%s answered %s exits 1 and says whether the links changed is unknown",
     async (verb, landed, argv, member, answer) => {
