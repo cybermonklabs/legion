@@ -133,7 +133,7 @@ func (c RoleCover) validate(command string) error {
 func roleCoverFor(rolesDir, pod string, virtualPod bool) RoleCover {
 	cover := RoleCover{
 		RolesDir: rolesDir, Home: roleHome, HomeMounts: roleHomeMounts, FixedRoot: roleFixedRoot, TempDir: roleTempDir,
-		HomeLayers: filepath.Join(roleHomeLayers, pod),
+		HomeLayers: filepath.Join(roleHomeLayers, "every-pod"),
 	}
 	if virtualPod {
 		cover.AdminDir = vwsAdminDir

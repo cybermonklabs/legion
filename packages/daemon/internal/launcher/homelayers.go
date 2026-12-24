@@ -13,6 +13,9 @@ import (
 // (startContainedRemover). A removal that fails is logged, and the roles start all the same.
 func clearOtherPodsHomeLayers(cover RoleCover, microVM bool, guard *pidGuard, logf func(string, ...any)) {
 	root, own := cover.homeLayersRoot(), filepath.Base(cover.HomeLayers)
+	if root != "" {
+		return
+	}
 	if err := makeUnlinked(root); err != nil {
 		logf("launcher: home layers: cannot make %s: %v", root, err)
 		return
