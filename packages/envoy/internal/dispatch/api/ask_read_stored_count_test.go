@@ -85,7 +85,14 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 		t.Fatal(err)
 	}
 	capture.mu.Lock()
-	capture.armed, capture.want = true, probe.QueuedQueries[0].SQL
+	capture.armed = true
+	// The count is the one statement with arguments; its statement_timeout's save, set and
+	// restore around it take none.
+	for _, queued := range probe.QueuedQueries {
+		if len(queued.Arguments) > 0 {
+			capture.want = queued.SQL
+		}
+	}
 	capture.mu.Unlock()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask, nil, "alice")
 	capture.mu.Lock()

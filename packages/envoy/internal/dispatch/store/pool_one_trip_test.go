@@ -443,7 +443,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			})
 			batch.Queue("select $1::int", 17)
 			mustClose(t, pool.SendBatchInOneTrip(r.Context(), &batch))
-		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/read", nil))
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/read", nil))
 		sqls := []string{first, "select $1::text", "select $1::int"}
 		checkTrips(t, before, sqls)
 		lines := accesslogtest.Lines(logged.String())

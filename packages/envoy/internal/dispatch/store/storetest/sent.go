@@ -63,15 +63,16 @@ type RefusedStatement struct {
 }
 
 type SentStatement struct {
-	SQL            string
-	Failed         bool
-	Code           string
-	ResultBytes    int
-	Rows           int // Number of DataRow answers, even for a statement that later fails.
-	MaxColumnBytes int // Largest non-null column value in any of those rows, in wire bytes.
-	oids           []uint32
-	formats        []int16
-	values         [][]byte
+	SQL             string
+	Failed          bool
+	Code            string
+	ResultBytes     int
+	Rows            int // Number of DataRow answers, even for a statement that later fails.
+	MaxColumnBytes  int // Largest non-null column value in any of those rows, in wire bytes.
+	ConnectionFirst bool
+	oids            []uint32
+	formats         []int16
+	values          [][]byte
 }
 
 func (s SentStatement) Text(index int) (string, bool) {
@@ -300,6 +301,7 @@ type sendingConn struct {
 	started        bool
 	greeted        bool
 	lost           bool
+	ran            bool
 	waiting        []sent
 	discarding     bool
 	copying        bool
@@ -655,7 +657,8 @@ func (c *sendingConn) dataRow(body []byte) {
 
 func (c *sendingConn) record(statement SentStatement) {
 	statement.Rows, statement.MaxColumnBytes = c.rows, c.maxColumn
-	c.rows, c.maxColumn = 0, 0
+	statement.ConnectionFirst = !c.ran
+	c.rows, c.maxColumn, c.ran = 0, 0, true
 	c.recorder.record(statement)
 	c.trip.Statements = append(c.trip.Statements, statement)
 }

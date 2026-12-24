@@ -235,7 +235,7 @@ The complete result also includes the writer-comparison report, the progress-upg
 records, and the separate browser-parser and Go-parser control Jobs; the attachments alone do
 not claim those checks ran.
 
-For a spec you add or change, the [browser test legs](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)
+For a spec you add or change, the browser test legs
 of CI that run its Bazel target must pass at the head to prove the change.
 
 Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
@@ -1161,8 +1161,7 @@ step fails without running and opens no context.
 A context close that throws or passes its deadline fails the row softly too.
 In CI, Playwright goes on to a row's next step after a missed deadline, but the 8-minute bound of
 the `chromium-alone` leg's browser step bounds the whole leg, so a row that spends more on missed
-deadlines than that bound's margin ends the leg at that step, which fails by name
-([the alone job's budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
+deadlines than that bound's margin ends the leg at that step, which fails by name.
 `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages, cold loads and presses each row takes: a
 whole number from 1, in decimal digits, and 1 where it is unset or empty, which is the lane's
 run; any other text is refused as the file loads.
@@ -1995,7 +1994,7 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `nestingLayoutProject`:
 `chromium-layout`, the one project of `e2e/deep-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
 (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
-Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)).
+Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project.
 It stays in the default selection, unlike the `-alone` and bus projects.
 `retries: 0`, so a layout check that fails once fails the target rather than passing on a retry,
 and the target's deadline, read from one attempt per row, holds each run.

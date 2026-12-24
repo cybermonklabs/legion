@@ -457,7 +457,7 @@ func (s *speedTrace) take() ([]speedStatement, int) {
 }
 
 func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
-	if ctx.Value(countedRead{}) == nil {
+	if ctx.Value(countedRead{}) == nil || settingSelect.MatchString(sql) {
 		return
 	}
 	s.mu.Lock()

@@ -642,6 +642,13 @@ func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any
 	return r.inner.QueryRow(ctx, sql, args...)
 }
 
+func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatch(ctx, batch)
+}
+
 func (r *recordingQueryer) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
 		r.statements = append(r.statements, queued.SQL)
