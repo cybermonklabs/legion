@@ -66,7 +66,7 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 	case errors.Is(err, docs.ErrTestHooksOff):
 		writeError(w, r, apicode.TestHooksOff, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePausePoint):
-		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "after-first-append" or "after-commit"`)
+		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "before-room-persistence", "after-first-append", or "after-commit"`)
 	case errors.Is(err, docs.ErrSocketPausePoint):
 		writeError(w, r, apicode.PausePointInput, err.Error()+`; want "before-token" or "after-token-read"`)
 	case errors.Is(err, docs.ErrWritePausePoint):
