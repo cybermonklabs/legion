@@ -1,5 +1,5 @@
 // Intake (LEGION-567): a Dispatch server consumer of the GitHub events Envoy already relays over
-// NATS (every kind of GitHub's lane but ci and stream, githubIntakeSubjects), for live updates
+// NATS (githubIntakeSubjects, including merge_conflict from Event Streams), for live updates
 // between the five-minute reconcile's passes.
 // Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
 // redelivery or a reconcile re-reading the same fact is a no-op, not a duplicate. A GitHub call
@@ -66,11 +66,11 @@ const IntakeCaller = "webhook_intake"
 // Intake handles the GitHub App's PR, workflow-run and branch-push envelopes. intakeKey decides
 // before decoding which subjects it wants: notifications.github.<owner>.<repo>.pr.<n>,
 // .pr.<n>.checks, .workflow.<file>.<action>, .push.branch.<branch> and a GitHub authority event's
-// subject (contracts.IsGitHubAuthorityKind) of every repository; .pr.<n>.review of a repository in
-// the merge window alone; and .merge_group of one in the window or in DISPATCH_MERGE_GROUP_CANCELS.
-// Other subjects, including jobs and tag pushes, are acknowledged without decode. A renamed
-// repository's duplicate envelope is dropped if its subject and payload name different
-// repositories.
+// subject (contracts.IsGitHubAuthorityKind) of every repository; .pr.<n>.review and
+// .stream.<n>.merge_conflict of a repository in the merge window alone; and .merge_group of one in
+// the window or in DISPATCH_MERGE_GROUP_CANCELS. Other subjects, including jobs and tag pushes,
+// are acknowledged without decode. The intake drops a renamed repository's duplicate envelope
+// if its subject and payload name different repositories.
 //
 // A PR runs under its subject's repository and number; a branch push runs under its subject's
 // repository; a workflow run uses its payload's repo and run_id. A key runs in delivery order
@@ -111,7 +111,36 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.heldDurable.bound = func() { in.records.start(in.hold) }
+	in.heldDurable.createdAtTip = in.recordTipCreateGap
+	in.heldDurable.missed = in.recordMissedGap
 	return in
+}
+
+func (in *Intake) recordTipCreateGap(ctx context.Context) error {
+	if len(in.windowRepos) == 0 {
+		return nil
+	}
+	_, err := in.pool.Exec(ctx, `
+		insert into merge_window_event_gaps (repo, reason, recorded_at)
+		select null, $1, clock_timestamp() where exists (select from merge_window_event_positions)`,
+		"the delivery durable was created at the stream's next message with no start of its own")
+	return err
+}
+
+const windowMissedGapWait = 10 * time.Second
+
+func (in *Intake) recordMissedGap(missed, after, at uint64) {
+	if len(in.windowRepos) == 0 {
+		return
+	}
+	reason := fmt.Sprintf("the delivery durable lost %d messages its filters held between stream sequences %d and %d: a purge, an expiry or a loss", missed, after, at)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), windowMissedGapWait)
+		defer cancel()
+		err := recordWindowGap(ctx, in.pool, "", reason)
+		in.windowLog().Error("dispatch delivery: the delivery durable lost messages before delivering them; each merge window repository owes a cold start",
+			"missed", missed, "after", after, "at", at, "gap_recorded", err == nil, "error", err)
+	}()
 }
 
 // PushImports is what the intake hands a push of a branch to: the architecture importer
@@ -190,7 +219,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	ctx = withDeliveryID(ctx, envelope.SourceEventID)
 	raw := envelope.Payload
 	if raw == "" {
-		return false, nil
+		return false, in.applyWindow(ctx, envelope, nil, nil)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
@@ -218,7 +247,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
 		return false, in.applyGitHubAuthority(ctx, envelope, payload["repo"])
 	default:
-		return false, nil
+		return false, in.applyWindow(ctx, envelope, payload, fields)
 	}
 	if handle != nil {
 		var wrote bool
@@ -228,27 +257,14 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		}
 		handled = settings != nil
 	}
-	if len(in.windowRepos) != 0 {
-		formerBase, baseErr := windowFormerBase(ctx, in.pool, in.windowRepos, payload)
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
-			if errors.Is(windowErr, errWindowBasePushNotRecorded) {
-				err = errors.Join(err, windowErr)
-			} else {
-				in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
-					"kind", kind, "error", windowErr)
-			}
-		}
-		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, in.windowCI, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
-			in.tuning.log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", kind, "error", journalErr)
-		}
-	}
+	windowErr := in.applyWindow(ctx, envelope, payload, fields)
 	switch {
 	case kind == "merge_group" && len(in.cancels) != 0:
-		err = in.recordMergeGroupCancel(ctx, envelope, payload)
+		err = errors.Join(err, in.recordMergeGroupCancel(ctx, envelope, payload))
 	case kind == "workflow" && len(in.cancels) != 0:
 		in.recordMergeGroupCancelRun(ctx, payload)
 	}
-	return handled, err
+	return handled, errors.Join(err, windowErr)
 }
 
 func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
@@ -350,7 +366,8 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-var githubIntakeSubjects = contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix + "*.*")
+var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
+	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict")
 
 const intakeMessageTimeout = time.Minute
 
@@ -384,7 +401,7 @@ func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig 
 	return config
 }
 
-const consumerConfigGeneration = 3
+const consumerConfigGeneration = 4
 
 const consumerGenerationKey = "dispatch.consumer-generation"
 
@@ -409,20 +426,29 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	}()
 	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
 	defer cancel()
+	if meta, err := msg.Metadata(); err == nil {
+		ctx = withStreamSeq(ctx, meta.Sequence.Stream)
+	}
 
 	envelope := message.envelope
 	if envelope == nil {
 		decoded, err := decodeEnvelope(msg.Data)
 		if err != nil {
 			in.tuning.log.Error("dispatch delivery: decode envelope", "subject", msg.Subject, "error", err)
+			notStored = in.windowUndecodable(ctx, msg.Subject, err)
 			return
 		}
 		envelope = &decoded
 	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
+	if errors.Is(err, errWindowNotRecorded) {
+		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
+		return
+	}
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
+		notStored = in.windowUndecodable(ctx, msg.Subject, err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
 		notStored = in.notStoredHandBack(msg, err,
@@ -438,12 +464,6 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case errors.Is(err, errGitHubAuthorityNotApplied):
 		notStored = true
 		in.logGitHubAuthorityHandBack(msg, err, envelope.SourceEventID)
-		return
-	case errors.Is(err, errWindowBasePushNotRecorded):
-		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: could not record the base branch move; the old file lists stay current until the head or base name changes or a later event invalidates them",
-			"dispatch delivery: base branch move was not recorded; handing the envelope back",
-			"delivery_guid", envelope.SourceEventID)
 		return
 	case errors.Is(err, errCheckStatesNotMarked):
 		notStored = in.notStoredHandBack(msg, err,

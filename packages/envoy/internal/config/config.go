@@ -32,6 +32,8 @@ type Service struct {
 	HostListener             bool
 	NoSessionConsumerGrant   bool
 	EdgeProjects             []string
+	ProfileAddress           string
+	RelayLog                 bool
 }
 
 func (s Service) ListenAddress() string {
@@ -155,6 +157,14 @@ func Load(defaultPort int) (Service, error) {
 	if allowMsgTTL && interestRetention {
 		return Service{}, fmt.Errorf("%s=true requires Limits retention; unset %s or set it to limits", bus.NotificationsAllowMsgTTLEnvVar, bus.NotificationsRetentionEnvVar)
 	}
+	profileAddress, err := parseProfilePort(os.Getenv(ProfilePortEnvVar), listenHost)
+	if err != nil {
+		return Service{}, err
+	}
+	relayLog, err := parseRelayLog(os.Getenv(RelayLogEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
 	service := Service{
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
@@ -171,6 +181,8 @@ func Load(defaultPort int) (Service, error) {
 		HostListener:             hostListener,
 		NoSessionConsumerGrant:   noSessionConsumerGrant,
 		EdgeProjects:             edgeProjects,
+		ProfileAddress:           profileAddress,
+		RelayLog:                 relayLog,
 	}
 	if setting := service.NoSelectionRead(); setting != "" && consumerNames == consumernames.ModeFresh {
 		return Service{}, fmt.Errorf("%s with %s=%s: the listener's NATS user holds no selection bucket and no fresh name, so the listener runs fixed names for good",
@@ -215,6 +227,35 @@ func HostName(host string) string {
 		host = host[1 : len(host)-1]
 	}
 	return strings.TrimSuffix(fold.ASCII(host), ".")
+}
+
+// ProfilePortEnvVar names the port of the listener's profile server (Service.ProfileAddress).
+const ProfilePortEnvVar = "ENVOY_PROFILE_PORT"
+
+func parseProfilePort(raw, host string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	port, err := strconv.ParseUint(raw, 10, 16)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s %q: want a port from 0 to 65535", ProfilePortEnvVar, raw)
+	}
+	return net.JoinHostPort(host, strconv.FormatUint(port, 10)), nil
+}
+
+// RelayLogEnvVar names the setting that turns on the listener's relay log records
+// (Service.RelayLog).
+const RelayLogEnvVar = "ENVOY_RELAY_LOG"
+
+func parseRelayLog(raw string) (bool, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "0":
+		return false, nil
+	case "1":
+		return true, nil
+	}
+	return false, fmt.Errorf("invalid %s %q: want 1 to write the relay log records, or 0 or unset for none", RelayLogEnvVar, raw)
 }
 
 // EdgeProjectsEnvVar names the projects an edge listener serves (Service.EdgeProjects).

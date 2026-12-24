@@ -1,87 +1,4 @@
 #!/usr/bin/env bash
-# The live proof that the holder epoch of a role claim never goes down or repeats while two
-# listener builds write one role bucket, as a rolling release runs them.
-# Two real `envoy-listener` binaries serve one NATS
-# (internal/testnats/cmd/natsd): the one built from the commit `--base-commit` names, a build
-# before the holder epoch, and the one built from this checkout. This checkout's fixturebuckets
-# (internal/testnats/cmd/fixturebuckets) provisions that NATS with the buckets a listener copies
-# before either listener starts, as envoy-infra provisions them before a release.
-#
-#   bash scripts/e2e/envoy-role-epoch-two-builds.sh --base-commit <rev>
-#
-# --base-commit is required and names the commit the base build is built from: the merge base
-# of the branch with main for a change under review. Its packages/envoy is taken with
-# `git archive <rev> packages/envoy` into the run's own directory, as
-# packages/pi-envoy/scripts/smoke-role-takeover.sh takes a base listener, so the checkout is
-# never touched; the repository must hold that commit (a full clone, not a shallow one). It
-# needs go, git, tar, curl and jq, and no Postgres, no Docker and no secret: the listeners' API
-# token is one the run mints. Everything the run makes (the base tree, the binaries, the NATS
-# store, the logs) is under one `mktemp -d` directory under ${TMPDIR:-/tmp}, removed on exit; a
-# failed run prints the last lines of each process's log first.
-#
-# The base build is one of two kinds, and the run prints which it was given. A base commit that
-# carries f3f6e061, the commit after which a role claim's write keeps each field of the record its
-# build does not know, gives a base build that writes back the holder_epoch the head bound to a
-# claim (the merge base with main); one that does not carry it gives a base build that drops it
-# (legion-envoy-v35.111.0). The repository must hold f3f6e061 too, so the run can tell.
-#
-# Each process serves on a port the kernel chose (docs/testing.md): natsd binds `-p -1` on a
-# loopback address it claims for itself (127.0.0.1 off Linux) and the run reads the address and
-# port it logs (report_address, lib/rig.sh), and each listener binds PORT=0 on 127.0.0.1 and the
-# run reads its "envoy-listener listening" line. Both listeners run with a 30m live window and a
-# 1h role claim reap interval, so no reaper frees a claim this proof is still reading.
-#
-# In each of the two orders of the builds, head then base and base then head, the run drives
-# these steps on a role and sessions of that order's own, each step through one named build
-# (FIRST is the order's first build, SECOND the other):
-#
-#   the claim                   POST /v1/roles/set of session one, process one, through FIRST
-#   10 registrations            POST /v1/interests/subscribe of that holder, which renews its
-#                               claim, through FIRST and SECOND in turn: 5 through each
-#   the hand-back               POST /v1/interests/unsubscribe of the role's topic naming no
-#                               process, which marks the claim handed back, through SECOND
-#   another process's claim     POST /v1/roles/set of session one, process two, through FIRST
-#   another session's claim     POST /v1/roles/set of session two, through SECOND
-#   the release                 POST /v1/interests/unsubscribe naming session two's process,
-#                               which deletes the claim, through SECOND
-#   the claim again             POST /v1/roles/set of session two, through FIRST
-#
-# After each step it reads the claim's last record from the role bucket's stream and
-# GET /v1/roles/<role> of both builds until all three name the holder the step left, at the
-# record's revision (or, after the release, a delete marker and no holder). The head's answer
-# shows the epoch (`holder_epoch`); the base build's cannot, so the epoch the base build read
-# and wrote back is read from the raw record: the `<epoch>-` prefix of its `grant_id`, else its
-# `holder_epoch` field while `holder_epoch_grant_id` equals `grant_id`, and a delete marker's
-# `Envoy-Holder-Epoch` header. The raw reads are a
-# small Go program this script writes into its run directory and builds with `go build` from the
-# head's module (packages/envoy, the NATS client it already depends on), so no `nats` CLI is
-# needed: `rolerecord <url> record <role>` prints the subject's last message, `dump` copies
-# every standing record and `restore` puts such a copy back.
-#
-# It passes when each build's answer names the holder each step left; on the head's answer a
-# claim the head granted carries an epoch that each change of holder raised and that no other
-# step changed, lowered or repeated (the base build's registrations and hand-back included); a
-# claim the base build granted carries no epoch, even where it replaced a claim that carried one,
-# until the head's renewal binds one; with a base that drops the claim fields it does not know,
-# an epoch the base build's renewal dropped comes back higher at the head's next renewal, and with
-# a base that keeps them, the epoch is unchanged after the base build's renewal; the head's
-# release leaves Envoy-Holder-Epoch with the released record's floor (the highest of its epoch and
-# raw holder_epoch, where non-zero) while the base build's release leaves none; and no epoch is
-# lower than an epoch the head's answer gave before it.
-#
-# It ends with a restore. Midway through the second order it copies the bucket's records; after
-# both orders it stops both listeners, puts the bucket back to that copy (whose epochs are below
-# epochs given after it), runs the head's `envoy-listener raise-holder-epochs` with the head
-# listener's own environment, checks its line and its exit status, starts the head listener
-# again, and checks that each standing claim's epoch is above every epoch seen before.
-#
-# A failed check prints what it expected and what it saw, and the run's last line is FAIL; a run
-# that passed every step prints PASS with its time and exits 0 (lib/run-verdict.sh).
-#
-# Negative control: run it with a base that drops the claim fields it does not know, on a copy of
-# the head that keeps the epoch of a grant in a field of its own in the claim record. The base
-# build's renewal drops the field, and the check of that renewal, the second registration of the
-# first order, fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -121,8 +38,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# What lib/rig.sh reads of its caller: start_process and await_start log under $evidence/logs,
-# and a timed-out until_true runs timeout_hook, which prints what the last poll saw.
 work=''
 evidence=''
 timeout_hook=show_disagreement
@@ -136,8 +51,6 @@ base_pid=''
 head_pid=''
 head_restored_pid=''
 
-# cleanup stops what the run started, prints the last lines of each log for a run that did not
-# pass, removes the run directory and prints the run's last line (run_verdict).
 cleanup() {
   local rc=$1 log
   trap - EXIT INT TERM
@@ -174,10 +87,6 @@ done
 base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
   fail "--base-commit '$base_commit' names no commit of this repository (a shallow clone holds none but its head)"
 note "base commit $base_sha"
-# keeps_commit is the commit after which a role claim's write keeps each field of the record that
-# its build does not know. A base build that carries it writes back the holder_epoch the head
-# bound, on its renewal and hand-back and on a claim it grants over that record alike; one that
-# does not carry it drops the field. base_keeps says which kind the base build is.
 keeps_commit=f3f6e061f920ef824361ed5f8a89dcd0a8d0f435
 git -C "$root" rev-parse --verify --quiet "$keeps_commit^{commit}" >/dev/null ||
   fail "this repository holds no commit $keeps_commit, the commit after which a role claim's write keeps the fields its build does not know, so the run cannot tell which kind the base build is"
@@ -198,15 +107,11 @@ esac
 run_step build
 work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-role-epoch-two-builds.XXXXXXXX")
 evidence=$work
-# Every program the run starts carries its mark (run_marks, lib/process-tree.sh); each start that
-# clears its environment (`env -i`) names it itself.
 export LEGION_E2E_RUN=$work
 mkdir -p "$work/bin" "$work/base" "$work/logs" "$work/answers" "$work/rolerecord" "$work/sessions"
 note "run directory $work"
 git -C "$root" archive "$base_sha" packages/envoy | tar -x -C "$work/base" ||
   fail "git archive $base_sha packages/envoy failed"
-# The base tree builds as its own module: a go.work above a TMPDIR inside the checkout would
-# otherwise take it for a directory outside the workspace's modules.
 GOWORK=off go -C "$work/base/packages/envoy" build -o "$work/bin/envoy-listener-base" ./cmd/listener ||
   fail "the base build's ./cmd/listener did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener-head" ./cmd/listener ||
@@ -216,10 +121,6 @@ go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/
 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "this checkout's ./internal/testnats/cmd/fixturebuckets did not build"
 
-# rolerecord reads and writes the envoy_roles bucket as it is stored, with the NATS client the
-# head's module already depends on. Only the bucket's public layout is read: the stream KV_<bucket>
-# and the subject $KV.<bucket>.<key>, whose last message is a record or a delete marker
-# (KV-Operation DEL or PURGE), which may carry Envoy-Holder-Epoch.
 cat >"$work/rolerecord/main.go" <<'GO'
 // Command rolerecord is envoy-role-epoch-two-builds.sh's read and write of the envoy_roles bucket:
 //
@@ -388,8 +289,6 @@ nats_address=$(report_address "$work/logs/natsd.log" 'Listening for client conne
   fail "natsd logged no client address; see its log"
 nats_url=nats://$nats_address
 note "NATS on $nats_url"
-# No listener creates a bucket it copies: the run provisions its own server with them before
-# either listener starts.
 provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
 
 (
@@ -398,8 +297,6 @@ provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fix
   printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/auth-header"
 )
 
-# build_up NAME succeeds once NAME's log names the port it bound and the listener answers an
-# authorised read there, and sets listener_url to it.
 listener_url=''
 build_up() {
   local port
@@ -408,10 +305,6 @@ build_up() {
   listener_url=http://127.0.0.1:$port
 }
 
-# start_build NAME BINARY MACHINE starts the listener NAME (base, head or head_restored) with this
-# run's environment and nothing else, and waits for it to serve, leaving its address in
-# listener_url. The settings reach the listener through its environment (start_with_settings), so
-# the bearer token is in no process's arguments, which every user of the machine reads.
 start_build() {
   local pid=''
   start_with_settings "$1" PATH="$PATH" HOME=/nonexistent TMPDIR="$work" LEGION_E2E_RUN="$work" \
@@ -428,19 +321,15 @@ start_build() {
   note "the $1 listener serves $listener_url"
 }
 
-# The base build runs first and the head joins it, as in a rolling release.
 start_build base "$work/bin/envoy-listener-base" base
 base_url=$listener_url
 start_build head "$work/bin/envoy-listener-head" head
 head_url=$listener_url
 
-# ---- the reads ----------------------------------------------------------------------------------
 answer_count=0
 api_status=''
 answer=''
 
-# build_api BUILD METHOD PATH [BODY] calls that build's listener (base or head), setting
-# api_status and leaving the body in $answer.
 build_api() {
   local url=$head_url body=${4:-}
   [ "$1" != base ] || url=$base_url
@@ -450,18 +339,11 @@ build_api() {
   api_status=$(curl "${args[@]}" "$url$3" 2>>"$work/logs/curl.log") || api_status=000
 }
 
-# answered_200 BUILD WHAT: the call just made answered 200, or the check fails naming what it saw.
 answered_200() {
   [ "$api_status" = 200 ] ||
     fail "expected 200 from the $1 build's $2, saw $api_status: $(head -c 400 "$answer")"
 }
 
-# read_raw ROLE reads ROLE's last record from the role bucket's stream (rolerecord) into raw_op,
-# raw_revision, raw_marker_epoch, raw_holder, raw_process, raw_grant, raw_bound (the holder_epoch
-# field, 0 where absent), raw_bound_grant (the holder_epoch_grant_id field, empty where absent),
-# raw_handed_back, and raw_epoch: the epoch the record carries, from the `<epoch>-` prefix of its
-# grant_id, else from holder_epoch only where holder_epoch_grant_id equals grant_id, else 0.
-# raw_conflict is set for a record that carries an epoch in both places. saw_raw says what it read.
 raw_op='' raw_revision=0 raw_marker_epoch='' raw_holder='' raw_process='' raw_grant='' raw_bound=0
 raw_bound_grant='' raw_handed_back=false raw_epoch=0 raw_conflict='' saw_raw=''
 read_raw() {
@@ -495,9 +377,6 @@ read_raw() {
   fi
 }
 
-# role_answer BUILD ROLE reads GET /v1/roles/<ROLE> of that build into ans_status, ans_holder,
-# ans_process, ans_revision, ans_epoch (0 where the answer names none), ans_handed_back and
-# ans_reason, and sets saw_<BUILD> to what it answered.
 ans_status='' ans_holder='' ans_process='' ans_revision=0 ans_epoch=0 ans_handed_back=false ans_reason=''
 saw_head='' saw_base=''
 role_answer() {
@@ -516,10 +395,6 @@ role_answer() {
   [[ $ans_revision =~ ^[0-9]+$ && $ans_epoch =~ ^[0-9]+$ ]]
 }
 
-# ---- what each step must leave --------------------------------------------------------------------
-# The role the order drives, and what the step just made must leave: the holder session and
-# process (exp_holder empty after a release) and whether the claim is handed back. agree_builds
-# are the builds whose answers are read.
 role=''
 exp_holder='' exp_process='' exp_handed_back=false
 agree_builds=(head base)
@@ -537,8 +412,6 @@ epoch_text() {
   if [ "$1" = 0 ]; then printf 'none'; else printf '%s' "$1"; fi
 }
 
-# agree succeeds once the record and each build's answer name what the step left, every answer
-# at the record's revision, and sets head_epoch and base_epoch to what those answers name.
 agree() {
   local build
   read_raw "$role" || return 1
@@ -560,23 +433,14 @@ agree() {
   done
 }
 
-# show_disagreement is the timeout_hook: what the last poll of agree saw.
 show_disagreement() {
   echo "   saw the record: ${saw_raw:-not read}" >&2
   echo "   saw ${saw_head:-no answer of the head build}" >&2
   echo "   saw ${saw_base:-no answer of the base build}" >&2
 }
 
-# The epochs this run has seen: max_seen is the highest epoch any answer of the head's or any
-# record or marker carried so far. The claim the order drives carries cur_epoch (0 for none) and
-# epoch floor cur_floor (the highest of its epoch and raw holder_epoch, 0 for none), was granted
-# by the cur_grant build, and was written at last_revision with last_grant; dropped is the last
-# epoch a base build's write dropped, and stays 0 with a base build that keeps the claim fields
-# it does not know (base_keeps true).
 max_seen=0 cur_epoch=0 cur_floor=0 cur_grant='' last_revision=0 last_grant='' dropped=0
 
-# after_step BUILD KIND judges the step of KIND (grant, renew, handback, release) just made
-# through BUILD, against the record and both answers it left.
 after_step() {
   local build=$1 kind=$2 want why seen
   until_true 30 "the record and each build's answer to name $(expected_text)" agree
@@ -650,9 +514,6 @@ after_step() {
   note "record revision $raw_revision: $(expected_text); epoch $(epoch_text "$cur_epoch"), granted by the ${cur_grant:-no} build"
 }
 
-# ---- the steps ------------------------------------------------------------------------------------
-# register BUILD SESSION PROCESS TOPIC... is the registration a plugin's heartbeat makes, which
-# renews the claims that name that session and process.
 register() {
   local build=$1 body
   body=$(jq -cn --arg s "$2" --arg p "$3" --arg d "$work/sessions" --arg t "epoch two builds $2" --args \
@@ -662,7 +523,6 @@ register() {
   answered_200 "$build" "POST /v1/interests/subscribe of $2 ($3)"
 }
 
-# claim BUILD SESSION PROCESS claims the role outright (last claim wins).
 claim() {
   build_api "$1" POST /v1/roles/set "$(jq -cn --arg s "$2" --arg r "$role" --arg p "$3" \
     '{session_id:$s,role:$r,client_instance_id:$p}')"
@@ -672,8 +532,6 @@ claim() {
   exp_handed_back=false
 }
 
-# hand_back BUILD SESSION hands the role's topic back naming no process, which may not free the
-# claim and marks it handed back.
 hand_back() {
   build_api "$1" POST /v1/interests/unsubscribe "$(jq -cn --arg s "$2" --arg t "notifications.role.$role" \
     '{session_id:$s,topics:[$t]}')"
@@ -681,8 +539,6 @@ hand_back() {
   exp_handed_back=true
 }
 
-# release_role BUILD SESSION PROCESS hands the role's topic back naming the holder's process,
-# which frees the claim.
 release_role() {
   build_api "$1" POST /v1/interests/unsubscribe "$(jq -cn --arg s "$2" --arg t "notifications.role.$role" --arg p "$3" \
     '{session_id:$s,topics:[$t],client_instance_id:$p}')"
@@ -694,7 +550,6 @@ release_role() {
 
 copy_count=0
 
-# take_copy copies every standing record of the bucket, for the restore at the end.
 take_copy() {
   local said
   said=$("$work/bin/rolerecord" "$nats_url" dump "$work/roles-copy.json") || fail "could not copy the role bucket"
@@ -703,7 +558,6 @@ take_copy() {
   note "copied the role bucket's $copy_count standing records, the highest epoch seen so far $max_seen"
 }
 
-# run_order N FIRST SECOND drives every step on a role and sessions of the order's own.
 run_order() {
   local n=$1 first=$2 second=$3 i build order
   order="order $n ($first then $second)"
@@ -725,10 +579,6 @@ run_order() {
       after_step "$build" renew
     done
   done
-  # The copy the restore puts back: the second order's claim carries the epoch a renewal of the
-  # head's bound (its last, where the base build drops the claim fields it does not know; its
-  # first, kept by every renewal after it, where the base build keeps them), below the epochs the
-  # steps after it give.
   [ "$n" != 2 ] || take_copy
 
   run_step "$order: the hand-back through the $second build"
@@ -756,7 +606,6 @@ run_order() {
 run_order 1 head base
 run_order 2 base head
 
-# ---- the restore -----------------------------------------------------------------------------------
 run_step "restore: both listeners stop and the bucket goes back to the copy"
 stop_pid "$head_pid"
 head_pid=''
@@ -780,7 +629,6 @@ done
   fail "expected the restore to bring back an epoch below $max_seen, the highest seen, which the raise must then pass, saw none"
 
 run_step "restore: the head's raise-holder-epochs"
-# The raise runs with the settings start_build gives the head listener, through its environment.
 read_exec_env
 raise_status=0
 (exec_with_env PATH="$PATH" HOME=/nonexistent TMPDIR="$work" LEGION_E2E_RUN="$work" \

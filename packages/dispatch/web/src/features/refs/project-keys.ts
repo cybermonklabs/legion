@@ -6,6 +6,8 @@ import type { Project } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 
+const PROJECTS_PENDING: ReadonlySet<string> = new Set();
+
 let lastKeys: ReadonlySet<string> | undefined;
 
 function projectKeys(projects: readonly Project[]): ReadonlySet<string> {
@@ -18,12 +20,13 @@ function projectKeys(projects: readonly Project[]): ReadonlySet<string> {
 }
 
 export function useProjectKeys(): ReadonlySet<string> | undefined {
-  return useQuery({
+  const projects = useQuery({
     ...projectsQuery(),
     enabled: false,
     select: projectKeys,
     subscribed: !useContext(ReferenceReadsHeld),
-  }).data;
+  });
+  return projects.data ?? (projects.fetchStatus === "fetching" ? PROJECTS_PENDING : undefined);
 }
 
 export function keyMayNameIssue(key: string, projects: ReadonlySet<string> | undefined): boolean {
