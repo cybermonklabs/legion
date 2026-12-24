@@ -25,7 +25,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Run(func() int { return storetest.Run(func() int { return testwait.Run(m) }) }))
+	os.Exit(cmdtest.Run(func() int {
+		return storetest.Run(func() int { return runShard(func() int { return testwait.Run(m) }) })
+	}))
 }
 
 func servingExits(starts []startReport) []string {
@@ -39,7 +41,7 @@ func servingExits(starts []startReport) []string {
 }
 
 // register is the register the audit holds the processes to.
-func register(t *testing.T) storesites.List {
+func register(t testing.TB) storesites.List {
 	t.Helper()
 	list, err := storesites.Load()
 	if err != nil {
@@ -52,12 +54,12 @@ func register(t *testing.T) storesites.List {
 // build, which records each request's site.
 var builds = []build{untagged, storeaudit}
 
-// soleRun answers the register, its process named name and a cluster of the test's own with one
-// run account: each top-level test of the audit makes one run (toplevel_test.go).
+// soleRun answers the register, its process named name and the process's cluster, on which the run
+// takes an account of its own: each top-level test of the audit makes one run (toplevel_test.go).
 func soleRun(t *testing.T, name string) (storesites.List, storesites.Process, *cluster) {
 	t.Helper()
 	list := register(t)
-	return list, processNamed(t, list, name), startCluster(t, 1)
+	return list, processNamed(t, list, name), clusterOfShard(t)
 }
 
 // withGrant gives r, a run on acc, its grant, and answers it with fill and the line of what the
@@ -173,8 +175,12 @@ const topLevelFile = "toplevel_test.go"
 var update = flag.Bool("update", false, "write "+topLevelFile+", the audit's top-level tests, from the register")
 
 // topLevel is one top-level test of the audit, by its name after Test and its body, the call of its
-// scenario's helper: one run of one scenario in one build.
-type topLevel struct{ name, call string }
+// scenario's helper: one run of one scenario in one build, and the run accounts its runs take of the
+// process's cluster.
+type topLevel struct {
+	name, call string
+	accounts   int
+}
 
 // processWords are how a top-level test's name and its call name each switched process.
 var processWords = map[string]struct{ name, ident string }{
@@ -199,14 +205,14 @@ var buildWords = map[build]string{untagged: "Untagged", storeaudit: "Storeaudit"
 // which the test compares, and in the storeaudit pass each of the two in a test of its own; each
 // serving process's own-hub runs (ownHubRuns) under each grant; and its run of each store missing
 // alone (missingAloneStores). A case cap holds each top-level test to 60 s, so none makes two runs
-// but the untagged pair, which runs its two at once. They are in the order toplevel_test.go holds
-// them, which deals them
-// over the target's shards (BUILD.bazel).
-func topLevels(t *testing.T, list storesites.List) []topLevel {
+// but the untagged pair, which runs its two one after the other, each on an account of its own.
+// They are in the order toplevel_test.go holds them, which deals them over the target's shards
+// (BUILD.bazel).
+func topLevels(t testing.TB, list storesites.List) []topLevel {
 	t.Helper()
 	var tests []topLevel
 	add := func(name, helper string, args ...string) {
-		tests = append(tests, topLevel{name: name, call: helper + "(" + strings.Join(append([]string{"t"}, args...), ", ") + ")"})
+		tests = append(tests, topLevel{name: name, call: helper + "(" + strings.Join(append([]string{"t"}, args...), ", ") + ")", accounts: 1})
 	}
 	everyGrant := func(string) []string { return grants }
 	for _, scenario := range []struct {
@@ -228,9 +234,13 @@ func topLevels(t *testing.T, list storesites.List) []topLevel {
 		}
 	}
 	for _, name := range switched {
+		dropped := len(droppedSettings(processNamed(t, list, name))) > 0
 		add("AddedSettingsHideNoStoreIn"+processWords[name].name+buildWords[untagged], "addedSettingsHideNoStore", processWords[name].ident)
+		if dropped {
+			tests[len(tests)-1].accounts = 2
+		}
 		add("AddedSettingsRecordWithThemIn"+processWords[name].name+buildWords[storeaudit], "addedSettingsRecord", processWords[name].ident, "false")
-		if len(droppedSettings(processNamed(t, list, name))) > 0 {
+		if dropped {
 			add("AddedSettingsRecordWithoutThemIn"+processWords[name].name+buildWords[storeaudit], "addedSettingsRecord", processWords[name].ident, "true")
 		}
 	}
@@ -466,7 +476,7 @@ func theMakersMakeEveryNeededStore(t *testing.T, name, grant string, b build) {
 // and the variable's removal too where p makes the store with the variable unset, followed by the
 // server's answer. A store an operator step makes keeps the message of its own code, which names no
 // repair, so it has none.
-func missingMessages(t *testing.T, list storesites.List, p string, run storesites.Settings) map[string]missingMessage {
+func missingMessages(t testing.TB, list storesites.List, p string, run storesites.Settings) map[string]missingMessage {
 	t.Helper()
 	unset := run.With(storesites.Settings{operatorMade: ""})
 	messages := map[string]missingMessage{}
@@ -589,7 +599,7 @@ func theControlsSeeEachGatedWrite(t *testing.T, name, grant string, b build) {
 	if production := productionRun(p, controlHub, untagged, false); !writesOf(list, name, production.settings) {
 		t.Skipf("%s: the register names no create or update site of it under its production settings, so it has no control to see", name)
 	}
-	c := startCluster(t, 1)
+	c := clusterOfShard(t)
 	r := productionRun(p, controlHub, b, false)
 	r.serving = r.window(list)
 	acc := c.account(t)

@@ -72,6 +72,7 @@ go_test(
         "reconnect_test.go",
         "retries_test.go",
         "run_test.go",
+        "shard_test.go",
         "sites_test.go",
         "stores_missing_test.go",
         "toplevel_test.go",

@@ -78,7 +78,7 @@ func (id identity) entry() string { return id.kind + "/" + id.machineID + "/*=" 
 func (id identity) user() string { return id.kind + "/" + id.machineID }
 
 // processNamed is the register's process of that name.
-func processNamed(t *testing.T, list storesites.List, name string) storesites.Process {
+func processNamed(t testing.TB, list storesites.List, name string) storesites.Process {
 	t.Helper()
 	for _, p := range list.Processes {
 		if p.Name == name {
