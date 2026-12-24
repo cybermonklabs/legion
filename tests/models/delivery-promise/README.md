@@ -334,6 +334,6 @@ Each fence history and the owner key's writes are bounded by takeover, the optio
 The model keeps the owner key's writes and the checkpoints' revisions only while a restore of `envoy_fanout` can still read them, and the latest activation only while a restore can, and a retired process keeps none of its fields, so no two states differ in those fields where no rule reads them.
 
 The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` in each row and runs each row's TLC with a 2G heap: with two workers in `delivery-promise` and with four in each other row.
-The largest split rows, `delivery-promise-restore-streams-direct-registered`, `delivery-promise-restart-restore-direct-kept` and `delivery-promise-restart-restore-direct-older-unregistered`, have 957,170, 900,848 and 886,549 distinct states, and on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, each ended within about 121 s.
-CI's own legs ran the earlier, unsplit rows about 1.6 times slower than builds Jobs on 4 arm64 CPUs; at that rate the largest split row ends in about 195 s, within the 5-minute `ci` limit.
+The largest split rows, `delivery-promise-restore-streams-direct-registered`, `delivery-promise-restart-restore-direct-kept` and `delivery-promise-restore-streams-topic`, have 1,175,824, 1,015,041 and 973,953 distinct states, and on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, their TLC runs ended in 126.6 s, 107.9 s and 129.2 s.
+CI's own legs ran the earlier, unsplit rows about 1.6 times slower than builds Jobs on 4 arm64 CPUs; at that rate the slowest of these TLC runs ends in about 207 s, within the 5-minute `ci` limit.
 `deep` samples 200,000 runs at a new seed each time.
