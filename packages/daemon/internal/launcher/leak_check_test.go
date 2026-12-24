@@ -46,21 +46,27 @@ func pinLeakCheck(t *testing.T, tag string) {
 
 func packedLeakCheck(t *testing.T, launcher string) []byte {
 	t.Helper()
+	return packedLeakCheckWith(t, launcher, nil)
+}
+
+func packedLeakCheckWith(t *testing.T, launcher string, extra map[string]leakguardtest.Member) []byte {
+	t.Helper()
 	fixture := make([]byte, shimwire.LauncherSlicePayloadBytes+4096)
 	_, _ = rand.NewChaCha8([32]byte{}).Read(fixture)
-	raw := leakguardtest.GitHubTarball(t, map[string]leakguardtest.Member{
+	members := map[string]leakguardtest.Member{
 		leakguardtest.CheckName:    {Body: "#!/bin/sh\n" + launcher, Mode: 0o755},
 		leakguardtest.ProgramName:  {Body: leakguardtest.Program, Mode: 0o644},
 		leakguardtest.ReadmeName:   {Body: leakguardtest.Readme, Mode: 0o644},
 		leakguardtest.MustPassName: {Body: leakguardtest.MustPass, Mode: 0o644},
 		"fixtures/must-pass.bin":   {Body: string(fixture), Mode: 0o644},
-	})
-	body, _, err := leakguard.PackTarballManifest(leakCheckPin, bytes.NewReader(raw))
+	}
+	maps.Copy(members, extra)
+	body, _, err := leakguard.PackTarballManifest(leakCheckPin, bytes.NewReader(leakguardtest.GitHubTarball(t, members)))
 	if err != nil {
 		t.Fatalf("pack the test's tarball: %v", err)
 	}
-	if files := packedFiles(t, body); files != 5 {
-		t.Fatalf("the pack holds %d files, want the check's 5", files)
+	if files := packedFiles(t, body); files != len(members) {
+		t.Fatalf("the pack holds %d files, want the check's %d", files, len(members))
 	}
 	return body
 }
@@ -476,6 +482,50 @@ func TestTheLeakCheckInstallRecordsItsBytecodePairForTheRolesItStarts(t *testing
 			}
 			if shimwire.EnvValue(got, "PATH") != "/bin" || shimwire.EnvValue(got, leakguard.CheckerVar) != shimwire.EnvValue(tc.env, leakguard.CheckerVar) {
 				t.Fatalf("the role's environment lost what else it carried: %q", got)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (pinLeakCheck).
+func TestTheRolesOfALauncherAreToldTheGitleaksBuildItInstalled(t *testing.T) {
+	const imageGitleaks = "/usr/local/bin/gitleaks"
+	const told = "${PUBLIC_LEAK_CHECK_GITLEAKS-unset}"
+	for _, tc := range []struct {
+		name  string
+		extra map[string]leakguardtest.Member
+	}{
+		{name: "a served tag that holds the build", extra: map[string]leakguardtest.Member{"gitleaks-build/gitleaks": {Body: "#!/bin/sh\nexit 0\n", Mode: 0o775}}},
+		{name: "a served tag that holds none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pinLeakCheck(t, leakCheckPin)
+			t.Setenv("PUBLIC_LEAK_CHECK_GITLEAKS", imageGitleaks)
+			dir := filepath.Join(t.TempDir(), "leak-check")
+			g := newSessionRig(t, Config{LeakCheckDir: dir})
+			frames := slicedLeakCheck(t, leakCheckPin, packedLeakCheckWith(t, leakguardtest.AnswersHelp(filepath.Join(t.TempDir(), "runs")), tc.extra))
+			requireInstalled(t, pushLeakCheck(t, g.roleConn, frames), g.stderr.String())
+			if tc.extra == nil {
+				if got := g.told(1, told, nil, ""); got != imageGitleaks {
+					t.Fatalf("a role of an install with no build is told PUBLIC_LEAK_CHECK_GITLEAKS=%s, want the image's %s", got, imageGitleaks)
+				}
+				return
+			}
+			build := filepath.Join(dir, "gitleaks-build", "gitleaks")
+			if got := g.told(1, told, nil, ""); got != build {
+				t.Fatalf("a role is told PUBLIC_LEAK_CHECK_GITLEAKS=%s, want the build the launcher installed, %s", got, build)
+			}
+			if err := os.WriteFile(build, []byte("other bytes\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.told(2, told, nil, ""); got != build {
+				t.Fatalf("after a role changed the build, the next role is told PUBLIC_LEAK_CHECK_GITLEAKS=%s, want %s still, whose sha256 the check refuses, not the image's %s", got, build, imageGitleaks)
+			}
+			if err := os.Remove(build); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.told(3, told, nil, ""); got != build {
+				t.Fatalf("after a role removed the build, the next role is told PUBLIC_LEAK_CHECK_GITLEAKS=%s, want %s still, which the check refuses as missing, not the image's %s", got, build, imageGitleaks)
 			}
 		})
 	}

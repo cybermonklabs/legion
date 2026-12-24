@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The worker image pins `leak-check-v75`. When the install a pod's launcher made holds `gitleaks-build/gitleaks`, the launcher tells each role it starts that file as `PUBLIC_LEAK_CHECK_GITLEAKS`. That gitleaks starts under an address-space limit (`prlimit --as`) of 2 GiB, where the gitleaks release exits 2 before it reads a line. The check holds it to the sha256 that `leak-check-v75` pins and runs the bytes it checked, so a changed or missing file makes the check refuse (exit 2). The image's own `PUBLIC_LEAK_CHECK_GITLEAKS` stays the release at `/usr/local/bin/gitleaks`, for containers where no launcher installed the check, such as images built on this one that bake the check in.
+
+  Update `leak_check.manifest_sha256` (or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) with the worker image. The five installed files now hash to `3e2b83d94ac90b055d32a4559911cd268ee06215708852a98315e8a070bcf670`.
+time: 2026-12-24T15:46:05Z
+custom:
+  Issue: INFRA-3355
