@@ -66,6 +66,11 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	first := boot(settings)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("DIAG the first boot's whole output:\n%s", first.Output)
+		}
+	})
 	first.awaitLog(t, eventStoreAppliedLine)
 	versions := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version"))
 	applied := "[" + strings.Join(versions, " ") + "]"
