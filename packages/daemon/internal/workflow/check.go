@@ -929,6 +929,15 @@ func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBou
 	if err != nil || check == nil || !check.Open() || check.Last {
 		return intake.Result{}, err
 	}
+	issue, _, err := e.checkIssue(ctx, tx, *check)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if record.VerificationParked(issue) {
+		e.logOnCommit(ctx, "workflow: production check bound queues and starts nothing while its issue is parked", "issue", issue.Key,
+			"mergeCommit", check.MergeSHA, "status", issue.Status, "look", check.Looks, "lookOpen", check.LookOpen)
+		return intake.Result{}, nil
+	}
 	now := e.now()
 	if now.Before(check.BoundAt) {
 		e.logOnCommit(ctx, "workflow: a production check bound of an earlier check came due; deferred to the check's own", "issue", check.Issue, "bound", check.BoundAt)
@@ -937,15 +946,6 @@ func (e *Engine) checkBound(ctx context.Context, tx pgx.Tx, fact intake.CheckBou
 	if check.LookOpen {
 		e.logOnCommit(ctx, "workflow: production check bound deferred while a look is open", "issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks)
 		return intake.Result{}, e.enqueueAt(ctx, tx, check.Issue, record.CheckBound{OpenedAt: check.OpenedAt}, now.Add(CheckLookBound))
-	}
-	issue, _, err := e.checkIssue(ctx, tx, *check)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if record.VerificationParked(issue) {
-		e.logOnCommit(ctx, "workflow: production check bound starts no look while its issue is parked", "issue", issue.Key,
-			"mergeCommit", check.MergeSHA, "status", issue.Status)
-		return intake.Result{}, nil
 	}
 	if record.RunsAgain(issue) && !check.Reassesses(issue) {
 		e.logOnCommit(ctx, "workflow: production check bound came due while its issue runs again", "issue", issue.Key, "mergeCommit", check.MergeSHA, "phase", issue.Phase)
@@ -968,7 +968,13 @@ func (e *Engine) resumeChecks(ctx context.Context, tx pgx.Tx, issue record.Issue
 	for i := range checks {
 		check := &checks[i]
 		switch {
+		case check.LookOpen && (check.Last || now.Before(check.BoundAt)):
 		case check.LookOpen:
+			if err := e.enqueue(ctx, tx, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}); err != nil {
+				return err
+			}
+			e.logOnCommit(ctx, "workflow: the issue resumed with a look open past the check's bound; the bound its park dropped is due now",
+				"issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks)
 		case !now.Before(check.BoundAt):
 			if err := e.startBoundLook(ctx, tx, issue, check); err != nil {
 				return err

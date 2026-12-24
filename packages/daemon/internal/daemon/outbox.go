@@ -2927,6 +2927,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
+		if checkerStart(payload) && record.VerificationParked(issue) {
+			r.log.Info("outbox checker start of an issue parked in verifying; finished without acting", "row", row.ID,
+				"issue", issue.Key, "status", issue.Status, "role", payload.Role, "look", payload.CheckLook)
+			return r.owedRowDropped(ctx, issue.Key, payload)
+		}
 		if workflowStart(payload) {
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,

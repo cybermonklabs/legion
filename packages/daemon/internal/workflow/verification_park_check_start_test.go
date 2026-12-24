@@ -106,9 +106,18 @@ func TestAControllersParkOfAVerifyingIssueStartsNoChecker(t *testing.T) {
 		}
 		rig.controllerMoves("backlog", 2)
 		rig.stands(waitChild, phase.Verifying, "backlog")
-		rig.startsNoLookWhileParked("a result of c-after", "check_look", func() {
-			rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "pass"})
-		})
+		starts, looks := len(superviseRowsOf(t, rig.pool, waitChild, "start")), rig.rows(waitChild, "check_look")
+		rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "pass"})
+		if got := len(superviseRowsOf(t, rig.pool, waitChild, "start")); got != starts {
+			t.Fatalf("start rows of %s after a result of c-after while the controller parked it = %d, want %d: a parked issue starts no checker",
+				waitChild, got, starts)
+		}
+		if got := rig.rows(waitChild, "check_look"); got != looks {
+			t.Fatalf("check_look rows of %s after a result while parked = %d, want %d: no look starts while parked", waitChild, got, looks)
+		}
+		if check := rig.check(waitChild); !check.Open() || check.LookOpen || check.Looks != 2 || check.RelookSeq != 50 {
+			t.Fatalf("the check of %s after a result while parked = %+v, want it open at look 2 with no look, owed by seq 50", waitChild, check)
+		}
 	})
 }
 
