@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/grafana/ai-sdk/provider"
 )
@@ -34,20 +35,37 @@ type cachedMessage struct {
 	wire    provider.Message
 }
 
-// prefixField is optional on the SDK interfaces. Only the concrete adapters that emit the
-// supported Messages or Responses request format opt in.
-func prefixField(kind Kind) string {
+// promptShape is how a protocol's prompt array holds the request's messages.
+type promptShape uint8
+
+const (
+	// shapeTurns is Anthropic's: one wire message per run of assistant, or of other, messages.
+	shapeTurns promptShape = iota
+	// shapeItems is Responses': one item per user message, and per part of any other message.
+	shapeItems
+	// shapeMessages is Chat Completions': one wire message per message, and per tool result of a
+	// tool message.
+	shapeMessages
+)
+
+// promptFormat is the request's prompt array and its shape, "" where the cache is off. The
+// Messages and Responses adapters opt in through PromptArrayField; Chat Completions is the
+// openai-compatible provider this package builds itself (languageModel), whose array it knows.
+func promptFormat(kind Kind) (string, promptShape) {
 	var sdk any
+	shape := shapeTurns
 	switch {
 	case anthropicKind(kind):
 		sdk = anthropicSDK()
 	case kind == OpenAIResponses:
-		sdk = responsesSDK()
+		sdk, shape = responsesSDK(), shapeItems
+	case kind == OpenAIChat:
+		return "messages", shapeMessages
 	}
 	if p, ok := sdk.(interface{ PromptArrayField() string }); ok {
-		return p.PromptArrayField()
+		return p.PromptArrayField(), shape
 	}
-	return ""
+	return "", shape
 }
 
 func (p *RequestPrefix) resetFor(req CallRequest) {
@@ -59,7 +77,15 @@ func (p *RequestPrefix) resetFor(req CallRequest) {
 	}
 }
 
-func (p *RequestPrefix) convert(out []provider.Message, msgs []Message, start int) ([]provider.Message, error) {
+// convert is toProvider through the cache of converted messages: msgs start at index start of
+// the request's messages, and are appended to out. Where place is set, at is where each message
+// went among those it appended, as toProvider's.
+func (p *RequestPrefix) convert(out []provider.Message, msgs []Message, start int, place bool) ([]provider.Message, []int, error) {
+	var at []int
+	if place {
+		at = make([]int, len(msgs))
+	}
+	base := len(out)
 	for i, m := range msgs {
 		j := start + i
 		if j == len(p.neutral) {
@@ -69,15 +95,21 @@ func (p *RequestPrefix) convert(out []provider.Message, msgs []Message, start in
 		if entry.message.Role == "" || !sameMessage(entry.message, m) {
 			converted, err := providerMessage(m, p.key.kind)
 			if err != nil {
-				return nil, fmt.Errorf("message %d: %w", i+1, err)
+				return nil, nil, fmt.Errorf("message %d: %w", i+1, err)
 			}
 			*entry = cachedMessage{message: m, wire: converted}
 		}
+		if place {
+			at[i] = -1
+		}
 		if len(entry.wire.Content) > 0 {
+			if place {
+				at[i] = len(out) - base
+			}
 			out = append(out, entry.wire)
 		}
 	}
-	return out, nil
+	return out, at, nil
 }
 
 func sameMessage(a, b Message) bool {
@@ -88,9 +120,10 @@ func sameParts[T any](a, b []T) bool {
 	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
-// wireGroup is one complete Anthropic role run, or all Responses items from one source message.
-// The newest group always goes through the SDK, which can trim a final Anthropic assistant text;
-// an adjacent user/tool turn can also extend that group's contents on the next call.
+// wireGroup is one complete Anthropic role run, or all Responses items or Chat messages from one
+// source message. The newest group always goes through the SDK, which can trim a final Anthropic
+// assistant text; an adjacent user/tool turn can also extend that group's contents on the next
+// call.
 type wireGroup struct {
 	end, items int
 	json       []byte
@@ -99,6 +132,7 @@ type wireGroup struct {
 type wirePrompt struct {
 	cache    *RequestPrefix
 	field    string
+	shape    promptShape
 	messages []provider.Message
 	groups   []wireGroup
 	shared   int
@@ -143,19 +177,19 @@ func (p *RequestPrefix) shares(i, start, end int, messages []provider.Message) b
 		})
 }
 
-func (p *RequestPrefix) prepare(field string, messages []provider.Message) (*wirePrompt, int) {
+func (p *RequestPrefix) prepare(field string, shape promptShape, messages []provider.Message) (*wirePrompt, int) {
 	if len(messages) == 0 {
 		return nil, 0
 	}
 	// At least one suffix message must encode to an item. An unsupported last
 	// message can disappear entirely (Anthropic drops empty unsigned thinking).
-	if _, ok := independentItems(messages[len(messages)-1], field == "messages"); !ok {
+	if _, ok := independentItems(messages[len(messages)-1], shape); !ok {
 		return nil, 0
 	}
-	w := &wirePrompt{cache: p, field: field, messages: messages}
+	w := &wirePrompt{cache: p, field: field, shape: shape, messages: messages}
 	for start := 0; start < len(messages); {
 		end := start + 1
-		if field == "messages" {
+		if shape == shapeTurns {
 			assistant := messages[start].Role == provider.RoleAssistant
 			for end < len(messages) && (messages[end].Role == provider.RoleAssistant) == assistant {
 				end++
@@ -171,15 +205,16 @@ func (p *RequestPrefix) prepare(field string, messages []provider.Message) (*wir
 		} else {
 			n := 0
 			for _, m := range messages[start:end] {
-				count, ok := independentItems(m, field == "messages")
+				count, ok := independentItems(m, shape)
 				if !ok {
-					// SDK features such as image betas and provider-owned tool calls may
-					// influence the request outside their message. Leave those to the SDK.
+					// SDK features such as file betas, mid-conversation system messages and
+					// provider-owned tool calls may influence the request outside their
+					// message. Leave those to the SDK.
 					return w, w.reusedMessages()
 				}
 				n += count
 			}
-			if field == "messages" {
+			if shape == shapeTurns {
 				n = 1
 			}
 			w.groups = append(w.groups, wireGroup{end: end, items: n})
@@ -199,29 +234,41 @@ func (w *wirePrompt) reusedMessages() int {
 	return w.groups[w.shared-1].end
 }
 
-// independentItems recognizes text, replayed reasoning, client calls and scalar tool outputs.
-// Responses emits one item per assistant or tool part and one per user message. Anthropic groups
-// user and tool messages together, separately from assistant messages.
-func independentItems(m provider.Message, anthropic bool) (int, bool) {
-	reasoning := false
+// independentItems recognizes text, inline images, replayed reasoning, client calls and tool
+// outputs that encode inside their own message and nowhere else, and counts the prompt items the
+// message encodes to. Responses emits one item per assistant or tool part and one per user
+// message; Chat Completions one message per user or assistant message and one per tool result;
+// Anthropic groups user and tool messages together, separately from assistant messages. A system
+// message in the history, such as a tool change's, is never independent: Anthropic sets betas
+// from it.
+func independentItems(m provider.Message, shape promptShape) (int, bool) {
+	if m.Role == provider.RoleSystem {
+		return 0, false
+	}
+	reasoning, results := false, 0
 	for _, b := range m.Content {
 		switch b.Type {
 		case provider.ContentPartTypeText:
+		case provider.ContentPartTypeFile:
+			if m.Role != provider.RoleUser || b.Data == nil || !inlineImage(b.MediaType, *b.Data) {
+				return 0, false
+			}
 		case provider.ContentPartTypeToolCall:
 			if b.ProviderExecuted {
 				return 0, false
 			}
 		case provider.ContentPartTypeToolResult:
-			if b.ProviderExecuted || b.Output == nil || (b.Output.Type != provider.ToolOutputText && b.Output.Type != provider.ToolOutputErrorText) {
+			if b.ProviderExecuted || !independentOutput(b.Output, shape) {
 				return 0, false
 			}
+			results++
 		case provider.ContentPartTypeReasoning:
-			if anthropic {
+			if shape == shapeTurns {
 				// agentloop provides only a signature, redacted payload or thinking text.
 				if b.Text == "" && len(b.ProviderOptions) == 0 {
 					return 0, false
 				}
-			} else if reasoning {
+			} else if reasoning && shape == shapeItems {
 				// Responses may join reasoning parts with the same item ID.
 				return 0, false
 			}
@@ -230,18 +277,50 @@ func independentItems(m provider.Message, anthropic bool) (int, bool) {
 			return 0, false
 		}
 	}
-	if m.Role == provider.RoleUser {
+	switch {
+	case m.Role == provider.RoleUser:
+		return 1, true
+	case shape == shapeMessages && m.Role == provider.RoleTool:
+		return results, true
+	case shape == shapeMessages:
 		return 1, true
 	}
 	return len(m.Content), true
 }
 
+// independentOutput is a tool output that encodes inside its tool result: text, or on Anthropic,
+// whose tool results sit in the user turn, text and inline images. Responses and Chat Completions
+// carry a tool result's images in ways of their own, which the SDK keeps.
+func independentOutput(out *provider.ToolResultOutput, shape promptShape) bool {
+	switch {
+	case out == nil:
+		return false
+	case out.Type == provider.ToolOutputText, out.Type == provider.ToolOutputErrorText:
+		return true
+	case out.Type != provider.ToolOutputContent || shape != shapeTurns:
+		return false
+	}
+	for _, v := range out.Content {
+		if v.Type != provider.ToolContentText && (v.Type != provider.ToolContentFile || v.Data == nil || !inlineImage(v.MediaType, *v.Data)) {
+			return false
+		}
+	}
+	return true
+}
+
+// inlineImage is an image whose bytes the request carries, which no protocol needs a beta or an
+// uploaded file for; a file reference sets Anthropic's files beta, and a PDF its PDF beta.
+func inlineImage(mediaType string, data provider.DataContent) bool {
+	return strings.HasPrefix(mediaType, "image/") && data.IsData() && !data.IsURL() && !data.IsReference() && !data.IsText()
+}
+
 // apply takes the already encoded SDK body, saves new complete groups, and inserts the reused
 // bytes before the SDK's fresh suffix. It runs before the existing HTTP retry loop. No JSON
 // object is decoded and re-encoded; document order and every encoded group stay as the SDK wrote
-// them. Responses can place its system/developer message inside the same array, before history.
+// them. Responses and Chat Completions place the system message inside the same array, before
+// history.
 func (w *wirePrompt) apply(body []byte) ([]byte, error) {
-	at, tail, ok := promptArray(body, w.field)
+	at, tail, ok := promptArray(body, w.field, w.shape != shapeTurns)
 	if ok {
 		for i := w.shared; i < len(w.groups); i++ {
 			g := &w.groups[i]
@@ -308,7 +387,7 @@ func (a arrayTail) take(n int) (start, end int, ok bool) {
 	return start, end, n > 0
 }
 
-func promptArray(body []byte, field string) (int, arrayTail, bool) {
+func promptArray(body []byte, field string, leadingSystem bool) (int, arrayTail, bool) {
 	d := jsontext.NewDecoder(bytes.NewReader(body))
 	if tok, err := d.ReadToken(); err != nil || tok.Kind() != '{' {
 		return 0, arrayTail{}, false
@@ -328,7 +407,7 @@ func promptArray(body []byte, field string) (int, arrayTail, bool) {
 			break
 		}
 		at := int(d.InputOffset())
-		if field == "input" && d.PeekKind() == '{' {
+		if leadingSystem && d.PeekKind() == '{' {
 			// Peek only at the first item in a second decoder. The primary decoder
 			// must still be at the first history item if there is no system item.
 			probe := jsontext.NewDecoder(bytes.NewReader(body[at:]))

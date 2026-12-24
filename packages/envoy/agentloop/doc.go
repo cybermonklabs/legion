@@ -149,9 +149,13 @@
 // response.completed is: Call decides on the raw reason, not on Other alone.
 //
 // A caller with read-only message blocks can keep a RequestPrefix for sequential calls in one
-// context window. The Messages and Responses adapters reuse complete, unchanged encoded groups.
-// Cache marks are still placed on the full conversation, and the provider receives the full
-// request. Other protocols, tool changes and structured replies use the regular encoder.
+// context window. On anthropic-messages, azure-anthropic, openai-responses and openai-chat the
+// request reuses complete, unchanged encoded groups of messages, structured replies and tool
+// changes included. Cache marks are still placed on the full conversation, and the provider
+// receives the full request. The reuse stops at the first message that can change the request
+// outside itself, which the SDK then encodes with the rest: a tool change's system message, a
+// file that is no inline image, an image in a tool result other than on Anthropic, and a
+// provider-run tool.
 //
 // # Fewer tools
 //
