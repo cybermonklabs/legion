@@ -527,8 +527,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_contracts_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
+    timeout = "short",
     of = "api_test",
     args = [
         "-test.run",
@@ -537,7 +537,7 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_contracts_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = _API_CONTRACTS_DATA,
-    deadline = 300,
+    deadline = 60,
     shared = True,
     tags = ["resources:memory:9600"],
     tools = [

@@ -21,14 +21,14 @@ go_library(
 
 go_test(
     name = "documents_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "backlink_count_statement_test.go",
         "postgres_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/documents/documents_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 300,  # keep
+    deadline = 60,  # keep
     embed = [":documents"],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     race = "on",  # keep

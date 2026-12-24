@@ -21,11 +21,11 @@ go_library(
 
 go_test(
     name = "issuemap_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = ["issue_map_plan_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/issuemap/issuemap_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 300,  # keep
+    deadline = 60,  # keep
     embed = [":issuemap"],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     race = "on",  # keep

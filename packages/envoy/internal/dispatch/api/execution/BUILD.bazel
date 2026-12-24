@@ -30,7 +30,7 @@ NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_dat
 
 go_test(
     name = "execution_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = ["agents_known_test.go"],
     args = [
         "-test.run",
@@ -38,7 +38,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/execution/execution_test.tsv",
     check = "//packages/envoy/scripts:api_no_database_skips_check",  # keep
-    deadline = 300,  # keep
+    deadline = 60,  # keep
     embed = [":execution"],
     env = {
         "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
