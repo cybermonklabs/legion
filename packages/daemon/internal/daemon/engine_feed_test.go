@@ -144,7 +144,7 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 
 	start()
 	recovered := awaitStatus("backlog")
-	if recovered.RunEpoch != original.RunEpoch || recovered.Mode != original.Mode ||
+	if recovered.RunEpoch != original.RunEpoch+1 || recovered.Mode != original.Mode ||
 		recovered.AppliedEventSeq <= original.AppliedEventSeq || recovered.Revision <= original.Revision {
 		t.Fatalf("recovered Dispatch status did not move forward: before %+v, after %+v", original, recovered)
 	}
