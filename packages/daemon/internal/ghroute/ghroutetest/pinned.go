@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const PinnedCheckPortSHA256 = "a9b48348cc0e7909eb15e8de89ebb1b34aeb386fcb07178c23238f7c29640b37"
+const PinnedCheckPortSHA256 = "d60836ff336c891e1592b700cf23fcbd8c0b88b320869268a2f9e8dfb4c966e1"
 
 func PinnedCheckReads(argv []string) bool {
 	if len(argv) == 0 || slices.Equal(argv, []string{"alias", "list"}) {
