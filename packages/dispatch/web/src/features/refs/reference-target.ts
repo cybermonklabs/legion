@@ -31,6 +31,7 @@ import type {
   Artifact,
   ArtifactText,
   ArtifactVersionContent,
+  DisplayTree,
   GraphReferences,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,

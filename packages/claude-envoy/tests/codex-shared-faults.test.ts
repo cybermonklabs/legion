@@ -478,6 +478,8 @@ describe("a shared owner's standby startup failures", () => {
     warnings: z.array(z.string()),
   })
 
+  const DEADLINE_RUN_MS = 500
+
   async function ownerFixture(
     name: string,
     initialMode: Mode,

@@ -76,7 +76,7 @@ import {
 } from "./agent-stream-history";
 import { answerHistoryRequest, buildAdapterPage, type HistoryAnswerer } from "./agent-stream-pages";
 import { rememberBounded } from "./bounded-set";
-import { LOOP_SLICE_MS, LoopSlice } from "./loop-slice";
+import { LoopSlice } from "./loop-slice";
 
 export type {
   AgentStreamHostCall,

@@ -116,7 +116,7 @@ func (c *inboxClient) inputReport(id, uuid, source, line string) {
 
 func (c *inboxClient) rawLine() string {
 	c.t.Helper()
-	if err := c.conn.SetReadDeadline(time.Now().Add(deadlineWait(c.t))); err != nil {
+	if err := c.conn.SetReadDeadline(time.Now().Add(waitBound(c.t))); err != nil {
 		c.t.Fatal(err)
 	}
 	line, err := c.answers.ReadString('\n')
@@ -969,7 +969,7 @@ func TestALaggingInputsWatchIsClosedAndAReopenedOneGetsTheBacklog(t *testing.T) 
 	lagging := r.dialInbox()
 	lagging.writeLine(map[string]string{"id": strings.Repeat("w", 1<<20), "kind": "inputs"})
 	r.logged("input watch subscribed")
-	if err := lagging.conn.SetReadDeadline(time.Now().Add(deadlineWait(t))); err != nil {
+	if err := lagging.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.ReadFull(lagging.conn, make([]byte, 1)); err != nil {
@@ -985,7 +985,7 @@ func TestALaggingInputsWatchIsClosedAndAReopenedOneGetsTheBacklog(t *testing.T) 
 		r.endPrompt("next", false)
 	}
 	r.logged("closing an input watch that stopped reading")
-	if err := lagging.conn.SetReadDeadline(time.Now().Add(deadlineWait(t))); err != nil {
+	if err := lagging.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.Copy(io.Discard, lagging.conn); err != nil {
