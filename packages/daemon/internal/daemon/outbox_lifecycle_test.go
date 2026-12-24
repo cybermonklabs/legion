@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -1486,4 +1487,51 @@ func cancelSharedClaimTask(t *testing.T, pool *store.Pool, issue record.Issue, t
 	}); err != nil {
 		t.Fatalf("cancel %q without ending B's run: %v", cancelled, err)
 	}
+}
+
+func launchComesUp(t *testing.T, machine *supervise.Machine, ready bool) error {
+	c := machine.Claim()
+	events := []supervise.Event{
+		supervise.StreamHello{Claim: c.Token, Generation: c.Generation},
+		supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: c.Session, SessionFile: c.SessionFile},
+	}
+	if ready {
+		events = append(events, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: c.Session})
+	}
+	for _, ev := range events {
+		if err := machine.Handle(context.Background(), ev); err != nil {
+			return fmt.Errorf("bring up the %s's launch %d: handle %T: %w", c.Role, c.Generation, ev, err)
+		}
+	}
+	return decisionsEnded(t, machine)
+}
+
+func decisionsEnded(t *testing.T, machine *supervise.Machine) error {
+	bound := testwait.Context(t)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		machine.Wait()
+	}()
+	select {
+	case <-ended:
+		return nil
+	case <-bound.Done():
+		return fmt.Errorf("gave up waiting for the machine's decisions in flight to end: %w", bound.Err())
+	}
+}
+
+func relaunched(t *testing.T, machine *supervise.Machine) error {
+	ended := machine.Claim()
+	if err := machine.Handle(context.Background(), supervise.RequestAskedRetry{Claim: ended.Token, By: supervise.AskedByOperator}); err != nil {
+		return fmt.Errorf("the operator's retry of the %s: %w", ended.Role, err)
+	}
+	if err := decisionsEnded(t, machine); err != nil {
+		return err
+	}
+	if got := machine.Claim(); got.State != supervise.StateLaunching || got.Generation <= ended.Generation {
+		return fmt.Errorf("after the retry the %s is %s at launch %d, want it launching past launch %d", ended.Role, got.State,
+			got.Generation, ended.Generation)
+	}
+	return launchComesUp(t, machine, true)
 }
