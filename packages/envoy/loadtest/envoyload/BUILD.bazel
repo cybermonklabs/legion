@@ -119,11 +119,16 @@ go_test(
         "storage_test.go",
         "workload_test.go",
     ],
-    # Same-package files come from go_test's test_files, which leaves out the package's top-level
-    # documents: README.md, whose catalogue and checks tables the tests read, is named here.
-    data = [
+    # go_test's test_files holds only the package's Go files and testdata/, so the files the tests
+    # read beside them are named here: the run files and controls of each check, the profiles and
+    # README.md, whose catalogue and checks tables the tests read.
+    data = glob([
+        "controls/**",
+        "runs/**",
+    ]) + [
         # keep
         "README.md",
+        "profiles.yaml",
         ":commands_go_srcs",  # keep
         "//:.github/ci-tools.yaml",
         "//packages/envoy/alerts:delivery.rules.rendered.yaml",
