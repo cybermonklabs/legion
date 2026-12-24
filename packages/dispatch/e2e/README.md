@@ -263,9 +263,11 @@ Bazel runs the browser targets side by side, and none runs alone. Each full shar
 writable files in its own test directory and holds its loopback ports until its services stop.
 A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a full shard runs one Playwright
 worker, with its own Dispatch stack, for each CPU it reserves (`_FULL_SHARD_WORKERS`, passed as
-`DISPATCH_E2E_CPU_BUDGET`), and every other target reserves the 90th percentile of the cores it
-used alone, read once a second. Because no target uses much more than it reserves, the clock
-targets' bounds and the other targets' deadlines hold with the others running beside them.
+`DISPATCH_E2E_CPU_BUDGET`), `e2e_chromium_alone` reserves the four CPUs of a CI test runner
+(its clock tests count main-thread time, which a test beside it would add to), and every other
+target reserves the 90th percentile of the cores it used alone, read once a second. Because no
+target uses much more than it reserves, the clock targets' bounds and the other targets'
+deadlines hold with the others running beside them.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a

@@ -978,7 +978,7 @@ bun_script_test(
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:2",
+        "cpu:4",
         "e2e-project:chromium-alone",
         "requires-userns",
         "x86_64",
@@ -1420,10 +1420,9 @@ _LAYOUT_SHARDS = 26
         overlay = API_GENERATED,
         tags = [
             "browser",
-            "cpu:16",
+            "cpu:8",
             "e2e-lane:layout",
             "e2e-shard:%d" % shard,
-            "exclusive-if-local",
             "x86_64",
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
