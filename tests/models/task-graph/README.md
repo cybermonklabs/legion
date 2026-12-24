@@ -35,6 +35,9 @@ Each rule is a name in `RULES`; a mutant leaves one out.
 | R7 | Brief rule 6: "A dependent that is already running keeps running and is told." | A task already started when its input reopens keeps running, and runs again later because its start no longer matches the upstream rounds. For example, U keeps running when T's and R's failures reopen A. | The daemon moves that task's saved start onto the new rounds. |
 | TOLD | "If a task that others wait for is removed from its plan, they keep waiting, and their architects are told." (owner, 18:49Z: across issues only) | An edit of X's plan drops Y (MX now needs nothing). A keeps waiting, Y's agent ends, and I's architect gets a notice. An architect with a notice writes a new version without that wait, which lets the run finish. | No one is told, so no architect acts. |
 | LOOP | "A task can wait for another task or for a whole issue, in its own plan, in another issue or in another project. The rule is the same everywhere. Dispatch refuses waits that form a loop." | An edit of X's plan makes Y wait for the whole issue I, whose A waits for Y or X. Dispatch refuses it, and the plans stay as they were. | Dispatch accepts the loop. |
+| CIOPEN | Brief rule 5: "A CI failure goes to the implementing agent at once. The checks that are running go on. Their findings go to the agent that is fixing, and the task stays open until they have all reported, so no finding is lost and the task is not reopened a second time." | A CI failure on A's finished attempt a (`ciFail`) reopens A at once: this round is the CI fix, and its brief starts with the CI finding. The checks running on attempt a form the CI fix's waiting set, merged with any set it shares a check with. A's fixing agent cannot finish while a waiting set still checks attempt a. | The fixing agent can finish before the running checks report, so their findings arrive after the fix. |
+| CIFOLD | Brief rule 5, as above. | When a waiting set closes and names A while A's CI fix of the same attempt runs, A is not reopened; the fix's round gets the set's reports. | A is reopened a second time. |
+| CISHARE | Brief rule 4: "When two such sets share a check, they become one: ... each named task attempt is reopened once, and a CI fix that is already running is shared." | When the CI fix's set merged with another waiting set, the merged set's close also folds into the running CI fix. | The merged set starts a second fix: A is reopened again. |
 | R8 | "Merged work is never reopened: a defect found later becomes a new task." | No action reopens M or changes rounds after the merge. The model has no post-merge defect and no flag for R8. | Not modelled. |
 
 ## Faults
@@ -51,6 +54,7 @@ Each fault is a nondeterministic action and counts against `MAX_FAULTS`.
 | An edit of I's plan removes R. | `editPlan` |
 | An edit of X's plan drops Y, which A waits for. | `dropCross` |
 | An edit of X's plan adds a wait that forms a loop across the two issues. | `addLoop` |
+| A's CI fails on A's finished attempt (CI runs on A's work, the implementing task). | `ciFail` |
 
 ## Properties
 
@@ -62,6 +66,7 @@ Each fault is a nondeterministic action and counts against `MAX_FAULTS`.
 | P4 `p4` | (a) A report Dispatch accepted for a task's current round is readable in Dispatch or in task status. (b) A counted failure that names a task reaches the round its reopen made. |
 | P5 `p5` | Every task that waits on a task another issue's plan dropped has its architect told. |
 | P6 `p6` | A reopened round of A or B, once started, holds every counted failure that names it and checked the same J round, and a task reopens at most once for the check reports of one J round. This covers the merged case: T and U fail while R runs, then R fails A and B; A and B each reopen once, with all three reports. |
+| P7 `p7` | A CI fix of A's attempt a does not finish while a check that was running on attempt a at the CI failure has not reported (no finding is lost, the task stays open until they all report); and every report a reopened round (x, n) holds checked x's attempt n - 1 (no attempt is reopened twice). |
 
 ## Results
 
@@ -69,7 +74,7 @@ Run from this directory with Quint 0.35.0 (Rust evaluator) and `--seed=0x3570`. 
 
 | Check | Command | Result |
 | --- | --- | --- |
-| P1, P2, P4, P5, P6 hold, every rule | `quint run task_graph_checks.qnt --main=task_graph_all --invariant=pN --max-samples=10000 --max-steps=60` | `[ok] No violation found` for each |
+| P1, P2, P4, P5, P6, P7 hold, every rule | `quint run task_graph_checks.qnt --main=task_graph_all --invariant=pN --max-samples=10000 --max-steps=60` | `[ok] No violation found` for each |
 | P3 holds, every rule | `quint run task_graph_checks.qnt --main=task_graph_all --invariant=p3 --max-samples=300 --max-steps=60` | `[ok] No violation found` (each state evaluates a 70-step run, so fewer samples) |
 | The model merges | the P1 command with `--invariant=mergedWitness` | `[violation]`: a merge is reached |
 | P1 fails without R2 | `quint run task_graph_checks.qnt --main=task_graph_no_r2 --invariant=p1 --max-samples=5000 --max-steps=4` | Y started unsaved, daemon crash, boot, Y started again: two live agents for (Y, 0) |
@@ -83,19 +88,28 @@ Run from this directory with Quint 0.35.0 (Rust evaluator) and `--seed=0x3570`. 
 | P2 fails without MC | `quint test task_graph_test.qnt --main=task_graph_test_no_mc` | M starts on the passes of T, U and R; T's pass is voided; M merges |
 | P2 fails without R6 | `quint test task_graph_test.qnt --main=task_graph_test_no_r6` | R fails A; A and J run again and R passes; M merges on T's and U's stale passes |
 | P4 fails without R1 | `quint test task_graph_test.qnt --main=task_graph_test_no_r1` | T's round-1 pass is replaced in Dispatch by a late copy of its round-0 pass before the daemon reads it |
-| Every rule stops those runs, and the owner's cases hold | `quint test task_graph_test.qnt --main=task_graph_test_all` | 9 passing, among them: R exits without a report while T has failed, R2 starts it again and A reopens (P3, P6); T names A and R names B, both reopen once with both reports; T and U fail while R runs, then R fails A and B, and A and B each reopen once with all three reports |
+| P7 fails without CIOPEN | `quint test task_graph_test.qnt --main=task_graph_test_no_ciopen` | CI fails A's attempt 0 while T and R run; A's CI fix starts and finishes before T and R report |
+| P7 fails without CIFOLD | `quint test task_graph_test.qnt --main=task_graph_test_no_cifold` | CI fails A's attempt 0; T fails A and R passes during the fix; the CI fix's set closes and reopens A a second time (round 2) |
+| P7 fails without CISHARE | `quint test task_graph_test.qnt --main=task_graph_test_no_cishare` | T fails A (set {T, R}); CI fails A (set {C, R}, merged into {T, R, C}); R fails A and B; the merged set reopens A a second time instead of sharing the running fix |
+| Every rule stops those runs, and the owner's cases hold | `quint test task_graph_test.qnt --main=task_graph_test_all` | 12 passing, among them: R exits without a report while T has failed, R2 starts it again and A reopens (P3, P6); T names A and R names B, both reopen once with both reports; T and U fail while R runs, then R fails A and B, and A and B each reopen once with all three reports; the three CI runs above keep A at round 1 with every finding in its fix |
 
 Random simulation (10,000 samples of 60 steps) did not break P2 without R6 or MC, P4 without R1, or P6 without R3 or MERGE; each of those breaks needs faults late in a run and then one particular interleaving, so the scripted runs show them. The holds are therefore weaker evidence for P2, P4 and P6 than for the other properties.
 
 `quint verify` (Apalache) runs on this model but is slow: on an earlier version, `task_graph_no_r3` reached depth 5 of 15 in ten minutes.
 The model is not listed in `tests/models/manifest.json`: its mutants are rule flags, not the fault patches the model runner applies.
 
-## What the page leaves open
+## The owner's answers (2026-12-24, 19:15Z)
 
-1. The page says the daemon waits for "the other checks already running on the same work"; brief rule 4 says the checks running "that attest at least one of the same task attempts". They differ when two checks check the same work but attest different tasks: T (attests A) and U (attests B) both check J, so by the page T waits for U, and by the brief it does not. The model follows the brief.
-2. Neither text says whether a check whose start is saved but whose process has died is "running" at the first failure. The model counts it as running, so it joins the set, and R2 starts it again.
-3. The removal sentence ("If a task that others wait for is removed from its plan, they keep waiting, and their architects are told") reads as covering waits inside one plan too. The owner ruled it applies only across issues, and R5 rejects the in-plan case. The page does not say so.
-4. A CI failure "goes to the implementing agent at once" (brief rule 5), and merged sets share "a CI fix that is already running". CI is not modelled.
+1. Brief rule 4 is right: a failed check waits only for the running checks that attest at least one of the same task attempts, so T (attests A) does not wait for U (attests B). The page's wider wording ("the other checks already running on the same work") is to be corrected.
+2. A check whose start is saved counts as running until it has reported, and R2 starts it again if its process died. The model does this.
+3. The removal rule ("they keep waiting, and their architects are told") is for waits across issues only; inside one plan R5 rejects the version.
+
+## Choices and what the texts leave open
+
+1. CI runs on A, the implementing task, not on J's work. Rule 5 sends a CI failure to "the implementing agent" and keeps "the task" open, both singular. J's work has two implementers, and J's own agent prepares the join (brief rule 9), so a CI failure on J's pull request would not name one implementing agent. The texts do not say which agent fixes a CI failure on a join.
+2. Rule 5's "the checks that are running" does not say running on what. The model reads it as rule 4 does: the checks running that attest the attempt CI failed on (T and R for A; U, which attests B, goes on unwaited).
+3. Neither rule covers a check set that has all its reports but has not closed when CI fails on the same attempt (T failed A and R passed, then CI fails A). The model folds that set into the CI fix too, and the fix cannot finish until it closes.
+4. The model has one CI failure per attempt, on a finished attempt. The texts do not say what happens when CI fails again on the fix while checks of the old attempt are still running.
 5. Brief rule 2: a failure from a check that attests several tasks and names none is an incomplete report. The model has no unnamed failure.
 6. R8: nothing on the page or in the fault list produces a defect after the merge, so R8 is not modelled.
 7. P4's "eventually" is checked as an invariant (readable or applied), not as a temporal property.

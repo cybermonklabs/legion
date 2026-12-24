@@ -16,7 +16,9 @@ module task_graph {
   pure val IMPLS = Set("A", "B")
   /// The checks of J's work, and the task attempts each attests: T attests A, U attests B, R both.
   pure val CHECKS = Set("T", "U", "R")
-  pure def attests(c: str): Set[str] = if (c == "T") Set("A") else if (c == "U") Set("B") else Set("A", "B")
+  /// "C" is A's CI: a CI failure on A's attempt a has the key ("C", a) and attests A.
+  pure def attests(c: str): Set[str] =
+    if (c == "T" or c == "C") Set("A") else if (c == "U") Set("B") else Set("A", "B")
   pure val NO_TASKS: Set[str] = Set()
   /// The issues, each named by itself in a need, and the merge task that finishes each.
   pure val ISSUES = Set("I", "X")
@@ -47,6 +49,7 @@ module task_graph {
     inflight: Set[Key],            // R2 removed only: started, not saved yet (memory)
     settled: Set[Key],             // check rounds whose failure the daemon has handled
     waiting: Set[Set[Key]],        // R3: the sets of checks the daemon waits for, each fixed at a first failure
+    ciOrig: int -> Set[Key],       // for a CI failure on A's attempt a, the set fixed at that moment
     briefs: Key -> Set[Report],    // the reports a task's reopened round has been given
     applied: Set[Report],          // reports the daemon has read into task status
     // processes
@@ -186,7 +189,9 @@ module task_graph {
       // R2: a saved start with no live process and no report is started (again).
       st.up and on("R2") and inPlan(st, t) and st.saved.keys().contains(cur(st, t)) and
       not(liveKey(st, cur(st, t))) and not(finishedKey(st, cur(st, t)))
-    else if (mv.kind == "pass") procsOf(st, t) != Set()
+    // CIOPEN: the CI fix stays open until every check of its set has reported, so its agent cannot
+    // finish before then. Without CIOPEN it can.
+    else if (mv.kind == "pass") procsOf(st, t) != Set() and not(on("CIOPEN") and ciOpen(st, t))
     else if (mv.kind == "advance")
       st.up and inPlan(st, t) and not(t == "M" and st.merged) and reported(st, t) and
       (staleD(st, t) or (on("R4") and voidedNow(st, t)))
@@ -197,7 +202,14 @@ module task_graph {
 
   /// The checks of the current plan: T, U, and R unless an edit removed it.
   pure def roundChecks(st: State): Set[str] = CHECKS.filter(c => inPlan(st, c))
-  pure def keyBase(st: State, k: Key): str -> int = getOr(st.saved, k, Map())
+  /// The rounds a check began on; CI's key ("C", a) checks A's attempt a.
+  pure def keyBase(st: State, k: Key): str -> int = if (k._1 == "C") Map("A" -> k._2) else getOr(st.saved, k, Map())
+  /// Whether t is A in a CI fix of attempt a while a waiting set still checks attempt a.
+  pure def ciOpen(st: State, t: str): bool = {
+    val a = rnd(st, "A") - 1
+    t == "A" and st.ciOrig.keys().contains(a) and st.waiting.exists(w => w.exists(k =>
+      attests(k._1).contains("A") and getOr(keyBase(st, k), "A", -1) == a))
+  }
   pure def runningKey(st: State, k: Key): bool =
     st.saved.keys().contains(k) and not(st.sent.exists(r => r.task == k._1 and r.round == k._2))
   /// Whether check rounds k and d attest at least one of the same task attempts.
@@ -207,9 +219,10 @@ module task_graph {
   pure def blocked(st: State, d: str): bool =
     CHECKS.contains(d) and st.waiting.exists(w => w.exists(k =>
       attests(k._1).intersect(attests(d)).exists(x => getOr(keyBase(st, k), x, -1) == rnd(st, x))))
-  /// The waiting sets holding t's current round whose checks have all reported (or left the plan).
+  /// The waiting sets holding t's current round (for t = "C", any CI key) whose checks have all
+  /// reported (or left the plan).
   pure def readySets(st: State, t: str): Set[Set[Key]] =
-    st.waiting.filter(w => w.contains(cur(st, t)) and
+    st.waiting.filter(w => (if (t == "C") w.exists(k => k._1 == "C") else w.contains(cur(st, t))) and
       w.forall(k => not(inPlan(st, k._1)) or st.sent.exists(r => r.task == k._1 and r.round == k._2)))
 
   /// R3, at the first failure: the daemon fixes the set of checks to wait for, the failed check and
@@ -225,15 +238,30 @@ module task_graph {
         else st.waiting.union(Set(w)) }
   }
 
+  /// The attempt of x that report r checked: CI's report names its attempt as its round.
+  pure def attemptOf(st: State, r: Report, x: str): int =
+    if (r.task == "C") r.round else getOr(keyBase(st, (r.task, r.round)), x, -1)
+
   /// R3, when every check of a set has reported: the daemon reopens each task the set's failures
-  /// name once and gives its new round every report of the set.
+  /// name once and gives its new round every report of the set. A task whose attempt is already
+  /// being fixed, after a CI failure, is not reopened again: its fixing round gets the reports
+  /// (brief rule 5, CIFOLD). When the set holding the CI fix merged with another set, the fix is
+  /// shared (brief rule 4, CISHARE). Without either rule, the task is reopened a second time.
   def closeSet(st: State, t: str): State = {
     val w = readySets(st, t).fold(Set(), (a, v) => if (a == Set()) v else a)
     val rs = st.reports.filter(r => w.contains((r.task, r.round)))
-    val named = rs.filter(r => not(r.pass)).map(f => f.names).flatten()
+    val fails = rs.filter(r => not(r.pass))
+    val named = fails.map(f => f.names).flatten()
+    val att = named.mapBy(x => fails.filter(f => f.names.contains(x)).fold(-1, (a, f) => attemptOf(st, f, x)))
+    val folded = named.filter(x => x == "A" and st.ciOrig.keys().contains(att.get(x)) and
+      rnd(st, x) == att.get(x) + 1 and on("CIFOLD") and
+      (if (w.contains(("C", att.get(x))) and not(w.subseteq(getOr(st.ciOrig, att.get(x), Set()))))
+         on("CISHARE") else true))
+    val reopen = named.exclude(folded)
     tellRunning({ ...st,
-      round: named.fold(st.round, (m, x) => m.set(x, m.get(x) + 1)),
-      briefs: named.fold(st.briefs, (m, x) => m.put((x, rnd(st, x) + 1), rs)),
+      round: reopen.fold(st.round, (m, x) => m.set(x, m.get(x) + 1)),
+      briefs: folded.fold(reopen.fold(st.briefs, (m, x) => m.put((x, rnd(st, x) + 1), rs)),
+        (m, x) => m.put((x, att.get(x) + 1), getOr(m, (x, att.get(x) + 1), Set()).union(rs))),
       settled: st.settled.union(w),
       waiting: st.waiting.exclude(Set(w)) })
   }
@@ -307,7 +335,8 @@ module task_graph {
     [{ kind: "architect", task: "A" }, { kind: "boot", task: "A" }, { kind: "read", task: "A" },
      { kind: "settle", task: "T" }, { kind: "settle", task: "U" }, { kind: "settle", task: "R" },
      { kind: "open", task: "T" }, { kind: "open", task: "U" }, { kind: "open", task: "R" },
-     { kind: "close", task: "T" }, { kind: "close", task: "U" }, { kind: "close", task: "R" }]
+     { kind: "close", task: "T" }, { kind: "close", task: "U" }, { kind: "close", task: "R" },
+     { kind: "close", task: "C" }]
       .concat(TASK_LIST.foldl([], (acc, t) => acc.concat([
         { kind: "advance", task: t }, { kind: "saveAfter", task: t }, { kind: "save", task: t },
         { kind: "launch", task: t }, { kind: "pass", task: t }])))
@@ -412,7 +441,7 @@ module task_graph {
   pure def initState(ref: str): State = {
     needs: plan1(ref), version: 1, reports: Set(), voided: Set(),
     up: true, round: ALL_TASKS.mapBy(t => 0), saved: Map(), inflight: Set(), settled: Set(),
-    waiting: Set(), briefs: Map(), applied: Set(), procs: Set(), nextId: 0,
+    waiting: Set(), ciOrig: Map(), briefs: Map(), applied: Set(), procs: Set(), nextId: 0,
     began: Map(), sent: Set(), accepted: Set(), merged: false, notices: Set(), mergeOk: true, faults: 0,
   }
 
@@ -425,7 +454,7 @@ module task_graph {
   action step = any {
     {
       nondet k = KINDS.oneOf()
-      nondet t = ALL_TASKS.oneOf()
+      nondet t = ALL_TASKS.union(Set("C")).oneOf()
       all { canMove(s, { kind: k, task: t }), s' = applyMove(s, { kind: k, task: t }) }
     },
     {
@@ -433,7 +462,7 @@ module task_graph {
       // reaches faults late in a run. The reachable states are the same.
       nondet coin = 0.to(7).oneOf()
       all { coin == 0, s.faults < MAX_FAULTS,
-            any { crashDaemon, crashAgent, failCheck, voidPass, redeliver, editPlan, dropCross, addLoop } }
+            any { crashDaemon, crashAgent, failCheck, voidPass, redeliver, editPlan, dropCross, addLoop, ciFail } }
     },
   }
 
@@ -443,6 +472,30 @@ module task_graph {
     procsOf(s, t) != Set(), s' = { ...s, procs: s.procs.exclude(Set(pick(procsOf(s, t)))), faults: s.faults + 1 },
   }
   action initWith(ref: str): bool = s' = initState(ref)
+
+  /// Brief rule 5: A's CI fails on A's finished attempt a. The failure goes to the implementing
+  /// agent at once: A reopens (the CI fix), with the CI finding. The checks running on attempt a go
+  /// on; the daemon fixes them as the CI fix's waiting set, merged with any set it shares a check
+  /// with (MERGE).
+  action ciFail = {
+    val a = rnd(s, "A")
+    val ci = { task: "C", round: a, pass: false, names: Set("A") }
+    val w = Set(("C", a)).union(roundChecks(s).map(d => cur(s, d)).filter(d =>
+      runningKey(s, d) and shares(s, ("C", a), d)))
+    val overlap = s.waiting.filter(v => v.intersect(w) != Set())
+    all {
+      inPlan(s, "A"), not(s.merged), s.sent.exists(r => r.task == "A" and r.round == a and r.pass),
+      not(s.sent.contains(ci)),
+      s' = tellRunning({ ...s,
+        round: s.round.set("A", a + 1),
+        briefs: s.briefs.put(("A", a + 1), Set(ci)),
+        reports: store(s.reports, ci), sent: s.sent.union(Set(ci)),
+        ciOrig: s.ciOrig.put(a, w),
+        waiting: if (on("MERGE")) s.waiting.exclude(overlap).union(Set(overlap.flatten().union(w)))
+                 else s.waiting.union(Set(w)),
+        faults: s.faults + 1 }),
+    }
+  }
   action mv(k: str, t: str): bool = all { canMove(s, { kind: k, task: t }), s' = applyMove(s, { kind: k, task: t }) }
   action failAs(c: str, names: Set[str]): bool = all {
     procsOf(s, c) != Set(), s' = { ...finish(s, pick(procsOf(s, c)), false, names), faults: s.faults + 1 },
@@ -500,6 +553,15 @@ module task_graph {
     s.briefs.keys().forall(k1 => s.briefs.keys().forall(k2 =>
       (k1._1 == k2._1 and k1._2 < k2._2) implies
         s.briefs.get(k1).map(r => jRound(s, r)).intersect(s.briefs.get(k2).map(r => jRound(s, r))) == Set()))
+
+  /// P7 (brief rule 5): a CI fix of A's attempt a does not finish while a check that was running on
+  /// attempt a at the CI failure has not reported, so no finding is lost; and every report a
+  /// reopened round (x, n) holds checked x's attempt n - 1, so no attempt is reopened twice.
+  val p7 =
+    s.ciOrig.keys().forall(a =>
+      s.ciOrig.get(a).exists(k => k._1 != "C" and not(s.sent.exists(r => r.task == k._1 and r.round == k._2)))
+        implies not(s.sent.exists(r => r.task == "A" and r.round == a + 1))) and
+    s.briefs.keys().forall(k => s.briefs.get(k).forall(r => attemptOf(s, r, k._1) == k._2 - 1))
 
   /// A witness that the model can merge at all.
   val mergedWitness = not(s.merged)

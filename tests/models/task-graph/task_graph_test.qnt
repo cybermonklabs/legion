@@ -3,7 +3,7 @@
 /// rule left out, and the same runs with every rule in force.
 
 module task_graph_test_no_r1 {
-  import task_graph(RULES = Set("R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run lateReportHidesCurrentTest =
     M::initWith("Y")
@@ -38,7 +38,7 @@ module task_graph_test_no_r1 {
 }
 
 module task_graph_test_no_r3 {
-  import task_graph(RULES = Set("R1", "R2", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run firstFailureReopensTest =
     M::initWith("Y")
@@ -68,7 +68,7 @@ module task_graph_test_no_r3 {
 }
 
 module task_graph_test_no_merge {
-  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run setsKeptApartTest =
     M::initWith("Y")
@@ -101,7 +101,7 @@ module task_graph_test_no_merge {
 }
 
 module task_graph_test_no_r4 {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R5", "R6", "R7", "MC", "TOLD", "LOOP"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run voidedPassStallsTest =
     M::initWith("Y")
@@ -134,7 +134,7 @@ module task_graph_test_no_r4 {
 }
 
 module task_graph_test_no_r6 {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R7", "MC", "TOLD", "LOOP"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run stalePassMergesTest =
     M::initWith("Y")
@@ -179,7 +179,7 @@ module task_graph_test_no_r6 {
 }
 
 module task_graph_test_no_mc {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "TOLD", "LOOP"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run voidAfterStartMergesTest =
     M::initWith("Y")
@@ -212,7 +212,7 @@ module task_graph_test_no_mc {
 }
 
 module task_graph_test_no_told {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "LOOP"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run droppedWaitUntoldTest =
     M::initWith("Y")
@@ -220,8 +220,99 @@ module task_graph_test_no_told {
     .expect(not(M::p5) and not(M::p3))
 }
 
+module task_graph_test_no_ciopen {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run ciFixClosesEarlyTest =
+    M::initWith("Y")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "A"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("save", "J"))
+    .then(M::mv("launch", "J"))
+    .then(M::mv("pass", "J"))
+    .then(M::mv("save", "T"))
+    .then(M::mv("launch", "T"))
+    .then(M::mv("save", "U"))
+    .then(M::mv("launch", "U"))
+    .then(M::mv("save", "R"))
+    .then(M::mv("launch", "R"))
+    .then(M::ciFail)
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("pass", "A"))
+    .expect(not(M::p7))
+}
+
+module task_graph_test_no_cifold {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run checkFailureReopensAgainTest =
+    M::initWith("Y")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "A"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("save", "J"))
+    .then(M::mv("launch", "J"))
+    .then(M::mv("pass", "J"))
+    .then(M::mv("save", "T"))
+    .then(M::mv("launch", "T"))
+    .then(M::mv("save", "U"))
+    .then(M::mv("launch", "U"))
+    .then(M::mv("save", "R"))
+    .then(M::mv("launch", "R"))
+    .then(M::ciFail)
+    .then(M::failAs("T", Set("A")))
+    .then(M::mv("pass", "R"))
+    .then(M::mv("close", "C"))
+    .expect(not(M::p7) and M::s.round.get("A") == 2)
+}
+
+module task_graph_test_no_cishare {
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD"), MAX_FAULTS = 3) as M from "./task_graph"
+
+  run mergedSetStartsSecondFixTest =
+    M::initWith("Y")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "A"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("save", "J"))
+    .then(M::mv("launch", "J"))
+    .then(M::mv("pass", "J"))
+    .then(M::mv("save", "T"))
+    .then(M::mv("launch", "T"))
+    .then(M::mv("save", "U"))
+    .then(M::mv("launch", "U"))
+    .then(M::mv("save", "R"))
+    .then(M::mv("launch", "R"))
+    .then(M::failAs("T", Set("A")))
+    .then(M::mv("open", "T"))
+    .then(M::ciFail)
+    .then(M::failAs("R", Set("A", "B")))
+    .then(M::mv("close", "C"))
+    .expect(not(M::p7) and M::s.round.get("A") == 2)
+}
+
 module task_graph_test_all {
-  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP"), MAX_FAULTS = 3) as M from "./task_graph"
+  import task_graph(RULES = Set("R1", "R2", "R3", "MERGE", "R4", "R5", "R6", "R7", "MC", "TOLD", "LOOP", "CIOPEN", "CIFOLD", "CISHARE"), MAX_FAULTS = 3) as M from "./task_graph"
 
   run voidedPassBlocksMergeTest =
     M::initWith("Y")
@@ -462,4 +553,82 @@ module task_graph_test_all {
     M::initWith("Y")
     .then(M::dropCross)
     .expect(M::p5 and M::p3)
+
+  run ciFixStaysOpenTest =
+    M::initWith("Y")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "A"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("save", "J"))
+    .then(M::mv("launch", "J"))
+    .then(M::mv("pass", "J"))
+    .then(M::mv("save", "T"))
+    .then(M::mv("launch", "T"))
+    .then(M::mv("save", "U"))
+    .then(M::mv("launch", "U"))
+    .then(M::mv("save", "R"))
+    .then(M::mv("launch", "R"))
+    .then(M::ciFail)
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .expect(M::p7 and not(M::canMove(M::s, { kind: "pass", task: "A" })))
+
+  run checkFailureGoesToCiFixTest =
+    M::initWith("Y")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "A"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("save", "J"))
+    .then(M::mv("launch", "J"))
+    .then(M::mv("pass", "J"))
+    .then(M::mv("save", "T"))
+    .then(M::mv("launch", "T"))
+    .then(M::mv("save", "U"))
+    .then(M::mv("launch", "U"))
+    .then(M::mv("save", "R"))
+    .then(M::mv("launch", "R"))
+    .then(M::ciFail)
+    .then(M::failAs("T", Set("A")))
+    .then(M::mv("pass", "R"))
+    .then(M::mv("close", "C"))
+    .expect(M::p7 and M::p3 and M::s.round.get("A") == 1 and M::s.briefs.get(("A", 1)).size() == 3)
+
+  run mergedSetSharesCiFixTest =
+    M::initWith("Y")
+    .then(M::mv("save", "Y"))
+    .then(M::mv("launch", "Y"))
+    .then(M::mv("pass", "Y"))
+    .then(M::mv("save", "A"))
+    .then(M::mv("launch", "A"))
+    .then(M::mv("save", "B"))
+    .then(M::mv("launch", "B"))
+    .then(M::mv("pass", "A"))
+    .then(M::mv("pass", "B"))
+    .then(M::mv("save", "J"))
+    .then(M::mv("launch", "J"))
+    .then(M::mv("pass", "J"))
+    .then(M::mv("save", "T"))
+    .then(M::mv("launch", "T"))
+    .then(M::mv("save", "U"))
+    .then(M::mv("launch", "U"))
+    .then(M::mv("save", "R"))
+    .then(M::mv("launch", "R"))
+    .then(M::failAs("T", Set("A")))
+    .then(M::mv("open", "T"))
+    .then(M::ciFail)
+    .then(M::failAs("R", Set("A", "B")))
+    .then(M::mv("close", "C"))
+    .expect(M::p7 and M::p6 and M::s.round.get("A") == 1 and M::s.round.get("B") == 1)
 }
