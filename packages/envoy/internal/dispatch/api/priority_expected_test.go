@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -309,13 +307,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 					map[string]any{"title": title, "expected": map[string]any{"title": from}}, logins[index])
 			})
 		}
-		testwait.Until(t, fmt.Sprintf("the %d writes to wait on the priority's row (the count of backends waiting on a lock with a statement of priority_nodes)", len(titles)), func() (int, bool) {
-			waiting, err := storetest.CountLockWaits(ctx, database, "%priority_nodes%")
-			if err != nil {
-				t.Fatalf("read the writes waiting on the row: %v", err)
-			}
-			return waiting, waiting == len(titles)
-		})
+		storetest.WaitForLockWaiters(t, holder, len(titles))
 		release()
 		writes.Wait()
 
