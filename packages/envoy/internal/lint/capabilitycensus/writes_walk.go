@@ -306,12 +306,7 @@ func (w *writesWalk) constants(texts, vars []string) []string {
 		w.c.code = newBuiltCode(w.c.prog)
 	}
 	if w.assignedVars == nil {
-		w.assignedVars = map[string]bool{}
-		for _, pkg := range w.c.prog.Packages {
-			for _, name := range pkg.AssignedVars {
-				w.assignedVars[name] = true
-			}
-		}
+		w.assignedVars = assignedVars(w.c.prog)
 	}
 	for _, name := range vars {
 		declared := w.c.code.decls[name]
@@ -320,6 +315,16 @@ func (w *writesWalk) constants(texts, vars []string) []string {
 		}
 	}
 	return texts
+}
+
+func assignedVars(prog *program.Program) map[string]bool {
+	assigned := map[string]bool{}
+	for _, pkg := range prog.Packages {
+		for _, name := range pkg.AssignedVars {
+			assigned[name] = true
+		}
+	}
+	return assigned
 }
 
 func constantText(code *builtCode, text program.Text, seen map[string]bool) bool {

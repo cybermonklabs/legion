@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	matrixRecords        = "MXREC"
-	matrixRecordsPrivate = "MXRECP"
-	matrixRecordsSourced = "MXRECA"
+	matrixRecords         = "MXREC"
+	matrixRecordsPrivate  = "MXRECP"
+	matrixRecordsSourced  = "MXRECA"
+	matrixRecordsUnlinked = "MXRECU"
 )
 
 const (
@@ -26,10 +27,20 @@ const (
 	matrixClosedHandoffs
 	matrixLenses
 	matrixPrivateCheckResults
+	matrixCIChecks
 )
 
 func matrixRecord(number int) string {
 	return fmt.Sprintf("%s-%d", matrixRecords, number)
+}
+
+const (
+	matrixUnlinkedChecks = iota + 1
+	matrixUnlinkedClosedChild
+)
+
+func matrixUnlinked(number int) string {
+	return fmt.Sprintf("%s-%d", matrixRecordsUnlinked, number)
 }
 
 const (
@@ -53,8 +64,9 @@ const (
 )
 
 var (
-	matrixLensSpec     = "dispatch://" + matrixRecord(matrixLenses) + "/spec"
-	matrixDeletedNotes = "dispatch://" + matrixRecord(matrixLenses) + "/artifact/notes-md"
+	matrixLensSpec      = "dispatch://" + matrixRecord(matrixLenses) + "/spec"
+	matrixDeletedNotes  = "dispatch://" + matrixRecord(matrixLenses) + "/artifact/notes-md"
+	matrixUnlinkedCheck = "dispatch://" + matrixUnlinked(matrixUnlinkedChecks) + "/artifact/verification-md#b-k1@v1"
 )
 
 const matrixRecordsAssignee = "matrix-records-assignee@example.com"
@@ -111,7 +123,7 @@ func matrixRecordsServers(t *testing.T, calls *atomic.Int64) testServerOptions {
 }
 
 func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error {
-	for _, project := range []string{matrixRecords, matrixRecordsPrivate, matrixRecordsSourced} {
+	for _, project := range []string{matrixRecords, matrixRecordsPrivate, matrixRecordsSourced, matrixRecordsUnlinked} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
 	}
 	parent := createdIssue(t, "file the private parent", fill.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -124,6 +136,7 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		matrixClosedHandoffs:      {"title": "A closed issue the matrix writes a handoff on"},
 		matrixLenses:              {"title": "An issue the matrix invokes lenses on", "spec": "An opening paragraph.\n"},
 		matrixPrivateCheckResults: {"title": "A child of the private parent that holds no check of its own", "parent": parent.Key},
+		matrixCIChecks:            {"title": "An issue whose check c1 CI proves"},
 	} {
 		if number == 0 {
 			continue
@@ -136,6 +149,22 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 	for _, key := range []string{matrixRecord(matrixResults), matrixRecord(matrixSharedCheck), parent.Key} {
 		uploadDocument(t, fill.handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
 	}
+	uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixCIChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
+	for number, issue := range []map[string]any{
+		matrixUnlinkedChecks:      {"title": "An issue of a project that names no repository, whose checks the matrix records on"},
+		matrixUnlinkedClosedChild: {"title": "A closed child that records results on its parent's checks", "parent": matrixUnlinked(matrixUnlinkedChecks)},
+	} {
+		if number == 0 {
+			continue
+		}
+		issue["project"], issue["force"] = matrixRecordsUnlinked, true
+		if created := createdIssue(t, "file "+matrixUnlinked(number), fill.asPerson(t, http.MethodPost, "/api/v1/issues", issue)); created.Key != matrixUnlinked(number) {
+			return fmt.Errorf("filed %s, want %s", created.Key, matrixUnlinked(number))
+		}
+	}
+	uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixUnlinked(matrixUnlinkedChecks), "verification.md", twoChecks)
+	requireTaken(t, "close "+matrixUnlinked(matrixUnlinkedClosedChild), fill.asPerson(t, http.MethodPatch,
+		"/api/v1/issues/"+matrixUnlinked(matrixUnlinkedClosedChild), map[string]any{"status": "done"}), http.StatusOK)
 	privateChild := createdIssue(t, "file a private child of a public check", fill.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": matrixRecordsPrivate, "title": "A private issue whose check belongs to a public project", "parent": matrixRecord(matrixResults), "force": true,
 	}))
@@ -300,6 +329,42 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_result", state: "unknown-check",
 		targets: map[string]string{"issue": matrixRecord(matrixResults)}, policy: map[string]any{"check": "k9", "verdict": "fail", "commit": headCommit},
 		want: matrixRecordsWant(wantDenied("UNKNOWN_CHECK"))},
+	{tool: "dispatch_result", state: "a-pin-past-the-newest-version",
+		targets: map[string]string{"issue": matrixRecord(matrixResults)},
+		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixResults) + "/artifact/verification-md#b-k1@v9",
+			"verdict": "fail", "commit": headCommit},
+		want: matrixRecordsWant(wantDenied("UNKNOWN_CHECK"))},
+	{tool: "dispatch_result", state: "a-pinned-check-ci-proves",
+		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
+		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-c1@v1",
+			"verdict": "fail", "commit": headCommit},
+		want: matrixRecordsWant(wantDenied("CHECK_PROVED_BY_CI"))},
+	{tool: "dispatch_result", state: "a-pinned-check-ci-does-not-prove",
+		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
+		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-k1@v1",
+			"verdict": "fail", "commit": headCommit},
+		want: matrixRecordsWant(wantRuleAtCall("RESULT_COMMIT_UNKNOWN"))},
+	{tool: "dispatch_result", state: "a-pinned-result-on-a-closed-issue",
+		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedClosedChild)},
+		policy:     map[string]any{"check": matrixUnlinkedCheck, "verdict": "fail", "commit": headCommit},
+		want:       matrixRecordsWant(wantDenied("ISSUE_CLOSED")),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_result", state: "a-pinned-pass-with-no-negative-control",
+		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
+		policy:     map[string]any{"check": matrixUnlinkedCheck, "verdict": "pass", "commit": headCommit},
+		want:       matrixRecordsWant(wantDenied("NEGATIVE_CONTROL_REQUIRED")),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_result", state: "a-pinned-result-with-a-screenshot-of-no-image",
+		targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
+		policy: map[string]any{"check": matrixUnlinkedCheck, "verdict": "fail", "commit": headCommit,
+			"screenshots": []any{"dispatch://" + matrixUnlinked(matrixUnlinkedChecks) + "/artifact/verification-md"}},
+		want:       matrixRecordsWant(wantDenied("RESULT_INPUT")),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
+	{tool: "dispatch_result", state: "a-pinned-result-the-call-records",
+		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
+		policy:     map[string]any{"check": matrixUnlinkedCheck, "verdict": "fail", "commit": headCommit},
+		want:       matrixRecordsWant(wantAllowed()),
+		restricted: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "a-check-its-private-parent-shares",
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)}, policy: map[string]any{"check": "k1", "verdict": "fail", "commit": headCommit},
 		want:   matrixRecordsWant(wantRuleAtCall("CHECK_PROVED_BY_CI"), map[string]matrixWant{"browser": wantDenied("CHECK_AMBIGUOUS")}),
@@ -447,11 +512,32 @@ var _ = capabilityMatrixStates{
 	"api.refuseRetractionOfUncoveredCheck": {noFixture: "the route's project scope refused a check of a private project the credential does not " +
 		"name before the handler (projectOfRetractedCheck), and the check reads both on one snapshot, so only a project made private " +
 		"between the write's two reads makes it refuse"},
-	"api.server.refuseRetractionBy": {cases: []string{"dispatch_result/retract-a-recorded-result"}},
-	"api.resultRetractionRefusal":   {cases: []string{"dispatch_result/setters-repeat", "dispatch_result/setters-repeat-without-the-reason"}},
-	"api.server.resolveCheckRows":   {cases: []string{"dispatch_result/unknown-check", "dispatch_result/a-check-its-private-parent-shares"}},
+	"api.server.refuseRetractionBy":      {cases: []string{"dispatch_result/retract-a-recorded-result"}},
+	"api.resultRetractionRefusal":        {cases: []string{"dispatch_result/setters-repeat", "dispatch_result/setters-repeat-without-the-reason"}},
+	"api.server.resolveCheckRows":        {cases: []string{"dispatch_result/unknown-check", "dispatch_result/a-check-its-private-parent-shares"}},
+	"api.server.resolveCheckPin":         {cases: []string{"dispatch_result/a-pin-past-the-newest-version"}},
+	"api.refuseCheckProvedByCI":          {cases: []string{"dispatch_result/a-pinned-check-ci-proves"}},
+	"api.refuseResultOnClosedIssue":      {cases: []string{"dispatch_result/a-pinned-result-on-a-closed-issue"}},
+	"api.refuseMissingNegativeControl":   {cases: []string{"dispatch_result/a-pinned-pass-with-no-negative-control"}},
+	"api.server.refuseResultScreenshots": {cases: []string{"dispatch_result/a-pinned-result-with-a-screenshot-of-no-image"}},
+	"api.issuesOpenForResult": {noFixture: "the route's sight reads the path's issue before the judge (sightPath), and resolveCheckRows " +
+		"read the check's issue in the statement that found the check, so on the check's one snapshot both rows stand"},
+	"POST /api/v2/issues/{key}/results refs.VersionTexts.BlockText": {noFixture: "it reads three versions of the check's document: " +
+		"the pinned one, which resolveCheckPin holds to at most the newest before it reads, the newest, which resolveCheckRows read as " +
+		"the highest stored number in the statement that found the check, and the one that last changed the check's indexed block. " +
+		"The routes of this server number a document's next version one above its newest (docs.Ledger.NextVersion) and delete its " +
+		"versions only all together (versions.DeleteVersionsOf), so on the check's one snapshot every version up to the newest has " +
+		"its row: versions.Text answers no pgx.ErrNoRows, and its other errors, pgx's own and versions.ErrCorruptVersion, are ones " +
+		"writeHandlerError maps none of"},
 	"api.refuseUncoveredCheck": {noFixture: "resolveCheckRows leaves out a check of a private project the credential does not name before " +
 		"it counts, and the check reads both on one snapshot, so only a project made private between the write's two reads makes it refuse"},
+	"api.refuseHiddenResultCheck": {noFixture: "it reads again the project of the check's issue, which resolveCheckRows read in the " +
+		"statement that found the check, and asks of it what resolveCheckRows asked before it counted the check (seesAnswerProject on " +
+		"a fresh viewer); the check reads both on one snapshot, so only another writer's change between the write's reads makes it refuse"},
+	"api.refuseHiddenResultProject": {noFixture: "it asks seesAnswerProject, on a fresh viewer, of the project of a check that " +
+		"resolveCheckRows kept only where seesAnswerProject on a fresh viewer saw that project; the check reads both on one snapshot, " +
+		"so only another writer's change between the write's reads makes it refuse"},
+	"api.seesAnswerProject": {cases: []string{"dispatch_result/a-check-its-private-parent-shares"}},
 	"api.claimingSession": {noFixture: "it reads the claim of the issue a stored result names, which the result's foreign key holds " +
 		"and no route of this server deletes, so its read always finds the row"},
 	"api.standingRetraction": {noFixture: "it reads the retraction of a result that resultIsRetracted found standing under the check " +

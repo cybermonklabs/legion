@@ -425,7 +425,11 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 }
 
 func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
-	askID, sessionID := step.path.PathValue("id"), strings.TrimSpace(step.path.PathValue("session_id"))
+	askID := step.path.PathValue("id")
+	sessionID, refusal := followerSessionOf(step.path.PathValue("session_id"), step.route.Method != http.MethodDelete)
+	if refusal != nil {
+		return nil, refusal
+	}
 	if !caller.human {
 		input, _ := step.decoded.body.(actorInput)
 		named := input.Actor

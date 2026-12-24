@@ -50,9 +50,11 @@ Each pair must answer one status, code and body, and the id that no row holds mu
 Before its pairs, `read-order` logs which writes the outer sight hold answers for each caller, read from the route declarations in `packages/envoy/internal/dispatch/api` and the gates' conditions, and writes that list to the file `UNREADABLE_ROWS_OUTER_SIGHT_OUT` names, where it is set; those pairs must echo no `Idempotency-Key` and leave every key as it was, and every other request sent under a key must echo it, but the approve-only token's, which its gate answers before the keyed layer.
 With `UNREADABLE_ROWS_OUTER_SIGHT=bypassed` the test takes its server for a build whose writes skip that hold, and holds each pair to the route's own read check instead; this script runs the mounted build alone and passes on no inherited `UNREADABLE_ROWS_` setting.
 `reader`, `result-readers`, `kept-readers`, `short-readers` and `approve-readers` write each answer to a caller who may read the row to the file `UNREADABLE_ROWS_READER_OUT` names, and `index` writes `GET /api/v1`'s body to the file `UNREADABLE_ROWS_INDEX_OUT` names.
+`approve-readers` also holds each of its four answers to 200: an approve-only token reads as its person, who reads the private project.
 
 The script runs `TestUnreadableRowsLive` and the whole of `TestUnreadableRowsLiveTester` against the head's build in one `go test`, so a build that fails one test still runs the other.
-It then runs `TestUnreadableRowsLiveTester`'s `reader`, `result-readers`, `kept-readers`, `approve-readers`, `short-readers` and `index` alone, which send no request for a row its caller may not read, twice: against the head's build in the checkout, and against the merge base's build in the merge base's tree, into which it copies the checkout's `unreadable_rows_tester*_e2e_test.go` files.
+It then runs `TestUnreadableRowsLiveTester`'s `reader`, `result-readers`, `kept-readers`, `short-readers` and `index` alone, which send no request for a row its caller may not read, twice: against the head's build in the checkout, and against the merge base's build in the merge base's tree, into which it copies the checkout's `unreadable_rows_tester*_e2e_test.go` files.
+`approve-readers` runs at the head alone, since a merge base can answer the approve-only token 404 where the head reads it as its person.
 The two reader files must be equal line for line, and the two index files byte for byte.
 A step fails when `go test` fails, when a test or a subtest it runs prints no `--- PASS` line, or when its two files differ, and its FAIL line names the step.
 
@@ -66,7 +68,7 @@ The hosted proof runs only on request:
 gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=dispatch-unreadable-rows
 ```
 
-A pass prints, in the job log, `--- PASS: TestUnreadableRowsLive` with its five named subtest pass lines (`conversation-rule`, `hidden-rows`, `admitted-rows`, `readable-rows` and `v1-index`) and `--- PASS: TestUnreadableRowsLiveTester` with its thirteen, from `hidden` to `approve-readers`, then `--- PASS: TestUnreadableRowsLiveTester` with the six readers' subtest pass lines twice.
+A pass prints, in the job log, `--- PASS: TestUnreadableRowsLive` with its five named subtest pass lines (`conversation-rule`, `hidden-rows`, `admitted-rows`, `readable-rows` and `v1-index`) and `--- PASS: TestUnreadableRowsLiveTester` with its thirteen, from `hidden` to `approve-readers`, then `--- PASS: TestUnreadableRowsLiveTester` with the five readers' subtest pass lines twice.
 Its last line is `dispatch unreadable rows e2e: PASS in <n>s: TestUnreadableRowsLive and TestUnreadableRowsLiveTester passed, and the head's readers answered as the merge base's`.
 A failing local run names the failing step and prints the directory that holds its logs and its answer files.
 

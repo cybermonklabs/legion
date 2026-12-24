@@ -2662,10 +2662,7 @@ func (s *server) limitedTokenGate(facts limitedTokenFacts, next http.HandlerFunc
 		timed.start()
 		r = s.resolvePersonalToken(r)
 		nameTokenExpiry(w, r)
-		err := limitedServiceRefusal(r, facts.name)
-		if err == nil {
-			err = limitedTokenRefusal(resolvedCredential(r.Context()), facts, s.limitedTokenMessages())
-		}
+		err := limitedCallerRefusal(resolvedActor(r.Context()), facts, s.limitedTokenMessages(), r.Method, r.URL.EscapedPath(), r)
 		timed.stop()
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -2675,22 +2672,47 @@ func (s *server) limitedTokenGate(facts limitedTokenFacts, next http.HandlerFunc
 	}
 }
 
-func limitedServiceRefusal(r *http.Request, name string) error {
-	if isDispatchJudge(r) && !servesDispatchJudge(r, name) {
+func limitedCallerRefusal(actor model.Actor, facts limitedTokenFacts, messages limitedTokenMessages, method, path string, values pathValues) error {
+	if err := limitedServiceRefusal(actor, facts.name, method, path, values); err != nil {
+		return err
+	}
+	return limitedTokenRefusal(actor.Credential, facts, messages)
+}
+
+func limitedServiceRefusal(actor model.Actor, name, method, path string, values pathValues) error {
+	if isDispatchJudge(actor) && !servesDispatchJudge(actor.Credential, name, method, values) {
 		return &apiError{code: apicode.Unauthorized, message: "invalid bearer token"}
 	}
-	if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
-		r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
+	if isLegionPublisher(actor) && (actor.Credential == nil || !actor.Credential.ReadOnly ||
+		method != http.MethodGet || path != "/api/v2/merge-bot/staging") {
 		return &apiError{code: apicode.ReadOnlyToken, message: legionPublisherReadRefusal}
 	}
 	return nil
 }
 
+func resolvedActor(ctx context.Context) model.Actor {
+	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+	if caller.err != nil {
+		return model.Actor{}
+	}
+	return caller.actor
+}
+
+func limitedGateActor(caller ruleCaller) model.Actor {
+	if caller.broker || caller.actor.Owner != nil {
+		return caller.actor
+	}
+	return model.Actor{}
+}
+
 // The broker verifies the service name before this gate. A session name or an
 // HTTP header cannot give a caller the Legion publisher's permission.
 func legionPublisherRequest(r *http.Request) bool {
-	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
-	return caller.err == nil && caller.actor.Service != nil && *caller.actor.Service == "legion-full-suite-publisher"
+	return isLegionPublisher(resolvedActor(r.Context()))
+}
+
+func isLegionPublisher(actor model.Actor) bool {
+	return actor.Service != nil && *actor.Service == "legion-full-suite-publisher"
 }
 
 const legionPublisherReadRefusal = "this credential reads only Legion merge-bot staging records"

@@ -43,9 +43,8 @@ func askGitHubGraphQLPage(ctx context.Context, waits pageClock, ask func(context
 
 func pageRetry(waits pageClock) githubapp.PageRetry {
 	return func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
-		return askRetryableGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, bool, error) {
-			body, status, header, err := ask(asked)
-			return body, status, header, true, err
+		return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
+			return ask(asked)
 		})
 	}
 }

@@ -146,7 +146,8 @@ func (s *server) judgeBodyDrain(_ context.Context, _ queryer, _ ruleCaller, step
 }
 
 func (s *server) judgeLimitedToken(_ context.Context, _ queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	return layerJudgement{refusal: limitedTokenRefusal(caller.credential, limitedTokenFactsOf(step.route), s.limitedTokenMessages())}, nil
+	return layerJudgement{refusal: limitedCallerRefusal(limitedGateActor(caller), limitedTokenFactsOf(step.route), s.limitedTokenMessages(),
+		step.route.Method, step.route.Pattern, step.path)}, nil
 }
 
 func (*server) judgeProjectSettings(_ context.Context, _ queryer, caller ruleCaller, _ *ruleStep, _ []byte) (layerJudgement, error) {

@@ -70,15 +70,45 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 	if err := input.refusal(); err != nil {
 		return nil, err
 	}
-	check, err := s.resolveCheckRows(ctx, q, step.path.PathValue("key"), caller.project, input.Check)
+	key := step.path.PathValue("key")
+	check, err := s.resolveCheckRows(ctx, q, key, caller.project, input.Check)
 	if err != nil {
 		return nil, err
 	}
 	if err := refuseUncoveredCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
-	return ruleAtCallOf(apicode.CheckProvedByCI,
-		"whether CI proves the check is the check block's live attribute, which only the call reads through the document service"), nil
+	if check.pin == 0 {
+		if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+			return nil, err
+		}
+		return ruleAtCallOf(apicode.CheckProvedByCI,
+			"an unpinned check's ci_check is the check block's live attribute, which only the call reads through the document service"), nil
+	}
+	if err := refuseCheckProvedByCI(ctx, q, check); err != nil {
+		return nil, err
+	}
+	if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+		return nil, err
+	}
+	lookup, err := s.lookUpResultCommit(ctx, q, check.IssueKey, s.resultCheckRepository(ctx, q, check.IssueKey), input.Commit)
+	if err != nil {
+		return nil, err
+	}
+	if lookup.asksGitHub {
+		return ruleAtCallOf(apicode.ResultCommitUnknown, "GitHub answers whether a repository holds the commit, which only the call asks"), nil
+	}
+	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, q, key, check.IssueKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
+		return nil, err
+	}
+	if err := refuseMissingNegativeControl(check.BlockID, check.Attributes.When, input); err != nil {
+		return nil, err
+	}
+	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
 }
 
 func (s *server) judgeDeploy(context.Context, queryer, ruleCaller, ruleStep) (*ruleAtCall, error) {

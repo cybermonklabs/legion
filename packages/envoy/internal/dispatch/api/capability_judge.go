@@ -214,7 +214,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 
 func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
 	route := *step.route
-	if route.Sight != sightOwn && route.Sight != sightDeployment {
+	if !sightHoldsNoRow(route.Sight) {
 		ctx = withHeldViewer(ctx, caller.viewer)
 	}
 	if !holdsEveryCaller(route) && caller.project != "" {
@@ -224,7 +224,7 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 	if err := sightClassRefusal(route, caller.viewer); err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
-	if route.Sight != sightPath && route.Sight != sightProjectSettings || s.heldByTheHiddenTargetCheck(route) {
+	if !sightReadsPathRow(route.Sight) || s.heldByTheHiddenTargetCheck(route) {
 		return layerJudgement{marked: ctx}, nil
 	}
 	if sightLeavesToTheHandler(route, caller.human) || sightServesUnread(route, caller.viewer,

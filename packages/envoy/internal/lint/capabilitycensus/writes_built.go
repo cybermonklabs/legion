@@ -64,7 +64,7 @@ func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built buil
 	texts, more := w.c.code.builtTexts(built.in, built.text)
 	if more {
 		pieces := slices.Concat(built.pieces, w.c.code.builtJoins(built.in, built.text))
-		if unproven := w.unprovenPieces(pieces); len(unproven) > 0 && !w.admits(statement, at, "", nil) {
+		if unproven := w.unprovenPieces(pieces); len(unproven) > 0 {
 			w.report(at.fn, at.at, "it sends a statement whose SQL is built at run time, and the string literals of the code that builds it, alone and as it "+
 				"joins them, call "+strings.Join(unproven, ", ")+", "+unprovenFault, unprovenAdvice)
 		}
@@ -77,9 +77,9 @@ func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built buil
 	reads := make([]sqlRead, len(texts))
 	for index, text := range texts {
 		read := w.readSQL(text)
-		if len(read.unproven) > 0 {
+		if calls := read.unprovenCalls(); len(calls) > 0 {
 			calling = append(calling, text)
-			for _, name := range read.unproven {
+			for _, name := range calls {
 				if !slices.Contains(unproven, name) {
 					unproven = append(unproven, name)
 				}
@@ -88,7 +88,7 @@ func (w *writesWalk) judgeBuilt(statement writeStatement, at reading, built buil
 		}
 		reads[index] = read
 	}
-	if len(calling) > 0 && !w.admits(statement, at, "", nil) {
+	if len(calling) > 0 {
 		calls := ", which calls "
 		if len(calling) > 1 {
 			calls = ", and " + strconv.Itoa(len(calling)-1) + " more texts it builds, which between them call "
@@ -415,7 +415,7 @@ func ends(joined string) (text string) {
 	tokens := scanned.GetTokens()
 	is := tokenIs(tokens)
 	name := func(at int) bool {
-		return at >= 0 && at < len(tokens) && (tokens[at].GetToken() == pg_query.Token_IDENT ||
+		return at >= 0 && at < len(tokens) && (is(at, pg_query.Token_IDENT, pg_query.Token_UIDENT) ||
 			tokens[at].GetKeywordKind() != pg_query.KeywordKind_NO_KEYWORD)
 	}
 	lead, at := 0, nextToken(tokens, -1)

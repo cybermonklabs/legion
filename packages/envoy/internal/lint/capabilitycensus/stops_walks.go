@@ -35,13 +35,13 @@ var depsFields = map[string]string{
 }
 
 var mainHashes = map[string]string{
-	"agentloop.Endpoint.Token":               "28c029a555e67594",
-	"api.Deps.ResolveWriteDestinations":      "ef75a7a20d1dcffa",
-	"api.Deps.BeforeDeliveryCommit":          "657d79afa72cff47",
-	"api.DepsInput.ResultsGitHubTokenSource": "9192c9a2f3f32385",
-	"ciphertoken.Options.Address":            "eecc7d8556da72d2",
-	"outbox.Deps.Listen":                     "7af09510f0611c41",
-	"pglisten.Hub.Dial":                      "ef75a7a20d1dcffa",
+	"agentloop.Endpoint.Token":               "bd828ca544440a4f",
+	"api.Deps.ResolveWriteDestinations":      "2b1210b590c250e2",
+	"api.Deps.BeforeDeliveryCommit":          "be959b2ea60ff713",
+	"api.DepsInput.ResultsGitHubTokenSource": "b3ac564a4248bf72",
+	"ciphertoken.Options.Address":            "4e3f4c835c789660",
+	"outbox.Deps.Listen":                     "7bbe302eda422f29",
+	"pglisten.Hub.Dial":                      "2b1210b590c250e2",
 }
 
 var implementers = map[string][]string{
@@ -246,7 +246,8 @@ var unreadDeletes = map[string]UnreadDelete{
 var resolutionWrites = []ResolutionWrite{
 	{Site: SiteKey{Function: "api.server.lookUpPersonalToken", Form: "Exec", Ordinal: 1}, Table: "agent_read_tokens", Columns: []string{"last_used_at"}},
 	{Site: SiteKey{Function: "api.server.lookUpPersonalToken", Form: "Exec", Ordinal: 1}, Table: "agent_tokens", Columns: []string{"last_used_at"}},
-	{Site: SiteKey{Function: "access.TieSession", Form: "QueryRow", Ordinal: 1}, Table: "session_owners", Columns: []string{"login", "session_id"}},
+	{Site: SiteKey{Function: "access.TieSession", Form: "QueryRow", Ordinal: 1}, Table: "session_owners", Columns: []string{"login", "session_id"},
+		Takes: []string{"pg_advisory_xact_lock_shared", "pg_notify"}},
 	{Site: SiteKey{Function: "dpopreplay.DPoPProofs.CheckAndSetDPoPProofUsed", Form: "QueryRow", Ordinal: 1}, Table: "dpop_proofs",
 		Columns: []string{"expires_at", "htu", "jti"}},
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.Record", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"email"}},
@@ -255,7 +256,7 @@ var resolutionWrites = []ResolutionWrite{
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.End", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"confirmed_at", "refresh_token"}},
 	{Site: SiteKey{Function: "peoplestore.PgSessionStore.RevokeSessions", Form: "Exec", Ordinal: 1}, Table: "user_sessions", Columns: []string{"generation", "login"}},
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Begin", Ordinal: 1}},
-	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "QueryRow", Ordinal: 1}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "QueryRow", Ordinal: 1}, Takes: []string{"for update"}},
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Exec", Ordinal: 1}, Table: "user_sessions", Columns: []string{"generation", "login"}},
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Exec", Ordinal: 2}, Table: "people", Columns: []string{"confirmed_at", "refresh_token"}},
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Commit", Ordinal: 1}},
@@ -327,7 +328,7 @@ var builtReads = map[SiteKey]BuiltRead{
 			"asks.NodeStateOf's state, and askThreadRowsQuery (thread_pages.go) hold. asks.answerKindsList quotes each answer kind AnswerKinds " +
 			"names, a list of constants, so the text is a select whatever that leaf holds",
 		Leaves: []string{"strings.Join of a slice that is no literal in " + dispatchPath + "/asks.answerKindsList"}},
-	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "b6300b375a908a09",
+	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "668943d8fced171b",
 		Reason: "it counts the edges into each asked ask: a select of the count backlink_counts stores for each ask whose row is exact, and, behind a " +
 			"filter on the stored rows, the live count backlinkCountStatement builds for every other (keptAskCountStatementWith, kept_counts.go), a " +
 			"select of to_id, count(*) over the union of the arms backlinkTargetArms builds (backlinkCountSQL), each a select backlinkArm.sql or " +
@@ -346,7 +347,7 @@ var builtReads = map[SiteKey]BuiltRead{
 			"the call part in " + dispatchPath + "/refs.keptReaderCount",
 			"the call strings.ReplaceAll in " + dispatchPath + "/refs.keptAskCountStatementWith"},
 		Uncalled: []string{dispatchPath + "/refs.WithCountStatement"}},
-	{Function: "store.argumentReleaser.TraceRelease", Form: "Exec", Ordinal: 1}: {Code: "2183aad5b08b490b",
+	{Function: "store.argumentReleaser.TraceRelease", Form: "Exec", Ordinal: 1}: {Code: "ab08b7549859ae36",
 		Reason: "pgxpool runs the pool's release tracer at each release of a connection, the check's own among them: on a connection a statement " +
 			"with large arguments marked, it sends the select overwriteArguments writes into a strings.Builder, of the cardinality of an array of " +
 			"as many int parameters as the mark counts, each NULL, from constants and strconv.Itoa of each parameter's number (large_arguments.go), " +
@@ -467,7 +468,10 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeResultRetraction", Form: atCallForm, Ordinal: 1}: {"api.resultRetractionRefusal"},
 	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 1}: {"api.refuseCheckProvedByCI",
 		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
-		"api.server.refuseUnknownCommit", "api.issuesOpenForResult", "api.indexedCheckBlock", "api.server.recordResultUnderOwnerLocks",
+		"api.server.refuseUnknownCommit", "api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
+		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
+	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 2}: {"api.server.refuseUnknownCommit",
+		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
 	{Function: "api.server.judgeDeploy", Form: atCallForm, Ordinal: 1}:         {"api.server.recordDeploy"},
 	{Function: "api.server.judgeProjectCreate", Form: atCallForm, Ordinal: 1}:  {"api.heldProjectKeyRefusal"},
