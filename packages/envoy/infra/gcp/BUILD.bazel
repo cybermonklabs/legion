@@ -151,6 +151,7 @@ go_test(
         "dispatch_seed_uid_test.go",
         "dispatch_served_origins_test.go",
         "dispatch_service_identity_test.go",
+        "dispatch_settings_census_test.go",
         "dispatch_shared_agent_token_test.go",
         "dispatch_signin_domain_dispatch_rule_test.go",
         "dispatch_signin_domain_vectors_test.go",
@@ -181,6 +182,7 @@ go_test(
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:files_settings_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/cmd/dispatch:settings.go",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
         "//packages/envoy/infra:docs/gcp-dispatch-inputs.md",  # keep
     ],

@@ -97,6 +97,10 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
 }
 
+// requiredBesideTheGroupClause is how a Required line counts the settings that require it: one that
+// is set counts unless it is refused or open for a reason other than a refused setting of its group.
+const requiredBesideTheGroupClause = "not refused or open other than through a refused setting of the same group"
+
 const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
 
 const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected Kubernetes service-account token, not a shared bearer: name the file holding it in DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE and list that account in the broker's BROKER_API_ACCOUNTS"
@@ -252,27 +256,29 @@ func mergeWindowRepos(env settingValues) ([]string, error) {
 	return parseMergeWindowRepos(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
 }
 
-// mergeWindowServed is the repository list a check of the window's repositories judges against,
-// with record taking the list's own refusal so the caller records its read. Beside
-// DISPATCH_NATS_DISABLED=1 a list refused by its own form is no read: the only list a repair leaves
-// accepted there is an empty one, so the check judges against no repository.
-func mergeWindowServed(view settingValues, record func(error)) []string {
+// mergeWindowList is the window's repository list, nil when its own form refuses it, and that
+// refusal. It records no read: each check records the read its judgment makes.
+func mergeWindowList(view settingValues) ([]string, error) {
 	raw, _ := view.unrecorded().lookup("DISPATCH_MERGE_WINDOW_REPOS")
-	repos, err := parseMergeWindowRepos(raw)
-	if err != nil && view.get("DISPATCH_NATS_DISABLED") == "1" {
-		return nil
-	}
-	record(err)
-	return repos
+	return parseMergeWindowRepos(raw)
+}
+
+// mergeWindowListRead reports whether a check of the window's repositories reads a list with this
+// refusal. Beside DISPATCH_NATS_DISABLED=1 a list refused by its own form is no read: the only list
+// a repair leaves accepted there is an empty one, so the check judges against no repository.
+func mergeWindowListRead(view settingValues, err error) bool {
+	return err == nil || view.get("DISPATCH_NATS_DISABLED") != "1"
 }
 
 // mergeWindowMembers is the repository list a membership check judges an entry against: a
 // well-formed list as written, and a list refused by its own form as a fact the check waits on,
 // since a repair may name the entry.
 func mergeWindowMembers(view settingValues) []string {
-	return mergeWindowServed(view, func(err error) {
+	repos, err := mergeWindowList(view)
+	if mergeWindowListRead(view, err) {
 		view.fact("DISPATCH_MERGE_WINDOW_REPOS", func(string) error { return err })
-	})
+	}
+	return repos
 }
 
 func parseMergeWindowRepos(raw string) ([]string, error) {
@@ -399,8 +405,12 @@ func mergeWindowApprovalCheck(env settingValues, problems *settingProblems) merg
 			if strings.TrimSpace(env.get(setting)) == "" {
 				return nil
 			}
-			// A dependency, not a fact: the repair of a list refused for NATS empties it, which refuses this check.
-			if len(mergeWindowServed(env, func(error) { env.get("DISPATCH_MERGE_WINDOW_REPOS") })) == 0 {
+			repos, err := mergeWindowList(env)
+			if mergeWindowListRead(env, err) {
+				// A dependency, not a fact: the repair of a list refused for NATS empties it, which refuses this check.
+				env.get("DISPATCH_MERGE_WINDOW_REPOS")
+			}
+			if len(repos) == 0 {
 				return fmt.Errorf("%s: set while the merge window serves no repository", setting)
 			}
 			return nil

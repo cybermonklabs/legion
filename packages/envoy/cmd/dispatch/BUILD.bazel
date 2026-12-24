@@ -1168,6 +1168,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "settings.go",
         "testdata/signin-domain-vectors.json",
     ],
     visibility = [

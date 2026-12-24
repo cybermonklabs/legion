@@ -22,14 +22,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// r1Base is the environment every R1 case stands beside: the two settings the server requires,
+// and a home and config home of the test's own.
+func r1Base(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
+		"HOME": t.TempDir(), "XDG_CONFIG_HOME": t.TempDir(),
+	}
+}
+
 func TestConfigCheckNamesOnlyWhatEveryFixOfARefusedSettingStillRefuses(t *testing.T) {
 	t.Parallel()
-	base := map[string]string{
-		"DATABASE_URL":         "postgres://dispatch@127.0.0.1:5432/dispatch",
-		"DISPATCH_AGENT_TOKEN": "agent-token",
-		"HOME":                 t.TempDir(),
-		"XDG_CONFIG_HOME":      t.TempDir(),
-	}
+	base := r1Base(t)
 	if named := r1ConfigCheck(base); len(named) > 0 {
 		t.Fatalf("config check refuses the base every case is read beside:\n%s", r1List(named))
 	}
@@ -54,10 +59,7 @@ func TestConfigCheckNamesOnlyWhatEveryFixOfARefusedSettingStillRefuses(t *testin
 		}
 	}
 	generated := r1Generated(groups)
-	groupReads, unregistered := r1GroupReads(base, groups, fixes)
-	for _, group := range unregistered {
-		t.Errorf("no combination of the members of %s registers the production group they were generated for", group)
-	}
+	groupReads := r1GroupReads(t, base, groups, fixes)
 	cases := append(append(namedCases, generated...), groupReads...)
 	t.Logf("R1 table: %d groups, %d whole-group cases, %d generated cases, %d group-read cases, %d named cases", len(groups), len(groups), len(generated), len(groupReads), len(namedCases))
 	for _, tc := range cases {
@@ -229,10 +231,7 @@ func r1DiagnosticPresent(selected settingProblem, after *settingProblems) bool {
 
 func TestConfigRepairQualification(t *testing.T) {
 	t.Parallel()
-	base := map[string]string{
-		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-		"HOME": t.TempDir(), "XDG_CONFIG_HOME": t.TempDir(),
-	}
+	base := r1Base(t)
 	const signInChoice = "DISPATCH_SIGNIN_DOMAIN or DISPATCH_SIGNIN_GROUP"
 	reader := r1Env(r1DevSignIn, map[string]string{
 		gitHubReadProfileSetting: comparisonTestProfile, gitHubReadRepositorySetting: comparisonTestRepo,
@@ -416,10 +415,7 @@ func TestConfigRepairQualificationRejectsDisappearingEmptyRequirements(t *testin
 
 func TestConfigCheckSeparatesSyntaxFactsFromSemanticAcceptance(t *testing.T) {
 	t.Parallel()
-	base := map[string]string{
-		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-		"HOME": t.TempDir(), "XDG_CONFIG_HOME": t.TempDir(),
-	}
+	base := r1Base(t)
 	token := writeFile(t, "nats-service-token", "fixture-service-token\n")
 	missing := filepath.Join(t.TempDir(), "missing-service-token")
 	for _, tc := range []struct {
@@ -657,10 +653,7 @@ func r1RefusedSupports(problems *settingProblems, public settingProblem) map[r1D
 
 func TestConfigCompletenessDoesNotDemandRepairCreatedObligations(t *testing.T) {
 	t.Parallel()
-	base := map[string]string{
-		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-		"HOME": t.TempDir(), "XDG_CONFIG_HOME": t.TempDir(),
-	}
+	base := r1Base(t)
 	for _, tc := range []struct {
 		name, problem, class string
 		env                  map[string]string
@@ -818,10 +811,7 @@ func TestConfigCompletenessUsesRawRequirementCandidatesAndVerdicts(t *testing.T)
 func TestConfigSoundnessKeepsHiddenSameNameObligation(t *testing.T) {
 	t.Parallel()
 	const prefix = "DISPATCH_REWRITE_DEFINE_MODEL_"
-	env := r1Env(map[string]string{
-		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-		"HOME": t.TempDir(), "XDG_CONFIG_HOME": t.TempDir(),
-	}, r1Hooks, r1ModelGroup(prefix), r1Set(prefix+"KIND", r1Unset), r1Set("DISPATCH_TEST_MODEL_URL", r1StandIn))
+	env := r1Env(r1Base(t), r1Hooks, r1ModelGroup(prefix), r1Set(prefix+"KIND", r1Unset), r1Set("DISPATCH_TEST_MODEL_URL", r1StandIn))
 	before := r1ConfigJudged(env)
 	after := r1ConfigJudged(r1Env(env, r1Set(prefix+"KIND", "azure")))
 	index := slices.IndexFunc(before.found, func(problem settingProblem) bool {
@@ -872,10 +862,7 @@ func TestConfigSoundnessKeepsHiddenSameNameObligation(t *testing.T) {
 		})
 	}
 	t.Run("a requirement keeps its identity when its support changes", func(t *testing.T) {
-		original := map[string]string{
-			"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-			"HOME": t.TempDir(), "XDG_CONFIG_HOME": t.TempDir(), "DISPATCH_SIGNIN_DOMAIN": "example.com",
-		}
+		original := r1Env(r1Base(t), r1Set("DISPATCH_SIGNIN_DOMAIN", "example.com"))
 		before := r1ConfigJudged(original)
 		after := r1ConfigJudged(r1Env(original, r1Set("DISPATCH_SIGNIN_CLIENT_ID", "dispatch-client")))
 		for _, name := range []string{"DISPATCH_SIGNIN_CLIENT_SECRET", "DISPATCH_SIGNIN_ISSUER"} {
@@ -1728,8 +1715,10 @@ type r1Way struct {
 // Each combination stands beside the group's surrounding settings, and beside
 // each value of an outside reader's own setting under which that reader reads
 // the group: with the settings that enable the read (the surroundings, and the
-// test hooks where the read needs them), and with the hooks alone.
-func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string][]string) (cases []r1Case, unregistered []string) {
+// test hooks where the read needs them), and with the hooks alone. It fails a
+// production group that no combination of its members registers.
+func r1GroupReads(t *testing.T, base map[string]string, groups []r1Group, accepted map[string][]string) (cases []r1Case) {
+	t.Helper()
 	var ways []r1Way
 	valid, invalid := map[string]map[string]string{}, map[string]map[string]string{}
 	for _, group := range groups {
@@ -1845,29 +1834,25 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 				for _, combination := range combinations {
 					add(r1Case{name: group.name + " members: " + combination.by, env: r1Env(context, conditions, combination.env)}, r1Intent{members, combination.requested, nil})
 				}
-				besides, alone := make([]*r1Production, len(combinations)), make([]*r1Production, len(combinations))
-				if production != nil {
+				// registered is, for each combination standing beside these settings, the
+				// production group it registers, or nil.
+				registered := func(beside map[string]string) []*r1Production {
+					held := make([]*r1Production, len(combinations))
+					if production == nil {
+						return held
+					}
 					for index, combination := range combinations {
-						if r1Registers(r1ConfigJudged(r1Env(base, context, conditions, combination.env)), production) {
-							besides[index] = production
+						if r1Registers(r1ConfigJudged(r1Env(base, beside, conditions, combination.env)), production) {
+							held[index] = production
 						}
 					}
-					if !slices.ContainsFunc(besides, func(registered *r1Production) bool { return registered != nil }) {
-						unregistered = append(unregistered, group.name+" ("+strings.Join(production.names, ", ")+")")
-					}
+					return held
 				}
-				aloneRead := production == nil
-				registrations := func() {
-					if aloneRead {
-						return
-					}
-					aloneRead = true
-					for index, combination := range combinations {
-						if r1Registers(r1ConfigJudged(r1Env(base, gate, conditions, combination.env)), production) {
-							alone[index] = production
-						}
-					}
+				besides := registered(context)
+				if production != nil && !slices.ContainsFunc(besides, func(held *r1Production) bool { return held != nil }) {
+					t.Errorf("no combination of the members of %s (%s) registers the production group they were generated for", group.name, strings.Join(production.names, ", "))
 				}
+				var alone []*r1Production
 				for _, way := range ways {
 					if slices.Contains(members, way.name) || slices.ContainsFunc(slices.Collect(maps.Keys(way.env)), func(name string) bool { return slices.Contains(members, name) }) {
 						continue
@@ -1881,7 +1866,9 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 					if !reads {
 						continue
 					}
-					registrations()
+					if alone == nil {
+						alone = registered(gate)
+					}
 					for index, combination := range combinations {
 						what := group.name + " members read by " + way.name + " (" + way.by + "): " + combination.by
 						if !r1Overrides(group.beside, way.env) {
@@ -1893,7 +1880,7 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 			}
 		}
 	}
-	return cases, unregistered
+	return cases
 }
 
 func r1GroupNames(group *togetherGroup) []string {
@@ -3053,6 +3040,26 @@ func r1Named(t *testing.T) []r1Case {
 			want: []string{"DISPATCH_MERGE_WINDOW_REPOS: invalid"}, binary: true,
 		},
 		{
+			name: "DISPATCH_PRIVACY_STORES naming an issuer outside the issuer-name form is refused beside a refused issuer",
+			env:  map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_PRIVACY_STORES": "archive/reader=oidc,backup/reader= oidc"},
+			want: []string{"DISPATCH_PRIVACY_STORES: invalid", "DISPATCH_OIDC_ISSUER: required"}, binary: true,
+		},
+		{
+			name: "DISPATCH_ACCESS_ACCOUNTS naming an issuer outside the issuer-name form is refused beside a refused issuer",
+			env:  map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_ACCESS_ACCOUNTS": "reader=OIDC"},
+			want: []string{"DISPATCH_ACCESS_ACCOUNTS: invalid", "DISPATCH_OIDC_ISSUER: required"}, binary: true,
+		},
+		{
+			name: "DISPATCH_PROJECT_REPOSITORY_READERS naming an issuer outside the issuer-name form is refused beside a refused issuer",
+			env:  map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_PROJECT_REPOSITORY_READERS": "reader=OIDC"},
+			want: []string{"DISPATCH_PROJECT_REPOSITORY_READERS: invalid", "DISPATCH_OIDC_ISSUER: required"}, binary: true,
+		},
+		{
+			name: "DISPATCH_SESSION_MOVE_CONSUMERS naming an issuer outside the issuer-name form is refused beside a refused issuer",
+			env:  map[string]string{"DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_SESSION_MOVE_CONSUMERS": "reader=OIDC"},
+			want: []string{"DISPATCH_SESSION_MOVE_CONSUMERS: invalid", "DISPATCH_OIDC_ISSUER: required"}, binary: true,
+		},
+		{
 			name: "two privacy stores whose subjects differ only in spacing are two accounts, as authorization reads them",
 			env: map[string]string{
 				"DISPATCH_OIDC_ISSUER": "first=https://oidc.example", "DISPATCH_OIDC_AUDIENCE": "dispatch",
@@ -3253,10 +3260,7 @@ func TestConfigCheckGeneratedRowsMatchTheBinary(t *testing.T) {
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env := r1Env(map[string]string{
-				"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-				"HOME": t.TempDir(), "XDG_CONFIG_HOME": t.TempDir(),
-			}, tc.env)
+			env := r1Env(r1Base(t), tc.env)
 			r1CheckExpected(t, r1ConfigCheck(env), tc.want)
 			code, stdout, stderr := runReleaseCommand(t, env, "config", "check")
 			wantCode, wantStdout := 0, "config check: OK\n"
@@ -3282,10 +3286,7 @@ func TestConfigCheckGeneratedRowsMatchTheBinary(t *testing.T) {
 func TestTheFixTableRepairsEachServiceAccountListAndARemoteNATSList(t *testing.T) {
 	t.Parallel()
 	accepted := r1AcceptedValues(t, r1Groups(t))
-	base := map[string]string{
-		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-		"HOME": t.TempDir(), "XDG_CONFIG_HOME": t.TempDir(),
-	}
+	base := r1Base(t)
 	lists := map[string]string{
 		"DISPATCH_OIDC_ISSUER":                "oidc=https://oidc.example",
 		"DISPATCH_OIDC_AUDIENCE":              "dispatch",
@@ -3324,12 +3325,7 @@ func TestTheFixTableRepairsEachServiceAccountListAndARemoteNATSList(t *testing.T
 
 func TestAnAbsentSettingBesideARefusedOneIsAccepted(t *testing.T) {
 	t.Parallel()
-	base := map[string]string{
-		"DATABASE_URL":         "postgres://dispatch@127.0.0.1:5432/dispatch",
-		"DISPATCH_AGENT_TOKEN": "agent-token",
-		"HOME":                 t.TempDir(),
-		"XDG_CONFIG_HOME":      t.TempDir(),
-	}
+	base := r1Base(t)
 	for _, row := range []struct {
 		name    string
 		refused map[string]string
@@ -3359,12 +3355,7 @@ func TestAnAbsentSettingBesideARefusedOneIsAccepted(t *testing.T) {
 
 func TestAMessageArgumentIsNoReadOfTheVerdict(t *testing.T) {
 	t.Parallel()
-	base := map[string]string{
-		"DATABASE_URL":         "postgres://dispatch@127.0.0.1:5432/dispatch",
-		"DISPATCH_AGENT_TOKEN": "agent-token",
-		"HOME":                 t.TempDir(),
-		"XDG_CONFIG_HOME":      t.TempDir(),
-	}
+	base := r1Base(t)
 	for _, row := range []struct {
 		name, judged string
 		env          map[string]string
