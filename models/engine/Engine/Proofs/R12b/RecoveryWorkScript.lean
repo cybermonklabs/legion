@@ -1,0 +1,329 @@
+import Engine.Proofs.R12b.RecoveryHistory
+import Engine.Proofs.FairContinuation.Script
+
+namespace Engine.V7.Proofs.R12b.RecoveredDecision
+
+open Engine.V6 Contracts TimedFleet FairContinuation
+
+private def root : EscalationKey := ⟨0, 0⟩
+private def grant : RuleRunner.RequestRef := .grant 3
+
+private def workInputs : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility RuleRunner.grantLaunchVerdict)
+  | 6 => some (.ready 3)
+  | 8 => some (.agent (.base (.engine (.engine (.authorAsk 2 3)))))
+  | 10 => some (.agent (.base (.engine (.engine (.declarePersonWait 0 2 3)))))
+  | 11 => some (.personAnswer 2 0)
+  | 12 => some (.agent (.base (.engine (.engine (.workDecided 4)))))
+  | 16 => some (.agent (.base (.engine (.engine (.authorAsk 7 3)))))
+  | 18 => some (.agent (.base (.engine (.engine (.declarePersonWait 0 7 3)))))
+  | 20 => some (.dutyTaken (.work 4) 3)
+  | 24 => some (.ready 9)
+  | 28 => some (.senderAccepted grant)
+  | _ => none
+
+private def takes (arm : WorkArm) (n : Nat) : Bool :=
+  if n = 20 then decide (arm = .dropsDecision) else if n = 24 then decide (arm = .original) else true
+
+def workRecoveryOutside (arm : WorkArm) : InputTrace := sampleScript workInputs (takes arm) {}
+
+@[local simp] private theorem inputAt (arm : WorkArm) (n : Nat) : (workRecoveryOutside arm).at n =
+    if takes arm n then workInputs n else none := by simp [workRecoveryOutside]
+
+private def owner (arm : WorkArm) : Nat → Part
+  | 0 | 1 | 3 | 9 | 11 | 15 | 17 | 27 => .dispatch
+  | 8 | 10 | 12 | 16 | 18 => .agent
+  | 20 => if arm = .dropsDecision then .daemon else .dispatch
+  | 23 | 24 | 25 | 26 => if arm = .dropsDecision then .dispatch else .daemon
+  | n => if n ≥ 30 ∧ workRecoveryPulse arm (n - 30) then .dispatch else .daemon
+
+private def event (arm : WorkArm) : Nat → RuleRunner.Event
+  | 0 => .fleet (.base (.engine (.engine (.create 0))))
+  | 1 => .eligibility RuleRunner.grantLaunchVerdict
+  | 2 => .fleet (.base (.admission (.reserve 3)))
+  | 3 => .fleet (.base (.admission (.reply 3)))
+  | 4 => .fleet (.start root 3)
+  | 5 => .fleet (.send 3)
+  | 6 => .ingress (.ready 3)
+  | 7 => .acceptReady 3
+  | 8 => .fleet (.base (.engine (.engine (.authorAsk 2 3))))
+  | 9 => .fleet (.base (.engine (.engine (.commitAsk 2))))
+  | 10 => .fleet (.base (.engine (.engine (.declarePersonWait 0 2 3))))
+  | 11 => .duties (.answer 2 4)
+  | 12 => .fleet (.base (.engine (.engine (.workDecided 4))))
+  | 13 => .fleet RetryTrace.enqueueEvent
+  | 14 => .fleet (.base (.engine (.engine .reboot)))
+  | 15 => .fleet (.base (.work (.answer 5)))
+  | 16 => .fleet (.base (.engine (.engine (.authorAsk 7 3))))
+  | 17 => .fleet (.base (.engine (.engine (.commitAsk 7))))
+  | 18 => .fleet (.base (.engine (.engine (.declarePersonWait 0 7 3))))
+  | 19 => .fleet (.base (.engine (.engine (.acceptPersonWait 0))))
+  | 20 => if arm = .dropsDecision then .dutyInput (.work 4) 3 else .request (.publish 5)
+  | 21 => if arm = .dropsDecision then .fleet .tick else .request (.receive 5)
+  | 22 => match arm with
+    | .original => .fleet (.worker root 9)
+    | .dropsDecision => .fleet (.base (.engine (.engine (.nudgeArchitect 4))))
+    | .splitsIntent => .fleet .tick
+  | 23 => match arm with
+    | .original => .fleet (.send 9)
+    | .dropsDecision => .fleet (.base (.work (.answer 5)))
+    | .splitsIntent => .fleet .tick
+  | 24 => match arm with
+    | .original => .ingress (.ready 9)
+    | .dropsDecision => .fleet (.base (.work (.answer 5)))
+    | .splitsIntent => .fleet .tick
+  | 25 => match arm with
+    | .original => .acceptReady 9
+    | .dropsDecision => .fleet (.base (.work (.answer 5)))
+    | .splitsIntent => .fleet .tick
+  | 26 => match arm with
+    | .original => .fleet (AttemptEnd.label 9)
+    | .dropsDecision => .fleet (.base (.work (.answer 5)))
+    | .splitsIntent => .fleet .tick
+  | 27 => .sender (.offer grant)
+  | 28 => .sender (.arrive grant)
+  | 29 => .sender (.receive grant)
+  | n => if workRecoveryPulse arm (n - 30) then .fleet (.base (.work (.answer 5))) else .fleet .tick
+
+private def signal : Nat → Option RuleRunner.SenderAction
+  | 27 => some (.offer grant)
+  | 28 => some (.arrive grant)
+  | 29 => some (.receive grant)
+  | _ => none
+
+local macro "work_cases " n:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
+    | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later)
+
+set_option maxHeartbeats 1600000 in
+private theorem labels (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) :
+    (workRecoveryRun merge arm).owner n = owner arm n ∧ (workRecoveryRun merge arm).event n = event arm n ∧
+      (workRecoveryRun merge arm).senderEvent n = signal n := by
+  by_cases before : n < 30
+  · obtain ⟨part, move, sender⟩ := (workRecoveryBefore merge arm).2 n before
+    rw [part, move, sender]
+    cases arm <;> work_cases n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 30 ≤ n by omega)
+    obtain ⟨part, move, sender⟩ := workRecoveryTailLabels merge arm k
+    rw [part, move, sender, Nat.add_comm 30 k]
+    change (if workRecoveryPulse arm k then Part.dispatch else .daemon) =
+        (if k + 30 ≥ 30 ∧ workRecoveryPulse arm (k + 30 - 30) then .dispatch else .daemon) ∧
+      (if workRecoveryPulse arm k then RuleRunner.Event.fleet (.base (.work (.answer 5))) else .fleet .tick) =
+        (if workRecoveryPulse arm (k + 30 - 30) then .fleet (.base (.work (.answer 5))) else .fleet .tick) ∧
+      (none : Option RuleRunner.SenderAction) = none
+    simp [Nat.add_sub_cancel, show k + 30 ≥ 30 by omega]
+
+private theorem tailNative {p : Prop} [Decidable p] :
+    nativeInputAt (if p then .fleet (.base (.work (.answer 5))) else .fleet .tick) = none := by
+  split <;> rfl
+
+private theorem tailTimed {p : Prop} [Decidable p] :
+    timedEvent (if p then .fleet (.base (.work (.answer 5))) else .fleet .tick) =
+      some (if p then .base (.work (.answer 5)) else .tick) := by
+  split <;> rfl
+
+private theorem mandatoryTaken (arm : WorkArm) (n : Nat) (entry : Input)
+    (present : workInputs n = some entry) (mandatory : ¬ ResponseInput entry) : takes arm n = true := by
+  by_cases duty : n = 20
+  · subst n; cases present; exact (mandatory trivial).elim
+  · by_cases ready : n = 24
+    · subst n; cases present; exact (mandatory trivial).elim
+    · simp [takes, duty, ready]
+
+private theorem workTapeMatches (arm : WorkArm) (cut : Nat) (before : cut < 20) :
+    MatchedArrivals (workRecoveryOutside .original) (workRecoveryOutside arm) cut true := by
+  apply sampleScriptMatches
+  · intro n early
+    simp [takes, show n ≠ 20 by omega, show n ≠ 24 by omega]
+  · intro n entry present mandatory
+    rw [mandatoryTaken .original n entry present mandatory, mandatoryTaken arm n entry present mandatory]
+
+attribute [local simp] workInputs takes owner event signal grant nativeInputAt Input.isNativeIntake
+attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent DispatchCommand
+attribute [local simp] RuleRunner.EligibilityVerdict.event AttemptEnd.label RetryTrace.enqueueEvent
+
+private theorem asReady {p : Prop} [Decidable p] (id : SessionId) :
+    (if p then RuleRunner.Event.fleet (.base (.work (.answer 5))) else .fleet .tick) ≠ .ingress (.ready id) := by
+  split <;> intro h <;> cases h
+
+private theorem asStop {p : Prop} [Decidable p] (receipt : StopReceipt) :
+    (if p then RuleRunner.Event.fleet (.base (.work (.answer 5))) else .fleet .tick) ≠ .ingress (.stopFeed receipt) := by
+  split <;> intro h <;> cases h
+
+private theorem asConnected {p : Prop} [Decidable p] (id : SessionId) :
+    timedEvent (if p then .fleet (.base (.work (.answer 5))) else .fleet .tick) ≠ some (.connected id) := by
+  rw [tailTimed]
+  split <;> intro h <;> cases h
+
+private theorem workStartThree (merge : OpaqueMerge.State) (arm : WorkArm) :
+    StartSent (workRecoveryRun merge arm) 5 3 root := by
+  have cut := ((workRecoveryBefore merge arm).1 6 (by decide)).1
+  refine ⟨?_, ?_, ?_⟩
+  · change timedEvent ((workRecoveryRun merge arm).event 5) = _; rw [(labels merge arm 5).2.1]; rfl
+  · change (timed ((workRecoveryRun merge arm).state 6)).sent 3 = _; rw [cut]; cases arm <;> rfl
+  · change (world ((workRecoveryRun merge arm).state 6)).daemon.runtimeOutbox 3 = _; rw [cut]; cases arm <;> rfl
+
+private theorem workStartNine (merge : OpaqueMerge.State) :
+    StartSent (workRecoveryRun merge .original) 23 9 root := by
+  have cut := ((workRecoveryBefore merge .original).1 24 (by decide)).1
+  refine ⟨?_, ?_, ?_⟩
+  · change timedEvent ((workRecoveryRun merge .original).event 23) = _; rw [(labels merge .original 23).2.1]; rfl
+  · change (timed ((workRecoveryRun merge .original).state 24)).sent 9 = _; rw [cut]; rfl
+  · change (world ((workRecoveryRun merge .original).state 24)).daemon.runtimeOutbox 9 = _; rw [cut]; rfl
+
+set_option maxHeartbeats 2600000 in
+theorem workRecoveryFitsInputs (merge : OpaqueMerge.State) (arm : WorkArm) :
+    CausalInputs (workRecoveryRun merge arm) (workRecoveryOutside arm) := by
+  let r := workRecoveryRun merge arm
+  have atOwner (n : Nat) := (labels merge arm n).1
+  have atEvent (n : Nat) := (labels merge arm n).2.1
+  have atSender (n : Nat) := (labels merge arm n).2.2
+  have before := workRecoveryBefore merge arm
+  have native : NativeInputsFit r (workRecoveryOutside arm) := by
+    constructor
+    · intro n e; rw [atEvent]; cases arm <;> work_cases n <;> simp only [event, tailNative] <;> simp
+    · intro n e native arrived; rw [atEvent]
+      cases arm <;> work_cases n <;> simp at arrived ⊢
+      all_goals first | (cases arrived; rfl) | (cases arrived; cases native)
+  refine ⟨⟨native, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    sampleScriptDelivers (mandatoryTaken arm), sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
+  · intro n id; rw [atEvent]; cases arm <;> work_cases n <;> simp [asReady]
+  · intro n stop; rw [atEvent]; cases arm <;> work_cases n <;> simp [asStop]
+  · intro n id seen
+    simp only [Seen, atEvent] at seen
+    cases arm <;> work_cases n <;> simp only [event] at seen
+    all_goals first | exact (asConnected id seen).elim |
+      (simp at seen <;> subst id <;> first | exact ⟨6, by decide, rfl⟩ | exact ⟨24, by decide, rfl⟩)
+  · intro n ask seen
+    simp only [Seen, atEvent] at seen
+    cases arm <;> work_cases n <;> simp only [event, tailTimed] at seen <;> simp at seen
+    all_goals first
+      | (subst ask; rw [(before.1 11 (by decide)).1]; exact ⟨_, rfl, rfl⟩)
+      | (split at seen <;> cases seen) | cases seen
+  · intro n episode; simp only [Seen, atEvent]; cases arm <;> work_cases n <;>
+      simp only [event, tailTimed] <;> simp <;> try (split <;> simp)
+  · intro n episode; rw [atEvent]; cases arm <;> work_cases n <;> simp <;> try (split <;> simp)
+  · intro n id; rw [atEvent]; cases arm <;> work_cases n <;> simp <;> try (split <;> simp)
+  · intro n; rw [atEvent]; cases arm <;> work_cases n <;> simp <;> try (split <;> simp)
+  · intro n e; rw [atSender, atOwner, atEvent]; cases arm <;> work_cases n <;> simp [workRecoveryPulse]
+  · intro n req; rw [atSender]; work_cases n <;> simp
+  · intro n req; rw [atSender]; work_cases n <;> simp
+  · intro n req; rw [atSender]; work_cases n <;> simp
+  · intro n e; rw [atOwner, atEvent]; cases arm <;> work_cases n <;> simp [workRecoveryPulse]
+  · intro n e; simp only [Seen, atOwner, atEvent]
+    cases arm <;> work_cases n <;> simp [workRecoveryPulse] <;>
+      first | (intro h; cases h; simp) | (split <;> simp)
+  · rw [(before.1 0 (by decide)).1]; cases arm <;> rfl
+  · intro n id seen
+    rw [atEvent] at seen
+    have arriving : (n = 6 ∧ id = 3) ∨ (n = 24 ∧ id = 9 ∧ arm = .original) := by
+      cases arm <;> work_cases n <;> simp at seen
+      all_goals first | exact Or.inl ⟨rfl, seen.symm⟩ | exact Or.inr ⟨rfl, seen.symm, rfl⟩ |
+        (split at seen <;> cases seen)
+    rcases arriving with ⟨rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩
+    · exact ⟨5, by decide, root, workStartThree merge arm⟩
+    · exact ⟨23, by decide, root, workStartNine merge⟩
+  · intro n stop seen
+    rw [atEvent] at seen
+    cases arm <;> work_cases n <;> simp at seen <;> split at seen <;> cases seen
+  · intro n req seen
+    have arriving : n = 28 ∧ req = grant := by
+      cases arm <;> work_cases n <;> simp at seen
+      all_goals exact ⟨rfl, seen.symm⟩
+    obtain ⟨rfl, rfl⟩ := arriving
+    refine ⟨28, Nat.le_refl _, ?_⟩
+    rw [(before.1 28 (by decide)).1]; cases arm <;> intro absent <;> cases absent
+
+#print axioms workRecoveryFitsInputs
+
+private theorem mutantDoesNotSendNine (merge : OpaqueMerge.State) (arm : WorkArm) (fault : arm ≠ .original)
+    (m : Nat) (before : m < 24) :
+    ¬ ∃ key, StartSent (workRecoveryRun merge arm) m 9 key := by
+  rintro ⟨key, sent⟩
+  change timedEvent ((workRecoveryRun merge arm).event m) = some (.send 9) at sent
+  rw [(labels merge arm m).2.1] at sent
+  cases arm
+  · exact fault rfl
+  · work_cases m <;> first | omega | cases sent
+  · work_cases m <;> first | omega | cases sent
+
+private theorem originalDoesNotOfferClosedDuty (merge : OpaqueMerge.State) :
+    ¬ DutyIntakeOffered (workRecoveryRun merge .original) 20 (.work 4) 3 := by
+  rintro ⟨key, _, _, opened⟩
+  have state := ((workRecoveryBefore merge .original).1 20 (by decide)).1
+  rw [state] at opened
+  obtain ⟨_, _, _, missing⟩ := opened
+  cases missing
+
+private theorem workCausalArrivals (merge : OpaqueMerge.State) (arm : WorkArm) (fault : arm ≠ .original) :
+    CausalArrivals (workRecoveryRun merge .original) (workRecoveryRun merge arm)
+      (workRecoveryOutside .original) (workRecoveryOutside arm) := by
+  have same (n : Nat) (noDuty : n ≠ 20) (noReady : n ≠ 24) :
+      (workRecoveryOutside .original).at n = (workRecoveryOutside arm).at n := by simp [noDuty, noReady]
+  and_intros
+  · intro n id received sent
+    by_cases atDuty : n = 20
+    · subst n; cases received
+    by_cases atReady : n = 24
+    · subst n
+      have isNine : id = 9 := by cases received; rfl
+      subst id
+      obtain ⟨m, before, sent⟩ := sent
+      exact (mutantDoesNotSendNine merge arm fault m before sent).elim
+    exact (same n atDuty atReady).symm
+  · intro n id received _
+    by_cases atDuty : n = 20
+    · subst n; cases arm <;> cases received
+    by_cases atReady : n = 24
+    · subst n; cases arm <;> first | exact (fault rfl).elim | cases received
+    exact same n atDuty atReady
+  · intro n req received _
+    by_cases atDuty : n = 20
+    · subst n; cases received
+    by_cases atReady : n = 24
+    · subst n; cases received
+    exact (same n atDuty atReady).symm
+  · intro n req received _
+    by_cases atDuty : n = 20
+    · subst n; cases arm <;> cases received
+    by_cases atReady : n = 24
+    · subst n; cases arm <;> cases received
+    exact same n atDuty atReady
+  · intro n stop received _
+    by_cases atDuty : n = 20
+    · subst n; cases received
+    by_cases atReady : n = 24
+    · subst n; cases received
+    exact (same n atDuty atReady).symm
+  · intro n stop received _
+    by_cases atDuty : n = 20
+    · subst n; cases arm <;> cases received
+    by_cases atReady : n = 24
+    · subst n; cases arm <;> cases received
+    exact same n atDuty atReady
+  · intro n duty id received _
+    by_cases atDuty : n = 20
+    · subst n; cases received
+    by_cases atReady : n = 24
+    · subst n; cases received
+    exact (same n atDuty atReady).symm
+  · intro n duty id received offered
+    by_cases atDuty : n = 20
+    · subst n
+      cases arm
+      · exact (fault rfl).elim
+      · have h : some (Input.dutyTaken (.work 4) 3) = some (.dutyTaken duty id) := received
+        cases h
+        exact (originalDoesNotOfferClosedDuty merge offered).elim
+      · cases received
+    by_cases atReady : n = 24
+    · subst n; cases arm <;> cases received
+    exact same n atDuty atReady
+
+#print axioms workCausalArrivals
+
+#print axioms workRecoveryOutside
+#print axioms workTapeMatches
+
+end Engine.V7.Proofs.R12b.RecoveredDecision
