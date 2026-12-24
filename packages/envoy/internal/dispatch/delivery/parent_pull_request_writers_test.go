@@ -154,9 +154,14 @@ func newWriterRig(t *testing.T, installed bool) *writerRig {
 			r.mu.Unlock()
 			reads.Add(1)
 			commits := []any{}
-			for index, message := range pull.commits {
+			messages := pull.commits
+			if len(messages) == 0 {
+				// A pull request holds at least one commit: its head.
+				messages = []string{""}
+			}
+			for index, message := range messages {
 				sha := fmt.Sprintf("%032x%08x", pull.number, index+1)
-				if index == len(pull.commits)-1 {
+				if index == len(messages)-1 {
 					sha = pull.sha()
 				}
 				commits = append(commits, map[string]any{"sha": sha, "commit": map[string]any{"message": message}})
@@ -883,9 +888,9 @@ func TestTheStoredPassJudgesAParentPullRequestByItsHeadRepository(t *testing.T) 
 		{"S3 no id", writerPull{number: 503, headRef: "legion/" + r.issue}, writerSeed{headRepo: forkRepo}, r.issue, true, r.issue},
 		{"S4 no id, control", writerPull{number: 504, headRef: "popup-fix", title: "Fix " + r.issue}, writerSeed{headRepo: forkRepo, issue: r.issue}, "", true, ""},
 	}
-	for _, tc := range cases {
-		tc.pull.repo = parentRepo
-		r.storedPassRow(tc.pull, new(forkRepo), tc.seed, nil)
+	for index := range cases {
+		cases[index].pull.repo = parentRepo
+		r.storedPassRow(cases[index].pull, new(forkRepo), cases[index].seed, nil)
 	}
 	r.storedPass()
 	for _, tc := range cases {
@@ -939,9 +944,9 @@ func TestTheStoredPassOfADeletedForkHoldsTheStoredHead(t *testing.T) {
 		{"S7 control", writerPull{number: 509, headRef: "popup-fix"}, writerSeed{headRepo: forkRepo, issue: r.issue}, ""},
 		{"nothing recorded (S8)", writerPull{number: 510, headRef: "legion/" + r.issue}, writerSeed{issue: r.issue}, ""},
 	}
-	for _, tc := range cases {
-		tc.pull.repo = parentRepo
-		r.storedPassRow(tc.pull, new(""), tc.seed, nil)
+	for index := range cases {
+		cases[index].pull.repo = parentRepo
+		r.storedPassRow(cases[index].pull, new(""), cases[index].seed, nil)
 	}
 	r.storedPass()
 	for _, tc := range cases {
@@ -981,7 +986,7 @@ func TestTheGoneHeadRepositoryIsTheHeadRowsHeadRepository(t *testing.T) {
 		{writerPull{repo: parentRepo, number: 521}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, forkRepo},
 		{writerPull{repo: parentRepo, number: 522}, writerSeed{readVia: forkRepo, issue: r.issue}, forkRepo},
 		{writerPull{repo: parentRepo, number: 523}, writerSeed{issue: r.issue}, parentRepo},
-		{writerPull{repo: parentRepo, number: 524}, writerSeed{headRepo: forkRepo}, ""},
+		{writerPull{repo: parentRepo, number: 524}, writerSeed{headRepo: forkRepo}, forkRepo},
 	} {
 		r.seed(tc.pull, tc.seed)
 		got, err := goneHeadRepository(r.ctx, r.pool, tc.pull.repo, tc.pull.number)

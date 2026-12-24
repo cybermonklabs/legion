@@ -22,6 +22,8 @@ type coveredRepository struct {
 const coveredRepositoriesStatement = `
 	select lower(repo) from pull_request_heads
 	union
+	select lower(pull_request_head_repository(repo, head_repo, read_via)) from pull_request_heads
+	union
 	select lower(default_repo) from projects where default_repo <> ''`
 
 var serviceCallerRefusal = apicode.Refusal{Condition: apicode.CallerProvesNoService, Code: apicode.ServiceCallerRequired}

@@ -419,7 +419,12 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 			survivor, row.repo, row.number).Scan(&survivorIssue, &droppedIssue); err != nil {
 			return false, failed(err)
 		}
-		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, survivorIssue); err != nil {
+		leftUnread := survivorIssue == nil && droppedIssue != nil
+		broker := r.events
+		if leftUnread {
+			broker = nil
+		}
+		if moves, err = rekeyAndDropHead(ctx, tx, broker, row.repo, survivor, row.number, survivorIssue); err != nil {
 			return false, failed(err)
 		}
 		locked, err := lockedHeadOf(ctx, tx, survivor, row.number)
@@ -427,7 +432,6 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, i
 			return false, failed(err)
 		}
 		out := moveIdentity(row.repo, row.urlRepo, payload, locked)
-		leftUnread := survivorIssue == nil && droppedIssue != nil
 		if _, err := tx.Exec(ctx, `
 			update pull_request_heads set read_via = case when read_via is null then nullif($3, '') else read_via end,
 				head_repo = coalesce(nullif($4, ''), head_repo),

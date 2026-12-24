@@ -131,9 +131,11 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 
 var recordWatchWrite = `
 	with expiry as (
-		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
-		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open'
-		  and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)
+		update pull_request_heads h set ci_record_expires_at = greatest(h.ci_record_expires_at, $4::timestamptz)
+		where (lower(h.repo) = any(check_states_repo_spellings($1))
+				or (lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) = any(check_states_repo_spellings($1)) and lower(h.repo) <> lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))))
+			and h.number = $2 and h.head_sha = $3 and h.state = 'open'
+			and h.ci_record_expires_at is distinct from greatest(h.ci_record_expires_at, $4::timestamptz)
 	)
 	` + recordedPullRequestOwed("$5::boolean")
 
@@ -142,7 +144,8 @@ func recordedPullRequestOwed(gate string) string {
 		select $1::text as repo, $2::integer as number where ` + gate + `
 		union all
 		select h.repo, h.number from pull_request_heads h
-		where ` + gate + ` and lower(h.read_via) = any(check_states_repo_spellings($1)) and h.number = $2
+		where ` + gate + ` and lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) = any(check_states_repo_spellings($1))
+			and lower(h.repo) <> lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) and h.number = $2
 	) owed`
 }
 

@@ -71,18 +71,18 @@ var runtimeControls = map[string]runtimeControl{
 	}},
 	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1)`, `fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+2)`}}},
 	"results-any-app": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
-		"at.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)",
-		"ciMap := ciMaps[refs.RepoKey(head.Repo)]\n\t\tapps := map[string]int64{}\n\t\tmaps.Copy(apps, ciMap.Apps)\n\t\tfor _, run := range recorded.Runs {\n\t\t\tapps[run.Name] = run.AppID\n\t\t}\n\t\tciMap.Apps = apps\n\t\tat.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMap, asked, ciOpenCurrent(head, attributed), head)"}}},
-	"results-no-map": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked",
-		"ciSelect(recorded, s.deps.DispatchChecks, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
+		"record.answers, record.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[key], asked, current, record.head, repo)",
+		"ciMap := ciMaps[key]\n\tapps := map[string]int64{}\n\tmaps.Copy(apps, ciMap.Apps)\n\tfor _, run := range recorded.Runs {\n\t\tapps[run.Name] = run.AppID\n\t}\n\tciMap.Apps = apps\n\trecord.answers, record.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMap, asked, current, record.head, repo)"}}},
+	"results-no-map": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "ciSelect(recorded, s.deps.DispatchChecks, ciMaps[key], asked",
+		"ciSelect(recorded, s.deps.DispatchChecks, cichecks.Map{AppID: ciMaps[key].AppID}, asked"}}},
 	"results-gap-read-failed": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "unreadCase = ciCaseRecordUndecided",
 		"unreadCase = ciCaseRecordUndecided\n\t\t\t\t\tif issueKey == \"ACME-2\" {\n\t\t\t\t\t\tunreadCase = ciCaseReadFailed\n\t\t\t\t\t}"}}},
 	"results-gap-read-failed-at-head": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "unreadCase = ciCaseRecordUndecided",
 		"unreadCase = ciCaseRecordUndecided\n\t\t\t\t\tif issueKey == \"ACME-1\" {\n\t\t\t\t\t\tunreadCase = ciCaseReadFailed\n\t\t\t\t\t}"}}},
-	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
-		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
-	"results-ordinary-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
-		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate == nil {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
+	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, repo, head.HeadSHA)",
+		"if owner, name, split := strings.Cut(repo, \"/\"); split && gate != nil {\n\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t}\n\t}\n\trecorded, err := evidence.Read(ctx, repo, head.HeadSHA)"}}},
+	"results-ordinary-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, repo, head.HeadSHA)",
+		"if owner, name, split := strings.Cut(repo, \"/\"); split && gate == nil {\n\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t}\n\t}\n\trecorded, err := evidence.Read(ctx, repo, head.HeadSHA)"}}},
 	"results-no-undecided-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
 		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {",
 		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {\n\treturn"}}},
@@ -91,7 +91,7 @@ var runtimeControls = map[string]runtimeControl{
 		`return "", false`}}},
 	"results-no-attempts-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:",
 		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:"}}},
-	"unnamed-check-nowhere": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
+	"unnamed-check-nowhere": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "} else if !named {", "} else if false {"}}},
 	"agent-pass-for-red-group": {"group-ci-and-results", "", "server", []runtimeMutation{
 		{runtimeBot + "ready.go", "type IssueResults struct {", "type IssueResults struct {\n\tCurrentAgentPass bool"},
 		{"packages/envoy/internal/dispatch/api/gate_results.go", "results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)", `results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
@@ -159,7 +159,7 @@ var runtimeControls = map[string]runtimeControl{
 					if result != nil {
 						check.CI = ci
 						check.Results = append(check.Results, *result)
-						return map[string]map[ciHeadKey]*model.CheckCI{check.BlockID: {ciHeadKeyOf(head.Repo, head.HeadSHA): ci}}, nil
+						return map[string]map[ciHeadKey]*model.CheckCI{check.BlockID: {ciHeadKeyOf(head.HeadSHA): ci}}, nil
 					}
 				}
 			}

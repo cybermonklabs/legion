@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,8 +31,8 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		return nil, nil
 	}
 	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{})
-	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
-		return headRepositoryOther(heads[at], *repo), nil
+	if head, at := delivery.AttributedHeadAt(heads, sha); at {
+		return headRepositoryOther(head, *repo), nil
 	}
 	held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), *repo, sha)
 	if err == nil && held {
@@ -98,24 +99,22 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 }
 
 func headRepositoryOther(head delivery.AttributedHead, repo string) *string {
-	switch {
-	case head.LinkedRepo != "":
-		return &head.LinkedRepo
-	case !strings.EqualFold(head.Repo, repo):
-		return &head.Repo
+	if head.Names(repo) {
+		return nil
 	}
-	return nil
+	return &head.Repo
 }
 
 // request's repository is not among them: refuseUnknownCommit reads it as a linked repository.
 func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []string {
 	var others []string
 	for _, head := range heads {
-		if head.LinkedRepo != "" || strings.EqualFold(head.Repo, repo) {
+		if head.LinkedRepo != "" || head.Names(repo) {
 			continue
 		}
-		if !slices.ContainsFunc(others, func(name string) bool { return strings.EqualFold(name, head.Repo) }) {
-			others = append(others, head.Repo)
+		commitRepo := cmp.Or(head.HeadRepo, head.Repo)
+		if !slices.ContainsFunc(others, func(name string) bool { return strings.EqualFold(name, commitRepo) }) {
+			others = append(others, commitRepo)
 		}
 	}
 	slices.Sort(others)
@@ -317,23 +316,7 @@ func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, c
 	if strings.EqualFold(linked, *own) {
 		return ""
 	}
-	if heads, err := c.attributedHeads(ctx, issueKey); err == nil && parentReadThroughOwn(heads, *own, linked) {
-		return ""
-	}
 	return linked
-}
-
-func parentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) bool {
-	held := false
-	for _, head := range heads {
-		switch {
-		case head.LinkedRepo != "" && strings.EqualFold(head.LinkedRepo, repo):
-			return false
-		case head.PullRepo != "" && strings.EqualFold(head.PullRepo, repo) && strings.EqualFold(head.Repo, own):
-			held = true
-		}
-	}
-	return held
 }
 
 func (c *comparisonReader) spelledOnce(repo string) string {

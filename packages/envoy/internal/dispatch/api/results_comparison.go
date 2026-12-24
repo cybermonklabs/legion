@@ -73,7 +73,7 @@ type comparisonReader struct {
 }
 
 type applyKey struct {
-	issue, repo, branch string
+	issue, repo, headRepo, branch, headBranch string
 }
 
 type comparisonKey struct {
@@ -117,9 +117,13 @@ func (c comparison) namedCommit() (model.CheckBasis, bool) {
 	return model.CheckBasis{}, false
 }
 
+// headSubject is one head the results read derives a check at: its basis, the pull request's
+// repository (repo, the row key) and its head commit's (headRepo).
 type headSubject struct {
-	basis model.CheckBasis
-	repo  string
+	basis    model.CheckBasis
+	repo     string
+	headRepo string
+	proven   bool
 }
 
 func noBases(reason string) comparison {
@@ -591,12 +595,12 @@ func (c *comparisonReader) learnDocs(checks []displaymodel.CheckBlock) {
 	}
 }
 
-func (c *comparisonReader) appliesTo(issueKey, repo, branch string) []string {
-	key := applyKey{issue: issueKey, repo: strings.ToLower(repo), branch: branch}
+func (c *comparisonReader) appliesTo(issueKey, repo, headRepo, branch, headBranch string) []string {
+	key := applyKey{issue: issueKey, repo: strings.ToLower(repo), headRepo: strings.ToLower(headRepo), branch: branch, headBranch: headBranch}
 	if checks, ok := c.applying[key]; ok {
 		return checks
 	}
-	checks := checkapply.ChecksForPR(c.docs[issueKey], repo, repo, branch, branch)
+	checks := checkapply.ChecksForPR(c.docs[issueKey], repo, headRepo, branch, headBranch)
 	c.applying[key] = checks
 	return checks
 }
@@ -825,7 +829,10 @@ func (c *comparisonReader) commitStands(
 				repo = *own
 			}
 		}
-		if !strings.EqualFold(scope, repo) {
+		if !strings.EqualFold(scope, repo) && !slices.ContainsFunc(compared.bases, func(basis model.CheckBasis) bool {
+			return basis.Kind == model.CheckBasisPullRequest && basis.Commit == result.CommitSHA &&
+				basisNames(basis, repo, scope) && basisNames(basis, repo, repo)
+		}) {
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 		}
 	}
@@ -874,12 +881,20 @@ func (c *comparisonReader) commitStands(
 
 func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis {
 	for _, subject := range c.subjects {
-		if read := c.ci[ciHeadKeyAt(subject.repo, subject.basis.Commit)]; read != nil && read.Result != "" && read.Result == result.ID {
+		if read := c.ci[ciHeadKeyOf(subject.basis.Commit)]; read != nil && read.Result != "" && read.Result == result.ID {
 			basis := subject.basis
 			return &basis
 		}
 	}
 	return nil
+}
+
+// basisNames is whether repo names either repository of basis, a pull request's head: its
+// repository (basis.Repo, own where the basis names none) or its head commit's (basis.HeadRepo,
+// that repository where it names none), by refs.NamesEither, the rule every reader shares.
+func basisNames(basis model.CheckBasis, own, repo string) bool {
+	basisRepo := cmp.Or(basis.Repo, own)
+	return refs.NamesEither(basisRepo, cmp.Or(basis.HeadRepo, basisRepo), repo)
 }
 
 func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
@@ -899,14 +914,8 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, c
 	}
 	ofRepository := func(model.CheckBasis) bool { return true }
 	if own, answered := c.repositoryOf(ctx, issueKey); answered && own != nil {
-		repo := c.commitRepositoryName(ctx, issueKey, result.CommitRepo)
-		ofRepository = func(basis model.CheckBasis) bool {
-			against := basis.Repo
-			if basis.HeadRepo != "" {
-				against = c.commitRepositoryName(ctx, issueKey, &basis.HeadRepo)
-			}
-			return strings.EqualFold(against, repo)
-		}
+		repo := cmp.Or(c.commitRepositoryName(ctx, issueKey, result.CommitRepo), *own)
+		ofRepository = func(basis model.CheckBasis) bool { return basisNames(basis, *own, repo) }
 	}
 	var unproven *model.CheckBasis
 	var unprovenRepo string

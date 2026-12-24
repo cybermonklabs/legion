@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -87,10 +88,10 @@ func (c *comparisonReader) unattributedCauses(ctx context.Context, repo, sha str
 		switch {
 		case !head.Unattributed:
 		case own != "" && head.Incomplete.By == own:
-			causes = append(causes, c.historyCause(repo, head.Number, delivery.EarlierRead{}))
+			causes = append(causes, c.historyCause(cmp.Or(head.Repo, repo), head.Number, delivery.EarlierRead{}))
 		default:
 			causes = append(causes, readCause{
-				key: causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha, number: head.Number},
+				key: causeKey{dependency: dependencyStoredHeads, repo: cmp.Or(head.Repo, repo), commit: sha, number: head.Number},
 				err: earlierReadErr(errStoredHeadIncomplete, head.Incomplete),
 			})
 		}

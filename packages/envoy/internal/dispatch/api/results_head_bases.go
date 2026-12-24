@@ -20,7 +20,7 @@ type gateOpenHeads struct {
 func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
 	var broadOpen []int
 	for _, h := range broad {
-		if h.Open && strings.EqualFold(h.RowRepo(), g.repo) {
+		if h.Open && strings.EqualFold(h.Repo, g.repo) {
 			broadOpen = append(broadOpen, h.Number)
 		}
 	}
@@ -33,7 +33,7 @@ func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broa
 		return nil, err
 	}
 	broad = slices.DeleteFunc(broad, func(h delivery.AttributedHead) bool {
-		return h.Open && strings.EqualFold(h.RowRepo(), g.repo)
+		return h.Open && strings.EqualFold(h.Repo, g.repo)
 	})
 	return append(broad, claimed...), nil
 }
@@ -86,7 +86,7 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		heads = slices.Clone(heads)
 	}
 	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
+		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.HeadRepo, head.ApplicabilityBranch(), head.HeadRef), check.BlockID)
 	})
 	if len(heads) == 0 && unread == "" && (len(check.Branches) != 0 || hadHeads) {
 		return noBases(model.ReasonNoPullRequestOnBranches)
@@ -134,7 +134,7 @@ func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.AttributedHead {
 	var own []delivery.AttributedHead
 	for _, head := range heads {
-		if strings.EqualFold(head.Repo, repo) {
+		if head.Names(repo) {
 			own = append(own, head)
 		}
 	}
@@ -160,12 +160,12 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 		bases = append(bases, basis)
 		repos = append(repos, head.Repo)
 		if open && head.Open {
-			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo})
+			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo, headRepo: head.HeadRepo, proven: head.Proven})
 		}
 	}
 	if !open && ordered {
 		if newest := newestMergedHead(heads); newest >= 0 {
-			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo})
+			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo, headRepo: heads[newest].HeadRepo, proven: heads[newest].Proven})
 		}
 	}
 	return bases, repos, subjects
@@ -177,10 +177,11 @@ func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis
 	switch {
 	case head.LinkedRepo != "":
 		basis.Repo = head.LinkedRepo
-	case head.PullRepo != "":
-		basis.Repo, basis.HeadRepo = head.PullRepo, head.Repo
-	case issueRepo != nil && !strings.EqualFold(head.Repo, *issueRepo):
+	case issueRepo == nil || !strings.EqualFold(head.Repo, *issueRepo):
 		basis.Repo = head.Repo
+	}
+	if head.HeadRepo != "" && !strings.EqualFold(head.HeadRepo, head.Repo) {
+		basis.HeadRepo = head.HeadRepo
 	}
 	switch {
 	case head.EventAt != nil && (head.CheckedAt == nil || head.EventAt.After(*head.CheckedAt)):

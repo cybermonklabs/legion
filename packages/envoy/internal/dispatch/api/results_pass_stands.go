@@ -133,7 +133,7 @@ func unreadReason(ci *model.CheckCI) string {
 func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {
 	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
 	for _, head := range compared.subjects {
-		subject := subjectState(check, head.basis, conflicted, compared.ci[ciHeadKeyAt(head.repo, head.basis.Commit)])
+		subject := subjectState(check, head.basis, conflicted, compared.ci[ciHeadKeyOf(head.basis.Commit)])
 		if compared.unprovenAt(head.repo, head.basis) {
 			subject = model.PassStandsSubject{Basis: head.basis, Answer: model.PassStandsUnknown, Reason: model.PassSubjectReasonReadFailed, CI: subject.CI}
 		}

@@ -394,7 +394,7 @@ func laneAdmits(ctx context.Context, pool *store.Pool) (int64, error) {
 }
 
 func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
-	rows, err := pool.Query(ctx, `select distinct lower(repo), head_sha from pull_request_heads where state = 'open'`)
+	rows, err := pool.Query(ctx, `select lower(repo), head_sha from pull_request_heads where state = 'open' union select lower(pull_request_head_repository(repo, head_repo, read_via)), head_sha from pull_request_heads where state = 'open'`)
 	if err != nil {
 		return 0, err
 	}

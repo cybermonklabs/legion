@@ -1880,6 +1880,16 @@ func (branches CheckBranchSet) Matches(repo, ref string) bool {
 	return ok
 }
 
+// MatchesQualified reports whether an entry qualified with repo names ref: the real head branch of
+// a pull request whose head is repo's (a fork's), which an unqualified entry never matches.
+func (branches CheckBranchSet) MatchesQualified(repo, ref string) bool {
+	if len(branches) == 0 || ref == "" {
+		return false
+	}
+	_, ok := branches[CheckBranch{Repo: strings.ToLower(repo), Ref: ref}]
+	return ok
+}
+
 // CIStatePass, CIStateFail, CIStateNoResult and CIStateUnread are what the read of a check CI
 // proves answered (CheckCI.State): the named run passed, it failed, nothing the read found proves
 // the check either way, or a read that decides it did not answer: GitHub's, or Dispatch's own read
