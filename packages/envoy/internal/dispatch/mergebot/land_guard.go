@@ -3,6 +3,7 @@ package mergebot
 import (
 	"slices"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -18,32 +19,14 @@ const MergeBotApp int64 = 5341240
 // mode posts no merge-bot check and merges nothing, whatever the order of the mode change and the
 // write. Rules no read recorded are not cut over.
 func rulesetCutOver(s mergewindow.Snapshot) bool {
-	return s.Rules.Read && !s.Rules.MergeQueue && slices.Contains(s.Rules.CheckApps[mergewindow.BotCheckRunName], MergeBotApp)
+	return s.Rules.Read && !s.Rules.MergeQueue && slices.Contains(s.Rules.CheckApps[checknames.MergeBotCheck], MergeBotApp)
 }
 
 // landingAllowed is whether land mode may post a merge-bot check or merge in repo now: the rules of
-// the window read the bot last took for repo are cut over (rulesetCutOver), and the bot's writes
-// post as MergeBotApp, the one App those rules take merge-bot from. A repository with no such read
-// is not. The passed staging stays in flight meanwhile, and the group the bot records says why
-// where the rules are the cause (WaitsRulesetNotCutOver); writes of another App are logged once
-// for each App, since every merge they made would be refused, and the bot asks twice a step.
+// the window read the bot last took for repo are cut over (rulesetCutOver). A repository with no
+// such read is not. The passed staging stays in flight meanwhile, and the group the bot records
+// says why where the rules are the cause (WaitsRulesetNotCutOver).
 func (b *Bot) landingAllowed(repo string) bool {
 	seen, judged := b.latest[repo]
-	if !judged || !rulesetCutOver(seen.snapshot) || b.Writes == nil {
-		return false
-	}
-	app := b.Writes.App()
-	if app == MergeBotApp {
-		delete(b.otherApp, repo)
-		return true
-	}
-	if b.otherApp[repo] != app {
-		if b.otherApp == nil {
-			b.otherApp = map[string]int64{}
-		}
-		b.otherApp[repo] = app
-		b.log().Warn("dispatch: merge bot: land mode posts and merges nothing: its writes post as another App than the one the rules take merge-bot from",
-			"repo", repo, "app", app, "rules_app", MergeBotApp)
-	}
-	return false
+	return judged && rulesetCutOver(seen.snapshot) && b.Writes != nil
 }

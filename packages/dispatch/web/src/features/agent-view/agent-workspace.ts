@@ -12,6 +12,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { holdHandOff } from "../../components/focus-place";
 import { buildAgentLivePath, parseAgentLivePath } from "../refs/page-routes";
 import type { AgentWorkspaceLinkState } from "../refs/WorkspaceLink";
+import { type ComposerNarrowingRoom, measuredComposerRoom } from "./composer-narrowing-room";
 import { useLiveViews } from "./live-views";
 import { focusLostFrom, PANE_ATTRIBUTE, paneElement } from "./workspace-focus";
 import { fitsTwoPanes, PANE_GAP, paneWidths } from "./workspace-width";
@@ -36,10 +37,6 @@ interface PaneFocusRequests {
     sessionId: string;
     source: HTMLElement;
   } | null;
-  /** The element that held the focus in the pane area, outside the left pane, as the area
-   *  narrowed below two panes' room (`measure`). Once the left pane is the only pane, the left
-   *  pane takes that focus where it was lost, but only for a loss this tab's reader or viewport
-   *  caused (`focusOnNarrowing`). */
   narrowing: Element | null;
 }
 
@@ -53,7 +50,7 @@ export interface AgentWorkspace {
   close: (sessionId: string) => void;
   focusOnClose: () => void;
   focusOnEntry: () => void;
-  focusOnNarrowing: (caused: () => boolean) => void;
+  focusOnNarrowing: (caused: () => boolean, layoutCaused: () => boolean) => void;
   focusPane: (pane: AgentPane) => void;
   invalid: string | null;
   left: string | null;
@@ -72,7 +69,6 @@ export interface AgentWorkspace {
   shown: boolean;
 }
 
-/** The address decides the visible sessions. Focus and viewport measurements belong to the shell. */
 export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspace {
   const location = useLocation();
   const navigate = useNavigate();
@@ -88,7 +84,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const requestedRight = restore ? (last?.right ?? null) : (route?.right ?? null);
   const area = useRef<HTMLDivElement>(null);
   const [areaWidth, setAreaWidth] = useState<number | null>(null);
-  // Keep the split mounted until layout can read which pane holds focus at the compact boundary.
   const [measuredCompact, setMeasuredCompact] = useState(compact);
   const [selected, setSelected] = useState<string | null>(null);
   const canSplit = !measuredCompact && areaWidth !== null && fitsTwoPanes(areaWidth);
@@ -99,9 +94,8 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     paneFocus.current = { paneClose: null, paneEntry: null, paneFollow: null, narrowing: null };
   }
   const pendingPaneFocus = paneFocus.current;
-  // What lets go of the reader's press that the pane area's narrowing holds (`measure`).
   const narrowingHold = useRef(() => {});
-  // An ordinary link from another page still opens its target when the old split no longer fits.
+  const narrowingRoom = useRef<ComposerNarrowingRoom | null>(null);
   const left =
     !settling &&
     requestedRight !== null &&
@@ -112,6 +106,14 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const active = right !== null && selected === right ? "right" : "left";
   const activeSession = active === "right" ? right : (left ?? invalid);
 
+  useLayoutEffect(
+    () => () => {
+      narrowingRoom.current?.release();
+      narrowingRoom.current = null;
+    },
+    [left, login, shown]
+  );
+
   useLayoutEffect(() => {
     const box = area.current;
     if (!shown || box === null) {
@@ -120,7 +122,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       narrowingHold.current();
       return;
     }
-    // The width this effect last measured. A measure that finds the same width commits nothing.
     let measured: number | null = null;
     const measure = () => {
       const width = box.getBoundingClientRect().width;
@@ -128,6 +129,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       measured = width;
       const focused = document.activeElement;
       const narrow = compact || !fitsTwoPanes(width);
+      narrowingRoom.current = measuredComposerRoom(narrowingRoom.current, box, narrow, changed);
       if (
         narrow &&
         paneElement(box, "right") !== null &&
@@ -137,9 +139,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       ) {
         pendingPaneFocus.narrowing = focused;
       }
-      // Keeps a live narrowing press through React's deferred width commit, covering both panes
-      // and their shared controls. An unchanged-width measurement needs no hold (see
-      // `components/focus-place.ts`).
       if (narrow && changed && box.parentElement?.contains(focused)) {
         narrowingHold.current();
         narrowingHold.current = holdHandOff();
@@ -190,12 +189,8 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     },
     [sessionAt]
   );
-  // The left pane takes a focus the pane area's narrowing took (`narrowing`) once it is the only
-  // pane, and only where `caused`, the shell's focus fallback's one test of a cause
-  // (`useWorkspaceFocusFallback`), says this tab's reader or viewport caused the loss. A sidebar
-  // shown in another tab, or a live update, narrows the area as much at a fixed
-  // viewport and is no act of this tab's reader's: its loss stays on the body, with no scroll.
-  const focusOnNarrowing = (caused: () => boolean) => {
+  const focusOnNarrowing = (caused: () => boolean, layoutCaused: () => boolean) => {
+    if (right === null) narrowingRoom.current?.commit(layoutCaused());
     narrowingHold.current();
     const focused = pendingPaneFocus.narrowing;
     if (focused === null || right !== null || paneElement(area.current, "left") === null) return;
@@ -213,7 +208,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       pendingPaneFocus.paneClose = null;
       return;
     }
-    // A sleeping row's pane appears on the mount update after the route changes.
     const target = left === null ? area.current : paneElement(area.current, "left");
     if (target === null) return;
     pendingPaneFocus.paneClose = null;
@@ -263,7 +257,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       if (pane === "right" && besideUnavailable(sessionId) !== undefined) return;
       setSelected(sessionId);
       if (source === pane) return;
-      // An occupied source pane keeps the target's previous session on a move (a swap).
       const nextOther = sessionAt(source === undefined ? otherPane(pane) : pane);
       const path = buildAgentLivePath(
         pane === "left"
@@ -275,7 +268,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     [besideUnavailable, focusPane, navigate, paneOf, sessionAt]
   );
   const openFromSheet = (sessionId: string) => {
-    // The sheet closes in this update. Its destination can mount in a later commit.
     pendingPaneFocus.paneEntry = sessionId;
     if (paneOf(sessionId) === undefined) openAt(sessionId, active);
   };
@@ -358,7 +350,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     const next = paneWidths(areaWidth, width / available).left / available;
     views.setPaneShare(login, next);
   };
-  // Only the single pane offers this control. Wrap at the end of the open order.
   const nextAgent =
     left === null || right !== null || opened.length < 2
       ? undefined

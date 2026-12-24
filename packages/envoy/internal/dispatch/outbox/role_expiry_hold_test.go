@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// armTakeover sets deps's holdRead hook to make another process the publisher hold's holder
-// (writePublisherHold) the next time a holder transaction's first read runs while the returned
-// flag is set, and clears the flag when it does: a test sets the flag just before the pass whose
-// record it means to roll back, and a flag still set after that pass means no record ran.
 func armTakeover(t *testing.T, database *store.Store, deps *Deps) *atomic.Bool {
 	t.Helper()
 	armed := new(atomic.Bool)
@@ -40,13 +36,7 @@ func armTakeover(t *testing.T, database *store.Store, deps *Deps) *atomic.Bool {
 	return armed
 }
 
-// A takeover of the publisher hold that meets a holder transaction's final lock waits for that
-// transaction to commit, so the new holder reads every write the old holder's record made - a note
-// it adds to a window among them - before it can post that window. With the final lock taken away,
-// the takeover goes through while the record is still open, and the old holder commits after the
-// new one holds the hold.
-//
-// Not parallel: this row can observe a second process's lock wait in the database.
+//nolint:paralleltest // this row can observe a second process's lock wait in the database.
 func TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord(t *testing.T) {
 	ctx := testwait.Context(t)
 	rig := newRoleRig(t)
@@ -103,16 +93,6 @@ func TestATakeoverOfThePublisherHoldWaitsForAnOpenExpiryRecord(t *testing.T) {
 	}
 }
 
-// A takeover of the publisher hold that lands after a holder transaction's first, unlocked read
-// and before its final lock makes the transaction roll back: under READ COMMITTED the final lock
-// sees the new holder, so the old holder commits nothing it wrote. It is checked for both holder
-// transactions, each at the write that would append the event's role.undelivered record:
-//   - a notice's record (recordKeptExpiry) of the event's third expiry writes no expiry, moves no
-//     cursor and appends no record;
-//   - a record of a copy that cannot be kept again (recordCannotKeep) leaves its row unsettled and
-//     appends no record.
-//
-// With the final lock answering true whatever the row names, both commit.
 func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 	t.Run("a notice's record", func(t *testing.T) {
 		ctx := context.Background()
@@ -173,12 +153,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 	})
 }
 
-// An expiry record that waits on the event owner's lock - here an open transaction that holds the
-// issue's row, as any write on the issue does - for longer than the publisher hold survives with
-// no renewal does not lose the hold: the record holds the hold's row only across its commit, so
-// the hold's renewals go on while the record waits.
-//
-// Not parallel: this row observes the record and renewal backends' locks.
+//nolint:paralleltest // this row observes the record and renewal backends' locks.
 func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) {
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
@@ -217,8 +192,6 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	}
 	finalLock.Store(false)
 
-	// Another write holds the issue's row while the record that appends the event's
-	// role.undelivered record waits on it, for longer than the hold's loss window.
 	blocker, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

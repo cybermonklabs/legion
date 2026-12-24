@@ -1,0 +1,93 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: legion-browser-job-
+  namespace: @NAMESPACE@
+  labels:
+    owner: &owner @OWNER@
+    project: &project @PROJECT@
+    @LABEL_DOMAIN@/omp-session: &omp-session "@SESSION@"
+    @LABEL_DOMAIN@/browser-job-run: @RUN@
+  annotations:
+    @LABEL_DOMAIN@/omp-session-title: &omp-session-title '@TITLE@'
+spec:
+  backoffLimit: 2
+  podReplacementPolicy: Failed
+  podFailurePolicy:
+    rules:
+    - action: Count
+      onPodConditions: [{type: DisruptionTarget, status: "True"}]
+    - action: FailJob
+      onExitCodes: {containerName: run, operator: NotIn, values: [0]}
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: @DEADLINE@
+  template:
+    metadata:
+      labels:
+        @LABEL_DOMAIN@/kind: legion-browser-job
+        @LABEL_DOMAIN@/omp-session: *omp-session
+        owner: *owner
+        project: *project
+      annotations:
+        @LABEL_DOMAIN@/omp-session-title: *omp-session-title
+        size.@LABEL_DOMAIN@/source: placeholder
+        size.@LABEL_DOMAIN@/check: '{"runs":0,"note":"placeholder: @CPU@ cores and @MEM@ for Bazel building the web build and the server, and one four-worker browser target at a time, as each target is tagged exclusive-if-local and cpu:16"}'
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: @RUNTIME_CLASS@
+      activeDeadlineSeconds: @DEADLINE@
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        cloud.google.com/compute-class: @CLASS@
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      volumes:
+      - name: work
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              storageClassName: build-scratch
+              resources:
+                requests:
+                  storage: @DISK@
+      - name: shm
+        emptyDir: {medium: Memory, sizeLimit: 4Gi}
+      containers:
+      - name: run
+        image: @IMAGE@
+        env:
+        - {name: HOME, value: /work/home}
+        - {name: TMPDIR, value: /work/tmp}
+        - {name: PATH, value: "/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin"}
+        - {name: BJ_COMMIT, value: "@COMMIT@"}
+        - {name: BJ_TARGETS, value: "@TARGETS@"}
+        - {name: BJ_BUILD, value: "@BUILD@"}
+        - {name: BJ_PATCH, value: "@PATCH@"}
+        - {name: BJ_SELECT, value: "@SELECT@"}
+        - {name: BJ_CACHE, value: "@CACHE@"}
+        - {name: BJ_CACHE_SAVE, value: "@CACHE_SAVE@"}
+        - {name: BJ_BUCKET, value: "@BUCKET@"}
+        - {name: BJ_CACHE_OBJECT, value: "@CACHE_OBJECT@"}
+        - {name: BJ_PATCH_OBJECT, value: "@PATCH_OBJECT@"}
+        - {name: BJ_OUT_OBJECT, value: "@OUT_OBJECT@"}
+        - {name: BROWSER_IMAGE, value: "@IMAGE@"}
+        - {name: BROWSER_CONTAINER_OPTIONS, value: "@OPTIONS@"}
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+@POD_SH@
+        - browser-job
+        - https://github.com/cybermonklabs/legion
+        - |
+@RUNTIME_INPUTS_SH@
+        volumeMounts:
+        - {name: work, mountPath: /work}
+        - {name: work, mountPath: /tmp}
+        - {name: shm, mountPath: /dev/shm}
+        resources:
+          requests: {cpu: "@CPU@", memory: "@MEM@", ephemeral-storage: 8Gi}
+          limits: {cpu: "@CPU@", memory: "@MEM@", ephemeral-storage: 8Gi}

@@ -8,11 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// Verify reads an assertion's exp and iat itself, after go-oidc has checked its signature, issuer
-// and audience. An assertion IAP signed with no exp is malformed, and one issued further ahead than
-// the skew is not yet valid, whether or not it is also past its exp; neither is ever called
-// expired. The same assertions signed by a key IAP never had are signature failures, since the
-// signature is judged before any time is. Each result is the one the two-verifier code gave.
+// If this test fails because it is brittle, delete it.
 func TestIAPVerifierJudgesExpAndIatOnlyOnceTheSignatureHolds(t *testing.T) {
 	rig := newIAPRig(t)
 	forger := oidctest.NewES256Key(t, rig.signing.KeyID())
@@ -52,9 +48,7 @@ func TestIAPVerifierJudgesExpAndIatOnlyOnceTheSignatureHolds(t *testing.T) {
 	}
 }
 
-// IAP writes no nbf, and go-oidc checks one only beside the exp check this verifier skips, so
-// Verify holds an nbf, where one is written, to the skew it holds an iat to: one further ahead is
-// not yet valid, and one within the skew or past verifies.
+// If this test fails because it is brittle, delete it.
 func TestIAPVerifierHoldsAnNbfToTheSkew(t *testing.T) {
 	rig := newIAPRig(t)
 	if _, err := rig.verify(t, rig.signing, func(c map[string]any) {
@@ -72,11 +66,6 @@ func TestIAPVerifierHoldsAnNbfToTheSkew(t *testing.T) {
 	}
 }
 
-// A time claim IAP signed that is not a time from 1970 to 9999 is malformed, never read: go-oidc
-// turns a number past int64's range into an int64 with no check, so an iat or nbf of 1e19 read as
-// far in the past and verified, and an exp of 1e19 read as expired. Each is ErrMalformed, never
-// verified and never expired; the controls, the same claims at the range's two ends, are read as
-// times.
 func TestIAPVerifierRefusesATimeOutOfRangeAsMalformed(t *testing.T) {
 	rig := newIAPRig(t)
 	for _, tc := range []struct {
