@@ -153,7 +153,8 @@ type StackPlace struct {
 // FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
 // check run and commit status there passed, and RunningChecks every name with a check run or a
 // status there still running and none failed: delivery derives the three from one view of the
-// head's checks (cievents.WindowChecks), so no name is in two. NotPassedChecks is, by name, why a
+// head's checks (cievents.WindowChecks), so no name is in two. A commit status of a reserved name
+// (checknames.DispatchWritten) counts in none of the lists. NotPassedChecks is, by name, why a
 // name the view holds reads neither passed nor failed (unread, or ambiguous, with the detail),
 // nil where none does. SuccessfulChecks holds the names
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -311,6 +312,14 @@ func mergeBotStacksWithoutRepos(env settingValues) error {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
 	}
 	return nil
+}
+
+func verificationRepos(env settingValues, windowRepos []string) (verification.RepoEntries, error) {
+	entries, err := verification.ParseRepoEntries(env.get("DISPATCH_VERIFICATION_REPOS"), windowRepos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_VERIFICATION_REPOS: %w", err)
+	}
+	return entries, nil
 }
 
 func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {

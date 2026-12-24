@@ -194,7 +194,8 @@ func windowSnapshotPull(t *testing.T, ctx context.Context, pool *store.Pool, num
 // (windowCheckLists over cievents.WindowView, the head's statuses merged in): failed is never nil,
 // each list is sorted and holds a name once, a neutral or skipped run passes its name for the
 // window but is no strict success for the merge bot, a pending or failed status of a name its runs
-// passed runs or fails it, and a name a gap of the record touches is in no list.
+// passed runs or fails it, a status of a reserved name counts for nothing, and a name a gap of the
+// record touches is in no list.
 func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 	t.Parallel()
 	type lists struct {
@@ -214,6 +215,26 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 			record:   windowRecord(1, windowRecordRun{"z", 1, "success"}, windowRecordRun{"a", 2, "success"}),
 			statuses: []cievents.WindowStatus{{Context: "a", State: "success"}},
 			want:     lists{failed: []string{}, passed: []string{"a", "z"}, strict: []string{"a", "z"}},
+		},
+		{
+			name:   "reserved names require check runs",
+			record: windowRecord(1),
+			statuses: []cievents.WindowStatus{
+				{Context: "Dispatch verification", State: "success"},
+				{Context: "Legion verification", State: "success"},
+				{Context: "legion-verdict", State: "success"},
+				{Context: "Legion merge order", State: "success"},
+				{Context: "merge-window", State: "success"},
+				{Context: "merge-bot", State: "success"},
+				{Context: "lint", State: "success"},
+			},
+			want: lists{failed: []string{}, passed: []string{"lint"}, strict: []string{"lint"}},
+		},
+		{
+			name:     "a reserved check run supplies its own conclusion",
+			record:   windowRecord(1, windowRecordRun{"Dispatch verification", 1, "success"}),
+			statuses: []cievents.WindowStatus{{Context: "Dispatch verification", State: "pending"}},
+			want:     lists{failed: []string{}, passed: []string{"Dispatch verification"}, strict: []string{"Dispatch verification"}},
 		},
 		{
 			name:     "neutral is a window pass only",

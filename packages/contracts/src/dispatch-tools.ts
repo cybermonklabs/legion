@@ -722,9 +722,12 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 
 const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs says.";
 
+const DISPATCH_WRITTEN_CHECKS =
+  "Dispatch verification, Legion verification, legion-verdict, Legion merge order, merge-window or merge-bot";
+
 const CI_CHECK_RULE =
-  "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
-  "merge-window, whose runs prove no check, carries no run, keeps when before_merge, names its " +
+  `A check block whose ci_check names the CI check run that proves it names none of ${DISPATCH_WRITTEN_CHECKS}, ` +
+  "whose runs prove no check, carries no run, keeps when before_merge, names its " +
   "negative_control, and holds no recorded result. Its ci_check names the job that runs the check, " +
   "never ci-ok (or ci-ok (<why>)), which judges every job of a run and passes on a run that tested " +
   "nothing; a check the document already holds with ci-ok keeps it. A write that adds a " +
@@ -760,7 +763,7 @@ const PLAN_TASK_WRITE_RULES =
   PLAN_ROLE_WRITE_RULE;
 
 const CHECK_PROVED_BY_CI =
-  "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
+  `A check whose ci_check names a CI check run other than ${DISPATCH_WRITTEN_CHECKS}, and that holds ` +
   "no recorded result, is proved by CI";
 
 function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string): E {

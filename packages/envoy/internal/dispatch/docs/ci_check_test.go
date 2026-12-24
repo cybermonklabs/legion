@@ -23,6 +23,32 @@ func ciCheckOf(id, attributes string) string {
 	return ":::check{#" + id + " " + attributes + "}\nThe server builds at the head.\n:::\n"
 }
 
+func TestACheckCannotTakeDispatchVerificationAsItsProof(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		"Dispatch verification", "Legion verification", "legion-verdict",
+		"Legion merge order", "merge-window", "merge-bot",
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := CheckAttributes{
+				When: CheckWhenBeforeMerge, CICheck: name,
+				NegativeControl: "Break the build and watch the check fail.",
+			}
+			if got := CICheckRule(check); got != ciCheckRuleSelfDependent {
+				t.Errorf("CICheckRule(%q) = %q, want the self-dependent check refusal", name, got)
+			}
+		})
+	}
+	for _, name := range []string{"ci-ok", "ci", "go-test", "merge-bot-check", "", "Dispatch Verification", "Merge-Bot"} {
+		if got := CICheckRule(CheckAttributes{
+			When: CheckWhenBeforeMerge, CICheck: name,
+			NegativeControl: "Break the build and watch the check fail.",
+		}); got != "" {
+			t.Errorf("CICheckRule(%q) = %q, want no refusal", name, got)
+		}
+	}
+}
+
 type invalidCheck struct {
 	BlockID, Reason, BlockType string
 	Version                    int

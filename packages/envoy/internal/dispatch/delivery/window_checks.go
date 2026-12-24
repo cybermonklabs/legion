@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -112,6 +113,9 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 		results[run.Name] = r
 	}
 	for _, status := range s.Statuses {
+		if checknames.DispatchWritten(status.Context) {
+			continue
+		}
 		r := results[status.Context]
 		r.produced = true
 		r.failed = r.failed || status.State == "failure" || status.State == "error"

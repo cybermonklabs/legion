@@ -118,3 +118,29 @@ func TestApprovalCheckStillRequiresOtherPinnedApps(t *testing.T) {
 		t.Errorf("the configured App passed and the other App was neutral: got %+v, want ready", got)
 	}
 }
+
+func TestParseApprovalCheckRefusesTheWindowsOwnNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		refusal string
+	}{
+		{name: "merge-window", refusal: `the approval check "merge-window" is the merge window's own check run`},
+		{name: "Legion merge order", refusal: `the approval check "Legion merge order" is the merge window's own check run`},
+		{name: "Dispatch verification"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := ParseApprovalCheck(row.name, "7", []string{"acme/widgets"})
+			if row.refusal != "" {
+				if err == nil || err.Error() != row.refusal {
+					t.Fatalf("ParseApprovalCheck(%q) = %+v, %v; want %q", row.name, got, err, row.refusal)
+				}
+				return
+			}
+			want := ApprovalCheck{Name: row.name, AppID: 7}
+			if err != nil || got != want {
+				t.Fatalf("ParseApprovalCheck(%q) = %+v, %v; want %+v, nil", row.name, got, err, want)
+			}
+		})
+	}
+}

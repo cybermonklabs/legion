@@ -121,6 +121,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
 	if mergeWindowReposValid {
+		boot.VerificationRepos, err = verificationRepos(env, boot.MergeWindowRepos)
+		problems.invalid("DISPATCH_VERIFICATION_REPOS", err)
+	}
+	if mergeWindowReposValid {
 		boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos)
 	} else {
 		err = mergeWindowApprovalCheckWithoutRepos(env)

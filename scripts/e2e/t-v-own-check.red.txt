@@ -1,0 +1,29 @@
+# Guards: the merged required-set suite already proves the three rollout states and refuses
+# a wrong App, an extra legacy or private-names check, and two reviews.
+# TestRequiredSetKeepsCodeOwnerReview, the present-rule UNKNOWN rows, and the missing-rule FAIL
+# are already tested on main. The no-approval cases below assert this change's refusal text.
+# Unset and empty Pulumi inputs keep their old behavior, covered alongside the new render row.
+# TestRequiredHeadChecksKeepsDispatchVerification and TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses
+# keep main's required-check behavior. Omitting the check from RequiredHeadChecks breaks the first
+# and the window's bot-head-checks row; skipping it in requiredChecksRefusal breaks the review-mode row.
+# Accepting an absent approval run in checkApproval breaks the check-mode row.
+go packages/envoy/internal/dispatch/mergewindow ^TestParseApprovalCheckRefusesTheWindowsOwnNames$ packages/envoy/internal/dispatch/mergewindow/approval_source_test.go
+go packages/envoy/internal/dispatch/docs ^TestACheckCannotTakeDispatchVerificationAsItsProof$ packages/envoy/internal/dispatch/docs/ci_check_test.go
+go packages/envoy/internal/dispatch/mergewindow ^TestTheQueueCapIsKeptUnderEitherWindowName$ packages/envoy/internal/dispatch/mergewindow/queuecap_test.go
+go packages/envoy/internal/dispatch/api ^TestEveryDocumentWriteRefusesACICheckThatBreaksARule$ packages/envoy/internal/dispatch/api/ci_check_test.go
+go packages/envoy/internal/dispatch/api ^TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites$ packages/envoy/internal/dispatch/api/ci_check_test.go
+go packages/envoy/internal/dispatch/api ^TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck$ packages/envoy/internal/dispatch/api/ci_check_test.go
+go packages/envoy/cmd/merge-bot-check ^TestRequiredSetFromFile$/^(no-review-no-check|verification-not-required-on-main|verification-not-required-in-ruleset)$ packages/envoy/cmd/merge-bot-check/required_set_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesReadsEachRepositoryAndItsProject$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesRefusesARepositoryOutsideTheWindow$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesRefusesAnEntryWithNoProject$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesRefusesAnInvalidRepositoryName$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesKeepsTheFirstEntryOfARepositoryNamedTwice$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesRefusesAnEmptyEntry$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/internal/dispatch/verification ^TestBlankVerificationReposIsOff$ packages/envoy/internal/dispatch/verification/repos_test.go
+go packages/envoy/cmd/dispatch ^TestVerificationRepositoriesSetting$ packages/envoy/cmd/dispatch/window_settings_test.go
+go packages/envoy/infra/gcp ^TestDispatchRendersTheVerificationSettings$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
+go packages/envoy/infra/gcp ^TestDispatchRefusesAVerificationRepoOutsideTheWindow$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
+go packages/envoy/infra/gcp ^TestDispatchRefusesEveryVerificationRepoEntryBootRefuses$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
+go packages/envoy/infra/gcp ^TestDispatchClusterOnlyRefusesEveryDispatchInput$ packages/envoy/infra/gcp/dispatch_cluster_only_test.go
+go packages/envoy/infra/gcp ^TestDispatchRefusesAnNKeySeedInAPlainInput$ packages/envoy/infra/gcp/dispatch_test.go

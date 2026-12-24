@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
@@ -44,6 +45,7 @@ type bootConfig struct {
 	RedeliveryHook                string
 	ClosePullRequests             bool
 	MergeWindowRepos              []string
+	VerificationRepos             verification.RepoEntries
 	MergeWindowWorkerURL          string
 	MergeWindowQueueCaps          mergewindow.QueueCaps
 	MergeWindowCIGate             []string

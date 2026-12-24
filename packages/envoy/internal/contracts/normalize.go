@@ -588,15 +588,6 @@ func atNoBranchHead(body map[string]any, sha string) bool {
 	return true
 }
 
-// SelfDependentCheck reports whether name is `merge-bot` or `merge-window`. Dispatch posts these
-// runs about a head's CI, never as a part of it.
-// A Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
-// only after the head's group passed, and a group takes only approved heads, so a reviewer who
-// waited for it would never approve. Names compare exactly, as GitHub's check runs are named.
-func SelfDependentCheck(name string) bool {
-	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck
-}
-
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
 // created it, against the verdict App's id.
 type ReviewerVerdict int

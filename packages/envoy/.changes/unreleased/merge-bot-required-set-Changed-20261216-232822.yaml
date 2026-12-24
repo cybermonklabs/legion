@@ -1,12 +1,12 @@
 kind: Changed
 body: |-
-  `merge-bot-check required-set` passes only an active ruleset 12331919 that requires the
-  cutover's checks, each from the App that posts it, with `Dispatch verification`
-  from App 5341305 once it is required. Any other required check,
-  `legion-verdict` among them, a check pinned to another App and a check that names no App fail.
-  It also records the rules GitHub applies to
-  `main` from every active ruleset and holds them to the same set, failing a required check of
-  `main` from any other ruleset. It reads `.github/workflows/ci.yaml` on `main`, records it,
+  `merge-bot-check required-set` passes only an active ruleset 12331919 that requires
+  `ci-ok` and `pr-title` from App 15368 and `merge-bot` from App 5341240. It permits one
+  approving review with or without `Dispatch verification`; zero reviews require
+  `Dispatch verification` from App 5341305 in both the ruleset and the rules GitHub applies
+  to `main`. Other required checks, including `Legion verification` and `private-names`,
+  fail, as do checks with a wrong or missing App and required checks on `main` from any other
+  ruleset. The command reads and records `.github/workflows/ci.yaml` on `main`,
   resolves its YAML aliases, and fails when a record holds another file or ref; a file that is not
   one YAML document, repeats a key, uses a merge key or names an empty or block-scalar event is
   UNKNOWN.

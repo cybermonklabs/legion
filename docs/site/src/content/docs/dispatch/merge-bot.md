@@ -133,8 +133,11 @@ not post, and it counts as any other required check. For each required check,
 every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
 run. A same-name commit status or a run from any other App does not count. The CI record and the
 window keep the newest run of each name per App, so a newer run from another App cannot hide it.
-When no rule pins the check, every producer must succeed: the newest run from each App and each
-commit status.
+When no rule pins a check, every producer must succeed: the newest run from each App and,
+for ordinary checks, each commit status. A commit status cannot satisfy or block a reserved
+check: `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`,
+`merge-window`, or `merge-bot`. When the rules require `Dispatch verification`, a check run
+with that name must pass at the current head.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
@@ -201,12 +204,12 @@ the pull request's stored open head, and a check whose `ci_repo` Dispatch cannot
 `owner/repo`. The interim ends for an issue once any of its checks names branches. The results
 routes still answer such a check.
 
-In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
-The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
-The bot reads the published verdict when it builds a group, when a staging run ends and before
-each merge. A head whose required gate does not read open stays out of the group as
-`design_gate_not_open`. An absent or unknown publication holds the head too. If the
-bot cannot read the gate, it leaves the issue's facts unread and holds the head.
+In stage, drain and land modes the bot reads the issue's design gate only for a Legion pull
+request. No required GitHub check replaces that read.
+The bot reads the daemon's published verdict when it builds a group and rechecks readiness at
+staging conclusion and before merging. A closed, absent or unknown gate holds the head as
+`design_gate_not_open`. A failed classification or gate read leaves the issue's facts unread
+and also holds the head.
 Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
 holds `legion-status` and proves the daemon's session), and stores any other publication as
 absent, a shared token that names the daemon's session included.
@@ -953,17 +956,18 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks that ruleset 12331919 requires the pull-request job `ci` from GitHub
-  Actions (App 15368), not the `main-cache` job. It also accepts `private-names` from that App,
-  `merge-bot` from App 5341240 and `Dispatch verification` from App 5341305. A recorded split workflow instead
-  requires `ci-ok`, `pr-title` and `merge-bot`.
-  The ruleset must require one approving review with or without
-  `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
-  With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
-  must require the check from App 5341305.
-  The `pull_request` rule must require code-owner review in either case.
-  `require_code_owner_review: false` fails; a missing setting gives UNKNOWN.
-  The check also requires that only the repository Admin role can bypass the ruleset, through a
+- `required-set` checks that active ruleset 12331919 and the rules GitHub applies to `main`
+  match the workflow in `ci.yaml` on `main`. The current workflow requires the pull-request job
+  `ci` from GitHub Actions (App 15368), not `main-cache`. It also accepts `private-names` from
+  that App and `merge-bot` from App 5341240. A recorded split workflow instead requires
+  `ci-ok`, `pr-title` and `merge-bot`, and does not accept `private-names`.
+  Both layouts accept `Dispatch verification` only from App 5341305, not `Legion verification`.
+  The ruleset and the effective rules on `main` must agree on whether they require
+  `Dispatch verification`. Both must require it at a review count of zero.
+  The ruleset must keep code-owner review at either count. With zero reviews, the effective
+  rules on `main` must also require code-owner review.
+  In the ruleset, an explicit false fails and an absent setting gives UNKNOWN.
+  The check allows only the repository Admin role to bypass the ruleset, and only through a
   pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
   no `merge_queue` or `workflows` rule, and no required status checks from classic branch
   protection. It verifies `ci.yaml` on `main` by its Git blob hash. The current workflow
@@ -979,11 +983,11 @@ retains the collected evidence, including an unsuccessful check.
   the top layer, each post after a read of `main`. It reads the three tokens from `GH_AUTHOR_TOKEN`,
   `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
   cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a top head
-  moved after its test, which the pinned `sha` must refuse. `main`'s rules must hold exactly one
-  approving review with a code owner's review, as ruleset 12331919 does; other rules refuse the run
-  before its first write, and so does a CODEOWNERS GitHub applies that gives any of its files a code
-  owner, or cannot be read: an App's approval cannot be a code owner's. It also refuses
-  before its first write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset
+  moved after its test, which the pinned `sha` must refuse. The scratch repository's rules for
+  `main` must set `required_approving_review_count` to 1 and `require_code_owner_review` to true.
+  The run refuses other settings, an unreadable CODEOWNERS file, or a file owned under
+  CODEOWNERS before its first write. An App cannot supply a code owner's approval. It also
+  refuses to write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset
   that applies `main`'s linear-history, `pull_request` or required-check rule: a bot token that may
   bypass a ruleset merges past its rules. One of `--no-merge-method`, `--lower-unposted`,
   `--moved-layer` and `--wrong-staging` plants that fault in a live run's group instead, and the

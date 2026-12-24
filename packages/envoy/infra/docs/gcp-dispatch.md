@@ -10,6 +10,7 @@ The listener Deployment `<hostname>-listener` runs `envoy-listener` alone.
 With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 `mergeWindowRepos` names the repositories whose merge window Dispatch runs.
 It defaults to an empty list, which leaves the window off even if the worker runs.
+[`verificationRepos`](gcp-dispatch-inputs.md#merge-window-and-merge-bot) selects which of those repositories receive the `Dispatch verification` check.
 `mergeWindowQueueCaps` gives each of those repositories its merge queue cap, and no repository has one by default.
 `mergeWindowCIGateRepos` selects the repositories where Dispatch writes the `merge-window:held` label. It defaults to empty.
 `mergeBotModes` gives each of those repositories its merge bot mode, and every repository's bot is off by default.

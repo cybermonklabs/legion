@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -194,10 +195,14 @@ func newestRuns(runs []cievidence.CheckRun, missing []Gap, verdictAppID string, 
 // whatever its runs say; a pending status runs it where nothing failed it and no read left it
 // unread; a success passes a name no run decides and leaves every other as its runs decide it, so a
 // name passes only where its runs passed too; and a state GitHub does not document keeps the name
-// from passing. v.Statuses becomes statuses, in context order.
+// from passing. A status of a reserved name (checknames.DispatchWritten) merges into no set, so
+// such a name passes only on its runs. v.Statuses becomes statuses, in context order.
 func (v *WindowChecks) MergeStatuses(statuses []WindowStatus) {
 	for _, status := range statuses {
 		name := status.Context
+		if checknames.DispatchWritten(name) {
+			continue
+		}
 		_, failed := v.Failed[name]
 		_, notPassed := v.NotPassed[name]
 		_, running := v.Running[name]

@@ -52,8 +52,18 @@ A non-empty list requires the digest-pinned `mergeWindowImage` and is refused wi
 The component refuses invalid repository names and any entry that contains commas or whitespace.
 Dispatch lowercases the names and ignores duplicates.
 
+`verificationRepos` selects repositories for the `Dispatch verification` check. Each list item
+is one `owner/name=PROJECT` entry, such as `acme/widgets=WIDG`. The repository must be in
+`mergeWindowRepos`, ignoring case. `PROJECT` is the Dispatch project key for pull requests
+that no issue owns. The component joins the entries in order as `DISPATCH_VERIFICATION_REPOS`;
+Dispatch uses the first entry for each repository.
+
+An empty list is the default: the component omits the variable and Dispatch writes no verification
+check. Preview uses the same parser as startup to validate repository names and project keys.
+It also refuses blank items, items containing a comma, and a nonempty list with `clusterOnly`.
+
 `mergeWindowQueueCaps` is an optional map of a repository's `owner/name` to its configured merge queue cap, a whole number of at least 1.
-The cap applies only while the recorded required checks of the base branch include the exact name `merge-window`.
+The cap applies only while the recorded required checks of the base branch include `merge-window` or `Legion merge order`.
 While it applies, the merge window frees a pull request for entry into that repository's queue only while the queue holds fewer entries than its cap, ready ones first, the highest delivery rank first.
 Otherwise the effective cap is 0, and `envoy-dispatch merge-window-tail` and `GET /api/v1/merge-window/repos/{owner}/{name}/tail` plan no removal.
 The component renders the caps in `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` as `owner/name=<cap>` entries, in the order of the names, separated by commas.

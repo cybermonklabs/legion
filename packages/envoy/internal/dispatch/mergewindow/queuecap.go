@@ -66,11 +66,11 @@ func parseQueueCaps(raw string, repos []string, listed bool) (QueueCaps, error) 
 	return caps, nil
 }
 
-// Apply is s with its repository's cap only while its required checks name merge-window. It is
-// the one place a cap enters a snapshot, so the evaluator and tail removal read the setting alike.
+// Apply is s with its repository's cap only while its required checks name the window's check
+// by either name. The evaluator and tail removal share this so a rename cannot disable the cap.
 func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 	s.QueueCap = 0
-	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) {
+	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) || slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
 		s.QueueCap = caps[s.Repo]
 	}
 	return s

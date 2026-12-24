@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,8 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+var selfPostedCICheckDescription = "a check that Dispatch's or Legion's own processes post (" + checknames.DispatchWrittenList() + ")"
+var ciCheckRuleSelfDependent = "ci_check names " + selfPostedCICheckDescription + ", which is no CI evidence of a check"
+
+// SelfPostedCICheckDescription gives the same producer and check names to the refusal and API descriptions.
+func SelfPostedCICheckDescription() string {
+	return selfPostedCICheckDescription
+}
+
 const (
-	ciCheckRuleSelfDependent   = "ci_check names merge-bot or merge-window, which proves no check: its run waits on the decision it would gate"
 	ciCheckRuleRun             = "a check proved by CI carries no run"
 	ciCheckRuleWhen            = "ci_check takes when of before_merge"
 	ciCheckRuleNegativeControl = "a check proved by CI names its negative control"
@@ -82,7 +90,7 @@ func carriesCIRepo(check CheckAttributes) bool {
 
 func CICheckRule(check CheckAttributes) string {
 	switch {
-	case contracts.SelfDependentCheck(check.CICheck):
+	case checknames.DispatchWritten(check.CICheck):
 		return ciCheckRuleSelfDependent
 	case check.Run != "":
 		return ciCheckRuleRun

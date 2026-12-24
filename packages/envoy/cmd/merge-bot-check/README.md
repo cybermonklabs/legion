@@ -45,31 +45,34 @@ Both help forms accept `-h` and exit successfully without reading an API.
   - When `ci` is the only job that runs on pull requests, require GitHub Actions' `ci` (App 15368).
     The ruleset may also require `private-names` from App 15368 and `merge-bot` from App 5341240.
   - For a recorded split workflow, require `ci-ok` and `pr-title` from App 15368 and `merge-bot`
-    from App 5341240.
+    from App 5341240. The ruleset must not require `private-names`.
 
-  Either layout may require `Dispatch verification` from App 5341305. An unlisted required
-  check fails, as does a check pinned to the wrong App or no App. Missing enforcement, rules
-  or required checks give UNKNOWN.
-  The ruleset must hold no `merge_queue` rule, set
+  Either layout may require `Dispatch verification` from App 5341305, the App named by
+  `DISPATCH_APP_ID`. `Legion verification` is not accepted. Another ruleset ID, enforcement
+  other than `active`, an unlisted required check, or a check with the wrong App or no App
+  fails. A record with no enforcement, no rules or no required checks gives UNKNOWN.
+  The ruleset must have no `merge_queue` rule, set
   `strict_required_status_checks_policy` to false, keep its
   `required_linear_history` rule, and allow squash alone in its `pull_request`
-  rule's `allowed_merge_methods`. The ruleset must require one approving review
-  with or without `Dispatch verification`, or zero approving reviews with
-  `Dispatch verification`. With zero approving reviews, both the ruleset and the
-  rules GitHub applies to `main` must require the check from App 5341305.
-  The `pull_request` rule must set `require_code_owner_review` to true even
-  when it requires zero approving reviews. A missing `pull_request` rule or
-  an explicit false fails. A record that lacks the policy, the merge methods,
-  the review count or the code-owner review setting gives UNKNOWN. The
-  ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
+  rule's `allowed_merge_methods`. The rule must require zero or one approving
+  review. The ruleset and the effective rules on `main` must agree on whether they
+  require `Dispatch verification` from App 5341305. With zero reviews, both must
+  require it, and the effective rules on `main` must require code-owner review.
+  The ruleset's `pull_request` rule must set `require_code_owner_review` to true at
+  either count. A complete ruleset with no `pull_request` rule or with code-owner
+  review explicitly disabled fails. A record with the rule but no code-owner review setting gives
+  UNKNOWN, as does a record without the strict policy, merge methods or
+  review count. `--record` preserves `require_code_owner_review`.
+  Unread effective rules on `main` give UNKNOWN, not an absent-check or absent-review failure.
+  The ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
   `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
   `User`, `OrganizationAdmin` or another), id or mode (`always`, `exempt` or
-  another) fails, and missing or null `bypass_actors` gives UNKNOWN. It holds
-  the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
-  every active ruleset at any level) to the same set, and fails a required
-  check there from any ruleset but 12331919, and a `merge_queue` or
-  `workflows` rule from any ruleset. It reads `main`'s
+  another) fails, and missing or null `bypass_actors` gives UNKNOWN. It reads
+  every active rule GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`)
+  and applies the same required-check rules. It fails a required check from
+  any ruleset but 12331919, and a `merge_queue` or `workflows` rule from any
+  ruleset. It reads `main`'s
   classic branch protection (`GET /repos/{repo}/branches/main/protection`) and
   fails any required status check there. A 404 `Branch not protected` or a
   protection with `enabled: false` is no protection; any other answer but 200,
@@ -364,19 +367,18 @@ that branches be up to date (`strict_required_status_checks_policy` false: the p
 `main` before the stack merges), and `merge-bot` required from App 5341240. GitHub sends only the
 rules of an active ruleset in `main`'s rules, so a disabled or evaluate-only ruleset leaves them
 unmet. Other required checks may stand: the run waits for each of them at every head before it
-posts. Its `pull_request` rule must require exactly one approving review with a code owner's review
-(`required_approving_review_count` 1 and `require_code_owner_review` true), as legion's ruleset
-12331919 does: the run approves every pull request it merges, once, as App 5341240, and under a rule
-that needs no approval GitHub merges without one, so a pass would not show that the approval
-counts. Any other count, a rule that records none, or a rule without the code owner's review
-refuses the run before its first write. Rules that the three identities cannot meet refuse it too:
+posts. Its `pull_request` rule must set `required_approving_review_count` to 1 and
+`require_code_owner_review` to true. The run approves each pull request once as App 5341240.
+A repository with a review count of zero cannot show that GitHub counted that approval,
+even if it requires `Dispatch verification`. The run refuses different or missing settings
+before its first write. Rules that the three identities cannot meet refuse it too:
 reviewers required by name (`required_reviewers`), or another required check pinned to App 5341240,
 which posts only `merge-bot` in the run. A required-checks rule that records no
 `strict_required_status_checks_policy` gives UNKNOWN.
 
-The code owner's review stands only while no code owner owns the run's files, which all sit under
-`merge-bot-stack-<nonce>/`. A code owner is a user or a team, never an App, so App 5341240's
-approval cannot be a code owner's review, and GitHub would refuse every merge. So the run reads
+The run's files, all under `merge-bot-stack-<nonce>/`, must have no code owner.
+A code owner is a user or a team, never an App, so App 5341240 cannot supply a code owner's
+approval. The run reads
 CODEOWNERS at `main`'s head before its first write, from `.github/CODEOWNERS`, `CODEOWNERS` and
 `docs/CODEOWNERS` in that order, and judges the first one GitHub finds, as GitHub does. A line owns
 a file when it is the last line whose pattern matches that file and it names an owner; a later line

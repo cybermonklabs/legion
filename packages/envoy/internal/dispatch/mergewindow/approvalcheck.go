@@ -42,8 +42,8 @@ func (c ApprovalCheck) CheckMode(required []string) bool {
 // Both blank is no approval check, review mode in every repository (ApprovalCheck{}). Otherwise
 // both are set, appID is a positive whole number no greater than math.MaxInt32, the most GitHub's
 // GraphQL Int holds (the reconcile's read filters check suites by it, CheckSuiteFilter.appId, and
-// GitHub refuses every read whose id is past that), name is not merge-window, and repos names a
-// repository; anything else is refused, saying which.
+// GitHub refuses every read whose id is past that), name is neither merge-window nor Legion merge
+// order, and repos names a repository; anything else is refused, saying which.
 func ParseApprovalCheck(name, appID string, repos []string) (ApprovalCheck, error) {
 	check, err := parseApprovalCheck(name, appID)
 	if err == nil && check.Name != "" && len(repos) == 0 {
@@ -78,7 +78,7 @@ func parseApprovalCheck(name, appID string) (ApprovalCheck, error) {
 		return ApprovalCheck{}, fmt.Errorf("the App id %q is not a positive whole number", appID)
 	case id > math.MaxInt32:
 		return ApprovalCheck{}, fmt.Errorf("the App id %q is above %d, the most GitHub's GraphQL Int holds", appID, math.MaxInt32)
-	case name == checknames.MergeWindowCheck:
+	case name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck:
 		return ApprovalCheck{}, fmt.Errorf("the approval check %q is the merge window's own check run", name)
 	}
 	return ApprovalCheck{Name: name, AppID: id}, nil

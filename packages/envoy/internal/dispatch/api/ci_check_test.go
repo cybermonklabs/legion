@@ -6,10 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 const (
@@ -36,23 +37,60 @@ func ciCheckRefusalOf(id, value, rule string) string {
 	return "check " + id + ` (ci_check "` + value + `"): ` + rule
 }
 
-const ciCheckSelfDependentRule = "ci_check names merge-bot or merge-window, which proves no check: its run waits on the decision it would gate"
+const ciCheckSelfDependentNamesText = "Dispatch verification, Legion verification, legion-verdict, Legion merge order, merge-window or merge-bot"
 
-var ciCheckSelfDependentBreaks = []struct {
-	ciCheck    string
-	markdown   string
-	attributes map[string]any
-}{
-	{
-		ciCheck:    checknames.MergeBotCheck,
-		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + checknames.MergeBotCheck + `"`,
-		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": checknames.MergeBotCheck},
-	},
-	{
-		ciCheck:    checknames.MergeWindowCheck,
-		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + checknames.MergeWindowCheck + `"`,
-		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": checknames.MergeWindowCheck},
-	},
+const ciCheckSelfPostedDescription = "a check that Dispatch's or Legion's own processes post (" + ciCheckSelfDependentNamesText + ")"
+const ciCheckSelfDependentRule = "ci_check names " + ciCheckSelfPostedDescription + ", which is no CI evidence of a check"
+
+var ciCheckSelfDependentNames = []string{
+	"merge-bot",
+	"merge-window",
+	"Dispatch verification",
+	"Legion verification",
+	"legion-verdict",
+	"Legion merge order",
+}
+
+func ciCheckSelfDependentMarkdown(name string) string {
+	return ciCheckOrdinary + ` ci_check="` + name + `"`
+}
+
+func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
+	t.Parallel()
+
+	requireNames := func(surface, description string) {
+		t.Helper()
+		if description == "" {
+			t.Errorf("%s has no description", surface)
+		} else if !strings.Contains(description, ciCheckSelfDependentNamesText) {
+			t.Errorf("%s description does not list %q", surface, ciCheckSelfDependentNamesText)
+		}
+	}
+	tools := make(map[string]string, len(toolspec.DispatchTools))
+	for _, tool := range toolspec.DispatchTools {
+		tools[tool.Name] = tool.Description
+	}
+	for _, name := range []string{"dispatch_issue", "dispatch_artifact", "dispatch_doc_edit", "dispatch_results", "dispatch_result"} {
+		requireNames(name, tools[name])
+	}
+
+	v1, _ := readOpenAPITreeOf(t, apiV1)
+	v2, _ := readOpenAPITreeOf(t, apiV2)
+	for _, route := range []struct {
+		document     any
+		path, method string
+	}{
+		{v1, "/api/v1/markdown/round-trip", "post"},
+		{v1, "/api/v1/issues/{key}/results", "get"},
+		{v1, "/api/v1/issues/{key}/results", "post"},
+		{v2, "/api/v2/markdown-round-trips", "post"},
+	} {
+		description, _ := openAPIAt(route.document.(map[string]any), "paths", route.path, route.method)["description"].(string)
+		requireNames(route.method+" "+route.path, description)
+		if strings.Contains(route.path, "markdown") && !strings.Contains(description, ciCheckSelfPostedDescription) {
+			t.Errorf("%s description must identify who posts the rejected checks: %q", route.path, ciCheckSelfPostedDescription)
+		}
+	}
 }
 
 var ciCheckBreaks = []struct {
@@ -98,9 +136,9 @@ func applyOp(t *testing.T, handler http.Handler, artifactID string, op map[strin
 // Each rule a check carrying ci_check keeps is refused on every route that writes a document, 400
 // INVALID_CI_CHECK naming the block and the rule, never INVALID_OP on the edit route: an issue
 // whose spec holds it, a new document, a replacement, an inserted block, a retype setting its
-// attributes and a rebuild from markdown. A ci_check naming merge-bot or merge-window is refused
-// the same way. Nothing of a refused write is stored, and a check that keeps every rule is written
-// and reads back with its ci_check.
+// attributes and a rebuild from markdown. The same refusal applies to a ci_check naming a check
+// Dispatch or Legion posts. Nothing of a refused write is stored; a check that keeps every rule
+// is written and reads back with its ci_check.
 func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
@@ -139,10 +177,11 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 			refusesEveryWrite(t, test.markdown, test.attributes, func(blockID string) string { return ciCheckRefusal(blockID, test.rule) })
 		})
 	}
-	for _, test := range ciCheckSelfDependentBreaks {
-		t.Run("a ci_check of "+test.ciCheck, func(t *testing.T) {
-			refusesEveryWrite(t, test.markdown, test.attributes, func(blockID string) string {
-				return ciCheckRefusalOf(blockID, test.ciCheck, ciCheckSelfDependentRule)
+	for _, name := range ciCheckSelfDependentNames {
+		t.Run("a ci_check of "+name, func(t *testing.T) {
+			attributes := map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": name}
+			refusesEveryWrite(t, ciCheckSelfDependentMarkdown(name), attributes, func(blockID string) string {
+				return ciCheckRefusalOf(blockID, name, ciCheckSelfDependentRule)
 			})
 		})
 	}
@@ -327,9 +366,9 @@ func ciCheckRefusalEvents(t *testing.T, handler http.Handler, issueKey string) [
 
 // A browser peer's write is never refused, so the room's settlement refuses it: each check block
 // the peer wrote with a ci_check that breaks a rule - a run, a when of after_merge, no negative
-// control, a result already recorded against it, and a ci_check naming merge-bot or merge-window -
-// reads back without its ci_check, and one block.invalid names the block, the rule and block_type
-// check. A check keeping every rule keeps its ci_check. A second settlement, after the peer edits
+// control, a result already recorded against it, or a ci_check naming a check Dispatch or Legion
+// posts - reads back without its ci_check, and one block.invalid names the block, the rule and
+// block_type check. A check keeping every rule keeps its ci_check. A second settlement, after the peer edits
 // elsewhere, repairs nothing again.
 func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 	t.Parallel()
@@ -347,9 +386,9 @@ func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 		written = append(written, ciCheckBlock(blockID, test.markdown))
 		want = append(want, ciCheckRefusalEvent{BlockID: blockID, Reason: test.rule, BlockType: "check"})
 	}
-	for index, test := range ciCheckSelfDependentBreaks {
-		blockID := "c" + string(rune('6'+index))
-		written = append(written, ciCheckBlock(blockID, test.markdown))
+	for index, name := range ciCheckSelfDependentNames {
+		blockID := "self-proof-" + strconv.Itoa(index+1)
+		written = append(written, ciCheckBlock(blockID, ciCheckSelfDependentMarkdown(name)))
 		want = append(want, ciCheckRefusalEvent{BlockID: blockID, Reason: ciCheckSelfDependentRule, BlockType: "check"})
 	}
 	written = append(written, ciCheckBlock("c5", ciCheckKept))
@@ -364,7 +403,8 @@ func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 			t.Fatalf("%s: block.invalid events = %+v, want %+v", stage, got, want)
 		}
 		read := readResults(t, handler, issue.Key)
-		for _, blockID := range []string{"c1", "c2", "c3", "c4", "c6", "c7"} {
+		for _, refusal := range want {
+			blockID := refusal.BlockID
 			if check := checkOf(t, read, blockID); check.CICheck != "" {
 				t.Fatalf("%s: %s reads %+v, want it without its ci_check", stage, blockID, check)
 			}

@@ -11,7 +11,7 @@ Dispatch refuses to start if the list has an invalid entry or `DISPATCH_NATS_DIS
 No project setting adds a repository.
 
 `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` gives repositories of that list a queue cap: comma-separated `owner/name=<cap>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each cap a whole number of at least 1, such as `example/repo=10`.
-The cap applies only while the recorded base-branch required checks include the exact name `merge-window`.
+The cap applies only while the recorded base-branch required checks include `merge-window` or `Legion merge order`.
 Otherwise the effective cap is 0: it holds no ready pull request and plans no tail removal, even above the configured cap.
 Conflict, delivery-rank and unread-fact holds still apply.
 Changing that requirement takes effect at the next evaluation of the recorded rules, without a cap-setting change.
@@ -23,7 +23,7 @@ The value is read at boot, so a new value takes effect at the evaluator's first 
 Both are set or neither; unset, approval is a standing approving review in every repository.
 A repository of `DISPATCH_MERGE_WINDOW_REPOS` whose rules require a check of that name is in check mode (`mergewindow.Ready`), and every other one stays in review mode.
 A repository's cutover is the step at which its rules require the check, and nothing in Dispatch changes for it: the window reads the rules at each evaluation.
-Dispatch refuses to start with one set without the other, an App id that is not a positive whole number or is above 2147483647, the most GitHub's GraphQL `Int` holds, the name `merge-window`, or either one set while `DISPATCH_MERGE_WINDOW_REPOS` names no repository, naming the settings.
+Dispatch refuses to start with one set without the other, an App id that is not a positive whole number or is above 2147483647, the most GitHub's GraphQL `Int` holds, either name of the window's own check (`merge-window` or `Legion merge order`), or either one set while `DISPATCH_MERGE_WINDOW_REPOS` names no repository.
 Set both, and run a Dispatch release that reads the check, before any repository's rules require it.
 From the first complete pass after the restart that reads the settings, each pull request the reconcile reads holds a read of the check, or the check marked unread where GitHub's answer is no read of it, in review mode too.
 The complete pass lists every open pull request but reads only those with an approving review at any commit or with reviews past the list's first page, and those Dispatch holds approved, queued or with their reviews unread (`readOpen`, `readRetained`), unless the repository's merge bot mode is not `off`.
@@ -474,24 +474,30 @@ A review GitHub dismissed counts for nothing, and a writer's request for changes
 A code owner's approval counts for that owner's paths, those of the files the current head changes, so a path of another owner that a later commit adds needs that owner's approval.
 The pull request's own standing review does not depend on the conflict worker.
 
-With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
+With such an approval, the pull request is ready only once every required check has passed
+at its current head. A run concluded `success`, `neutral`, or `skipped` passes the window's
+check. A commit status in state `success` may pass an ordinary, unpinned check.
 A check pinned by the rules (`required_check_apps`) needs a passing run from every App they name.
 A same-name commit status or a run from any other App does not count.
 The window reads the newest run of each name per App from the CI record and from the settlement's [`check_runs_by_app`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/README.md#ci-check-settlement).
 It judges each run by its own conclusion.
-When no rule pins the check, the newest run from each App and each same-name commit status must pass.
+When no rule pins an ordinary check, the newest run from each App and each same-name commit
+status must pass. The window ignores commit statuses for the six [reserved check names](/legion/dispatch/merge-bot/).
 An older run from another App that failed still fails an unpinned check beside a newer run that passed.
 Each required check's own result counts, not the end of all the head's checks, so a check the repository does not require holds nothing back, also while it runs.
 A required check that failed, is still running, is left unread by a gap of the record, or has no run from a required App leaves the pull request not ready.
 The verdict names the check and how it stands.
 The window's own check runs do not hold readiness, nor does the bot's own `merge-bot`: a run of App 5341240, or a `merge-bot` that no rule pins to an App, as [`requiredChecksRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/ready.go) defines.
 A `merge-bot` that the rules take from another App holds readiness as any pinned check does, and the decision journal records its concluded runs.
+When GitHub requires `Dispatch verification`, the window waits for its passing result at the head.
+It cannot prove a Verification document check.
 No view of the current head's checks, or a failed read of its CI record, leaves readiness unread, and a view of an older head says nothing of the current one.
 A pull request in the merge queue stays ready by its place there, whatever its checks say.
 
 In a repository in check mode, approval is only a run of the approval check by its App at the current head, concluded `success`, and the line's basis says `approval check <name> passed at <sha7>`.
 An approving review alone, a run of the same name by another App and a run at an older head supply no approval, and no approval check counts across a merge of the base: the check's writer posts the check at the resulting head.
 A run still in progress, one that concluded otherwise, or none at the head leaves the pull request not ready, and the verdict names the check and how it stands; an approval check that was not read leaves readiness unread.
+Other required checks count as in review mode.
 The window reads the configured approval App directly from GitHub.
 It judges other pins for that check name from its view of the CI record.
 A pull request in the merge queue stays ready by its place there in both modes.
@@ -577,7 +583,7 @@ The stack only enters or lends rank in readings that establish it.
 Only a selected in-repository branch defines each lower layer.
 Members of a valid stack do not hold one another.
 
-A configured queue cap adds one more rule, after every other one, only while the base branch requires `merge-window`.
+A configured queue cap adds one more rule, after every other one, only while the base branch requires `merge-window` or `Legion merge order`.
 A pull request that every other rule frees takes a place in the merge queue, and the queue has as many places as its cap leaves beside the entries its last read found: every entry counts, one a client put in against a held verdict and one GitHub names no pull request for included.
 Some places are taken first, since the cap cannot hold their checks: a pull request whose queue place waits for a read after a move of it, and that the recorded queue does not name, is on its way in and may already be in the queue, so it keeps its verdict and takes a place, as does each pull request every other rule frees at its head; and a pull request at the head of a queued one takes a place.
 Each of them is logged by its head's verdict: where another pull request at that head is held or not judged, the head's check is a failure, and the log says so.
@@ -762,7 +768,7 @@ Each line of one post carries its `head`, `create`, `conclusion`, `title` and `g
 A post the check-write limits refuse logs `dispatch: merge window: check-write budget refused`, with `retry_at`, the moment the limits next allow an attempt, and `minute_attempts` and `hour_attempts`, the installation's attempts of the last minute and of the last hour that the reservation read found.
 Each pass of the evaluator logs one line for each repository it judges (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It counts the installation lookups, the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
-It also carries the queue's length (`queue_entries`), its effective cap (`queue_cap`, 0 when no cap is configured or the recorded base-branch required checks omit the exact name `merge-window`), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`), each pull request every other rule frees, in this order: first those whose place the cap cannot hold, one on its way into the queue and one at the head of a pull request queued or on its way in, each by its head's verdict; then those the cap frees, in the order it gives them places while places are short and in the order of the heads otherwise; then those that wait, for a place or for a layer below them; and last those whose rank was not read, or, with the queue not read, every other one, not judged; each as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why, a wait for a layer below it starting `waits for #<lower>, a layer below it, to enter first` and naming no queue cap; a pull request at a head kept as published is not in it.
+It also carries the queue's length (`queue_entries`), its effective cap (`queue_cap`, 0 when no cap is configured or the recorded base-branch required checks include neither `merge-window` nor `Legion merge order`), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`), each pull request every other rule frees, in this order: first those whose place the cap cannot hold, one on its way into the queue and one at the head of a pull request queued or on its way in, each by its head's verdict; then those the cap frees, in the order it gives them places while places are short and in the order of the heads otherwise; then those that wait, for a place or for a layer below them; and last those whose rank was not read, or, with the queue not read, every other one, not judged; each as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why, a wait for a layer below it starting `waits for #<lower>, a layer below it, to enter first` and naming no queue cap; a pull request at a head kept as published is not in it.
 Its `queue_stays_kept` and `queue_stays_withheld` count the heads a queue stay or the cap's keep kept as published, and those left with no run because none was published there.
 Its `ask_by` is the deadline every conflicts request of the pass carries, in UTC as RFC 3339 with nanoseconds, `0001-01-01T00:00:00Z` where it asked nothing; the conflict worker logs `merge window: answered conflict questions` for each request with its `deadline` in the same form, so the two match as text and each request reads against its own pass.
 Every GitHub call of the window made with an installation token, of the reconcile and of the evaluator, the reads that confirm the conflict worker's token mints included, is counted in the [GitHub rate reading](/legion/dispatch/running-dispatch/#github-rate-reading) under the caller `merge_window` ([`mergewindow.GitHubCaller`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/model.go)); a mint itself runs under the App's JWT, which no count holds.
@@ -777,7 +783,7 @@ The ordinary Dispatch client continues to mint only read tokens.
 The production App needs Checks write and, for merge-group deliveries, Merge queues read and the `merge_group` event.
 The deployment and GitHub ruleset stay unchanged until those changes are approved for the App and installations that will run the window.
 GitHub holds each merge-group commit to every required check for 180 minutes (the ruleset's `check_response_timeout_minutes`), so once the check is required a Dispatch down that long fails every merge group; a merge group's success needs no read and no worker.
-Until a ruleset requires `merge-window`, GitHub shows the check on approved pull requests but does not block a merge on its result.
+Until a ruleset requires the window's check, `merge-window` or `Legion merge order`, GitHub shows the check on approved pull requests but does not block a merge on its result.
 In this shadow mode, a Legion merger still waits before adding a pull request to the merge queue if the window holds it.
 
 ### The named check publisher
@@ -820,7 +826,7 @@ The token-mint backoff stays in the publisher's process, rather than in the wind
 ### The one removal of a queue's tail
 
 When a cap first applies to a repository, the entries behind every merge group GitHub is building leave the queue once, from the tail, and wait outside it by rank; after that removal, a queued entry lands.
-The cap applies only while the recorded base-branch required checks include the exact name `merge-window`; otherwise the tail command and API plan no removal.
+The cap applies only while the recorded base-branch required checks include `merge-window` or `Legion merge order`; otherwise the tail command and API plan no removal.
 `envoy-dispatch merge-window-tail <owner/name>` prints the plan for a configured repository at that effective cap, from one read-only transaction over the database `DATABASE_URL` names.
 It prints when GitHub and the queue were read, the plan time, queue length and cap, building entries front first and removals tail first, with each entry's place, pull request, state and head (`mergewindow.TailRemovals`).
 An entry is being built in each of GitHub's states but `QUEUED`: `AWAITING_CHECKS`, `MERGEABLE`, `LOCKED`, `UNMERGEABLE` (taken as built, the safe side) and a state the window does not know; the queue read records each entry's state and place (`MergeQueueEntry.state` and `position`).

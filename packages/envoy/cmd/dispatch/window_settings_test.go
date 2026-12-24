@@ -207,6 +207,29 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 	}
 }
 
+func TestVerificationRepositoriesSetting(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{
+		"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+		"DISPATCH_VERIFICATION_REPOS":      "Acme/Widgets=WIDG",
+	}
+	boot, err := resolveBootConfig(bootEnvironment(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if project, ok := boot.VerificationRepos.Project("ACME/widgets"); !ok || project != "WIDG" {
+		t.Fatalf("verification project for acme/widgets = %q, %t; want WIDG, true", project, ok)
+	}
+
+	env["DISPATCH_VERIFICATION_REPOS"] = "acme/other=OTHER"
+	_, err = resolveBootConfig(bootEnvironment(env))
+	const want = `DISPATCH_VERIFICATION_REPOS: entry "acme/other=OTHER": repository "acme/other" is not in DISPATCH_MERGE_WINDOW_REPOS`
+	if err == nil || err.Error() != want {
+		t.Fatalf("resolveBootConfig error = %v, want %q", err, want)
+	}
+}
+
 func TestMergeWindowRepositoryRule(t *testing.T) {
 	t.Parallel()
 	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {

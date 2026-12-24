@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The Dispatch document and results tool descriptions and OpenAPI descriptions list the six
+  Dispatch and Legion check names that cannot serve as CI proof in a Verification document. The
+  merge queue tail description lists both window check names that keep a configured cap in effect.
+time: 2026-12-21T07:06:53.251602727Z
+custom:
+    Issue: pr11410

@@ -379,7 +379,7 @@ input, leaves the input incomplete, and runs again after the pass backoff. The v
 verdict rules (`verdictRules`) counts the write, so the release that adds it judges each repository
 once and stores its lending, whatever the repository's input.
 
-A configured queue cap orders pull requests only while the base branch requires `merge-window`.
+A configured queue cap orders pull requests only while the base branch requires `merge-window` or `Legion merge order`.
 The pull requests ready for priority take places first: highest delivery rank, then highest own issue rank.
 At equal rank, the earlier [recorded readiness time](/legion/dispatch/server/merge-window/#the-merge-window-check-run) goes first, with an unknown time last.
 The lower pull request number breaks a tie.
