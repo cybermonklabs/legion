@@ -192,6 +192,7 @@ bun_test(
     bun_args = ["e2e/main-bundle.test.ts"],
     data = _LANE_DATA,
     script = "test:harness",
+    tools = ["tar"],
 )
 
 _PREVIEW_LINKS_SEED_TESTS = [
@@ -209,6 +210,7 @@ bun_test(
     bun_args = _PREVIEW_LINKS_SEED_TESTS,
     data = _LANE_DATA + ["//packages/envoy/internal/dispatch/refs:reads_dispatch"],
     script = "test:harness",
+    tools = ["tar"],
 )
 
 bun_test(
@@ -218,6 +220,7 @@ bun_test(
     bun_args = ["e2e/referenced-by-reading.test.ts"],
     data = _LANE_DATA + ["//packages/envoy/internal/dispatch/refs:reads_dispatch"],
     script = "test:harness",
+    tools = ["tar"],
 )
 
 _TYPECHECK_DATA = _LANE_DATA + glob([
