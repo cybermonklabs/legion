@@ -19,12 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// checkRunEffect is the check_run handler's claim of a message in applied_deliveries.
 const checkRunEffect = "ci_check_run"
 
 func init() { Register(CheckRunHandler()) }
 
-// CheckRunHandler is the handler of check_run messages, version 1, effect ci_check_run: a GitHub
+// CheckRunHandler is the handler of check_run messages, version 2, effect ci_check_run: a GitHub
 // delivery of a check run, a marker standing for one whose body the lane left out, or a repair or
 // backfill answer of one run. It keeps one ci_check_runs row a run, keyed by GitHub's check-run id
 // (plan D3, D4, D6, D7, D8):
@@ -43,6 +42,11 @@ func init() { Register(CheckRunHandler()) }
 //   - Every message writes the run's facts: first_stored_at on insert, last_message_at, a GitHub
 //     delivery's first and last delivery times, and a repair answer's read time, status and phase.
 //     GitHub's 404 or 410 to the run's own read marks it gone; a delivery or a 200 answer clears it.
+//   - A read answer with no body (a failed read, or one past the hub's payload) about a run the
+//     record lacks leaves a stub row of its read facts, so the repair waits before it reads the run
+//     again; a delivery, a marker or an answer with a body replaces a stub whole, with no order
+//     against it. A suite's runs listing writes the attempt it listed (listed_attempt), which
+//     places the run in that attempt for the suite's count.
 //
 // The row's stream position (stream_epoch, stream_seq) is where the run's state was last observed:
 // the newest delivery that gave or confirmed it (a replay keeps the parked message's own position,
@@ -50,16 +54,13 @@ func init() { Register(CheckRunHandler()) }
 // body_omitted, never before the marker's. delivery is the claim of the message that set it. The
 // read point (read_boundary, read_boundary_epoch, read_boundary_at) is the newest read answer that
 // took the state or found it equal.
+//
+// Version 2 adds the stub rows and the listing's attempt, which it derives from no stored row: the
+// repair reads the rows stored before it through ci_repair_needs as they stand.
 func CheckRunHandler() Handler {
-	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 1, Apply: applyCheckRun, Lock: lockCheckRuns}
+	return Handler{Kind: contracts.GithubCheckRun, Effect: checkRunEffect, Version: 2, Apply: applyCheckRun, Lock: lockCheckRuns}
 }
 
-// lockCheckRuns locks, for update, the held row of each check run msgs name, in check_run_id order
-// (plan W2-E1 Step 3), so two batches that share runs the record holds take those locks in one
-// order and do not deadlock on them; each message's apply then reads its row under the lock it
-// holds. A run neither batch's record holds yet has no row to lock: two batches that insert it can
-// still meet at its unique key, where Postgres ends one with a deadlock error the intake retries.
-// A message the handler cannot read names no run here, and its apply parks it.
 func lockCheckRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	ids := make([]int64, 0, len(msgs))
 	for _, msg := range msgs {
@@ -82,14 +83,11 @@ func lockCheckRunRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
 		order by check_run_id for update`, ids)
 }
 
-// applyCheckRun applies msg to the run it names in tx. A message it cannot read is ErrPoison.
 func applyCheckRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 	in, err := incomingOf(msg)
 	if err != nil {
 		return Applied{}, fmt.Errorf("%w: %s %d: %w", ErrPoison, msg.Subject, msg.StreamSeq, err)
 	}
-	// A row inserted between the read for update and the write (no row held then) leaves the write
-	// unapplied; the second pass reads that row and orders the message against it.
 	for range 2 {
 		held, found, err := lockRun(ctx, tx, in.id)
 		if err != nil {
@@ -108,13 +106,13 @@ func applyCheckRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 			return Applied{}, fmt.Errorf("cievents: store check run %d: %w", in.id, err)
 		}
 		if tag.RowsAffected() == 1 {
+			applied.evidenceChanged = !applied.Changed
 			return applied, nil
 		}
 	}
 	return Applied{}, fmt.Errorf("cievents: check run %d was inserted under its apply twice", in.id)
 }
 
-// runState is GitHub's fields of a run, every one of which check_run owns (plan D4).
 type runState struct {
 	Name          string
 	AppID         int64
@@ -129,39 +127,37 @@ type runState struct {
 	OutputSummary string
 }
 
-// runRow is a ci_check_runs row.
 type runRow struct {
 	ID, RepositoryID int64
 	Repo, HeadSHA    string
 	runState
+	rowFacts
 	Unresolved                      bool
 	UnresolvedAt                    *time.Time
 	BodyOmitted, Gone               bool
-	FirstStoredAt                   time.Time
-	FirstDeliveryAt, LastDeliveryAt *time.Time
-	LastMessageAt                   time.Time
-	ReadAt                          *time.Time
-	ReadStatus                      *int32
-	ReadPhase                       *string
 	ReadBoundary, ReadBoundaryEpoch *int64
 	ReadBoundaryAt                  *time.Time
-	StreamSeq, StreamEpoch          int64
-	Delivery                        string
+	Stub                            bool
+	ListedAttempt                   *int16
+	SuiteCreatedAt                  *time.Time
 }
 
-// runColumns are ci_check_runs's columns in runRow's order (scan, values).
 const runColumns = `check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id, status,
 	conclusion, started_at, completed_at, html_url, output_title, output_summary,
 	unresolved, unresolved_at, body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at,
 	last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at,
-	stream_seq, stream_epoch, delivery`
+	stream_seq, stream_epoch, delivery, stub, listed_attempt, check_suite_created_at`
 
-// upsertRun writes a row whole. Its last argument says whether the apply read the row it computed
-// from, for update: only then does a held row take the write, so a row another transaction inserted
-// after the read is never overwritten by a state computed without it.
+const runSelect = `check_run_id, coalesce(repository_id, 0), repo, head_sha, coalesce(name, ''), coalesce(app_id, 0),
+	coalesce(app_slug, ''), coalesce(check_suite_id, 0), coalesce(status, ''), conclusion, started_at, completed_at,
+	coalesce(html_url, ''), output_title, output_summary, unresolved, unresolved_at,
+	body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at, read_status,
+	read_phase, read_boundary, read_boundary_epoch, read_boundary_at, stream_seq, stream_epoch, delivery, stub,
+	listed_attempt, check_suite_created_at`
+
 const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+		$22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35)
 	on conflict (check_run_id) do update set repository_id = excluded.repository_id, repo = excluded.repo,
 		head_sha = excluded.head_sha, name = excluded.name, app_id = excluded.app_id, app_slug = excluded.app_slug,
 		check_suite_id = excluded.check_suite_id, status = excluded.status, conclusion = excluded.conclusion,
@@ -173,29 +169,38 @@ const upsertRun = `insert into ci_check_runs (` + runColumns + `)
 		last_message_at = excluded.last_message_at, read_at = excluded.read_at, read_status = excluded.read_status,
 		read_phase = excluded.read_phase, read_boundary = excluded.read_boundary,
 		read_boundary_epoch = excluded.read_boundary_epoch, read_boundary_at = excluded.read_boundary_at,
-		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery
-	where $33::boolean`
+		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery,
+		stub = excluded.stub, listed_attempt = excluded.listed_attempt,
+		check_suite_created_at = excluded.check_suite_created_at
+	where $36::boolean`
 
 func (r *runRow) scanTargets() []any {
 	return []any{&r.ID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.Name, &r.AppID, &r.AppSlug, &r.CheckSuiteID,
 		&r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle, &r.OutputSummary,
 		&r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt, &r.FirstDeliveryAt,
 		&r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase, &r.ReadBoundary,
-		&r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery}
+		&r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.ListedAttempt,
+		&r.SuiteCreatedAt}
 }
 
 func (r *runRow) values() []any {
-	return []any{r.ID, r.RepositoryID, r.Repo, r.HeadSHA, r.Name, r.AppID, r.AppSlug, r.CheckSuiteID,
+	values := []any{r.ID, r.RepositoryID, r.Repo, r.HeadSHA, r.Name, r.AppID, r.AppSlug, r.CheckSuiteID,
 		r.Status, r.Conclusion, r.StartedAt, r.CompletedAt, r.HTMLURL, r.OutputTitle, r.OutputSummary,
 		r.Unresolved, r.UnresolvedAt, r.BodyOmitted, r.Gone, r.FirstStoredAt, r.FirstDeliveryAt,
 		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.ReadBoundary,
-		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery}
+		r.ReadBoundaryEpoch, r.ReadBoundaryAt, r.StreamSeq, r.StreamEpoch, r.Delivery, r.Stub, r.ListedAttempt,
+		r.SuiteCreatedAt}
+	if r.Stub {
+		for _, i := range []int{1, 4, 5, 6, 7, 8, 12} {
+			values[i] = nil
+		}
+	}
+	return values
 }
 
-// lockRun reads run id's row for update, and whether the record holds one.
 func lockRun(ctx context.Context, tx pgx.Tx, id int64) (runRow, bool, error) {
 	var r runRow
-	err := tx.QueryRow(ctx, `select `+runColumns+` from ci_check_runs where check_run_id = $1 for update`, id).Scan(r.scanTargets()...)
+	err := tx.QueryRow(ctx, `select `+runSelect+` from ci_check_runs where check_run_id = $1 for update`, id).Scan(r.scanTargets()...)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return runRow{}, false, nil
@@ -205,7 +210,6 @@ func lockRun(ctx context.Context, tx pgx.Tx, id int64) (runRow, bool, error) {
 	return r, true, nil
 }
 
-// checkRun is the row as cievidence orders it and the reader serves it.
 func (r *runRow) checkRun() cievidence.CheckRun {
 	run := cievidence.CheckRun{
 		ID: r.ID, AppID: r.AppID, AppSlug: r.AppSlug, Name: r.Name, Status: cievidence.RunStatus(r.Status),
@@ -223,13 +227,12 @@ func (r *runRow) checkRun() cievidence.CheckRun {
 	return run
 }
 
-// served is what a reader serves of the row, as a value two rows compare by: the run's state, its
-// times as instants, and the record's marks of it.
 type served struct {
 	name, appSlug, status, conclusion, url, title, summary string
 	appID, suiteID                                         int64
 	startedAt, completedAt                                 int64
 	unresolved, bodyOmitted, gone                          bool
+	listed                                                 int16
 }
 
 func (r *runRow) served() served {
@@ -237,39 +240,34 @@ func (r *runRow) served() served {
 		name: r.Name, appSlug: r.AppSlug, status: r.Status, conclusion: r.Conclusion, url: r.HTMLURL,
 		title: r.OutputTitle, summary: r.OutputSummary,
 		appID: r.AppID, suiteID: r.CheckSuiteID, startedAt: instant(r.StartedAt), completedAt: instant(r.CompletedAt),
-		unresolved: r.Unresolved, bodyOmitted: r.BodyOmitted, gone: r.Gone,
+		unresolved: r.Unresolved, bodyOmitted: r.BodyOmitted, gone: r.Gone, listed: listedOf(r.ListedAttempt),
 	}
 }
 
-// incoming is one check_run message as the handler applies it.
-type incoming struct {
-	id     int64
-	repo   string // owner/repo, as the message spells it
-	repoID int64  // 0 where the message names none (a marker, a repair answer)
-	sha    string
-
-	marker   bool   // a marker of a delivery whose body the lane left out
-	delivery bool   // a GitHub delivery (or its marker, or its replay)
-	fields   object // the run's members, nil where the message carries no state of it
-
-	read       *cievidence.ReadPoint // a repair answer's read, nil for a delivery
-	readAt     time.Time
-	readStatus int32
-	readPhase  string
-
-	epoch       int64
-	seq         int64
-	publishedAt time.Time
-	claim       string
+func listedOf(listed *int16) int16 {
+	if listed == nil {
+		return 0
+	}
+	return *listed
 }
 
-// incomingOf reads msg: a repair answer of one run, a marker, or a GitHub delivery.
+type incoming struct {
+	laneFacts
+	id     int64
+	repo   string
+	repoID int64
+	sha    string
+
+	marker bool
+	fields object
+	listed int16
+}
+
 func incomingOf(msg Message) (incoming, error) {
-	in := incoming{epoch: msg.StreamEpoch, seq: int64(msg.StreamSeq), publishedAt: msg.PublishedAt.UTC(), claim: clean(msg.ID)}
+	in := incoming{laneFacts: laneFactsOf(msg)}
 	if r := msg.Repair; r != nil {
 		return in.ofRepair(r)
 	}
-	in.delivery = true
 	var top object
 	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
 		return incoming{}, fmt.Errorf("decode the payload: %w", err)
@@ -300,7 +298,6 @@ func incomingOf(msg Message) (incoming, error) {
 	return in.withRun(checkRun, 0)
 }
 
-// ofRepair reads a repair or backfill answer of one run.
 func (in incoming) ofRepair(r *contracts.CIRepair) (incoming, error) {
 	if !r.IsRead() {
 		return incoming{}, errors.New("a replay reaches its handler as the delivery it stands for, never as a repair message")
@@ -309,8 +306,6 @@ func (in incoming) ofRepair(r *contracts.CIRepair) (incoming, error) {
 		return incoming{}, fmt.Errorf("the answer names %s %d, no check run", r.Kind, r.ObjectID)
 	}
 	in.id, in.repo, in.sha = r.ObjectID, clean(r.Repo), clean(r.HeadSHA)
-	in.read = &cievidence.ReadPoint{Boundary: r.Boundary, BoundaryEpoch: r.BoundaryEpoch, ReadAt: r.ReadAt.UTC()}
-	in.readAt, in.readStatus, in.readPhase = r.ReadAt.UTC(), int32(r.Status), clean(r.Phase)
 	if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 		return in, nil
 	}
@@ -318,10 +313,12 @@ func (in incoming) ofRepair(r *contracts.CIRepair) (incoming, error) {
 	if err := json.Unmarshal(r.Body, &body); err != nil {
 		return incoming{}, fmt.Errorf("decode GitHub's answer: %w", err)
 	}
+	if r.Attempt > 0 && r.Attempt <= math.MaxInt16 {
+		in.listed = int16(r.Attempt)
+	}
 	return in.withRun(body, r.ObjectID)
 }
 
-// ofMarker reads a marker envelope's payload (contracts.GithubCIMarker).
 func (in incoming) ofMarker(payload string) (incoming, error) {
 	var marker contracts.GithubCIMarker
 	if err := json.Unmarshal([]byte(payload), &marker); err != nil {
@@ -335,9 +332,6 @@ func (in incoming) ofMarker(payload string) (incoming, error) {
 	return in, nil
 }
 
-// withRun takes the run's id and head from checkRun, a check run object as GitHub's delivery and
-// REST answer carry it, and keeps its members as the message's state. A repair answer's object
-// must be of the run the answer names (want, 0 for none).
 func (in incoming) withRun(checkRun object, want int64) (incoming, error) {
 	if err := checkRun.number("id", &in.id); err != nil {
 		return incoming{}, err
@@ -353,17 +347,17 @@ func (in incoming) withRun(checkRun object, want int64) (incoming, error) {
 	return in, nil
 }
 
-// onto is the row the message leaves of held (found false: no row), and whether a reader's view
-// of the run changed; nil where the message has nothing to store on a run the record lacks (a
-// read answer with no body: W2-E4's stub rows record those).
 func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
-	if !found && in.fields == nil && !in.marker {
-		return nil, false
-	}
 	next := held
 	if !found {
-		next = runRow{ID: in.id, RepositoryID: in.repoID, Repo: in.repo, HeadSHA: in.sha, FirstStoredAt: in.publishedAt,
-			LastMessageAt: in.publishedAt}
+		next = runRow{ID: in.id, RepositoryID: in.repoID, Repo: in.repo, HeadSHA: in.sha, rowFacts: in.newRowFacts()}
+		if in.fields == nil && !in.marker {
+			next.Stub = true
+			in.observe(&next.rowFacts, true)
+		}
+	}
+	if in.fields != nil || in.marker {
+		next.Stub = false
 	}
 	if next.RepositoryID == 0 {
 		next.RepositoryID = in.repoID
@@ -371,44 +365,31 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 	if next.HeadSHA == "" {
 		next.HeadSHA = in.sha
 	}
-	next.LastMessageAt = latest(next.LastMessageAt, in.publishedAt)
-	if in.delivery {
-		next.FirstDeliveryAt = earliestOf(next.FirstDeliveryAt, in.publishedAt)
-		next.LastDeliveryAt = latestOf(next.LastDeliveryAt, in.publishedAt)
-		next.Gone = false
+	if in.listed > 0 && (next.ListedAttempt == nil || *next.ListedAttempt < in.listed) {
+		next.ListedAttempt = new(in.listed)
 	}
-	if in.read != nil && (next.ReadAt == nil || !in.readAt.Before(*next.ReadAt)) {
-		next.ReadAt, next.ReadStatus, next.ReadPhase = &in.readAt, &in.readStatus, nullText(in.readPhase)
-		switch {
-		case in.readStatus == 200:
-			next.Gone = false
-		case (in.readStatus == 404 || in.readStatus == 410) && in.readPhase != contracts.RepairPhaseToken:
-			next.Gone = true
-		}
+	if gone, keep := in.note(&next.rowFacts); !keep {
+		next.Gone = gone
 	}
-	if in.read != nil && in.fields != nil && next.BodyOmitted &&
-		positionAtOrBefore(held.StreamEpoch, held.StreamSeq, in.read.BoundaryEpoch, int64(in.read.Boundary)) {
+	if in.fields != nil && next.BodyOmitted && in.readsAfterMarker(held.rowFacts) {
 		next.BodyOmitted = false
 	}
 
 	switch {
 	case in.marker:
 		next.BodyOmitted = true
-		in.observe(&next, !found)
+		in.observe(&next.rowFacts, !found)
 	case in.fields != nil:
 		state := merge(held.runState, in.fields)
 		if !found || held.Status == "" {
-			// A row that knows no state of the run (a marker's) takes the message's whole.
 			in.takeState(&next, state)
 			break
 		}
-		incomingRun := (&runRow{ID: in.id, runState: state, StreamSeq: in.seq, StreamEpoch: in.epoch}).checkRun()
+		incomingRun := (&runRow{ID: in.id, runState: state, rowFacts: rowFacts{StreamSeq: in.seq, StreamEpoch: in.epoch}}).checkRun()
 		incomingRun.Read = in.read
 		order := cievidence.CompareRun(held.checkRun(), incomingRun)
 		if order == cievidence.Newer && in.read != nil && held.ReadBoundary != nil && !held.Unresolved &&
 			held.Status == string(cievidence.RunCompleted) && in.readBeganBefore(held) {
-			// A read newer than the one the state was read by still settles nothing a delivery
-			// published after it began holds (D19): it differs from that delivery.
 			order = cievidence.Unresolved
 		}
 		switch order {
@@ -416,28 +397,24 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 			in.takeState(&next, state)
 		case cievidence.Equal:
 			if in.read != nil {
-				// A read answer of the same observation records its read (the facts above) and its
-				// read point, and leaves the state, the position and the claim.
 				in.notePoint(&next)
 			} else {
-				// A delivery of the same observation takes its position, not its state: a read
-				// settles the run only once it began after the state was last observed.
-				in.observe(&next, false)
+				in.observe(&next.rowFacts, false)
 			}
 		case cievidence.Unresolved:
 			next.Unresolved, next.UnresolvedAt = true, &in.publishedAt
 			if in.read == nil {
-				// A read settles the run only once it began after every differing completion.
-				in.observe(&next, false)
+				in.observe(&next.rowFacts, false)
 			}
 		}
+	}
+	if created := suiteCreatedAt(in.fields); created != nil {
+		next.SuiteCreatedAt = created
 	}
 	changed := !found || next.served() != held.served()
 	return &next, changed
 }
 
-// takeState gives next the message's state and, for a read answer, its read point; it observes the
-// state at the message (observe), and a run whose state is taken is settled.
 func (in incoming) takeState(next *runRow, state runState) {
 	next.runState = state
 	next.Unresolved, next.UnresolvedAt = false, nil
@@ -445,50 +422,24 @@ func (in incoming) takeState(next *runRow, state runState) {
 	if in.read != nil {
 		in.setPoint(next)
 	}
-	// While the run is body_omitted, its position stays at or after the marker's.
-	in.observe(next, !next.BodyOmitted)
+	in.observe(&next.rowFacts, !next.BodyOmitted)
 }
 
-// observed is the stream position at which the message observed the run: a delivery's own, or a
-// read answer's boundary, the stream's position when the read began (D19).
-func (in incoming) observed() (epoch, seq int64) {
-	if in.read != nil {
-		return in.read.BoundaryEpoch, int64(in.read.Boundary)
-	}
-	return in.epoch, in.seq
-}
-
-// observe moves next's stream position, and its claim with it, to where the message observed the
-// run: always where back is true, else only where that is later than the position held.
-func (in incoming) observe(next *runRow, back bool) {
-	epoch, seq := in.observed()
-	if back || positionAfter(epoch, seq, next.StreamEpoch, next.StreamSeq) {
-		next.StreamEpoch, next.StreamSeq, next.Delivery = epoch, seq, in.claim
-	}
-}
-
-// readBeganBefore reports whether the read answer's read began before held's state was last
-// observed: its boundary before held's position.
 func (in incoming) readBeganBefore(held runRow) bool {
 	return positionAfter(held.StreamEpoch, held.StreamSeq, in.read.BoundaryEpoch, int64(in.read.Boundary))
 }
 
-// setPoint makes the read answer next's read point: its boundary pair and its read time.
 func (in incoming) setPoint(next *runRow) {
 	boundary, epoch, readAt := int64(in.read.Boundary), in.read.BoundaryEpoch, in.readAt
 	next.ReadBoundary, next.ReadBoundaryEpoch, next.ReadBoundaryAt = &boundary, &epoch, &readAt
 }
 
-// notePoint makes the read answer next's read point where next holds none or one read earlier.
 func (in incoming) notePoint(next *runRow) {
 	if next.ReadBoundary == nil || next.ReadBoundaryAt == nil || in.readAt.After(*next.ReadBoundaryAt) {
 		in.setPoint(next)
 	}
 }
 
-// merge is held with the members fields carries: a member's value replaces it, an explicit null
-// clears it, and a member fields does not carry leaves it (plan D4). The output's title and
-// summary are cut together after the merge.
 func merge(held runState, fields object) runState {
 	s := held
 	_ = fields.text("name", &s.Name)
@@ -522,13 +473,20 @@ func merge(held runState, fields object) runState {
 	return s
 }
 
-// object is a JSON object's members, undecoded.
+func suiteCreatedAt(fields object) *time.Time {
+	suite, present, _ := fields.object("check_suite")
+	if !present || suite == nil {
+		return nil
+	}
+	var created *time.Time
+	_ = suite.time("created_at", &created)
+	return created
+}
+
 type object map[string]json.RawMessage
 
 func isNull(raw json.RawMessage) bool { return string(raw) == "null" }
 
-// text sets into to member key's string, cleaned (clean), or to "" where it is null; a member o
-// does not carry, or one that is no string, leaves into.
 func (o object) text(key string, into *string) error {
 	raw, ok := o[key]
 	if !ok {
@@ -546,7 +504,6 @@ func (o object) text(key string, into *string) error {
 	return nil
 }
 
-// number sets into to member key's integer, or to 0 where it is null.
 func (o object) number(key string, into *int64) error {
 	raw, ok := o[key]
 	if !ok {
@@ -564,7 +521,6 @@ func (o object) number(key string, into *int64) error {
 	return nil
 }
 
-// time sets into to member key's time, or to nil where it is null.
 func (o object) time(key string, into **time.Time) error {
 	raw, ok := o[key]
 	if !ok {
@@ -583,7 +539,6 @@ func (o object) time(key string, into **time.Time) error {
 	return nil
 }
 
-// object is member key's object (nil where it is null), and whether o carries the member.
 func (o object) object(key string) (object, bool, error) {
 	raw, ok := o[key]
 	if !ok {
@@ -599,13 +554,10 @@ func (o object) object(key string) (object, bool, error) {
 	return member, true, nil
 }
 
-// positionAfter reports whether the stream position (aEpoch, aSeq) is after (bEpoch, bSeq),
-// epoch first.
 func positionAfter(aEpoch, aSeq, bEpoch, bSeq int64) bool {
 	return aEpoch > bEpoch || aEpoch == bEpoch && aSeq > bSeq
 }
 
-// positionAtOrBefore reports whether (aEpoch, aSeq) is at or before (bEpoch, bSeq).
 func positionAtOrBefore(aEpoch, aSeq, bEpoch, bSeq int64) bool {
 	return !positionAfter(aEpoch, aSeq, bEpoch, bSeq)
 }
@@ -631,7 +583,6 @@ func latestOf(held *time.Time, t time.Time) *time.Time {
 	return &t
 }
 
-// utc is *t in UTC, the zero time for nil.
 func utc(t *time.Time) time.Time {
 	if t == nil {
 		return time.Time{}
@@ -639,8 +590,6 @@ func utc(t *time.Time) time.Time {
 	return t.UTC()
 }
 
-// instant is *t in microseconds since the Unix epoch, the precision Postgres keeps, or
-// math.MinInt64 for nil: two rows' times compare by it.
 func instant(t *time.Time) int64 {
 	if t == nil {
 		return math.MinInt64
@@ -648,10 +597,6 @@ func instant(t *time.Time) int64 {
 	return t.UnixMicro()
 }
 
-// clean is s as Postgres text takes it (plan D6, "Text Postgres refuses"): with every U+0000
-// removed, which text refuses (SQLSTATE 22021), so a body holding one is stored, never parked. A
-// string decoded from JSON holds no byte that is not UTF-8 (Go's decoding writes such a byte as
-// U+FFFD); a string that holds one anyway is cut to its valid prefix.
 func clean(s string) string {
 	if !utf8.ValidString(s) {
 		for i, r := range s {
@@ -666,7 +611,6 @@ func clean(s string) string {
 	return strings.ReplaceAll(s, "\x00", "")
 }
 
-// nullText is s, or SQL null where it is empty.
 func nullText(s string) *string {
 	if s == "" {
 		return nil

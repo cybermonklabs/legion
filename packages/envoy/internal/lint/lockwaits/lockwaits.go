@@ -188,7 +188,13 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
+	"internal/dispatch/cievents/jobs.go":                             {"lockWorkflowJobRows"},
+	"internal/dispatch/cievents/lanestart.go":                        {"laneControlLock", "lockLaneControls"},
+	"internal/dispatch/cievents/repair_receipts.go":                  {"lockReceiptObject"},
 	"internal/dispatch/cievents/runs.go":                             {"lockCheckRunRows"},
+	"internal/dispatch/cievents/statuses.go":                         {"lockStatusRows"},
+	"internal/dispatch/cievents/suites.go":                           {"lockCheckSuiteRows"},
+	"internal/dispatch/cievents/workflow_runs.go":                    {"lockWorkflowRunRows"},
 	"internal/dispatch/dashboard/dashboard.go":                       {"lockAssets", "lockAssetsShared"},
 	"internal/dispatch/delivery/changes.go":                          {"lockChangesStatement", "queueLockChanges"},
 	"internal/dispatch/delivery/ci_merged_heads.go":                  {"lockMergedHeadCI"},
@@ -286,13 +292,23 @@ var Exemptions = map[string]map[string][]exemption{
 		"writeUserAgentStateIn": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/suggestion_outcomes.go": {
 		"judgeSuggestionPage": {{"select event_id from suggestion_outcome_cursor for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/architecture/ci_checks_map.go": {
+		"lockCIChecksMapHead": {{"select map_id, read_seq from ci_check_map_heads where repo = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/architecture/importer.go": {
 		"lockProjectSources": {{"from architecture_sources where project_key = $1 order by id for update", rowLockReadsItsAnswer}},
 		"lockSourceRow":      {{"from architecture_sources where project_key = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/asks/settle.go": {
 		"heldAnswerStatement": {{"from asks k where k.id = $1::uuid for no key update of k", rowLockReadsItsAnswer}}},
+	"internal/dispatch/cievents/jobs.go": {
+		"applyWorkflowJob": {{"from ci_workflow_jobs where job_id = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/cievents/runs.go": {
 		"lockRun": {{"from ci_check_runs where check_run_id = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/cievents/statuses.go": {
+		"lockStatus": {{"from ci_commit_statuses where lower(repo) = lower($1) and head_sha = $2 and context = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/cievents/suites.go": {
+		"lockSuite": {{"from ci_check_suites where check_suite_id = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/cievents/workflow_runs.go": {
+		"lockAttempt": {{"from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
 		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
@@ -308,14 +324,16 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/delivery/store.go": {
 		"UpsertRunJobs": {{"with locked as materialized ( select repo, run_id, run_attempt, $12 and completed_at is not null and run_attempt is not distinct from $11::integer as proves from delivery_runs where repo = $1 and run_id = $2 for no key update )", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/window_checks.go": {
-		"recordWindowObservation": {{"from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
+		"recordLegacyWindowObservation": {{"from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_event_checks.go": {
+		"recordWindowObservation": {{"from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_mergeable.go": {
 		"writeMergeableTarget": {{"select updated_at < $3, head_sha from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_reconcile.go": {
-		"keepChecksFailure":       {{"select version is not distinct from $4::bigint from pull_request_window_checks", rowLockReadsItsAnswer}},
+		"keepChecksFailure":       {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
 		"markUnread":              {{"select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}},
 		"parkLinkReads":           {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
-		"windowChecksVersionLock": {{"select version is not distinct from $4::bigint from pull_request_window_checks", rowLockReadsItsAnswer}},
+		"windowChecksVersionLock": {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
 		"writePull":               {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/block_index_roll.go": {
 		"markVersionedDocuments": {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}},
