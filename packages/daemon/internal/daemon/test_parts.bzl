@@ -31,10 +31,232 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
+_STATUS_ORDER = [
+    "TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequest",
+    "TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequest",
+    "TestEveryOrderOfStatusRequestsFromAPersonThenTheArchitectKeepsTheInitiatingRequest",
+    "TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequest",
+    "TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequest",
+    "TestEveryOrderOfStatusRequestsFromTheControllerThenTheArchitectKeepsTheInitiatingRequest",
+    "TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiatingRequest",
+    "TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequest",
+    "TestEveryOrderOfStatusRequestsFromTheArchitectTwiceKeepsTheInitiatingRequest",
+]
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _STATUS_ORDER
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+
+    go_test_part(
+        name = "daemon_status_order_pp_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(["TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequest"]),
+        ],
+        env = daemon_test_env,
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_status_order_pc_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(["TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequest"]),
+        ],
+        env = daemon_test_env,
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_status_order_cp_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(["TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequest"]),
+        ],
+        env = daemon_test_env,
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_status_order_cc_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(["TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequest"]),
+        ],
+        env = daemon_test_env,
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_status_order_ap_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(["TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiatingRequest"]),
+        ],
+        env = daemon_test_env,
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_status_order_ac_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(["TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequest"]),
+        ],
+        env = daemon_test_env,
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_status_order_light_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(["TestEveryOrderOfStatusRequestsFromAPersonThenTheArchitectKeepsTheInitiatingRequest", "TestEveryOrderOfStatusRequestsFromTheControllerThenTheArchitectKeepsTheInitiatingRequest", "TestEveryOrderOfStatusRequestsFromTheArchitectTwiceKeepsTheInitiatingRequest"]),
+        ],
+        env = daemon_test_env,
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_status_order_h1_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(["TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequest", "TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequest"]),
+        ],
+        env = daemon_test_env,
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_status_order_h2_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(["TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequest", "TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequest"]),
+        ],
+        env = daemon_test_env,
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_status_order_h3_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(["TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequest", "TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiatingRequest"]),
+        ],
+        env = daemon_test_env,
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
