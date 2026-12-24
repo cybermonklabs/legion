@@ -76,6 +76,40 @@ Only `refill-superseded`, `envoy-infra-superseded`, `dispatch-builds-superseded`
 
 ## The Go families, their readers and their runners
 
+<<<<<<< refs/ports/pr/8087
+Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
+architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
+of its module files too, for the reason its job gives): go-notices (lint's notices step),
+go-daemon (typecheck, text-checks, daemon-go, step-models-chain, dispatch-floor and pi-legion), go-envoy
+(envoy-go-build and its readme-guard job, listener-server-change, envoy-e2e-local, envoy-session-stall
+and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
+the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
+envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
+(envoy-go, the multiprocess and
+visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
+lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
+build the Dispatch server with cgo on, whose packages
+the go-envoy entry's build of the listener, natsd and fixturebuckets alone does not hold, the two jobs of
+.github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
+out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispatch-memory.yaml
+(not its dispatch-memory-cistore, which restores no Go family),
+dispatch-multiprocess, whose ceiling step and tests read its modules and objects, and pi-legion,
+after its go-daemon restore, for its suite's Dispatch server, listener and connections builds,
+.github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
+go-browser-binaries (the binaries job of
+.github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
+lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
+os/user build other files without cgo, so they and every package above them have other keys, and
+on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
+.github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
+(envoy-smoke, whose three go commands build in the root workspace: the smoke test, and
+envoy-infra's host live tests and plugin; .github/ci-notes/ci-caches.md#the-envoy-smoke-family),
+go-envoy-race (every leg of
+envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
+go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
+the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
+build job of release-envoy-infra.yaml).
+=======
 The Go families are keyed on the runner's OS and architecture and the Go version the family's
 module installs; go-envoy-infra also keys on the hash of its module files. A family's readers are
 the jobs that restore it. This command prints each `actions/cache/restore` step of go-envoy-test,
@@ -84,6 +118,7 @@ and the fill's save, whose key ends in `${{ github.sha }}`:
 The step's name or the comment above it says what of its job reads the entry, and a YAML alias of
 such a step (`*restore-go-envoy-test`) restores it in another job of the same file. This note
 keeps no list of them.
+>>>>>>> refs/ports/new-main
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
@@ -98,9 +133,27 @@ stand-in go on PATH.
 
 The key carries `runner.arch` because Go's build cache holds the objects of the architecture that
 compiled them: an entry an x86_64 runner filled gives an arm64 job its modules and none of its
+<<<<<<< refs/ports/pr/8087
+objects. So each family is filled on every architecture one of its readers runs on, one matrix
+leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
+lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
+ubuntu-24.04 both, since each has a reader on each (typecheck, text-checks and the envoy lanes but one on the
+first; daemon-go, step-models-chain, dispatch-floor, pi-legion, envoy-go-build,
+the browser lane, the two-build jobs and the release builds on the second);
+and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
+envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
+runner's readers build and no more: go-daemon's arm64 readers are typecheck and text-checks, whose
+host-go tests load the daemon module against the export data typecheck's vet compiles, so its arm64 leg
+runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
+x86_64 leg leaves both agent-secrets' builds
+(#why-the-go-envoy-test-fill-builds-agent-secrets) and the API's counted test binary
+(#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary) to the arm64 leg, where
+their envoy-go readers run.
+=======
 objects. So a family is filled on the architectures its readers run on, which the `runs-on` of its
 fill job in ci-caches.yaml names, and a leg builds what that runner's readers build, which the
 family's own section below says.
+>>>>>>> refs/ports/new-main
 
 One Go setup per leg: the fill job's setup-go reads the go.mod of the module its family keys on
 (`go-version-file`).
@@ -173,21 +226,98 @@ says) and builds from nothing.
 
 ## What the go-daemon fill builds on each leg
 
+<<<<<<< refs/ports/pr/8087
+go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go,
+step-models-chain, dispatch-floor and pi-legion set Go up from it. The legion release's build and
+floor call restore it too. One leg per runner, because typecheck runs on ubuntu-24.04-arm and the
+other four on ubuntu-24.04, and the key carries the runner's architecture. Each leg builds what its
+runner's readers build: typecheck's vet on both, and the
+test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
+Each push fills it again from its newest
+=======
 go-daemon keys on packages/daemon/go.mod's Go, the module every job that restores it sets Go up
 from ([its readers](#the-go-families-their-readers-and-their-runners)). One leg per runner,
 because the key carries the runner's architecture. Each push fills it again from its newest
+>>>>>>> refs/ports/new-main
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
 Both legs build the vet behind the e2e tag (`go vet -tags e2e ./...`), the build the readers'
 host-go tests load the daemon module against. The darwin vet is left out: its darwin
 objects, about 1.65 GB of build cache on a devbox, would ride in an entry every reader downloads.
 
+<<<<<<< refs/ports/pr/8087
+The fill's x86_64 leg builds the test binary of every package (`go test -c -o /dev/null ./...`)
+and the race build of five packages, whose objects are cache entries of their own. Those five are
+the packages of the `daemon-go/race` unit (internal/intake, internal/launcher,
+internal/sessionproxy and internal/shimwire) and of the
+`daemon-go/race-daemon` unit (internal/daemon). Those units are Bazel runs under `--config=race`,
+whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
+forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
+`legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
+daemon module, in a copy of go.work with absolute `use` paths and nats-server replaced by a hooked
+copy in a new temporary directory. Go keys a compile on the package's directory
+(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
+one cannot share an entry with a build of the checkout: they compile in each run, whatever the
+fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
+odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
+standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
+variant and test main included, 37 neither belong to nats-server nor import it: they and the race
+standard library, with their vet facts, are what the reader takes from this fill, and all of them
+are in the five packages' race build (`go list -race -deps -test` of both). That
+race build compiles 1,474 packages outside the standard library, so most of it is read by no host
+go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
+writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
+service, and the build cache this entry holds is what a compile leaves. The x86_64 leg alone:
+daemon-go, step-models-chain, dispatch-floor and pi-legion run on ubuntu-24.04; their tests are
+Bazel runs, and the host go they run (the Bazel tests that call it through setup-bazel's
+`export-go-env`, and Stage 1's `go build ./cmd/legion`) reads these objects.
+The fill links no e2e-tagged test binary.
+The floor's e2e-tagged driver still uses the entry's module cache and the imported packages' objects, because the module's e2e tag is on test files alone.
+
+Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
+odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
+list names, less nats-server's and its importers, was run in a 2-CPU pod from an empty cache as a
+trial, and is not what the fill runs: it took 40 s and left 147 MiB of build cache. `go build`
+writes no vet facts, which a `go test` leaves for the packages it compiles and their dependencies.
+The reader's run on that cache (`go test -list` of ./internal/testnats/, as forced-order.sh builds
+it) found 267 build actions cached and ran 20 (nats-server's 16 packages, and the four above
+them: the envoy module's internal/testnats, testnatsinprocess, the daemon's internal/testnats and
+its test main), then ran 277 vet actions, 258 of them on packages the trial had compiled, 9.1 s
+of command CPU. Not measured: the same run on a cache the fill left, whose vet facts this text
+reads from go's build and from one run (after a `go test -c` in the checkout that compiled these
+dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
+cached), and the download the smaller entry would save on a runner. A change to what an entry
+holds waits for a measurement on a runner, so the fill stays the five packages' race build. For
+the `v2.15.3` target, which raises four modules to the releases nats-server v2.15.3's go.mod
+requires, 11 of the 37 packages (those in or importing the raised modules) compile again in that
+run whichever fill.
+
+## What the go-notices fill builds
+
+go-notices is filled in a job of its own on ubuntu-24.04-arm, the runner of lint, whose notices step
+the family belongs to. It keys on packages/daemon/go.mod's Go, which lint installs, though that step
+also builds the envoy and infra modules' commands, and on the runner's architecture before the OS,
+as lint's restore does: the entry holds the go-licenses that step runs, and an `<os>-<arch>` key
+would start with the `go-notices-<os>-` prefix of a run of a workflow file older than the
+architecture in the key, which then restores this arm64 program on x86_64.
+
+The job runs the very script lint's notices step runs, .github/scripts/go-release-notices.sh: the
+same loops over .github/go-release-targets.json, .github/agent-secrets-client-targets.json and
+.github/envoy-infra-targets.json, with the same GOOS, GOARCH and CGO_ENABLED per target, so the
+modules it downloads, the go-licenses it builds under ~/.cache/legion and the objects it leaves are
+the ones lint restores. go-licenses sits there in a directory that names this runner's OS and CPU
+(scripts/go-third-party-notices.sh), so a lint on another CPU that restores this entry finds no
+go-licenses at its own path and builds one rather than run this one. One script and not a copy of
+those loops, because a copy stops warming a target the day lint gains one, and nothing fails: lint
+just builds those objects cold on every run.
+=======
 The fill's x86_64 leg also builds the test binary of every package that has tests (`go test -c -o /dev/null ./...`).
 It was a build of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel
 targets now, whose objects Bazel's own caches hold. The test binaries are compiled and never run
 (`go test -c -o /dev/null` links each one and writes nothing): running them would want tmux, jj,
 Oh My Pi, uv, container images and a Postgres service, and the build cache this entry holds is
 what a compile leaves.
+>>>>>>> refs/ports/new-main
 
 ## What the go-envoy fill builds, and why it runs no vet
 
@@ -597,7 +727,7 @@ would have to carry the same line or miss.
 
 ## Why a lookup's save takes the lookup's key
 
-go-envoy-infra, elan and the two Dispatch builds are looked up first (`lookup-only`, and no
+go-envoy-infra, elan and the historical Dispatch builds are looked up first (`lookup-only`, and no
 `restore-keys`: the question is whether that exact key exists, and the answer downloads nothing),
 and only a miss runs the build and saves what it left. Each of their keys carries a hash of the
 files that choose what the entry holds, and a run that finds its key builds nothing. Each save takes
@@ -725,6 +855,23 @@ outputs (`//packages/envoy/scripts:dispatch_*_release`) and read none of these e
 release, the keyed-write rollback build and the rank-first build, which only those targets read,
 have no entry here.
 
+<<<<<<< refs/ports/pr/8087
+The job resolves the previous build's commit with the same step as dispatch-two-builds, so its key names the commit that job restores.
+It reads the first-rollout, base and keyed-write rollback commits from dispatch-two-builds' pins; that job's resolve step also checks that the first-rollout release's tag names its pin.
+The keyed-write rollback build uses the previous-build cache family and path, because the cache version includes the path, so the restore and save keys match dispatch-two-builds' rollback restore.
+After a miss saves it, the job moves that directory aside so the previous build's own restore and build start from an empty path.
+One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22, and the base release took 84 s in job 149133679547 of run 48539021097.
+At most five builds miss in one run, the fixed floor's included.
+
+## The fixed Dispatch floor
+
+The same fill keeps the daemon's Dispatch floor from `.github/dispatch-floor.yaml`.
+Its `tag` must resolve to its `commit`; the fill refuses a moved tag.
+The key is `dispatch-floor-build-<OS>-<arch>-<builder SHA-256>-<floor commit>`, where the builder is `packages/envoy/scripts/build-dispatch-build.sh`.
+The `dispatch-floor` job in `ci-job-plugin-pack.yaml`, called by CI and the legion release with `job: dispatch-floor`, restores the entry into `$RUNNER_TEMP/dispatch-floor`, passes it as `DELIVERY_RANK_BASE_DISPATCH_BUILD`, and saves nothing.
+The entry's `COMMIT` and `envoy-dispatch` are the delivery-rank fixture's historical-build interface.
+The floor has its own cache family so advancing the previous release cannot delete it.
+=======
 The deleted dispatch-two-builds job saved them in its run's own ref before the fill took over.
 A merge group's entry reached no later run and a pull request's only that pull request: on
 2026-11-23, 25 such entries held 12.2 GB of the repository's cache and main held none, and on
@@ -739,11 +886,12 @@ It runs on ubuntu-24.04, the runner of the `test-x86_64` legs.
 
 One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22.
 At most two builds miss in one run.
+>>>>>>> refs/ports/new-main
 
 ## What dispatch-builds-superseded deletes
 
-The dispatch-builds-superseded job deletes the entries of the two Dispatch builds this repository
-keeps no more, on main, once dispatch-builds has looked its keys up. For each build it keeps main's
+The dispatch-builds-superseded job deletes superseded entries of the previous-release, first-rollout, base and fixed-floor Dispatch builds
+on main, once dispatch-builds has looked its keys up. For each build it keeps main's
 entry under the key dispatch-builds found or saved, and every main entry created after it, which a
 run that resolved a newer release beside this one saved (a release's dispatch-builds run can overlap
 a push's). It deletes the main entries created before it, of an older release or an older script,
@@ -763,6 +911,10 @@ same reasons (cache-superseded.sh). The two builds are `previous` and `first-rol
 only builds: the keyed-write rollback build's last entry is a previous-build entry of an older
 release, which the previous build's cleanup deletes, and the base release's entries, which nothing
 saves or reads now, leave the cache as GitHub evicts an entry no run has read for 7 days.
+
+The `floor` leg applies this rule only to the `dispatch-floor-build-<OS>-<arch>-` prefix.
+It retains the current floor entry and newer main entries while deleting superseded script builds and other refs' entries of that family.
+It never shares the previous-release leg's prefix, so the fixed floor stays cached when the newest release moves.
 
 ## The elan home
 
@@ -1227,8 +1379,16 @@ No other bucket stands in for R2.
 Until pull request #9457 the cache was in S3, which billed each byte a runner downloaded; R2 bills none, and setup-bazel's fallback to S3 is removed.
 The `targets` job and the test jobs of ci.yaml pass the four cache secrets by name to their setup-bazel steps, never `inherit`.
 A fork's run gets no secret, and a job with an empty cache input starts no cache: either runs its requested targets uncached.
+<<<<<<< refs/ports/pr/8087
+So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml, dispatch-browser-nightly.yaml's of dispatch-browser.yaml, release.yaml's of worker-image.yaml, and the `dispatch-floor` calls of ci-job-plugin-pack.yaml from ci.yaml and release.yaml.
+No list of refs narrows the cache: `deploy/aws/ci-cache/Pulumi.yaml` lets every OIDC subject of this repository assume the role from `ci.yaml` and the workflows it calls (`docs-site.yaml`, the `ci-job-*.yaml` files, `dispatch-browser.yaml` and `worker-image.yaml`).
+Its trust still lists the retired `cache-upload.yaml` at `refs/heads/main`; removing the artifact uploader does not change that policy.
+Changing that source does not apply the IAM policy; the owner applies it separately, and until the role's trust admits a workflow, the sign-in of each of its jobs is refused.
+A sign-in that does not succeed fails setup.
+=======
 So does each call that passes no secret: docs-pages.yaml's call of docs-site.yaml and dispatch-browser-nightly.yaml's of dispatch-browser.yaml, whose files declare the four secrets under `on.workflow_call.secrets` with `required: false`, which rule 8 of `.github/scripts/check-workflow-files.sh` reads as running without them on purpose.
 No list of refs narrows the cache: the one R2 key serves every run that receives it.
+>>>>>>> refs/ports/new-main
 Setup reports `remote-cache=true` only after bazel-remote starts.
 
 The R2 key reaches only setup-bazel's own steps and bazel-remote's environment, never its command line, `$GITHUB_ENV` or a Bazel command: it reaches the cache decision and the step that starts bazel-remote, and a later process of the job that runs as the same user can read bazel-remote's environment.

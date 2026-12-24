@@ -147,6 +147,264 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+<<<<<<< refs/ports/pr/8087
+# Files the tests of other packages read, each named in the data of that test, and the step
+# targets of //.github/ci/jobs (the release-path and notices checks of lint).
+# keep
+exports_files(
+    [
+        ".github/go-release-targets.json",
+        ".github/workflows/release.yaml",
+        "deploy/kubernetes/daemon/legion.yaml.example",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
+    ],
+)
+
+# The step targets of //.github/ci/jobs: envoy-go-build's migration lint reads this configuration.
+# keep
+exports_files(
+    [
+        ".squawk.toml",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docs/deployment.md",
+    ],
+    visibility = [
+        "//packages/daemon/internal/appauth:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".gitignore",
+    ],
+    visibility = [
+        "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/pi-legion:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "deploy/kubernetes/daemon/controller.yaml.example",
+    ],
+    visibility = [
+        "//packages/daemon/internal/config:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "deploy/kubernetes/operator-route/pod.yml",
+    ],
+    visibility = [
+        "//packages/daemon/internal/config:__pkg__",
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "package.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "bun.lock",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//tools/moves/internal/tsbridge:__pkg__",
+        "//tools/quality/internal/tools:__pkg__",
+    ],
+)
+
+# The step targets of //.github/ci/jobs: .github/scripts/check-ci-images.sh reads its image references.
+# keep
+exports_files(
+    [
+        "docs/kubernetes.md",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test, and the step
+# targets of //.github/ci/jobs (dispatch-browser-latest-blobs.sh reads the workflow).
+# keep
+exports_files(
+    [
+        ".github/workflows/dispatch-browser.yaml",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".gitattributes",
+    ],
+    visibility = [
+        "//tools/quality/internal/census:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".dependency-cruiser.json",
+        ".markdownlint.jsonc",
+        ".ryl.toml",
+        ".sqruff",
+    ],
+    visibility = [
+        "//tools/quality/internal/tools:__pkg__",
+    ],
+)
+
+# Files the harnesses of .github/scripts read, each named in the data of the harness that reads it,
+# and the step targets of //.github/ci/jobs, whose steps read the same files.
+# keep
+exports_files(
+    [
+        ".github/changelog-packages",
+        ".github/ci-images.yaml",
+        ".github/ci/pull-request-held-back.json",
+        ".github/ci/stable-proofs.json",
+        ".github/docker/browser.Dockerfile",
+        ".github/e2e-scripts.json",
+        ".github/private-names.toml",
+        ".github/workflows/ci-image-build.yaml",
+        ".github/workflows/ci-job-daemon-go.yaml",
+        ".github/workflows/ci-job-dispatch-two-builds.yaml",
+        ".github/workflows/ci-job-envoy-go.yaml",
+        ".github/workflows/ci-job-envoy-go-race.yaml",
+        ".github/workflows/ci-job-lint.yaml",
+        ".github/workflows/ci-job-test.yaml",
+        ".github/workflows/ci-job-text-checks.yaml",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/main-bypass-check.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/worker-image.yaml",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# The configured population catalog is also read by the native coverage inventory harness and by
+# the catalog reader's test.
+# keep
+exports_files(
+    [".github/ci/configurations.json"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//bazel:__pkg__",
+        "//tools/bazelci/configurations:__pkg__",
+    ],
+)
+
+# The fixed Dispatch floor the live proof and the floor job read.
+# keep
+exports_files(
+    [".github/dispatch-floor.yaml"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+# The shared cancellation contract read by the Go case-table tests and both shell harnesses.
+# The cancel-act harness also runs the removal workflow's step.
+# keep
+exports_files(
+    [
+        ".github/merge-group-cancels.cases.json",
+        ".github/workflows/merge-group-removed.yaml",
+    ],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
+        "//packages/envoy/mergegroupcancel:__pkg__",
+    ],
+)
+
+# Files the step targets of //.github/ci/jobs read (each named in the data of a job's _steps
+# target), the image targets' context files (.dockerignore, which shapes the root context, and
+# .omp-pin, which the worker image copies), and actionlint's configuration
+# (//.github/scripts:actionlint).
+# keep
+exports_files(
+    [
+        ".claude-code-pin",
+        ".codex-pin",
+        ".dockerignore",
+        ".github/actionlint.yaml",
+        ".github/agent-secrets-client-targets.json",
+        ".github/ci-notes/ci-job-daemon-go.md",
+        ".github/envoy-infra-targets.json",
+        ".github/workflows/ci-job-envoy-smoke.yaml",
+        ".github/workflows/ci-job-tool-fallback.yaml",
+        ".github/workflows/private-names.yaml",
+        ".omp-pin",
+        "docs/plans/2026-10-14-dispatch-gcp-plan.md",
+        "docs/plans/2026-10-14-envoy-infra-plan.md",
+        "docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md",
+        "docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
+# What the dispatch-ui job's census of the Dispatch web package's guides and scripts (its step
+# "Check the web package's guides and scripts", //.github/ci/jobs:dispatch-ui_steps) reads in this
+# package where a place or a citation now stands: the workflows whose steps run a script of
+# packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule
+# guides, whose commands are places of the fourth kind, and the files that cite a section
+# of packages/dispatch/README.md (the guidance group). The daily run finds a new one.
+=======
+>>>>>>> refs/ports/new-main
 # keep
 filegroup(
     name = "all_files",

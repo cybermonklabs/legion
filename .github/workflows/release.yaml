@@ -39,6 +39,69 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 on:
   push:
     branches: [main]
+<<<<<<< refs/ports/pr/8087
+    paths:
+      - "package.json"
+      - "bun.lock"
+      - "patches/**"
+      - "packages/contracts/package.json"
+      - "packages/envoy-client/package.json"
+      - "packages/cipher-client/package.json"
+      - "packages/pi-envoy/package.json"
+      - "packages/pi-legion/package.json"
+      - "packages/pi-shared/package.json"
+      - "packages/claude-envoy/**"
+      - "packages/proof-editor/package.json"
+      - "packages/proof-editor/proof-sdk-*.tgz"
+      - "packages/dispatch/package.json"
+      - "packages/dispatch/e2e/package.json"
+      - "packages/test-fixtures/package.json"
+      - "packages/envoy/internal/dispatch/pmdoc/gen/package.json"
+      - "docs/site/package.json"
+      - "packages/daemon/**"
+      - "go.work"
+      - "go.work.sum"
+      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
+      # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
+      - "tools/go.mod"
+      - "tools/go.sum"
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+      - "tools/moves/cmd/**"
+      - "tools/moves/internal/**"
+      - "!tools/**/*_test.go"
+      - "!tools/**/testdata/**"
+      - "!tools/moves/internal/testrepo/**"
+      - "!tools/moves/internal/splittest/**"
+      - "packages/envoy/**"
+      - "packages/envoy-client/**"
+      - "packages/cipher-client/**"
+      - "packages/contracts/**"
+      - "packages/pi-envoy/**"
+      - "packages/pi-legion/**"
+      - "packages/pi-shared/**"
+      - "skills/**"
+      # The two plugins' shared prepack, which stages each one's skills and writes its notices, and
+      # the module it runs to list the packages a plugin's tarball bundles whole.
+      - "scripts/pi-plugin-prepack.sh"
+      - "scripts/bundled-dependencies.ts"
+      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
+      # the Go archives' target list.
+      - "scripts/third-party-notices.ts"
+      - "scripts/go-third-party-notices.sh"
+      - "scripts/assemble-third-party-notices.sh"
+      - ".github/go-release-targets.json"
+      # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
+      # the worker image, which reads both (worker_image below).
+      - "scripts/daemon-contract-order.sh"
+      - "scripts/daemon-contract.sh"
+      # The worker image's remaining inputs (worker_image below).
+      - ".omp-pin"
+      - ".bun-version"
+      - ".dockerignore"
+      - ".github/workflows/worker-image.yaml"
+      - ".github/dispatch-floor.yaml"
+=======
+>>>>>>> refs/ports/new-main
   workflow_dispatch:
     inputs:
       request_id:
@@ -107,6 +170,13 @@ env:
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
+<<<<<<< refs/ports/pr/8087
+    --patch-path .github/dispatch-floor.yaml
+    -- packages/daemon/ packages/daemon/internal/prompts/roles/
+    packages/envoy/awsbody/ packages/envoy/cievidence/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
+    packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
+    packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipherclient/
+=======
     -- packages/daemon/ packages/daemon/internal/prompts/roles/ skills/sdd/ packages/pi-shared/src/role-skills.json
     packages/envoy/awsbody/ packages/envoy/checknames/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherappops/ packages/envoy/cipherclient/ packages/envoy/consumernames/
@@ -117,6 +187,7 @@ env:
     packages/envoy/internal/cipher/oauthwire/
     packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/ packages/envoy/internal/cipher/wire/
     packages/envoy/internal/cipherclient/
+>>>>>>> refs/ports/new-main
     packages/envoy/internal/clock/ packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/
     packages/envoy/internal/dispatch/bytelru/ packages/envoy/internal/dispatch/itemblocks/
     packages/envoy/internal/dispatch/memorybudget/ packages/envoy/internal/dispatch/model/ packages/envoy/internal/dispatch/pmdoc/
@@ -135,7 +206,11 @@ env:
     :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
     :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
+<<<<<<< refs/ports/pr/8087
+    .github/dispatch-floor.yaml
+=======
     tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum
+>>>>>>> refs/ports/new-main
 
   GOPROXY: https://proxy.golang.org|direct
 
@@ -310,7 +385,22 @@ jobs:
           artifact: legion-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
+<<<<<<< refs/ports/pr/8087
+  # why: .github/ci-notes/release.md#the-dispatch-floor-gates-only-the-legion-release
+  legion_floor:
+    needs: legion_build
+    if: always() && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-job-plugin-pack.yaml
+    with:
+      job: dispatch-floor
+      negative-control: false
+
+  # why: .github/ci-notes/release.md#what-pi_envoy_build-hands-to-publish
+=======
   # The Envoy Oh My Pi plugin, @sjawhar/pi-envoy.
+>>>>>>> refs/ports/new-main
   pi_envoy_build:
     needs: tree_tested
     if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
@@ -678,8 +768,13 @@ jobs:
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   publish:
+<<<<<<< refs/ports/pr/8087
+    needs: [pi_envoy_build, pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names, legion_floor]
+    if: always()
+=======
     needs: [tree_tested, pi_envoy_build, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
     if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
+>>>>>>> refs/ports/new-main
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
@@ -1017,7 +1112,7 @@ jobs:
 
       - name: "legion: Check the linked plugin pair"
         id: legion_pair
-        if: ${{ !cancelled() && steps.pair.outputs.ok == 'true' && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true' && needs.legion_names.result == 'success' }}
+        if: ${{ !cancelled() && steps.pair.outputs.ok == 'true' && needs.legion_build.result == 'success' && needs.legion_build.outputs.skip != 'true' && needs.legion_names.result == 'success' && needs.legion_floor.result == 'success' }}
         env:
           LINKED_PI_ENVOY: ${{ needs.legion_build.outputs.pi_envoy_version }}
           LINKED_PI_LEGION: ${{ needs.legion_build.outputs.pi_legion_version }}
@@ -1072,12 +1167,14 @@ jobs:
           TAG: ${{ steps.legion_assets.outputs.tag }}
           VERSION: ${{ needs.legion_build.outputs.version }}
           FILES: ${{ steps.legion_assets.outputs.files }}
+          PROOF_JOB: ${{ needs.legion_floor.outputs.job }}
         run: |
           assets=()
           while IFS= read -r file; do
             [ -z "$file" ] || assets+=("$file")
           done <<< "$FILES"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "legion v$VERSION" "${assets[@]}"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" dispatch-floor "$TAG" "$PROOF_JOB"
           { echo "version=$VERSION"; echo "tag=$TAG"; } >> "$GITHUB_OUTPUT"
 
       # legion's entries, written into its release body as the plugins' are above.
