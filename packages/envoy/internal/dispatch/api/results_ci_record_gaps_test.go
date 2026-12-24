@@ -440,6 +440,7 @@ func TestTheMergeBotGateReadsTheOneSelection(t *testing.T) {
 			t.Fatalf("%s: c3 reads %+v, want absent with the gate's detail %q", route.name, c3, gated["c3"].CI.Detail)
 		}
 	}
+	recordAssigneeGateAcceptanceOf(t, r, 70, headCommit)
 	if _, readiness := r.readinessAt(t, headCommit, 70); readiness.Ready || readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
 		t.Fatalf("the bot reads %+v, want the pull request left out for its issue's results", readiness)
 	}

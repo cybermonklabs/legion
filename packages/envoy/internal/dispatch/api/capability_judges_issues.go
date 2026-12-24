@@ -59,11 +59,8 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 
 func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCaller, call issueWriteCall) (*ruleAtCall, error) {
 	input, key, callerProject := call.fields, call.key, call.writer.callerProject
-	if move := input.Rank; move != nil {
-		trimRankNeighbours(move)
-		if move.After != nil || move.Before != nil {
-			call.rankVisibility = access.VisibilityArgument(caller.viewer)
-		}
+	if move := input.Rank; move != nil && rankMoveNamesNeighbour(move) {
+		call.rankVisibility = access.VisibilityArgument(caller.viewer)
 	}
 	read, err := readIssueWrite(ctx, q, call)
 	if err != nil {
@@ -420,7 +417,7 @@ func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer is
 			return nil, err
 		}
 	}
-	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
+	if input.seededSpec() != "" {
 		return ruleAtCallOf(apicode.InvalidMarkdown,
 			"the spec is seeded into the issue's document by the document service, which only the call itself writes"), nil
 	}
@@ -465,7 +462,7 @@ func (s *server) judgeIssueClaim(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	return claimAtCall(claimTakeRefusal(before, writer.actor, personRule{override: input.Force, forcible: true}, judgement{holder: before.Claim}, time.Now()))
+	return claimAtCall(claimTakeRefusal(before, writer.actor, takeRule(input.Force), judgement{holder: before.Claim}, time.Now()))
 }
 
 func (s *server) judgeIssueRelease(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
@@ -477,7 +474,7 @@ func (s *server) judgeIssueRelease(ctx context.Context, q queryer, caller ruleCa
 	if err != nil || before.Claim == nil {
 		return nil, err
 	}
-	rule := personRule{override: caller.credential.Holds(model.ScopePerson)}
+	rule := releaseRule(caller.credential.Holds(model.ScopePerson))
 	return claimAtCall(claimBlockedBy(before.Claim, writer.actor, rule, judgement{holder: before.Claim}, time.Now()))
 }
 

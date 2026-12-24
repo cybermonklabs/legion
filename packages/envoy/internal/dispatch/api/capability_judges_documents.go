@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -76,22 +75,13 @@ func (s *server) judgeApprovalRequest(ctx context.Context, q queryer, caller rul
 	if _, err := approvalQuestion(documents, summary); err != nil {
 		return nil, err
 	}
-	settled, err := docs.NamedDocumentsApproved(ctx, q, documents, artifact.ID,
-		artifact.Approval != nil && artifact.Approval.State == "approved")
+	settled, err := approvalRequestSettled(ctx, q, documents, artifact)
 	if err != nil || settled {
 		return nil, err
 	}
-	named := make([]string, 0, len(documents))
-	for _, document := range documents {
-		named = append(named, document.ArtifactID)
-	}
-	open, err := docs.OpenApprovalAskForDocuments(ctx, q, named)
+	open, judged, err := openApprovalOver(ctx, q, documents)
 	if err != nil {
 		return nil, err
-	}
-	judged := documents
-	if open != nil {
-		judged = renewedApprovalDocuments(open.Approval.Documents, documents)
 	}
 	if _, err := s.deps.SpecForm.refuseSpecForm(ctx, q, judged, specform.ActRequest); err != nil {
 		return nil, err

@@ -326,23 +326,18 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 
 	for index, write := range approveWrites {
 		t.Run(write.route+", by "+approveToken, func(t *testing.T) {
-			if !write.approveOnly {
-				sender.pair(t, approveOnly, write, "a valid request", write.body, approveRows[index])
-				return
-			}
-			status, code, _ := write.missingAnswer(approveOnly)
-			if absent := sender.send(t, approveOnly, write, write.body, sender.missing, ""); absent.Code != status {
-				t.Errorf("%s, for an id no row holds: %d %s, want %d %s", approveToken, absent.Code, strings.TrimSpace(absent.Body.String()), status, code)
-			} else if got, _ := unreadableRowRefusal(absent); got != code {
-				t.Errorf("%s, for an id no row holds: %d %s, want %d %s", approveToken, absent.Code, strings.TrimSpace(absent.Body.String()), status, code)
-			}
-			sender.taken(t, approveOnly, write, approveRows[index], http.StatusOK)
+			sender.pair(t, approveOnly, write, "a request of no Idempotency-Key", write.body, approveRows[index])
+			sender.notMissing(t, owner, write, approveRows[index])
 		})
 	}
 	for index, write := range keyedApproveWrites {
 		t.Run(write.route+", by "+approveToken, func(t *testing.T) {
 			row := keyedApproveRows[index]
-			sender.takenAnswer(t, approveOnly, write, row, sender.sendWith(t, approveOnly, write, write.body, row.id, unreadableRowKeyed(uuid.NewString())), http.StatusOK)
+			status, code, message := write.missingAnswer(approveOnly)
+			sender.answers(t, approveOnly, write, "a request under an Idempotency-Key", row,
+				sender.sendWith(t, approveOnly, write, write.body, sender.missing, unreadableRowKeyed(uuid.NewString())),
+				sender.sendWith(t, approveOnly, write, write.body, row.id, unreadableRowKeyed(uuid.NewString())), status, code, message)
+			sender.notMissing(t, owner, write, row)
 		})
 	}
 

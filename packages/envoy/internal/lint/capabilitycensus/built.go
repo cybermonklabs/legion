@@ -237,7 +237,7 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 				}
 				visit(&frame{fn: each.caller}, each.call.Of[text.Value])
 			}
-		case program.TextPure, program.TextAll, program.TextJoin:
+		case program.TextPure, program.TextAll, program.TextJoin, program.TextNumber, program.TextIdent:
 			for _, each := range text.Of {
 				visit(at, each)
 			}

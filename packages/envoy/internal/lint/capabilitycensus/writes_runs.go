@@ -206,6 +206,31 @@ var methodsRun = map[string]runEntry{
 	goldmarkModule + "/ast.Text.IsRaw":               {reason: goldmarkFieldReason},
 	goldmarkModule + "/ast.Text.Value":               {reason: goldmarkFieldReason},
 
+	goldmarkModule + "/ast.Text.SetSoftLineBreak":          {reason: goldmarkFieldReason},
+	goldmarkModule + "/ast.Text.SetHardLineBreak":          {reason: goldmarkFieldReason},
+	goldmarkModule + "/parser.Delimiter.CalcComsumption":   {reason: goldmarkFieldReason},
+	goldmarkModule + "/parser.Delimiter.ConsumeCharacters": {reason: goldmarkFieldReason},
+	goldmarkModule + "/ast.Node.AppendChild":               {runs: goldmarkLinks, reason: goldmarkLinksReason},
+	goldmarkModule + "/ast.BaseNode.RemoveChildren": {runs: goldmarkLinks, reason: "it unlinks the node's children from it and from one another " +
+		"through their SetParent, SetPreviousSibling, NextSibling and SetNextSibling (ast.go)"},
+	goldmarkModule + "/ast.MergeOrAppendTextSegment": {runs: slices.Concat(goldmarkLinks, named("LastChild", "AppendChild")),
+		reason: "it widens the segment of the parent's LastChild where that is a text node the segment follows, or appends a new text node with " +
+			"the parent's AppendChild, which links it as goldmarkLinksReason says (inline.go, ast.go)"},
+	goldmarkModule + "/ast.MergeOrReplaceTextSegment": {runs: slices.Concat(goldmarkLinks, named("ReplaceChild")),
+		reason: "it widens the segment of the node's PreviousSibling where that is a text node the segment follows and takes the node out with " +
+			"the parent's RemoveChild, or puts a new text node in its place with the parent's ReplaceChild, each of which links nodes as " +
+			"goldmarkLinksReason says (inline.go, ast.go)"},
+	goldmarkModule + "/ast.NewAutoLink": {reason: "it keeps the text node it is handed as the link's value, calling no method of it (inline.go)"},
+	goldmarkModule + "/parser.DelimiterProcessor.CanOpenCloser": {reason: "goldmark's own processors compare the two delimiters' Char fields, " +
+		"calling no method of them (emphasis.go, strikethrough.go); a processor of the module's the walk enters as a handed value's, where " +
+		"parser.NewDelimiter and parser.ScanDelimiter are handed it"},
+	goldmarkModule + "/parser.InlineParser.Parse": {runs: goldmarkInlineParse, reason: "the goldmark parsers the module calls it on, its " +
+		"raw-HTML and link parsers (its entry of Census.ThirdParty), read the reader they are handed through its PeekLine, Peek, Position, " +
+		"SetPosition, Advance, AdvanceLine, SkipSpaces, FindClosure, Value and Match, and move the nodes under the parent through their Parent, " +
+		"FirstChild, PreviousSibling, NextSibling, RemoveChild, ReplaceChild, AppendChild, InsertAfter and InsertBefore, which link them as " +
+		"goldmarkLinksReason says (raw_html.go, link.go, delimiter.go, ast.go, inline.go); they read and set the parser context, which no type " +
+		"of the module implements, and the processors their ProcessDelimiters runs are goldmark's own"},
+
 	"net/http.Request.Clone": {reason: "it copies the request with the context it is handed, calling no method of the context or of a value the request holds"},
 	"container/list":         {reason: "a List keeps the values it is handed and calls no method of them"},
 
@@ -286,6 +311,9 @@ var (
 	goldmarkLinks = named("Parent", "SetParent", "PreviousSibling", "SetPreviousSibling", "NextSibling", "SetNextSibling", "RemoveChild")
 	pgxRowsRead   = through(reflect.TypeFor[pgx.Rows](), "Close", "Next", "Err", "Scan", "Values", "RawValues", "FieldDescriptions")
 	pgxRowRead    = through(reflect.TypeFor[pgx.CollectableRow](), "Scan", "Values", "RawValues", "FieldDescriptions")
+
+	goldmarkInlineParse = slices.Concat(goldmarkLinks, named("FirstChild", "AppendChild", "InsertAfter", "InsertBefore", "ReplaceChild",
+		"PeekLine", "Peek", "Position", "SetPosition", "Advance", "AdvanceLine", "SkipSpaces", "FindClosure", "Value", "Match"))
 )
 
 type runEntry struct {

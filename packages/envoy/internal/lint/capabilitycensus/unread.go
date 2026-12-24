@@ -14,9 +14,18 @@ import (
 )
 
 const (
-	unreadAdvice = "call the function itself, or store only functions the program names where it calls through"
-	paramAdvice  = "pass the function itself, or a variable or a field whose every store names one"
+	unreadAdvice  = "call the function itself, or store only functions the program names where it calls through"
+	paramAdvice   = "pass the function itself, or a variable or a field whose every store names one"
+	depsInputType = "DepsInput"
 )
+
+func depsFieldOfInput(name string) (string, bool) {
+	field, input := strings.CutPrefix(name, "api."+depsInputType+".")
+	if !input {
+		return "", false
+	}
+	return "api." + depsType + "." + field, true
+}
 
 func because(reasons []string) string {
 	if len(reasons) == 0 {
@@ -160,8 +169,7 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 		}
 	}
 	for _, name := range got.seams {
-		if field, input := strings.CutPrefix(name, "api.DepsInput."); input {
-			canonical := "api." + depsType + "." + field
+		if canonical, input := depsFieldOfInput(name); input {
 			if _, named := r.unread.depsFields[canonical]; named {
 				r.unread.met[canonical] = true
 				continue
@@ -577,7 +585,7 @@ func (c *checker) depsStore(name string) token.Pos {
 			return false
 		}
 		selection, ok := info.Selections[selector]
-		return ok && selection.Kind() == types.FieldVal && namedKey(selection.Recv()) == apiPath+".DepsInput"
+		return ok && selection.Kind() == types.FieldVal && namedKey(selection.Recv()) == apiPath+"."+depsInputType
 	}
 	field := func(expression ast.Expr) bool {
 		variable, ok := info.ObjectOf(identOf(expression)).(*types.Var)

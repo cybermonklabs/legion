@@ -180,6 +180,25 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, askMentionResponse{shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people})
 }
 
+func answerTextOf(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	lined := pmdoc.LineFeeds(*raw)
+	if err := askEventBodyRefusal("text", lined); err != nil {
+		return nil, err
+	}
+	return &lined, nil
+}
+
+func answerPartiesOf(answer *string, approveOnly bool, origins text.Origins) commentParties {
+	var named commentParties
+	if answer != nil && !approveOnly {
+		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*answer, origins))
+	}
+	return named
+}
+
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack, people *[]string) (model.Ask, bool) {
 	if err := personPodDecisionRefusal(personPodRequest(r), "an answer"); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -189,24 +208,19 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if !ok {
 		return model.Ask{}, false
 	}
-	if input.Text != nil {
-		lined := pmdoc.LineFeeds(*input.Text)
-		input.Text = &lined
-		if err := askEventBodyRefusal("text", lined); err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, false
-		}
+	lined, err := answerTextOf(input.Text)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
 	}
+	input.Text = lined
 	expectedEditedAt, replacesAnswer, err := answerPreconditions(input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	approveOnly := approveOnlyRequest(r)
-	var named commentParties
-	if input.Text != nil && !approveOnly {
-		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
-	}
+	named := answerPartiesOf(input.Text, approveOnly, s.deps.Origins)
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
 		ReplacesAnswer: replacesAnswer,
@@ -362,9 +376,19 @@ func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.A
 	return s.personWithAgent(w, r, supplied)
 }
 
+func resolutionInput(kind, reason string) (string, string) {
+	return strings.TrimSpace(kind), strings.TrimSpace(pmdoc.LineFeeds(reason))
+}
+
+func declineNote(note *string) string {
+	if note == nil {
+		return ""
+	}
+	return strings.TrimSpace(pmdoc.LineFeeds(*note))
+}
+
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
-	kind = strings.TrimSpace(kind)
-	reason = strings.TrimSpace(pmdoc.LineFeeds(reason))
+	kind, reason = resolutionInput(kind, reason)
 	if err := resolutionInputRefusal(kind, reason); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
@@ -471,10 +495,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return model.Ask{}, false
 	}
-	note := ""
-	if input.Note != nil {
-		note = strings.TrimSpace(pmdoc.LineFeeds(*input.Note))
-	}
+	note := declineNote(input.Note)
 	if err := askEventBodyRefusal("note", note); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false

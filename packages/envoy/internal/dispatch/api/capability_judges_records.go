@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var (
@@ -30,7 +28,7 @@ func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ru
 		return nil, err
 	}
 	reasonSent := step.memberSent("reason")
-	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
+	body.Reason = retractionReason(body.Reason)
 	if reasonSent {
 		if err := retractionReasonRefusal(body.Reason); err != nil {
 			return nil, err
@@ -48,12 +46,13 @@ func (s *server) judgeResultRetraction(ctx context.Context, q queryer, caller ru
 		return nil, err
 	}
 	setter := false
+	unchanged := retractionUnchangedBy(body, writer.actor)
 	_, err = resultRetractionRefusal(ctx, q, id, func(standing model.CheckResultRetracted) bool {
 		if !reasonSent {
 			setter = actorIdentity(standing.Actor) == actorIdentity(writer.actor)
 			return false
 		}
-		return retractionChangesNothing(body, writer.actor, standing)
+		return unchanged(standing)
 	})
 	if err != nil && setter {
 		return ruleAtCallOf(apicode.ResultRetracted,
@@ -70,15 +69,45 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 	if err := input.refusal(); err != nil {
 		return nil, err
 	}
-	check, err := s.resolveCheckRows(ctx, q, step.path.PathValue("key"), caller.project, input.Check)
+	key := step.path.PathValue("key")
+	check, err := s.resolveCheckRows(ctx, q, key, caller.project, input.Check)
 	if err != nil {
 		return nil, err
 	}
 	if err := refuseUncoveredCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
-	return ruleAtCallOf(apicode.CheckProvedByCI,
-		"whether CI proves the check is the check block's live attribute, which only the call reads through the document service"), nil
+	if check.pin == 0 {
+		if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+			return nil, err
+		}
+		return ruleAtCallOf(apicode.CheckProvedByCI,
+			"an unpinned check's ci_check is the check block's live attribute, which only the call reads through the document service"), nil
+	}
+	if err := refuseCheckProvedByCI(ctx, q, check); err != nil {
+		return nil, err
+	}
+	if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
+		return nil, err
+	}
+	lookup, err := s.lookUpResultCommit(ctx, q, check.IssueKey, s.resultCheckRepository(ctx, q, check.IssueKey), input.Commit)
+	if err != nil {
+		return nil, err
+	}
+	if lookup.asksGitHub {
+		return ruleAtCallOf(apicode.ResultCommitUnknown, "GitHub answers whether a repository holds the commit, which only the call asks"), nil
+	}
+	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, q, key, check.IssueKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
+		return nil, err
+	}
+	if err := refuseMissingNegativeControl(check.BlockID, check.Attributes.When, input); err != nil {
+		return nil, err
+	}
+	return nil, s.refuseResultScreenshots(ctx, q, key, check.IssueKey, input.Screenshots)
 }
 
 func (s *server) judgeDeploy(context.Context, queryer, ruleCaller, ruleStep) (*ruleAtCall, error) {
@@ -92,14 +121,14 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 	if err != nil {
 		return nil, err
 	}
-	key := strings.TrimSpace(input.Key)
+	input = input.trimmed()
 	if step.memberSent("key") {
-		if err := projectKeyRefusal(key); err != nil {
+		if err := projectKeyRefusal(input.Key); err != nil {
 			return nil, err
 		}
 	}
 	if step.memberSent("name") {
-		if err := projectNameRefusal(strings.TrimSpace(input.Name)); err != nil {
+		if err := projectNameRefusal(input.Name); err != nil {
 			return nil, err
 		}
 	}
@@ -110,7 +139,7 @@ func (s *server) judgeProjectCreate(ctx context.Context, q queryer, caller ruleC
 	if !step.memberSent("key") {
 		return ruleAtCallOf(apicode.ProjectExists, "key names the project, which the check leaves out"), nil
 	}
-	if err := heldProjectKeyRefusal(ctx, q, key); err != nil {
+	if err := heldProjectKeyRefusal(ctx, q, input.Key); err != nil {
 		return nil, err
 	}
 	_, err = access.OwnerAllowedRead(ctx, q, candidate)
@@ -132,8 +161,10 @@ func (s *server) judgeIssueHandoff(ctx context.Context, q queryer, caller ruleCa
 		return nil, err
 	}
 	input := step.decoded.body.(createHandoffV2Input)
-	if step.memberSent("phase") && !handoffPhasePattern.MatchString(input.Phase) {
-		return nil, handoffPhaseError(input.Phase)
+	if step.memberSent("phase") {
+		if err := handoffPhaseRefusal(input.Phase); err != nil {
+			return nil, err
+		}
 	}
 	author, err := sessionActorOf(caller.actor, input.Actor)
 	if err != nil {

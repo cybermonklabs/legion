@@ -189,6 +189,13 @@ func commentBodyRefusal(input commentInput) error {
 	return nil
 }
 
+func commentClosedWrite(input commentInput) closedWrite {
+	if input.Suggestion != nil {
+		return refusedWhenClosed
+	}
+	return takenWhenClosed
+}
+
 func commentTurnRefusal(turn *string, askThread bool) error {
 	if turn == nil {
 		return nil
@@ -605,10 +612,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	mentionTargets := parties.targets
 
 	isSuggestion := input.Suggestion != nil
-	write := takenWhenClosed
-	if isSuggestion {
-		write = refusedWhenClosed
-	}
+	write := commentClosedWrite(input)
 	if len(mentionTargets) > 0 {
 		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
 			s.writeHandlerError(w, r, err)

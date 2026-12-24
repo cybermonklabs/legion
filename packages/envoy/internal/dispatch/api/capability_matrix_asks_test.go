@@ -288,6 +288,36 @@ func matrixAskFollowWant(writer matrixWant, byClass map[string]matrixWant) func(
 	}
 }
 
+var (
+	matrixFollowDottedSession = capabilityMatrixCase{tool: "dispatch_follow", state: "session-of-no-literal-token",
+		lookup: matrixAskBy(matrixAskFollow), want: matrixAskFollowWant(wantDenied("FOLLOWER_INPUT"), nil)}
+	matrixUnfollowBlankSession = capabilityMatrixCase{tool: "dispatch_unfollow", state: "session-blank-once-trimmed",
+		lookup: matrixAskBy(matrixAskFollowed), want: matrixAskFollowWant(wantDenied("FOLLOWER_INPUT"), nil)}
+)
+
+func TestCapabilityFollowerSessionIsJudgedAsItsCall(t *testing.T) {
+	t.Parallel()
+	for _, each := range []struct {
+		session string
+		state   capabilityMatrixCase
+	}{{"ses_matrix.dotted", matrixFollowDottedSession}, {" ", matrixUnfollowBlankSession}} {
+		t.Run(each.state.state, func(t *testing.T) {
+			t.Parallel()
+			matrix := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["asks"], "person-broker")
+			caller := newBrokerCaller(t)
+			answer := personScopedTokenAnswer(caller.jkt)
+			answer.Session = each.session
+			for _, twin := range []*brokerTokenRig{matrix.check, matrix.call} {
+				twin.broker.Says("odd-session", answer)
+			}
+			matrix.class = credentialClass{name: "odd-session", session: each.session, request: func(t *testing.T, method, path string, body any) *http.Request {
+				return caller.presenting(t, method, path, "odd-session", body)
+			}}
+			matrix.run(t, each.state)
+		})
+	}
+}
+
 var matrixAskNotAuthor = map[string]matrixWant{
 	"project-scoped": wantDenied("NOT_AUTHOR"), "shared-agent": wantDenied("NOT_AUTHOR"), "service-token": wantDenied("NOT_AUTHOR"),
 }
@@ -542,6 +572,7 @@ var _ = capabilityMatrixStates{
 	"PUT /api/v2/asks/{id}/state docs.ScanAsk": {noFixture: "it reads the path's ask by its id (readAskForTransition, readTransitionAsk), " +
 		"which the handler read first (requireReadAskV2), answering one no row holds 404 ASK_NOT_FOUND, and no statement of this server " +
 		"deletes an ask, so its row exists"},
+	"api.followerSessionOf": {cases: []string{"dispatch_follow/session-of-no-literal-token", "dispatch_unfollow/session-blank-once-trimmed"}},
 	"api.followerRefusal": {noInput: "dispatch_follow and dispatch_unfollow fill {session_id} with the caller's own session (@session), " +
 		"which a credential acting as that session follows itself"},
 	"api.unfollowRefusal": {cases: []string{"dispatch_unfollow/not-followed"}},

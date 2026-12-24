@@ -23,8 +23,8 @@ body: |-
   on both versions, by the project check before the body is read, where it answers an id no row
   has: for a row of a private project its person does not read, and for a row of a public project
   whose access list does not name the restricted member it acts for. A caller reads what its
-  credential reads, but an approve-only token reads what its person reads, so it still answers
-  the approval requests of a private project its person reads.
+  credential reads, an approve-only token too, so a private project's approval request answers it
+  as an id no row has, even where its person reads the project.
 time: 2026-12-19T23:00:00Z
 custom:
     Issue: INFRA-7640

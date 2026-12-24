@@ -62,11 +62,7 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 	if err != nil {
 		return nil, err
 	}
-	write := takenWhenClosed
-	if input.Suggestion != nil {
-		write = refusedWhenClosed
-	}
-	if err := openOwnerRefusal(ctx, q, owner, write); err != nil {
+	if err := openOwnerRefusal(ctx, q, owner, commentClosedWrite(input)); err != nil {
 		return nil, err
 	}
 	thread, _, err := s.normalizeCommentThreadTarget(ctx, q, writer.actor, owner, input)
@@ -130,15 +126,11 @@ func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCal
 		return missingRowAtCall(err, anchorDocumentAtCall())
 	}
 	if prose {
-		var carried *refs.CarriedEdit
-		if input.Blocks != nil {
-			carried = &refs.CarriedEdit{BaseRevision: *input.BaseRevision, Blocks: input.Blocks}
-		}
 		index, err := refs.ReadItemIndex(ctx, q, refs.ItemComment, comment.ID)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := refs.PlanItemIndex(index.Edited(), refs.ItemComment, comment.ID, input.Body, s.deps.Origins, time.Now(), nil, carried); err != nil {
+		if _, err := refs.PlanItemIndex(index.Edited(), refs.ItemComment, comment.ID, input.Body, s.deps.Origins, time.Now(), nil, input.carriedEdit()); err != nil {
 			return nil, carriedBlocksRefusal(err)
 		}
 	}
@@ -228,10 +220,7 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 		}
 		return nil, nil
 	case "accepted", "rejected":
-		action := "reject"
-		if sent.State == "accepted" {
-			action = "accept"
-		}
+		action, _ := commentStateAction(sent.State)
 		if err := suggestionActionRefusal(ctx, q, comment, action); err != nil {
 			return nil, err
 		}

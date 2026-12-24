@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -33,7 +34,7 @@ func TestTheWritesWalkRunsNoRuleAtCallAndReadsPastALeadingComment(t *testing.T) 
 	}}, "writes")
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "writes"), newAnalyzer(census), linttest.Unmatched, apiTree),
 		reported("internal/dispatch/api/ranges_writes.go", 30, "writes", "api.removals", "it calls os.Remove, outside the module, which Census.ResultOnly does not name"),
-		reported(writesRows, 107, "writes", "api.readLineCommentDraft", `it sends "-- drafts: whether the draft is held select exists (select 1 from drafts where key = $1)", which holds a line comment whose end its collapsed text no longer holds`),
+		reported(writesRows, 104, "writes", "api.touchLineCommentDraft", `it sends "update drafts set seen_at = now() where key = $1", a write off the check's read-only transaction`),
 		reported(writesRows, 39, "writes", "api.server.stepDetail", `it sends "update step_details set read_at = now() where key = $1", a write off the check's read-only transaction`),
 		reported(writesRows, 56, "writes", "api.auditComment", `it sends "insert into comment_audits (key) values ($1)", a write off the check's read-only transaction`),
 		reported(writesRows, 93, "writes", "api.touchCommentedDraft", `it sends "update drafts set seen_at = now() where key = $1", a write off the check's read-only transaction`),
@@ -86,13 +87,35 @@ func TestASQLTheFoldCannotReadPassesOnlyAsItsConstantsOrItsPin(t *testing.T) {
 
 const settleRows = "internal/dispatch/api/rows_settle.go"
 
+const (
+	resolveRows   = "internal/dispatch/api/rows_resolve.go"
+	tieOwnerText  = "with locked as (select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))), written as (insert into session_owners (session_id, login) select $1, $2 from locked where not exists (select 1 from session_owners recorded where recorded.session_id = $1 and recorded.login = $2) returning 1) select count(*), (select pg_notify('dispatch_session_access_changed', '') from written limit 1) from written"
+	tieOwnerLocks = "with locked as (select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))"
+	tieOwnerCount = "select count(*), "
+)
+
 func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 	t.Parallel()
 	entry := func(function, form string) ResolutionWrite {
 		return ResolutionWrite{Site: SiteKey{Function: function, Form: form, Ordinal: 1}}
 	}
 	tie := func(function string) ResolutionWrite {
-		return ResolutionWrite{Site: SiteKey{Function: function, Form: "Exec", Ordinal: 1}, Table: "ties", Columns: []string{"login", "session_id"}}
+		return ResolutionWrite{Site: SiteKey{Function: function, Form: "Exec", Ordinal: 1}, Table: "ties", Columns: []string{"login", "session_id"},
+			Takes: []string{"pg_advisory_xact_lock_shared"}}
+	}
+	listed := func(function, form, at string) ResolutionWrite {
+		index := slices.IndexFunc(Stops.Resolution, func(each ResolutionWrite) bool {
+			return each.Site == SiteKey{Function: function, Form: form, Ordinal: 1}
+		})
+		if index < 0 {
+			t.Fatalf("Census.Resolution names no %s %s 1", function, form)
+		}
+		listed := Stops.Resolution[index]
+		listed.Site.Function = at
+		return listed
+	}
+	sends := func(text, fault string) string {
+		return "it sends " + strconv.Quote(text) + ", which " + fault
 	}
 	resultOnly := maps.Clone(Stops.ResultOnly)
 	resultOnly["api.noteStep io.Writer.Write"] = "a test entry"
@@ -115,10 +138,13 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 				Functions: []string{settleAPI + ".stepQuery"}, Leaves: []string{"the call rewrite in " + settleAPI + ".readRewritten"},
 				Uncalled: []string{settleAPI + ".WithStepRewrite"}},
 		},
-		Resolution: []ResolutionWrite{
+		Resolution: slices.Concat([]ResolutionWrite{
 			entry("api.endSession", "BeginTx"), entry("api.endSession", "Commit"), entry("api.endSignIn", "BeginTx"), entry("api.endSignIn", "Commit"),
 			entry("api.endJudgedSession", "BeginTx"), entry("api.endJudgedSession", "Commit"), tie("api.tieSession"), tie("api.tieOtherSession"),
-		},
+			listed("access.TieSession", "QueryRow", "api.tieSessionSettingTheSession"), listed("access.TieSession", "QueryRow", "api.tieSessionLockingTwice"),
+			listed("access.TieSession", "QueryRow", "api.tieSessionCallingUnproven"),
+			listed("peoplestore.PgPeopleStore.EndSubject", "QueryRow", "api.endSubjectCallingUnproven"),
+		}, Stops.Resolution),
 		Implementers: map[string][]string{"journal.Pacer": {"journal.filePacer", "journal.lostPacer"}},
 	}, "writesettle")
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "writesettle"), newAnalyzer(census), linttest.Unmatched, apiTree),
@@ -126,11 +152,27 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 			"Census.Resolution names its BeginTx 1, which the walk from the capability route's handler does not reach as a statement that writes nothing"),
 		reported("internal/dispatch/api/capability.go", 1, "writes", "api.endJudgedSession",
 			"Census.Resolution names its Commit 1, which the walk from the capability route's handler does not reach as a statement that writes nothing"),
+		reported("internal/dispatch/api/capability.go", 1, "writes", "api.endSubjectCallingUnproven",
+			"Census.Resolution names its QueryRow 1, which the walk from the capability route's handler does not reach as a statement that writes nothing and takes for update"),
 		reported("internal/dispatch/api/capability.go", 1, "writes", "api.tieOtherSession",
 			"Census.Resolution names its Exec 1, which the walk from the capability route's handler does not reach as a statement that writes ties (login, session_id)"),
+		reported("internal/dispatch/api/capability.go", 1, "writes", "api.tieSessionCallingUnproven", "Census.Resolution names its QueryRow 1, which the walk from "+
+			"the capability route's handler does not reach as a statement that writes session_owners (login, session_id) and takes pg_advisory_xact_lock_shared, pg_notify"),
+		reported("internal/dispatch/api/capability.go", 1, "writes", "api.tieSessionLockingTwice", "Census.Resolution names its QueryRow 1, which the walk from "+
+			"the capability route's handler does not reach as a statement that writes session_owners (login, session_id) and takes pg_advisory_xact_lock_shared, pg_notify"),
+		reported("internal/dispatch/api/capability.go", 1, "writes", "api.tieSessionSettingTheSession", "Census.Resolution names its QueryRow 1, which the walk from "+
+			"the capability route's handler does not reach as a statement that writes session_owners (login, session_id) and takes pg_advisory_xact_lock_shared, pg_notify"),
 		reported("internal/dispatch/api/rows_gate.go", 79, "writes", "api.stashRow.Scan",
 			`it sends "insert into stash_reads (key) values ($1)", a write off the check's read-only transaction`),
 		reported("internal/dispatch/api/rows_journal.go", 18, "writes", "api.journalStep", "it calls os.WriteFile through journal.fileSink.Take, outside the module"),
+		reported(resolveRows, 38, "writes", "api.tieSessionSettingTheSession",
+			sends(strings.Replace(tieOwnerText, tieOwnerCount, tieOwnerCount+"set_config('dispatch.owner', $2, false), ", 1), "takes a lock, notifies, moves a sequence")),
+		reported(resolveRows, 42, "writes", "api.tieSessionLockingTwice",
+			sends(strings.Replace(tieOwnerText, tieOwnerLocks, tieOwnerLocks+", pg_advisory_xact_lock_shared(hashtext($1), 0)", 1), "takes a lock, notifies, moves a sequence")),
+		reported(resolveRows, 46, "writes", "api.tieSessionCallingUnproven",
+			sends(strings.Replace(tieOwnerText, tieOwnerCount, tieOwnerCount+"session_audit($1), ", 1), "calls session_audit, "+unprovenFault)),
+		reported(resolveRows, 51, "writes", "api.endSubjectCallingUnproven",
+			sends("select coalesce(sub, '') || subject_audit($1) from people where email = $1 for update", "calls subject_audit, "+unprovenFault)),
 		reported(settleRows, 103, "writes", "api.readSettledQueries", "it sends a statement whose SQL the census cannot read"),
 		reported(settleRows, 108, "writes", "api.readSettledQueries", "it sends a statement whose SQL the census cannot read"),
 		reported(settleRows, 116, "writes", "api.auditHook.Fire", `it sends "insert into hook_audits (fired_at) values (now())", a write off the check's read-only transaction`),

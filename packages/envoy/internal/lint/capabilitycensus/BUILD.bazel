@@ -1,4 +1,13 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "anchored", "go_analysis_test", "go_library", "go_test_part")
+
+_HEAVY = [
+    "TestALiteralIsNamedByItsPlaceInItsFunction",
+    "TestAMigrationThatWritesTheBindingFailsTheBinding",
+    "TestControllerAdmittedRoutesCannotRewriteTheirBinding",
+    "TestDecoderStateDoesNotReadButDecoderReadsRunTheModuleReader",
+    "TestTheControllerBindingIsTheMigrations",
+    "TestViewCallsAreTheMigrations",
+]
 
 go_library(
     name = "capabilitycensus",
@@ -53,6 +62,7 @@ go_library(
         "writes_runs.go",
         "writes_runs_resolve.go",
         "writes_sql.go",
+        "writes_sql_scan.go",
         "writes_walk.go",
     ],
     embedsrcs = ["stops_held.txt"],
@@ -89,12 +99,17 @@ go_analysis_test(
         "mapping_reader_test.go",
         "mappings_test.go",
         "origins_test.go",
+        "writes_built_test.go",
         "writes_migrations_dynamic_test.go",
         "writes_migrations_test.go",
         "writes_migrations_triggers_test.go",
         "writes_sql_test.go",
         "writes_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(["TestCorpus"] + _HEAVY),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/postgres:extensions.bzl",
         "//packages/envoy:go.mod",
@@ -103,6 +118,7 @@ go_analysis_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
     ],
     embed = [":capabilitycensus"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
         "//packages/envoy/internal/lint/internal/program",
@@ -115,4 +131,58 @@ go_analysis_test(
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_heavy_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(_HEAVY),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_writes_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        "^TestCorpus$$/^writes$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_sink_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        "^TestCorpus$$/^sink$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(["TestCorpus"]),
+        "-test.skip",
+        "^TestCorpus$$/^(writes|sink)$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
 )

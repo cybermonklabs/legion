@@ -525,11 +525,11 @@ func inertCensus(t *testing.T) Census {
 		},
 		depsFields: map[string]string{"plantinert.Ticker.Tick": "main sets a literal that answers a tick, and no error"},
 		results: map[corpusSite]corpusResult{
-			{"api.checkInertForms", "plantinert.NewHook", 1}: {reason: "the Hook it answers is run at once, and Run's error returned", code: "813ad76c02b34382"},
-			{"api.checkInertForms", "plantinert.HookOf", 1}:  {reason: "the Hook it answers is run at once, and Run's error returned", code: "813ad76c02b34382"},
+			{"api.checkInertForms", "plantinert.NewHook", 1}: {reason: "the Hook it answers is run at once, and Run's error returned", code: "ba0047482ee8671c"},
+			{"api.checkInertForms", "plantinert.HookOf", 1}:  {reason: "the Hook it answers is run at once, and Run's error returned", code: "ba0047482ee8671c"},
 			{"plantinert.HookOf", "plantinert.NewHook", 1}:   {reason: "returns the Hook it builds, whose caller runs it and returns Run's error", code: "fd573c4f7a819f4b"},
 			{"api.checkInertForms", "plantinert.NewProbe", 1}: {reason: "the Probe it answers is run at once; the check Run calls is one the walk " +
-				"cannot follow, which the census reports at Probe.Run", code: "813ad76c02b34382"},
+				"cannot follow, which the census reports at Probe.Run", code: "ba0047482ee8671c"},
 		},
 	}
 	census := frame.census(held(t, Census{}, "inert").Held)
