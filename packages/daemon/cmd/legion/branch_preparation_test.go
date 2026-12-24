@@ -174,6 +174,8 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 			}
 			if token != writeToken {
 				t.Error("branch creation did not use the implement App")
+				http.Error(w, "The branch must be created by the implement App", http.StatusForbidden)
+				return true
 			}
 			if out, err := run(bare, git, nil, "update-ref", joinRef, baseHead); err != nil {
 				t.Errorf("create the branch in the fake GitHub: %v: %s", err, out)
@@ -184,6 +186,10 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 			w.WriteHeader(http.StatusCreated)
 			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, joinRef, baseHead)
 		case req.Method == "POST" && req.URL.Path == "/graphql" && bytes.Contains(body, []byte("createPullRequest(")):
+			if token != writeToken {
+				http.Error(w, "The pull request must be created by the implement App", http.StatusForbidden)
+				return true
+			}
 			proxy.mu.Lock()
 			author = token
 			proxy.mu.Unlock()
