@@ -3949,3 +3949,7 @@ func TestNoAPIProcessStartsABM25PassWhileTheSearchItemsFillIsOwed(t *testing.T) 
 		t.Fatal("no api process started the BM25 pass that counted the long items")
 	}
 }
+
+func qualityControlRemove() { os.Remove("quality-control") }
+
+var _ = qualityControlRemove
