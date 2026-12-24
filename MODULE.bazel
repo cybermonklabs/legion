@@ -425,6 +425,7 @@ change_base(
     archive = True,
     paths = [
         "packages/envoy/checknames/",
+        "packages/envoy/cievidence/",
         "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
