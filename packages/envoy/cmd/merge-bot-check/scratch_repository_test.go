@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// github-stack writes to the repository it names, so it refuses cybermonklabs/legion, in any letter
-// case, and a --repo left to its default, before it sends any request.
 func TestScratchRepositoryRefusesProductionBeforeAnyWrite(t *testing.T) {
 	t.Parallel()
 	var requests atomic.Int64
@@ -32,17 +30,11 @@ func TestScratchRepositoryRefusesProductionBeforeAnyWrite(t *testing.T) {
 	}
 }
 
-// GitHub answers a renamed repository's old name with the repository it now names, and re-sends a
-// write there, so the run judges the repository by the name and id GitHub answers before any other
-// request, and refuses to follow any write GitHub redirects. GitHub leaves the rules of a ruleset
-// that is not active out of main's, so a disabled or evaluate-only ruleset leaves main without the
-// route's rules, and the run refuses before its first write.
 func TestScratchRepositoryLiveGuardsTheRun(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		set     func(*stackStandIn)
-		message string
-		// repoOnly needs the refusal to follow the read of the repository and no other request.
+		name     string
+		set      func(*stackStandIn)
+		message  string
 		repoOnly bool
 	}{
 		{"an old name that resolves to legion", func(s *stackStandIn) { s.fullName, s.repoID = productionRepo, productionRepoID }, "the production repository is refused", true},
@@ -60,7 +52,7 @@ func TestScratchRepositoryLiveGuardsTheRun(t *testing.T) {
 			writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
 			wantWrites := 0
 			if s.redirectWrite {
-				wantWrites = 1 // the write GitHub answered 307, never sent on
+				wantWrites = 1
 			}
 			if code != 3 || replay != 3 || len(writes) != wantWrites || s.legionHits != 0 || len(s.prs) != 0 || !strings.Contains(out, tc.message) {
 				t.Fatalf("live exit %d, replay exit %d, writes %v, %d requests reaching legion, %d pull requests; want UNKNOWN naming %q: %s", code, replay, writes, s.legionHits, len(s.prs), tc.message, out)

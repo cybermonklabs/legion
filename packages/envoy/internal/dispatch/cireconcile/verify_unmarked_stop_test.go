@@ -4,12 +4,6 @@ import (
 	"testing"
 )
 
-// Beside a listener that writes no mark, only an overflowed record carries its head on by itself,
-// and a stopped one does not, overflowed or not (carriesHead): no listener claims the head while
-// the stop lasts, and a give-up made once the record was TTL old lasts for good. So the pass reads
-// a stopped, overflowed head whose pull request is open at it again, and clears the stop it read
-// once its named pull request read proves the head current. A pass that took the overflow alone
-// for carriage would stamp the head read with no read of GitHub, and the stop would stand.
 func TestBesideAnOlderListenerAStoppedOverflowedHeadIsReadAndItsStopCleared(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

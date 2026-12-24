@@ -17,6 +17,9 @@ create takes you, and an agent's `dispatch project --default-assignee <email>` n
 it is for.
 A key that is already taken is refused, whoever asks.
 
+A limited member can work in a project they can see but cannot change its settings, even
+through a personal agent token.
+
 A project page has up to three tabs:
 
 - **Issues**: the project's issues, as a List or a Board.
@@ -181,8 +184,12 @@ The Board has a column per status. Drag a card to reorder it or to change its st
 
 Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 
-Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox and Done**
-opens them in full, and Dispatch remembers that choice.
+Icebox and Done start folded, with their issue counts visible. They still take drops.
+**Show Icebox and Done** opens their cards, and Dispatch remembers that choice.
+
+The Board loads the cards of a visible column up to 50 at a time. Scroll to the end or use
+**Load more** to see the next cards. When priority lanes are shown, each cell loads its own
+cards. A column or cell outside the view shows its count until you reach it.
 
 A card with an open child stays in place while Dispatch checks a drop into Done. When an open
 issue blocks the close, the Board asks the same question as the issue page (see
@@ -251,8 +258,11 @@ A move or a clear that makes no issue P0 needs no scope. A move to no parent nev
 An ask waits on its explicitly named recipient, if it has one. Otherwise it waits on the issue's
 assignee, or on the project's default assignee while nobody holds the issue. Every project names a
 default, so every ask reaches somebody.
-Change the issue's assignee from its header. The choices are **Unassigned** and every login allowed
-to sign in. An issue created without an assignee takes the person its token acts for, else its
+Change the issue's assignee from its header. A full member can pick **Unassigned** or someone
+who has signed in. For a limited member, the API accepts themselves, the project owner, or
+someone who has written or acted in that project. The web picker does not list people for
+limited members. An invitation alone does not make someone assignable.
+An issue created without an assignee takes the person its token acts for, else its
 parent's assignee in the same project, else its project's default. An API create with
 `unassigned: true` leaves the issue unassigned. A person moves a project's default in
 **Settings → Projects**.
@@ -398,10 +408,12 @@ ignored.
 Now and then Dispatch makes a change but its answer is lost on the way back. The change is made;
 the page says so (for example **The issue “…” was made, but Dispatch lost its answer, so it may
 take a moment to appear.**) and clears the form, so pressing again makes nothing twice. A new agent
-token made that way has lost its value with the answer. The page looks for the tokens of that
-label made since you pressed **New token** and offers to revoke it and mint another in its place;
-if it finds more than one, you pick which, and every revoke asks you to confirm first, since
-agents using it stop working at once.
+token made that way has lost its value with the answer: the **New token** dialog closes, and opens
+again on an empty label. The page looks for the live tokens of that label made since you pressed
+**Create token** and offers to revoke the one it finds and mint another in its place, with the same
+scopes and the same expiry; if it finds more than one, you pick which, and if it finds none, it
+says so and revokes nothing. Every revoke asks you to confirm first, since agents using the token
+stop working at once.
 
 ### The tabs
 
@@ -420,10 +432,23 @@ agents using it stop working at once.
   where the check names branches or the issue has other pull requests (a check that names a
   repository in `ci_repo` gives this reason only where the issue has a pull request in that
   repository, and one of the others where it has none); Dispatch could not read the repository; a
-  read Dispatch made did not answer; or, for an after-merge check, Dispatch holds no merge of the
-  issue's work yet. Each result carries the whole commit, the reading its role recorded, whether
-  that commit is one of the compared commits, and whether the check's words moved after the result
-  was recorded. A retracted result shows as retracted with its reason, and counts as no evidence.
+  read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
+  reached a repository's default branch through a merge. After-merge checks use the newest such
+  merge in each repository. A newer merge into a side branch does not change the comparison until
+  a pull request lands that work on the default branch. Each result carries the whole commit, the
+  reading its role recorded, whether that commit is one of the compared commits, and whether the
+  check's words moved after the result was recorded. Adding, changing or removing only the check's
+  `branches` does not move its words.
+  A retracted result shows as retracted with its reason, and counts as no evidence.
+
+  The results routes and the check-state settler compare the check's words in the same way. If
+  neither the result's digest nor its version matches and Dispatch has no record of the earlier
+  words, the result cannot supply a standing pass. A database error fails the results request.
+  The settler keeps its published states until it can retry.
+
+  For a check that names no branch, `no_pull_request_on_branches` means no pull request of the
+  issue is on a branch the check applies to. It is a comparison reason, not a separate check
+  state.
 
   The results route, the check-state settler and the merge bot's gate decide which `before_merge`
   checks apply to a pull request by one rule (`checkapply.ChecksForPR`):
@@ -522,7 +547,8 @@ mention picked there is addressed to the role, and the comment is posted on the 
 delivery fails while nobody holds that role, since there is no session to take it. The thread
 shows that failed attempt with **Retry** beside it, which sends to whoever holds the role at the
 time; that Retry is offered for three days, after which a fresh comment is the way to reach the
-role. Start the comment with `/btw ` or `/aside ` to choose how a mentioned agent receives it.
+role. Start the comment with `/btw` or `/aside` followed by a space to choose how a mentioned agent
+receives it.
 [Agents](/legion/dispatch/agents/#sending-to-one-agent) explains the delivery modes.
 
 Select words of a comment, a reply or a message in the Conversation and choose **Quote reply** on the bar that appears over them, or press `q`.

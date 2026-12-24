@@ -54,3 +54,23 @@ A change that adds one of them applies it first, and fails here at once until it
 — the missing ConfigMap or Secret and the volume the pod block gives it to (`the probe pod <name> cannot mount
 volume "<volume>", which runtime.kubernetes.pod.volumes gives it from ConfigMap "<name>": …`), as the daemon's boot would;
 a change that removes or renames one the pod still names passes here and fails at the restart.
+
+## Reuse the probe verdict during a rollout
+
+Run `legion probe-boot` while the incumbent daemon serves.
+Set `LEGION_BOOT_PROBE_VERDICT_OUT` to a new file in the probe job's private work directory.
+A successful probe writes its verdict there; a failed probe leaves no verdict.
+Wait for the job to succeed before stopping the incumbent.
+Mount that file read-only in the replacement and set `LEGION_BOOT_PROBE_VERDICT_FILE` to its path.
+Only the trusted deployment job may write the mounted verdict.
+
+The replacement checks the exact configuration bytes, daemon revision, worker image digest, cluster, namespace, contract, rendered probe inputs and expected pane NATS public user.
+It accepts a verdict for at most 30 minutes.
+If the file is absent, invalid, expired or belongs to another boot, the replacement must run and pass its own image probe before serving.
+The verdict does not replace the daemon's other boot checks.
+
+Keep database credentials and App private keys outside the YAML.
+A preflight cannot write a verdict for a configuration with an inline database URL or App private key, or for a daemon binary that does not identify its source revision.
+
+Run the job with the same environment and projected files as the replacement.
+Do not reuse a verdict after changing a referenced ConfigMap, Secret or volume: the file binds the rendered probe inputs, not the contents the Kubernetes API serves under a mutable object name.

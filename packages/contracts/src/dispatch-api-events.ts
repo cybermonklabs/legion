@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Actor, AskResolution, Project } from "./dispatch-api.generated";
+import type { Actor, AskResolution, Deploy, Project } from "./dispatch-api.generated";
 import type {
   AskAnsweredEventPayload,
   AskEditEventPayload,
@@ -71,57 +71,17 @@ import type {
 } from "./dispatch-api-user";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
 
-/**
- * The event log: one entry per committed write, its type naming the payload it carries, and the
- * framing a reader of the bus validates before it looks at that payload.
- */
-
-/**
- * `handoff.recorded`: a session recorded version `version` of the issue's `phase` handoff, the
- * record `handoff_id`. It never carries the body; a reader fetches the record by id. Appended in
- * the write's own transaction and published on the issue's subject as every issue event is.
- * Strict: the Go writer (`HandoffRecordedEventPayload` in
- * `packages/envoy/internal/dispatch/model`) emits exactly these three fields.
- */
 export const HandoffRecordedPayloadSchema = z.strictObject({
   handoff_id: z.string(),
   phase: z.string(),
   version: z.number().int().positive(),
+  waits_for: z.array(z.string()).min(1).optional(),
 });
 
 export type HandoffRecordedPayload = z.output<typeof HandoffRecordedPayloadSchema>;
 
-/** A run's result as the record carries it: one of `STEP_RESULTS`, and "" while the run runs. */
 const STEP_RECORD_RESULTS = ["", ...STEP_RESULTS] as const;
 
-/**
- * `step.recorded`: the Legion daemon, or the issue's assignee for a run of role acceptance, wrote
- * one run of one step of the issue's workflow, through
- * `PUT /api/v1|v2/issues/{key}/steps/{id}` or its `rating`, `experiment` or `commit-set` row. The
- * payload is the record as the steps read answers it (`GET /api/v2/issues/{key}/steps`), but for
- * `plan_document`, which is null, as the write's own answer has it, since a write does not read the
- * plan; `id` is its workflow node's id, with `changed`, the fields of the record that write set,
- * named as the record names them. A write that sets no field appends no event, so one event is one
- * write that moved the record, and the two writes of a run - its start and its end - are two
- * events. Appended in the write's own transaction as a row no issue owns, so it never moves the
- * issue's `last_seq` and no
- * issue event list holds it, and published on `notifications.dispatch.record.<PROJECT>.<KEY>.<type>`
- * with `issue_key` and `project` in the event and `seq` 0, by a Dispatch of a build that publishes it
- * (`server.started`'s `emits`): a process of the release before, while a release rolls or after a
- * rollback, and a later build without it, such as a revert, write a run with no event. It is quiet:
- * it wakes nobody, and a session sees it only where it subscribed to the record family.
- *
- * Not strict, where `handoff.recorded` is: a step record has gained fields (`profile`,
- * `fix_check`, `repo`, `pull_request` and `plan_document`), so a field a later Dispatch adds is
- * dropped by this schema rather than refused, and a client deployed before that field still reads
- * the event.
- *
- * `attempt` is the run's place among the issue's runs of its task, step and kind as this write
- * left them, which the read computes and no write stores: a later write of another run of that
- * step can move it with no event of this run's own. A reader that needs it current orders the
- * runs itself by `generation`, then `started_at` (a run with none first), then `id`, which every
- * event carries.
- */
 export const StepRecordSchema = z.object({
   id: z.string(),
   issue: z.string(),
@@ -163,14 +123,6 @@ export const StepRecordedPayloadSchema = StepRecordSchema.extend({
 
 export type StepRecordedPayload = z.output<typeof StepRecordedPayloadSchema>;
 
-/**
- * `plan.recorded`: the Legion daemon wrote the plan of one run of the issue, through
- * `PUT /api/v1|v2/issues/{key}/plans/{id}`. The payload is the plan as that route answers it, with
- * `changed`, the fields that write set, as `step.recorded` names them. A write that sets no field
- * appends no event: one sent again, or one of a version at or below the one the plan holds. Quiet,
- * appended in the write's own transaction as a row no issue owns and published on the record
- * family, as `step.recorded` is, and not strict, for the same reason.
- */
 export const PlanRecordSchema = z.object({
   id: z.string(),
   issue: z.string(),
@@ -196,23 +148,6 @@ export const PlanRecordedPayloadSchema = PlanRecordSchema.extend({
 
 export type PlanRecordedPayload = z.output<typeof PlanRecordedPayloadSchema>;
 
-/**
- * The payload of a `server.started` envelope: the build commit every live Dispatch server process
- * serves (a fleet any of whose processes carries no stamped commit is never announced), when
- * the fleet was found serving it, by the database's clock, in UTC, and what that build says it
- * emits: `emits`, the event kinds it publishes for the Legion daemon's step and plan writes
- * (`step.recorded` and `plan.recorded` for a build that publishes them), and `emits_fields`, the
- * fields it adds to events that existed before it, each `<event type>:<field>`
- * (`result.recorded:observed`, say). A list left out, null or empty names none; a build that knows
- * a list writes it even when empty, so an earlier release's announcement is the one without it.
- * The announcement's row of `server_build_announcements` stores both in its `emits` and
- * `emits_fields` columns, and a row without them is a build that publishes neither and adds no
- * field. A payload without them usually is too, but a process of the release before that
- * publishes a newer build's row after a rollback leaves them out, and a bus message can expire, so
- * the row is the record a reader holds a build to. The field is named `started_at` because the Go
- * writer carries that name. The Legion daemon reads none of it: nothing a Dispatch build announces
- * wakes a production check. Strict: the Go writer emits exactly these fields.
- */
 export const DispatchServerStartedPayloadSchema = z.strictObject({
   commit: z.string().min(1),
   started_at: z.iso.datetime(),
@@ -225,11 +160,6 @@ export const DispatchServerStartedPayloadSchema = z.strictObject({
 
 export type DispatchServerStartedPayload = z.output<typeof DispatchServerStartedPayloadSchema>;
 
-/** A verified GitHub event ended repository authority.
- * Numeric ids match X-Dispatch-Snippet-Repository-ID.
- * Every repository is affected when every_repository is true.
- * This ownerless event grants nothing, changes no document and wakes no agent.
- * Its payload remains readable when a later server adds optional fields. */
 export const GitHubRepositoryInvalidatedPayloadSchema = z.object({
   repository_ids: z.array(z.string().regex(/^[1-9][0-9]*$/)),
   every_repository: z.boolean(),
@@ -246,15 +176,8 @@ interface DispatchEventBase {
   readonly project?: string;
   readonly seq: number;
   readonly actor: Actor;
-  /** Whether the event wakes the issue's route, claimant and authors (`events.Notify`), so an
-   *  agent's own event is not a wake. A reader following an owner topic on the bus skips on the
-   *  published copy's `quiet` instead (`PublishedDispatchEvent`). */
   readonly notify: boolean;
   readonly created_at: string;
-  /** The display tree of every stored text the payload carries, keyed by that text's path in
-   *  this envelope (`payload.body`, `payload.options.0.label`). It rides beside the payload, so
-   *  each payload keeps the shape its readers know. Absent unless the request sent
-   *  `Dispatch-Trees: 1`; present on every `/ws/live` event frame. */
   readonly trees?: Readonly<Record<string, DisplayTree>>;
 }
 
@@ -268,8 +191,6 @@ export type DispatchEvent =
       readonly type: "github_repository.invalidated";
       readonly payload: GitHubRepositoryInvalidatedPayload;
     })
-  /** A retained event: no build writes it now. The type stays for the events an earlier build
-   *  stored, which a reader of the event log still reads. */
   | (DispatchEventBase & {
       readonly type: "settings.repo_project.updated";
       readonly payload: RepoProjectUpdatedEventPayload;
@@ -314,8 +235,6 @@ export type DispatchEvent =
       readonly type: "document.retired";
       readonly payload: DocumentRetiredEventPayload;
     })
-  /** A priority's write: it names no owner, so `issue_key` is null and `project` empty, and it
-   *  never notifies. */
   | (DispatchEventBase & {
       readonly type: "priority.updated";
       readonly payload: PriorityUpdatedEventPayload;
@@ -324,8 +243,6 @@ export type DispatchEvent =
       readonly type: "project.access_changed";
       readonly payload: ProjectAccessChangedEventPayload;
     })
-  /** A group's write: it names no owner, so `issue_key` is null and `project` empty, and it
-   *  never notifies. */
   | (DispatchEventBase & {
       readonly type: "access_group.changed";
       readonly payload: AccessGroupChangedEventPayload;
@@ -360,6 +277,36 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "deploy.recorded";
       readonly payload: DeployRecordedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "deploy.written";
+      readonly payload: Deploy;
+    })
+  | (DispatchEventBase & {
+      readonly type: "merge_bot.group_recorded";
+      readonly payload: {
+        readonly repo: string;
+        readonly group: string;
+        readonly judgement: number;
+        readonly pass_at: string;
+        readonly mode: string;
+        readonly members: readonly { readonly number: number; readonly lower: number }[];
+        readonly waits: readonly { readonly number: number; readonly behind: number }[];
+      };
+    })
+  | (DispatchEventBase & {
+      readonly type: "merge_window.stack_lending_changed";
+      readonly payload: {
+        readonly repo: string;
+        readonly pass: number;
+        readonly pass_at: string;
+        readonly lending: readonly {
+          readonly lower: number;
+          readonly lender: number;
+          readonly stack: number;
+          readonly trunk: string;
+        }[];
+      };
     })
   | (DispatchEventBase & {
       readonly type: "handoff.recorded";
@@ -414,36 +361,22 @@ export type DispatchEvent =
       readonly type: "ask.anchor_refreshed";
       readonly payload: AskEventPayload;
     })
-  /** Every rewording: a PATCH edit, a block ask's new text, and an approval request's move to a new
-   *  version or new summary. Each one stamps the ask's `edited_at`. */
   | (DispatchEventBase & {
       readonly type: "ask.edited";
       readonly payload: AskEditEventPayload;
     })
-  /** An agent handed its approval request back to the human: `approval.requested_version` is the
-   *  version it handed back. It rewords nothing and leaves `edited_at` as it was; a hand-back
-   *  with a new summary is an `ask.edited` followed by this event. */
   | (DispatchEventBase & {
       readonly type: "ask.handed_back";
       readonly payload: AskEventPayload;
     })
-  /** One person handed an open ask to another: `asked_of` is whom it waits on from now on, empty
-   *  where that is the assignee of its own issue, and `asked_of_by` who handed it on. The ask
-   *  keeps its question, its thread and its followers; only whose list it sits in moves, so
-   *  `thread_logins` names those two people and nobody else. */
   | (DispatchEventBase & {
       readonly type: "ask.asked_of";
       readonly payload: AskEventPayload;
     })
-  /** A person's Rewrite of an ask started: the ask's `rewrite` reads
-   *  `rewriting`. Quiet: no session gets it as a card, and an open page follows the rewrite on it.
-   *  The rewrite ends with the ask's quiet `ask.edited`, or with `ask.rewrite_failed`. */
   | (DispatchEventBase & {
       readonly type: "ask.rewriting";
       readonly payload: AskRewriteEventPayload;
     })
-  /** A person's Rewrite failed or was not applied: the ask stays as it was, and its `rewrite`
-   *  reads `failed` with the reason. Quiet, as `ask.rewriting` is. */
   | (DispatchEventBase & {
       readonly type: "ask.rewrite_failed";
       readonly payload: AskRewriteEventPayload;
@@ -515,10 +448,6 @@ export type DispatchEvent =
       readonly type: "comment.edited";
       readonly payload: CommentEventPayload;
     })
-  /** The author withdrew the comment: its body is cleared, and the payload carries the routing
-   *  fields its `comment.created` carried with `deleted_at` and `deleted_by` in place of every
-   *  body. A reply's carries no text of the post it answers: its `reply_block` keeps every field
-   *  but `text`, `quote` and `occurrence`, `text` empty and the other two absent. */
   | (DispatchEventBase & {
       readonly type: "comment.deleted";
       readonly payload: CommentEventPayload;
@@ -547,8 +476,6 @@ export type DispatchEvent =
       readonly type: "message.withdrawn";
       readonly payload: MessageWithdrawnEventPayload;
     })
-  /** Appended by Dispatch's outbox, as a system actor, on the owner of the event whose copy for a
-   *  role reached no session: an issue, a project document or a project. It wakes nobody. */
   | (DispatchEventBase & {
       readonly type: "role.undelivered";
       readonly payload: RoleUndeliveredEventPayload;
@@ -561,11 +488,6 @@ export type DispatchEvent =
       readonly type: "message.edited";
       readonly payload: MessageEventPayload;
     })
-  /** The author withdrew the issue message: its body is cleared, and the payload carries the
-   *  routing fields its `message.created` carried with `deleted_at` and `deleted_by` in place of
-   *  every body. A reply's carries no text of the post it answers: no `reply_body`, and its
-   *  `reply_block` keeps every field but `text`, `quote` and `occurrence`, `text` empty and the
-   *  other two absent. */
   | (DispatchEventBase & {
       readonly type: "message.deleted";
       readonly payload: MessageEventPayload;
@@ -598,8 +520,6 @@ export type DispatchEvent =
       readonly type: "ask.follower_removed";
       readonly payload: AskFollowerEventPayload;
     })
-  /** A session joined a comment thread, or left it: `comment_id` names the thread's root
-   *  comment. An ask's thread is followed through its ask, never through these. */
   | (DispatchEventBase & {
       readonly type: "thread.follower_added";
       readonly payload: ThreadFollowerEventPayload;
@@ -611,29 +531,8 @@ export type DispatchEvent =
 
 export type EventType = DispatchEvent["type"];
 
-/**
- * One event as Dispatch's outbox publishes it to NATS: the event this API serves, plus `quiet`.
- *
- * `quiet` is whether the event carries nothing for a reader following its owner topic
- * (`events.Quiet` in envoy): a delivery receipt, an anchor refresh, settings or per-viewer
- * bookkeeping, a targeted message its session already had, an ask edit that only moved a version,
- * a rewrite of an already closed ask's resolution, a version nobody named, a check state its
- * payload marks `quiet` (`CheckStateChangedEventPayloadSchema`), or the Legion daemon's own
- * records of its role holders, its plans and its step runs. That is what such a reader skips on,
- * where `notify` answers only
- * whether the event wakes the issue's route, claimant and authors - false for every event an agent
- * wrote, so a reader skipping on it drops the activity a session subscribed to the issue asked
- * for. It is optional because a frame published before Dispatch stated it carries none, and such a
- * frame is judged by `notify` instead. The API's own event shape carries no `quiet`: the outbox
- * adds it to the copy it publishes.
- */
 export type PublishedDispatchEvent = DispatchEvent & { readonly quiet?: boolean };
 
-/**
- * Tolerantly validates the Dispatch event framing delivered by Envoy. Payload
- * content is parsed per event type so malformed optional display fields do not
- * discard a valid event header.
- */
 export const DispatchEventSchema = z.object({
   issue_key: z.string().nullable(),
   artifact_id: z.string().nullish(),

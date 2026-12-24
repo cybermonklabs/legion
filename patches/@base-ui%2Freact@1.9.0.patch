@@ -707,3 +707,105 @@ diff --git a/floating-ui-react/components/FloatingFocusManager.js b/floating-ui-
 +  }, [open, disabled, domReference, floating, hideOutside, portalContext, isUntrappedTypeableCombobox, tree, getNodeId, nextFocusableElement, previousFocusableElement, getResolvedInsideElements]);
 +
    // Focus the initial element when the floating element opens.
+diff --git a/floating-ui-react/hooks/useListNavigation.mjs b/floating-ui-react/hooks/useListNavigation.mjs
+--- a/floating-ui-react/hooks/useListNavigation.mjs
++++ b/floating-ui-react/hooks/useListNavigation.mjs
+@@ -74,5 +74,6 @@
+     rtl = false,
+     virtual = false,
+     focusItemOnOpen = 'auto',
++    syncKeyboardFocusOnOpen = false,
+     focusItemOnHover = true,
+     openOnArrowKeyDown = true,
+@@ -247,5 +248,9 @@
+             // would regress that behavior (see mui/base-ui#2604).
+             // The key came from the trigger, so it is read on the trigger's orientation.
+             indexRef.current = keyRef.current == null || isMainOrientationToEndKey(keyRef.current, triggerOrientation, rtl) || nested ? getMinListIndex(listRef) : getMaxListIndex(listRef);
++            // The next key must reach the menu, not the trigger's focus guard.
++            if (syncKeyboardFocusOnOpen && keyRef.current != null) {
++              forceSyncFocusRef.current = true;
++            }
+             keyRef.current = null;
+             onNavigate();
+@@ -257,7 +262,7 @@
+       indexRef.current = activeIndex;
+       focusItem();
+       forceScrollIntoViewRef.current = false;
+     }
+-  }, [enabled, open, floatingElement, activeIndex, selectedIndexRef, nested, listRef, triggerOrientation, rtl, onNavigate, focusItem, waitForListPopulatedFrame]);
++  }, [enabled, open, floatingElement, activeIndex, selectedIndexRef, nested, listRef, triggerOrientation, rtl, onNavigate, focusItem, waitForListPopulatedFrame, syncKeyboardFocusOnOpen]);
+-
++
+   // Ensure the parent floating element has focus when a nested child closes
+diff --git a/floating-ui-react/hooks/useListNavigation.js b/floating-ui-react/hooks/useListNavigation.js
+--- a/floating-ui-react/hooks/useListNavigation.js
++++ b/floating-ui-react/hooks/useListNavigation.js
+@@ -83,5 +83,6 @@
+     rtl = false,
+     virtual = false,
+     focusItemOnOpen = 'auto',
++    syncKeyboardFocusOnOpen = false,
+     focusItemOnHover = true,
+     openOnArrowKeyDown = true,
+@@ -256,5 +257,9 @@
+             // would regress that behavior (see mui/base-ui#2604).
+             // The key came from the trigger, so it is read on the trigger's orientation.
+             indexRef.current = keyRef.current == null || isMainOrientationToEndKey(keyRef.current, triggerOrientation, rtl) || nested ? (0, _composite.getMinListIndex)(listRef) : (0, _composite.getMaxListIndex)(listRef);
++            // The next key must reach the menu, not the trigger's focus guard.
++            if (syncKeyboardFocusOnOpen && keyRef.current != null) {
++              forceSyncFocusRef.current = true;
++            }
+             keyRef.current = null;
+             onNavigate();
+@@ -266,7 +271,7 @@
+       indexRef.current = activeIndex;
+       focusItem();
+       forceScrollIntoViewRef.current = false;
+     }
+-  }, [enabled, open, floatingElement, activeIndex, selectedIndexRef, nested, listRef, triggerOrientation, rtl, onNavigate, focusItem, waitForListPopulatedFrame]);
++  }, [enabled, open, floatingElement, activeIndex, selectedIndexRef, nested, listRef, triggerOrientation, rtl, onNavigate, focusItem, waitForListPopulatedFrame, syncKeyboardFocusOnOpen]);
+-
++
+   // Ensure the parent floating element has focus when a nested child closes
+diff --git a/floating-ui-react/hooks/useListNavigation.d.mts b/floating-ui-react/hooks/useListNavigation.d.mts
+--- a/floating-ui-react/hooks/useListNavigation.d.mts
++++ b/floating-ui-react/hooks/useListNavigation.d.mts
+@@ -42,5 +42,7 @@
+    */
+   focusItemOnOpen?: boolean | 'auto' | undefined;
++  /** Whether a keyboard open focuses the initial item without waiting for a frame. */
++  syncKeyboardFocusOnOpen?: boolean | undefined;
+   /**
+    * Whether hovering an item synchronizes the focus.
+    * @default true
+diff --git a/floating-ui-react/hooks/useListNavigation.d.ts b/floating-ui-react/hooks/useListNavigation.d.ts
+--- a/floating-ui-react/hooks/useListNavigation.d.ts
++++ b/floating-ui-react/hooks/useListNavigation.d.ts
+@@ -42,5 +42,7 @@
+    */
+   focusItemOnOpen?: boolean | 'auto' | undefined;
++  /** Whether a keyboard open focuses the initial item without waiting for a frame. */
++  syncKeyboardFocusOnOpen?: boolean | undefined;
+   /**
+    * Whether hovering an item synchronizes the focus.
+    * @default true
+diff --git a/menu/root/MenuRoot.mjs b/menu/root/MenuRoot.mjs
+--- a/menu/root/MenuRoot.mjs
++++ b/menu/root/MenuRoot.mjs
+@@ -389,5 +389,6 @@
+     // highlight an item as ordinary menus do. The input stays in the arrow-key loop unless the
+     // filter highlights automatically.
+     focusItemOnOpen: virtualFocus ? keyboardOpen : undefined,
++    syncKeyboardFocusOnOpen: !virtualFocus && parent.type === undefined,
+     allowEscape: virtualFocus && loopFocus && allowEscape,
+     orientation,
+diff --git a/menu/root/MenuRoot.js b/menu/root/MenuRoot.js
+--- a/menu/root/MenuRoot.js
++++ b/menu/root/MenuRoot.js
+@@ -394,5 +394,6 @@
+     // highlight an item as ordinary menus do. The input stays in the arrow-key loop unless the
+     // filter highlights automatically.
+     focusItemOnOpen: virtualFocus ? keyboardOpen : undefined,
++    syncKeyboardFocusOnOpen: !virtualFocus && parent.type === undefined,
+     allowEscape: virtualFocus && loopFocus && allowEscape,
+     orientation,

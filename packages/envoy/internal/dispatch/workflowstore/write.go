@@ -57,7 +57,7 @@ var (
 // write is heard here: the live hub listens on this channel to mark an open view of the issue's
 // Legion state owed, whose body carries the count IssueRunsRevision reads, and the Legion facts
 // consumer listens on it to compute the issue's stored row again, since a run of a step of a role
-// the deployment defines is an input of that row (legionfacts.WorkflowSignals). PutStep sends it
+// the issue's plan defines is an input of that row (legionfacts.WorkflowSignals). PutStep sends it
 // inside the write's own transaction, so Postgres delivers it at the commit, to every Dispatch
 // process that listens, and never for a write rolled back; and only where the write set a field,
 // so a write sent again, which sets nothing, sends nothing, and each signal comes with a rise of
@@ -274,7 +274,7 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 			return Step{}, nil, fmt.Errorf("signal the runs of %s: %w", write.Issue, err)
 		}
 	}
-	step, err := stepFrom(id, written.attributes, written.madeBy)
+	step, err := stepFrom(id, written.attributes, written.madeBy, written.madeAt)
 	if err != nil {
 		return Step{}, nil, err
 	}
@@ -327,6 +327,7 @@ func (other *nodeOfAnotherIssue) Error() string { return "the node is part of " 
 // each as the row holds it.
 type writtenNode struct {
 	attributes, madeBy []byte
+	madeAt             time.Time
 }
 
 // putNode is the one write of a node, a run's, a plan's or an attestation's, inside the caller's
@@ -365,8 +366,8 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 
 	var node writtenNode
 	err = tx.QueryRow(ctx, `
-		select attributes, made_by from workflow_nodes where kind = $1 and id = $2 for update
-	`, write.kind, write.id).Scan(&node.attributes, &node.madeBy)
+		select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update
+	`, write.kind, write.id).Scan(&node.attributes, &node.madeBy, &node.madeAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return writtenNode{}, nil, errNoNode
 	}
@@ -618,11 +619,10 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	pulled, err := write.pullRequest()
-	if err != nil {
+	if err := write.PullRequest.validate(ErrStepInput); err != nil {
 		return "", nil, err
 	}
-	return id, slices.Concat(stated, rated, drawn, pulled), nil
+	return id, slices.Concat(stated, rated, drawn, write.PullRequest.attributes()), nil
 }
 
 // answersAttribute checks the models that answered a run's agent against the rules of a step
@@ -715,28 +715,30 @@ func (write StepWrite) experiment() ([]attribute, error) {
 	}, nil
 }
 
-// pullRequest checks the pull request a write states, and answers its two attributes, the
-// repository and the number, or none where the write states no pull request. Both are stated, the
-// number counts from 1, and the repository is an owner/name GitHub allows, by the one rule the
-// server holds a repository to (refs.SplitGitHubRepo). The repository is kept as written.
-func (write StepWrite) pullRequest() ([]attribute, error) {
-	if write.PullRequest == nil {
-		return nil, nil
+func (pull *StepPullRequest) validate(sentinel error) error {
+	if pull == nil {
+		return nil
 	}
-	repo, number := write.PullRequest.Repo, write.PullRequest.Number
-	if number < 0 {
-		return nil, refusal(ErrStepInput, "pull_request %d is no pull request: a pull request's number counts from 1", number)
+	if pull.Number < 0 {
+		return refusal(sentinel, "pull_request %d is no pull request: a pull request's number counts from 1", pull.Number)
 	}
-	if repo == "" || number == 0 {
-		return nil, refusal(ErrStepInput, "repo and pull_request are stated together or not at all: a run names the repository of the pull request it worked on with its number")
+	if pull.Repo == "" || pull.Number == 0 {
+		return refusal(sentinel, "repo and pull_request are stated together or not at all: a pull request is named by its repository with its number")
 	}
-	if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
-		return nil, refusal(ErrStepInput, "repo %q is no repository of the pull request: %v", repo, err)
+	if _, _, err := refs.SplitGitHubRepo(pull.Repo); err != nil {
+		return refusal(sentinel, "repo %q is no repository of the pull request: %v", pull.Repo, err)
+	}
+	return nil
+}
+
+func (pull *StepPullRequest) attributes() []attribute {
+	if pull == nil {
+		return nil
 	}
 	return []attribute{
-		{AttributeRepo, repo, repo},
-		{AttributePullRequest, int64(number), strconv.Itoa(number)},
-	}, nil
+		{AttributeRepo, pull.Repo, pull.Repo},
+		{AttributePullRequest, int64(pull.Number), strconv.Itoa(pull.Number)},
+	}
 }
 
 // missingIdentity names each field of a step's identity the write does not state, in the order the
@@ -885,7 +887,7 @@ type stepAttributes struct {
 // and its reason together or neither, an experiment of "" is a run that holds none, since a write
 // sets an experiment and its variant together or neither, and a repo of "" is a run that holds no
 // pull request, for the same reason.
-func stepFrom(id string, attributes, madeBy []byte) (Step, error) {
+func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, error) {
 	var held stepAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
 		return Step{}, fmt.Errorf("decode the attributes of step %s: %w", id, err)
@@ -899,7 +901,7 @@ func stepFrom(id string, attributes, madeBy []byte) (Step, error) {
 		Role: held.Role, Type: held.Type, Agent: held.Agent, Session: held.Session, Model: held.Model,
 		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
-		StartedAt: held.StartedAt, EndedAt: held.EndedAt,
+		StartedAt: held.StartedAt, EndedAt: held.EndedAt, MadeAt: madeAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, MadeBy: maker,
 	}
 	if held.Rating != 0 {
