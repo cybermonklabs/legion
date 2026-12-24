@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func podRegistries(t *testing.T) (a, b *SessionRegistry) {
@@ -18,7 +18,9 @@ func podRegistries(t *testing.T) (a, b *SessionRegistry) {
 		// No row here judges an age: the registry fixture has no TTL, which would let a record a
 		// row needs expire while a slow machine runs it.
 		reg := givenUpRegistry(t, givenUpClient(t))
-		if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := reg.WaitForCacheReady(ctx); err != nil {
 			t.Fatalf("warm pod %s's session cache: %v", name, err)
 		}
 		return reg
