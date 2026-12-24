@@ -88,13 +88,13 @@ type Log struct {
 	markEvery      time.Duration
 	awaitRolesHeld bool
 
-	queueMu sync.Mutex
-	issued  uint64
-	closed  bool
-	queue   chan queued
+	queueMu     sync.Mutex
+	issued      uint64
+	closed      bool
+	queue       chan queued
 	queuedBytes atomic.Int64
-	ended chan struct{}
-	written chan struct{}
+	ended       chan struct{}
+	written     chan struct{}
 
 	mu        sync.Mutex
 	marking   bool
@@ -151,7 +151,7 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
 	l := &Log{
-		lifetimeID: hex.EncodeToString(id),
+		lifetimeID:     hex.EncodeToString(id),
 		lifetimeStart:  time.Now().UTC().Truncate(time.Second),
 		markEvery:      o.markEvery,
 		awaitRolesHeld: o.awaitRolesHeld,

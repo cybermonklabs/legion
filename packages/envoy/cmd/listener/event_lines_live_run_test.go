@@ -26,19 +26,19 @@ import (
 )
 
 const (
-	linesMachine = "lines-a"
-	linesReplica = "lines-replica"
-	linesMarkEvery  = 2 * time.Second
-	linesKeepWindow = 10 * time.Second
-	linesProject  = "LINES"
-	linesDispatch = "system:serviceaccount:lines:dispatch"
+	linesMachine      = "lines-a"
+	linesReplica      = "lines-replica"
+	linesMarkEvery    = 2 * time.Second
+	linesKeepWindow   = 10 * time.Second
+	linesProject      = "LINES"
+	linesDispatch     = "system:serviceaccount:lines:dispatch"
 	linesGitHubSecret = "lines-github-secret"
 	linesSlackSecret  = "lines-slack-secret"
 	linesHook         = "424242"
 	linesHookURL      = "https://hooks.example.test/listener-lines"
-	linesBody = "lines-body-"
-	linesTeam       = "notifications.team.lines"
-	linesUnfollowed = "notifications.team.lines-unfollowed"
+	linesBody         = "lines-body-"
+	linesTeam         = "notifications.team.lines"
+	linesUnfollowed   = "notifications.team.lines-unfollowed"
 	linesRole         = "lines-reviewer"
 	linesSilentRole   = "lines-silent"
 	linesUnheldRole   = "lines-unheld"
@@ -84,24 +84,24 @@ type linesHeld struct {
 }
 
 type linesLedger struct {
-	mu     sync.Mutex
-	frames []linesFrame
-	recipients map[uint64][]linesRecipient
-	many            []linesMany
-	webhooks        []linesWebhook
-	deregistrations map[[2]string]int
-	starts          []string
-	ends            [][2]string
-	roleSends       []linesRoleSend
-	held            []linesHeld
-	unconfirmed     []uint64
-	ownPublish uint64
-	deleted []uint64
-	deletedAcked map[string]int
+	mu                      sync.Mutex
+	frames                  []linesFrame
+	recipients              map[uint64][]linesRecipient
+	many                    []linesMany
+	webhooks                []linesWebhook
+	deregistrations         map[[2]string]int
+	starts                  []string
+	ends                    [][2]string
+	roleSends               []linesRoleSend
+	held                    []linesHeld
+	unconfirmed             []uint64
+	ownPublish              uint64
+	deleted                 []uint64
+	deletedAcked            map[string]int
 	keptExpired, deadLetter uint64
-	handoff uint64
-	durableAcked uint64
-	secrets []string
+	handoff                 uint64
+	durableAcked            uint64
+	secrets                 []string
 }
 
 type linesMany struct {
@@ -122,18 +122,18 @@ func (l *linesLedger) caused(seq uint64, recipients ...linesRecipient) {
 }
 
 type linesRun struct {
-	uri       string
-	listener  *listenertest.Listener
-	publisher *bus.Client
-	broker    *ciphertokentest.StubBroker
-	caller    *ciphertokentest.Caller
-	dispatch  string
-	ledger    *linesLedger
-	started   time.Time
+	uri         string
+	listener    *listenertest.Listener
+	publisher   *bus.Client
+	broker      *ciphertokentest.StubBroker
+	caller      *ciphertokentest.Caller
+	dispatch    string
+	ledger      *linesLedger
+	started     time.Time
 	durableInfo *durableInfoAnswers
 
-	readsMu sync.Mutex
-	reads   []linequery.Consumer
+	readsMu   sync.Mutex
+	reads     []linequery.Consumer
 	stopReads chan struct{}
 	readsDone chan struct{}
 }
@@ -183,7 +183,7 @@ func newLinesRun(t *testing.T) *linesRun {
 }
 
 type durableInfoAnswers struct {
-	mu sync.Mutex
+	mu      sync.Mutex
 	clients []string
 }
 

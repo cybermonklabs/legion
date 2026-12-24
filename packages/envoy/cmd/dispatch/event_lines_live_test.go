@@ -971,7 +971,7 @@ func (r *eventLinesRig) controls(t *testing.T, lines []keptLine, want queryAnswe
 	type codeControl struct {
 		name   string
 		copied copied
-		want []string
+		want   []string
 	}
 	var codeControls []codeControl
 	if len(answered) > 0 {

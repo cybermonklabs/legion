@@ -21,8 +21,8 @@ func main() {
 type options struct {
 	callers, requests, leftOut, tests, jsapi bool
 	baseTags                                 []string
-	exceptions string
-	patterns   []string
+	exceptions                               string
+	patterns                                 []string
 }
 
 type diagnosticWriter struct {
@@ -119,13 +119,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 type census struct {
-	root        string
-	module, dir string
-	fset        *token.FileSet
-	goarch      string
-	exports     map[string]string
-	packages    []*listedPackage
-	nats        []*listedPackage
+	root         string
+	module, dir  string
+	fset         *token.FileSet
+	goarch       string
+	exports      map[string]string
+	packages     []*listedPackage
+	nats         []*listedPackage
 	dependencies bool
 	variants     map[string][]*listedPackage
 	legacy       map[string]bool

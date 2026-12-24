@@ -120,7 +120,7 @@ func TestAReceiversStopAFailureBeganEndsItsWriteByTheFailureThoughASignalFollows
 	const heldDrain = 2 * time.Second
 	for _, row := range []struct {
 		name, line string
-		fail func(t *testing.T) (*cmdtest.Process, func())
+		fail       func(t *testing.T) (*cmdtest.Process, func())
 	}{
 		{name: "a failed start", line: "receiver start failed", fail: func(t *testing.T) (*cmdtest.Process, func()) {
 			_, url := testnats.Start(t)

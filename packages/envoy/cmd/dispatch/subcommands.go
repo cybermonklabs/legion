@@ -34,8 +34,8 @@ import (
 )
 
 type subcommand struct {
-	name string
-	run  func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
+	name        string
+	run         func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
 	writesLines bool
 }
 

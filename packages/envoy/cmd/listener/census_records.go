@@ -45,11 +45,11 @@ func listenerCensusProcessRecordInterval() time.Duration {
 }
 
 type censusRecords struct {
-	handler  slog.Handler
-	process  *metrics.ProcessIdentity
-	replica  string
-	pairings atomic.Uint64
-	hooks censusRecordHooks
+	handler      slog.Handler
+	process      *metrics.ProcessIdentity
+	replica      string
+	pairings     atomic.Uint64
+	hooks        censusRecordHooks
 	stop, ticked chan struct{}
 }
 

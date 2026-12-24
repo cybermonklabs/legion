@@ -28,8 +28,8 @@ import (
 )
 
 type runKind struct {
-	label string
-	base bool
+	label  string
+	base   bool
 	census bool
 }
 
@@ -183,14 +183,14 @@ func get(t *testing.T, url string) (int, string) {
 }
 
 type observation struct {
-	series []string
-	served bool
-	made, held []string
-	requests map[string]int
+	series                   []string
+	served                   bool
+	made, held               []string
+	requests                 map[string]int
 	sequenceGets, directGets int
-	censusKeys []string
-	marks []string
-	took time.Duration
+	censusKeys               []string
+	marks                    []string
+	took                     time.Duration
 }
 
 func (r *run) observe(t *testing.T, program string, p *process, metrics string, before []string, started time.Time) observation {

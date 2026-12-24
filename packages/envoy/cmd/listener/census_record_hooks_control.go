@@ -19,15 +19,15 @@ import (
 type censusRecordHook string
 
 const (
-	censusHookBeforeWrapper censusRecordHook = "registration-before-wrapper"
-	censusHookPanicBeforeStatus censusRecordHook = "registration-panic-before-status"
-	censusHookPanicAfterCommit censusRecordHook = "registration-panic-after-commit"
-	censusHookWithoutWrapper censusRecordHook = "registration-without-wrapper"
-	censusHookSocketInUpgrade censusRecordHook = "socket-in-upgrade"
-	censusHookSocketBeforeAttach censusRecordHook = "socket-before-attach"
-	censusHookSocketLeft censusRecordHook = "socket-left"
+	censusHookBeforeWrapper        censusRecordHook = "registration-before-wrapper"
+	censusHookPanicBeforeStatus    censusRecordHook = "registration-panic-before-status"
+	censusHookPanicAfterCommit     censusRecordHook = "registration-panic-after-commit"
+	censusHookWithoutWrapper       censusRecordHook = "registration-without-wrapper"
+	censusHookSocketInUpgrade      censusRecordHook = "socket-in-upgrade"
+	censusHookSocketBeforeAttach   censusRecordHook = "socket-before-attach"
+	censusHookSocketLeft           censusRecordHook = "socket-left"
 	censusHookStoppingBeforeRecord censusRecordHook = "stopping-before-record"
-	censusHookExit censusRecordHook = "exit"
+	censusHookExit                 censusRecordHook = "exit"
 )
 
 var censusRecordHooksArmed = []censusRecordHook{

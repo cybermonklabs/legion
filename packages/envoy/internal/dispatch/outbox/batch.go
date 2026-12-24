@@ -164,7 +164,7 @@ type batchEvent struct {
 	// sessions that read would add are unknown, so the event holds its owner's later events back
 	// from every session key its list neither names nor it already reached or had refused
 	// (planChains).
-	incomplete bool
+	incomplete     bool
 	leftToAMention string
 	sends          []*chainSend
 	// held are the earlier events of the owner that held a destination of this one back without a

@@ -40,8 +40,8 @@ const (
 	eventLinesHeadWriteCap         = 2
 	eventLinesRedeliverAfter       = 10 * time.Millisecond
 	eventLinesGitHubRateFirstAfter = time.Second
-	eventLinesOwedHead    = 9301
-	eventLinesGivenUpHead = 9303
+	eventLinesOwedHead             = 9301
+	eventLinesGivenUpHead          = 9303
 )
 
 func eventLinesCommand() cmdtest.Command {
@@ -68,9 +68,9 @@ const (
 	rowRole          = "evl-row"
 	twinRole         = "evl-twin"
 	releasedRole     = "evl-released"
-	unnamedFirst  = "evl-unnamed-first"
-	unnamedSecond = "evl-unnamed-second"
-	twinClaimant = "ses_evl_twin_claimant"
+	unnamedFirst     = "evl-unnamed-first"
+	unnamedSecond    = "evl-unnamed-second"
+	twinClaimant     = "ses_evl_twin_claimant"
 )
 
 func holderOf(role string) string {
@@ -117,21 +117,21 @@ func (r *eventLinesRun) answered(facts ...ackFact) {
 }
 
 type eventLinesRig struct {
-	server    *testnats.Server
-	database  *store.Store
-	process   *dispatchProcess
-	listener  *eventLinesListener
-	publisher *bus.Client
-	roles     *envoystore.Registry
-	sessions  *session.SessionRegistry
-	started   time.Time
-	project   string
-	issues map[string]string
-	child  string
+	server     *testnats.Server
+	database   *store.Store
+	process    *dispatchProcess
+	listener   *eventLinesListener
+	publisher  *bus.Client
+	roles      *envoystore.Registry
+	sessions   *session.SessionRegistry
+	started    time.Time
+	project    string
+	issues     map[string]string
+	child      string
 	rowComment string
 	run        *eventLinesRun
-	liveMu sync.Mutex
-	live   map[string]bool
+	liveMu     sync.Mutex
+	live       map[string]bool
 }
 
 func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
@@ -651,8 +651,8 @@ var heldDurables = []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable,
 const heldLookups = 2
 
 type ciIntakeLane struct {
-	name consumerName
-	code int
+	name  consumerName
+	code  int
 	binds bool
 }
 

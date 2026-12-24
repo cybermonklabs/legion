@@ -13,13 +13,13 @@ import (
 )
 
 var (
-	eventMarkIntervalBuild string
+	eventMarkIntervalBuild       string
 	headWriteMaxDeliveriesBuild  string
 	headWriteRedeliverAfterBuild string
-	holdLinesBuild string
-	stopGraceBuild string
-	serveFailureBuild string
-	githubRateFirstAfterBuild string
+	holdLinesBuild               string
+	stopGraceBuild               string
+	serveFailureBuild            string
+	githubRateFirstAfterBuild    string
 )
 
 type buildOptions struct {

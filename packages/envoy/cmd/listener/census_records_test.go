@@ -278,7 +278,7 @@ func TestARegistrationIsRecordedOnceForEachAnswerAndPanic(t *testing.T) {
 		return request
 	}
 	rows := []struct {
-		name string
+		name    string
 		panicAt string
 		request func(url string) *http.Request
 		standIn bool

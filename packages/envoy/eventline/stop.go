@@ -16,10 +16,10 @@ const exitAfterLines = 500 * time.Millisecond
 // during a stop that a failure began cannot give that stop the signal's own window. The zero value
 // is a window no cause has opened.
 type StopWindow struct {
-	mu sync.Mutex
-	by    time.Time
-	ended chan struct{}
-	timer *time.Timer
+	mu      sync.Mutex
+	by      time.Time
+	ended   chan struct{}
+	timer   *time.Timer
 	signals context.Context
 	stamped <-chan struct{}
 }

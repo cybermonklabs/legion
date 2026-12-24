@@ -32,16 +32,16 @@ import (
 )
 
 const (
-	recordsInterval = 2 * time.Second
-	recordsMarkInterval = time.Second
-	recordsStopGrace = 3 * time.Second
+	recordsInterval      = 2 * time.Second
+	recordsMarkInterval  = time.Second
+	recordsStopGrace     = 3 * time.Second
 	recordsStopTolerance = time.Second
-	recordsStopBudget = stopBudget - stopHTTPGrace + recordsStopGrace
-	recordsTailBound = 60 * time.Second
-	recordsCopyWindow = 5 * time.Minute
-	recordsReplica = "records-replica"
-	recordsBodyMarker  = "records-body-marker"
-	recordsFrameMarker = "records-frame-marker"
+	recordsStopBudget    = stopBudget - stopHTTPGrace + recordsStopGrace
+	recordsTailBound     = 60 * time.Second
+	recordsCopyWindow    = 5 * time.Minute
+	recordsReplica       = "records-replica"
+	recordsBodyMarker    = "records-body-marker"
+	recordsFrameMarker   = "records-frame-marker"
 )
 
 func censusRecordsBinary(t *testing.T) string {

@@ -22,9 +22,9 @@ const (
 	heldExitsStopGrace  = 3 * time.Second
 	heldExitsEntryEvery = 50 * time.Millisecond
 	heldExitsStopBudget = stopBudget - stopHTTPGrace + heldExitsStopGrace
-	heldExitsStepsLeft = 6 * time.Second
-	heldExitsLate = time.Second
-	heldExitsHoldLimit = 500 * time.Millisecond
+	heldExitsStepsLeft  = 6 * time.Second
+	heldExitsLate       = time.Second
+	heldExitsHoldLimit  = 500 * time.Millisecond
 )
 
 func heldExitsBinary(t *testing.T) string {

@@ -53,7 +53,7 @@ type intakeDelivery struct {
 	missed                func(missed, after, at uint64)
 	lastStream            uint64
 	lastPending           uint64
-	durable string
+	durable               string
 }
 
 type intakeMessage struct {

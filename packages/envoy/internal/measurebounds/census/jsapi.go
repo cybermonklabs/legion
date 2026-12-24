@@ -57,8 +57,8 @@ type exception struct{ pkg, function, callee string }
 
 type candidate struct {
 	site
-	pkg, function string
-	key, name string
+	pkg, function      string
+	key, name          string
 	helper, iface, raw bool
 }
 
@@ -73,17 +73,17 @@ type untracedCall struct {
 }
 
 type moduleCalls struct {
-	packages map[string]bool
-	exceptions map[exception]string
-	joins map[string][]string
-	raw map[string][]string
+	packages            map[string]bool
+	exceptions          map[exception]string
+	joins               map[string][]string
+	raw                 map[string][]string
 	helpers, interfaces map[string]bool
-	subjects   map[string]string
-	candidates []candidate
-	lines      []lineCall
-	anonymous map[string]*types.Func
-	untraced []untracedCall
-	kept, files int
+	subjects            map[string]string
+	candidates          []candidate
+	lines               []lineCall
+	anonymous           map[string]*types.Func
+	untraced            []untracedCall
+	kept, files         int
 }
 
 func (c *census) jsapi(o options, stdout, stderr io.Writer) int {

@@ -180,8 +180,8 @@ func loggedTime(t *testing.T, logs, marker string) time.Time {
 }
 
 const (
-	standInServes = "legion daemon stand-in serves until its stop"
-	standInStop   = 3 * time.Second
+	standInServes     = "legion daemon stand-in serves until its stop"
+	standInStop       = 3 * time.Second
 	standInStopBegins = "legion daemon stand-in's stop begins at "
 	signalArrived     = "legiond start's stop window took a signal that arrived at "
 )
