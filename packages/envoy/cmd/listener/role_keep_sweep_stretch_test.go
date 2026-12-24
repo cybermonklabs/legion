@@ -110,6 +110,93 @@ func TestASweepRecordLargerThanTheServersMaxPayloadStillRecordsEveryHeldCopy(t *
 	}
 }
 
+// TestAStateTooLargeEvenAsRangesWritesARecordThatRelistsItsUnseenLanes keeps one copy on each of
+// 200 lanes and one more lane whose copy the first pass names, with a read budget of four, so the
+// pass leaves 200 lanes unseen. Under a 16 KiB max_payload the unseen lanes do not fit even as
+// ranges: the pass must write a record that names the named copy, holds no unseen lane, and says
+// to list the lanes again. A listener that starts then, with a read budget too small to read any
+// lane's head, must hold the named copy by its sequence, from the record, and every other lane as
+// unseen. The control row, under the default max_payload, records every unseen lane.
+func TestAStateTooLargeEvenAsRangesWritesARecordThatRelistsItsUnseenLanes(t *testing.T) {
+	t.Parallel()
+	const unseen = 200
+	for _, row := range []struct {
+		name       string
+		maxPayload int
+	}{
+		{name: "control: the default max_payload holds every unseen lane"},
+		{name: "a 16 KiB max_payload", maxPayload: 16 << 10},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			if row.maxPayload != 0 {
+				_, url = testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", row.maxPayload), []string{"-js"}, true)
+			}
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url))
+			cfg := harness.config
+			cfg.keptPassReadsMax = 4
+			ctx := testwait.Context(t)
+			const namedRole = "sweep-relist-a"
+			named := keepUnended(t, harness.client, namedRole)
+			for i := range unseen {
+				keepUnended(t, harness.client, fmt.Sprintf("sweep-relist-b-%03d", i))
+			}
+			sweepAgain(t, cfg, newKeptRoleSweep())
+
+			start, found, err := harness.client.ReadKeptSweepStart(ctx)
+			if err != nil || !found {
+				t.Fatalf("after the first pass the stream holds no sweep record this build reads (found %v, %v)", found, err)
+			}
+			unseenHeld, namedHeld := 0, false
+			for _, lane := range start.Held {
+				if lane.Unseen {
+					unseenHeld++
+				}
+				if lane.Subject == bus.KeptRoleSubject(namedRole) {
+					namedHeld = slices.ContainsFunc(lane.Copies, func(c bus.KeptSweepCopy) bool { return c.Seq == named }) ||
+						(lane.Open != 0 && lane.Open <= named && named <= lane.OpenThrough)
+				}
+			}
+			t.Logf("the record holds %d lanes, %d of them unseen, relist %v", len(start.Held), unseenHeld, start.Relist)
+			if !namedHeld {
+				t.Fatalf("the record does not hold role %s's copy at %d", namedRole, named)
+			}
+			if row.maxPayload == 0 {
+				if start.Relist || unseenHeld != unseen {
+					t.Fatalf("under the default max_payload the record relists %v and holds %d unseen lanes, want no relist and all %d", start.Relist, unseenHeld, unseen)
+				}
+			} else {
+				data, err := json.Marshal(start)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !start.Relist || unseenHeld != 0 || len(data) > row.maxPayload {
+					t.Fatalf("the record relists %v, holds %d unseen lanes and is %d bytes, want a relist, no unseen lane and at most %d bytes", start.Relist, unseenHeld, len(data), row.maxPayload)
+				}
+			}
+
+			restarted := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url))
+			next := restarted.config
+			next.keptPassReadsMax = 1
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, next, sweep)
+			if !slices.ContainsFunc(sweep.held.lanes[namedRole][0], func(c walkedKeptCopy) bool { return c.seq == named }) {
+				t.Fatalf("the restarted listener's sweep holds %v of role %s's lane, want its copy at %d by sequence, from the record", sweep.held.lanes[namedRole][0], namedRole, named)
+			}
+			others := 0
+			for lane, open := range sweep.held.open {
+				if lane.role != namedRole && open.unseen {
+					others++
+				}
+			}
+			if others != unseen {
+				t.Fatalf("the restarted listener's sweep holds %d lanes as unseen, want all %d lanes no read has read", others, unseen)
+			}
+		})
+	}
+}
+
 // TestEachCompletedPassWritesTheRecord runs two passes over a lane whose held copy does not
 // change. Each must write the record, so a listener that starts reads at most one pass interval of
 // kept messages again. The control is a pass whose context ended before it began: it completes

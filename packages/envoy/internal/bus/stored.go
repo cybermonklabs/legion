@@ -93,6 +93,10 @@ type KeptSweepStart struct {
 	Through   uint64          `json:"through"`
 	ThroughAt time.Time       `json:"through_at"`
 	Held      []KeptSweepLane `json:"held,omitempty"`
+	// Relist is set on a record that leaves out the lanes no read had read yet (unseen), to fit
+	// the server's max_payload: a reader lists the lanes through Through again, as a pass with no
+	// record does, and holds each one Held does not name as unseen.
+	Relist bool `json:"relist,omitempty"`
 }
 
 // KeptSweepLane is one lane's held copies in a KeptSweepStart.
