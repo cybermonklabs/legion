@@ -71,6 +71,11 @@ func baselineRunnerSet(t *testing.T) (fstest.MapFS, map[int]pgmigrate.Covered) {
 		pinned[m.Version] = pgmigrate.CoveredRecord(m)
 	}
 	set := baselineRunnerOrdinarySet(true)
+	pin := pinned[20]
+	file := set["migrations/"+pin.Identity.Name]
+	pin.Applied = pgmigrate.Checksum(file.Data)
+	pinned[20] = pin
+	file.Data = fmt.Appendf(file.Data, "-- replaces: %s sha256:%s\n", pin.Identity.Name, pin.Applied)
 	for version, covered := range baselineRunnerCovers {
 		var covers []pgmigrate.Covered
 		var body strings.Builder
@@ -344,8 +349,7 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 			if got := versionsOfRows(rows); !slices.Equal(got, want) {
 				t.Errorf("schema_migrations records %v, want exactly the list %v", got, want)
 			}
-			// The set's file 20 is edited (baselineRunnerSet), so the row a run of the file writes
-			// records its own applied text, and the row a baseline writes the pinned one.
+			// The intermediate pin lets this check distinguish a baseline from a direct run.
 			i := slices.IndexFunc(rows, func(r versionRow) bool { return r.Version == 20 })
 			if i < 0 {
 				return

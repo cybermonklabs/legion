@@ -293,10 +293,28 @@ var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
 	return set, nil
 })
 
+func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+	set, err := pgmigrate.LoadBuilt(fsys, ".")
+	if err != nil {
+		return nil, err
+	}
+	texts := pgmigrate.EarlierTexts{FirstText: earlierTexts.FirstText, Versions: map[int]string{}}
+	for i := range set {
+		version := set[i].Version
+		if checksum, ok := earlierTexts.Versions[version]; ok {
+			texts.Versions[version] = checksum
+		}
+	}
+	if err := pgmigrate.RecordEarlierTexts(set, texts); err != nil {
+		return nil, err
+	}
+	return set, nil
+}
+
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) error {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(fsys, ".") }
+		load = func() ([]pgmigrate.Migration, error) { return loadDirectoryMigrations(fsys) }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {
