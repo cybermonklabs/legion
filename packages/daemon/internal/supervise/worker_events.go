@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -37,9 +38,12 @@ const maxRecordedSends = 32
 
 const maxOwedWorkerEvents = 32
 
+const MaxOwedWorkerEventAge = 24 * time.Hour
+
 var (
 	errTooManyOwedWorkerEvents = errors.New("more worker events are owed than the machine keeps")
 	errEvictedWithOwedEvents   = errors.New("the machine was evicted with the worker event still owed")
+	errOwedWorkerEventAged     = errors.New("the worker event was owed longer than a machine keeps one")
 )
 
 func (d Delivery) promptReason(role claim.Role) string {
@@ -146,6 +150,7 @@ func workerEventAttrs(event workerevent.Event) []any {
 type owedEvent struct {
 	event   workerevent.Event
 	decided bool
+	at      time.Time
 }
 
 func (m *Machine) oweWorkerEvent(event workerevent.Event, err error) {
@@ -153,7 +158,7 @@ func (m *Machine) oweWorkerEvent(event workerevent.Event, err error) {
 		m.dropWorkerEvent(event, err)
 		return
 	}
-	m.owedEvents = append(m.owedEvents, owedEvent{event: event})
+	m.owedEvents = append(m.owedEvents, owedEvent{event: event, at: m.deps.Clock.Now()})
 	if over := len(m.owedEvents) - maxOwedWorkerEvents; over > 0 {
 		for _, dropped := range m.owedEvents[:over] {
 			m.dropWorkerEvent(dropped.event, errTooManyOwedWorkerEvents)
@@ -193,7 +198,31 @@ func (m *Machine) forgetOwedEvent(event workerevent.Event) {
 	m.owedEvents = slices.DeleteFunc(m.owedEvents, func(owed owedEvent) bool { return owed.event.ID == event.ID })
 }
 
+func (m *Machine) dropAgedOwedEvents() {
+	now := m.deps.Clock.Now()
+	m.owedEvents = slices.DeleteFunc(m.owedEvents, func(owed owedEvent) bool {
+		if now.Sub(owed.at) < MaxOwedWorkerEventAge {
+			return false
+		}
+		m.dropWorkerEvent(owed.event, errOwedWorkerEventAged)
+		return true
+	})
+}
+
+func (m *Machine) WriteOwedWorkerEvents(ctx context.Context) {
+	if !m.mu.TryLock() {
+		return
+	}
+	defer m.unlock()
+	m.section = "WriteOwedWorkerEvents"
+	if m.evicted.Load() {
+		return
+	}
+	m.writeOwedWorkerEventsAlone(ctx)
+}
+
 func (m *Machine) withOwedEvents(write func(context.Context) error) func(context.Context) error {
+	m.dropAgedOwedEvents()
 	events := m.decidedOwedEvents()
 	if len(events) == 0 || m.deps.WorkerEventsWith == nil {
 		return write
@@ -219,6 +248,7 @@ func (m *Machine) withOwedEvents(write func(context.Context) error) func(context
 }
 
 func (m *Machine) writeOwedWorkerEventsAlone(ctx context.Context) {
+	m.dropAgedOwedEvents()
 	if m.owedWrite != nil || m.unsaved || m.rereadOwed != "" || m.refusal != nil {
 		return
 	}

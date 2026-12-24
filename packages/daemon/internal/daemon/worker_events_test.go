@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -286,6 +287,33 @@ func TestTheWorkerLanesTickForgetsWorkerEventIDsAWeekOld(t *testing.T) {
 	}
 	if kept != "prompt_result:recent" {
 		t.Fatalf("worker event ids kept after the tick = %q, want only the one under a week old", kept)
+	}
+}
+
+func TestTheWorkerLanesTickWritesTheMachinesOwedWorkerEvents(t *testing.T) {
+	t.Parallel()
+	ticks, wrote := make(chan time.Time), make(chan struct{}, 1)
+	w := &workflowRuntime{dispatchProject: "LEGION", log: quietLogger(), workerTicks: ticks,
+		owedWorkerEvents: func(context.Context) { wrote <- struct{}{} }}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.tickWorkerLane(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	ticks <- time.Now()
+	testwait.ReceiveWithin(t, testwait.Bounded(t, 30*time.Second, time.Second), "the owed worker events written on the tick",
+		"the tick did not ask the machines to write their owed worker events", wrote)
+}
+
+func TestTheWorkerEventIDLedgerOutlivesEveryOwedResult(t *testing.T) {
+	if workerEventIDsKept <= supervise.MaxOwedWorkerEventAge {
+		t.Fatalf("worker_event_ids keeps an id %s, no longer than a machine keeps an owed result (%s): a retry could queue a result twice",
+			workerEventIDsKept, supervise.MaxOwedWorkerEventAge)
 	}
 }
 
