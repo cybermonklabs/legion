@@ -12,8 +12,6 @@ bun_test(
         "//packages/pi-legion:reads_run_names",
         "//packages/test-fixtures:srcs",
     ],
-    # Bun reads pi-legion's bunfig.toml preloads and its .env.test, which selects the fixture
-    # case list, only when it runs in that directory.
     directory = "packages/pi-legion",
     script = None,
 )
