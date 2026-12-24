@@ -238,6 +238,12 @@ all_files()
 
 # keep
 exports_files(
+    ["nats-stream.ts"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+# keep
+exports_files(
     [
         "held-port.py",
     ],

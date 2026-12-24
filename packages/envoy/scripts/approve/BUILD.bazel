@@ -1,24 +1,35 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-bun_script_test(
+build_test(
     name = "typecheck",
     size = "small",
+    targets = [":typecheck_output"],
+)
+
+bun_build(
+    name = "typecheck_output",
+    srcs = [
+        "dispatch-env.ts",
+        "scan.ts",
+        "session.ts",
+        "tsconfig.json",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:srcs",
+        "//packages/envoy-client:approve_sources",
+    ],
     command = [
         "bun",
         "x",
         "tsc",
         "--noEmit",
-        "-p",
-        "../envoy/scripts/approve",
+        "--incremental",
+        "--tsBuildInfoFile",
+        "typecheck_output/tsconfig.tsbuildinfo",
     ],
-    data = glob(["**"]) + [
-        "//packages/contracts:api_documents",
-        "//packages/envoy-client:srcs",
-    ],
-    directory = "packages/envoy-client",
+    out_dir = "typecheck_output",
     overlay = API_GENERATED,
-    tools = ["node"],
 )
 
 all_files()

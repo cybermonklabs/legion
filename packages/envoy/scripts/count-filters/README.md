@@ -22,11 +22,11 @@ Its scratch directory is under `TMPDIR` and is removed after the stack stops.
 No fake roster is needed.
 For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path of an existing Dispatch binary; the launcher runs that binary on its own isolated database instead of this checkout's Dispatch, whether that one would come from `LEGION_ENVOY_STACK_BIN` or from a build.
 
-`//packages/envoy/scripts:count_filters_typecheck` typechecks the driver.
-`//packages/envoy/scripts:count_filters` runs the driver in the sandbox with Dispatch from
-`//packages/envoy:envoy_stack_binaries`. Bazel supplies the binary as a runfile and starts the
-test's PostgreSQL service. The test does not use the CI job's database or build Dispatch during the run.
-Both targets hold the imported web rules and what they import (`//packages/dispatch:count_filters_reads`), so a change to them selects both.
+`//packages/envoy/scripts:count_filters_typecheck` builds a TypeScript check result from the driver
+and the web rules it imports (`//packages/dispatch:count_filters_web`).
+`//packages/envoy/scripts:count_filters` depends on that result and runs the driver in the sandbox.
+Bazel supplies Dispatch from `//packages/envoy:envoy_stack_binaries` and starts the test's
+PostgreSQL service. The test does not use the CI job's database or build Dispatch during the run.
 
 ## Seed, reads and verdict
 

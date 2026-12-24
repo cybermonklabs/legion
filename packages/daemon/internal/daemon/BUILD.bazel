@@ -155,9 +155,8 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
-    "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
+    "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
-    "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
 ] + _DAEMON_TEST_BINARIES

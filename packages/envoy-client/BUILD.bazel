@@ -479,6 +479,38 @@ filegroup(
 )
 
 filegroup(
+    name = "dispatch_stack_sources",
+    srcs = [
+        "test/dispatch-child-environment.ts",
+        "test/dispatch-stack.ts",
+        "test/envoy-stack.ts",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+filegroup(
+    name = "approve_sources",
+    srcs = [
+        "package.json",
+        "src/ask-answer.ts",
+        "src/bearer.ts",
+        "src/broker-credential.ts",
+        "src/dispatch-http.ts",
+        "src/dispatch-write-rows.ts",
+        "src/envoy-config.ts",
+        "src/errors.ts",
+        "src/excerpt.ts",
+        "src/go-space.ts",
+        "src/json-position.ts",
+        "src/process-group.ts",
+        "src/rfc3339.ts",
+        "src/secret-file.ts",
+        "src/write-outcome.ts",
+    ],
+    visibility = ["//packages/envoy/scripts/approve:__pkg__"],
+)
+
+filegroup(
     name = "dispatch_cli",
     srcs = [
         "bin/dispatch.ts",

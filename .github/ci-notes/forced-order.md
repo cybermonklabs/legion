@@ -22,20 +22,21 @@ The file requires `odatrace`; an ordinary `legion_test` run does not execute the
 `forced-order.sh` applies the server hooks and runs `go test -tags odatrace -race -run '^TestForcedOrder'`.
 It fails a package whose forced-order tests all skip.
 
-The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
-`forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
+`forced_order_linked_go_srcs` declares the tagged tests, transitive Go sources and embedded files
+from the selected packages' `go_test` source lists.
 The rig opens its database through `storetest.Open`, using the Postgres server the target starts (`services = ["postgres"]`).
 The service gives it `DISPATCH_TEST_DATABASE_URL` and waits until the server is ready before the tests run.
 An absent database must not turn this proof into skipped tests.
 
 `forced_order_intake_test` runs `forced-order.sh -C packages/daemon ./internal/intake/`: the daemon intake's four forced-order tests, `TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite` and `TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected` in `durable_names_forced_order_test.go`, and the two `TestForcedOrderARepositoriesChange…` tests in `durable_names_reader_close_test.go`.
 Both files require `odatrace`, so `intake_test` does not compile them.
-The target declares the intake package's `all_files`, and `forced_order_intake_go_srcs` depends on `intake_test`, whose visibility admits the scripts package.
+`forced_order_intake_go_srcs` takes the tagged source files and their Go import closure from `intake_test`.
 Each test opens a database cloned from the package's migrated template (`testpg.ClonePool`), which skips where `LEGION_TEST_PG_DSN` is unset.
 The target starts its own Postgres server, which gives it `LEGION_TEST_PG_DSN`.
 
-Both targets run in the sandbox on a copy of their declared sources.
-They use the declared Go SDK, jq and module proxy, with Go caches of their own.
+Bazel's `ForcedOrderBinaries` action compiles those inputs with the patched server, using the declared Go SDK,
+jq, patch tool and offline module proxy. The test sandbox receives the resulting race-test binaries,
+not the source trees or patch files.
 
 Each of the four targets runs go test under a 10-minute timeout: its `GO_TEST_TIMEOUT`, or the script's default.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.

@@ -1,6 +1,6 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -32,7 +32,7 @@ with_tools_test(
         ":files_fixtures_github_any",
         "//:bazel_pins",
         "//packages/envoy-client:srcs",
-        "//scripts/e2e/lib:all_files",
+        "//scripts/e2e/lib:nats-stream.ts",
     ],
     tags = ["block-network"],
     test = ":e2e_local_runner",
@@ -225,10 +225,7 @@ _FORCED_ORDER_INTAKE = ["./internal/intake"]
 _FORCED_ORDER_INTAKE_SOURCES = [
     ":forced_order_intake_go_srcs",
     "//:go_work",
-    "//packages/daemon/internal/intake:all_files",
-    "//packages/daemon/internal/testnats:all_files",
-    "//packages/envoy/internal/testnats:all_files",
-    "//packages/envoy/testnatsinprocess:all_files",
+    "//packages/envoy/internal/testnats:forced_order_linked_hooks",
 ]
 
 _FORCED_ORDER_LINKED = [
@@ -241,11 +238,7 @@ _FORCED_ORDER_LINKED = [
 _FORCED_ORDER_LINKED_SOURCES = [
     ":forced_order_linked_go_srcs",
     "//:go_work",
-    "//packages/envoy/cmd/listener:all_files",
-    "//packages/envoy/consumernames:all_files",
-    "//packages/envoy/internal/bus:all_files",
-    "//packages/envoy/internal/dispatch/legion:all_files",
-    "//packages/envoy/internal/testnats:all_files",
+    "//packages/envoy/internal/testnats:forced_order_linked_hooks",
 ]
 
 _FORCED_ORDER_V2_10_29 = ["./consumernames"]
@@ -316,7 +309,7 @@ with_tools_test(
         "$(rootpath //bazel/go:test2json)",
         "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
     ] + _FORCED_ORDER_INTAKE,
-    data = _FORCED_ORDER_INTAKE_SOURCES + [
+    data = [
         ":forced_order_intake_binaries",
         "//bazel/go:test2json",
     ],
@@ -342,7 +335,7 @@ with_tools_test(
         "$(rootpath //bazel/go:test2json)",
         "-",
     ] + _FORCED_ORDER_LINKED,
-    data = _FORCED_ORDER_LINKED_SOURCES + [
+    data = [
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
     ],
@@ -368,7 +361,7 @@ with_tools_test(
         "$(rootpath //bazel/go:test2json)",
         "-",
     ] + _FORCED_ORDER_V2_10_29,
-    data = _FORCED_ORDER_V2_10_29_SOURCES + [
+    data = [
         ":forced_order_v2_10_29_binaries",
         "//bazel/go:test2json",
     ],
@@ -447,30 +440,33 @@ static_binaries(
     },
 )
 
-_COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
-    "//packages/contracts:api_documents",
+_COUNT_FILTERS_DATA = [
+    "count-filters/count-filters.ts",
+    "count-filters/run.ts",
+    "count-filters/tsconfig.json",
     "//packages/contracts:srcs",
-    "//packages/dispatch:count_filters_reads",
-    "//packages/envoy-client:test_support",
+    "//packages/dispatch:count_filters_web",
+    "//packages/envoy-client:dispatch_stack_sources",
     "//packages/proof-editor:srcs",
     "//packages/test-fixtures:srcs",
 ]
 
-bun_script_test(
+bun_build(
     name = "count_filters_typecheck",
-    size = "small",
+    srcs = _COUNT_FILTERS_DATA,
     command = [
         "bun",
         "x",
         "tsc",
         "--noEmit",
+        "--incremental",
+        "--tsBuildInfoFile",
+        "count_filters_typecheck/tsconfig.tsbuildinfo",
         "-p",
-        "packages/envoy/scripts/count-filters",
+        "count-filters",
     ],
-    data = _COUNT_FILTERS_DATA,
-    directory = "",
+    out_dir = "count_filters_typecheck",
     overlay = API_GENERATED,
-    tools = ["node"],
 )
 
 bun_script_test(
@@ -480,7 +476,10 @@ bun_script_test(
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
     ],
-    data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    data = _COUNT_FILTERS_DATA + [
+        ":count_filters_typecheck",
+        "//packages/envoy:envoy_stack_binaries",
+    ],
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",

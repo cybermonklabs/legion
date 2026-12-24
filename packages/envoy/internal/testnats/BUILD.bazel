@@ -144,6 +144,18 @@ go_library(
 
 # keep
 filegroup(
+    name = "forced_order_linked_hooks",
+    testonly = True,
+    srcs = [
+        "testdata/hooked/v2.15.4/server.patch",
+        "testdata/hooked/v2.15.4/zz_measure_write.go",
+        "testdata/hooked/zz_measure.go",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "forced_order_v2_10_29_hooks",
     testonly = True,
     srcs = [
