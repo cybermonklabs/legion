@@ -492,9 +492,11 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
       const first = present(FAILED[0], "the first context").user;
       const second = present(FAILED[1], "the second context").user;
       gate.hold("retire", { count: 1 });
+      // Every request of the start is answered first, so the one answer wait left is the first
+      // retirement's.
+      await requestsAnswered(clock, periods);
       const answerWaits = () =>
         clock.pending().filter((timer) => timer.ms === periods.catchupAnswerWaitMs).length;
-      const waitsBefore = answerWaits();
       const endedAt = clock.now();
       const ending = endNativeSession(every(contexts));
       // The service records its answer before the answer reaches the library, so the clock moves
@@ -504,7 +506,7 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
         () =>
           gate.held("retire").length === 1 &&
           service.requestsOf("retire", second)[0]?.answer !== undefined &&
-          answerWaits() === waitsBefore + 1
+          answerWaits() === 1
       );
       clock.advance(periods.catchupAnswerWaitMs);
       const report = await settled("the end", ending);
