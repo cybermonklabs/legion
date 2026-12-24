@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "apply_in_test.go",
         "apply_time_test.go",
+        "epoch_gate_test.go",
         "fact_gate_test.go",
         "keep_before_carry_test.go",
         "point_lock_test.go",
@@ -47,4 +48,5 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/corerun/corerun_test.tsv",
 )

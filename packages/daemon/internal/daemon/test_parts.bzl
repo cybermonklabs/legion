@@ -1,7 +1,7 @@
 """The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
 
 load("//bazel/bun:defs.bzl", "bun_output")
-load("//bazel/go:defs.bzl", "anchored", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _PLUGIN_PACK = [
@@ -58,6 +58,7 @@ def daemon_test_parts(daemon_test_env):
 
     go_test_part(
         name = "daemon_kept_property_test",
+        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
         size = "medium",
         of = "daemon_test",
         args = [
@@ -131,6 +132,7 @@ def daemon_test_parts(daemon_test_env):
 
     go_test_part(
         name = "daemon_plugin_pack_test",
+        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_plugin_pack_test.tsv",
         size = "medium",
         of = "daemon_test",
         args = [
@@ -176,6 +178,12 @@ done
         tools = ["//bazel/tools:jq"],
     )
 
+    caps = go_case_cap(
+        "daemon_step_models_chain_test",
+        {},
+        ["//bazel/go:wrapper.sh"],
+        "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_step_models_chain_test.tsv",
+    )
     with_tools_test(
         name = "daemon_step_models_chain_test",
         size = "medium",
@@ -185,12 +193,13 @@ done
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
-        data = native.glob(["testdata/**"]) + [
+        data = caps.data + native.glob(["testdata/**"]) + [
             ":rig_binary",
             ":daemon_step_models_chain_plugins",
             "//:go_work",
             "//packages/claude-envoy:built",
             "//packages/daemon/cmd/legion",
+            "//packages/daemon/cmd/legiond",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
             "//packages/pi-legion:agents/deep-worker.md",
             "//scripts:e2e/step-models-check.sh",
@@ -204,13 +213,14 @@ done
             "LEGION_TEST_CHAIN_CLAUDE_PLUGIN": "$(rlocationpath //packages/claude-envoy:built)/plugin",
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
             "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+            "LEGION_TEST_BUILD_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
             "LEGION_TEST_CHAIN_PLUGINS": "$(rlocationpath :daemon_step_models_chain_plugins)",
-        },
+        } | caps.env,
         services = [
             "nats_jetstream",
             "postgres",
         ],
-        tags = ["x86_64"],
+        tags = ["go-case-cap", "x86_64"],
         test = "step-models-chain-run.sh",
         tools = [
             "bun",

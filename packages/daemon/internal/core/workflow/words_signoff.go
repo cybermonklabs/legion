@@ -26,9 +26,6 @@ func signOffHoldWords(code, issue, names, back string) string {
 	case signOffChildInWorkflow:
 		return fmt.Sprintf("%[1]s is not accepted while these issues beneath it are still in the workflow: %[2]s. A parent is accepted only once no issue beneath it is still in the workflow and not in verifying, on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done: unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. ",
 			issue, names, back) + endChildrenFirst("acceptance")
-	case signOffRestingRoot:
-		return fmt.Sprintf("%[1]s is not accepted while these roots that rest on its approval are still in the workflow: %[2]s. The design-gate step of each rests on an approval of %[1]s, so %[1]s is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. Sign off again once each one is done or out of the workflow",
-			issue, names)
 	}
 	return fmt.Sprintf("%[1]s is not accepted while these Dispatch children of it are open: %[2]s. A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. ",
 		issue, names) + otherProjectChild +
@@ -37,8 +34,7 @@ func signOffHoldWords(code, issue, names, back string) string {
 }
 
 func signOffJoinWaitingWords(task, issue string) string {
-	return fmt.Sprintf("task %s of %s stands at accepting, and the task waits for the join of its needs; sign it off once that join lands; this sign-off changed nothing",
-		task, issue)
+	return fmt.Sprintf("task %s of %s is waiting for its first step to start; sign it off after the step starts", task, issue)
 }
 
 func signOffWaitingWords(issue string, t Task, open []OpenChild) string {
