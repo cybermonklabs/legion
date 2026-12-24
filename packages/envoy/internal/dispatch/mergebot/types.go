@@ -117,6 +117,10 @@ type Member struct {
 	Lower  int // the member this pull request is stacked on, 0 for none
 }
 
+type CheckRefusal struct {
+	CheckID, Reason, RequestID, TaskID, SessionID string
+}
+
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
 // head as judged, its delivery rank, and why the group leaves it out (Reason). A stack_not_proven
 // row also gives the layer's OwnReadiness: OwnReadinessReady, a readiness reason, or empty if

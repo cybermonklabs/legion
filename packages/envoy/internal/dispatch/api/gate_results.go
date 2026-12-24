@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
@@ -67,7 +68,79 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 		return mergebot.IssueResults{CIHeads: ciHeads}, err
 	}
 	results.CIHeads = ciHeads
+	if err := g.attachGateRefusals(ctx, issueKey, body, &results); err != nil {
+		return mergebot.IssueResults{CIHeads: ciHeads}, err
+	}
 	return results, nil
+}
+
+func (g *GateReader) attachGateRefusals(ctx context.Context, issue string, body issueCheckResults, results *mergebot.IssueResults) error {
+	for _, check := range body.Checks {
+		if !slices.Contains(results.Failing, check.BlockID) {
+			continue
+		}
+		if results.StaleHead != nil {
+			results.Refusals = append(results.Refusals, mergebot.CheckRefusal{CheckID: check.BlockID, Reason: "stale_head"})
+			continue
+		}
+		if strings.HasPrefix(check.BlockID, independentPassPrefix) {
+			for _, pass := range body.independentPasses {
+				if pass.State == "holds" {
+					continue
+				}
+				refusal := mergebot.CheckRefusal{CheckID: check.BlockID, Reason: pass.Reason}
+				if !strings.Contains(pass.TaskID, ":") {
+					refusal.TaskID = pass.TaskID
+					if pass.State == "failed" && pass.SelfRequest != "" && pass.SelfSession != "" {
+						refusal.RequestID, refusal.SessionID = pass.SelfRequest, pass.SelfSession
+					}
+				}
+				results.Refusals = append(results.Refusals, refusal)
+			}
+			continue
+		}
+		refusal := mergebot.CheckRefusal{CheckID: check.BlockID, Reason: check.PassStands.Reason}
+		if refusal.Reason == "" {
+			refusal.Reason = "no_result"
+		}
+		for _, result := range check.Results {
+			if result.Verdict != "fail" || result.IssueKey != issue || result.Session == "" ||
+				result.Actor.Kind != "session" || !result.Actor.Proven || result.Actor.ID != result.Session ||
+				!slices.Contains(check.PassStands.Results, result.ID) {
+				continue
+			}
+			request, task, err := resultSessionRequest(ctx, g.s.deps.Store.Pool, issue, result.Session)
+			if err != nil {
+				return err
+			}
+			if request != "" {
+				refusal.RequestID, refusal.TaskID, refusal.SessionID = request, task, result.Session
+			}
+			break
+		}
+		results.Refusals = append(results.Refusals, refusal)
+	}
+	return nil
+}
+
+func resultSessionRequest(ctx context.Context, q queryer, issue, session string) (requestID, taskID string, err error) {
+	rows, err := q.Query(ctx, `select distinct r.request_id::text,r.task_id
+		from issue_session_facts f join work_session_requests r
+			on r.issue_key=f.issue_key and r.request_id=(f.payload->>'request_id')::uuid
+		where f.issue_key=$1 and f.proves_running and f.payload->>'session_id'=$2 limit 2`, issue, session)
+	if err != nil {
+		return "", "", err
+	}
+	type identity struct{ request, task string }
+	matches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (identity, error) {
+		var id identity
+		err := row.Scan(&id.request, &id.task)
+		return id, err
+	})
+	if err != nil || len(matches) != 1 {
+		return "", "", err
+	}
+	return matches[0].request, matches[0].task, nil
 }
 
 func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads) (mergebot.IssueResults, error) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -423,31 +422,20 @@ func TestGateRefusalsNameTheRequestsThatProducedTheDecidingEvidence(t *testing.T
 	delete(body, "role")
 	requireWorkEngineStatus(t, r.worker.send(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", body), http.StatusCreated)
 	gate := NewGateReader(r.deps, nil)
-	refusals := func() reflect.Value {
+	refusals := func() []mergebot.CheckRefusal {
 		t.Helper()
 		got, err := gate.ResultsAt(t.Context(), issue, head, independentTestRepo, "main", number, mergebot.SnapshotChecks{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		field := reflect.ValueOf(got).FieldByName("Refusals")
-		if !field.IsValid() {
-			t.Fatalf("the gate has no private refusal attribution: %+v", got)
-		}
-		return field
+		return got.Refusals
 	}
-	want := func(read reflect.Value, checkID, reason, requestID, taskID, session string) {
+	want := func(read []mergebot.CheckRefusal, checkID, reason, requestID, taskID, session string) {
 		t.Helper()
-		for index := range read.Len() {
-			row := read.Index(index)
-			if row.FieldByName("CheckID").String() != checkID {
-				continue
-			}
-			if row.FieldByName("Reason").String() == reason && row.FieldByName("RequestID").String() == requestID &&
-				row.FieldByName("TaskID").String() == taskID && row.FieldByName("SessionID").String() == session {
-				return
-			}
+		expected := mergebot.CheckRefusal{CheckID: checkID, Reason: reason, RequestID: requestID, TaskID: taskID, SessionID: session}
+		if !slices.Contains(read, expected) {
+			t.Errorf("want %+v, got %+v", expected, read)
 		}
-		t.Errorf("want %q refusal %q from request %q, task %q, session %q; got %v", checkID, reason, requestID, taskID, session, read.Interface())
 	}
 	got := refusals()
 	want(got, check, "fail", r.sessionRequest, "implementation", tester)

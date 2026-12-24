@@ -419,6 +419,7 @@ type issueCheckResults struct {
 	Checks                 []displaymodel.CheckBlock `json:"checks"`
 	Issue                  string                    `json:"issue"`
 	VerificationArtifactID string                    `json:"verification_artifact_id"`
+	independentPasses      []independentPass
 }
 
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
@@ -461,9 +462,17 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	_, atCut := asof.CutFrom(ctx)
 	var independent []displaymodel.CheckBlock
 	if !atCut {
-		independent, err = s.independentPassChecks(ctx, issueKey, at, claims)
+		repo, number, independentAt := "", 0, at
+		if claims != nil {
+			repo, number, independentAt = claims.repo, claims.number, ""
+		}
+		rows, err := readIndependentPasses(ctx, s.deps.Store.Pool, issueKey, repo, number, independentAt)
 		if err != nil {
 			return issueCheckResults{}, nil, 0, err
+		}
+		independent = independentPassChecks(issueKey, rows)
+		if claims != nil {
+			body.independentPasses = rows
 		}
 	}
 	if !held {
