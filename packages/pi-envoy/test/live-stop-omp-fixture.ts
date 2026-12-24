@@ -191,6 +191,7 @@ async function openSession<H>(
   const written: SessionAnswer[] = [];
   const sentAt = new Map<string, number>();
   const accepted = new Map<string, number>();
+  const pluginAccept = new Map<string, number>();
   const { requests, base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const id = `msg_${modelRequests++}`;
@@ -226,7 +227,11 @@ async function openSession<H>(
     if (accept?.[1] !== undefined) {
       const message = stored.get(accept[1]);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
-      if (!accepted.has(accept[1])) accepted.set(accept[1], performance.now());
+      if (!accepted.has(accept[1])) {
+        accepted.set(accept[1], performance.now());
+        const receiptToAccept = Number(body.plugin_receipt_to_accept_ms);
+        if (Number.isFinite(receiptToAccept)) pluginAccept.set(accept[1], receiptToAccept);
+      }
       return Response.json({
         message_id: accept[1],
         body: message,
@@ -341,6 +346,7 @@ async function openSession<H>(
     accepted,
     frames,
     host,
+    pluginAccept,
     requests,
     observe,
     root,

@@ -321,6 +321,31 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
         `the session's event loop blocked ${block.ms} ms, ${block.at - pressedAt} ms after the Stop`
       );
     }
+    const pluginWaits = ids
+      .map((id) => session.pluginAccept.get(id))
+      .filter((ms): ms is number => ms !== undefined)
+      .toSorted((a, b) => a - b);
+    const pluginP90 = pluginWaits[Math.ceil(pluginWaits.length * 0.9) - 1] ?? Number.NaN;
+    const epoch = Date.now() - performance.now();
+    const firstSend = Math.min(...ids.map((id) => session.sentAt.get(id) ?? Number.NaN)) + epoch;
+    const lastAccept = Math.max(...ids.map((id) => session.accepted.get(id) ?? Number.NaN)) + epoch;
+    const duringSends = blocks.filter(
+      (block) => block.ms > 0 && overlaps(block, firstSend, Math.min(lastAccept, pressedAt))
+    );
+    const afterStop = blocks.filter(
+      (block) => block.ms > 0 && overlaps(block, pressedAt, windowEnd)
+    );
+    const most = (list: readonly { ms: number }[]) => Math.max(0, ...list.map((block) => block.ms));
+    console.log(
+      [
+        `live Stop case: ${ids.length} Sends`,
+        `Send wait p90 ${Math.round(p90)} ms, longest ${Math.round(longest)} ms`,
+        `plugin receipt to accept p90 ${Math.round(pluginP90)} ms, longest ${Math.round(pluginWaits.at(-1) ?? Number.NaN)} ms`,
+        `Stop answered in ${Math.round(stopOutcome.ms)} ms`,
+        `session loop blocks of 300 ms or more during the Sends: ${duringSends.length}, longest ${most(duringSends)} ms`,
+        `from the Stop to ${stopWatchMs} ms after the turn: ${afterStop.length}, longest ${most(afterStop)} ms`,
+      ].join("; ")
+    );
     return found;
   }
 
