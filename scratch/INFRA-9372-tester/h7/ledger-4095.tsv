@@ -1,0 +1,62 @@
+k01	g1	ownerless_comment_walk_test.go:661: the keyed edit of the ownerless comment: status=400 body={"code":"OWNER_INVALID","error":"owner requires exactly one issue or artifact"}
+k02	g1	ownerless_comment_walk_test.go:282: PUT /api/v2/comments/{id}/state accepted of 8ac24345-23da-4ef7-8eae-d6e09fc042e4 under its own credential: status=400 body={"code":"OWNER_INVALI
+k03	g1	ownerless_comment_guard_test.go:686: /api/v2/issues/TOUR1-1/references?relation=linked_from as a person: status=200, and the answer holds "Heronsong": {"items":[{"node":{"kind":"co
+k04	g1	ownerless_comment_guard_test.go:666: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2Fddbae758-a359-4f23-8517-256e4c9c471e as a person: status=200, and the answer hol
+k05	g1	ownerless_comment_guard_test.go:644: GET /api/v1/references?to=dispatch%3A%2F%2FTOUR1-1%2Fcomment%2F7ca91791-142f-4007-9300-2836c4d8c674 as a person: status=200, and the answer hol
+k06	g1	ownerless_comment_guard_test.go:800: /api/v1/comments/cd0d2779-822c as a person: status=409, and the answer holds "Heronsong": {"candidates":[{"kind":"comment","id":"cd0d2779-822c-
+k07	g2	ownerless_comment_walk_test.go:68: GET /api/v1/comments/{id}/blocks starts /comments/{id}, and its table entry does not name its {id} a comment
+k08	g2	ownerless_comment_walk_test.go:651: GET /api/v1/asks/{id} of 60a1e662-1030-4dee-be6d-e941f819cdcf: status=200, and the answer holds "Heronsong": Heronsong opens this comment.
+k09	g2	ownerless_comment_walk_test.go:290: DELETE /api/v2/comments/{id}  of bfa022b8-97cd-432a-bd42-571be8d6c1ee naming a run no one recorded: status=404 body={"code":"GOING_REQUEST_NOT_F
+k10	g2	ownerless_comment_guard_test.go:754: the read of several records on /api/v1 as a person: status=200 body={"items":[{"read":"/api/v1/comments/c65d5312-8367-4c0f-8ebc-288f0d7f0325","
+k11	g2	ownerless_comment_walk_test.go:316: DELETE /api/v1/comments/{id} of be262200-010c-4fad-b58f-96269465ad21: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment be262200-010c-
+k12	g2	ownerless_comment_walk_test.go:606: GET /api/v1/agents/session-tour-recipient/answers: status=200, and the answer holds "Heronsong": {"session_id":"session-tour-recipient","since":
+k13	g3	ownerless_comment_walk_test.go:282: DELETE /api/v1/comments/{id} of c158d288-c333-4be2-96cd-2e4d87823f76 under a session's token that names a project: status=403 body={"code":"THRE
+k14	g3	ownerless_comment_walk_test.go:594: PUT /api/v1/me/threads/{id}/read of the ownerless thread: status=403 body={"code":"THREAD_FORBIDDEN","error":"comment 99714d20-1850-483b-b638-8f
+k15	g3	ownerless_comment_walk_test.go:282: DELETE /api/v1/comments/{id} of d59d94c3-6036-49ee-aaf3-fc3930f8eb30 under its own credential, beside a private project: status=404 body={"code"
+k16	g3	ownerless_comment_walk_test.go:278: DELETE /api/v1/comments/{id} of 406a165c-323d-4a0b-a0da-e660d28dac99 under no credential answers otherwise than an id no row has:
+k17	g3	ownerless_comment_walk_test.go:490: DELETE /api/v1/comments/{id} under a person's token and an empty object, without a key, sent the message 76ee98c8-cb39-4d63-b59d-540c55874244 he
+k18	g3	ownerless_comment_body_test.go:100: DELETE /api/v1/comments/{id} of a comment on an issue with a body cut short of its declared length: status=500 body={"code":"INTERNAL","error":"
+k19	g4	ownerless_comment_body_test.go:169: PATCH /api/v1/comments/{id} of a comment on an issue under a key of its own, its whole body sent and its sender's side then closed: first answer
+k20	g4	ownerless_comment_body_test.go:169: PATCH /api/v1/comments/{id} of a comment on an issue under a key in flight, a different whole body sent and its sender's side then closed: first
+k21	g4	ownerless_comment_probe_test.go:94: GET /api/v1/comments/{id} of the message whose copy committed after the first run: status=200 body={"comment":{"id":"79a0d778-c71d-4ae3-abb5-cd5
+k22	g4	ownerless_comment_walk_test.go:344: DELETE /api/v1/comments/{id} under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+k22x	g4	ownerless_comment_walk_test.go:344: DELETE /api/v2/comments/{id}  under a person's credential and a key answers a message's id that no comment holds otherwise than an id no row hol
+k23a	g5	ownerless_comment_probe_test.go:144: request_keys holds 1 rows under ownerless-probe-claimed-f6d7f88f-687a-476f-bf82-0b0649d06b4a after the refusal, want none
+k23b	g5	ownerless_comment_probe_test.go:136: the refusal names the key "ownerless-probe-claimed-f0d50033-064d-4e95-a8a1-c1f5694048cb", want no key named on it
+k24	g5	ownerless_comment_walk_test.go:344: DELETE /api/v1/comments/{id} under a person's credential answers a message's id that no comment holds otherwise than an id no row holds:
+k25	g5	ownerless_comment_walk_test.go:278: POST /api/v1/comments/{id}/reply of 955d46e3-fa49-4879-9c59-243c5d0ab7fd under a browser's sign-in with no bearer, the X-Dispatch-User the test 
+t01	s1	release1_senders_test.go:400: the expiry pass stands at notice 0 with the backends [] that asked for T-2's owner lock queued behind it, which another transaction holds, and the hol
+t01x	s1	post_delete_later_release_test.go:41: DELETE /api/v1/comments/9a947c9b-6d6c-4ad4-8e75-914b5a749a25 changed the later release's attempt or the intent that names it:
+t02	s1	release1_senders_test.go:411: the first direct message behind the direct post's two intents reads {ID:bf1045dc-ae8a-481e-ad97-32082f97f677 PostKind:message PostID:a0b525a1-3b39-467
+t03	s1	release1_senders_test.go:406: the outbox's first intent pass: the intent pass ran 20 passes and read when it is next due after none
+t04	s1	release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [{ID:e11b3ab3-74ac-48e2-a3f8-2f2d9817844d PostKind:message PostID:19eafdef-8fdc-
+t05	s1	release1_senders_test.go:684: the later release's rows changed:
+t06	s2	release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [{ID:e4785314-ec04-4f56-8ac1-d5dce29e9183 PostKind:message PostID:47a69984-ed96-
+t07	s2	release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [{ID:e5015181-f022-4d8b-bbd0-a29580c8a79d PostKind:message PostID:5dd2feb4-f2ae-
+t08a	s2	release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [] after the first pass, want one, adopted and sent by its one relay in that pas
+t08b	s2	release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [] after the first pass, want one, adopted and sent by its one relay in that pas
+t09	s2	release1_senders_test.go:122: the attempt of this build behind the direct posts reads pending with error <nil>, want failed with "not sent: the comment no longer mentions this targ
+t10	s2	release1_senders_test.go:727: the intent pass's read of the due intents, at 1000 rows of each scans comments whole:
+t11	s3	release1_senders_test.go:547: the carried post's edit 13 is unpublished with the holder at rest, want it published: a copy of it waits
+t12	s3	release1_senders_test.go:469: the outbox to relay the reply in the carried thread under its comment intent: not so after 5 rounds of the outbox, each run until its intent pass and 
+t13	s3	release1_senders_test.go:671: the intent pass names a wake in 59m59.113841s (relaying true), want one at the back-off of this build's Retries of the mirrored replies, 2h59m59.43553
+t14	s3	release1_senders_test.go:639: this build's Retry of 1c0b7174-46a8-499b-b58b-61d174debb0d carries the claim 2026-12-24 23:17:16.696569 +0000 UTC after the renewals, want 2026-12-24 
+t15	s3	release1_senders_test.go:448: the 30-hour message to s-flaky reads {ID:9a941859-8c62-4d91-b383-f97a3afe1ac4 PostKind:message PostID:1a1b68c8-6518-46bf-af5a-3c39aa76da67 Target:sess
+t16	s3	release1_senders_test.go:493: the listener took [send to "s-late" (role "") under "4b46ddf7-52a2-4bba-94f1-a04d20d6fa6a:steer", attempt 1: stored] under the 30-hour message's key w
+t17	s4	release1_senders_test.go:273: the Retry of this build in steer of s-retried's carried message committed the intents [], want one message intent of attempt 2 on agent:s-retried, pen
+t18	s4	release1_senders_test.go:411: the direct message behind the Retry of the carried broadcast copy reads {ID:72cce232-3630-42b0-9a97-0c74bdad9d20 PostKind:message PostID:0ad90a0f-15da
+t19	s4	release1_senders_test.go:411: the direct message behind the Retry of the carried broadcast copy reads {ID:398759a1-70b3-4485-b272-5ef425e90be0 PostKind:message PostID:093cecb2-3b0a
+t20	s4	release1_senders_test.go:411: the issue comment behind the comment-side pair reads {ID:07cb7241-5b28-45ef-aab9-83be2a63ebd2 PostKind:comment PostID:4c270c26-ef61-4a35-90ab-4e9cdd73
+t21	s4	release1_senders_test.go:418: the carried message's attempt no comment intent names has the intents [] after the first pass, want one, adopted and sent by its one relay in that pas
+t22	s4	release1_senders_test.go:458: the message to s-early, past the day it was first tried in reads {ID:e8a350e6-9292-403b-904c-47dd26837a3f PostKind:message PostID:57b7d179-fbe5-445b-b
+t23	s5	release1_senders_test.go:458: the message to s-window, past its window, never tried reads {ID:407c33cf-2568-4d43-bb38-1f0f6ae4ec54 PostKind:message PostID:d3d06af9-b4e5-40ca-a78e-2
+t24	s5	release1_senders_test.go:400: the expiry pass stands at notice 0 with the backends [] that asked for T-2's owner lock queued behind it, which another transaction holds, and the hol
+t25	s5	release1_senders_test.go:462: the recorded ends of kept deliveries are map[02c66d7c0b17483a933be54acce366da:{envelope:02c66d7c0b17483a933be54acce366da role:later-kept kind:message 
+t26	s5	release1_senders_test.go:400: the expiry pass stands at notice 0 with the backends [] that asked for T-2's owner lock queued behind it, which another transaction holds, and the hol
+t26b	s5	release1_senders_test.go:400: the expiry pass stands at notice 3 with the backends [289] that asked for T-2's owner lock queued behind it, which another transaction holds, and the 
+t27	s5	release1_senders_test.go:466: the ends of kept deliveries past their retention after the prune are map[], want only the carried posts', map[1f6b93e94aa0eaf0b74acda7e875e8a4:{envelo
+t28	s5	release1_senders_test.go:462: the message 90486e5b-99af-4e07-ad43-c5d98115083d behind a carried post has the attempts [{attempt:1 delivery:aside session: envelope:b9b3e72d3f7de6e33
+t29	s6	release1_senders_test.go:462: the recorded ends of kept deliveries are map[2db002b13bc795e935693119001713a3:{envelope:2db002b13bc795e935693119001713a3 role:later-kept kind:comment 
+t30	s6	release1_race_test.go:114: the comment intent reads {ID:c1a7c4f6-bbd3-49c5-b7a0-6be329c6364e PostKind:comment PostID:ff431c0d-68a0-4cd7-9cd1-3ab3789c04ae Target:session:s-raced Att
+t31	s6	release1_race_test.go:114: the comment intent reads {ID:c0eae240-e8f6-4d3d-9f6b-c5b721c1c6d9 PostKind:comment PostID:15ec6ce9-8cc9-4668-a6d2-8d7fd1d3a232 Target:session:s-raced Att
+t32	s6	post_delete_later_release_test.go:41: DELETE /api/v1/comments/dd4bd4eb-4242-472a-a052-ff4aca9c9ce7 changed the later release's attempt or the intent that names it:
