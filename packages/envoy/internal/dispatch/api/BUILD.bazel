@@ -519,6 +519,13 @@ go_test_part(
     ],
 )
 
+_NO_DATABASE_ENV = dict(
+    _API_ENV,
+    BROKER_TEST_DATABASE_URL = "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+    DISPATCH_TEST_DATABASE_URL = "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+    GO_TEST_WRAP_TESTV = "1",
+)
+
 # keep
 go_test_part(
     name = "api_no_database_test",
@@ -526,16 +533,29 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(NO_DATABASE),
+        anchored(NO_DATABASE[::2]),
     ],
     check = "//packages/envoy/scripts:api_no_database_skips_check",
     deadline = 300,
-    env = dict(
-        _API_ENV,
-        BROKER_TEST_DATABASE_URL = "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
-        DISPATCH_TEST_DATABASE_URL = "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
-        GO_TEST_WRAP_TESTV = "1",
-    ),
+    env = _NO_DATABASE_ENV,
+    services = [],
+    shared = True,
+    tags = ["resources:memory:4000"],
+)
+
+# keep
+go_test_part(
+    name = "api_no_database_second_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(NO_DATABASE[1::2]),
+    ],
+    check = "//packages/envoy/scripts:api_no_database_skips_check",
+    deadline = 60,
+    env = _NO_DATABASE_ENV,
     services = [],
     shared = True,
     tags = ["resources:memory:4000"],
