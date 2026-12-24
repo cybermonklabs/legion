@@ -202,10 +202,12 @@ func restoredTailJSON(request, through string) []byte {
 // The agent-stream control subject takes a message with no reply subject only as the exact watch
 // control, and a replay, history or interrupt request only with a reply subject. The host's answer
 // to a request goes to its reply subject once, its answer to a watch goes nowhere, and a request
-// with no reply subject is counted and reaches no host call. Catches: a session that takes any
-// message on its control subject (an injected publish acknowledgement), that requires a reply for
-// watch, that takes a request with no reply subject, that loosens the control's shape, that answers
-// a request twice or on another subject, or that publishes the host's answer to a watch.
+// with no reply subject is counted and reaches no host call. The session judges the controls in
+// the order they come, so its host call for a request sent last comes after each refusal before
+// it. Catches: a session that takes any message on its control subject (an injected publish
+// acknowledgement), that requires a reply for watch, that takes a request with no reply subject or
+// drops it uncounted, that loosens the control's shape, that answers a request twice or on another
+// subject, or that publishes the host's answer to a watch.
 func TestAControlIsTakenAsAReplylessWatchOrAsARequestWithAReply(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -242,14 +244,12 @@ func TestAControlIsTakenAsAReplylessWatchOrAsARequestWithAReply(t *testing.T) {
 	const reply = "_INBOX.dispatch.replay"
 	acknowledgement := []byte(`{"stream":"KV_envoy_presence","seq":3}`)
 	replay := []byte(`{"v":1,"type":"replay"}`)
-	// The session judges its control messages in the order they come, so the acknowledgement sent
-	// last is counted after every control before it: the second refusal is the replyless replay's,
-	// or that acknowledgement's where the session took the replay.
-	for _, msg := range []*nats.Msg{{Data: acknowledgement}, {Data: replay}, {Data: []byte(`{"v":1,"type":"watch"}`)}, {Reply: reply, Data: replay}, {Data: acknowledgement}} {
+	replyless := &nats.Msg{Data: replay}
+	sent := []*nats.Msg{{Data: acknowledgement}, replyless, {Data: []byte(`{"v":1,"type":"watch"}`)}, {Data: acknowledgement}, {Reply: reply, Data: replay}}
+	for _, msg := range sent {
 		msg.Subject = controlSubject()
 		r.inject(msg)
 	}
-	r.countOf(nativeclient.CountControlRefused, 2)
 	r.hostCall(2)
 	awaitRecorded(t, "the host's answer published", r.published, func(all []published) (published, bool) {
 		i := slices.IndexFunc(all, func(p published) bool { return bytes.Equal(p.msg.Data, r.host.answer) })
@@ -280,6 +280,20 @@ func TestAControlIsTakenAsAReplylessWatchOrAsARequestWithAReply(t *testing.T) {
 	}
 	if want := []string{fmt.Sprintf("%s on %q", r.host.answer, reply)}; !slices.Equal(answers, want) {
 		t.Fatalf("the session published %q for the controls, want %q: the host's answer once, on the replay's reply subject, and nothing for the watch", answers, want)
+	}
+	var refused, want []string
+	for _, c := range r.counts.all() {
+		if c.Reason == nativeclient.CountControlRefused {
+			refused = append(refused, c.Detail)
+		}
+	}
+	for _, msg := range []*nats.Msg{sent[0], replyless, sent[3]} {
+		if _, err := nativeclient.DecodeControl(msg); err != nil {
+			want = append(want, err.Error())
+		}
+	}
+	if !slices.Equal(refused, want) {
+		t.Fatalf("the session counted the refused controls %q, want %q: the acknowledgement, the replay with no reply subject and the second acknowledgement, each once", refused, want)
 	}
 }
 

@@ -776,33 +776,32 @@ func (m *Machine) giveRole(c *contextState, mb *roleMailbox, e *entry) {
 		mb.queue = append(mb.queue, receipt{seq: e.frame.Sequence, refusal: &native.RoleReceiptRefusal{Reason: d.reason, Detail: d.detail}})
 		return
 	}
-	t := m.ticket()
-	mb.item = &roleItem{ticket: t, run: mb.run, entry: e}
-	if e.copy != nil {
-		m.emit(Deliver{Context: c.id, Ticket: t, Copy: *e.copy})
-		return
-	}
-	m.emit(ReportGap{Context: c.id, Ticket: t, Gap: *e.gap})
+	m.hostCall(func(t uint64) Effect {
+		if e.copy != nil {
+			return Deliver{Context: c.id, Ticket: t, Copy: *e.copy}
+		}
+		return ReportGap{Context: c.id, Ticket: t, Gap: *e.gap}
+	}, func(t uint64) {
+		mb.item = &roleItem{ticket: t, run: mb.run, entry: e}
+	})
 }
 
 // redeliverRole gives the host again the copy or gap it answered wait or error for, under a new
 // ticket, only when the end's gate lets the call go.
 func (m *Machine) redeliverRole(c *contextState, mb *roleMailbox) {
 	it := mb.item
-	if it == nil || !mb.hostWaiting {
+	if _, armed := m.armed[mb.timer(c, TimerHost)]; it == nil || !mb.hostWaiting || armed {
 		return
 	}
-	t := m.ticket()
-	var call Effect
-	if e := it.entry; e.copy != nil {
-		call = Deliver{Context: c.id, Ticket: t, Copy: *e.copy}
-	} else {
-		call = ReportGap{Context: c.id, Ticket: t, Gap: *e.gap}
-	}
-	if !m.emit(call) {
-		return
-	}
-	it.ticket, mb.hostWaiting = t, false
+	e := it.entry
+	m.hostCall(func(t uint64) Effect {
+		if e.copy != nil {
+			return Deliver{Context: c.id, Ticket: t, Copy: *e.copy}
+		}
+		return ReportGap{Context: c.id, Ticket: t, Gap: *e.gap}
+	}, func(t uint64) {
+		it.ticket, mb.hostWaiting = t, false
+	})
 }
 
 // roleHostAnswer takes the host's answer for the mailbox's item. applied or already_applied passes
@@ -851,7 +850,7 @@ func (m *Machine) releaseAnswered(c *contextState, mb *roleMailbox, now time.Tim
 	c.released = slices.DeleteFunc(c.released, func(r *roleMailbox) bool { return r == mb })
 	for _, o := range m.contexts {
 		if o != c && !o.leaving() && o.roleMailbox(mb.subject) != nil {
-			m.pumpRoles(o, now)
+			m.pump(o, now)
 		}
 	}
 }
@@ -893,7 +892,7 @@ func (m *Machine) readRoles(c *contextState) {
 // page the room its bounds name.
 func (m *Machine) sendRoleRead(c *contextState, mb *roleMailbox, now time.Time) {
 	if !mb.reading || mb.read != nil || mb.readHold || mb.role.ended || !c.subscribed || c.held == "" || c.tail != nil ||
-		mb.stream != c.held || mb.replacing != "" || mb.item != nil {
+		mb.stream != c.held || mb.replacing != "" || mb.hostHeld() {
 		return
 	}
 	from := mb.reach()
@@ -1244,8 +1243,6 @@ func (m *Machine) roleTimerFired(c *contextState, now time.Time, t Timer) {
 		return
 	}
 	switch t.Kind {
-	case TimerHost:
-		m.redeliverRole(c, mb)
 	case TimerRoleRead:
 		if a := mb.read; a != nil && !a.closed {
 			// No answer within R: the page is lost with the frames it accepted.

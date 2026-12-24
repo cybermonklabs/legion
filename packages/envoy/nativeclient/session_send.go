@@ -37,10 +37,10 @@ import (
 // is decided again as the same logical send. Any other refusal is the caller's as the service
 // answered it (*ReservationRefused). Once the publish has its answer, a counted reservation is
 // settled by it (settleOutcome) under the instance the reservation answered, so the settle reaches
-// the one charge this attempt took and never a later reservation of the same publication. A resend
-// of an attempt whose outcome was uncertain and whose settle got no answer settles uncertain
-// whatever its own answer (uncertainSends). A send of another source is not counted, and reserves
-// nothing.
+// the one charge this attempt took and never a later reservation of the same publication. A
+// duplicate answer settles stored, since the stream holds the message whichever attempt stored it.
+// A resend of an attempt whose settle kept the charge and got no answer settles uncertain whatever
+// its own answer (uncertainSends). A send of another source is not counted, and reserves nothing.
 //
 // A send that cannot reach its recipient as a message goes nowhere: an envelope that does not
 // validate or names another topic is refused (publish.ReasonEnvelope), and a send with no text for
@@ -172,7 +172,7 @@ func (s *Session) Send(ctx context.Context, subject string, id native.Publicatio
 	}
 	sent.Stored, err = on.link.Store(ctx, subject, id.Text, body)
 	if sent.Counted {
-		outcome := s.uncertain.outcome(id.Text, reservation.Instance, settleOutcome(sent.Stored, err))
+		outcome := s.uncertain.outcome(id.Text, reservation.Instance, settleOutcome(err))
 		sent.Settled, sent.Refunded = s.settle(on, id.Text, reservation.Instance, outcome)
 		s.uncertain.settled(id.Text, reservation.Instance, outcome, sent.Settled)
 	}
@@ -182,20 +182,22 @@ func (s *Session) Send(ctx context.Context, subject string, id native.Publicatio
 // agentSource is the one envelope source the sender budget counts.
 const agentSource = "agent"
 
-// uncertainSends are the session's counted sends whose outcome was uncertain and whose settle got
-// no answer, each by its publication id with the instance of its reservation. Such a settle can
-// leave the reservation open, and a resend within the service's refill time reserves again under
-// that instance, the attempt's one charge. The earlier attempt may have stored the message, so the
-// resend settles uncertain whatever its own answer: a refundable answer would give back the only
-// charge of a stored message. An answered settle of the instance closes the reservation, and a
-// reservation under another instance means the service dropped it as charged; either forgets it.
+// uncertainSends are the session's counted sends whose settle kept the charge, stored or
+// uncertain, and got no answer, each by its publication id with the instance of its reservation.
+// Such a settle can leave the reservation open, and a resend within the service's refill time
+// reserves again under that instance, the attempt's one charge. The earlier attempt stored the
+// message or may have, so the resend settles uncertain whatever its own answer: a refundable answer
+// would give back the only charge of a stored message. An answered settle of the instance closes
+// the reservation, and a reservation under another instance means the service dropped it as
+// charged; either forgets it.
 type uncertainSends struct {
 	mu        sync.Mutex
 	instances map[string]string
 }
 
 // outcome is what the settle of publicationID's attempt reserved under instance names: uncertain
-// for a resend of an uncertain attempt, and answer, its own answer's (settleOutcome), for any other.
+// for a resend of an attempt the session holds, and answer, its own answer's (settleOutcome), for
+// any other.
 func (u *uncertainSends) outcome(publicationID, instance string, answer listenerwire.CatchupSettleOutcome) listenerwire.CatchupSettleOutcome {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -210,7 +212,7 @@ func (u *uncertainSends) outcome(publicationID, instance string, answer listener
 func (u *uncertainSends) settled(publicationID, instance string, outcome listenerwire.CatchupSettleOutcome, answered bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if outcome != listenerwire.CatchupSettleUncertain || answered {
+	if answered || (outcome != listenerwire.CatchupSettleStored && outcome != listenerwire.CatchupSettleUncertain) {
 		delete(u.instances, publicationID)
 		return
 	}
@@ -298,14 +300,14 @@ func (s *Session) settle(on sendOn, publicationID, instance string, outcome list
 	return true, answer.Result.Refunded
 }
 
-// A duplicate is this sender's own resend: its earlier settle may never have reached catch-up,
-// so refunding the reused reservation could erase the publication's only charge.
-func settleOutcome(stored publish.Stored, err error) listenerwire.CatchupSettleOutcome {
+// A duplicate settles stored, never as a refundable duplicate: a session that holds no record of
+// an earlier attempt (uncertainSends) cannot tell its own from another process's under the same
+// session id, whose settle may never have reached catch-up, so a refund of the reused reservation
+// could erase the publication's only charge.
+func settleOutcome(err error) listenerwire.CatchupSettleOutcome {
 	var refused *publish.Refused
 	var outage *publish.Outage
 	switch {
-	case err == nil && stored.Result == publish.ResultDuplicate:
-		return listenerwire.CatchupSettleUncertain
 	case err == nil:
 		return listenerwire.CatchupSettleStored
 	case errors.As(err, &refused) && refused.Reason == publish.ReasonUncaptured:

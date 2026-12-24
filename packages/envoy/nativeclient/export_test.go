@@ -2,6 +2,8 @@ package nativeclient
 
 import (
 	"context"
+	"maps"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 
@@ -129,6 +131,79 @@ func ActivationPoint(m *Machine, cid string) (uint64, bool) {
 		return 0, false
 	}
 	return c.act.point, c.act.known
+}
+
+// ActivationFloor is the mailbox_seq at or below which no marker activates context cid while its
+// activation point is unknown.
+func ActivationFloor(m *Machine, cid string) uint64 {
+	if c := m.contexts[cid]; c != nil {
+		return c.act.floor
+	}
+	return 0
+}
+
+// HostLane is one lane of host calls a machine holds: a context's own (Mailbox "") or one of its
+// role mailboxes, a released one included.
+type HostLane struct {
+	Context, Mailbox string
+	// Item is the ticket of the copy or gap the lane holds for the host, 0 for none and for a
+	// refused copy; Waiting says the host answered it wait or error, so it waits to go again.
+	Item    uint64
+	Waiting bool
+	// Refused says the lane's item is a refused copy, which waits for its dead letter or its
+	// refusal receipt, and Sendable that the context's connection and identity let its dead letter
+	// go now.
+	Refused  bool
+	Sendable bool
+	// Question and Overlap are the tickets of the context's question over a missing head and of
+	// the recovery report that overlaps a Handle, 0 for none, on the context's own lane alone.
+	Question, Overlap uint64
+	// Receipt says a role receipt is pending: sent, waiting for its retry, or of unknown result.
+	// Ended says the role's pair ended, so the mailbox takes nothing.
+	Receipt bool
+	Ended   bool
+}
+
+// HostLanes is every lane of host calls m holds, by context in order.
+func HostLanes(m *Machine) []HostLane {
+	var lanes []HostLane
+	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
+		c := m.contexts[id]
+		own := HostLane{Context: id, Waiting: c.hostWaiting, Question: c.question}
+		if it := c.item; it != nil {
+			own.Refused = it.refusal != nil
+			if own.Refused {
+				own.Sendable = c.subscribed && it.frame != nil && c.held == it.frame.MailboxStreamID
+			} else {
+				own.Item = it.ticket
+			}
+		}
+		if o := c.overlap; o != nil {
+			own.Overlap = o.ticket
+		}
+		lanes = append(lanes, own)
+		mailboxes := slices.Clone(c.released)
+		for _, r := range c.roles {
+			mailboxes = append(mailboxes, r.mailboxes...)
+		}
+		for _, mb := range mailboxes {
+			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil, Ended: mb.role.ended}
+			if it := mb.item; it != nil {
+				lane.Refused = it.refused()
+				if !lane.Refused {
+					lane.Item = it.ticket
+				}
+			}
+			lanes = append(lanes, lane)
+		}
+	}
+	return lanes
+}
+
+// StepWith has the session that cfg starts step its machine through step, which calls
+// (*Machine).Step, on the session's loop.
+func StepWith(cfg *SessionConfig, step func(*Machine, Input) []Effect) {
+	cfg.stepMachine = step
 }
 
 // PendingWithheld is context cid's withheld count the host has not been told, the request it

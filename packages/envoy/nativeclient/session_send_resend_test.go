@@ -45,13 +45,14 @@ var everyStoreAnswer = func() []storeAnswer {
 	}
 }()
 
-// uncertainStoreAnswers are the answers whose own outcome is uncertain: the stream may hold the
-// publication.
-var uncertainStoreAnswers = []storeAnswer{
+// chargedStoreAnswers are the answers whose settle keeps the charge: the stream holds the
+// publication, or may.
+var chargedStoreAnswers = []storeAnswer{
 	{"no acknowledgement", publish.Stored{}, &publish.Outage{Reason: publish.ReasonNoAcknowledgement, Err: errors.New("no answer")}},
 	{"in process", publish.Stored{}, &publish.Outage{Reason: publish.ReasonInProcess, Err: errors.New("in process")}},
 	{"duplicate", publish.Stored{Result: publish.ResultDuplicate, Sequence: 3}, nil},
 	{"a failure package publish does not name", publish.Stored{}, errors.New("an unnamed failure")},
+	{"stored", publish.Stored{Result: publish.ResultStored, Sequence: 3}, nil},
 }
 
 // noLeader is the answer of a stream whose group has no leader: a refundable outage, the answer of
@@ -123,17 +124,17 @@ func (a *resends) answered(pid native.PublicationID, env listenerwire.Envelope, 
 	})
 }
 
-// A resend whose reservation names the instance of an earlier attempt whose own outcome was
-// uncertain (no acknowledgement, in process, a duplicate, or a failure package publish does not
-// name) and whose settle got no answer, or a refusal, settles uncertain under that instance
-// whatever the stream answers it, each class settleOutcome maps; the send still answers the
-// stream's answer, counted and settled. Catches: a resend that settles a refundable outcome on
-// the reservation the earlier attempt left open, which gives back the only charge of a message the
-// earlier attempt may have stored, as after a lost acknowledgement and a lost settle a resend that
-// meets a stream with no leader does.
+// A resend whose reservation names the instance of an earlier attempt whose settle kept the charge
+// (stored, a duplicate, no acknowledgement, in process, or a failure package publish does not name)
+// and got no answer, or a refusal, settles uncertain under that instance whatever the stream
+// answers it, each class settleOutcome maps; the send still answers the stream's answer, counted
+// and settled. Catches: a resend that settles a refundable outcome on the reservation the earlier
+// attempt left open, which gives back the only charge of a message the earlier attempt stored or
+// may have stored, as after a lost acknowledgement and a lost settle a resend that meets a stream
+// with no leader does.
 func TestAResendOfAnUncertainAttemptSettlesUncertainWhateverItsAnswer(t *testing.T) {
 	t.Parallel()
-	for _, first := range uncertainStoreAnswers {
+	for _, first := range chargedStoreAnswers {
 		for _, loss := range settleLosses {
 			t.Run(first.name+", settle "+loss.name, func(t *testing.T) {
 				t.Parallel()
@@ -166,7 +167,7 @@ func TestAResendAfterTwoLostSettlesStillSettlesUncertain(t *testing.T) {
 	pid := newSendID(t, a.r.s)
 	env := sendEnvelope("agent", 1)
 	instance := id.New()
-	a.lost(pid, env, instance, uncertainStoreAnswers[0], settleLosses[0].lose)
+	a.lost(pid, env, instance, chargedStoreAnswers[0], settleLosses[0].lose)
 	if req := a.lost(pid, env, instance, noLeader, settleLosses[0].lose); req.Outcome != listenerwire.CatchupSettleUncertain {
 		t.Fatalf("the first resend settled %s, want uncertain", req.Outcome)
 	}
@@ -193,12 +194,12 @@ func TestASendThatIsNoResendOfALostUncertainSettleSettlesByItsOwnAnswer(t *testi
 	}
 
 	pid, env, old := newSendID(t, a.r.s), sendEnvelope("agent", 1), id.New()
-	a.lost(pid, env, old, uncertainStoreAnswers[0], settleLosses[0].lose)
+	a.lost(pid, env, old, chargedStoreAnswers[0], settleLosses[0].lose)
 	req, got := a.answered(pid, env, id.New(), noLeader)
 	refundable("a resend reserved under another instance", req, got)
 
 	pid, env, instance := newSendID(t, a.r.s), sendEnvelope("agent", 2), id.New()
-	if req, _ := a.answered(pid, env, instance, uncertainStoreAnswers[0]); req.Outcome != listenerwire.CatchupSettleUncertain {
+	if req, _ := a.answered(pid, env, instance, chargedStoreAnswers[0]); req.Outcome != listenerwire.CatchupSettleUncertain {
 		t.Fatalf("an attempt with no acknowledgement settled %s, want uncertain", req.Outcome)
 	}
 	req, got = a.answered(pid, env, instance, noLeader)
@@ -212,7 +213,7 @@ func TestASendThatIsNoResendOfALostUncertainSettleSettlesByItsOwnAnswer(t *testi
 	refundable("a resend after a refundable attempt", req, got)
 
 	pid, env, instance = newSendID(t, a.r.s), sendEnvelope("agent", 4), id.New()
-	a.lost(pid, env, instance, uncertainStoreAnswers[0], settleLosses[0].lose)
+	a.lost(pid, env, instance, chargedStoreAnswers[0], settleLosses[0].lose)
 	if req, _ := a.answered(pid, env, instance, noLeader); req.Outcome != listenerwire.CatchupSettleUncertain {
 		t.Fatalf("the resend of an uncertain attempt settled %s, want uncertain", req.Outcome)
 	}

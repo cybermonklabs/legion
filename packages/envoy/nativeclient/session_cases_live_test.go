@@ -976,11 +976,13 @@ func TestLibsVClocksALostConnectionIsDialledAgainOnlyWhenTheHeldClockReachesTheR
 // nativeclient_test's data holds the test files of each (their test_files).
 var libraryTestDirs = []string{".", "../natsdial", "../positions", "../presence", "../publish"}
 
-// wallWaits are the functions of package time that wait on the wall clock, and wallBounds those of
-// package context that bound a wait on it.
+// wallWaits are the functions of package time that wait on the wall clock, wallBounds those of
+// package context that bound a wait on it, and testwaitWaits those of testwait that wait on it, each
+// with the positions of its durations (testwait.Idle's span is on the clock of synctest's bubble).
 var (
-	wallWaits  = []string{"Sleep", "After", "AfterFunc", "NewTimer", "NewTicker", "Tick"}
-	wallBounds = []string{"WithTimeout", "WithDeadline", "WithTimeoutCause", "WithDeadlineCause"}
+	wallWaits     = []string{"Sleep", "After", "AfterFunc", "NewTimer", "NewTicker", "Tick"}
+	wallBounds    = []string{"WithTimeout", "WithDeadline", "WithTimeoutCause", "WithDeadlineCause"}
+	testwaitWaits = map[string][]int{"Quiet": {3}, "Span": {1}, "Within": {1}, "Pause": {0}, "WithinPolling": {1, 2}, "UntilPolling": {1}, "Holds": {0, 1}, "HoldsOnChange": {0, 1}}
 )
 
 // natsTimeouts are the methods of nats.go that wait on the wall clock for a timeout they take, each
@@ -1016,6 +1018,11 @@ func (w realPeriodWait) String() string { return fmt.Sprintf("%s: %s", w.at, w.w
 //   - a use of one of wallWaits, of clock.Real, the wall clock, or of nats.go's MaxWait;
 //   - a call of one of wallBounds, a bound on the wall clock, unless it is one of serverTimerWaits;
 //   - a call of one of natsTimeouts with its timeout;
+//   - a call of one of testwaitWaits whose duration is a period of the library, wherever in the
+//     files it sits: it names one of fields, the struct fields of type time.Duration in the
+//     library's sources (libraryPeriods), such as natsdial.Plan's DialBound, or one of values, their
+//     package's constants and variables of that type, or a variable of its function, or of its
+//     file, that holds one or is given to the library as one;
 //   - context.Background() or context.TODO() handed to a call: a context with no deadline, which
 //     the call ends only at a bound of its own, on the wall clock unless the call is of package
 //     context, which waits for nothing, or a function named ...On, which takes the clock that
@@ -1023,7 +1030,7 @@ func (w realPeriodWait) String() string { return fmt.Sprintf("%s: %s", w.at, w.w
 //   - a SessionConfig with no Clock in a function that starts its session with Start, whose nil
 //     Clock is the wall clock. StartWith takes its clock as an argument, which clock.Real's rule
 //     holds to a test's own clock.
-func realPeriodWaits(t *testing.T, dir string) (found []realPeriodWait, held []serverTimerWait) {
+func realPeriodWaits(t *testing.T, dir string, fields, values map[string]bool) (found []realPeriodWait, held []serverTimerWait) {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	if err != nil || len(paths) == 0 {
@@ -1065,7 +1072,89 @@ func realPeriodWaits(t *testing.T, dir string) (found []realPeriodWait, held []s
 			}
 			return serverTimerWait{}, false
 		}
+		testwaitName := importName(file, "github.com/sjawhar/envoy/internal/testwait")
+		var locals func(e ast.Node, each func(*ast.Ident) bool) bool
+		locals = func(e ast.Node, each func(*ast.Ident) bool) bool {
+			hit := false
+			ast.Inspect(e, func(n ast.Node) bool {
+				if hit {
+					return false
+				}
+				switch n := n.(type) {
+				case *ast.SelectorExpr:
+					x, isIdent := n.X.(*ast.Ident)
+					hit = (!isIdent || !packages[x.Name]) && locals(n.X, each)
+					return false
+				case *ast.KeyValueExpr:
+					hit = locals(n.Value, each)
+					return false
+				case *ast.Ident:
+					hit = each(n)
+				}
+				return true
+			})
+			return hit
+		}
+		period := func(e ast.Node, periodic map[string]bool) bool {
+			for n := range ast.Preorder(e) {
+				if sel, ok := n.(*ast.SelectorExpr); ok && (fields[sel.Sel.Name] || values[sel.Sel.Name]) {
+					return true
+				}
+			}
+			return locals(e, func(id *ast.Ident) bool { return values[id.Name] || periodic[id.Name] })
+		}
+		holding := func(root ast.Node, periodic map[string]bool) map[string]bool {
+			periodic = maps.Clone(periodic)
+			for grew := true; grew; {
+				grew = false
+				hold := func(id *ast.Ident) bool {
+					if !periodic[id.Name] {
+						periodic[id.Name], grew = true, true
+					}
+					return false
+				}
+				ast.Inspect(root, func(n ast.Node) bool {
+					switch n := n.(type) {
+					case *ast.KeyValueExpr:
+						if key, ok := n.Key.(*ast.Ident); ok && fields[key.Name] {
+							locals(n.Value, hold)
+						}
+					case *ast.AssignStmt:
+						if len(n.Lhs) != len(n.Rhs) {
+							return true
+						}
+						for i, lhs := range n.Lhs {
+							switch lhs := lhs.(type) {
+							case *ast.SelectorExpr:
+								if fields[lhs.Sel.Name] {
+									locals(n.Rhs[i], hold)
+								}
+							case *ast.Ident:
+								if period(n.Rhs[i], periodic) {
+									hold(lhs)
+								}
+							}
+						}
+					case *ast.ValueSpec:
+						for i, name := range n.Names {
+							if i < len(n.Values) && period(n.Values[i], periodic) {
+								hold(name)
+							}
+						}
+					}
+					return true
+				})
+			}
+			return periodic
+		}
+		filePeriodic := map[string]bool{}
+		for _, decl := range file.Decls {
+			if _, ok := decl.(*ast.FuncDecl); !ok {
+				filePeriodic = holding(decl, filePeriodic)
+			}
+		}
 		inspect := func(fn string, root ast.Node) {
+			periodic := holding(root, filePeriodic)
 			ast.Inspect(root, func(n ast.Node) bool {
 				switch {
 				case selects(n, timeName, wallWaits...):
@@ -1089,6 +1178,21 @@ func realPeriodWaits(t *testing.T, dir string) (found []realPeriodWait, held []s
 				}
 				if args, ok := natsTimeouts[name]; ok && args == len(call.Args) && isMethod(call, packages) {
 					report(call, name+" waits for its timeout on the wall clock")
+				}
+				fun := call.Fun
+				switch generic := fun.(type) {
+				case *ast.IndexExpr:
+					fun = generic.X
+				case *ast.IndexListExpr:
+					fun = generic.X
+				}
+				if sel, ok := fun.(*ast.SelectorExpr); ok && inPackage(sel, testwaitName) {
+					for _, at := range testwaitWaits[sel.Sel.Name] {
+						if at < len(call.Args) && period(call.Args[at], periodic) {
+							report(call, "testwait."+sel.Sel.Name+" waits on the wall clock for a period of the library")
+							break
+						}
+					}
 				}
 				if inPackage(call.Fun, contextName) || strings.HasSuffix(name, "On") {
 					return true
@@ -1132,6 +1236,66 @@ func realPeriodWaits(t *testing.T, dir string) (found []realPeriodWait, held []s
 		}
 	}
 	return found, held
+}
+
+func libraryPeriods(t *testing.T) (fields, values map[string]bool) {
+	t.Helper()
+	fields, values = map[string]bool{}, map[string]bool{}
+	fset := token.NewFileSet()
+	for _, dir := range libraryTestDirs {
+		paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("read the sources of %s: %v (%d files)", dir, err, len(paths))
+		}
+		for _, path := range paths {
+			if strings.HasSuffix(path, "_test.go") {
+				continue
+			}
+			file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatalf("parse %s: %v", path, err)
+			}
+			timeName := importName(file, "time")
+			for n := range ast.Preorder(file) {
+				if structType, ok := n.(*ast.StructType); ok {
+					for _, field := range structType.Fields.List {
+						if selects(field.Type, timeName, "Duration") {
+							for _, name := range field.Names {
+								fields[name.Name] = true
+							}
+						}
+					}
+				}
+			}
+			for _, decl := range file.Decls {
+				gen, ok := decl.(*ast.GenDecl)
+				if !ok {
+					continue
+				}
+				for _, spec := range gen.Specs {
+					value, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					duration := selects(value.Type, timeName, "Duration")
+					for _, e := range value.Values {
+						for n := range ast.Preorder(e) {
+							duration = duration || selects(n, timeName, "Nanosecond", "Microsecond", "Millisecond", "Second", "Minute", "Hour", "Duration")
+						}
+					}
+					if duration {
+						for _, name := range value.Names {
+							values[name.Name] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	if !fields["DialBound"] || !values["DefaultHeartbeat"] {
+		t.Fatalf("the library's periods hold no natsdial.Plan.DialBound or nativeclient.DefaultHeartbeat: fields %v, values %v", slices.Sorted(maps.Keys(fields)), slices.Sorted(maps.Keys(values)))
+	}
+	return fields, values
 }
 
 // importName is the name file gives the package at path, "" where it imports none.
@@ -1214,18 +1378,20 @@ func isKey(name string) func(ast.Expr) bool {
 // does any of these (realPeriodWaits). The one wait on the wall clock it lets stand is a natslive
 // test's wait for a NATS server's real answer that comes only once a timer of the server's own has
 // run (serverTimerWaits), and it fails when that wait is gone, so the allowance cannot outlive
-// it. A span a test holds through testwait (Quiet, Span, Idle) is no period of the library: it
-// bounds a proof of absence under the shared wait's rule, and its why says so. Catches: a test
-// that runs a session on the wall clock and lets one of its periods pass, one that waits out a
-// library bound such as kvpublish's default timeout of a write under a context with no deadline,
-// or one that sleeps, each of which makes the suite as slow as the period and its verdict the
-// machine's load.
+// it. A span a test holds through testwait bounds a proof of absence under the shared wait's rule,
+// and its why says so, unless its duration is a period of the library, which the test then waits
+// out on the wall clock. Catches: a test that runs a session on the wall clock and lets one of its
+// periods pass, one that waits out a library bound such as kvpublish's default timeout of a write
+// under a context with no deadline, one that holds a testwait span of a library period such as
+// four of a natsdial plan's DialBound, or one that sleeps, each of which makes the suite as slow
+// as the period and its verdict the machine's load.
 func TestLibsVClocksNoTestOfTheLibraryWaitsForARealPeriod(t *testing.T) {
 	t.Parallel()
+	fields, values := libraryPeriods(t)
 	var found []string
 	var held []serverTimerWait
 	for _, dir := range libraryTestDirs {
-		waits, timers := realPeriodWaits(t, dir)
+		waits, timers := realPeriodWaits(t, dir, fields, values)
 		for _, w := range waits {
 			found = append(found, w.String())
 		}
@@ -1246,7 +1412,10 @@ func TestLibsVClocksNoTestOfTheLibraryWaitsForARealPeriod(t *testing.T) {
 // context with no deadline that waits out kvpublish's default timeout on the wall clock and one
 // that names clock.Real, beside the same write on a test's own clock; serverTimerWaits' wait,
 // beside the same bound outside its function and another bound in it; a sleep and nats.go's
-// timeouts; and a session started on the wall clock.
+// timeouts; testwait's waits for a library period, named by its field, by its constant, through a
+// variable that holds one or through one given to the library as one, beside the same span of a
+// test's own and testwait.Idle's span on the bubble's clock; and a session started on the wall
+// clock.
 var plantedWaits = map[string]string{
 	"presence/session_account_test.go": `package presence_test
 
@@ -1285,9 +1454,13 @@ func (r *rig) elsewhere() {
 
 import (
 	"context"
+	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsdial"
 )
 
 func waits(nc *natsgo.Conn, sub *natsgo.Subscription) {
@@ -1296,14 +1469,32 @@ func waits(nc *natsgo.Conn, sub *natsgo.Subscription) {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline) // want
 	_ = natsgo.MaxWait(time.Second) // want
 }
+
+func spans(t *testing.T, answers <-chan error) {
+	plan := natsdial.Plan{DialBound: 50 * time.Millisecond}
+	testwait.Quiet(t, "Connect", answers, 4*plan.DialBound, // want
+		"nats.go's deadline")
+	testwait.Quiet(t, "Connect", answers, 50*time.Millisecond, "a span of the test's own")
+	bound := time.Minute
+	given := natsdial.Plan{RedialWait: bound}
+	testwait.Span(t, 2*bound, "the plan's wait") // want
+	half := given.PassBudget / 2
+	_, _ = testwait.Within[error](answers, half) // want
+	testwait.Idle(t, plan.DialBound, "the bubble's clock")
+}
 `,
 	"nativeclient/session_test.go": `package nativeclient_test
 
-import "github.com/sjawhar/envoy/nativeclient"
+import (
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/nativeclient"
+)
 
 func started() {
 	cfg := nativeclient.SessionConfig{Session: "ses_a"} // want
 	_, _ = nativeclient.Start(ctx, cfg)
+	testwait.Pause(nativeclient.DefaultHeartbeat) // want
+	testwait.Pause(cfg.Periods.Retry / 2) // want
 }
 `,
 }
@@ -1311,10 +1502,12 @@ func started() {
 // libs-v-clocks-go, the scan's own case: realPeriodWaits run over plantedWaits finds each planted
 // wait on the line it is on, and nothing else, and holds serverTimerWaits' wait in publish's
 // holdWithoutLeader alone. It catches a scan that misses a kind of wait, such as a library bound
-// waited out under a context with no deadline or a bound of package context, and an allowance that
-// lets a bound stand outside its one function or with another duration.
+// waited out under a context with no deadline, a bound of package context or a testwait span of a
+// library period, and an allowance that lets a bound stand outside its one function or with
+// another duration.
 func TestLibsVClocksTheRealPeriodScanFindsEachPlantedWait(t *testing.T) {
 	t.Parallel()
+	fields, values := libraryPeriods(t)
 	root := t.TempDir()
 	var want, got []string
 	var held []serverTimerWait
@@ -1331,7 +1524,7 @@ func TestLibsVClocksTheRealPeriodScanFindsEachPlantedWait(t *testing.T) {
 				want = append(want, fmt.Sprintf("%s line %d", name, i+1))
 			}
 		}
-		waits, timers := realPeriodWaits(t, filepath.Dir(path))
+		waits, timers := realPeriodWaits(t, filepath.Dir(path), fields, values)
 		for _, w := range waits {
 			rel, err := filepath.Rel(root, w.at.Filename)
 			if err != nil {

@@ -53,6 +53,7 @@ go_test(
     name = "nativeclient_test",
     size = "small",
     srcs = [
+        "checker_liveness_test.go",
         "export_test.go",
         "library_codecs_live_test.go",
         "library_codecs_test.go",
@@ -67,6 +68,7 @@ go_test(
         "machine_delivery_test.go",
         "machine_inherited_test.go",
         "machine_invariants_test.go",
+        "machine_lanes_test.go",
         "machine_lifecycle_test.go",
         "machine_refusal_test.go",
         "machine_rig_test.go",
@@ -92,9 +94,11 @@ go_test(
         "session_control_eviction_test.go",
         "session_control_test.go",
         "session_control_unfollow_refusal_live_test.go",
+        "session_drain_barrier_test.go",
         "session_follow_live_test.go",
         "session_follow_test.go",
         "session_forged_source_live_test.go",
+        "session_gap_item_live_test.go",
         "session_gap_markers_live_test.go",
         "session_inherited_live_test.go",
         "session_lifecycle_cells_live_test.go",
@@ -104,6 +108,7 @@ go_test(
         "session_live_test.go",
         "session_merged_live_test.go",
         "session_missing_head_live_test.go",
+        "session_missing_head_slot_live_test.go",
         "session_pair_change_live_test.go",
         "session_protocol_live_test.go",
         "session_records_live_test.go",
@@ -120,6 +125,7 @@ go_test(
         "session_send_settle_live_test.go",
         "session_send_test.go",
         "session_standin_script_live_test.go",
+        "session_teardown_test.go",
         "session_term_markers_live_test.go",
         "session_test.go",
         "session_topics_test.go",
@@ -175,14 +181,14 @@ go_test(
 # an in-process catch-up cluster, whose stores are under /dev/shm (StartCatchupCluster), and dials
 # it. A test's waits end 30 s before the binary's deadline (testwait), so every test of a shard must
 # end within the first half of its 60 s: on a CI leg's four CPUs, running four tests at a time, each
-# of twelve shards of about fourteen tests ends inside that half, and cpu:4 keeps the leg's other
+# of twenty shards of about nine tests ends inside that half, and cpu:4 keeps the leg's other
 # tests from taking those CPUs.
 # keep
 go_tagged_test(
     name = "nativeclient_natslive_test",
     of = "nativeclient_test",
     deadline = 60,
-    shards = 12,
+    shards = 20,
     tag = "natslive",
     tags = [
         "cpu:4",

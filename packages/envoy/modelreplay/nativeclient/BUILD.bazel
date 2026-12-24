@@ -37,6 +37,7 @@ go_test(
     ],
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],  # keep
     deps = [
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",

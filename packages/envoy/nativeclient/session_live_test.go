@@ -3,6 +3,7 @@
 package nativeclient_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -2337,8 +2338,31 @@ func (g *liveRules) checkOverlap(events []liveHostEvent, challenges []liveChalle
 		gap        *nativeclient.Gap
 	}
 	recovery := func(run int, receiver string, start uint64, gap *nativeclient.Gap) bool {
-		return gap.Context == receiver && gap.RecordKey != "" && slices.ContainsFunc(challenges, func(ch liveChallenge) bool {
-			return ch.run == run && ch.context == receiver && ch.key == gap.RecordKey && ch.order < start
+		if gap.Context != receiver || gap.RecordKey == "" {
+			return false
+		}
+		var taken []liveChallenge
+		for _, ch := range challenges {
+			if ch.run == run && ch.context == receiver && ch.order < start {
+				taken = append(taken, ch)
+			}
+		}
+		slices.SortFunc(taken, func(a, b liveChallenge) int { return cmp.Compare(a.order, b.order) })
+		var outstanding *liveChallenge
+		for i := range taken {
+			if outstanding == nil || !sameBindingState(outstanding.answer.Challenge, taken[i].answer.Challenge) {
+				outstanding = &taken[i]
+			}
+		}
+		if outstanding == nil || outstanding.key != gap.RecordKey {
+			return false
+		}
+		return !slices.ContainsFunc(events, func(e liveHostEvent) bool {
+			if e.Run != run || e.Context != receiver || e.Order <= outstanding.order || e.Order >= start {
+				return false
+			}
+			reported := e.Kind == "reported" && e.Gap != nil && e.Gap.RecordKey == outstanding.key && hostSucceeded(e)
+			return reported || e.Kind == "answered" && e.New && e.Error == "" && !e.Expired
 		})
 	}
 	ends := map[callKey]uint64{}
@@ -2423,6 +2447,48 @@ func TestTheLiveOverlapCheckTakesOnlyTheRecoverysChallengeReport(t *testing.T) {
 				{Kind: "handled", Run: 1, Order: 7, Call: 1},
 			}
 			if got := (&liveRules{}).checkOverlap(events, challenges); (len(got) > 0) != tc.violation {
+				t.Fatalf("the check named %q, want a violation %t", got, tc.violation)
+			}
+		})
+	}
+}
+
+// Within one Handle's UnfollowInEachContext, the live overlap check takes a report under the key
+// of the recovery outstanding only: a later challenge of another state supersedes the first
+// recovery, and the host's success for the first report completes it. Catches: a check that takes
+// a key of any earlier recovery, so a report under the first recovery's key during the second
+// passes.
+func TestTheLiveOverlapCheckTakesOnlyTheOutstandingRecoverysReport(t *testing.T) {
+	t.Parallel()
+	ctx := contextID(t, "scope-o")
+	mailbox := mailboxOf(t, ctx)
+	first := liveChallenge{wireEvent: wireEvent{run: 1, order: 3}, context: ctx, key: "first-key", answer: native.ContextChallenge{Challenge: native.ContextBinding{Context: ctx, Revision: 1}}}
+	second := liveChallenge{wireEvent: wireEvent{run: 1, order: 8}, context: ctx, key: "second-key", answer: native.ContextChallenge{Challenge: native.ContextBinding{Context: ctx, Revision: 9}}}
+	for _, tc := range []struct {
+		name       string
+		challenges []liveChallenge
+		answered   nativeclient.HostOutcome
+		key        string
+		violation  bool
+	}{
+		{name: "the second recovery's report", challenges: []liveChallenge{first, second}, answered: nativeclient.HostApplied, key: "second-key"},
+		{name: "the first recovery's key during the second", challenges: []liveChallenge{first, second}, answered: nativeclient.HostApplied, key: "first-key", violation: true},
+		{name: "the first key once its report succeeded", challenges: []liveChallenge{first}, answered: nativeclient.HostApplied, key: "first-key", violation: true},
+		{name: "the first key again after its report waited", challenges: []liveChallenge{first}, answered: nativeclient.HostWait, key: "first-key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			events := []liveHostEvent{
+				{Kind: "handle", Run: 1, Order: 1, Receiver: ctx, Copy: &nativeclient.Copy{MailboxSubject: mailbox}},
+				{Kind: "unfollowing", Run: 1, Order: 2, Call: 1},
+				{Kind: "report", Run: 1, Order: 4, Receiver: ctx, Gap: &nativeclient.Gap{Kind: nativeclient.GapContextUnknown, Context: ctx, RecordKey: "first-key"}},
+				{Kind: "reported", Run: 1, Order: 5, Call: 4, Context: ctx, Gap: &nativeclient.Gap{Kind: nativeclient.GapContextUnknown, Context: ctx, RecordKey: "first-key"}, Outcome: tc.answered},
+				{Kind: "report", Run: 1, Order: 9, Receiver: ctx, Gap: &nativeclient.Gap{Kind: nativeclient.GapContextUnknown, Context: ctx, RecordKey: tc.key}},
+				{Kind: "reported", Run: 1, Order: 10, Call: 9, Context: ctx, Gap: &nativeclient.Gap{Kind: nativeclient.GapContextUnknown, Context: ctx, RecordKey: tc.key}, Outcome: nativeclient.HostApplied},
+				{Kind: "unfollowed", Run: 1, Order: 11, Call: 1},
+				{Kind: "handled", Run: 1, Order: 12, Call: 1},
+			}
+			if got := (&liveRules{}).checkOverlap(events, tc.challenges); (len(got) > 0) != tc.violation {
 				t.Fatalf("the check named %q, want a violation %t", got, tc.violation)
 			}
 		})

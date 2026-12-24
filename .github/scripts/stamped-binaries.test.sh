@@ -467,6 +467,30 @@ check "it reads the go_binary and the eight builds" \
   "$(contains "$out" "^stamped_binaries: 1 Go main package(s) reach $native; the check read 9 build(s) of them$")"
 check "it names seven faults" "$(is "$(errors)" 7)"
 
+new_case "go by path and in exec form"
+main_package eleven "$native"
+binary eleven "x_defs=$stamp={STABLE_LEGION_COMMIT}"
+mkdir -p "$envoy/scripts" "$envoy/docker"
+cat > "$envoy/docker/eleven.Dockerfile" <<'DOCKER'
+FROM golang AS build
+RUN ["go","build","-C","/src/packages/envoy","-o","/out/eleven","./cmd/eleven"]
+DOCKER
+cat > "$envoy/scripts/build-eleven.sh" <<'SH'
+#!/usr/bin/env bash
+/usr/local/go/bin/go build -o "$1/eleven" ./cmd/eleven
+SH
+run
+check "it exits 1" "$(is "$status" 1)"
+check "it reads the go_binary beside them as stamped" \
+  "$(contains "$out" "^stamped_binaries:   go_binary //packages/envoy/cmd/eleven:eleven: carries $stamp$")"
+check "it reads a Dockerfile's exec-form RUN from its absolute -C" \
+  "$(contains "$out" "$(unstamped eleven "Dockerfile build at packages/envoy/docker/eleven.Dockerfile:2")")"
+check "it reads a script's build that runs go by its absolute path" \
+  "$(contains "$out" "$(unstamped eleven "script build at packages/envoy/scripts/build-eleven.sh:2")")"
+check "it reads the go_binary and the two builds" \
+  "$(contains "$out" "^stamped_binaries: 1 Go main package(s) reach $native; the check read 3 build(s) of them$")"
+check "it names two faults" "$(is "$(errors)" 2)"
+
 new_case status
 run
 STATUS_CASE=fails run

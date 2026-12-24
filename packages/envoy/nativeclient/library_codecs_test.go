@@ -981,13 +981,13 @@ func vectorMachine(t *testing.T, sid, ctx string, position *native.NativePositio
 }
 
 // The library takes each frame the vectors hold that the decoder takes, live or from catch-up, of a
-// session or a role mailbox, copy, marker or gap, fan-out's markers, gap markers, withheld gaps and
-// the frames of an inherited and of an ordered role read among them, with no refusal of its header
-// block or body, and refuses each frame the decoder refuses; and a republished copy of the
-// session's own mailbox, its header block the vector's and its body the envelope vector's, reaches
-// the host with the vector's publication digest, origin and envelope. Catches: a library that
-// reads a frame's header block or a copy's envelope through a codec of its own, or takes a frame
-// the decoder refuses.
+// session or a role mailbox, copy, marker or gap, fan-out's markers, gap markers, withheld gaps,
+// each retention gap item the contracts' frame builder writes, and the frames of an inherited and
+// of an ordered role read among them, with no refusal of its header block or body, and refuses
+// each frame the decoder refuses; and a republished copy of the session's own mailbox, its header
+// block the vector's and its body the envelope vector's, reaches the host with the vector's
+// publication digest, origin and envelope. Catches: a library that reads a frame's header block or
+// a copy's envelope through a codec of its own, or takes a frame the decoder refuses.
 func TestTheLibraryCodecsOfTheFramesItTakes(t *testing.T) {
 	t.Parallel()
 	ctx := contextID(t, "scope-o")
@@ -1007,6 +1007,21 @@ func TestTheLibraryCodecsOfTheFramesItTakes(t *testing.T) {
 				t.Errorf("the library refused %s's %s frame %q: %t, want %t, among %s", list[0], list[1], name, refused, frame == nil, show(effects))
 			}
 		}
+	}
+	built := 0
+	for _, name := range vectorNames(t, "frames", "retention_gap_item_builds") {
+		header, body, _ := frameVector(t, "frames", "retention_gap_item_builds", name)
+		if len(header) == 0 {
+			continue
+		}
+		built++
+		effects := vectorMachine(t, "ses_a", ctx, nil).Step(nativeclient.LiveMessage{Now: t0, Context: ctx, Header: header, Data: body})
+		if slices.ContainsFunc(all[nativeclient.Count](effects), func(c nativeclient.Count) bool { return c.Reason == nativeclient.CountFrameRefused }) {
+			t.Errorf("the library refused the retention gap item %q the contracts' frame builder writes, among %s", name, show(effects))
+		}
+	}
+	if built == 0 {
+		t.Fatal("frames.json's retention_gap_item_builds holds no frame the builder writes")
 	}
 
 	name := "a republished frame of a session copy, carrying the stored copy's Nats-TTL: 72h"

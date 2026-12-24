@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/publish"
 )
@@ -136,11 +137,22 @@ func TestRow14ACanceledFencePublishesNothingAndTheRetryStillRecognizesADenial(t 
 	require.Equal(t, uint64(1), r.messages(t))
 }
 
+// Two Publishers on one connection share each subject's turns and the connection's error handler,
+// and keep their own clocks. The first's publish is stored with its acknowledgement held back; the
+// grant then loses the subject, and the second's call on it waits for the first's call to end on
+// the first's clock. The second's publish goes out after that, and the proxy holds it back while
+// the first publishes on another subject. Released, it is denied, and the second's call is refused
+// outside the grant. Catches: Publishers that each keep a coordinator of their own, whose error
+// handlers replace each other on the connection, so that the first's later call takes the
+// connection's handler and the second's denial reaches no call: the second then ends with no
+// acknowledgement on its own clock.
 func TestRow14PublishersShareSubjectTurnsButKeepTheirOwnClocks(t *testing.T) {
 	t.Parallel()
 	r := startRig(t)
 	subject := contracts.LegionStateSubject(token)
-	r.createStream(t, nil, subject)
+	other, err := native.AgentInputSubject(token, session, native.AgentInputInstruction)
+	require.NoError(t, err)
+	r.createStream(t, nil, subject, other)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 	denials := make(chan error, 1)
 	conn := r.daemonAt(t, proxy.URL(), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { denials <- err }))
@@ -159,12 +171,17 @@ func TestRow14PublishersShareSubjectTurnsButKeepTheirOwnClocks(t *testing.T) {
 	grant := daemonGrant()
 	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(s string) bool { return s == subject })
 	r.reloadGrant(t, grant)
+	held := proxy.Withhold(subject, "")
 	go func() { _, err := second.stored(r.ctx, p2); two <- err }()
 	clock2.AwaitArmed(t, "the second publisher's own deadline", 1)
 	clock1.Advance(publish.DefaultAcknowledgementWait)
 	requireOutage(t, testwait.Receive(t, "the first publisher's expiration", one), publish.ReasonNoAcknowledgement)
+	testwait.Receive(t, "the second publisher's publish", held.Held())
+	_, err = newRow(t, other, "first-publisher-other-subject").stored(r.ctx, p1)
+	require.NoError(t, err)
+	held.Release()
 	testwait.Receive(t, "the second publisher's denial", denials)
 	clock2.Advance(9 * time.Second)
 	requireRefused(t, testwait.Receive(t, "the second publisher's answer", two), publish.ReasonOutsideGrant)
-	require.Equal(t, uint64(1), r.messages(t))
+	require.Equal(t, uint64(2), r.messages(t))
 }

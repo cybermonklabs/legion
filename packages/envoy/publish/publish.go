@@ -42,9 +42,10 @@
 //   - a full stream under its discard-new rule (JetStream 10077 naming a limit) is ReasonStreamFull,
 //     a publish under an id the stream still has in process (JetStream 10158) ReasonInProcess, and
 //     any other answer of the stream ReasonStreamError;
-//   - a closed, draining or disconnected connection is ReasonUnavailable, and an acknowledgement that
-//     did not arrive within the acknowledgement wait, or any other failure of the send,
-//     ReasonNoAcknowledgement.
+//   - a connection that is closed, draining or disconnected before the publish goes out is
+//     ReasonUnavailable; a connection lost once it has gone out, while it waits for its
+//     acknowledgement, an acknowledgement that did not arrive within the acknowledgement wait, and
+//     any other failure of the send are ReasonNoAcknowledgement, since the stream may hold it.
 //
 // A retry of an *Outage keeps the publication id and the body, so the stream's duplicate window
 // keeps one copy. Stored reserves no sender budget: the daemon's own messages are uncounted. A
@@ -186,7 +187,8 @@ const (
 
 // The reasons of an *Outage: the same publish may be stored once the outage ends.
 const (
-	// ReasonUnavailable is a connection that is closed, draining or not connected.
+	// ReasonUnavailable is a connection that is closed, draining or not connected before the
+	// publish goes out: the stream holds nothing of it.
 	ReasonUnavailable Reason = "unavailable"
 	// ReasonStreamFull is a stream that holds one of its limits and discards new messages.
 	ReasonStreamFull Reason = "stream_full"
@@ -201,8 +203,9 @@ const (
 	ReasonInProcess Reason = "in_process"
 	// ReasonStreamError is any other answer of the stream's that stored nothing.
 	ReasonStreamError Reason = "stream_error"
-	// ReasonNoAcknowledgement is a publish whose acknowledgement did not arrive within the wait, or
-	// whose send failed for a reason no other names. The stream may hold it.
+	// ReasonNoAcknowledgement is a publish whose acknowledgement did not arrive within the wait,
+	// whose connection was lost while it waited, or whose send failed for a reason no other names.
+	// The stream may hold it.
 	ReasonNoAcknowledgement Reason = "no_acknowledgement"
 )
 
@@ -318,6 +321,7 @@ func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []b
 	if err != nil {
 		return Stored{}, p.failure(waited, subject, err)
 	}
+	open := !p.calls.conn.IsClosed()
 	// nats.go would send again after a "no responders" answer, waiting between the sends on the wall
 	// clock (time.After); none is made, so every wait runs on the Publisher's clock, and the read of
 	// the stream's configuration decides what the answer means (noResponders).
@@ -331,6 +335,8 @@ func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []b
 		return Stored{Result: ResultStored, Sequence: ack.Sequence}, nil
 	case violation != nil:
 		return Stored{}, &Refused{Reason: ReasonOutsideGrant, Subject: subject, Err: violation}
+	case open && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)):
+		return Stored{}, &Outage{Reason: ReasonNoAcknowledgement, Subject: subject, Err: err}
 	}
 	return Stored{}, p.failure(waited, subject, err)
 }

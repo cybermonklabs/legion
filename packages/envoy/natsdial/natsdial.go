@@ -62,6 +62,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"syscall"
 	"time"
@@ -131,8 +132,9 @@ type Options struct {
 	// NATS are the caller's options for the connection, applied after nats.NoReconnect and before
 	// the options a dial's bound needs, which replace what they set: the dialer
 	// (nats.SetCustomDialer; a caller's own dialer goes in Dialer), nats.SkipHostLookup, the
-	// servers, RetryOnFailedConnect off, and nats.Timeout, set to the plan's DialBound (handshake
-	// sockets ignore nats.go's wall-clock deadlines and enforce the bound on Options.Clock).
+	// servers, RetryOnFailedConnect off, and nats.Timeout, set to the longest Duration: nats.go arms
+	// each handshake deadline Timeout ahead on the wall clock and puts 2s in place of a zero Timeout,
+	// so only the bound on Options.Clock ends a dial (handshake sockets ignore those deadlines too).
 	NATS []nats.Option
 }
 
@@ -169,7 +171,7 @@ func Connect(ctx context.Context, servers []string, plan Plan, opts Options) (*n
 	options.Servers = dialled
 	options.SkipHostLookup = true
 	options.RetryOnFailedConnect = false
-	options.Timeout = plan.DialBound
+	options.Timeout = math.MaxInt64
 	p := &pass{plan: plan, options: options, dialer: opts.Dialer,
 		clock:    cmp.Or[Clock](opts.Clock, clock.Real()),
 		resolver: cmp.Or[Resolver](opts.Resolver, net.DefaultResolver),

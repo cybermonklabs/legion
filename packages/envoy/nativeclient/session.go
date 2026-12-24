@@ -243,6 +243,8 @@ type SessionConfig struct {
 	// dropped, and every answer not taken, with its reason. It is called one count at a time, on
 	// Start's goroutine during the start and on the session's loop after it, and must not block.
 	OnCount func(Count)
+
+	stepMachine func(*Machine, Input) []Effect
 }
 
 // Session is a running native session (Start). Its methods are safe for concurrent use.
@@ -287,6 +289,7 @@ type Session struct {
 
 	// The loop's own state.
 	m             *Machine
+	stepMachine   func(*Machine, Input) []Effect
 	queue         []Input
 	stepping      bool
 	contexts      map[string]*contextLink
@@ -438,6 +441,10 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	stepMachine := cfg.stepMachine
+	if stepMachine == nil {
+		stepMachine = (*Machine).Step
+	}
 	s := &Session{
 		sid:             cfg.Session,
 		cid:             cid,
@@ -463,6 +470,7 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 		contexts:        map[string]*contextLink{},
 		timers:          map[Timer]*armedTimer{},
 		topicWaits:      map[uint64]chan<- error{},
+		stepMachine:     stepMachine,
 	}
 	s.contexts[cid] = c
 	return s, nil
@@ -809,7 +817,7 @@ func (s *Session) step(in Input) {
 	for len(s.queue) > 0 && !s.stopped {
 		next := s.queue[0]
 		s.queue = s.queue[1:]
-		for _, e := range s.m.Step(next) {
+		for _, e := range s.stepMachine(s.m, next) {
 			s.apply(e)
 		}
 	}

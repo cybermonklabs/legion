@@ -799,6 +799,48 @@ func TestALostAcknowledgementIsAnOutageAndTheRetryKeepsOneCopy(t *testing.T) {
 	})
 }
 
+// A connection lost after a publish went out, while the publish waits for the stream's
+// acknowledgement, is an outage of no acknowledgement, since the stream may hold the message: the
+// connection's close ends the wait, and so does a reconnect its holder forces, and the stream holds
+// each message. A connection closed before the publish is an outage of unavailable, and the stream
+// holds nothing more. It catches a connection lost after the publish named unavailable, which
+// package nativeclient settles as a refusal before the server, giving back the charge of a message
+// the stream holds.
+func TestAConnectionLostWhileAPublishWaitsForItsAcknowledgementIsNoAcknowledgement(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(token)
+	r.createStream(t, nil, subject)
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	for i, c := range []struct {
+		name string
+		lose func(*natsgo.Conn)
+	}{
+		{"closed", func(conn *natsgo.Conn) { conn.Close() }},
+		{"forced to reconnect", func(conn *natsgo.Conn) { require.NoError(t, conn.ForceReconnect()) }},
+	} {
+		conn := r.daemonAt(t, proxy.URL())
+		p, _ := publisher(t, conn)
+		stream, err := r.admin.Stream(r.ctx, bus.Stream)
+		require.NoError(t, err)
+		ack := proxy.WithholdPublishAck(bus.Stream, stream.CachedInfo().State.LastSeq+1)
+		row := newRow(t, subject, fmt.Sprintf("INFRA:lost-connection:%d", i))
+		answered := make(chan error, 1)
+		go func() { _, err := row.stored(r.ctx, p); answered <- err }()
+		testwait.Receive(t, "the stored publish's acknowledgement held", ack.Held())
+		c.lose(conn)
+		requireOutage(t, testwait.Receive(t, "the publish whose connection was "+c.name, answered), publish.ReasonNoAcknowledgement)
+		ack.Drop()
+		require.Equal(t, uint64(i+1), r.messages(t))
+	}
+	conn := r.daemonAt(t, proxy.URL())
+	p, _ := publisher(t, conn)
+	conn.Close()
+	_, err := newRow(t, subject, "INFRA:closed-before").stored(r.ctx, p)
+	requireOutage(t, err, publish.ReasonUnavailable)
+	require.Equal(t, uint64(2), r.messages(t))
+}
+
 // A subject neither builder made, an id NewPublicationID did not make for the subject and an
 // envelope that does not validate or names another topic are each refused before anything is
 // published, and the stream holds nothing. It catches a Publisher that publishes any subject the

@@ -203,9 +203,11 @@ type fakeLink struct {
 	closed   chan struct{}
 	once     sync.Once
 
-	mu       sync.Mutex
-	bucket   *fakeBucket
-	subjects []string
+	mu           sync.Mutex
+	bucket       *fakeBucket
+	subjects     []string
+	drainRefusal error
+	drains       int
 }
 
 func (l *fakeLink) Subscribe(_ context.Context, subjects []string) error {
@@ -222,13 +224,11 @@ func (l *fakeLink) subscribed() []string {
 	return slices.Clone(l.subjects)
 }
 
-// Forward hands the session each message the server delivers, and records each challenge among
-// them as the challenge of the link's context (sessionRig.sawChallenge).
+// Forward hands the session each message the server delivers.
 func (l *fakeLink) Forward(deliver func(*nats.Msg) bool) {
 	for {
 		select {
 		case msg := <-l.in:
-			l.rig.sawChallenge(l.cid, msg.Data)
 			if !deliver(msg) {
 				return
 			}
@@ -238,7 +238,26 @@ func (l *fakeLink) Forward(deliver func(*nats.Msg) bool) {
 	}
 }
 
+func (l *fakeLink) refuseDrains(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.drainRefusal = err
+}
+
+func (l *fakeLink) drainCalls() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.drains
+}
+
 func (l *fakeLink) DrainBarrier(ctx context.Context, marker *nats.Msg) error {
+	l.mu.Lock()
+	l.drains++
+	refusal := l.drainRefusal
+	l.mu.Unlock()
+	if refusal != nil {
+		return refusal
+	}
 	select {
 	case l.in <- marker:
 		return nil
@@ -419,8 +438,7 @@ type fakeHost struct {
 	violations     []string
 	defaultMailbox string
 	// held is the rig's flushed-wire check of a held call (sessionRig.heldCheck), and mark the
-	// rig's wire mark at a call's start, nil where no rig checks; challengeKeys are the record keys
-	// of the challenges context cid took.
+	// rig's wire mark at a call's start, nil where no rig checks.
 	held          func(cid, key string, mark int) string
 	mark          func() int
 	challengeKeys func(cid string) []string
@@ -650,14 +668,13 @@ type sessionRig struct {
 	// ready closes once s is set.
 	ready chan struct{}
 
-	// mu guards storeAnswer, how each store is answered, ResultStored where it is nil,
-	// challenges, the record keys of the challenges each context took, and challengedAt, where the
-	// wire stood as the latest of them reached its context.
+	// mu guards storeAnswer, how each store is answered, ResultStored where it is nil.
 	mu           sync.Mutex
 	buckets      map[string]*fakeBucket
 	storeAnswer  func(storeCall) (publish.Stored, error)
-	challenges   map[string][]string
 	challengedAt map[string]int
+	checkMu      sync.Mutex
+	inv          *invariants
 
 	ctx, mailbox, live, replyPrefix string
 }
@@ -725,6 +742,7 @@ func startPreparedSessionRig(t *testing.T, position *native.NativePosition, conf
 	if configure != nil {
 		configure(&cfg)
 	}
+	nativeclient.StepWith(&cfg, r.stepChecked(cfg.Activated))
 	r.s, err = nativeclient.StartWith(testwait.Context(t), cfg, r.clock, func(_ context.Context, cid string, lost func(), _ func(error)) (nativeclient.Link, error) {
 		l := &fakeLink{rig: r, cid: cid, lostFunc: lost, in: make(chan *nats.Msg, 64), closed: make(chan struct{})}
 		r.mu.Lock()
@@ -820,37 +838,56 @@ func acknowledgedBinding(msg *nats.Msg) (native.ContextBinding, bool) {
 	return native.ContextBinding{}, false
 }
 
-// sawChallenge records a challenge among data, a message the server delivered to context cid: a
-// registration's or a tail check's.
-func (r *sessionRig) sawChallenge(cid string, data []byte) {
-	var b *native.ContextBinding
-	if ch, err := native.DecodeContextChallenge(data); err == nil {
-		b = &ch.Challenge
-	} else if tail, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](data); err == nil && tail.Challenge != nil {
-		b = &tail.Challenge.Challenge
+func (r *sessionRig) stepChecked(activated bool) func(*nativeclient.Machine, nativeclient.Input) []nativeclient.Effect {
+	return func(m *nativeclient.Machine, in nativeclient.Input) []nativeclient.Effect {
+		r.tookChallenge(in)
+		r.checkMu.Lock()
+		defer r.checkMu.Unlock()
+		if r.inv == nil {
+			r.inv = newInvariants(r.t, m, map[string]bool{r.ctx: activated})
+		}
+		before := r.inv.snapshot()
+		effects := m.Step(in)
+		r.inv.observe(in, effects, before)
+		return effects
 	}
-	if b == nil {
-		return
-	}
-	key, err := native.GapChallengeRecordKey(*b)
-	if err != nil {
+}
+
+func (r *sessionRig) tookChallenge(in nativeclient.Input) {
+	var cid string
+	switch in := in.(type) {
+	case nativeclient.TailAnswer:
+		if in.Answer.Challenge == nil {
+			return
+		}
+		cid = in.Context
+	case nativeclient.RegistrationAnswer:
+		if in.Challenge == nil {
+			return
+		}
+		cid = in.Context
+	default:
 		return
 	}
 	at := len(r.published.all())
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.challenges == nil {
-		r.challenges, r.challengedAt = map[string][]string{}, map[string]int{}
+	if r.challengedAt == nil {
+		r.challengedAt = map[string]int{}
 	}
-	r.challenges[cid] = append(r.challenges[cid], key)
 	r.challengedAt[cid] = at
 }
 
-// challengeKeys are the record keys of the challenges context cid took.
 func (r *sessionRig) challengeKeys(cid string) []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.challenges[cid])
+	r.checkMu.Lock()
+	defer r.checkMu.Unlock()
+	if r.inv == nil {
+		return nil
+	}
+	if rc, ok := r.inv.recoveries[cid]; ok {
+		return []string{rc.key}
+	}
+	return nil
 }
 
 // link is the session's newest connection.

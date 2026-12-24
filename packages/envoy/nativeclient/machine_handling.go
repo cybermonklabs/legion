@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -54,7 +55,7 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 func (m *Machine) next(c *contextState, now time.Time) bool {
 	if c.formatWaiting {
 		if c.attempt != nil && c.attempt.closed {
-			m.tellWithheld(c)
+			m.endAttempt(c)
 		}
 		if c.idle() && len(c.notices) > 0 {
 			m.takeNotice(c, now)
@@ -187,9 +188,9 @@ func (m *Machine) handle(c *contextState, e *entry) {
 			m.refuse(c, e)
 			return
 		}
-		t := m.ticket()
-		c.item = &item{ticket: t, frame: &e.frame, copy: e.copy}
-		m.emit(Deliver{Context: c.id, Ticket: t, Copy: *e.copy})
+		m.hostCall(func(t uint64) Effect { return Deliver{Context: c.id, Ticket: t, Copy: *e.copy} }, func(t uint64) {
+			c.item = &item{ticket: t, frame: &e.frame, copy: e.copy}
+		})
 	case native.ItemTypeGap:
 		switch g := e.frame.Item.Gap; g.Kind {
 		case native.GapKindWithheld:
@@ -224,16 +225,16 @@ func (m *Machine) replay(c *contextState, i int) {
 		m.newerFormat(c, e.newer)
 		return
 	}
-	t := m.ticket()
-	c.item = &item{ticket: t, copy: e.copy}
-	m.emit(Deliver{Context: c.id, Ticket: t, Copy: *e.copy})
+	m.hostCall(func(t uint64) Effect { return Deliver{Context: c.id, Ticket: t, Copy: *e.copy} }, func(t uint64) {
+		c.item = &item{ticket: t, copy: e.copy}
+	})
 }
 
 func (m *Machine) reportGap(c *contextState, g Gap, f *native.Frame) {
 	g.ReloadableIssueState = m.reloadHints(c, &g)
-	t := m.ticket()
-	c.item = &item{ticket: t, frame: f, gap: &g}
-	m.emit(ReportGap{Context: c.id, Ticket: t, Gap: g})
+	m.hostCall(func(t uint64) Effect { return ReportGap{Context: c.id, Ticket: t, Gap: g} }, func(t uint64) {
+		c.item = &item{ticket: t, frame: f, gap: &g}
+	})
 }
 
 // reloadHints are the reload hints of gap g, which context c reports: for a gap that names its
@@ -261,10 +262,7 @@ type withheldCount struct {
 // no longer sees: its receipt has outcome gap, so mailbox_seq passes it, and the host is shown
 // nothing of it but the count of its request's withheld items, once that request's read ends.
 func (m *Machine) withheld(c *contextState, f *native.Frame) {
-	if c.withheld.request != f.CatchupRequestID {
-		m.tellWithheld(c)
-		c.withheld.request = f.CatchupRequestID
-	}
+	c.withheld.request = f.CatchupRequestID
 	c.withheld.count++
 	if m.passInherited(c, f) {
 		return
@@ -286,22 +284,24 @@ func (m *Machine) tellWithheld(c *contextState) {
 // once no other host call of the context is outstanding (hostBusy) and only when the end's gate
 // lets the call go.
 func (m *Machine) redeliver(c *contextState) {
-	it := c.item
-	if it == nil || !c.hostWaiting || c.hostBusy() {
-		return
+	if it := c.item; it != nil && c.hostWaiting && !m.isArmed(c, TimerHost) && !c.hostBusy(nil) {
+		if it.copy == nil {
+			it.gap.ReloadableIssueState = m.reloadHints(c, it.gap)
+		}
+		m.hostCall(func(t uint64) Effect {
+			if it.copy != nil {
+				return Deliver{Context: c.id, Ticket: t, Copy: *it.copy}
+			}
+			return ReportGap{Context: c.id, Ticket: t, Gap: *it.gap}
+		}, func(t uint64) {
+			it.ticket, c.hostWaiting = t, false
+		})
 	}
-	t := m.ticket()
-	var call Effect
-	if it.copy != nil {
-		call = Deliver{Context: c.id, Ticket: t, Copy: *it.copy}
-	} else {
-		it.gap.ReloadableIssueState = m.reloadHints(c, it.gap)
-		call = ReportGap{Context: c.id, Ticket: t, Gap: *it.gap}
+	for _, r := range c.roles {
+		for _, mb := range r.mailboxes {
+			m.redeliverRole(c, mb)
+		}
 	}
-	if !m.emit(call) {
-		return
-	}
-	it.ticket, c.hostWaiting = t, false
 }
 
 func (c *contextState) reloadableIssueState() []IssueState {
@@ -345,7 +345,7 @@ func (m *Machine) advance(c *contextState, f *native.Frame) {
 // A kept marker cannot prove that fan-out has rebuilt the view. An absent boundary instead
 // certifies that no recorded restore kept a copy of this stream.
 func (c *contextState) activatesAt(f *native.Frame) bool {
-	if f.Item.Type != native.ItemTypeMarker {
+	if f.Item.Type != native.ItemTypeMarker || f.Sequence <= c.act.floor {
 		return false
 	}
 	if c.act.through != nil {
@@ -357,7 +357,7 @@ func (c *contextState) activatesAt(f *native.Frame) bool {
 		}
 	}
 	src := f.Item.MarkerSource
-	if f.Item.Marker != native.MarkerRegistration || src == nil || src.Seq != c.pos.RegistrationSeq || f.Sequence <= c.act.floor {
+	if f.Item.Marker != native.MarkerRegistration || src == nil || src.Seq != c.pos.RegistrationSeq {
 		return false
 	}
 	stream, err := native.RegistrationStream(src.StreamID)
@@ -380,9 +380,6 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 				ch.askHold = true
 				m.arm(c, TimerQuestion, now.Add(m.periods.Retry))
 			}
-		}
-		if !m.isArmed(c, TimerHost) {
-			m.redeliver(c)
 		}
 		return
 	}
@@ -539,7 +536,13 @@ func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 	c.writeHold, c.writeQueued = false, false
 	m.disarm(c, TimerWrite)
 	c.pos, c.written = stored, stored
-	c.setActivation(activation{floor: stored.MailboxSeq})
+	next := activation{floor: stored.MailboxSeq}
+	if c.replacing != "" && c.replacing == stored.MailboxStreamID {
+		next.through, next.stream = c.restoredThrough, c.replacing
+		c.replacing, c.restoredThrough, c.replaceQueued = "", nil, false
+		c.notices = slices.DeleteFunc(c.notices, func(n notice) bool { return n.kind == noticeReplaced })
+	}
+	c.setActivation(next)
 	if stored.MailboxStreamID != inForce.MailboxStreamID {
 		if c.registered {
 			c.pos.RegistrationSeq, c.pos.RegistrationStream = inForce.RegistrationSeq, inForce.RegistrationStream
@@ -553,6 +556,6 @@ func (m *Machine) reconcilePosition(c *contextState, in PositionFound) {
 	if c.registered && (stored.RegistrationSeq != inForce.RegistrationSeq || stored.RegistrationStream != inForce.RegistrationStream) {
 		m.takePair(c, native.ContextRetirementPair{Seq: inForce.RegistrationSeq, Stream: inForce.RegistrationStream}, inForce.MailboxStreamID, inForce.AccountedSeq, inForce.AccountedAt)
 	} else if c.startActivated {
-		c.setActivation(activation{known: true})
+		c.setActivation(activation{known: true, through: c.act.through, stream: c.act.stream})
 	}
 }

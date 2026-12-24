@@ -35,6 +35,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsconn",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

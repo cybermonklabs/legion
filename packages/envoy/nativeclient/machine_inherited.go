@@ -211,8 +211,7 @@ func (m *Machine) nextInherited(c *contextState) bool {
 		m.handle(c, e)
 		return true
 	}
-	c.inherited.attempt = nil
-	m.tellWithheld(c)
+	m.endInherited(c)
 	if a.truncated {
 		c.inherited.from = a.request.From
 		c.inherited.wanted = true

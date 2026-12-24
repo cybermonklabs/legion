@@ -460,9 +460,10 @@ type TopicsChanged struct {
 	Err     error
 }
 
-// DropChange ends attempt RequestID of a registration, follow or unfollow (Verb) that the machine
-// ended while it was in flight: the driver sends none of the part requests or the manifest it has
-// still to send, and takes no answer to it.
+// DropChange ends attempt RequestID of a registration, follow, unfollow or retirement (Verb) that
+// the machine stopped waiting for while its answer could still come: the change ended, or the
+// attempt lost its answer and no next attempt could take its place. The driver sends none of the
+// part requests or the manifest it has still to send, and takes no answer to it.
 type DropChange struct {
 	Context   string
 	Verb      listenerwire.CatchupVerb

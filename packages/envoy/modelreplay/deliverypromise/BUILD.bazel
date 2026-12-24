@@ -27,7 +27,10 @@ filegroup(
 go_srcs(
     name = "model_go_srcs",
     testonly = True,
-    deps = [":deliverypromise_test"],
+    deps = [
+        ":deliverypromise_test",
+        "//packages/envoy/modelreplay/nativeclient:nativeclient_test",
+    ],
 )
 
 # keep

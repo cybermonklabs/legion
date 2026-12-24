@@ -775,6 +775,7 @@ func (m *Machine) Step(in Input) []Effect {
 		m.timerFired(c, now, in.Timer)
 	}
 	if m.contexts[c.id] == c {
+		m.redeliver(c)
 		m.pump(c, now)
 		m.recover(c, now)
 		m.retire(c, now)
@@ -868,7 +869,7 @@ func (c *contextState) idle() bool {
 // Handling one item at a time and a scope change's steps read it; the session's end and its
 // suspension wait only for the calls hostBusy names, since no retry goes once they begin.
 func (c *contextState) hostHeld() bool {
-	return c.item != nil || c.hostBusy()
+	return c.item != nil || c.hostBusy(nil)
 }
 
 // hostBusy says a host call of the context's own is outstanding: the copy or gap with the host
@@ -876,9 +877,9 @@ func (c *contextState) hostHeld() bool {
 // missing head. It is the one test of an outstanding host call: handling one item at a time (idle),
 // a redelivery, a scope change's steps and the session's end read it, and with roles
 // (rolesBusy) the role mailboxes' too.
-func (c *contextState) hostBusy() bool {
+func (c *contextState) hostBusy(beside *item) bool {
 	it := c.item
-	return it != nil && it.refusal == nil && !c.hostWaiting || c.question != 0 || c.overlap != nil
+	return it != nil && it != beside && it.refusal == nil && !c.hostWaiting || c.question != 0 || c.overlap != nil
 }
 
 // rolesBusy says a host call of one of the context's role mailboxes is outstanding.
@@ -916,10 +917,11 @@ func endEffect(e Effect) bool {
 	return false
 }
 
-// ticket draws the next host call's ticket. A call the end's gate stops leaves its ticket unused.
-func (m *Machine) ticket() uint64 {
+func (m *Machine) hostCall(call func(ticket uint64) Effect, outstanding func(ticket uint64)) {
 	m.tickets++
-	return m.tickets
+	if m.emit(call(m.tickets)) {
+		outstanding(m.tickets)
+	}
 }
 
 func (m *Machine) count(c *contextState, reason, detail string) {
@@ -1001,11 +1003,17 @@ func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
 	case TimerInherited:
 		m.inheritedTimer(c)
 	case TimerRegistration:
-		if c.reg != nil {
+		if g := c.reg; g != nil && g.pending {
+			m.retryLost(c, listenerwire.CatchupVerbRegister, g.id, func() string {
+				m.register(c, now)
+				if !g.pending {
+					return ""
+				}
+				return g.id
+			})
+		} else if g != nil {
 			m.register(c, now)
 		}
-	case TimerHost:
-		m.redeliver(c)
 	case TimerQuestion:
 		if ch := c.challenge; ch != nil {
 			ch.askHold = false
@@ -1027,11 +1035,32 @@ func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
 		if rt := c.retiring; rt != nil {
 			// No answer within R, or the retry of an unavailable or failed attempt: retire sends the
 			// next one under a new request id.
+			lost := rt.id
 			rt.wake()
+			if lost != "" {
+				m.retryLost(c, listenerwire.CatchupVerbRetire, lost, func() string {
+					m.retire(c, now)
+					return rt.id
+				})
+			}
 		}
 	case TimerChange:
 		if len(c.changes) > 0 {
-			c.changes[0].id, c.changes[0].hold = "", false
+			ch := c.changes[0]
+			lost := ch.id
+			ch.id, ch.hold = "", false
+			if lost != "" {
+				m.retryLost(c, ch.verb, lost, func() string {
+					m.sendChange(c, now)
+					return ch.id
+				})
+			}
 		}
+	}
+}
+
+func (m *Machine) retryLost(c *contextState, verb listenerwire.CatchupVerb, id string, retry func() string) {
+	if retry() == "" {
+		m.dropChange(c, verb, id)
 	}
 }

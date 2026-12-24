@@ -10,7 +10,8 @@ body: |-
   row's nonce, answered stored or duplicate with the stream sequence, refused
   for a subject neither builder made, a payload too large, a subject outside
   the grant or one the stream does not capture, and an outage for a full
-  stream, a stream with no leader or a lost acknowledgement. Its
+  stream, a stream with no leader, a lost acknowledgement or a connection
+  lost while the publish waits for its acknowledgement. Its
   `SessionSender` gives a native session's own sends the same answers.
   A "no responders" answer whose read of the stream's configuration the
   connection's grant refuses, as the daemon's grant refuses STREAM.INFO, ends
@@ -133,14 +134,17 @@ body: |-
   the host and no receipt is pending, and retires only then, and only then
   does the new one read the mailbox and send its receipts. The session's end
   still retires both at once. The end and a suspension start no other work,
-  and close the connection only once every host call already made has
-  returned and every position write already permitted is durable.
+  end every pending change and registration, and close the connection only
+  once every host call already made has returned and every position write
+  already permitted is durable; a suspension retires no context.
   `Session.Send` stores a session's own send under a publication id of 128
   random bits that every retry keeps (`Session.NewPublicationID`), so a lost
   acknowledgement's retry is answered duplicate and the stream keeps one copy.
-  Its own duplicate settles `uncertain`, preserving the original charge even
-  when the earlier settlement never reached catch-up, and so does the resend
-  of an attempt whose outcome was uncertain and whose settle got no answer;
+  A duplicate answer settles `stored` and keeps the charge, since the stream
+  holds the message whichever attempt stored it, a resend of an attempt whose
+  settle kept the charge and got no answer settles `uncertain`, and a
+  connection lost after the publish went out answers no acknowledgement, so
+  none of them gives back the charge of a message the stream may hold;
   it reserves an agent's send with the catch-up service's sender budget before
   it publishes, publishes nothing when the reservation goes unanswered or is
   answered unavailable, returns the sender's empty budget as a retryable

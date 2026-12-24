@@ -85,22 +85,25 @@
 // A registration, a follow or an unfollow whose canonical request fits
 // native.ContextPartRequestMaxBytes is that one request; a larger one goes as part requests, which
 // carry its topic texts and a registration's staged authority parts, each within that bound, and
-// then its manifest. A lost answer sends again the request it lacks, and a text_missing or
-// authority_missing refusal stores every text and part again and commits again, under the same
-// change id. Each answer is bare and names the change: a part answer, a registration's result, a
-// commit or a refusal word; a NATS Services error 400 of bad_request, private_subject or
-// restricted_lane ends the change (TopicsRefused, ServiceRefused). The follows the session holds,
-// which its view shows and every later registration sends, take a change only at its commit. A
-// follow, an unfollow, or a running session's retirement of a scope change's old context refused
-// retired or unknown is not final: the context checks its tail first; where the tail answers with
-// a challenge it reports that gap, registers again under a change id that acknowledges it with the
-// follows it holds, and sends the change again, and where the tail answers that the context is
-// registered it sends the change again with no gap. At the session's end every pending change ends
-// with ErrEnding, and a retirement's refusal is final. UnfollowInEachContext drops one topic from
-// every context the session holds, including inside Handle for subscription.removed. Its recovery
-// ReportGap may run during that Handle only when called with Handle's ctx or one derived from it;
-// with any other ctx the recovery waits for the Handle. No other Handle or ReportGap of that
-// context may overlap; ContextIsNew keeps its own contract.
+// then its manifest. A lost answer sends again the request it lacks; while the next attempt cannot
+// go, as during a challenge, the attempt is dropped, so no later part or manifest of it goes, and
+// the next attempt sends every body again from the first. A text_missing or authority_missing
+// refusal stores every text and part again and commits again. Every attempt keeps the change id.
+// Each answer is bare and names the change: a part answer, a registration's result, a commit or a
+// refusal word; a NATS Services error 400 of bad_request, private_subject or restricted_lane ends
+// the change (TopicsRefused, ServiceRefused). The follows the session holds, which its view shows
+// and every later registration sends, take a change only at its commit. A follow, an unfollow, or a
+// running session's retirement of a scope change's old context refused retired or unknown is not
+// final: the context checks its tail first; where the tail answers with a challenge it reports that
+// gap, registers again under a change id that acknowledges it with the follows it holds, and sends
+// the change again, and where the tail answers that the context is registered it sends the change
+// again with no gap. At the session's end, and at its suspension, every pending change ends with
+// ErrEnding and no body of it goes after, and a retirement's refusal at the end is final.
+// UnfollowInEachContext drops one topic from every context the session holds, including inside
+// Handle for subscription.removed. Its recovery ReportGap may run during that Handle only when
+// called with Handle's ctx or one derived from it; with any other ctx the recovery waits for the
+// Handle. No other Handle or ReportGap of that context may overlap; ContextIsNew keeps its own
+// contract.
 //
 // A session's own sends (Send) go into ENVOY_NOTIFICATIONS on the current context's connection
 // under a publication id of 128 random bits that every retry of the send keeps (NewPublicationID),
@@ -108,8 +111,9 @@
 // catch-up service's sender budget first and settled by its answer under the reservation's
 // instance; one whose reservation goes unanswered, or is answered unavailable as a sender's empty
 // budget is, publishes nothing and may go again under the same id after the wait it names.
-// A duplicate answer to this sender's own resend settles uncertain and keeps its one reservation
-// charge, since the earlier settle may not have arrived; the send still returns ResultDuplicate.
+// A duplicate answer settles stored and keeps its one reservation charge, since the stream holds
+// the message whichever attempt stored it, and a resend of an attempt whose settle kept the charge
+// but got no answer settles uncertain; the send still returns ResultDuplicate.
 // An envelope that does not validate, one with a blank payload_summary and so no text to read among
 // them, and a body past the source admission limit are refused before anything is sent; a one-line
 // envelope, whose payload_summary is its whole text and which carries no payload, goes.

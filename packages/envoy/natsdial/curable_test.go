@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -95,11 +96,41 @@ type readSignalConn struct {
 	net.Conn
 	once    sync.Once
 	reading chan struct{}
+
+	mu        sync.Mutex
+	deadlines []string
 }
 
 func (c *readSignalConn) Read(p []byte) (int, error) {
 	c.once.Do(func() { close(c.reading) })
 	return c.Conn.Read(p)
+}
+
+func (c *readSignalConn) SetDeadline(at time.Time) error {
+	c.record("SetDeadline", at)
+	return c.Conn.SetDeadline(at)
+}
+
+func (c *readSignalConn) SetReadDeadline(at time.Time) error {
+	c.record("SetReadDeadline", at)
+	return c.Conn.SetReadDeadline(at)
+}
+
+func (c *readSignalConn) SetWriteDeadline(at time.Time) error {
+	c.record("SetWriteDeadline", at)
+	return c.Conn.SetWriteDeadline(at)
+}
+
+func (c *readSignalConn) record(call string, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deadlines = append(c.deadlines, fmt.Sprintf("%s(%s)", call, at.Format(time.RFC3339Nano)))
+}
+
+func (c *readSignalConn) recorded() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.deadlines)
 }
 
 func serveInitialHandshake(server net.Conn) {
@@ -173,7 +204,7 @@ func TestConnectedCallbackForceReconnectKeepsTheDialInFlightBounded(t *testing.T
 	t.Run("handshake in flight across initial cleanup", func(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(t0)
-		bound := 50 * time.Millisecond
+		bound := time.Minute
 		base, cancel := fake.WithTimeout(t.Context(), time.Hour)
 		defer cancel()
 		client1, server1 := net.Pipe()
@@ -183,16 +214,13 @@ func TestConnectedCallbackForceReconnectKeepsTheDialInFlightBounded(t *testing.T
 		reading := make(chan struct{})
 		first := make(chan struct{}, 1)
 		errs := make(chan error, 16)
-		dialer := &reconnectRaceDialer{
-			client: client1,
-			second: &readSignalConn{Conn: client2, reading: reading},
-		}
+		second := &readSignalConn{Conn: client2, reading: reading}
+		dialer := &reconnectRaceDialer{client: client1, second: second}
 		a := &attempt{ctx: base, clock: fake, bound: bound, resolver: net.DefaultResolver, dialer: dialer}
 		opts := nats.GetDefaultOptions()
 		opts.Servers = []string{"nats://127.0.0.1:4222"}
 		opts.NoRandomize = true
 		opts.SkipHostLookup = true
-		opts.Timeout = bound
 		opts.CustomDialer = a
 		opts.ReconnectWait = time.Hour
 		opts.ReconnectJitter, opts.ReconnectJitterTLS = 0, 0
@@ -208,11 +236,12 @@ func TestConnectedCallbackForceReconnectKeepsTheDialInFlightBounded(t *testing.T
 		}
 		t.Cleanup(conn.Close)
 		testwait.Receive(t, "the connected callback", first)
-		testwait.Receive(t, "the callback reconnect handshake read", reading)
+		testwait.Receive(t, "the callback reconnect handshake's first read, once nats.go has set its deadlines", reading)
 		a.keep()
 		cancel()
-		testwait.Quiet(t, "the callback reconnect handshake error with a frozen clock", errs, 4*bound,
-			"the silent peer cannot prove absence of nats.go's private wall-clock handshake timeout through a later protocol action")
+		if set := second.recorded(); len(set) != 0 {
+			t.Errorf("deadlines reached the callback reconnect's socket during its handshake: %v; want none, so that only the injected clock ends it", set)
+		}
 		fake.AwaitArmedAt(t, "the callback reconnect handshake bound", t0.Add(bound))
 		fake.Advance(bound)
 		if err := testwait.Receive(t, "the callback reconnect's injected bound error", errs); !errors.Is(err, ErrBound) {

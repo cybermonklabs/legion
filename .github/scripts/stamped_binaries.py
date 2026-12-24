@@ -21,8 +21,9 @@ Run from anywhere; it reads the checkout it is in:
    that go version -m shows. A go_binary is a build of the main package whose go_library it embeds,
    else of the package of its own directory.
 4. It reads every other build of such a package that a tracked file holds: each `go build`,
-   `go install` or `go run` command of a shell script, of a Dockerfile's RUN instruction, or of a
-   step of a workflow or an action (quality-class shell, dockerfile, or yaml under
+   `go install` or `go run` command, go named as `go` or by a path that ends in /go, of a shell
+   script, of a Dockerfile's RUN instruction in shell or exec form, or of a step of a workflow or
+   an action (quality-class shell, dockerfile, or yaml under
    .github/workflows or .github/actions), test harnesses and testdata left out, as ExecutedByCI
    leaves them out (tools/bazelci/repositoryinputs/executed.go). A command names a package by its
    import path, or by a relative path read from the command's -C directory where it gives one by a
@@ -79,7 +80,7 @@ PREFIX_WORDS = {"!", "{", "}", "builtin", "command", "do", "elif", "else", "exec
                 "time", "until", "while"}
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 OPERATOR = re.compile(r"^[();<>|&]+$")
-GO_WORD = re.compile(r"(?<![\w./$-])go\s")
+GO_WORD = re.compile(r"""(?<![\w./$-])(?:[^\s"'/]*/)*go[\s"']""")
 DOCKER_RUN = re.compile(r"^\s*RUN\s+(?:--\S+\s+)*", re.IGNORECASE)
 DOCKER_HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 YAML_RUN = re.compile(r"^\s*(?:-\s+)?run:\s*(?:[|>][-+0-9]*\s*$)?")

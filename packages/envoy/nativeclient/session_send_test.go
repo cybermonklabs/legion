@@ -395,7 +395,7 @@ func TestEachStoreAnswerSettlesTheOutcomeItMeans(t *testing.T) {
 		want   listenerwire.CatchupSettleOutcome
 	}{
 		{publish.Stored{Result: publish.ResultStored, Sequence: 4}, nil, listenerwire.CatchupSettleStored},
-		{publish.Stored{Result: publish.ResultDuplicate, Sequence: 4}, nil, listenerwire.CatchupSettleUncertain},
+		{publish.Stored{Result: publish.ResultDuplicate, Sequence: 4}, nil, listenerwire.CatchupSettleStored},
 		{publish.Stored{}, &publish.Refused{Reason: publish.ReasonUncaptured, Err: cause}, listenerwire.CatchupSettleNotCaptured},
 		{publish.Stored{}, &publish.Refused{Reason: publish.ReasonOutsideGrant, Err: cause}, listenerwire.CatchupSettleRefused},
 		{publish.Stored{}, &publish.Refused{Reason: publish.ReasonTooLarge, Err: cause}, listenerwire.CatchupSettleRefused},

@@ -217,10 +217,7 @@ func (m *Machine) endSession(now time.Time) {
 	m.ending = true
 	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
 		c := m.contexts[id]
-		m.endAttempt(c)
-		m.endRegistration(c)
-		m.endChanges(c, ErrEnding)
-		c.recheckOwed = false
+		m.halt(c)
 		var change string
 		if rt := c.retiring; rt != nil {
 			if rt.done {
@@ -240,6 +237,13 @@ func (m *Machine) endSession(now time.Time) {
 	m.finishEnd()
 }
 
+func (m *Machine) halt(c *contextState) {
+	m.endAttempt(c)
+	m.endRegistration(c)
+	m.endChanges(c, ErrEnding)
+	c.recheckOwed = false
+}
+
 // finishEnd closes the session's connection once no host call of any context or role mailbox is
 // outstanding (hostBusy) and every position write the end let finish is durable: none is in
 // flight, held for its retry or queued behind another. At the session's end it waits too for
@@ -250,7 +254,7 @@ func (m *Machine) finishEnd() {
 		return
 	}
 	for _, c := range m.contexts {
-		if !m.suspended && !c.retiring.done || c.hostBusy() || c.rolesBusy() || c.writing != nil || c.writeQueued {
+		if !m.suspended && !c.retiring.done || c.hostBusy(nil) || c.rolesBusy() || c.writing != nil || c.writeQueued || m.isArmed(c, TimerRepeats) {
 			return
 		}
 	}
@@ -271,7 +275,7 @@ func (m *Machine) suspend() {
 	}
 	m.ending, m.suspended = true, true
 	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
-		m.endAttempt(m.contexts[id])
+		m.halt(m.contexts[id])
 	}
 	m.finishEnd()
 }

@@ -564,7 +564,7 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 		m.sendTail(c, now, tailPair)
 	}
 	ch := c.challenge
-	if ch == nil || ch.acked || ch.asking != 0 || ch.askHold || ch.report != nil || c.question != 0 || c.overlap != nil {
+	if ch == nil || ch.acked || ch.asking != 0 || ch.askHold || ch.report != nil || c.hostBusy(c.item) {
 		return
 	}
 	if c.leaving() && (c.retiring == nil || !c.retiring.recovering) {
@@ -575,26 +575,27 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 		return
 	}
 	if ch.missing {
-		t := m.ticket()
-		ch.asking, c.question = t, t
-		ask := AskContextIsNew{Context: c.id, Ticket: ch.asking}
+		ask := AskContextIsNew{Context: c.id}
 		if !ch.seen.IsZero() {
 			seen := ch.seen
 			ask.GenerationSeen = &seen
 		}
-		m.emit(ask)
+		m.hostCall(func(t uint64) Effect {
+			ask.Ticket = t
+			return ask
+		}, func(t uint64) {
+			ch.asking, c.question = t, t
+		})
 		return
 	}
 	overlap := false
-	if c.item != nil && c.item.copy != nil && !c.hostWaiting {
-		for _, change := range c.changes {
-			if change.verb == listenerwire.CatchupVerbUnfollow && change.handleTicket == c.item.ticket {
-				overlap = true
-				break
-			}
-		}
+	if c.hostBusy(nil) && c.item.copy != nil {
+		handle := c.item.ticket
+		overlap = slices.ContainsFunc(c.changes, func(change *topicChange) bool {
+			return change.verb == listenerwire.CatchupVerbUnfollow && change.handleTicket == handle
+		})
 	}
-	if (!c.idle() && !overlap) || len(c.notices) > 0 {
+	if !overlap && (!c.idle() || len(c.notices) > 0) {
 		return
 	}
 	g := Gap{Kind: GapContextUnknown, Context: c.id, RecordKey: ch.key, MailboxStreamID: c.pos.MailboxStreamID}
@@ -603,10 +604,10 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 	}
 	if overlap {
 		g.ReloadableIssueState = m.reloadHints(c, &g)
-		t := m.ticket()
-		ch.report = &item{ticket: t, gap: &g}
-		ch.overlap, c.overlap = true, ch.report
-		m.emit(ReportGap{Context: c.id, Ticket: t, Gap: g})
+		m.hostCall(func(t uint64) Effect { return ReportGap{Context: c.id, Ticket: t, Gap: g} }, func(t uint64) {
+			ch.report = &item{ticket: t, gap: &g}
+			ch.overlap, c.overlap = true, ch.report
+		})
 	} else {
 		m.reportGap(c, g, nil)
 		ch.report = c.item
