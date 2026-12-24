@@ -72,3 +72,7 @@ const (
 func CurrentAttestationPass(verdict, sourceHead, passedHead, input string, plannedInputs func() []string) bool {
 	return verdict == "pass" && sourceHead == passedHead && slices.Contains(plannedInputs(), input)
 }
+
+func RequiresMergedNeed(needMerges, needImplements, dependentAttestsInputs bool) bool {
+	return needMerges && !(needImplements && dependentAttestsInputs)
+}

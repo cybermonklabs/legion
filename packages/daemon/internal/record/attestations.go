@@ -107,10 +107,8 @@ func (p *StoredPlan) RequiresMergedNeed(task, need string) bool {
 	if !p.TaskMerges(need) {
 		return false
 	}
-	if !p.TaskAttestations || p.Implements(task) {
-		return true
-	}
-	return !slices.ContainsFunc(p.Steps[task], AttestingStep)
+	attestsInputs := p.TaskAttestations && !p.Implements(task) && slices.ContainsFunc(p.Steps[task], AttestingStep)
+	return core.RequiresMergedNeed(true, p.Implements(need), attestsInputs)
 }
 
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
@@ -262,7 +260,7 @@ func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation)
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
-		if !ok || !p.CurrentAttestationPass(a, input.PassedHead) {
+		if !ok || p.RequiresMergedNeed(task, a.Task) || !p.CurrentAttestationPass(a, input.PassedHead) {
 			continue
 		}
 		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead

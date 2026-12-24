@@ -223,7 +223,7 @@ func (st *stepping) resumeLegacyStarts() {
 }
 
 func (st *stepping) startCarriedTask(ti int, t Task) {
-	inputs, ready := joinInputs(st.s.Tasks, t)
+	inputs, ready := joinInputs(st.s.Tasks, t, st.s.Attests)
 	if !st.s.Attests {
 		ready = true
 		for _, id := range t.Needs {
