@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -54,7 +55,7 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	if thenHit == nil || thenHit.Href != blockHref {
 		t.Fatalf("the search read at the cut gives the ask %+v, want it linked to its block %s", thenHit, blockHref)
 	}
-	awaitDatabasePast(t, w.database, cut.Time())
+	sqltest.AwaitDatabasePast(t, w.database, cut.Time())
 
 	if resolved := sessionRequest(t, w.handler, http.MethodPost, "/api/v1/asks/"+kept+"/resolve", map[string]any{
 		"kind": "retracted", "reason": "asked elsewhere", "actor": sessionActor(),

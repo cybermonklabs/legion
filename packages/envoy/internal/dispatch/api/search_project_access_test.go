@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -50,14 +52,14 @@ func seedProjectAccess(t *testing.T, vault bool) projectAccessFixture {
 func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) projectAccessFixture {
 	t.Helper()
 	ctx := context.Background()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{projectAccessWord: queryVector()}}
+	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{projectAccessWord: sqltest.QueryVector()}}
 	answerer := &scriptedAnswerer{searches: map[string][]string{projectAccessQuestion: {projectAccessWord}}}
 	var answering Answerer = answerer
 	if custom != nil {
 		answering = custom
 	}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, answerer: answering})
-	database.TextVersionsReachMargin = asOfReachMargin
+	database.TextVersionsReachMargin = sqltest.AsOfReachMargin
 	fixture := projectAccessFixture{handler: handler, database: database, served: served, answerer: answerer,
 		items: map[string][]string{}}
 	projects := []string{"OPEN"}
@@ -67,14 +69,14 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	axis := 2
 	near := func() []float32 {
 		axis++
-		return angledVector(0.9, axis)
+		return sqltest.AngledVector(0.9, axis)
 	}
 	type window struct{ kind, owner string }
 	var windows []window
 	for _, project := range projects {
 		title, spec := "The "+projectAccessWord+" survey", "Notes on the "+projectAccessWord+" survey."
 		issue := createInteractionIssue(t, handler, project, title, spec)
-		embedder.vectors[issueEmbeddingText(title, spec)] = near()
+		embedder.Vectors[issueEmbeddingText(title, spec)] = near()
 		ask := createSearchAsk(t, handler, issue.Key, "Where is the "+projectAccessWord+" kept?", "North shed", "South shed")
 		answerSearchAsk(t, handler, ask, map[string]any{"text": "In the " + projectAccessWord + " shed."})
 		message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "The " + projectAccessWord + " arrived."}, "alice")
@@ -128,7 +130,7 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 	fixture.cut = databaseCut(t, database)
-	fillTextVersionsPast(t, database, fixture.cut)
+	sqltest.FillTextVersionsPast(t, database, fixture.cut)
 	if vault {
 		seedVaultWalkCrowd(t, database, embedder)
 	}
@@ -144,7 +146,7 @@ func seedVaultWalkCrowd(t *testing.T, database *store.Store, embedder embed.Embe
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		select 'issue', 'VAULT-' || (9000 + n), 'an issue vector of VAULT', md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], 'VAULT'
 		from generate_series(1, $3) n
-	`, embedder.Identity(), embed.Literal(angledVector(0.95, 2)), projectAccessCrowd); err != nil {
+	`, embedder.Identity(), embed.Literal(sqltest.AngledVector(0.95, 2)), projectAccessCrowd); err != nil {
 		t.Fatalf("seed VAULT's crowd of issue vectors: %v", err)
 	}
 	seedExec(t, database, "VAULT-1's issue vector, unlabelled", `update embeddings set project_key = null where kind = 'issue' and id = 'VAULT-1'`)
@@ -293,7 +295,7 @@ func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	awaitBackgroundWrites(t, f.served)
 	safeHorizon(t, f.served)
 	publicCut := databaseCut(t, f.database)
-	fillTextVersionsPast(t, f.database, publicCut)
+	sqltest.FillTextVersionsPast(t, f.database, publicCut)
 	setVaultVisibility(t, f, model.ProjectPrivate)
 	check(publicCut, "bob", false)
 	check(publicCut, "alice", true)
@@ -373,7 +375,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	f := seedProjectAccess(t, true)
 	ctx := context.Background()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=quillwortage", nil)
-	parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit}
+	parameters := searchroutes.SearchParameters{Text: projectAccessWord, Limit: searchroutes.SearchDefaultLimit}
 	empty := &server{}
 	tests := []struct {
 		name string
@@ -388,7 +390,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			return err
 		}},
 		{"meaning", func() error {
-			_, err := empty.runMeaningSearch(ctx, parameters, readyEmbedding(queryVector()))
+			_, err := empty.runMeaningSearch(ctx, parameters, readyEmbedding(sqltest.QueryVector()))
 			return err
 		}},
 		{"related", func() error {
@@ -397,7 +399,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 			return err
 		}},
 		{"other projects", func() error {
-			_, err := empty.relatedOtherProjects(ctx, queryVector(), "OPEN", f.served.deps.Embedder.Identity(), model.Viewer{})
+			_, err := empty.relatedOtherProjects(ctx, sqltest.QueryVector(), "OPEN", f.served.deps.Embedder.Identity(), model.Viewer{})
 			return err
 		}},
 	}
@@ -417,7 +419,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	if err != nil || len(viewer.Sees) != 0 || !viewer.Restricted {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
-	parameters.viewer = viewer
+	parameters.Viewer = viewer
 	found, err := f.served.runKeywordSearch(withRequestViewer(ctx, model.BrowserActor("nobody@example.com")), parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
@@ -533,13 +535,13 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolve what bob may read: %v", err)
 			}
-			parameters := searchParameters{text: projectAccessWord, project: project, status: "triage",
-				limit: searchMaxLimit, who: bob, viewer: viewer}
-			statement := parameters.kinds.statements().meaningEvery
+			parameters := searchroutes.SearchParameters{Text: projectAccessWord, Project: project, Status: "triage",
+				Limit: searchroutes.SearchMaxLimit, Who: bob, Viewer: viewer}
+			statement := parameters.Kinds.Statements().MeaningEvery
 			if scoped {
-				statement = parameters.kinds.statements().meaningScoped
+				statement = parameters.Kinds.Statements().MeaningScoped
 			}
-			arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, queryVector(), fixture.served.deps.Embedder.Identity())
+			arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, sqltest.QueryVector(), fixture.served.deps.Embedder.Identity())
 			return readStatementAnswer(t, ctx, fixture.database, statement, arguments, nil)
 		}
 		vaultItems := make([]string, 0, len(vault))
@@ -698,7 +700,7 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const meaningQuery = "lodestarmeaning"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{meaningQuery: queryVector()}}
+	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{meaningQuery: sqltest.QueryVector()}}
 	rig := newBrokerTokenRigOn(t, testServerOptions{embedder: embedder})
 	handler, database, deps := rig.handler, rig.database, rig.deps
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
@@ -718,7 +720,7 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	seedExec(t, database, "the ask's window, at the query's own vector", `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		values ('ask_part', 'ask/' || $1 || '#b1', 'Where is the spare key kept?', 'spare', 'spare', $2, $3::vector, now(), array['b1'])
-	`, fileAsk, embedder.Identity(), embed.Literal(queryVector()))
+	`, fileAsk, embedder.Identity(), embed.Literal(sqltest.QueryVector()))
 	caller := newBrokerCaller(t)
 	const sessionToken = "a-token-the-broker-proved-for-the-conversations-session"
 	answer := liveNamedToken(caller.jkt)
@@ -775,7 +777,7 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{projectAccessWord: queryVector()}}
+	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{projectAccessWord: sqltest.QueryVector()}}
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
 	side := createInteractionIssue(t, handler, "SIDE", "Side notes", "Notes on the side.")
@@ -783,8 +785,8 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	answerSearchAsk(t, handler, shared, map[string]any{"text": "In the north shed."})
 	reserved := createSearchAsk(t, handler, side.Key, "When was the "+projectAccessWord+" moved?", "Spring", "Autumn")
 	answerSearchAsk(t, handler, reserved, map[string]any{"text": "In the spring."})
-	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+shared, angledVector(0.9, 2))
-	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+reserved, angledVector(0.9, 3))
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+shared, sqltest.AngledVector(0.9, 2))
+	embedWindowsAs(t, database, embedder, "ask_part", "ask/"+reserved, sqltest.AngledVector(0.9, 3))
 	processAllPending(t, database, embedder)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -884,14 +886,14 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 	if err != nil {
 		t.Fatalf("resolve what bob may read: %v", err)
 	}
-	parameters := searchParameters{text: "nonmatchingprojectword", limit: searchMaxLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
-	arguments := presentMeaningArguments(t, ctx, held.database, parameters, queryVector(), held.served.deps.Embedder.Identity())
+	parameters := searchroutes.SearchParameters{Text: "nonmatchingprojectword", Limit: searchroutes.SearchMaxLimit, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}
+	arguments := presentMeaningArguments(t, ctx, held.database, parameters, sqltest.QueryVector(), held.served.deps.Embedder.Identity())
 	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
 		settings := []string{"set local plan_cache_mode = " + mode}
 		seedExec(t, held.database, "label VAULT's crowd", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id like 'VAULT-9%'`)
-		labelled := readStatementAnswer(t, ctx, held.database, searchKinds(0).statements().meaningEvery, arguments, settings)
+		labelled := readStatementAnswer(t, ctx, held.database, searchroutes.SearchKinds(0).Statements().MeaningEvery, arguments, settings)
 		seedExec(t, held.database, "unlabel VAULT's crowd", `update embeddings set project_key = null where kind = 'issue' and id like 'VAULT-9%'`)
-		unlabelled := readStatementAnswer(t, ctx, held.database, searchKinds(0).statements().meaningEvery, arguments, settings)
+		unlabelled := readStatementAnswer(t, ctx, held.database, searchroutes.SearchKinds(0).Statements().MeaningEvery, arguments, settings)
 		if !slices.Contains(labelled.items, "issue/OPEN-1") {
 			t.Fatalf("%s: bob reads %v with VAULT's crowd labelled, want issue/OPEN-1 among them, which the comparison needs", mode, labelled.items)
 		}

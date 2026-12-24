@@ -13,12 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 const documentSearchIndex = "document_search_vector"
@@ -35,7 +36,7 @@ type documentSearchStatement struct {
 	oracle          string
 	arguments       []any
 	oracleArguments []any
-	present         *searchParameters
+	present         *searchroutes.SearchParameters
 	sorted          bool
 	holds           []string
 	lacks           []string
@@ -49,14 +50,14 @@ func (s documentSearchStatement) oracleArgs() []any {
 }
 
 func documentSearchSeen() []any {
-	return appendSearchOrigins(context.Background(),
-		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}, false)
+	return searchroutes.AppendSearchOrigins(context.Background(),
+		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(sqltest.EveryProjectViewer)}, false)
 }
 
 type documentSearchFixture struct {
 	handler  http.Handler
 	database *store.Store
-	embedder *fakeEmbedder
+	embedder *sqltest.FakeEmbedder
 	project  string
 	issueKey string
 	spec     string
@@ -74,9 +75,9 @@ const (
 
 func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	t.Helper()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{
-		issueEmbeddingText(documentSearchTitle, documentSearchSpec): angledVector(0.9, 2),
-		documentSearchNotesNew: angledVector(0.8, 3),
+	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
+		issueEmbeddingText(documentSearchTitle, documentSearchSpec): sqltest.AngledVector(0.9, 2),
+		documentSearchNotesNew: sqltest.AngledVector(0.8, 3),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "DOCS", documentSearchTitle, documentSearchSpec)
@@ -135,19 +136,19 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	t.Helper()
 	word := documentSearchWord
 	probeLexemes := []string{word, documentSearchDocumentWord, documentSearchOldWord}
-	mainSearchArguments := []any{word, f.project, searchDefaultLimit, firstTerm(word), searchroutes.HeadlineOptions,
-		0, contracts.SearchKindDepth, searchFusionK}
-	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	mainSearchArguments := []any{word, f.project, searchroutes.SearchDefaultLimit, firstTerm(word), searchroutes.HeadlineOptions,
+		0, contracts.SearchKindDepth, searchroutes.SearchFusionK}
+	subject := searchroutes.SearchParameters{Text: word, Project: f.project, Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
 	ctx := context.Background()
-	present := searchKinds(0).statements()
+	present := searchroutes.SearchKinds(0).Statements()
 	searchArguments := presentKeywordArguments(t, ctx, f.database, subject)
-	meaningArguments := searchMeaningQueryArguments(ctx, subject, queryVector(), f.embedder.Identity())
+	meaningArguments := searchroutes.SearchMeaningQueryArguments(ctx, subject, sqltest.QueryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
 		{
 			name:            "search, keywords only",
-			statement:       present.keyword,
+			statement:       present.Keyword,
 			oracle:          mainSearchQuery,
 			arguments:       searchArguments,
 			oracleArguments: mainSearchArguments,
@@ -156,7 +157,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 		},
 		{
 			name:            "search, meaning and keywords",
-			statement:       present.meaningScoped,
+			statement:       present.MeaningScoped,
 			oracle:          mainAt4975SearchQueryMeaningScoped,
 			arguments:       presentSearchArguments(t, ctx, f.database, subject, meaningArguments),
 			oracleArguments: mainAt4975Arguments(meaningArguments, true),
@@ -192,7 +193,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 }
 
 func (f documentSearchFixture) meaningArguments() []any {
-	return []any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()}
+	return []any{embed.Literal(sqltest.QueryVector()), searchroutes.SearchMeaningFloor, f.embedder.Identity()}
 }
 
 func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
@@ -202,7 +203,7 @@ func (f documentSearchFixture) relatedArguments() (keyword, meaning []any) {
 func (f documentSearchFixture) relatedArgumentsFor(project string) (keyword, meaning []any) {
 	word := documentSearchWord
 	search := []any{"'" + word + "'", project, suggestionSearchDepth, word, searchroutes.HeadlineOptions,
-		0, contracts.SearchKindDepth, searchFusionK}
+		0, contracts.SearchKindDepth, searchroutes.SearchFusionK}
 	lexemes, weights := []string{word}, []float64{2.5}
 	return slices.Concat(search, []any{lexemes, weights}),
 		slices.Concat(search, f.meaningArguments(), []any{lexemes, weights})
@@ -372,7 +373,7 @@ func readsRelation(node documentSearchPlanNode, relation string) bool {
 func documentSearchRows(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) []string {
 	t.Helper()
 	read := []string{}
-	runSearchStatement(t, ctx, database, statement, arguments, settings, func(row pgx.CollectableRow) error {
+	sqltest.RunSearchStatement(t, ctx, database, statement, arguments, settings, func(row pgx.CollectableRow) error {
 		values, err := row.Values()
 		if err != nil {
 			return err
@@ -381,36 +382,4 @@ func documentSearchRows(t *testing.T, ctx context.Context, database *store.Store
 		return nil
 	})
 	return read
-}
-
-func runSearchStatement(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
-	t.Helper()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the statement's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	runSearchStatementIn(t, ctx, tx, statement, arguments, settings, read)
-}
-
-func runSearchStatementIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
-	t.Helper()
-	for _, setting := range settings {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			t.Fatalf("%s: %v", setting, err)
-		}
-	}
-	rows, err := tx.Query(ctx, statement, arguments...)
-	if err != nil {
-		t.Fatalf("run the statement: %v", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := read(rows); err != nil {
-			t.Fatalf("read a row: %v", err)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the statement's rows: %v", err)
-	}
 }

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"text/tabwriter"
 
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -57,7 +59,7 @@ func TestAPhraseSearchAtACutFindsOnlyTheVersionsThenThatHoldThePhrase(t *testing
 	w.edit(t, "/api/v1/comments/"+replaced, "A lantern in the shed, and a copper whistle by it.")
 	later := w.comment(t, "The lantern and the copper whistle are in the loft.")
 	cut := w.cut(t)
-	awaitDatabasePast(t, w.database, cut.Time())
+	sqltest.AwaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+later, "The copper lantern whistle is in the loft.")
 	added := w.comment(t, "Another copper lantern whistle arrives.")
 	w.settle(t)
@@ -83,7 +85,7 @@ func TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt(t *testing.T) {
 	gained := w.comment(t, "The lantern in the barn.")
 	dropped := w.comment(t, "The lantern near the harbor.")
 	cut := w.cut(t)
-	awaitDatabasePast(t, w.database, cut.Time())
+	sqltest.AwaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+gained, "The lantern in the barn by the harbor.")
 	w.edit(t, "/api/v1/comments/"+dropped, "The lantern near the barn.")
 	w.settle(t)
@@ -108,7 +110,7 @@ func TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord(t *te
 	lost := w.comment(t, "The harbor at noon.")
 	gained := w.comment(t, "The dunes at noon.")
 	cut := w.cut(t)
-	awaitDatabasePast(t, w.database, cut.Time())
+	sqltest.AwaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+lost, "The quay at noon.")
 	w.edit(t, "/api/v1/comments/"+gained, "The harbor dunes at noon.")
 	w.settle(t)
@@ -202,7 +204,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		posts, holds[id], needles[id] = append(posts, id), holding, holding == phraseBoundTogether
 	}
 	cut := w.cut(t)
-	awaitDatabasePast(t, w.database, cut.Time())
+	sqltest.AwaitDatabasePast(t, w.database, cut.Time())
 	for range phraseBoundEditsAfter {
 		for _, id := range posts {
 			w.edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holds[id]))
@@ -216,15 +218,15 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
 	target := "/api/v1/search/results?" + keywords(phrase).Encode()
-	atTheCut, err := asof.Bind(searchAsOfQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
+	atTheCut, err := asof.Bind(searchroutes.SearchAsOfQuery(store.TextVersions{Cut: cut.Time()}, true, searchroutes.SearchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}
-	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
+	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchroutes.SearchKinds(0).Statements().Keyword, needles)
 	then := phraseKeywordStatement(t, statements, w.handler, withAsOf(t, target, cut), cut.String(), atTheCut, needles)
 	present := explaintest.Statement{
-		SQL:  searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam),
-		Args: sent.Args[:searchSeenParam+3],
+		SQL:  searchroutes.SearchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchroutes.SearchFusedSQL, "", searchroutes.SearchSeenParam),
+		Args: sent.Args[:searchroutes.SearchSeenParam+3],
 	}
 
 	presentLegs, _ := phraseLegBlocks(t, w.database, present)
@@ -249,7 +251,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	fmt.Fprintf(writer, "the legs, less the %s\t%.0f\t%.0f (%.2f times)\n", phraseLegDocumentAfter, presentSum, cutSum, ratio)
 	_ = writer.Flush()
 	t.Logf("shared buffers hit and read by each keyword leg of the search for %s, at the present and at the cut %s:\n%s", phrase, cut, table.String())
-	t.Logf("text_matched at the cut:\n%s", phrasePlanSubtree(cutPlan, slices.IndexFunc(cutPlan.nodes, func(node explaintest.Node) bool {
+	t.Logf("text_matched at the cut:\n%s", phrasePlanSubtree(cutPlan, slices.IndexFunc(cutPlan.Nodes, func(node explaintest.Node) bool {
 		return node.SubplanName == "CTE text_matched"
 	})))
 	if presentSum == 0 {
@@ -309,19 +311,19 @@ const (
 
 var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
 
-func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
+func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, sqltest.SearchPlanTree) {
 	t.Helper()
 	const warmups, countedRuns = 1, 8
-	plan, _ := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
-	tree := newSearchPlanTree(t, plan)
+	plan, _ := sqltest.ExplainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
+	tree := sqltest.NewSearchPlanTree(t, plan)
 	union := -1
-	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {
+	if cte := slices.IndexFunc(tree.Nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {
 		for queue := []int{cte}; len(queue) > 0; queue = queue[1:] {
-			if tree.nodes[queue[0]].Type == "Append" {
+			if tree.Nodes[queue[0]].Type == "Append" {
 				union = queue[0]
 				break
 			}
-			queue = append(queue, tree.children[queue[0]]...)
+			queue = append(queue, tree.Children[queue[0]]...)
 		}
 	}
 	if union < 0 {
@@ -329,14 +331,14 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 	}
 	legs := map[string]float64{}
 	issues := 0
-	for _, leg := range tree.children[union] {
-		if tree.nodes[leg].SubplanName != "" {
+	for _, leg := range tree.Children[union] {
+		if tree.Nodes[leg].SubplanName != "" {
 			continue
 		}
-		subtree := explaintest.Subtree(tree.nodes, leg)
+		subtree := explaintest.Subtree(tree.Nodes, leg)
 		name := phraseLegBelow
 		for _, at := range subtree {
-			if kind, _, ok := searchSplitLiterals(tree.nodes[at].Output); ok {
+			if kind, _, ok := searchSplitLiterals(tree.Nodes[at].Output); ok {
 				name = kind
 				break
 			}
@@ -346,25 +348,25 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 			if issues++; issues == 2 {
 				name = phraseLegIssueNamed
 			}
-		case name == "document" && slices.ContainsFunc(subtree, func(at int) bool { return tree.nodes[at].Relation == "artifact_versions" }):
+		case name == "document" && slices.ContainsFunc(subtree, func(at int) bool { return tree.Nodes[at].Relation == "artifact_versions" }):
 			name = phraseLegDocumentAfter
 		}
 		if _, twice := legs[name]; twice {
 			t.Fatalf("the keyword statement's plan holds the %s leg twice:\n%s", name, explaintest.Outline(t, plan))
 		}
-		legs[name] = tree.nodes[leg].SharedHitBlocks + tree.nodes[leg].SharedReadBlocks
+		legs[name] = tree.Nodes[leg].SharedHitBlocks + tree.Nodes[leg].SharedReadBlocks
 	}
 	return legs, tree
 }
 
-func phrasePlanSubtree(tree searchPlanTree, root int) string {
+func phrasePlanSubtree(tree sqltest.SearchPlanTree, root int) string {
 	if root < 0 {
 		return "(no such node)"
 	}
 	depths := map[int]int{root: 0}
 	var lines strings.Builder
-	for _, at := range explaintest.Subtree(tree.nodes, root) {
-		node := tree.nodes[at]
+	for _, at := range explaintest.Subtree(tree.Nodes, root) {
+		node := tree.Nodes[at]
 		if at != root {
 			depths[at] = depths[node.Parent] + 1
 		}

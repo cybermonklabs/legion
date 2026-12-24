@@ -1,8 +1,9 @@
-package api
+package sqltest
 
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ var asOfCorpusDerived = []string{
 	"issue_sessions", "asks", "comments", "messages",
 }
 
-func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int64) {
+func DeriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int64) {
 	t.Helper()
 	var filled, copied bool
 	if err := database.Pool.QueryRow(t.Context(), `select exists (select from public.events), to_regclass('corpus.events') is not null`).Scan(&filled, &copied); err != nil {
@@ -34,11 +35,23 @@ func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int
 
 func asOfCorpusDerivation(t *testing.T) string {
 	t.Helper()
-	statements, err := os.ReadFile("testdata/asof_corpus_derive.test.sql")
+	statements, err := os.ReadFile(filepath.Join(apiFixtureDir(t), "testdata", "asof_corpus_derive.test.sql"))
 	if err != nil {
 		t.Fatalf("read the derivation: %v", err)
 	}
 	return string(statements)
+}
+
+func apiFixtureDir(t testing.TB) string {
+	t.Helper()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("read the test working directory: %v", err)
+	}
+	if filepath.Base(cwd) == "search" {
+		return filepath.Dir(cwd)
+	}
+	return cwd
 }
 
 func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string) {

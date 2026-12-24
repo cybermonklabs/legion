@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -111,7 +112,7 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 	t.Helper()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
-		embedder.vectors[text] = queryVector()
+		embedder.Vectors[text] = sqltest.QueryVector()
 	}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t), clock: clocktest.Held()})
 	_, _, host, hostArtifact := crossProjectAsker(t, handler, database, embedder, asking)

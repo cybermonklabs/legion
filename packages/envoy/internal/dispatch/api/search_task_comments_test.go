@@ -120,7 +120,7 @@ func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rows.Close()
-		return searchroutes.ScanRows(rows, "zqorigin", searchDefaultLimit, 0, true)
+		return searchroutes.ScanRows(rows, "zqorigin", searchroutes.SearchDefaultLimit, 0, true)
 	}
 	intact, err := scan(searchtest.RowShape)
 	if err != nil || len(intact.Results) != 1 || !slices.Equal(intact.Results[0].SnippetTreeTaskComments, []int{0}) {

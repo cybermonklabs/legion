@@ -15,7 +15,9 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -125,7 +127,7 @@ func TestAnUnchangedHolderKeepsItsTime(t *testing.T) {
 	if len(first.Holders) != 1 || first.Holders[0].RecordedAt.IsZero() {
 		t.Fatalf("the first publish answered %#v, want tester ses-a with its time", first)
 	}
-	awaitDatabasePast(t, database, first.Holders[0].RecordedAt)
+	sqltest.AwaitDatabasePast(t, database, first.Holders[0].RecordedAt)
 	again := publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "tester", Session: "ses-a"}})
 	if len(again.Holders) != 1 || !again.Holders[0].RecordedAt.Equal(first.Holders[0].RecordedAt) {
 		t.Fatalf("the second publish answered %#v, want the time %s of the first", again, first.Holders[0].RecordedAt)
@@ -259,7 +261,7 @@ func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 	if len(first.Holders) != 1 {
 		t.Fatalf("the first publish answered %#v, want ses-x as tester", first)
 	}
-	awaitDatabasePast(t, database, first.Holders[0].RecordedAt)
+	sqltest.AwaitDatabasePast(t, database, first.Holders[0].RecordedAt)
 	moved := publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "reviewer", Session: "ses-x"}})
 	if len(moved.Holders) != 1 || moved.Holders[0].Role != "reviewer" {
 		t.Fatalf("the move answered %#v, want ses-x as reviewer", moved)
@@ -308,7 +310,7 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 		t.Fatalf("the daemon's publication of %v stored no pair", holders)
 	}
 	requireNoRoleHolderMark(t, database, "ACME")
-	awaitDatabasePast(t, database, stored[0].RecordedAt)
+	sqltest.AwaitDatabasePast(t, database, stored[0].RecordedAt)
 	unchanged := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 		"holders": holders, "actor": daemonSessionOf("ACME"),
 	})
@@ -407,7 +409,7 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	if len(first) == 0 {
 		t.Fatalf("the shared token's publication of %v stored no pair", set)
 	}
-	awaitDatabasePast(t, rig.database, first[0].RecordedAt)
+	sqltest.AwaitDatabasePast(t, rig.database, first[0].RecordedAt)
 	rig.publishRoles(t, issue, set...)
 	kept := readStoredRoleHolders(t, rig.database, issue)
 	if !sameStoredRoleHolders(kept, first) {

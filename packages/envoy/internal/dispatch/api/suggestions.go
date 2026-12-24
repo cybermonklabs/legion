@@ -563,7 +563,7 @@ func (s *server) relatedMeaningSearch(
 		}
 	}
 	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded, trees,
-		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
+		embed.Literal(vector), searchroutes.SearchMeaningFloor, s.deps.Embedder.Identity())
 }
 
 func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
@@ -594,14 +594,14 @@ func (s *server) relatedSearch(
 		lexemes[index], weights[index] = term.Lexeme, term.IDF
 	}
 	args := []any{picked.TSQuery, project, suggestionSearchDepth, snippetTerm, searchroutes.HeadlineOptions,
-		0, contracts.SearchKindDepth, searchFusionK}
+		0, contracts.SearchKindDepth, searchroutes.SearchFusionK}
 	args = append(append(args, meaning...), lexemes, weights)
 	query := statement.plain
 	if len(excluded) > 0 {
 		query, args = statement.excluding, append(args, excluded)
 	}
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-	args = appendSearchOrigins(ctx, args, false)
+	args = searchroutes.AppendSearchOrigins(ctx, args, false)
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err

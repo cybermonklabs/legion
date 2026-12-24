@@ -11,9 +11,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 // The filter keeps the answerer, people and agent sessions, and leaves out every other caller,
@@ -40,7 +41,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	t.Parallel()
 	const question = "when is the lighthouse lit?"
 	answerer := &scriptedAnswerer{searches: map[string][]string{question: {"lighthouse keeper"}}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, answerer: answerer})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &sqltest.FakeEmbedder{}, answerer: answerer})
 	createInteractionIssue(t, handler, "CALLERS", "Lighthouse keeper roster", "The keeper lights the lamp at dusk.")
 	awaitBackgroundWrites(t, served)
 	personal := personalTokenHolding(t, database)
@@ -93,9 +94,9 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	askAs(t, handler, "/api/v1/going/requests", "alice", "Go-http-client/1.1", map[string]any{"words": question, "project": "CALLERS"})
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
-	if _, err := served.runSearch(withHeldViewer(context.Background(), everyProjectViewer), searchorigin.ForAnswerRun(asking), searchParameters{
-		text: "lighthouse keeper", project: "CALLERS", limit: searchDefaultLimit, keywordsOnly: true, who: model.Actor{Kind: "user", ID: "alice"},
-		viewer: everyProjectViewer,
+	if _, err := served.runSearch(withHeldViewer(context.Background(), sqltest.EveryProjectViewer), searchorigin.ForAnswerRun(asking), searchroutes.SearchParameters{
+		Text: "lighthouse keeper", Project: "CALLERS", Limit: searchroutes.SearchDefaultLimit, KeywordsOnly: true, Who: model.Actor{Kind: "user", ID: "alice"},
+		Viewer: sqltest.EveryProjectViewer,
 	}); err != nil {
 		t.Fatalf("the answerer's keyword-only search: %v", err)
 	}

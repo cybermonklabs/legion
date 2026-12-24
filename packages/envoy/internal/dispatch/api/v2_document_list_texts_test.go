@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -20,7 +21,7 @@ type listedInclude struct {
 // If this test fails because it is brittle, delete it.
 func TestAListOfDocumentsAnswersEachRowAsItsOwnReadDoes(t *testing.T) {
 	t.Parallel()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
+	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}
 	writer, database, deps := newTestServer(t, testServerOptions{embedder: embedder, settle: time.Hour})
 	issue := createInteractionIssue(t, writer, "LIST", "Listed documents", "# Spec\n\nThe documents a list reads.\n")
 	plan := createIssueDocument(t, writer, issue.Key, "plan.md",

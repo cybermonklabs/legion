@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 )
 
 type askChangedAfterTheCut struct {
@@ -33,12 +34,12 @@ func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.
 	for index, ask := range asks {
 		later = append(later, ask.later)
 		all = append(all, ask.id)
-		embedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+ask.id, angledVector(0.9-0.02*float64(index), index+2))
-		w.embedder.vectors[ask.question] = queryVector()
-		w.embedder.vectors[ask.later] = queryVector()
+		embedWindowsAs(t, w.database, w.embedder, "ask_part", "ask/"+ask.id, sqltest.AngledVector(0.9-0.02*float64(index), index+2))
+		w.embedder.Vectors[ask.question] = sqltest.QueryVector()
+		w.embedder.Vectors[ask.later] = sqltest.QueryVector()
 	}
 	processAllPending(t, w.database, w.embedder)
-	before := searchAnswer{SearchResponse: w.searchNow(t, meaning(searchAtCutQuery))}
+	before := searchAnswer{SearchResponse: w.searchNow(t, meaning(sqltest.SearchAtCutQuery))}
 	if before.Degraded != "" {
 		t.Fatalf("the meaning search before the cut is degraded (%s): its meaning arms did not run", before.Degraded)
 	}
@@ -48,7 +49,7 @@ func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.
 		}
 	}
 	cut := w.cut(t)
-	awaitDatabasePast(t, w.database, cut.Time())
+	sqltest.AwaitDatabasePast(t, w.database, cut.Time())
 
 	answerSearchAsk(t, w.handler, asks[0].id, map[string]any{"text": "Restore it after the theodolite."})
 	chosen := answerSearchAsk(t, w.handler, asks[1].id, map[string]any{"selected": []string{"Harrison"}, "text": "Harrison, packed in oilcloth."})
@@ -120,8 +121,8 @@ func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.
 		})
 	}
 	t.Run("meaning-only search", func(t *testing.T) {
-		why := "the meaning search at the cut for " + searchAtCutQuery
-		at := atTheCut(t, meaning(searchAtCutQuery), true, why)
+		why := "the meaning search at the cut for " + sqltest.SearchAtCutQuery
+		at := atTheCut(t, meaning(sqltest.SearchAtCutQuery), true, why)
 		if at.hit("ask", asks[2].id) == nil {
 			t.Errorf("%s misses ask %s, whose text the resolution left alone and whose windows were embedded before the cut: %+v",
 				why, asks[2].name, at.Results)

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -857,8 +858,8 @@ func hasDocumentHit(response displaymodel.SearchResponse, id string) bool {
 
 func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
-	database.TextVersionsReachMargin = asOfReachMargin
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &sqltest.FakeEmbedder{}})
+	database.TextVersionsReachMargin = sqltest.AsOfReachMargin
 	issue := createInteractionIssue(t, handler, "DELS", "Searches of a deleted document", "The spec.\n")
 	document := uploadSearchDocument(t, handler, issue.Key, "field-notes.md",
 		"# Field notes\n\nThe "+deletedSearchWord+" counted the burrows.\n")
@@ -867,7 +868,7 @@ func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 		t.Helper()
 		settleServed(t, served)
 		cut := databaseCut(t, database)
-		fillTextVersionsPast(t, database, cut)
+		sqltest.FillTextVersionsPast(t, database, cut)
 		answer := searchResponse(t, handler, url.Values{"q": {deletedSearchWord}, "kind": kinds, asOfParameter: {cut.String()}}.Encode())
 		if answer.Degraded != "" {
 			t.Fatalf("%s the search of %v at the cut %s answered degraded %q", when, kinds, cut, answer.Degraded)

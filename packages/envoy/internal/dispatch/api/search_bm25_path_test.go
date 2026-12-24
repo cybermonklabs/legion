@@ -9,6 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -33,8 +36,8 @@ func pathWorld(t *testing.T) *store.Store {
 	return database
 }
 
-func pathSearch(project string, projects ...string) searchParameters {
-	return searchParameters{text: "sextant", project: project, projects: projects, viewer: model.Viewer{All: true}}
+func pathSearch(project string, projects ...string) searchroutes.SearchParameters {
+	return searchroutes.SearchParameters{Text: "sextant", Project: project, Projects: projects, Viewer: model.Viewer{All: true}}
 }
 
 func projectShares(t *testing.T, database *store.Store) map[string]float64 {
@@ -63,15 +66,15 @@ func TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes(t *t
 	}
 	for _, row := range []struct {
 		name       string
-		parameters searchParameters
-		want       searchBM25Path
+		parameters searchroutes.SearchParameters
+		want       searchroutes.SearchBM25Path
 	}{
-		{"every project", pathSearch(""), searchBM25Wide},
-		{"BIG", pathSearch("BIG"), searchBM25Wide},
-		{"MID", pathSearch("MID"), searchBM25Wide},
-		{"SMALL", pathSearch("SMALL"), searchBM25Narrow},
-		{"SMALL and BIG", pathSearch("", "SMALL", "BIG"), searchBM25Wide},
-		{"SMALL and a project with no items", pathSearch("", "SMALL", "NONE"), searchBM25Narrow},
+		{"every project", pathSearch(""), searchroutes.SearchBM25Wide},
+		{"BIG", pathSearch("BIG"), searchroutes.SearchBM25Wide},
+		{"MID", pathSearch("MID"), searchroutes.SearchBM25Wide},
+		{"SMALL", pathSearch("SMALL"), searchroutes.SearchBM25Narrow},
+		{"SMALL and BIG", pathSearch("", "SMALL", "BIG"), searchroutes.SearchBM25Wide},
+		{"SMALL and a project with no items", pathSearch("", "SMALL", "NONE"), searchroutes.SearchBM25Narrow},
 	} {
 		if got := searchPathOf(t, database, row.parameters); got != row.want {
 			t.Errorf("a search of %s reads on path %s, want %s (shares %v)", row.name, got, row.want, shares)
@@ -86,11 +89,11 @@ func TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics(t *testing.
 	if shares := projectShares(t, database); shares["BIG"] != 0 {
 		t.Fatalf("the fixture's shares are %v before any ANALYZE, want none: autovacuum analyzed search_items", shares)
 	}
-	if got := searchPathOf(t, database, pathSearch("BIG")); got != searchBM25Narrow {
-		t.Errorf("with no statistics a search of BIG reads on path %d, want narrow (%d)", got, searchBM25Narrow)
+	if got := searchPathOf(t, database, pathSearch("BIG")); got != searchroutes.SearchBM25Narrow {
+		t.Errorf("with no statistics a search of BIG reads on path %d, want narrow (%d)", got, searchroutes.SearchBM25Narrow)
 	}
-	if got := searchPathOf(t, database, pathSearch("")); got != searchBM25Wide {
-		t.Errorf("with no statistics a search of every project reads on path %d, want wide (%d)", got, searchBM25Wide)
+	if got := searchPathOf(t, database, pathSearch("")); got != searchroutes.SearchBM25Wide {
+		t.Errorf("with no statistics a search of every project reads on path %d, want wide (%d)", got, searchroutes.SearchBM25Wide)
 	}
 }
 
@@ -110,31 +113,31 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 	restricted := model.Viewer{Person: "bob@example.com", Restricted: true, Sees: []string{"SMALL"}}
 	seesBig := model.Viewer{Person: "bob@example.com", Restricted: true, Sees: []string{"BIG"}}
 	issues, _ := parseSearchKinds([]string{"issue"})
-	with := func(parameters searchParameters, change func(*searchParameters)) searchParameters {
+	with := func(parameters searchroutes.SearchParameters, change func(*searchroutes.SearchParameters)) searchroutes.SearchParameters {
 		change(&parameters)
 		return parameters
 	}
 	for _, row := range []struct {
 		name       string
-		parameters searchParameters
-		want       searchBM25Path
+		parameters searchroutes.SearchParameters
+		want       searchroutes.SearchBM25Path
 	}{
-		{"every project", pathSearch(""), searchBM25Wide},
-		{"every project, for a full member", with(pathSearch(""), func(p *searchParameters) { p.viewer = full }), searchBM25Wide},
-		{"every project, of issues alone", with(pathSearch(""), func(p *searchParameters) { p.kinds = issues }), searchBM25Wide},
-		{"BIG", pathSearch("BIG"), searchBM25Wide},
-		{"BIG, for a restricted member who sees it", with(pathSearch("BIG"), func(p *searchParameters) { p.viewer = seesBig }), searchBM25Wide},
-		{"every project, by an author", with(pathSearch(""), func(p *searchParameters) { p.author = "alice" }), searchBM25Narrow},
-		{"every project, of an issue status", with(pathSearch(""), func(p *searchParameters) { p.status = "triage" }), searchBM25Narrow},
-		{"every project, since a time", with(pathSearch(""), func(p *searchParameters) { p.since = &since }), searchBM25Narrow},
-		{"every project, until a time", with(pathSearch(""), func(p *searchParameters) { p.until = &until }), searchBM25Narrow},
-		{"every project, a query with a condition", with(pathSearch(""), func(p *searchParameters) { p.text = "sextant -orrery" }), searchBM25Narrow},
-		{"every project, for a restricted member", with(pathSearch(""), func(p *searchParameters) { p.viewer = restricted }), searchBM25Narrow},
-		{"BIG, by an author", with(pathSearch("BIG"), func(p *searchParameters) { p.author = "alice" }), searchBM25Narrow},
-		{"BIG, a query with a condition", with(pathSearch("BIG"), func(p *searchParameters) { p.text = `"sextant calibration"` }), searchBM25Narrow},
-		{"BIG, for a restricted member who sees only SMALL", with(pathSearch("BIG"), func(p *searchParameters) { p.viewer = restricted }), searchBM25Narrow},
-		{"BIG and MID, for a restricted member who sees only SMALL", with(pathSearch("", "BIG", "MID"), func(p *searchParameters) { p.viewer = restricted }), searchBM25Narrow},
-		{"BIG and SMALL, for a restricted member who sees only BIG", with(pathSearch("", "BIG", "SMALL"), func(p *searchParameters) { p.viewer = seesBig }), searchBM25Wide},
+		{"every project", pathSearch(""), searchroutes.SearchBM25Wide},
+		{"every project, for a full member", with(pathSearch(""), func(p *searchroutes.SearchParameters) { p.Viewer = full }), searchroutes.SearchBM25Wide},
+		{"every project, of issues alone", with(pathSearch(""), func(p *searchroutes.SearchParameters) { p.Kinds = issues }), searchroutes.SearchBM25Wide},
+		{"BIG", pathSearch("BIG"), searchroutes.SearchBM25Wide},
+		{"BIG, for a restricted member who sees it", with(pathSearch("BIG"), func(p *searchroutes.SearchParameters) { p.Viewer = seesBig }), searchroutes.SearchBM25Wide},
+		{"every project, by an author", with(pathSearch(""), func(p *searchroutes.SearchParameters) { p.Author = "alice" }), searchroutes.SearchBM25Narrow},
+		{"every project, of an issue status", with(pathSearch(""), func(p *searchroutes.SearchParameters) { p.Status = "triage" }), searchroutes.SearchBM25Narrow},
+		{"every project, since a time", with(pathSearch(""), func(p *searchroutes.SearchParameters) { p.Since = &since }), searchroutes.SearchBM25Narrow},
+		{"every project, until a time", with(pathSearch(""), func(p *searchroutes.SearchParameters) { p.Until = &until }), searchroutes.SearchBM25Narrow},
+		{"every project, a query with a condition", with(pathSearch(""), func(p *searchroutes.SearchParameters) { p.Text = "sextant -orrery" }), searchroutes.SearchBM25Narrow},
+		{"every project, for a restricted member", with(pathSearch(""), func(p *searchroutes.SearchParameters) { p.Viewer = restricted }), searchroutes.SearchBM25Narrow},
+		{"BIG, by an author", with(pathSearch("BIG"), func(p *searchroutes.SearchParameters) { p.Author = "alice" }), searchroutes.SearchBM25Narrow},
+		{"BIG, a query with a condition", with(pathSearch("BIG"), func(p *searchroutes.SearchParameters) { p.Text = `"sextant calibration"` }), searchroutes.SearchBM25Narrow},
+		{"BIG, for a restricted member who sees only SMALL", with(pathSearch("BIG"), func(p *searchroutes.SearchParameters) { p.Viewer = restricted }), searchroutes.SearchBM25Narrow},
+		{"BIG and MID, for a restricted member who sees only SMALL", with(pathSearch("", "BIG", "MID"), func(p *searchroutes.SearchParameters) { p.Viewer = restricted }), searchroutes.SearchBM25Narrow},
+		{"BIG and SMALL, for a restricted member who sees only BIG", with(pathSearch("", "BIG", "SMALL"), func(p *searchroutes.SearchParameters) { p.Viewer = seesBig }), searchroutes.SearchBM25Wide},
 	} {
 		if got := searchPathOf(t, database, row.parameters); got != row.want {
 			t.Errorf("a search of %s reads on path %d, want %d (shares %v)", row.name, got, row.want, shares)
@@ -163,10 +166,10 @@ func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 			if len(named) > 1 {
 				parameters = pathSearch("", named...)
 			}
-			parameters.viewer = viewer
-			readable := parameters.readableProjects()
+			parameters.Viewer = viewer
+			readable := parameters.ReadableProjects()
 			for _, project := range readable {
-				if !viewerReads(viewer, project) || !slices.Contains(named, project) {
+				if !access.ViewerReads(viewer, project) || !slices.Contains(named, project) {
 					t.Errorf("%s searching %v: readableProjects holds %q, which it may not read or did not name", viewerName, named, project)
 				}
 			}
@@ -175,16 +178,16 @@ func TestTheBM25ReadAndItsPathReadTheSameReadableProjects(t *testing.T) {
 				if len(want) == 0 {
 					want = named
 				}
-				if bound := parameters.projectArgument().([]string); !slices.Equal(bound, want) {
+				if bound := parameters.ProjectArgument().([]string); !slices.Equal(bound, want) {
 					t.Errorf("%s searching %v: the read binds %v, want %v (its readable projects %v)", viewerName, named, bound, want, readable)
 				}
 			}
-			share, want := 0.0, searchBM25Narrow
+			share, want := 0.0, searchroutes.SearchBM25Narrow
 			for _, project := range readable {
 				share += shares[project]
 			}
 			if share >= searchBM25WideShare {
-				want = searchBM25Wide
+				want = searchroutes.SearchBM25Wide
 			}
 			if got := searchPathOf(t, database, parameters); got != want {
 				t.Errorf("%s searching %v, of which it reads %v (share %v), reads on path %s, want %s", viewerName, named, readable, share, got, want)
@@ -200,17 +203,17 @@ func TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), "analyze search_items"); err != nil {
 		t.Fatal(err)
 	}
-	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == searchBM25Index })
+	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == searchroutes.SearchBM25Index })
 	if at < 0 {
-		t.Fatalf("store.SearchIndexes holds no %s", searchBM25Index)
+		t.Fatalf("store.SearchIndexes holds no %s", searchroutes.SearchBM25Index)
 	}
-	for _, parameters := range []searchParameters{pathSearch(""), pathSearch("BIG")} {
-		if got := searchPathOf(t, database, parameters); got != searchBM25Wide {
-			t.Fatalf("control: with %s built a search of %q reads on path %d, want wide (%d)", searchBM25Index, parameters.project, got, searchBM25Wide)
+	for _, parameters := range []searchroutes.SearchParameters{pathSearch(""), pathSearch("BIG")} {
+		if got := searchPathOf(t, database, parameters); got != searchroutes.SearchBM25Wide {
+			t.Fatalf("control: with %s built a search of %q reads on path %d, want wide (%d)", searchroutes.SearchBM25Index, parameters.Project, got, searchroutes.SearchBM25Wide)
 		}
-		parameters.missingIndexes = store.SearchIndexSet(1) << at
-		if got := searchPathOf(t, database, parameters); got != searchBM25Narrow {
-			t.Errorf("with %s missing a search of %q reads on path %d, want narrow (%d)", searchBM25Index, parameters.project, got, searchBM25Narrow)
+		parameters.MissingIndexes = store.SearchIndexSet(1) << at
+		if got := searchPathOf(t, database, parameters); got != searchroutes.SearchBM25Narrow {
+			t.Errorf("with %s missing a search of %q reads on path %d, want narrow (%d)", searchroutes.SearchBM25Index, parameters.Project, got, searchroutes.SearchBM25Narrow)
 		}
 	}
 }
@@ -240,27 +243,27 @@ func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	if err := tx.QueryRow(ctx, "select current_schema()").Scan(&current); err != nil || current != "path_shadow" {
 		t.Fatalf("current_schema() is %q (%v), want path_shadow, which holds no search_items", current, err)
 	}
-	path, err := searchBM25PathFor(ctx, tx, pathSearch("BIG"), searchEngine{ranked: "sextant"})
+	path, err := searchBM25PathFor(ctx, tx, pathSearch("BIG"), searchroutes.SearchEngine{Ranked: "sextant"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path != searchBM25Wide {
-		t.Errorf("with path_shadow first on search_path a search of BIG reads on path %d, want wide (%d): its share was read in another schema", path, searchBM25Wide)
+	if path != searchroutes.SearchBM25Wide {
+		t.Errorf("with path_shadow first on search_path a search of BIG reads on path %d, want wide (%d): its share was read in another schema", path, searchroutes.SearchBM25Wide)
 	}
 }
 
 func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "WIDEMISS")
-	dropSearchIndex(t, w.database, searchBM25KindIndex("comment"))
+	dropSearchIndex(t, w.database, searchroutes.SearchBM25KindIndex("comment"))
 	ctx := context.Background()
 	missing, err := w.database.MissingSearchIndexes(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	comments, _ := parseSearchKinds([]string{"comment"})
-	parameters := searchParameters{text: "orrery", kinds: comments, limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
+	parameters := searchroutes.SearchParameters{Text: "orrery", Kinds: comments, Limit: searchroutes.SearchDefaultLimit,
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer, MissingIndexes: missing}
 	drainSearchItems(t, ctx, w.database)
 	tx, err := w.database.Pool.Begin(ctx)
 	if err != nil {
@@ -269,11 +272,11 @@ func TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing(t *testing.T) {
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
 	if err != nil {
-		t.Fatalf("the read of comments with %s missing: %v", searchBM25KindIndex("comment"), err)
+		t.Fatalf("the read of comments with %s missing: %v", searchroutes.SearchBM25KindIndex("comment"), err)
 	}
 	if body, _ := bm25ReadLists(read, w.comment); !body {
 		t.Errorf("the read of comments with %s missing answered %v %v, want the comment %s in its body list",
-			searchBM25KindIndex("comment"), read.lists, read.ids, w.comment)
+			searchroutes.SearchBM25KindIndex("comment"), read.lists, read.ids, w.comment)
 	}
 }
 
@@ -282,24 +285,24 @@ func TestTheWideReadTestsEachRowsKindFirst(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "KINDFIRST")
 	ctx := context.Background()
-	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-	plan := explainBM25Read(t, ctx, w.database, "explain (format json) ", bm25ReadOn(parameters, searchBM25Wide), searchBM25Wide, parameters)
+	parameters := searchroutes.SearchParameters{Text: "orrery", Limit: searchroutes.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer}
+	plan := explainBM25Read(t, ctx, w.database, "explain (format json) ", bm25ReadOn(parameters, searchroutes.SearchBM25Wide), searchroutes.SearchBM25Wide, parameters)
 	var first []string
-	for _, read := range searchItemsReads(newSearchPlanTree(t, plan)) {
-		if read.Type != "Index Scan" || read.Index != searchBM25Index || !strings.Contains(read.OrderBy, "<@>") {
+	for _, read := range searchItemsReads(sqltest.NewSearchPlanTree(t, plan)) {
+		if read.Type != "Index Scan" || read.Index != searchroutes.SearchBM25Index || !strings.Contains(read.OrderBy, "<@>") {
 			continue
 		}
 		kind, rest, ok := strings.Cut(strings.TrimLeft(read.Filter, "("), "'::text) IS TRUE)")
 		kind, named := strings.CutPrefix(strings.TrimPrefix(kind, "s."), "kind = '")
 		if !ok || !named || strings.Contains(kind, "'") || !strings.HasPrefix(rest, " AND ") {
-			t.Errorf("a scan of %s is filtered by %q, want its kind's test, (s.kind = '...') IS TRUE, first", searchBM25Index, read.Filter)
+			t.Errorf("a scan of %s is filtered by %q, want its kind's test, (s.kind = '...') IS TRUE, first", searchroutes.SearchBM25Index, read.Filter)
 			continue
 		}
 		first = append(first, kind)
 	}
 	slices.Sort(first)
-	if want := slices.Sorted(slices.Values(searchIndexedKinds[:])); !slices.Equal(first, want) {
+	if want := slices.Sorted(slices.Values(searchroutes.SearchIndexedKinds[:])); !slices.Equal(first, want) {
 		t.Errorf("the wide read's scans of %s test the kinds %v first, want one scan of each of %v:\n%s",
-			searchBM25Index, first, want, explaintest.Outline(t, plan))
+			searchroutes.SearchBM25Index, first, want, explaintest.Outline(t, plan))
 	}
 }

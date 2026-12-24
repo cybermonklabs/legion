@@ -20,13 +20,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 const searchTaskOriginBase = "f6e969538d9747d457ad3cf40e39593b7e7e07c6"
@@ -92,7 +94,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 	}
 	counter := &statementCounter{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: counter, settle: time.Hour})
-	database.TextVersionsReachMargin = asOfReachMargin
+	database.TextVersionsReachMargin = sqltest.AsOfReachMargin
 	var records []searchTaskOriginRecord
 	seen := make(map[string]bool)
 	for index, fixture := range fixtures {
@@ -118,7 +120,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 				after := searchTaskOriginRead(t, fixture.After)
 				record.AfterSHA256 = searchTaskOriginSHA(after)
 				searchTaskOriginVersion(t, database, id, searchTaskOriginMarkdown(t, fixture.After, after))
-				fillTextVersionsPast(t, database, cut)
+				sqltest.FillTextVersionsPast(t, database, cut)
 				record.AsOf = cut.String()
 			}
 			var stored string
@@ -185,7 +187,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 					reworded, model.NewAskEditPrevious(ask), model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, model.ReferenceChanges{}, ""))
 			}
 			var authored string
-			if err := database.Pool.QueryRow(t.Context(), `select `+askSearchTextOf("k")+`,
+			if err := database.Pool.QueryRow(t.Context(), `select `+inboxsql.AskSearchTextOf("k")+`,
 				jsonb_build_object('question', k.question, 'options', k.options, 'answer', `+asks.NodeAnswerJSONOf("k")+`)::text
 				from asks k where k.id = $1`, id).Scan(&record.RawSource, &authored); err != nil {
 				t.Fatal(err)
@@ -204,7 +206,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 				awaitBackgroundWrites(t, served)
 				safeHorizon(t, served)
 				cut := databaseCut(t, database)
-				fillTextVersionsPast(t, database, cut)
+				sqltest.FillTextVersionsPast(t, database, cut)
 				record.AsOf, record.SourceUnknown = cut.String(), true
 			}
 		case "comment", "message":
@@ -221,7 +223,7 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			t.Fatalf("%s: unsupported search kind %q", fixture.Name, fixture.Kind)
 		}
 		target := "/api/v1/search/results?" + url.Values{
-			"q": {fixture.Query}, "project": {project}, "keywords_only": {"true"}, "limit": {strconv.Itoa(searchMaxLimit)},
+			"q": {fixture.Query}, "project": {project}, "keywords_only": {"true"}, "limit": {strconv.Itoa(searchroutes.SearchMaxLimit)},
 		}.Encode()
 		if record.AsOf != "" {
 			target += "&as_of=" + url.QueryEscape(record.AsOf)
@@ -397,7 +399,7 @@ func searchTaskOriginColumns(t *testing.T, database *store.Store, statement sent
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range searchScanSettings(searchKeywordScan, time.Minute) {
+	for _, setting := range searchroutes.SearchScanSettings(searchKeywordScan, time.Minute) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatal(err)
 		}

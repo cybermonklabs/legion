@@ -10,56 +10,21 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
-const (
-	searchStepIndexes         = "search_indexes"
-	searchStepKeys            = "keys"
-	searchStepNumnode         = "numnode"
-	searchStepMeaningSlot     = "meaning_slot"
-	searchStepEmbed           = "embed"
-	searchStepBM25Read        = "bm25_read"
-	searchStepStatement       = "statement"
-	searchStepKeywordFallback = "keyword_fallback"
-	searchStepPostMarks       = "post_marks"
-	searchStepAsksAtCut       = "asks_at_cut"
-	searchStepDisplay         = "display"
-)
 
-const (
-	searchOutcomeOK       = "ok"
-	searchOutcomeFailed   = "failed"
-	searchOutcomeTimedOut = "timed_out"
-	searchOutcomeCanceled = "canceled"
-)
 
-var SearchRecordStatuses = []string{searchOutcomeOK, searchOutcomeFailed, searchOutcomeTimedOut, searchOutcomeCanceled}
-
-const (
-	searchFallbackNoEmbedder     = "no_embedder"
-	searchFallbackEmbedTimeout   = "embed_timeout"
-	searchFallbackEmbedCancelled = "embed_cancelled"
-	searchFallbackEmbedFailed    = "embed_failed"
-	searchFallbackMeaningTimeout = contracts.SearchDegradedMeaningTimeout
-)
+var SearchRecordStatuses = []string{searchroutes.SearchOutcomeOK, searchroutes.SearchOutcomeFailed, searchroutes.SearchOutcomeTimedOut, searchroutes.SearchOutcomeCanceled}
 
 var SearchRecordFallbackReasons = []string{
-	searchFallbackNoEmbedder, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackMeaningTimeout,
+	searchroutes.SearchFallbackNoEmbedder, searchroutes.SearchFallbackEmbedTimeout, searchroutes.SearchFallbackEmbedCancelled, searchroutes.SearchFallbackEmbedFailed, searchroutes.SearchFallbackMeaningTimeout,
 }
-
-const searchRecordProjectKeys = 10
-
 
 const searchRecordFailuresMetric = "envoy_dispatch_search_record_failures_total"
 
@@ -77,255 +42,13 @@ const searchRecordWriteNote = "Writes nothing itself. Each search the route serv
 
 var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
 
-
-
-func searchRecordFiltersOf(parameters searchParameters) searchroutes.SearchRecordFilters {
-	filters := searchroutes.SearchRecordFilters{NumberProject: parameters.numberProject, Status: parameters.status, Author: parameters.author}
-	switch {
-	case len(parameters.projects) > 0:
-		filters.Projects = parameters.projects[:min(len(parameters.projects), searchRecordProjectKeys)]
-		filters.ProjectCount = len(parameters.projects)
-	case parameters.project != "":
-		filters.Projects, filters.ProjectCount = []string{parameters.project}, 1
-	}
-	if parameters.since != nil {
-		filters.Since = parameters.since.UTC().Format(time.RFC3339Nano)
-	}
-	if parameters.until != nil {
-		filters.Until = parameters.until.UTC().Format(time.RFC3339Nano)
-	}
-	filters.Kinds = parameters.kinds.ranked()
-	if parameters.versions != nil {
-		filters.AsOf = parameters.versions.Cut.UTC().Format(time.RFC3339Nano)
-	}
-	return filters
+func newSearchTrace() *searchroutes.SearchTrace {
+	return &searchroutes.SearchTrace{Id: uuid.NewString(), Started: time.Now(), Steps: make([]searchroutes.SearchStep, 0, 9),
+		ResultKinds: []string{}, ResultIDs: []string{}}
 }
 
-type searchTrace struct {
-	id           string
-	started      time.Time
-	origin       searchorigin.Origin
-	words        string
-	wordsCut     bool
-	filters      searchroutes.SearchRecordFilters
-	keywordsOnly bool
-	limit        int
-	offset       int
-	steps        []searchroutes.SearchStep
-	statement    searchStepClock
-	shape        string
-	fallback     string
-	embedder     string
-	textVersion  int
-	embedUS      *int64
-	resultKinds  []string
-	resultIDs    []string
-	total        *int
-	broadened    bool
-	status       string
-	totalUS      int64
-	httpStatus   *int
-}
-
-func newSearchTrace() *searchTrace {
-	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchroutes.SearchStep, 0, 9),
-		resultKinds: []string{}, resultIDs: []string{}}
-}
-
-type searchTraceKey struct{}
-
-func withSearchTrace(ctx context.Context, trace *searchTrace) context.Context {
-	return context.WithValue(ctx, searchTraceKey{}, trace)
-}
-
-func searchTraceOf(ctx context.Context) *searchTrace {
-	trace, _ := ctx.Value(searchTraceKey{}).(*searchTrace)
-	return trace
-}
-
-func (t *searchTrace) recordID() string {
-	if t == nil {
-		return ""
-	}
-	return t.id
-}
-
-func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParameters) {
-	if t == nil {
-		return
-	}
-	t.origin = origin
-	t.words, t.wordsCut = searchRecordWords(parameters.text)
-	t.filters = searchRecordFiltersOf(parameters)
-	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
-}
-
-func searchRecordWords(written string) (words string, cut bool) {
-	return text.HeadUnits16(pmdoc.LineFeeds(text.StorableReplacement(written)), contracts.SearchQueryMax)
-}
-
-type searchStepClock struct {
-	trace   *searchTrace
-	name    string
-	started time.Time
-}
-
-func (t *searchTrace) start(name string) searchStepClock {
-	return searchStepClock{trace: t, name: name, started: time.Now()}
-}
-
-func (c searchStepClock) end(outcome string) int64 {
-	us := time.Since(c.started).Microseconds()
-	if c.trace != nil {
-		c.trace.steps = append(c.trace.steps, searchroutes.SearchStep{Name: c.name, US: us, Outcome: outcome})
-	}
-	return us
-}
-
-func (c searchStepClock) endWith(ctx context.Context, err error) {
-	c.end(searchOutcome(ctx, err))
-}
-
-func (t *searchTrace) startStatement(name string) {
-	if t != nil {
-		t.statement = t.start(name)
-	}
-}
-
-func (t *searchTrace) startBM25() searchStepClock {
-	if t == nil || t.statement.trace == nil {
-		return searchStepClock{}
-	}
-	return t.start(searchStepBM25Read)
-}
-
-func (c searchStepClock) finishBM25(ctx context.Context, err error, path string) {
-	if c.trace == nil {
-		return
-	}
-	us := c.end(searchOutcome(ctx, err))
-	c.trace.steps[len(c.trace.steps)-1].Path = path
-	if err != nil {
-		c.trace.statement = searchStepClock{}
-		return
-	}
-	c.trace.outsideStatement(us)
-}
-
-func (t *searchTrace) outsideStatement(us int64) {
-	if t != nil && t.statement.trace != nil {
-		t.statement.started = t.statement.started.Add(time.Duration(us) * time.Microsecond)
-	}
-}
-
-func (t *searchTrace) endStatement(ctx context.Context, err error) {
-	if t != nil && t.statement.trace != nil {
-		t.statement.endWith(ctx, err)
-		t.statement = searchStepClock{}
-	}
-}
-
-func (t *searchTrace) handOffStatement(outcome, next string) searchStepClock {
-	if t != nil && t.statement.trace != nil {
-		t.statement.end(outcome)
-		t.statement = searchStepClock{}
-	}
-	return t.start(next)
-}
-
-func (c searchStepClock) endEmbedding(reason string) {
-	c.trace.noteEmbedding(c.end(embeddingOutcome(reason)), reason)
-}
-
-func (t *searchTrace) noteEmbedding(us int64, reason string) {
-	if t != nil {
-		t.embedUS, t.fallback = &us, reason
-	}
-}
-
-func embeddingOutcome(reason string) string {
-	switch reason {
-	case searchFallbackEmbedCancelled:
-		return searchOutcomeCanceled
-	case searchFallbackEmbedTimeout:
-		return searchOutcomeTimedOut
-	case searchFallbackEmbedFailed:
-		return searchOutcomeFailed
-	}
-	return searchOutcomeOK
-}
-
-func (t *searchTrace) reserveEmbedding() int {
-	if t == nil {
-		return -1
-	}
-	t.steps = append(t.steps, searchroutes.SearchStep{Name: searchStepEmbed})
-	return len(t.steps) - 1
-}
-
-func (t *searchTrace) fillEmbedding(at int, us int64, reason string) {
-	if t == nil || at < 0 {
-		return
-	}
-	t.steps[at] = searchroutes.SearchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason)}
-}
-
-func (t *searchTrace) noteShape(shape string) {
-	if t != nil {
-		t.shape = shape
-	}
-}
-
-func (t *searchTrace) noteNoEmbedder() {
-	if t != nil {
-		t.fallback = searchFallbackNoEmbedder
-	}
-}
-
-func (t *searchTrace) noteVectorSet(identity string) {
-	if t != nil {
-		t.embedder, t.textVersion = identity, refs.EmbeddedTextVersion
-	}
-}
-
-func (t *searchTrace) noteMeaningTimeout() {
-	if t != nil {
-		t.fallback, t.embedder, t.textVersion = searchFallbackMeaningTimeout, "", 0
-	}
-}
-
-func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
-	if t == nil {
-		return
-	}
-	t.status = searchOutcome(ctx, err)
-	if err == nil {
-		total := response.Total
-		t.total, t.broadened = &total, response.Query.Broadened
-		t.resultKinds, t.resultIDs = make([]string, len(response.Results)), make([]string, len(response.Results))
-		for index, result := range response.Results {
-			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
-		}
-	}
-}
-
-func (t *searchTrace) fail(ctx context.Context, err error) {
-	if t != nil {
-		t.status = searchOutcome(ctx, err)
-	}
-}
-
-func searchOutcome(ctx context.Context, err error) string {
-	switch {
-	case err == nil:
-		return searchOutcomeOK
-	case errors.Is(err, errSearchTimedOut):
-		return searchOutcomeTimedOut
-	case ctx.Err() != nil:
-		return searchOutcomeCanceled
-	default:
-		return searchOutcomeFailed
-	}
+func withSearchTrace(ctx context.Context, trace *searchroutes.SearchTrace) context.Context {
+	return context.WithValue(ctx, searchroutes.SearchTraceKey{}, trace)
 }
 
 func searchFallbackReason(search, bounded context.Context, err error) string {
@@ -333,24 +56,24 @@ func searchFallbackReason(search, bounded context.Context, err error) string {
 	case err == nil:
 		return ""
 	case search.Err() != nil:
-		return searchFallbackEmbedCancelled
+		return searchroutes.SearchFallbackEmbedCancelled
 	case bounded.Err() != nil:
-		return searchFallbackEmbedTimeout
+		return searchroutes.SearchFallbackEmbedTimeout
 	default:
-		return searchFallbackEmbedFailed
+		return searchroutes.SearchFallbackEmbedFailed
 	}
 }
 
 func searchKeywordFallbackOutcome(search, bounded context.Context, err error) string {
 	switch {
 	case err == nil:
-		return searchOutcomeOK
+		return searchroutes.SearchOutcomeOK
 	case search.Err() != nil:
-		return searchOutcomeCanceled
+		return searchroutes.SearchOutcomeCanceled
 	case bounded.Err() != nil || searchStatementEnded(err):
-		return searchOutcomeTimedOut
+		return searchroutes.SearchOutcomeTimedOut
 	default:
-		return searchOutcomeFailed
+		return searchroutes.SearchOutcomeFailed
 	}
 }
 
@@ -362,8 +85,8 @@ const searchRecordInsert = `
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
 		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26)`
 
-func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
-	if !trace.origin.Valid() {
+func (s *server) storeSearchRecord(ctx context.Context, trace *searchroutes.SearchTrace) {
+	if !trace.Origin.Valid() {
 		return
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
@@ -373,40 +96,40 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {
 			s.searchRecordFailures.Inc()
-			slog.Warn(searchRecordFailureMessage, "search", trace.id, "source", trace.origin.Source(), "error", err)
+			slog.Warn(searchRecordFailureMessage, "search", trace.Id, "source", trace.Origin.Source(), "error", err)
 		}
 	})
 }
 
-func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pipeline string) error {
-	filters, err := json.Marshal(trace.filters)
+func (s *server) insertSearchRecord(ctx context.Context, trace *searchroutes.SearchTrace, pipeline string) error {
+	filters, err := json.Marshal(trace.Filters)
 	if err != nil {
 		return err
 	}
-	steps, err := json.Marshal(trace.steps)
+	steps, err := json.Marshal(trace.Steps)
 	if err != nil {
 		return err
 	}
 	var fallback, embedder *string
 	var textVersion *int
-	if trace.fallback != "" {
-		fallback = &trace.fallback
+	if trace.Fallback != "" {
+		fallback = &trace.Fallback
 	}
-	if trace.embedder != "" {
-		embedder, textVersion = &trace.embedder, &trace.textVersion
+	if trace.Embedder != "" {
+		embedder, textVersion = &trace.Embedder, &trace.TextVersion
 	}
-	origin := trace.origin
+	origin := trace.Origin
 	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
-		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
-		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
-		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,
-		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut)
+		trace.Id, trace.Started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
+		trace.Words, string(filters), trace.KeywordsOnly, trace.Limit, trace.Offset, trace.Total, trace.Broadened,
+		trace.Shape, trace.ResultKinds, trace.ResultIDs, fallback, embedder, textVersion, string(steps), trace.TotalUS,
+		trace.EmbedUS, trace.Status, trace.HttpStatus, pipeline, trace.WordsCut)
 	return err
 }
 
 type searchRouteRecord struct {
 	server  *server
-	trace   *searchTrace
+	trace   *searchroutes.SearchTrace
 	writer  searchStatusWriter
 	request *http.Request
 }
@@ -419,7 +142,7 @@ func (s *server) startSearchRecord(w http.ResponseWriter, r *http.Request) *sear
 
 func (rec *searchRouteRecord) finish() {
 	trace := rec.trace
-	trace.totalUS = time.Since(trace.started).Microseconds()
+	trace.TotalUS = time.Since(trace.Started).Microseconds()
 	status := rec.writer.status
 	if status == 0 {
 		status = http.StatusOK
@@ -427,7 +150,7 @@ func (rec *searchRouteRecord) finish() {
 	if accesslog.MarkedClosedByClient(rec.request.Context()) {
 		status = accesslog.StatusClientClosed
 	}
-	trace.httpStatus = &status
+	trace.HttpStatus = &status
 	rec.server.storeSearchRecord(rec.request.Context(), trace)
 }
 

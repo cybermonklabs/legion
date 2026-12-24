@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -187,7 +188,7 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 		t.Fatalf("alice's review = %#v, want an approval of version 1", review)
 	}
 	d.cut = databaseCut(t, database)
-	awaitDatabasePast(t, database, d.cut.Time())
+	sqltest.AwaitDatabasePast(t, database, d.cut.Time())
 	d.upload(t, 2)
 	awaitSettled(t, database, d.id)
 	named := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+d.id+"/versions",

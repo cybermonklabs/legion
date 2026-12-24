@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -133,7 +134,7 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 	if err != nil {
 		return false, err
 	}
-	return viewerReads(viewer, project), nil
+	return access.ViewerReads(viewer, project), nil
 }
 
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
@@ -210,7 +211,7 @@ func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []
 	}
 	hidden := map[string]bool{}
 	for _, object := range projects {
-		if !viewerReads(reads, object.Project) {
+		if !access.ViewerReads(reads, object.Project) {
 			hidden[object.Key] = true
 		}
 	}

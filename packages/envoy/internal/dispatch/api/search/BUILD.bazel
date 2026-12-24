@@ -5,6 +5,12 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 go_library(
     name = "search",
     srcs = [
+        "engine_arguments.go",
+        "engine_as_of.go",
+        "engine_bm25.go",
+        "engine_origins.go",
+        "engine_queries.go",
+        "engine_trace.go",
         "record_model.go",
         "route_api_v2_search-coverage+get.go",
         "route_api_v2_search-records+get.go",
@@ -20,15 +26,20 @@ go_library(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/api/search/searchtest:__pkg__",
+        "//packages/envoy/internal/dispatch/api/search/sqltest:__pkg__",
     ],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apiroute",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
@@ -36,6 +47,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/internal/dispatch/versions",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -78,11 +90,17 @@ go_test(
     name = "search_postgres_test",
     size = "medium",  # keep
     srcs = [
+        "as_of_statement_test.go",
+        "origin_arguments_test.go",
         "postgres_test.go",
         "search_headline_test.go",
         "snippet_tags_test.go",
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [
+        "//packages/envoy/internal/dispatch/api:search_cost_testdata",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],  # keep
     deadline = 300,  # keep
     embed = [":search"],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
@@ -91,9 +109,14 @@ go_test(
     tags = ["resources:memory:9600"],  # keep
     tools = ["postgresql"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/api/search/sqltest",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/search/searchtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
     ],
 )

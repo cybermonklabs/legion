@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,7 +174,7 @@ func newDeltaRig(t *testing.T) *deltaRig {
 	t.Helper()
 	database := storetest.Open(t)
 	addVersionFormTable(t, database)
-	database.TextVersionsReachMargin = asOfReachMargin
+	database.TextVersionsReachMargin = sqltest.AsOfReachMargin
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: database, testHooks: true})
 	return &deltaRig{handler: handler, database: database, served: served}
 }
@@ -356,7 +357,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 		chain = asOfUpload(t, handler, owner, "chain.md", deltaChainText(k))
 	}
 	w.cut = databaseCut(t, database)
-	awaitDatabasePast(t, database, w.cut.Time())
+	sqltest.AwaitDatabasePast(t, database, w.cut.Time())
 	for k := deltaChainAtTheCut + 1; k <= deltaChainVersions; k++ {
 		asOfUpload(t, handler, owner, "chain.md", deltaChainText(k))
 	}
@@ -387,7 +388,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 		map[string]any{"state": "approved"}, "bob")
 
 	rig.settle(t)
-	fillTextVersionsPast(t, database, w.cut)
+	sqltest.FillTextVersionsPast(t, database, w.cut)
 	for _, artifact := range w.artifacts {
 		artifact.whole = wholeRows(t, database, artifact.id)
 	}
@@ -1115,7 +1116,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 		name := row.word + ".md"
 		first := asOfUpload(t, rig.handler, owner, name, deltaCorruptText(row.word, 1))
 		cut := databaseCut(t, database)
-		awaitDatabasePast(t, database, cut.Time())
+		sqltest.AwaitDatabasePast(t, database, cut.Time())
 		for k := 2; k <= row.versions; k++ {
 			asOfUpload(t, rig.handler, owner, name, deltaCorruptText(row.word, k))
 		}
@@ -1228,7 +1229,7 @@ func TestTurningARowIntoADeltaKeepsItsSearchVector(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 	ledger := asOfUpload(t, rig.handler, owner, "ledger.md", "# Ledger\n\nThe ledger of the first quarter.\n")
 	cut := databaseCut(t, database)
-	awaitDatabasePast(t, database, cut.Time())
+	sqltest.AwaitDatabasePast(t, database, cut.Time())
 	asOfUpload(t, rig.handler, owner, "ledger.md", "# Ledger\n\nThe ledger of the second quarter.\n")
 	rig.settle(t)
 
@@ -1246,7 +1247,7 @@ func TestTurningARowIntoADeltaKeepsItsSearchVector(t *testing.T) {
 		t.Fatal("version 1's vector is the one its text builds; the test needs one the text rule would not build")
 	}
 	rig.settle(t)
-	fillTextVersionsPast(t, database, cut)
+	sqltest.FillTextVersionsPast(t, database, cut)
 
 	vector := func() string {
 		t.Helper()

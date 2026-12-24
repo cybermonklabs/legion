@@ -14,12 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -521,10 +522,10 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	vectors := map[string][]float32{}
 	axis := 2
 	for _, title := range titles {
-		vectors[issueEmbeddingText(title, spec)] = angledVector(0.9, axis)
+		vectors[issueEmbeddingText(title, spec)] = sqltest.AngledVector(0.9, axis)
 		axis++
 	}
-	embedder := &fakeEmbedder{vectors: vectors}
+	embedder := &sqltest.FakeEmbedder{Vectors: vectors}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	keys := map[string]string{}
 	for project, title := range titles {
@@ -533,15 +534,15 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	processAllPending(t, database, embedder)
 	want := []string{keys["MSVA"], keys["MSVB"]}
 	slices.Sort(want)
-	parameters := searchParameters{text: "unmatched words", projects: []string{"MSVA", "MSVB"}, limit: searchDefaultLimit, viewer: everyProjectViewer}
-	present := searchKinds(0).statements()
-	for name, statement := range map[string]string{"column": present.meaningSeveral, "joined": present.meaningSeveralJoined} {
+	parameters := searchroutes.SearchParameters{Text: "unmatched words", Projects: []string{"MSVA", "MSVB"}, Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
+	present := searchroutes.SearchKinds(0).Statements()
+	for name, statement := range map[string]string{"column": present.MeaningSeveral, "joined": present.MeaningSeveralJoined} {
 		rows, err := database.Pool.Query(context.Background(), statement,
-			presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity())...)
+			presentMeaningArguments(t, context.Background(), database, parameters, sqltest.QueryVector(), embedder.Identity())...)
 		if err != nil {
 			t.Fatalf("%s: run the statement: %v", name, err)
 		}
-		found, err := searchroutes.ScanRows(rows, parameters.text, parameters.limit, 0, false)
+		found, err := searchroutes.ScanRows(rows, parameters.Text, parameters.Limit, 0, false)
 		rows.Close()
 		if err != nil {
 			t.Fatalf("%s: read the rows: %v", name, err)

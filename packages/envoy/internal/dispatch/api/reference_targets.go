@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -129,7 +130,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 func unreadProjectTargets(viewer model.Viewer, names map[refs.Target]refs.TargetName) map[refs.Target]bool {
 	var unread map[refs.Target]bool
 	for target, name := range names {
-		if name.Project == "" || viewerReads(viewer, name.Project) {
+		if name.Project == "" || access.ViewerReads(viewer, name.Project) {
 			continue
 		}
 		if unread == nil {

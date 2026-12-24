@@ -8,6 +8,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -129,7 +132,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 			}
 		}()
 		drainSearchItems(t, ctx, database)
-		found, err := s.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), searchParameters{text: "zebraquill", limit: 10, viewer: everyProjectViewer}, searchStatementBound)
+		found, err := s.runKeywordSearch(withHeldViewer(ctx, sqltest.EveryProjectViewer), searchroutes.SearchParameters{Text: "zebraquill", Limit: 10, Viewer: sqltest.EveryProjectViewer}, searchStatementBound)
 		if err != nil {
 			t.Errorf("search over a comment on the conversation's file: %v", err)
 			return

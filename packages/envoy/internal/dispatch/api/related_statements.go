@@ -1,6 +1,10 @@
 package api
 
-import "fmt"
+import (
+	"fmt"
+
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+)
 
 const (
 	relatedKeywordSeen          = 11
@@ -15,17 +19,17 @@ var (
 	relatedKeywordExcludingQuery = relatedQOpener(relatedKeywordExcludingSeen) + relatedTermWeights(9) +
 		searchQueryBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(11), relatedKeywordExcludingSeen)
 	relatedMeaningQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningEveryProject)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, searchroutes.MeaningEveryProject)
 	relatedMeaningScopedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, searchroutes.MeaningOneProject)
 	relatedMeaningJoinedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, searchroutes.MeaningOneProjectJoined)
 	relatedMeaningExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningEveryProject)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, searchroutes.MeaningEveryProject)
 	relatedMeaningScopedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProject)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, searchroutes.MeaningOneProject)
 	relatedMeaningJoinedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProjectJoined)
+		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, searchroutes.MeaningOneProjectJoined)
 	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
 	relatedMeaningStatement       = relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery}
 	relatedMeaningScopedStatement = relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery}

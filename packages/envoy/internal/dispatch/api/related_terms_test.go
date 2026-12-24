@@ -10,11 +10,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func relatedTermsServer(t *testing.T) (http.Handler, *store.Store, *server) {
@@ -347,13 +348,13 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 		t.Fatalf("walrus's surface = %q, want the text's own 'Walruses'", term.Surface)
 	}
 	const seen = 9
-	rows, err := database.Pool.Query(context.Background(), relatedQOpener(seen)+searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", seen),
-		picked.TSQuery, "CAST", searchMaxLimit, "", searchroutes.HeadlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
-		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer), false, nil)
+	rows, err := database.Pool.Query(context.Background(), relatedQOpener(seen)+searchQueryBody(searchKeywordLegsSQL, searchroutes.SearchFusedSQL, "", seen),
+		picked.TSQuery, "CAST", searchroutes.SearchMaxLimit, "", searchroutes.HeadlineOptions, 0, contracts.SearchKindDepth, searchroutes.SearchFusionK,
+		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(sqltest.EveryProjectViewer), false, nil)
 	if err != nil {
 		t.Fatalf("run the keyword body under the related q: %v", err)
 	}
-	response, err := searchroutes.ScanRows(rows, "", searchMaxLimit, 0, false)
+	response, err := searchroutes.ScanRows(rows, "", searchroutes.SearchMaxLimit, 0, false)
 	rows.Close()
 	if err != nil {
 		t.Fatalf("scan the keyword results: %v", err)

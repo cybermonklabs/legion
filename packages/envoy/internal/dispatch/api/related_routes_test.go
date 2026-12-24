@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -146,9 +147,9 @@ func TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut(t *testing.T) {
 func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 	t.Parallel()
 	const title, text = "Nightly backups overrun their window", "Nightly snapshots finish late"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{
-		issueEmbeddingText(title, ""): angledVector(0.9, 2),
-		text:                          queryVector(),
+	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{
+		issueEmbeddingText(title, ""): sqltest.AngledVector(0.9, 2),
+		text:                          sqltest.QueryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t)})
 	createSuggestionProject(t, handler, "RKEY")
@@ -160,18 +161,18 @@ func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 	if meaning := getRelated(t, handler, "RKEY", url.Values{"title": {text}}); meaning.Search != "meaning_and_keywords" {
 		t.Fatalf("suggestions without keywords_only = %+v, want the meaning search to answer", meaning)
 	}
-	embedder.callsMu.Lock()
-	calls := embedder.calls
-	embedder.callsMu.Unlock()
+	embedder.CallsMu.Lock()
+	calls := embedder.Calls
+	embedder.CallsMu.Unlock()
 	suggestions := getRelated(t, handler, "RKEY", url.Values{"title": {text}, "keywords_only": {"true"}})
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" || suggestions.SearchNote != "keywords only was asked for" ||
 		!slices.Contains(relatedOwners(suggestions), key) {
 		t.Fatalf("suggestions = %+v, want %s found by keywords only, as asked", suggestions, key)
 	}
-	embedder.callsMu.Lock()
-	defer embedder.callsMu.Unlock()
-	if embedder.calls != calls {
-		t.Fatalf("the embedder was called %d times for a keywords-only check, want none", embedder.calls-calls)
+	embedder.CallsMu.Lock()
+	defer embedder.CallsMu.Unlock()
+	if embedder.Calls != calls {
+		t.Fatalf("the embedder was called %d times for a keywords-only check, want none", embedder.Calls-calls)
 	}
 	expectNothingWritten(t, database, before)
 

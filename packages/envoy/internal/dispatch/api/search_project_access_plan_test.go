@@ -13,12 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 var planCorpusGrowingTables = []string{
@@ -105,68 +106,68 @@ type planCorpusStatement struct {
 func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer, severalProjects []string) []planCorpusStatement {
 	t.Helper()
 	identity := f.served.deps.Embedder.Identity()
-	statements := searchKinds(0).statements()
+	statements := searchroutes.SearchKinds(0).Statements()
 	versions := store.TextVersions{Cut: databaseCut(t, f.database).Time()}
 	who := model.Actor{Kind: "user", ID: "alice"}
-	search := func(name, sql string, scope func(*searchParameters), meaning, present bool) planCorpusStatement {
-		parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
+	search := func(name, sql string, scope func(*searchroutes.SearchParameters), meaning, present bool) planCorpusStatement {
+		parameters := searchroutes.SearchParameters{Text: projectAccessWord, Limit: searchroutes.SearchDefaultLimit, Who: who, Viewer: viewer}
 		if scope != nil {
 			scope(&parameters)
 		}
-		arguments := searchQueryArguments(t.Context(), parameters)
+		arguments := searchroutes.SearchQueryArguments(t.Context(), parameters)
 		if meaning {
-			arguments = searchMeaningQueryArguments(t.Context(), parameters, queryVector(), identity)
+			arguments = searchroutes.SearchMeaningQueryArguments(t.Context(), parameters, sqltest.QueryVector(), identity)
 		}
 		if present {
 			arguments = presentSearchArguments(t, t.Context(), f.database, parameters, arguments)
 		}
 		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
-	one := func(p *searchParameters) { p.project = "OPEN" }
-	several := func(p *searchParameters) { p.projects = severalProjects }
-	until := func(p *searchParameters) {
+	one := func(p *searchroutes.SearchParameters) { p.Project = "OPEN" }
+	several := func(p *searchroutes.SearchParameters) { p.Projects = severalProjects }
+	until := func(p *searchroutes.SearchParameters) {
 		end := time.Now().UTC().Add(time.Hour)
-		p.project, p.until = "OPEN", &end
+		p.Project, p.Until = "OPEN", &end
 	}
-	severalUntil := func(p *searchParameters) {
+	severalUntil := func(p *searchroutes.SearchParameters) {
 		end := time.Now().UTC().Add(time.Hour)
-		p.projects, p.until = severalProjects, &end
+		p.Projects, p.Until = severalProjects, &end
 	}
-	bm25 := func(name, sql string, path searchBM25Path, scope func(*searchParameters)) planCorpusStatement {
-		p := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
+	bm25 := func(name, sql string, path searchroutes.SearchBM25Path, scope func(*searchroutes.SearchParameters)) planCorpusStatement {
+		p := searchroutes.SearchParameters{Text: projectAccessWord, Limit: searchroutes.SearchDefaultLimit, Who: who, Viewer: viewer}
 		if scope != nil {
 			scope(&p)
 		}
-		engine, err := readSearchEngine(context.Background(), f.database.Pool, p.text)
+		engine, err := readSearchEngine(context.Background(), f.database.Pool, p.Text)
 		if err != nil {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25ReadArguments(p, engine, statements.bm25ReadNames[path]), bm25Read: true,
-			scan: p.readScan(nil)}
+		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25ReadArguments(p, engine, statements.Bm25ReadNames[path]), bm25Read: true,
+			scan: p.ReadScan(nil)}
 	}
-	count := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
-		p := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
+	count := func(name, sql string, scope func(*searchroutes.SearchParameters)) planCorpusStatement {
+		p := searchroutes.SearchParameters{Text: projectAccessWord, Limit: searchroutes.SearchDefaultLimit, Who: who, Viewer: viewer}
 		if scope != nil {
 			scope(&p)
 		}
-		engine, err := readSearchEngine(context.Background(), f.database.Pool, p.text)
+		engine, err := readSearchEngine(context.Background(), f.database.Pool, p.Text)
 		if err != nil {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
-		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: p.countScan()}
+		return planCorpusStatement{name: name, sql: sql, arguments: searchBM25CountArguments(p, engine), scan: p.CountScan()}
 	}
-	whole := func(p *searchParameters) { p.status = "triage" }
+	whole := func(p *searchroutes.SearchParameters) { p.Status = "triage" }
 	related := func(name, sql, project string, meaning, excluding bool) planCorpusStatement {
-		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, searchroutes.HeadlineOptions, 0, contracts.SearchKindDepth, searchFusionK}
+		arguments := []any{"'" + projectAccessWord + "'", project, suggestionSearchDepth, projectAccessWord, searchroutes.HeadlineOptions, 0, contracts.SearchKindDepth, searchroutes.SearchFusionK}
 		if meaning {
-			arguments = append(arguments, embed.Literal(queryVector()), searchMeaningFloor, identity)
+			arguments = append(arguments, embed.Literal(sqltest.QueryVector()), searchroutes.SearchMeaningFloor, identity)
 		}
 		arguments = append(arguments, []string{projectAccessWord}, []float64{2.5})
 		if excluding {
 			arguments = append(arguments, []string{"OPEN-1"})
 		}
 		arguments = append(arguments, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-		return planCorpusStatement{name: name, sql: sql, arguments: appendSearchOrigins(t.Context(), arguments, false)}
+		return planCorpusStatement{name: name, sql: sql, arguments: searchroutes.AppendSearchOrigins(t.Context(), arguments, false)}
 	}
 	cut := func(sql string) string {
 		bound, err := asof.Bind(sql, asof.CutAt(versions.Cut))
@@ -176,31 +177,31 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		return bound
 	}
 	list := []planCorpusStatement{}
-	for path, name := range []string{searchBM25Wide: "wide", searchBM25Narrow: "narrow"} {
+	for path, name := range []string{searchroutes.SearchBM25Wide: "wide", searchroutes.SearchBM25Narrow: "narrow"} {
 		list = append(list,
-			bm25("bm25Read "+name, statements.bm25Read[path], searchBM25Path(path), one),
-			bm25("bm25ReadSeveral "+name, statements.bm25ReadSeveral[path], searchBM25Path(path), several),
-			bm25("bm25ReadUntil "+name, statements.bm25ReadUntil[path], searchBM25Path(path), until),
-			bm25("bm25ReadSeveralUntil "+name, statements.bm25ReadSeveralUntil[path], searchBM25Path(path), severalUntil))
+			bm25("bm25Read "+name, statements.Bm25Read[path], searchroutes.SearchBM25Path(path), one),
+			bm25("bm25ReadSeveral "+name, statements.Bm25ReadSeveral[path], searchroutes.SearchBM25Path(path), several),
+			bm25("bm25ReadUntil "+name, statements.Bm25ReadUntil[path], searchroutes.SearchBM25Path(path), until),
+			bm25("bm25ReadSeveralUntil "+name, statements.Bm25ReadSeveralUntil[path], searchroutes.SearchBM25Path(path), severalUntil))
 	}
 	list = append(list,
-		count("bm25Count", statements.bm25Count, nil),
-		count("bm25CountOne", statements.bm25Count, one),
-		count("bm25CountSeveral", statements.bm25CountSeveral, several),
-		count("bm25CountUntil", statements.bm25CountUntil, until),
-		count("bm25CountSeveralUntil", statements.bm25CountSeveralUntil, severalUntil),
-		search("keyword", statements.keyword, nil, false, true),
-		search("keywordOne", statements.keyword, one, false, true),
-		search("keywordSeveral", statements.keywordSeveral, several, false, true),
-		search("keywordUntil", statements.keywordUntil, until, false, true),
-		search("keywordSeveralUntil", statements.keywordSeveralUntil, severalUntil, false, true),
-		search("meaningEvery", statements.meaningEvery, nil, true, true),
-		search("meaningScoped", statements.meaningScoped, one, true, true),
-		search("meaningJoined", statements.meaningJoined, one, true, true),
-		search("meaningSeveral", statements.meaningSeveral, several, true, true),
-		search("meaningSeveralJoined", statements.meaningSeveralJoined, several, true, true),
-		search("meaningJoinedUntil", statements.meaningJoinedUntil, until, true, true),
-		search("meaningSeveralJoinedUntil", statements.meaningSeveralJoinedUntil, severalUntil, true, true),
+		count("bm25Count", statements.Bm25Count, nil),
+		count("bm25CountOne", statements.Bm25Count, one),
+		count("bm25CountSeveral", statements.Bm25CountSeveral, several),
+		count("bm25CountUntil", statements.Bm25CountUntil, until),
+		count("bm25CountSeveralUntil", statements.Bm25CountSeveralUntil, severalUntil),
+		search("keyword", statements.Keyword, nil, false, true),
+		search("keywordOne", statements.Keyword, one, false, true),
+		search("keywordSeveral", statements.KeywordSeveral, several, false, true),
+		search("keywordUntil", statements.KeywordUntil, until, false, true),
+		search("keywordSeveralUntil", statements.KeywordSeveralUntil, severalUntil, false, true),
+		search("meaningEvery", statements.MeaningEvery, nil, true, true),
+		search("meaningScoped", statements.MeaningScoped, one, true, true),
+		search("meaningJoined", statements.MeaningJoined, one, true, true),
+		search("meaningSeveral", statements.MeaningSeveral, several, true, true),
+		search("meaningSeveralJoined", statements.MeaningSeveralJoined, several, true, true),
+		search("meaningJoinedUntil", statements.MeaningJoinedUntil, until, true, true),
+		search("meaningSeveralJoinedUntil", statements.MeaningSeveralJoinedUntil, severalUntil, true, true),
 		related("relatedKeyword", relatedKeywordQuery, "OPEN", false, false),
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
 		related("relatedMeaning", relatedMeaningQuery, "", true, false),
@@ -209,7 +210,7 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
 		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
 		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
-		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
+		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(sqltest.QueryVector(), "OPEN", identity, viewer)},
 	)
 	for _, ranked := range []bool{false, true} {
 		suffix, filter := "Whole", whole
@@ -217,9 +218,9 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 			suffix, filter = "Ranked", nil
 		}
 		list = append(list,
-			search("pastKeyword"+suffix, cut(searchAsOfQuery(versions, ranked, 0)), filter, false, false),
+			search("pastKeyword"+suffix, cut(searchroutes.SearchAsOfQuery(versions, ranked, 0)), filter, false, false),
 			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0)), filter, true, false),
-			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningScopedQuery(versions, ranked, 0)), func(p *searchParameters) {
+			search("pastMeaningScoped"+suffix, cut(searchroutes.SearchAsOfMeaningScopedQuery(versions, ranked, 0)), func(p *searchroutes.SearchParameters) {
 				one(p)
 				if filter != nil {
 					filter(p)
@@ -247,14 +248,14 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 	ctx := context.Background()
 	var types, literals []string
 	if !statement.bm25Read {
-		types, literals = statementLiterals(t, connection, sql, statement.arguments)
+		types, literals = sqltest.StatementLiterals(t, connection, sql, statement.arguments)
 	}
 	tx, err := connection.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the read of %s: %v", name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range append(append([]string{}, searchMeaningScan...), "set local jit = off", "set local plan_cache_mode = force_"+mode+"_plan") {
+	for _, setting := range append(append([]string{}, searchroutes.SearchMeaningScan...), "set local jit = off", "set local plan_cache_mode = force_"+mode+"_plan") {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
@@ -395,10 +396,10 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 				t.Fatalf("acquire a connection for %s: %v", statement.name, err)
 			}
 			defer connection.Release()
-			if !strings.Contains(statement.sql, searchAccessTestMarker) {
+			if !strings.Contains(statement.sql, searchroutes.SearchAccessTestMarker) {
 				t.Fatalf("%s binds no access test, so this check reads it beside itself", statement.name)
 			}
-			without := strings.ReplaceAll(statement.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+			without := strings.ReplaceAll(statement.sql, searchroutes.SearchAccessTestMarker+"(", searchroutes.SearchAccessTestMarker+"(true or ")
 			bob, readable := forBob[statement.name], narrowed[statement.name]
 			modes := []string{"generic", "custom"}
 			if statement.bm25Read {
@@ -429,21 +430,21 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 		})
 	}
 	t.Run("the buffer bound with an unindexed lookup planted on the wide path", func(t *testing.T) {
-		const path = searchBM25Wide
-		parameters := searchParameters{text: projectAccessWord, project: "OPEN", limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
-		engine, err := readSearchEngine(ctx, f.database.Pool, parameters.text)
+		const path = searchroutes.SearchBM25Wide
+		parameters := searchroutes.SearchParameters{Text: projectAccessWord, Project: "OPEN", Limit: searchroutes.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: viewer}
+		engine, err := readSearchEngine(ctx, f.database.Pool, parameters.Text)
 		if err != nil {
 			t.Fatalf("read the BM25 query: %v", err)
 		}
-		statements := parameters.statements()
-		arguments := searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames[path])
-		planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, arguments: arguments, scan: parameters.readScan(nil),
-			sql: bm25ReadReplacingOwnerFilter(t, statements.bm25Read[path], func(filter string) string {
+		statements := parameters.Statements()
+		arguments := searchBM25ReadArguments(parameters, engine, statements.Bm25ReadNames[path])
+		planted := planCorpusStatement{name: "bm25Read with an unindexed lookup planted", bm25Read: true, arguments: arguments, scan: parameters.ReadScan(nil),
+			sql: bm25ReadReplacingOwnerFilter(t, statements.Bm25Read[path], func(filter string) string {
 				return strings.Replace(filter, "i.key = s.id and ",
 					"i.key = s.id and exists (select from issues plan_bound_control where plan_bound_control.title = s.text offset 0) and ", 1)
 			})}
-		original := planCorpusStatement{name: "bm25Read", sql: statements.bm25Read[path], arguments: arguments, bm25Read: true, scan: parameters.readScan(nil)}
-		without := strings.ReplaceAll(original.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
+		original := planCorpusStatement{name: "bm25Read", sql: statements.Bm25Read[path], arguments: arguments, bm25Read: true, scan: parameters.ReadScan(nil)}
+		without := strings.ReplaceAll(original.sql, searchroutes.SearchAccessTestMarker+"(", searchroutes.SearchAccessTestMarker+"(true or ")
 		with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
 		bare := readPlanCorpusStatement(t, connection, "bm25Read without its access tests", original, without, "custom")
 		log := &planCorpusLog{TB: t}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -183,7 +184,7 @@ func mergeBotRankV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) mergeB
 
 func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mergeBotRankedV2 {
 	own, effective := rank.Ranked.Own, rank.Ranked.Effective
-	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" || !viewerReads(viewer, effective.Project) {
+	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" || !access.ViewerReads(viewer, effective.Project) {
 		return nil
 	}
 	base := func(b deliveryrank.Base) mergeBotRankBaseV2 {

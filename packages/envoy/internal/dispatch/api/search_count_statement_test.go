@@ -11,67 +11,68 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
-func presentPageParams(parameters searchParameters, meaning bool) searchBM25Params {
-	window := searchSince
-	if parameters.until != nil {
-		window = searchUntil
+func presentPageParams(parameters searchroutes.SearchParameters, meaning bool) searchroutes.SearchBM25Params {
+	window := searchroutes.SearchSince
+	if parameters.Until != nil {
+		window = searchroutes.SearchUntil
 	}
-	base, seen := 9, searchSeenParam
+	base, seen := 9, searchroutes.SearchSeenParam
 	if meaning {
-		base, seen = 12, searchMeaningSeenParam
+		base, seen = 12, searchroutes.SearchMeaningSeenParam
 	}
-	if window == searchUntil {
+	if window == searchroutes.SearchUntil {
 		seen++
 	}
-	return searchBM25ParamsFor(base, seen, window)
+	return searchroutes.SearchBM25ParamsFor(base, seen, window)
 }
 
-func presentPageStatement(parameters searchParameters, meaning bool) string {
-	statements := parameters.statements()
-	several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil
+func presentPageStatement(parameters searchroutes.SearchParameters, meaning bool) string {
+	statements := parameters.Statements()
+	several, until := parameters.ProjectScope() == searchroutes.SearchSeveralProjects, parameters.Until != nil
 	if !meaning {
 		switch {
 		case several && until:
-			return statements.keywordSeveralUntil
+			return statements.KeywordSeveralUntil
 		case several:
-			return statements.keywordSeveral
+			return statements.KeywordSeveral
 		case until:
-			return statements.keywordUntil
+			return statements.KeywordUntil
 		}
-		return statements.keyword
+		return statements.Keyword
 	}
 	switch {
 	case several && until:
-		return statements.meaningSeveralJoinedUntil
+		return statements.MeaningSeveralJoinedUntil
 	case until:
-		return statements.meaningJoinedUntil
+		return statements.MeaningJoinedUntil
 	case several:
-		statement, _ := meaningStatementForSeveral(statements, true, parameters.filtered())
+		statement, _ := meaningStatementForSeveral(statements, true, parameters.Filtered())
 		return statement
 	}
-	statement, _ := meaningStatementFor(statements, parameters.project, true, parameters.filtered())
+	statement, _ := meaningStatementFor(statements, parameters.Project, true, parameters.Filtered())
 	return statement
 }
 
-func presentPageArguments(ctx context.Context, parameters searchParameters, meaning bool) []any {
+func presentPageArguments(ctx context.Context, parameters searchroutes.SearchParameters, meaning bool) []any {
 	if meaning {
-		return searchMeaningQueryArguments(ctx, parameters, queryVector(), "count-statement-test")
+		return searchroutes.SearchMeaningQueryArguments(ctx, parameters, sqltest.QueryVector(), "count-statement-test")
 	}
-	return searchQueryArguments(ctx, parameters)
+	return searchroutes.SearchQueryArguments(ctx, parameters)
 }
 
-func inStatementCount(t testing.TB, page string, parameters searchParameters, meaning bool) string {
+func inStatementCount(t testing.TB, page string, parameters searchroutes.SearchParameters, meaning bool) string {
 	t.Helper()
 	p := presentPageParams(parameters, meaning)
-	bound := "counted as (select " + searchParam(p.count) + "::bigint as matched)"
-	if parameters.missingIndexes.Has(searchBM25CountIndex) {
+	bound := "counted as (select " + searchroutes.SearchParam(p.Count) + "::bigint as matched)"
+	if parameters.MissingIndexes.Has(searchroutes.SearchBM25CountIndex) {
 		if strings.Contains(page, bound) {
 			t.Fatalf("the page statement read around the count's missing index binds a count it cannot have:\n%s", page)
 		}
@@ -80,11 +81,11 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 	if strings.Count(page, bound) != 1 {
 		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
 	}
-	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched)"
+	counted := "counted as (select (" + searchroutes.SearchBM25CountSQL(parameters.ProjectScope(), parameters.Kinds.CandidateKinds(), p) + ") as matched)"
 	return strings.Replace(page, bound, counted, 1)
 }
 
-func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) searchBM25Read {
+func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchroutes.SearchParameters) searchBM25Read {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -94,15 +95,15 @@ func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
+		t.Fatalf("run the bm25 read for %q: %v", parameters.Text, err)
 	}
 	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
+		t.Fatalf("run the capped count for %q: %v", parameters.Text, err)
 	}
 	return read
 }
 
-const countCrowd = searchTotalCap + 5
+const countCrowd = searchroutes.SearchTotalCap + 5
 
 func newCountWorld(t *testing.T) *store.Store {
 	t.Helper()
@@ -137,13 +138,13 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	database := newCountWorld(t)
 	ctx := context.Background()
 	since, until := time.Now().Add(-24*time.Hour), time.Now().Add(24*time.Hour)
-	narrowed := func(p *searchParameters) { p.author, p.since, p.until = "alice", &since, &until }
+	narrowed := func(p *searchroutes.SearchParameters) { p.Author, p.Since, p.Until = "alice", &since, &until }
 	rows := []struct {
 		name     string
 		text     string
 		project  string
 		projects []string
-		narrow   func(*searchParameters)
+		narrow   func(*searchroutes.SearchParameters)
 		meaning  bool
 		capped   bool
 	}{
@@ -163,8 +164,8 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	for _, form := range countForms(t) {
 		for _, row := range rows {
 			t.Run(form.name+", "+row.name, func(t *testing.T) {
-				parameters := searchParameters{text: row.text, project: row.project, projects: row.projects, limit: searchDefaultLimit,
-					who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: form.missing}
+				parameters := searchroutes.SearchParameters{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchroutes.SearchDefaultLimit,
+					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer, MissingIndexes: form.missing}
 				if row.narrow != nil {
 					row.narrow(&parameters)
 				}
@@ -182,9 +183,9 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 				if want.total == 0 {
 					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
 				}
-				if row.capped && form.missing == 0 && want.total < searchTotalCap {
+				if row.capped && form.missing == 0 && want.total < searchroutes.SearchTotalCap {
 					t.Fatalf("the page statement with its count inside answers total %d, want the cap of %d: the fixture reaches no cap",
-						want.total, searchTotalCap)
+						want.total, searchroutes.SearchTotalCap)
 				}
 				if !slices.Equal(got.rows, want.rows) {
 					t.Errorf("with the count statement's answer the page answers total %d, reach %d, %v; with its count inside total %d, reach %d, %v",
@@ -194,8 +195,8 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 		}
 	}
 	t.Run("control: a count one more than the count statement's", func(t *testing.T) {
-		parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
-			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+		parameters := searchroutes.SearchParameters{Text: "orrery", Project: "SCOPE", Limit: searchroutes.SearchDefaultLimit,
+			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer}
 		read := presentCountedRead(t, ctx, database, parameters)
 		if read.matched == nil {
 			t.Fatal("countBM25 ran no count statement, which the control needs")
@@ -279,12 +280,12 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	ctx := context.Background()
 	drainSearchItems(t, ctx, database)
 	runner := directServer(deps)
-	parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	parameters := searchroutes.SearchParameters{Text: "orrery", Project: "SCOPE", Limit: searchroutes.SearchDefaultLimit,
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer}
 	page := presentPageStatement(parameters, false)
 	search := func(t *testing.T) displaymodel.SearchResponse {
 		t.Helper()
-		response, err := runner.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), parameters, searchStatementBound)
+		response, err := runner.runKeywordSearch(withHeldViewer(ctx, sqltest.EveryProjectViewer), parameters, searchStatementBound)
 		if err != nil {
 			t.Fatalf("run the search: %v", err)
 		}
@@ -298,7 +299,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 				t.Fatalf("begin the transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(parameters.readScan(searchKeywordScan), searchStatementBound), "; ")); err != nil {
+			if _, err := tx.Exec(ctx, strings.Join(searchroutes.SearchScanSettings(parameters.ReadScan(searchKeywordScan), searchStatementBound), "; ")); err != nil {
 				t.Fatalf("set the search's settings: %v", err)
 			}
 			read, err := readBM25(ctx, tx, parameters, searchStatementBound)
@@ -308,11 +309,11 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 				t.Fatalf("run the capped count: %v", err)
 			}
-			rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
+			rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchroutes.SearchQueryArguments(ctx, parameters), read)...)
 			if err != nil {
 				t.Fatalf("run the page statement: %v", err)
 			}
-			response, err := searchroutes.ScanRows(rows, parameters.text, parameters.limit, parameters.offset, false)
+			response, err := searchroutes.ScanRows(rows, parameters.Text, parameters.Limit, parameters.Offset, false)
 			if err != nil {
 				t.Fatalf("read the page statement: %v", err)
 			}
@@ -374,10 +375,10 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	served := directServer(deps)
-	oneProject := searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}
+	oneProject := searchroutes.SearchParameters{Text: "orrery", Project: "ORRERY", Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
 	cut := databaseCut(t, database)
 	atCut := oneProject
-	atCut.versions = &store.TextVersions{Cut: cut.Time()}
+	atCut.Versions = &store.TextVersions{Cut: cut.Time()}
 	for _, scan := range []struct {
 		name      string
 		begin     func() (pgx.Tx, error)

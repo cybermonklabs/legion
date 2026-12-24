@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1342,7 +1344,7 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 	}
 	q := strings.TrimSpace(query.Get("q"))
 	normalized, _ := json.Marshal([]any{q, query.Get("project"), query.Get("number_project"), query.Get("status"),
-		query.Get("author"), "", 0, searchDefaultLimit, 0, query.Get("keywords_only") == "true", false, asOf})
+		query.Get("author"), "", 0, searchroutes.SearchDefaultLimit, 0, query.Get("keywords_only") == "true", false, asOf})
 	textSum := sha256.Sum256([]byte(q))
 	requestSum := sha256.Sum256(normalized)
 	emptyKey := hmac.New(sha256.New, nil)
@@ -1357,13 +1359,13 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	const degradedQuery = "lighthouse keeper"
-	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, refused: degradedQuery}
+	embedder := refusingQueryEmbedder{fakeEmbedder: &sqltest.FakeEmbedder{}, refused: degradedQuery}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "SHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
-	recordEmbeddingProjectKeyFill(t, database, true)
+	sqltest.RecordEmbeddingProjectKeyFill(t, database, true)
 	logged := captureLog(t)
 
 	for _, shape := range []struct {
@@ -1503,7 +1505,7 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	t.Parallel()
 	const degradedQuery = "lighthouse keeper"
-	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}, refused: degradedQuery}
+	embedder := refusingQueryEmbedder{fakeEmbedder: &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}, refused: degradedQuery}
 	logged, logger := serverLog()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), logger: logger})
 	issue := createInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
@@ -1548,7 +1550,7 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 			at(url.Values{"q": {"the of"}}), false, "none"},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			recordEmbeddingProjectKeyFill(t, database, shape.filled)
+			sqltest.RecordEmbeddingProjectKeyFill(t, database, shape.filled)
 			line, _ := sendSearch(t, handler, logged, shape.path, shape.query, false)
 			if got, _ := horizontest.Field(line, "search_shape"); got != shape.want {
 				t.Errorf("the request line names no search_shape=%s: %s", shape.want, line)
@@ -1621,7 +1623,7 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "kind": {"document", "issue", "issue"}}},
 		{"every kind named explicitly",
 			base(),
-			url.Values{"q": {"lighthouse"}, "kind": searchIndexedKinds[:]}},
+			url.Values{"q": {"lighthouse"}, "kind": searchroutes.SearchIndexedKinds[:]}},
 		{"as_of sent twice",
 			url.Values{"q": {"lighthouse"}, asOfParameter: {later.String()}},
 			url.Values{"q": {"lighthouse"}, asOfParameter: {later.String()}}},
@@ -1698,7 +1700,7 @@ func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 	issue := createInteractionIssue(t, rig.handler, "CUTLOG", "Read at a cut", "")
 	rig.settle(t)
 	cut := rig.cut(t)
-	awaitDatabasePast(t, rig.database, cut.Time())
+	sqltest.AwaitDatabasePast(t, rig.database, cut.Time())
 	token := rig.cutCaller(t, cut)
 
 	target := "/api/v1/issues/" + issue.Key

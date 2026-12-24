@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -18,7 +19,7 @@ func newSnapshotSearchRig(t *testing.T, hook *afterTheViewerRead, meaning bool) 
 	t.Helper()
 	options := testServerOptions{tracer: hook}
 	if meaning {
-		options.embedder = &fakeEmbedder{}
+		options.embedder = &sqltest.FakeEmbedder{}
 	}
 	rig = newPrivateProjectRig(t, options)
 	seedSnapshotReader(t, rig.database)

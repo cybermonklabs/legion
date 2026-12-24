@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -26,12 +27,12 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 		kinds            []string
 		rankedTitle      bool
 	}{
-		{"body", projectAccessWord, searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false},
-		{"few titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, false},
-		{"ranked titles", projectAccessWord, searchListTitle, []string{"issue", "document"}, true},
-		{"newest", "the -ferryboat", searchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false},
+		{"body", projectAccessWord, searchroutes.SearchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false},
+		{"few titles", projectAccessWord, searchroutes.SearchListTitle, []string{"issue", "document"}, false},
+		{"ranked titles", projectAccessWord, searchroutes.SearchListTitle, []string{"issue", "document"}, true},
+		{"newest", "the -ferryboat", searchroutes.SearchListKeyword, []string{"issue", "document", "comment", "ask", "message"}, false},
 	} {
-		for path := range searchBM25Paths {
+		for path := range searchroutes.SearchBM25Paths {
 			t.Run(fmt.Sprintf("%s on path %d", tc.name, path), func(t *testing.T) {
 				requireBM25ReadRejectsPrivate(t, f, document.ID, viewer, tc.text, tc.list, tc.kinds, tc.rankedTitle, path)
 			})
@@ -40,12 +41,12 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 }
 
 func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, document string, viewer model.Viewer,
-	text, list string, kinds []string, rankedTitle bool, path searchBM25Path,
+	text, list string, kinds []string, rankedTitle bool, path searchroutes.SearchBM25Path,
 ) {
 	t.Helper()
 	ctx := context.Background()
-	parameters := searchParameters{text: text, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
-	statement := parameters.kinds.statements().bm25Read[path]
+	parameters := searchroutes.SearchParameters{Text: text, Limit: searchroutes.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}
+	statement := parameters.Kinds.Statements().Bm25Read[path]
 	if rankedTitle {
 		statement = rankedTitleScansAlone(t, statement, parameters)
 	}
@@ -102,25 +103,25 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	}
 	kinds, _ := parseSearchKinds([]string{"comment"})
 	for _, query := range []string{projectAccessWord, "the -ferryboat"} {
-		for path := range searchBM25Paths {
+		for path := range searchroutes.SearchBM25Paths {
 			t.Run(fmt.Sprintf("%s on path %d", query, path), func(t *testing.T) {
-				parameters := searchParameters{text: query, kinds: kinds, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
-				statement := parameters.kinds.statements().bm25Read[path]
+				parameters := searchroutes.SearchParameters{Text: query, Kinds: kinds, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}
+				statement := parameters.Kinds.Statements().Bm25Read[path]
 				requirePublicCommentKept(t, ctx, f, statement, path, parameters, publicComment)
 			})
 		}
 	}
 }
 
-func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccessFixture, statement string, path searchBM25Path,
-	parameters searchParameters, publicComment string) {
+func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccessFixture, statement string, path searchroutes.SearchBM25Path,
+	parameters searchroutes.SearchParameters, publicComment string) {
 	t.Helper()
 	without := bm25ReadWithoutOwnerFilter(t, statement)
 	control := bm25ReadAnswerOf(t, ctx, f.database, without, path, parameters)
 	got := bm25ReadAnswerOf(t, ctx, f.database, statement, path, parameters)
 	contains := func(read searchBM25Read) bool {
 		for i, id := range read.ids {
-			if read.lists[i] == searchListKeyword && read.kinds[i] == "comment" && id == publicComment {
+			if read.lists[i] == searchroutes.SearchListKeyword && read.kinds[i] == "comment" && id == publicComment {
 				return true
 			}
 		}
@@ -143,15 +144,15 @@ func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
 	}
-	p := searchParameters{text: "VAULT-1", ownKeys: []string{"VAULT-1"}, limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
-	statement := p.kinds.statements().keyword
-	predicate := searchOneProject.ofReadable("i.project_key")
+	p := searchroutes.SearchParameters{Text: "VAULT-1", OwnKeys: []string{"VAULT-1"}, Limit: searchroutes.SearchDefaultLimit,
+		Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}
+	statement := p.Kinds.Statements().Keyword
+	predicate := searchroutes.SearchOneProject.OfReadable("i.project_key")
 	if !strings.Contains(statement, predicate) {
 		t.Fatal("named-key statement has no access predicate for the control to remove")
 	}
 	var counted int64
-	arguments := searchBM25StatementArguments(searchQueryArguments(ctx, p), searchBM25Read{matched: &counted})
+	arguments := searchBM25StatementArguments(searchroutes.SearchQueryArguments(ctx, p), searchBM25Read{matched: &counted})
 	control := readStatementAnswer(t, ctx, f.database, strings.Replace(statement, predicate, "true", 1), arguments, nil)
 	if !slices.Contains(control.items, "issue/VAULT-1") {
 		t.Fatalf("control did not expose VAULT-1: %v", control.items)

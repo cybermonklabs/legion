@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -151,7 +152,7 @@ func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, call
 			s.writeHandlerError(w, r, err)
 			return false
 		}
-		if viewerReads(viewer, project) {
+		if access.ViewerReads(viewer, project) {
 			return true
 		}
 	}

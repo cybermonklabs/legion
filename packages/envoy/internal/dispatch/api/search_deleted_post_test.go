@@ -3,12 +3,14 @@ package api
 import (
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 )
 
 func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *testing.T) {
 	t.Parallel()
 	const word = "zarquondel"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
+	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{word: sqltest.QueryVector()}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, searchItemsWorkerRuns: true})
 	ctx := t.Context()
 	issue := createInteractionIssue(t, handler, "RDELS", "Instrument survey", "")

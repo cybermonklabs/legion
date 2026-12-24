@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -81,7 +82,7 @@ func requireCoverageIdentity(t *testing.T, report model.SearchCoverage, identity
 // vector.
 func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	t.Parallel()
-	embedder := &fakeEmbedder{}
+	embedder := &sqltest.FakeEmbedder{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
@@ -111,7 +112,7 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 // by another identity, is lacking.
 func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	t.Parallel()
-	embedder := &fakeEmbedder{}
+	embedder := &sqltest.FakeEmbedder{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	corpus := seedSearchCorpus(t, handler)
 	windowOwedOwners(t, deps)
@@ -232,7 +233,7 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 //
 //nolint:paralleltest // it shortens embedqueue's coverage statement timeout for the whole process (embedqueue.ShortenCoverageBoundForTest).
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: &sqltest.FakeEmbedder{}})
 	ctx := context.Background()
 	fillCoverageCounts(t, database)
 	const bound = 100 * time.Millisecond

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -89,7 +90,7 @@ func seedSearchResultsCorpus(t *testing.T, handler http.Handler, database *store
 // If this test fails because it is brittle, delete it.
 func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *testing.T) {
 	t.Parallel()
-	embedder := &fakeEmbedder{}
+	embedder := &sqltest.FakeEmbedder{}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	corpus := seedSearchResultsCorpus(t, handler, database)
 	processAllPending(t, database, embedder)

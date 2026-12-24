@@ -11,9 +11,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 func mainSearchKeywordLegs(rank func(searchColumn string) string) string {
@@ -226,7 +227,7 @@ const meaningDocumentDateWord = "heron"
 
 type meaningDocumentDateFixture struct {
 	database              *store.Store
-	embedder              *fakeEmbedder
+	embedder              *sqltest.FakeEmbedder
 	project, otherProject string
 	issueKey              string
 	since                 time.Time
@@ -241,7 +242,7 @@ type meaningDocumentDateDocument struct {
 
 func newMeaningDocumentDateFixture(t *testing.T) meaningDocumentDateFixture {
 	t.Helper()
-	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
+	embedder := &sqltest.FakeEmbedder{Vectors: map[string][]float32{}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	fixture := meaningDocumentDateFixture{
 		database: database, embedder: embedder, project: "MARSH", otherProject: "DELTA", issueKey: "MARSH-1",
@@ -331,19 +332,19 @@ func pairVectorSQL(axis, other, similarity string) string {
 	        || repeat(',0', %[4]d - (%[2]s)) || ']')::vector`, axis, other, similarity, embed.Dimension)
 }
 
-func fullMeaningArmStatement(scope meaningProjectScope, kinds searchKinds) string {
-	arms := kinds.candidateKinds()
-	return searchQOpener(12, true) + searchMeaningArms(searchMeaningSeenParam, scope, searchSince, arms) +
-		searchMeaningRankedPage(searchKeywordLegsSQL, searchFusedSQL, kinds.exclusion(), searchPresentTexts, "", searchMeaningSeenParam, arms)
+func fullMeaningArmStatement(scope searchroutes.MeaningProjectScope, kinds searchroutes.SearchKinds) string {
+	arms := kinds.CandidateKinds()
+	return searchroutes.SearchQOpener(12, true) + searchroutes.SearchMeaningArms(searchroutes.SearchMeaningSeenParam, scope, searchroutes.SearchSince, arms) +
+		searchroutes.SearchMeaningRankedPage(searchKeywordLegsSQL, searchroutes.SearchFusedSQL, kinds.Exclusion(), searchroutes.SearchPresentTexts, "", searchroutes.SearchMeaningSeenParam, arms)
 }
 
-func fullRelatedMeaningArmStatement(scope meaningProjectScope, excluding bool) string {
+func fullRelatedMeaningArmStatement(scope searchroutes.MeaningProjectScope, excluding bool) string {
 	seen, excluded := 14, ""
 	if excluding {
 		seen, excluded = 15, relatedExcludedOwners(14)
 	}
-	return relatedQOpener(seen) + relatedTermWeights(12) + searchMeaningArms(seen, scope, searchSince, 0) +
-		searchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchPresentTexts, "", seen, 0)
+	return relatedQOpener(seen) + relatedTermWeights(12) + searchroutes.SearchMeaningArms(seen, scope, searchroutes.SearchSince, 0) +
+		searchroutes.SearchMeaningRankedPage(relatedKeywordLegs, relatedFusedSQL, excluded, searchroutes.SearchPresentTexts, "", seen, 0)
 }
 
 type meaningDocumentArmStatement struct {
@@ -359,8 +360,8 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 	word := meaningDocumentDateWord
 	related := func(project string, excluding bool) []any {
 		arguments := slices.Concat(
-			[]any{"'" + word + "'", project, suggestionSearchDepth, word, searchroutes.HeadlineOptions, 0, contracts.SearchKindDepth, searchFusionK},
-			[]any{embed.Literal(queryVector()), searchMeaningFloor, f.embedder.Identity()},
+			[]any{"'" + word + "'", project, suggestionSearchDepth, word, searchroutes.HeadlineOptions, 0, contracts.SearchKindDepth, searchroutes.SearchFusionK},
+			[]any{embed.Literal(sqltest.QueryVector()), searchroutes.SearchMeaningFloor, f.embedder.Identity()},
 			[]any{[]string{word}, []float64{2.5}})
 		if excluding {
 			arguments = append(arguments, []string{"issue:" + f.issueKey})
@@ -370,12 +371,12 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 	var statements []meaningDocumentArmStatement
 	for _, search := range []struct {
 		name, main, mainArm string
-		scope               meaningProjectScope
+		scope               searchroutes.MeaningProjectScope
 		projects            []string
 	}{
-		{"meaningEvery", mainAt4975SearchQueryMeaning, mainAt4975MeaningDocumentCandidates, meaningEveryProject, []string{""}},
-		{"meaningScoped", mainAt4975SearchQueryMeaningScoped, mainAt4975MeaningDocumentCandidatesScoped, meaningOneProject, []string{f.project}},
-		{"meaningJoined", mainAt4975SearchQueryMeaningJoined, mainAt4975MeaningDocumentCandidatesJoined, meaningOneProjectJoined, []string{"", f.project}},
+		{"meaningEvery", mainAt4975SearchQueryMeaning, mainAt4975MeaningDocumentCandidates, searchroutes.MeaningEveryProject, []string{""}},
+		{"meaningScoped", mainAt4975SearchQueryMeaningScoped, mainAt4975MeaningDocumentCandidatesScoped, searchroutes.MeaningOneProject, []string{f.project}},
+		{"meaningJoined", mainAt4975SearchQueryMeaningJoined, mainAt4975MeaningDocumentCandidatesJoined, searchroutes.MeaningOneProjectJoined, []string{"", f.project}},
 	} {
 		for _, project := range search.projects {
 			for _, since := range []*time.Time{nil, &f.since} {
@@ -386,8 +387,8 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 				if since != nil {
 					name += ", updated since"
 				}
-				parameters := searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since, viewer: everyProjectViewer}
-				arguments := searchMeaningQueryArguments(t.Context(), parameters, queryVector(), f.embedder.Identity())
+				parameters := searchroutes.SearchParameters{Text: word, Project: project, Limit: searchroutes.SearchDefaultLimit, Since: since, Viewer: sqltest.EveryProjectViewer}
+				arguments := searchroutes.SearchMeaningQueryArguments(t.Context(), parameters, sqltest.QueryVector(), f.embedder.Identity())
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: fullMeaningArmStatement(search.scope, 0), main: search.main, mainArm: search.mainArm, project: project, since: since,
 					arguments:     arguments,
@@ -397,17 +398,17 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 		}
 	}
 	for _, check := range []meaningDocumentArmStatement{
-		{name: "relatedMeaningQuery", live: fullRelatedMeaningArmStatement(meaningEveryProject, false), main: mainAt4975RelatedMeaningQuery,
+		{name: "relatedMeaningQuery", live: fullRelatedMeaningArmStatement(searchroutes.MeaningEveryProject, false), main: mainAt4975RelatedMeaningQuery,
 			arguments: related("", false)},
-		{name: "relatedMeaningScopedQuery", live: fullRelatedMeaningArmStatement(meaningOneProject, false), main: mainAt4975RelatedMeaningScopedQuery,
+		{name: "relatedMeaningScopedQuery", live: fullRelatedMeaningArmStatement(searchroutes.MeaningOneProject, false), main: mainAt4975RelatedMeaningScopedQuery,
 			project: f.project, arguments: related(f.project, false)},
-		{name: "relatedMeaningJoinedQuery", live: fullRelatedMeaningArmStatement(meaningOneProjectJoined, false), main: mainAt4975RelatedMeaningJoinedQuery,
+		{name: "relatedMeaningJoinedQuery", live: fullRelatedMeaningArmStatement(searchroutes.MeaningOneProjectJoined, false), main: mainAt4975RelatedMeaningJoinedQuery,
 			project: f.project, arguments: related(f.project, false)},
-		{name: "relatedMeaningExcludingQuery", live: fullRelatedMeaningArmStatement(meaningEveryProject, true),
+		{name: "relatedMeaningExcludingQuery", live: fullRelatedMeaningArmStatement(searchroutes.MeaningEveryProject, true),
 			main: mainAt4975RelatedMeaningExcludingQuery, arguments: related("", true)},
-		{name: "relatedMeaningScopedExcludingQuery", live: fullRelatedMeaningArmStatement(meaningOneProject, true),
+		{name: "relatedMeaningScopedExcludingQuery", live: fullRelatedMeaningArmStatement(searchroutes.MeaningOneProject, true),
 			main: mainAt4975RelatedMeaningScopedExcludingQuery, project: f.project, arguments: related(f.project, true)},
-		{name: "relatedMeaningJoinedExcludingQuery", live: fullRelatedMeaningArmStatement(meaningOneProjectJoined, true),
+		{name: "relatedMeaningJoinedExcludingQuery", live: fullRelatedMeaningArmStatement(searchroutes.MeaningOneProjectJoined, true),
 			main: mainAt4975RelatedMeaningJoinedExcludingQuery, project: f.project, arguments: related(f.project, true)},
 	} {
 		check.mainArguments = withoutViewer(searchArgumentsWithoutOrigins(check.arguments))
@@ -446,7 +447,7 @@ func meaningDocumentArmRows(t *testing.T, connection *pgxpool.Conn, statement, s
 	t.Helper()
 	ctx := context.Background()
 	opener, arm := meaningDocumentArmOf(t, statement)
-	types, _ := statementLiterals(t, connection, statement, arguments)
+	types, _ := sqltest.StatementLiterals(t, connection, statement, arguments)
 	typed := make([]string, len(types))
 	for index, name := range types {
 		typed[index] = fmt.Sprintf("$%d::%s", index+1, name)
@@ -529,13 +530,13 @@ func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 				}
 			}
 			want := meaningDocumentArmRows(t, connection, statement.main, "r", statement.mainArguments)
-			got := meaningDocumentArmRows(t, connection, statement.live, searchMeaningSimilarity, statement.arguments)
+			got := meaningDocumentArmRows(t, connection, statement.live, searchroutes.SearchMeaningSimilarity, statement.arguments)
 			if !slices.Equal(got, want) {
 				t.Errorf("this build's meaning document arm answered\n%v\nwant main's\n%v", got, want)
 			}
 			fixture.requireDocumentsAndDates(t, got, statement.project, statement.since)
 
-			settings := searchScanSettings(searchMeaningScan, searchStatementBound)
+			settings := searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound)
 			wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.main, statement.mainArguments, settings)
 			gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.live, statement.arguments, settings)
 			if !slices.Equal(gotAnswer.uncapped, wantAnswer.rows) {

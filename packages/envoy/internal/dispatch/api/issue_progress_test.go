@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -352,7 +353,7 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 		t.Fatalf("read the count's version before the cut: %v", err)
 	}
 	cut := databaseCut(t, database)
-	awaitDatabasePast(t, database, cut.Time())
+	sqltest.AwaitDatabasePast(t, database, cut.Time())
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "spec.md", "content": "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n",
 		"precondition": uploadBase(t, handler, issue.PrimaryArtifactID),

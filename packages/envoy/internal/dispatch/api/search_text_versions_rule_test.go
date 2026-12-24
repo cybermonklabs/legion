@@ -19,6 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -181,7 +183,7 @@ type r3World struct {
 func newR3World(t *testing.T) *r3World {
 	t.Helper()
 	database := storetest.Open(t)
-	database.TextVersionsReachMargin = asOfReachMargin
+	database.TextVersionsReachMargin = sqltest.AsOfReachMargin
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: database})
 	count := len(r3Issues)
 	return &r3World{searchAtCutWorld: searchAtCutWorld{handler: handler, database: database, served: served}, deps: deps,
@@ -362,7 +364,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		w.writeRound(t, round)
 	}
 	w.settle(t)
-	fillTextVersions(t, w.database)
+	sqltest.FillTextVersions(t, w.database)
 	firstSweep, err := textversions.SweepToEnd(ctx, w.database)
 	if err != nil {
 		t.Fatalf("C's first sweep: %v", err)
@@ -374,7 +376,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	cuts := r3Cuts(t, w.database)
 	last := cuts[len(cuts)-1]
 	written := time.Since(began)
-	fillTextVersionsPast(t, w.database, last.cut)
+	sqltest.FillTextVersionsPast(t, w.database, last.cut)
 	secondSweep, err := textversions.SweepToEnd(ctx, w.database)
 	if err != nil {
 		t.Fatalf("C's second sweep: %v", err)
@@ -386,8 +388,8 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	keywordless := r3Restore(t, tools, r3Dump(t, tools, w.database, "w", r3KeywordTables...))
 	copied := storetest.CopyOf(t, keywordless)
 	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
-	fillTextVersionsPast(t, a, last.cut)
-	fillTextVersionsPast(t, b, last.cut)
+	sqltest.FillTextVersionsPast(t, a, last.cut)
+	sqltest.FillTextVersionsPast(t, b, last.cut)
 	swept, err := textversions.SweepToEnd(ctx, b)
 	if err != nil {
 		t.Fatalf("B's sweep: %v", err)
@@ -590,26 +592,26 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	ctx := t.Context()
 	var queries []r3Query
 	for _, text := range r3Queries() {
-		reading := readSearchQuery(text)
-		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader, viewer: everyProjectViewer}
-		keys, err := w.served.searchOwnIssueKeys(ctx, text, parameters.numberScope())
+		reading := searchroutes.ReadSearchQuery(text)
+		parameters := searchroutes.SearchParameters{Text: text, Limit: searchroutes.SearchDefaultLimit, KeywordsOnly: true, Reading: &reading, Who: r3Reader, Viewer: sqltest.EveryProjectViewer}
+		keys, err := w.served.searchOwnIssueKeys(ctx, text, parameters.NumberScope())
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
 		}
-		parameters.ownKeys = keys
+		parameters.OwnKeys = keys
 		query := r3Query{text: text, sent: true}
 		if len(keys) == 0 {
 			var nodes int
 			var lexemes bool
 			if err := w.database.Pool.QueryRow(ctx,
-				"select numnode(websearch_to_tsquery('english', "+searchWebsearchText+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
-				text, parameters.queryReading().words).Scan(&nodes, &lexemes); err != nil {
+				"select numnode(websearch_to_tsquery('english', "+searchroutes.SearchWebsearchText+")), exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
+				text, parameters.QueryReading().Words).Scan(&nodes, &lexemes); err != nil {
 				t.Fatalf("read the nodes of %q: %v", text, err)
 			}
-			parameters.stopWordsOnly = !lexemes
+			parameters.StopWordsOnly = !lexemes
 			query.sent = nodes > 0
 		}
-		query.ranksFirst, query.arguments = parameters.ranksFirstAtACut(), searchQueryArguments(t.Context(), parameters)
+		query.ranksFirst, query.arguments = parameters.RanksFirstAtACut(), searchroutes.SearchQueryArguments(t.Context(), parameters)
 		queries = append(queries, query)
 	}
 	return queries
@@ -625,7 +627,7 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 		}
 		bound := map[bool]string{}
 		for _, ranksFirst := range []bool{true, false} {
-			statement := searchAsOfQuery(versions, ranksFirst, 0)
+			statement := searchroutes.SearchAsOfQuery(versions, ranksFirst, 0)
 			if storedRank {
 				if statement, err = r3RankOnStored(statement); err != nil {
 					return nil, err
@@ -652,7 +654,7 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 		return nil, fmt.Errorf("begin the statements' transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range append(searchScanSettings(searchKeywordScan, searchStatementBound), searchGenericPlanSetting) {
+	for _, setting := range append(searchroutes.SearchScanSettings(searchKeywordScan, searchStatementBound), searchGenericPlanSetting) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
@@ -699,12 +701,12 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 
 func r3RankOnStored(statement string) (string, error) {
 	carried := "v.search from text_versions v"
-	ranked := searchKeywordRank("v.search") + " as r\n"
+	ranked := searchroutes.SearchKeywordRank("v.search") + " as r\n"
 	if strings.Count(statement, carried) != 2 || strings.Count(statement, ranked) != 2 {
 		return "", fmt.Errorf("the keyword statement does not hold %q twice and %q twice, which %s rewrites (searchAsOfVersions)", carried, ranked, r3StoredRankSwitch)
 	}
 	statement = strings.ReplaceAll(statement, carried, "v.search, v.match_search from text_versions v")
-	return strings.ReplaceAll(statement, ranked, searchKeywordRank("v.match_search")+" as r\n"), nil
+	return strings.ReplaceAll(statement, ranked, searchroutes.SearchKeywordRank("v.match_search")+" as r\n"), nil
 }
 
 func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, latest map[string]bool) {
@@ -851,7 +853,7 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 		t.Fatalf("open the restored database %s: %v", what, err)
 	}
 	testcleanup.Add(t, database.Pool.Close)
-	database.TextVersionsReachMargin = asOfReachMargin
+	database.TextVersionsReachMargin = sqltest.AsOfReachMargin
 	return database
 }
 

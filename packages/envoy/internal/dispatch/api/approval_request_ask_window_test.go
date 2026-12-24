@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -67,7 +68,7 @@ func TestAnApprovalRequestLeavesItsAskToTheWindowArm(t *testing.T) {
 	} else if slices.Contains(owed, askID) {
 		t.Fatalf("the window arm is still owed ask %s after one pass of the reconciliation: %v", askID, owed)
 	}
-	processAllPending(t, database, &fakeEmbedder{})
+	processAllPending(t, database, &sqltest.FakeEmbedder{})
 
 	var windows, current int
 	if err := database.Pool.QueryRow(ctx, `

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -12,7 +13,7 @@ import (
 func TestASearchRecordsThePipelineVersionOfItsServer(t *testing.T) {
 	t.Parallel()
 	const commit = "89abcdef0123456789abcdef0123456789abcdef"
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{buildCommit: commit, embedder: &fakeEmbedder{}})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{buildCommit: commit, embedder: &sqltest.FakeEmbedder{}})
 	createInteractionIssue(t, handler, "PIPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	id := searchIDOf(t, "a search on a stamped server", serveSearch(handler, searchAs("/api/v1/search?q=lighthouse", "alice", "")))
 	served.detached.Wait()

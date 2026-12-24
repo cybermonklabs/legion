@@ -15,6 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -23,11 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
-	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 type heldSearchEmbedder struct {
-	fakeEmbedder
+	sqltest.FakeEmbedder
 	entered chan string
 	release chan struct{}
 	pass    string
@@ -58,7 +59,7 @@ func (e *heldSearchEmbedder) Embed(ctx context.Context, texts []string, kind emb
 
 func newHeldSearchEmbedder() *heldSearchEmbedder {
 	return &heldSearchEmbedder{
-		fakeEmbedder: fakeEmbedder{vectors: map[string][]float32{"sextant": queryVector()}},
+		fakeEmbedder: sqltest.FakeEmbedder{Vectors: map[string][]float32{"sextant": sqltest.QueryVector()}},
 		entered:      make(chan string, 16),
 		release:      make(chan struct{}),
 	}
@@ -159,14 +160,14 @@ func requireKeywordBusyRecord(t *testing.T, srv *server, database *store.Store, 
 	}
 	var waited *searchroutes.SearchStep
 	for i := range record.Steps {
-		if record.Steps[i].Name == searchStepMeaningSlot {
+		if record.Steps[i].Name == searchroutes.SearchStepMeaningSlot {
 			waited = &record.Steps[i]
 		}
-		if record.Steps[i].Name == searchStepEmbed {
+		if record.Steps[i].Name == searchroutes.SearchStepEmbed {
 			t.Errorf("%s: the record lists an embedding step %+v for a search that had no slot", what, record.Steps[i])
 		}
 	}
-	if wait := srv.meaningSlotWaitBound(); waited == nil || waited.Outcome != searchOutcomeTimedOut || time.Duration(waited.US)*time.Microsecond < wait {
+	if wait := srv.meaningSlotWaitBound(); waited == nil || waited.Outcome != searchroutes.SearchOutcomeTimedOut || time.Duration(waited.US)*time.Microsecond < wait {
 		t.Errorf("%s: the meaning_slot step is %+v, want one that timed out after at least %s (steps %v)",
 			what, waited, wait, searchStepNames(record.Steps))
 	}
@@ -213,7 +214,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 			t.Errorf("%s answered in %s, want it to wait %s in line for a slot first", path, took, busySlotWait)
 		}
 		requireNoEmbedding(t, e, path, "sextant")
-		requireKeywordBusyRecord(t, srv, database, path, id, searchOutcomeOK)
+		requireKeywordBusyRecord(t, srv, database, path, id, searchroutes.SearchOutcomeOK)
 	}
 
 	keywordsOnly := searchRequest(t, handler, "q=sextant&keywords_only=true")
@@ -223,20 +224,20 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 	}
 	srv.detached.Wait()
 	if record := oneSearchRecord(t, database, "id = $1::uuid", keywordsOnlyID); record.Shape != searchShapeKeyword ||
-		slices.Contains(searchStepNames(record.Steps), searchStepMeaningSlot) {
+		slices.Contains(searchStepNames(record.Steps), searchroutes.SearchStepMeaningSlot) {
 		t.Errorf("the keyword-only search's record has shape %q and steps %v, want shape %q and no %s step: it takes no meaning slot",
-			record.Shape, searchStepNames(record.Steps), searchShapeKeyword, searchStepMeaningSlot)
+			record.Shape, searchStepNames(record.Steps), searchShapeKeyword, searchroutes.SearchStepMeaningSlot)
 	}
 
 	stageDeadline, endStage := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endStage()
-	local := srv.relatedMeaningStage(stageDeadline, nil, "", "astrolabe", everyProjectViewer, nil, nil, false)
+	local := srv.relatedMeaningStage(stageDeadline, nil, "", "astrolabe", sqltest.EveryProjectViewer, nil, nil, false)
 	if local.reason != relatedReasonMeaningTimeout {
 		t.Errorf("related stage returned %q with all four slots held until its deadline, want %q", local.reason, relatedReasonMeaningTimeout)
 	}
 	legDeadline, endLeg := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endLeg()
-	if _, crossErr := srv.relatedOtherProjects(legDeadline, queryVector(), "ACME", e.Identity(), everyProjectViewer); !errors.Is(crossErr, context.DeadlineExceeded) {
+	if _, crossErr := srv.relatedOtherProjects(legDeadline, sqltest.QueryVector(), "ACME", e.Identity(), sqltest.EveryProjectViewer); !errors.Is(crossErr, context.DeadlineExceeded) {
 		t.Errorf("cross-project related search returned %v with all four slots held until its deadline, want the deadline's end", crossErr)
 	}
 	requireNoEmbedding(t, e, "the related checks", "astrolabe")
@@ -270,7 +271,7 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 		requireNoEmbedding(t, e, path, "astrolabe")
 		srv.detached.Wait()
 		record := oneSearchRecord(t, database, "words = 'astrolabe' and source = $1", path)
-		requireKeywordBusyRecord(t, srv, database, path, record.ID, searchOutcomeFailed)
+		requireKeywordBusyRecord(t, srv, database, path, record.ID, searchroutes.SearchOutcomeFailed)
 	}
 
 	unembedded, _, _, plain := newRegisteredTestServer(t, testServerOptions{})
@@ -321,8 +322,8 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	srv.detached.Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
 	names := searchStepNames(record.Steps)
-	slot, embed := slices.Index(names, searchStepMeaningSlot), slices.Index(names, searchStepEmbed)
-	if slot < 0 || embed < slot || record.Steps[slot].Outcome != searchOutcomeOK || record.Shape != searchShapeMeaningEvery {
+	slot, embed := slices.Index(names, searchroutes.SearchStepMeaningSlot), slices.Index(names, searchroutes.SearchStepEmbed)
+	if slot < 0 || embed < slot || record.Steps[slot].Outcome != searchroutes.SearchOutcomeOK || record.Shape != searchShapeMeaningEvery {
 		t.Errorf("the record's steps are %+v and its shape %q, want a meaning_slot step ended ok before the embedding, and the shape %q",
 			record.Steps, record.Shape, searchShapeMeaningEvery)
 	}
@@ -374,7 +375,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		answered <- srv.relatedMeaningStage(withHeldViewer(t.Context(), everyProjectViewer), nil, "SLOT", "astrolabe", everyProjectViewer, pick, nil, false)
+		answered <- srv.relatedMeaningStage(withHeldViewer(t.Context(), sqltest.EveryProjectViewer), nil, "SLOT", "astrolabe", sqltest.EveryProjectViewer, pick, nil, false)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
 	testcleanup.Add(t, func() { <-stopped })
@@ -551,14 +552,14 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	if err := places.Acquire(t.Context(), 2); err != nil {
 		t.Fatalf("hold two internal places for the earlier questions: %v", err)
 	}
-	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), everyProjectViewer))
+	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), sqltest.EveryProjectViewer))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
 	testcleanup.Add(t, running.Wait)
 	answered := make(chan relatedStage, 1)
 	running.Go(func() {
-		answered <- srv.relatedMeaningStage(stageRead, legRead, "QUEUE", relatedLegQuestion, everyProjectViewer, pickedRelatedTerms(), nil, false)
+		answered <- srv.relatedMeaningStage(stageRead, legRead, "QUEUE", relatedLegQuestion, sqltest.EveryProjectViewer, pickedRelatedTerms(), nil, false)
 	})
 	requireEntered(t, e, "the question's embedding, in the last internal place", relatedLegQuestion)
 	later := make(chan error, 1)
@@ -602,11 +603,11 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), everyProjectViewer))
+	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), sqltest.EveryProjectViewer))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 
-	stage := srv.relatedMeaningStage(stageRead, legRead, "READ", relatedLegQuestion, everyProjectViewer, pickedRelatedTerms(), nil, false)
+	stage := srv.relatedMeaningStage(stageRead, legRead, "READ", relatedLegQuestion, sqltest.EveryProjectViewer, pickedRelatedTerms(), nil, false)
 	if stage.reason != "" || stage.cross == nil {
 		t.Fatalf("the stage answered reason %q, leg started %t, want its meaning statement's answer and its leg started",
 			stage.reason, stage.cross != nil)

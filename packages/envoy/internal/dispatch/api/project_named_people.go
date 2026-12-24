@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -48,7 +49,7 @@ select distinct p.email from named join public.people p on p.email = named.email
 where $3::text[] is null or p.email = any($3)`
 
 func projectNamedPeople(ctx context.Context, q queryer, viewer model.Viewer, project string, candidates []string) ([]string, error) {
-	if project != "" && !viewerReads(viewer, project) {
+	if project != "" && !access.ViewerReads(viewer, project) {
 		project = ""
 	}
 	rows, err := q.Query(ctx, projectNamedPeopleSQL, project, viewer.Person, candidates)

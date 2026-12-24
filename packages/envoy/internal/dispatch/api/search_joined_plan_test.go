@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -20,10 +22,10 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	for _, author := range []string{"", "alice"} {
 		for _, mode := range []string{"custom", "generic"} {
 			t.Run("author="+author+"/"+mode, func(t *testing.T) {
-				parameters := searchParameters{text: "wombat", project: fixture.projects[0], author: author, limit: searchDefaultLimit, viewer: everyProjectViewer}
-				statement := parameters.kinds.statements().meaningJoined
+				parameters := searchroutes.SearchParameters{Text: "wombat", Project: fixture.projects[0], Author: author, Limit: searchroutes.SearchDefaultLimit, Viewer: sqltest.EveryProjectViewer}
+				statement := parameters.Kinds.Statements().MeaningJoined
 				arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, vectors[0], fixture.embedder.Identity())
-				settings := searchScanSettings(searchMeaningScan, searchStatementBound)
+				settings := searchroutes.SearchScanSettings(searchroutes.SearchMeaningScan, searchStatementBound)
 				var plan json.RawMessage
 				if mode == "generic" {
 					connection, err := fixture.database.Pool.Acquire(ctx)
@@ -31,7 +33,7 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer connection.Release()
-					types, literals := statementLiterals(t, connection, statement, arguments)
+					types, literals := sqltest.StatementLiterals(t, connection, statement, arguments)
 					plan = explaintest.AnalyzedGenericPlan(t, ctx, connection, "joined_owner_lookup", statement, types, literals, settings...)
 				} else {
 					plan = explaintest.AnalyzedPlanUnder(t, ctx, fixture.database.Pool, statement, settings, arguments...)

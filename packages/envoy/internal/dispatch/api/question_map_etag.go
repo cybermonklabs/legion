@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -244,7 +245,7 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 			if err != nil {
 				return "", false, err
 			}
-			if !viewerReads(projects, c.state.ProjectKey) {
+			if !access.ViewerReads(projects, c.state.ProjectKey) {
 				continue
 			}
 		}

@@ -308,6 +308,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/issuemaplayout/layouttest",
         "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/search/searchtest",
+        "//packages/envoy/internal/dispatch/api/search/sqltest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -693,6 +694,13 @@ filegroup(
     name = "inbox_counts_testdata",
     srcs = ["testdata/inbox-counts.json"],
     visibility = ["//packages/envoy/internal/dispatch/api/conversation:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "search_cost_testdata",
+    srcs = ["testdata/asof_corpus_derive.test.sql"],
+    visibility = ["//packages/envoy/internal/dispatch/api/search:__pkg__"],
 )
 
 # keep

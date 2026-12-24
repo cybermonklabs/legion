@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -30,9 +32,9 @@ func newLabelWorld(t *testing.T) *store.Store {
 	return database
 }
 
-func withoutLabel(t *testing.T, read string, parameters searchParameters) string {
+func withoutLabel(t *testing.T, read string, parameters searchroutes.SearchParameters) string {
 	t.Helper()
-	label := searchBM25Label(parameters.projectScope()) + " and "
+	label := searchroutes.SearchBM25Label(parameters.ProjectScope()) + " and "
 	scans := strings.Count(read, "from search_items s\n")
 	if labels := strings.Count(read, label); labels != scans || scans == 0 {
 		t.Fatalf("the read tests the project label %d times in its %d candidate scans of search_items, want once in each: %s", labels, scans, read)
@@ -52,9 +54,9 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *
 	t.Parallel()
 	database := newLabelWorld(t)
 	ctx := context.Background()
-	parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-	for path := range searchBM25Paths {
+	parameters := searchroutes.SearchParameters{Text: "orrery", Project: "SCOPE", Limit: searchroutes.SearchDefaultLimit,
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer}
+	for path := range searchroutes.SearchBM25Paths {
 		probes := func(read string) float64 {
 			var loops float64
 			for _, node := range explaintest.Nodes(t, explainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, path, parameters)) {
@@ -91,10 +93,10 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 		{"every project", "orrery", "", nil},
 		{"conditions alone, one project", "-ferryboat", "SCOPE", nil},
 	} {
-		for path := range searchBM25Paths {
+		for path := range searchroutes.SearchBM25Paths {
 			t.Run(fmt.Sprintf("%s on path %d", row.name, path), func(t *testing.T) {
-				parameters := searchParameters{text: row.text, project: row.project, projects: row.projects, limit: searchDefaultLimit,
-					who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+				parameters := searchroutes.SearchParameters{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchroutes.SearchDefaultLimit,
+					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer}
 				read := bm25ReadOn(parameters, path)
 				got := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
 				want := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters)
@@ -120,12 +122,12 @@ func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
 		returning id`).Scan(&stale); err != nil {
 		t.Fatal(err)
 	}
-	parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	parameters := searchroutes.SearchParameters{Text: "orrery", Project: "SCOPE", Limit: searchroutes.SearchDefaultLimit,
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer}
 	holds := func(answer searchBM25Read) bool {
 		return slices.ContainsFunc(bm25ReadRows(answer), func(row string) bool { return strings.HasSuffix(row, " issue "+stale) })
 	}
-	for path := range searchBM25Paths {
+	for path := range searchroutes.SearchBM25Paths {
 		read := bm25ReadOn(parameters, path)
 		if got, want := bm25ReadAnswerOf(t, ctx, database, read, path, parameters), bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters); holds(got) || !holds(want) {
 			t.Errorf("on path %d, with %s relabelled OTHER, the read with the label holds it: %t, and without it: %t; want false and true", path, stale, holds(got), holds(want))

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -25,7 +26,7 @@ type cutItem struct {
 }
 
 func (item cutItem) windowKind() string {
-	return searchMeaningArmKinds[item.kind]
+	return sqltest.SearchMeaningArmKinds[item.kind]
 }
 
 func (item cutItem) owner() string {
@@ -121,13 +122,13 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		w.settle(t)
 		windowOwedOwners(t, w.served.deps)
 		for index, item := range items {
-			embedWindowsAs(t, w.database, w.embedder, item.windowKind(), item.owner(), angledVector(0.9-0.01*float64(index), index+2))
+			embedWindowsAs(t, w.database, w.embedder, item.windowKind(), item.owner(), sqltest.AngledVector(0.9-0.01*float64(index), index+2))
 		}
 		processAllPending(t, w.database, w.embedder)
 	}
 	embed()
 	since := databaseCut(t, w.database)
-	awaitDatabasePast(t, w.database, since.Time())
+	sqltest.AwaitDatabasePast(t, w.database, since.Time())
 
 	for _, name := range []string{"the comment edited before the cut", "the message edited before the cut", "the ask edited before the cut"} {
 		item := named[name]
@@ -151,7 +152,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			t.Fatalf("read the edit time of %s at the cut: %v", item.name, err)
 		}
 	}
-	awaitDatabasePast(t, w.database, cut.Time())
+	sqltest.AwaitDatabasePast(t, w.database, cut.Time())
 
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"title": "Chart the outer passages", "status": "backlog"}, "alice")
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+restated.Key, map[string]any{"status": "backlog"}, "alice")
@@ -174,7 +175,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/asks/"+named["the ask edited after the cut to the same wording"].id,
 		map[string]any{"question": question("reefward")}, "alice")
 	w.settle(t)
-	recordEmbeddingProjectKeyFill(t, w.database, true)
+	sqltest.RecordEmbeddingProjectKeyFill(t, w.database, true)
 	w.fill(t, cut)
 
 	for _, item := range items {
@@ -224,7 +225,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			search := func(more url.Values) searchAnswer {
-				query := meaning(searchAtCutQuery)
+				query := meaning(sqltest.SearchAtCutQuery)
 				query.Set("limit", "50")
 				maps.Copy(query, scope.query)
 				maps.Copy(query, more)

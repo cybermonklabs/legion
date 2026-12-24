@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/sqltest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,7 +20,7 @@ const searchCountName = "the capped count"
 // control plants #10155's scope, 16 MB for the whole transaction, and the reading must see it.
 func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: &sqltest.FakeEmbedder{}})
 	createInteractionIssue(t, handler, "ORRERY", "Orrery calibration", "The orrery drifts by a degree.")
 	createInteractionIssue(t, handler, "ASTROLABE", "Astrolabe beside the orrery", "The astrolabe sits by the orrery.")
 	ctx := context.Background()
@@ -32,19 +34,19 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 		return memory
 	}
 	pooled := showWorkMem(t, database.Pool, "before any search")
-	if pooled == searchCountWorkMemSize {
+	if pooled == searchroutes.SearchCountWorkMemSize {
 		t.Fatalf("work_mem = %q on the pool, want a default other than a scoped count's, or this test reads nothing", pooled)
 	}
 	served := directServer(deps)
-	search := func(project string, projects ...string) searchParameters {
-		return searchParameters{text: "orrery", project: project, projects: projects, limit: searchDefaultLimit,
-			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	search := func(project string, projects ...string) searchroutes.SearchParameters {
+		return searchroutes.SearchParameters{Text: "orrery", Project: project, Projects: projects, Limit: searchroutes.SearchDefaultLimit,
+			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: sqltest.EveryProjectViewer}
 	}
 	oneProject, severalProjects, everyProject := search("ORRERY"), search("", "ORRERY", "ASTROLABE"), search("")
 
 	for _, row := range []struct {
 		name       string
-		parameters searchParameters
+		parameters searchroutes.SearchParameters
 		meaning    bool
 	}{
 		{"keyword search of the present of one project", oneProject, false},
@@ -98,13 +100,13 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 	})
 
 	t.Run("control: 16 MB for the whole transaction", func(t *testing.T) {
-		tx, err := served.beginSearchScan(ctx, append(oneProject.readScan(searchKeywordScan), searchCountWorkMem), searchStatementBound)
+		tx, err := served.beginSearchScan(ctx, append(oneProject.ReadScan(searchKeywordScan), searchroutes.SearchCountWorkMem), searchStatementBound)
 		if err != nil {
 			t.Fatalf("begin the transaction: %v", err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if memory := showWorkMem(t, tx, "after the planted begin"); memory != searchCountWorkMemSize {
-			t.Fatalf("work_mem = %q after the planted begin, want %s: the reading cannot see the old scope", memory, searchCountWorkMemSize)
+		if memory := showWorkMem(t, tx, "after the planted begin"); memory != searchroutes.SearchCountWorkMemSize {
+			t.Fatalf("work_mem = %q after the planted begin, want %s: the reading cannot see the old scope", memory, searchroutes.SearchCountWorkMemSize)
 		}
 	})
 }
