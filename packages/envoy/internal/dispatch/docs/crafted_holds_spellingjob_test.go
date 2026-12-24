@@ -3,12 +3,14 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"sort"
 	"strconv"
@@ -31,56 +33,108 @@ import (
 // The two decode-cap rows of c-round-trip, an insert into a document whose live history is within
 // a few items of the decode cap, with no room open and with one open, run as an edit request, each
 // spelling slowed by 1 s: the write is stored as those rows hold it, and its owner lock, summed over
-// every hold, is held at most 250 ms longer than main holds it for the same write
-// (SPELLINGJOB_MAIN_HOLDS' decode-cap/closed and decode-cap/open), which the row prints beside it.
+// every hold, is held at most 250 ms longer than main holds it for the same write, judged on the
+// median of decodeCapRounds paired rounds. Each round holds the head's write once and main's once
+// in the same process tree, their order alternating from round to round with the head's first, so
+// the machine's drift falls on both sides of a pair; one pair of single runs minutes apart is
+// decided by the database's spread on the machine, not by the write. Main's hold comes from
+// mainHoldOnce. The row prints each pair (JOBPAIR) beside each write's own line.
 //
 //nolint:paralleltest // it slows every spelling of the process (pmdoc.SlowSpellingsForTest) and records every spelling and owner-lock hold of it (recordJob: SpellingsForTest, OwnerLockHoldsForTest).
 func TestJobRowTheDecodeCapRowsSlowed(t *testing.T) {
 	record := recordJob(t)
-	htmlLosses := slices.Repeat([]string{"writer=html shape=not-one-construct"}, nearCapHTML)
 	for _, open := range []bool{false, true} {
 		t.Run(fmt.Sprintf("room open=%t", open), func(t *testing.T) {
-			mainHeld := mainHold(t, map[bool]string{false: "decode-cap/closed", true: "decode-cap/open"}[open])
-			service, artifactID, logs, registry := craftedService(t)
-			inserted := parsed(t, "Inserted.\n").Children[0]
-			written := nearCapHistory(t, service, artifactID, insertRoom(t, inserted))
-			if open {
-				liveTree(t, service, artifactID)
+			row := map[bool]string{false: "decode-cap/closed", true: "decode-cap/open"}[open]
+			differences := make([]time.Duration, 0, decodeCapRounds)
+			for round := range decodeCapRounds {
+				var headHeld, mainHeld time.Duration
+				if round%2 == 0 {
+					headHeld = decodeCapWrite(t, record, open)
+					mainHeld = mainHoldOnce(t, row)
+				} else {
+					mainHeld = mainHoldOnce(t, row)
+					headHeld = decodeCapWrite(t, record, open)
+				}
+				fmt.Printf("JOBPAIR %s round=%d head_first=%t head_hold_ms=%.1f main_hold_ms=%.1f\n", row, round+1, round%2 == 0,
+					float64(headHeld.Microseconds())/1000, float64(mainHeld.Microseconds())/1000)
+				differences = append(differences, headHeld-mainHeld)
 			}
-			head := historyHeadOf(t, service, artifactID)
-			restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(time.Second))
-			defer restore()
-			record.take()
-			started := time.Now()
-			tries := editRequest(t, service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "Inserted.\n"}}, nil)
-			took := time.Since(started)
-			restore()
-			holds, spellings := record.take()
-			var spans []string
-			for _, hold := range holds {
-				spans = append(spans, strconv.FormatInt(hold.end.Sub(hold.start).Milliseconds(), 10))
-			}
-			printRow("decode-cap-slowed", jobWrite{path: "edit", took: took, holds: holds, spellings: spellings},
-				fmt.Sprintf("room_open=%t tries=%d hold_ms_each=%s main_hold_ms=%.1f", open, tries, strings.Join(spans, ","), float64(mainHeld.Microseconds())/1000),
-				countsField(spellingEventCounts(t, registry)))
-			written.Children = append(written.Children, inserted)
-			want, err := pmdoc.Render(written)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if stored := latestVersionMarkdown(t, service, artifactID); stored != want {
-				t.Fatalf("the version stores %d bytes, want the written tree's rendering, %d", len(stored), len(want))
-			}
-			if !holdsHTML(liveTree(t, service, artifactID), "~~~") || !holdsHTML(nearCapStoredTree(t, service, artifactID), "~~~") {
-				t.Fatal("the room or the history lost the written HTML value")
-			}
-			requireLossLines(t, logs, "edit", "decode-cap", htmlLosses...)
-			requireHistoryKept(t, service, artifactID, head)
-			if held := summed(holds); held > mainHeld+250*time.Millisecond {
-				t.Fatalf("the insert held its owner lock %s in all, past main's %s for the same write and 250 ms", held, mainHeld)
+			slices.Sort(differences)
+			if median := differences[len(differences)/2]; median > 250*time.Millisecond {
+				t.Fatalf("the insert held its owner lock a median %s longer than main held it for the same write over %d paired rounds, past 250 ms", median, decodeCapRounds)
 			}
 		})
 	}
+}
+
+// decodeCapRounds is how many paired rounds judge a decode-cap row.
+const decodeCapRounds = 5
+
+// decodeCapWrite runs one decode-cap row's write in a new document, with a room open where open
+// says so, checks that it is stored as the row holds it, and answers its owner-lock holds summed.
+func decodeCapWrite(t *testing.T, record *jobRecord, open bool) time.Duration {
+	t.Helper()
+	service, artifactID, logs, registry := craftedService(t)
+	inserted := parsed(t, "Inserted.\n").Children[0]
+	written := nearCapHistory(t, service, artifactID, insertRoom(t, inserted))
+	if open {
+		liveTree(t, service, artifactID)
+	}
+	head := historyHeadOf(t, service, artifactID)
+	restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(time.Second))
+	defer restore()
+	record.take()
+	started := time.Now()
+	tries := editRequest(t, service, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: "Inserted.\n"}}, nil)
+	took := time.Since(started)
+	restore()
+	holds, spellings := record.take()
+	var spans []string
+	for _, hold := range holds {
+		spans = append(spans, strconv.FormatInt(hold.end.Sub(hold.start).Milliseconds(), 10))
+	}
+	printRow("decode-cap-slowed", jobWrite{path: "edit", took: took, holds: holds, spellings: spellings},
+		fmt.Sprintf("room_open=%t tries=%d hold_ms_each=%s", open, tries, strings.Join(spans, ",")),
+		countsField(spellingEventCounts(t, registry)))
+	written.Children = append(written.Children, inserted)
+	want, err := pmdoc.Render(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored := latestVersionMarkdown(t, service, artifactID); stored != want {
+		t.Fatalf("the version stores %d bytes, want the written tree's rendering, %d", len(stored), len(want))
+	}
+	if !holdsHTML(liveTree(t, service, artifactID), "~~~") || !holdsHTML(nearCapStoredTree(t, service, artifactID), "~~~") {
+		t.Fatal("the room or the history lost the written HTML value")
+	}
+	requireLossLines(t, logs, "edit", "decode-cap", slices.Repeat([]string{"writer=html shape=not-one-construct"}, nearCapHTML)...)
+	requireHistoryKept(t, service, artifactID, head)
+	return summed(holds)
+}
+
+// mainHoldOnce is main's owner-lock hold of one write of row, measured once on the machine the row
+// runs on: SPELLINGJOB_MAIN_HOLD_COMMAND is run by sh with SPELLINGJOB_MAIN_HOLD set to row, and
+// its stdout's last line is the hold in milliseconds. Its stderr is the row's.
+func mainHoldOnce(t *testing.T, row string) time.Duration {
+	t.Helper()
+	command := os.Getenv("SPELLINGJOB_MAIN_HOLD_COMMAND")
+	if command == "" {
+		t.Fatalf("SPELLINGJOB_MAIN_HOLD_COMMAND names no command holding main's owner lock for %s: measure it at main on this machine", row)
+	}
+	run := exec.Command("sh", "-c", command)
+	run.Env = append(os.Environ(), "SPELLINGJOB_MAIN_HOLD="+row)
+	run.Stderr = os.Stderr
+	out, err := run.Output()
+	if err != nil {
+		t.Fatalf("measure main's hold of %s: %v", row, err)
+	}
+	lines := strings.Split(string(bytes.TrimSpace(out)), "\n")
+	ms, err := strconv.ParseFloat(strings.TrimSpace(lines[len(lines)-1]), 64)
+	if err != nil {
+		t.Fatalf("main's hold of %s reads %q: %v", row, out, err)
+	}
+	return time.Duration(ms * float64(time.Millisecond))
 }
 
 // linkedText is the text text linking to https://u.test under title.
