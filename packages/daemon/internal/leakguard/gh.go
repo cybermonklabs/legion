@@ -127,15 +127,12 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 	}
 	answer, err := g.ghChecks(ctx, check, &call, sent, kept, req)
 	if err == nil {
-		// gh's descriptors open only after every scan of the kept copies has passed.
 		answer.Args, answer.Files, err = kept.send(req)
 	}
 	if err == nil && answer.Args != nil && slices.ContainsFunc(req.FileArguments, func(a GhFileArgument) bool { return a.Asset }) {
-		// gh reads a release asset by its kept path, so the copies stay until the caller's Close.
 		answer.kept = kept
 		return answer, nil
 	}
-	// gh reads any other kept file through its open descriptor, so the copies go now.
 	kept.remove()
 	if err != nil {
 		answer.Args, answer.Files = nil, nil
@@ -264,8 +261,6 @@ func (g *Guard) ghChecks(ctx context.Context, check sharedRun, call *ghArgv, sen
 	return answer, nil
 }
 
-// ghGuard runs the shared check on req, whose file arguments name their kept copies. What the check
-// printed names each file by the caller's path, since the copies are gone when the call ends.
 func (g *Guard) ghGuard(ctx context.Context, check sharedRun, req GhRequest, kept ghKept) ([]byte, error) {
 	argv := modeArgv(check.path, "gh-guard", req.Args...)
 	status, printed, err := g.run(ctx, child{argv: argv, env: check.env()})
@@ -339,9 +334,6 @@ func ghFileNamed(named GhFile) string {
 	return "the file " + shownText(named.Option) + " names, " + shownText(named.Path)
 }
 
-// maxGhKept is the most the shared check reads of the files one call names (its TEXT_CAP, for the
-// whole call). A release asset is not counted: the check reads an asset to its end, under a time
-// bound and not a size bound.
 const maxGhKept = 64 << 20
 
 const maxGhKeptSaid = ", the most the shared check reads of the files one call sends"
@@ -356,8 +348,6 @@ type ghKeptFile struct {
 	asset bool
 }
 
-// keepGhFiles copies each file the call names, once per path, to <dir>/<n>/<the file's base name>
-// in a 0700 directory under the role's private base: a release asset keeps its name.
 func (g *Guard) keepGhFiles(sent *GhSent, arguments []GhFileArgument) (ghKept, error) {
 	var named []ghKeptFile
 	if sent != nil {
@@ -413,9 +403,6 @@ func (g *Guard) keepGhFiles(sent *GhSent, arguments []GhFileArgument) (ghKept, e
 	return kept, nil
 }
 
-// keepGhFile copies the regular file named.Path to path, refusing it past bound bytes when bound is
-// not negative. The source opens without blocking, so a FIFO with no writer is refused at once, as
-// the shared check refuses it, and not waited on where no guard deadline runs.
 func keepGhFile(named GhFile, path string, bound int64) (int64, error) {
 	source, err := os.OpenFile(named.Path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
 	if err != nil {
@@ -472,7 +459,6 @@ func (k ghKept) remove() {
 	}
 }
 
-// callers names each kept copy in printed by the caller's path to the file.
 func (k ghKept) callers(printed string) string {
 	if len(k.paths) == 0 {
 		return printed
@@ -484,8 +470,6 @@ func (k ghKept) callers(printed string) string {
 	return strings.NewReplacer(pairs...).Replace(printed)
 }
 
-// in is the word of args that names the file at path in place of the caller's path, and whether
-// that word holds the caller's path where the argument says.
 func (a GhFileArgument) in(args []string, path string) (string, bool) {
 	if a.Index >= len(args) {
 		return "", false
@@ -514,9 +498,6 @@ func (k ghKept) checked(req GhRequest) GhRequest {
 	return req
 }
 
-// send is the call's arguments with each file at its kept copy: a release asset by its kept path,
-// which gh uploads under the caller's base name, and any other file by /dev/fd/3 onward, the
-// copies open read-only in files.
 func (k ghKept) send(req GhRequest) (_ []string, files []*os.File, err error) {
 	if len(req.FileArguments) == 0 || k.paths == nil {
 		return nil, nil, nil

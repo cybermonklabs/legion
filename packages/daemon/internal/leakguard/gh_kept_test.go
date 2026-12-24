@@ -54,7 +54,6 @@ func TestAGhCallRefusesAFileNoRegularFileWithoutWaitingOnIt(t *testing.T) {
 			t.Errorf("the refusal reads %q, want it to name %s as no regular file", said, fifo)
 		}
 	case <-time.After(20 * time.Second):
-		// A writer's open lets the open that waits for one return, so the call can end.
 		if writer, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 			writer.Close()
 		}

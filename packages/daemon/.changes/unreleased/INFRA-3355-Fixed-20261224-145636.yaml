@@ -6,6 +6,15 @@ body: |-
     under the role's own TMPDIR, on the issue scratch every role of the pod can write, so another
     role could change what gitleaks read between the check's write and gitleaks' read. A check run
     where it was found, with no digest told, keeps the role's TMPDIR.
+
+    Where a check or the deployment's rules scan a gh call, `legion gh` now copies each file the
+    call names that the check reads into a 0700 directory under the role-private base before the
+    check runs: a --body-file, --notes-file, --input, --from-file, --field name=@file or
+    --env-file, and each release asset of `gh release create` and `gh release upload`. The check
+    and the rules scan the copies and gh sends them, so a file changed after the scan no longer
+    reaches GitHub; an asset keeps its file name and label. A path that is not a regular file (a
+    named pipe, `<(…)`, /dev/null, a device or a directory) is now refused with exit 2, naming the
+    path, as are files that hold more than 64 MiB together, release assets aside.
 time: 2026-12-24T14:56:36Z
 custom:
     Issue: INFRA-3355

@@ -545,8 +545,6 @@ func TestLegionGhRemovesTheKeptFilesAfterTheCall(t *testing.T) {
 	}
 }
 
-// keptGone finds the kept copy the shared check was given in its record of the call, and fails
-// unless the call removed it and its gh-files- directory.
 func keptGone(t *testing.T, checked string) {
 	t.Helper()
 	var kept string

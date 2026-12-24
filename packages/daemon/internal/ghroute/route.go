@@ -48,17 +48,10 @@ var sentFileOptions = map[string]leakguard.StdinUse{
 	"field":      leakguard.StdinField,
 }
 
-// envFileOption names the dotenv file `gh variable set` and `gh secret set` read. The shared check
-// scans it, and the leak guard's own rules do not, so the guard keeps it as a file the call reads
-// and sends gh that copy, but it is no file sentFiles reads.
 const envFileOption = "env-file"
 
-// releaseAssetCommands upload each positional after the tag as a release asset, which the shared
-// check reads too.
 var releaseAssetCommands = map[string]bool{"release create": true, "release new": true, "release upload": true}
 
-// releaseAsset is the asset a word of a release command names: gh reads the path before the
-// first #, and labels the asset with the rest, unless the word starts with #.
 func releaseAsset(word string, index int) leakguard.GhFileArgument {
 	path, _, _ := strings.Cut(word, "#")
 	if path == "" {
