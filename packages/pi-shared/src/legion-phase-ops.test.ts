@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
@@ -9,6 +11,7 @@ import { createLegionDaemonClient } from "./daemon-client";
 import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-record";
 import {
   type ClaimCapability,
+  createWorkReporter,
   executePhaseOp,
   PHASE_OPS,
   PhaseOpArguments,
@@ -39,6 +42,89 @@ const IMPLEMENTED = JSON.stringify({ head: "a".repeat(40), note: "The change and
 const REPORT = { commit: "a".repeat(40), report: IMPLEMENTED };
 
 const BUILD = { name: "@sjawhar/pi-legion", version: "18.14.1", pluginContract: CONTRACT } as const;
+
+test("a work report requires valid launch epochs before reading or writing Dispatch", async () => {
+  const calls: Array<{ method: string | undefined; path: string; body: unknown }> = [];
+  const dispatch = new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential("fixture-token"),
+    Object.assign(
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        calls.push({
+          method: init?.method,
+          path: new URL(String(input)).pathname,
+          body: init?.body == null ? undefined : JSON.parse(String(init.body)),
+        });
+        if (init?.method === "GET") return Response.json({ last_seq: 7 });
+        return Response.json({
+          answer: "committed",
+          result: { report_id: "report-208", late: false, obligation_id: null },
+        });
+      },
+      { preconnect: fetch.preconnect }
+    )
+  );
+  let connections = 0;
+  const connect = async () => {
+    connections += 1;
+    return dispatch;
+  };
+  const report = {
+    op: "report",
+    outcome: "done",
+    summary: "Sent the work.",
+    evidence: { link: "https://example.com/proof" },
+  };
+  const env = {
+    LEGION_SESSION_REQUEST_ID: "e115361e-9b32-48bd-a1d2-15ffe72d7132",
+    LEGION_SESSION_ATTEMPT: "0149118c-5d06-43bb-8027-50f529d29856",
+    LEGION_RUN_EPOCH: "1",
+    LEGION_MODE_EPOCH: "42",
+  };
+  const reportWork = createWorkReporter();
+  for (const key of ["LEGION_RUN_EPOCH", "LEGION_MODE_EPOCH"] as const) {
+    for (const value of [
+      undefined,
+      "",
+      " ",
+      "1 ",
+      "1\n",
+      "abc",
+      "0",
+      "-1",
+      "1.5",
+      "1e2",
+      "0x10",
+      "9007199254740992",
+    ]) {
+      const invalid: NodeJS.ProcessEnv = { ...env };
+      if (value === undefined) delete invalid[key];
+      else invalid[key] = value;
+      const answer = await reportWork(connect, "LEGION-208", invalid, report).catch(
+        (error: unknown) => error
+      );
+      const caseName = `${key}=${JSON.stringify(value)}`;
+      expect(calls, caseName).toEqual([]);
+      expect(connections, caseName).toBe(0);
+      expect(answer, caseName).toBeInstanceOf(Error);
+    }
+  }
+  await expect(reportWork(connect, "LEGION-208", env, report)).resolves.toEqual({
+    recorded: true,
+    report_id: "report-208",
+    late: false,
+    obligation_id: null,
+  });
+  expect(connections).toBe(1);
+  expect(calls).toEqual([
+    { method: "GET", path: "/api/v1/issues/LEGION-208", body: undefined },
+    {
+      method: "POST",
+      path: "/api/v2/issues/LEGION-208/work-record/reports",
+      body: expect.objectContaining({ expected_revision: 7, run_epoch: 1, mode_epoch: 42 }),
+    },
+  ]);
+});
 
 const RECORD_ROUTE = /^\/legion\/v1\/issues\/([^/]+)\/record$/;
 

@@ -63,8 +63,7 @@ export function isPhaseOp(op: string): op is PhaseOp {
 }
 
 function namesCheck(args: Readonly<Record<string, unknown>>): boolean {
-  const { check_opened_at: opened } = args;
-  return opened !== undefined;
+  return args["check_opened_at"] !== undefined;
 }
 
 const requiredString = (op: PhaseOp, field: string) => {
@@ -339,6 +338,8 @@ const EngineWaitArguments = z.object(engineWaitFields);
 export function typedWaitParameters(host: unknown) {
   const api = zodSchemaApi(host);
   return {
+    waiting_on: api.string().optional(),
+    wake_at: api.string().optional(),
     endsOn: hostField(api, "endsOn", engineWaitFields.endsOn).optional(),
     waitId: hostField(api, "waitId", engineWaitFields.waitId).optional(),
   };
@@ -421,26 +422,36 @@ export const REPORT_WORK_DESCRIPTION =
   "the revision you read, the pull requests you worked on, and a link. Your work is reported when " +
   "Dispatch answers recorded. If the answer was lost, retry with the same arguments.";
 
+function reportEpoch(
+  env: NodeJS.ProcessEnv,
+  key: "LEGION_RUN_EPOCH" | "LEGION_MODE_EPOCH"
+): number {
+  const text = env[key];
+  if (text === undefined) throw new Error(`report requires ${key} from the session launch`);
+  const epoch = Number(text);
+  if (!/^\d+$/.test(text) || !Number.isSafeInteger(epoch) || epoch < 1) {
+    throw new Error(`${key} must be a positive whole number`);
+  }
+  return epoch;
+}
+
 export function createWorkReporter() {
   const reports = new Map<string, Promise<string>>();
   return async function reportWork(
-    dispatch: DispatchClient,
+    connect: () => Promise<DispatchClient | undefined>,
     issue: string,
     env: NodeJS.ProcessEnv,
     parameters: Record<string, unknown>
   ) {
     const { op: _op, ...report } = ReportArguments.parse(parameters);
     const { LEGION_SESSION_REQUEST_ID: request, LEGION_SESSION_ATTEMPT: attempt } = env;
-    const runEpoch = Number(env.LEGION_RUN_EPOCH);
-    const modeEpoch = Number(env.LEGION_MODE_EPOCH);
-    if (
-      !request ||
-      !attempt ||
-      !Number.isSafeInteger(runEpoch) ||
-      !Number.isSafeInteger(modeEpoch)
-    ) {
+    if (!request || !attempt) {
       throw new Error("report needs the session request and attempt provided at launch");
     }
+    const runEpoch = reportEpoch(env, "LEGION_RUN_EPOCH");
+    const modeEpoch = reportEpoch(env, "LEGION_MODE_EPOCH");
+    const dispatch = await connect();
+    if (dispatch === undefined) throw new Error("This session has no Dispatch connection");
     const key = JSON.stringify([issue, request, attempt, report]);
     let body = reports.get(key);
     if (body === undefined) {
@@ -919,8 +930,9 @@ export async function executePhaseOp(
       return readBuild(runtime);
     case "submit_review": {
       const { comments, pull_request: pullRequest } = args;
-      const { LEGION_REVIEW_HEAD: launchHead } = runtime.env ?? process.env;
-      const head = pullRequest === undefined ? launchHead : args.head;
+      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
+      const head =
+        pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
       if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
         throw new Error(
           "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."

@@ -249,22 +249,49 @@ const toolFor = (active: LegionToolSession, env?: NodeJS.ProcessEnv) =>
     session: () => active,
   });
 
-test("an A2 architect can declare a wait and read the build", () => {
-  const tool = toolFor(claimSession("architect"), {
-    LEGION_ISSUE_MODE: "a2",
-    LEGION_ROLE: "architect",
+test.each([
+  ["architect", ["declare_wait", "read_build"]],
+  ["implementer", ["report", "declare_wait", "read_build"]],
+] as const)("an A2 %s cannot read an A1 phase record", async (role, operations) => {
+  const active = claimSession(role);
+  const record = stateAt("implementing").issues["LEGION-208"];
+  const route = "/legion/v1/issues/LEGION-208/record";
+  const { posted, daemon } = goldenDaemon({ [route]: { status: 200, body: record } });
+  const tool = (mode: "a1" | "a2") =>
+    createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => active,
+      env: { LEGION_ISSUE_MODE: mode, LEGION_ROLE: role },
+    });
+  const args = { op: "read_record" };
+  const legacy = tool("a1");
+  const engine = tool("a2");
+  await expect(legacy.execute("", args, undefined, undefined, context())).resolves.toMatchObject({
+    details: { record: { key: "LEGION-208", phase: "implementing" } },
   });
-  const op = z.toJSONSchema(tool.parameters as z.ZodType).properties?.op;
-  expect(op).toMatchObject({ enum: ["declare_wait", "read_build"] });
+  expect(posted).toEqual([[route, undefined]]);
+  const refused = await engine.execute("", args, undefined, undefined, context());
+  expect(posted).toEqual([[route, undefined]]);
+  expect(refused).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: expect.stringContaining("read_record is not available") }],
+  });
+  const schema = z.toJSONSchema(engine.parameters as z.ZodType);
+  expect(schema.properties?.op).toMatchObject({ enum: [...operations] });
 });
 
-test("an A2 worker can report, declare a wait and read the build", () => {
-  const tool = toolFor(claimSession("implementer"), {
-    LEGION_ISSUE_MODE: "a2",
-    LEGION_ROLE: "implementer",
-  });
-  const op = z.toJSONSchema(tool.parameters as z.ZodType).properties?.op;
-  expect(op).toMatchObject({ enum: ["report", "declare_wait", "read_build"] });
+test("an A2 deployment keeps the controller's legacy tool schema", () => {
+  const tool = toolFor(CONTROLLER_SESSION, { LEGION_ISSUE_MODE: "a2", LEGION_ROLE: "controller" });
+  const schema = tool.parameters as z.ZodType;
+  expect(schema.safeParse({ op: "read_state" }).success).toBe(true);
+  expect(schema.safeParse({ op: "report" }).success).toBe(false);
+  expect(z.toJSONSchema(schema).properties).not.toHaveProperty("endsOn");
 });
 
 test("an A2 report retries the same request under the pane's own Dispatch identity", async () => {

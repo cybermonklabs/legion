@@ -816,11 +816,59 @@ export function createLegionTool(deps: {
   } = deps;
   const env = deps.env ?? process.env;
   const { LEGION_ISSUE_MODE: mode, LEGION_ROLE: role } = env;
-  const a2 = mode === "a2" && role !== "controller";
-  const architectOps = ["declare_wait", "read_build"] as const;
-  const workerOps = ["report", ...architectOps] as const;
-  const reportWork = createWorkReporter();
-  const tool: RegisteredTool = {
+  if (mode === "a2" && role !== "controller") {
+    const architectOps = ["declare_wait", "read_build"] as const;
+    const workerOps = ["report", ...architectOps] as const;
+    const reporting = role !== "architect";
+    const reportWork = createWorkReporter();
+    const z = pi.zod;
+    return {
+      name: "legion",
+      label: "legion",
+      defaultInactive: true,
+      description:
+        (reporting ? `${REPORT_WORK_DESCRIPTION} ` : "") +
+        "Call declare_wait with a new waitId and a nonempty endsOn list. Reuse the waitId only to retry the same declaration after a lost reply. Use read_build to inspect builds.",
+      parameters: z.object({
+        op: z.enum(reporting ? workerOps : architectOps),
+        ...typedWaitParameters(z),
+        ...(reporting ? reportWorkParameters(z) : {}),
+      }),
+      execute: async (_id, parameters, _signal, _onUpdate, context) => {
+        try {
+          const active = session(context);
+          const operation = requiredString(parameters, "legion", "op");
+          const allowed: readonly string[] =
+            active.kind === "phase-worker" ? workerOps : architectOps;
+          if (active.kind === "controller" || !allowed.includes(operation)) {
+            throw new Error(
+              `${operation} is not available to ${active.kind === "architect" ? "an" : "a"} ${active.kind} session`
+            );
+          }
+          if (operation === "report") {
+            return jsonSuccess(await reportWork(dispatch, active.issue, env, parameters));
+          }
+          return jsonSuccess(
+            await executePhaseOp(
+              {
+                daemon: daemon(),
+                claim: active,
+                build: BUILD,
+                engineWait: true,
+                handoffReport,
+                branchHead,
+                onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
+              },
+              parameters
+            )
+          );
+        } catch (error) {
+          return toolFailure(error);
+        }
+      },
+    };
+  }
+  return {
     name: "legion",
     label: "legion",
     description: legionToolDescription({
@@ -1259,21 +1307,10 @@ export function createLegionTool(deps: {
       try {
         const active = session(context);
         const operation = requiredString(parameters, "legion", "op");
-        const allowed: readonly string[] =
-          !a2 || active.kind === "controller"
-            ? OPERATIONS[active.kind]
-            : active.kind === "architect"
-              ? architectOps
-              : workerOps;
-        if (!allowed.includes(operation)) {
+        if (!OPERATIONS[active.kind].includes(operation)) {
           throw new Error(
             `${operation} is not available to ${active.kind === "architect" ? "an" : "a"} ${active.kind} session`
           );
-        }
-        if (active.kind === "phase-worker" && operation === "report") {
-          const client = await dispatch();
-          if (client === undefined) throw new Error("This session has no Dispatch connection");
-          return jsonSuccess(await reportWork(client, active.issue, env, parameters));
         }
         if (active.kind !== "controller" && isPhaseOp(operation)) {
           const answer = await executePhaseOp(
@@ -1282,7 +1319,6 @@ export function createLegionTool(deps: {
               claim: active,
               build: BUILD,
               handoffReport,
-              engineWait: a2,
               branchHead,
               restart,
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
@@ -1627,22 +1663,5 @@ export function createLegionTool(deps: {
         return toolFailure(error);
       }
     },
-  };
-  if (!a2) return tool;
-  const reporting = role !== "architect";
-  const z = pi.zod;
-  const phaseOp = phaseOpParameters(z);
-  return {
-    ...tool,
-    description:
-      (reporting ? `${REPORT_WORK_DESCRIPTION} ` : "") +
-      "Call declare_wait with a new waitId and a nonempty endsOn list. Reuse the waitId only to retry the same declaration after a lost reply. Use read_build to inspect builds.",
-    parameters: z.object({
-      op: z.enum(reporting ? workerOps : architectOps),
-      waiting_on: phaseOp.waiting_on,
-      wake_at: phaseOp.wake_at,
-      ...typedWaitParameters(z),
-      ...(reporting ? reportWorkParameters(z) : {}),
-    }),
   };
 }
