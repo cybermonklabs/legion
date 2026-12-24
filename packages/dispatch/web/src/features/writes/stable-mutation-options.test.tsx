@@ -111,3 +111,52 @@ test("a press runs the committed render's mutationFn, not that of a transition's
   }
   expect(log.ran).toEqual(["stable: committed", "as written: committed"]);
 });
+
+test("a pending write completes with the callbacks of its original mutation key", async () => {
+  const client = new QueryClient();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const completed = Promise.withResolvers<void>();
+  const calls: string[] = [];
+
+  function Write({ name }: { readonly name: string }) {
+    const { mutate } = useMutation(
+      useStableMutationOptions({
+        mutationKey: [name],
+        mutationFn: async () => {
+          started.resolve();
+          await finish.promise;
+        },
+        onSuccess: () => {
+          calls.push(`${name}: success`);
+        },
+        onSettled: () => {
+          calls.push(`${name}: settled`);
+          completed.resolve();
+        },
+      })
+    );
+    return (
+      <button type="button" onClick={() => mutate()}>
+        Write
+      </button>
+    );
+  }
+
+  const page = (name: string) => (
+    <QueryClientProvider client={client}>
+      <Write name={name} />
+    </QueryClientProvider>
+  );
+  const { rerender } = render(page("original"));
+  await act(async () => {
+    screen.getByRole("button", { name: "Write" }).click();
+    await started.promise;
+  });
+  rerender(page("replacement"));
+  await act(async () => {
+    finish.resolve();
+    await completed.promise;
+  });
+  expect(calls).toEqual(["original: success", "original: settled"]);
+});

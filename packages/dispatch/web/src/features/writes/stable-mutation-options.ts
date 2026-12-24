@@ -26,8 +26,18 @@ export function useStableMutationOptions<
   options: UseMutationOptions<TData, TError, TVariables, TOnMutateResult>
 ): UseMutationOptions<TData, TError, TVariables, TOnMutateResult> {
   const ref = useRef<Kept | null>(null);
-  ref.current ??= { newest: new Map(), options: undefined, trampolines: new Map() };
-  const kept = ref.current;
+  const committed = ref.current;
+  const previousKey = committed?.options?.mutationKey as MutationKey | undefined;
+  const key = options.mutationKey;
+  const detached =
+    previousKey !== undefined &&
+    key !== undefined &&
+    previousKey !== key &&
+    hashKey(previousKey) !== hashKey(key);
+  const kept: Kept =
+    committed === null || detached
+      ? { newest: new Map(), options: undefined, trampolines: new Map() }
+      : committed;
   const given = options as unknown as Options;
   const previous = kept.options;
   const stable =
@@ -40,6 +50,7 @@ export function useStableMutationOptions<
       if (typeof value === "function") kept.newest.set(key, value as Callback);
     }
     kept.options = stable;
+    ref.current = kept;
   });
   return stable as unknown as typeof options;
 }
@@ -68,13 +79,7 @@ function settled(kept: Kept, previous: Options | undefined, given: Options): Opt
 
 function settledValue(kept: Kept, key: string, before: unknown, value: unknown): unknown {
   if (typeof value === "function") return trampolineOf(kept, key);
-  if (key === "mutationKey") {
-    return before !== undefined &&
-      value !== undefined &&
-      hashKey(before as MutationKey) === hashKey(value as MutationKey)
-      ? before
-      : value;
-  }
+  if (key === "mutationKey") return value === undefined ? value : (before ?? value);
   return replaceEqualDeep(before, value);
 }
 
