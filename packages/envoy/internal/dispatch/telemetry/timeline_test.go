@@ -291,8 +291,8 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	if got := timelineRows(t, store, finishedQuery); got != wantFinished {
 		t.Errorf("events.issues_finished:\n got %s\nwant %s", got, wantFinished)
 	}
-	restore := changedView(t, store, "issue_lives", "if(status_to[-1] = 'done', toNullable(status_at[-1]), NULL) AS done_at",
-		"if(has(status_to, 'done'), toNullable(status_at[indexOf(status_to, 'done')]), NULL) AS done_at")
+	restore := changedView(t, store, "issue_lives", "toNullable(status_at[-1]), first_closed) AS done_at",
+		"toNullable(status_at[indexOf(status_to, 'done')]), first_closed) AS done_at")
 	restoreAll(t, store)
 	if got := timelineRows(t, store, finishedQuery); got == wantFinished {
 		t.Errorf("control: events.issues_finished over a first move to done still gives %s", got)
