@@ -29,6 +29,7 @@ type Target struct {
 	FileArguments       []FileArgument
 	RewrittenArgs       []string
 	PrintsOnly          bool
+	Watches             bool
 }
 
 type TargetOptions struct {
@@ -240,7 +241,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	return Target{
 		Dir: dir, Owner: sel.onlyOwner(), Repo: sel.onlyRepository(), Command: cmd.path,
 		Sent: sent, WritesNothing: reads, PrivateNames: privateNames, PrivateNamesGraphQL: graphQL, FileArguments: parsed.files,
-		RewrittenArgs: rewritten,
+		RewrittenArgs: rewritten, Watches: slices.Equal(cmd.path, []string{"run", "watch"}) || parsed.booleans["watch"],
 	}, nil
 }
 

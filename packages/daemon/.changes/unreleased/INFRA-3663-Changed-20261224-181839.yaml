@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    `legion gh` refuses `gh run watch` and `gh pr checks --watch` (or `--watch=true`), exit 2, before the leak guard or gh runs, where it raised a watch's interval to 60 seconds and passed `pr checks --watch` at gh's own 10.
+    The refusal names the Envoy topic that announces the end the watch waited for, `notifications.github.<owner>.<repo>.job.<run_id>.completed`, `….workflow.<file>.completed` or `….pr.<n>.checks`, and the one read to make after it.
+    A help call, `gh pr checks` with no `--watch` or with `--watch=false`, and every other call run as before.
+    This is the gh of `legion controller start`'s controller, and of every Legion pane and pod until they leave `legion gh`.
+time: 2026-12-24T18:18:39Z
+custom:
+    Issue: INFRA-3663

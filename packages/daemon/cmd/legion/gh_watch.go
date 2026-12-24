@@ -1,47 +1,19 @@
 package main
 
 import (
+	"errors"
 	"slices"
-	"strconv"
-	"strings"
 )
 
-const ghRunWatchFloor = 60
-
-var ghRunWatchNotice = "legion gh: run watch polls at most once every " + strconv.Itoa(ghRunWatchFloor) +
-	" seconds, to spare the GitHub App's hourly API limit"
-
-func ghRunWatchArgs(args []string) ([]string, bool) {
-	interval := int64(3)
-	end := len(args)
-	for i := 0; i < end; i++ {
-		arg := args[i]
-		var value string
-		switch {
-		case arg == "--":
-			end = i
-			continue
-		case arg == "--interval" || arg == "-i":
-			i++
-			if i == end {
-				return args, false
-			}
-			value = args[i]
-		case strings.HasPrefix(arg, "--interval="):
-			value = strings.TrimPrefix(arg, "--interval=")
-		case strings.HasPrefix(arg, "-i"):
-			value = strings.TrimPrefix(strings.TrimPrefix(arg, "-i"), "=")
-		default:
-			continue
-		}
-		parsed, err := strconv.ParseInt(value, 0, 64)
-		if err != nil {
-			return args, false
-		}
-		interval = parsed
+func ghWatchRefusal(command []string) error {
+	if slices.Equal(command, []string{"pr", "checks"}) {
+		return errors.New("`gh pr checks --watch` reads the checks from GitHub again and again until they finish, so it sends nothing. " +
+			"Wait on Envoy instead: subscribe to notifications.github.<owner>.<repo>.pr.<n>.checks, which fires once the head's checks have all finished " +
+			"(write each dot in the owner and the repository as _), then read the checks once with `gh pr checks <n>`")
 	}
-	if interval >= ghRunWatchFloor {
-		return args, false
-	}
-	return slices.Insert(args, end, "--interval", strconv.Itoa(ghRunWatchFloor)), true
+	return errors.New("`gh run watch` reads the run and its jobs from GitHub again and again until the run ends, so it sends nothing. " +
+		"Wait on Envoy instead: subscribe to notifications.github.<owner>.<repo>.job.<run_id>.completed for a job of a default-branch run with no pull request, " +
+		"notifications.github.<owner>.<repo>.workflow.<file>.completed for another run with no pull request, " +
+		"or notifications.github.<owner>.<repo>.pr.<n>.checks for a pull request's checks " +
+		"(write each dot in the owner, the repository and the file name as _), then read the run once with `gh run view <run_id>`")
 }

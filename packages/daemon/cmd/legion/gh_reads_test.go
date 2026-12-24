@@ -159,13 +159,28 @@ func ghCheckWithProgram(t *testing.T, script, program string) string {
 	return check
 }
 
+func ghWatchRefused(t *testing.T, got ghGuardRecord, args []string) {
+	t.Helper()
+	if got.code != 2 || got.gh != "" || got.checked != "" || !strings.Contains(got.stderr, "notifications.github.") {
+		t.Errorf("legion gh %q = exit %d, gh %q, check %q, stderr %q; want a watch refused, exit 2, before gh or the check runs", args, got.code, got.gh, got.checked, got.stderr)
+	}
+}
+
 func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, "")
 	const stdin = "a line on standard input\n"
 	for _, args := range ghroutetest.ReadCalls() {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			target, err := ghTargetOfKept(t, args, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
+			if err != nil {
+				t.Fatalf("ghroute.TargetOf(%q) = %v", args, err)
+			}
 			got := run(t, ghCheckAt(t, ghCheckRefusesACredential), stdin, args...)
+			if target.Watches {
+				ghWatchRefused(t, got, args)
+				return
+			}
 			if got.code != 7 {
 				t.Errorf("legion gh %q = exit %d, stderr %q; want gh's own 7", args, got.code, got.stderr)
 			}
@@ -175,16 +190,8 @@ func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 			if strings.Contains(got.gh, "visibility ") {
 				t.Errorf("gh was asked the repository's visibility for a call that writes nothing: %q", got.gh)
 			}
-			wantCall := "gh " + strings.Join(args, " ")
-			if slices.Equal(args, ghroutetest.ReadLeafCalls["run watch"]) {
-				wantCall += " --interval 60"
-			}
-			if want := wantCall + "\n" + ghRigReadEnv + "stdin " + strings.TrimSuffix(stdin, "\n") + "\n"; got.gh != want {
+			if want := "gh " + strings.Join(args, " ") + "\n" + ghRigReadEnv + "stdin " + strings.TrimSuffix(stdin, "\n") + "\n"; got.gh != want {
 				t.Errorf("gh recorded %q, want %q", got.gh, want)
-			}
-			target, err := ghTargetOfKept(t, args, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)
-			if err != nil {
-				t.Fatalf("ghroute.TargetOf(%q) = %v", args, err)
 			}
 			repository := ""
 			if target.Repo != "" {
@@ -390,7 +397,12 @@ func TestLegionGhGuardsEveryWrite(t *testing.T) {
 	run := ghGuardRig(t, leakguardtest.WriteRules(t, t.TempDir()))
 	for _, args := range slices.Concat(ghroutetest.GuardedCalls, ghroutetest.GuardedLeafSpellings, ghroutetest.GuardedAPICalls()) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			guardedWhole(t, run(t, ghCheckAt(t, ghCheckPasses), "", args...), args)
+			got := run(t, ghCheckAt(t, ghCheckPasses), "", args...)
+			if target, err := ghTargetOfKept(t, args, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories); err == nil && target.Watches {
+				ghWatchRefused(t, got, args)
+				return
+			}
+			guardedWhole(t, got, args)
 		})
 	}
 
