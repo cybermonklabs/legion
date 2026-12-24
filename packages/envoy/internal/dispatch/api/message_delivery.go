@@ -135,7 +135,6 @@ func (s *server) commitMessageRetryIntent(
 
 const acceptedAsUserTurn = "user_turn"
 
-// MessageDeliveryAcceptances are the marks a session can leave on an accepted delivery.
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
 var acceptFresh = fmt.Sprintf("created_at >= statement_timestamp() - interval '%d milliseconds'", contracts.DeliveryAcceptWindow.Milliseconds())
@@ -187,6 +186,7 @@ type acceptDeliveryInput struct {
 	Actor                   *model.Actor    `json:"actor"`
 	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
 	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+	FirstHandling           string          `json:"first_handling,omitempty"`
 }
 
 const maxPluginReceiptToAcceptMS = 60_000
@@ -270,7 +270,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedAt, elapsedMs := input.logTiming()
-	s.acceptDeliveryAs(w, r, actor, mode, late, storedAt, elapsedMs)
+	s.acceptDeliveryAs(w, r, actor, mode, late, storedAt, elapsedMs, input.FirstHandling)
 }
 
 func (s *server) recoverDelivery(w http.ResponseWriter, r *http.Request) {
@@ -283,7 +283,7 @@ func (s *server) recoverDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.acceptDeliveryAs(w, r, actor, recoverAcceptedDelivery, false, time.Time{}, 0)
+	s.acceptDeliveryAs(w, r, actor, recoverAcceptedDelivery, false, time.Time{}, 0, "")
 }
 
 func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Message, attempt int, session string) (bool, error) {
@@ -306,7 +306,17 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 	return named, err
 }
 
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, mode deliveryAcceptMode, late bool, storedAt time.Time, elapsedMs float64) {
+type directSendReceiptReader interface {
+	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
+}
+
+type acceptReceipt struct {
+	token      string
+	receivedAt time.Time
+	eventID    string
+}
+
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, mode deliveryAcceptMode, late bool, storedAt time.Time, elapsedMs float64, token string) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -322,22 +332,25 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}
-	event := messageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
-		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
-		AcceptedAs: acceptedAsUserTurn, Target: messageTarget(message.Target),
-	})
+	s.acceptDeliveryLocked(w, r, actor, message, number, mode, late, storedAt, elapsedMs, acceptReceipt{token: token})
+}
+
+func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, mode deliveryAcceptMode, late bool, storedAt time.Time, elapsedMs float64, receipt acceptReceipt) {
+	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select 1 from messages where id = $1 for no key update`, message.ID); err != nil {
+	if err := lockDeliveredMessage(ctx, tx, message.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	var sessionID, delivery, state string
 	var direct, byPerson, byAgent, latest, byAuthor, fresh, unanswered bool
+	var connectedOnly bool
+	var envelopeID *string
 	var taken *int
 	var requester *string
 	err = tx.QueryRow(ctx, messageThreadCTE+`
@@ -350,12 +363,13 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		       requested_by ->> 'kind',
 		       `+acceptByAuthor+`,
 		       `+acceptFresh+`,
-		       `+acceptUnanswered+`
+		       `+acceptUnanswered+`, `+model.ConnectedOnlySQL+`, envelope_id
 		from message_deliveries
 		where message_id = $1 and attempt = $2
 		for update
 	`, message.ID, number, actor.ID).Scan(
 		&sessionID, &delivery, &state, &direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh, &unanswered,
+		&connectedOnly, &envelopeID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -429,10 +443,44 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.AcceptFailed,
 			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
 		return
-	case !fresh && !(late && unanswered):
-		writeError(w, r, apicode.AcceptStale,
-			fmt.Sprintf("attempt %d was requested more than a minute ago", number))
-		return
+	}
+	if !fresh && !(late && unanswered) {
+		stale := func() {
+			writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
+		}
+		if connectedOnly || isSessionSwitch(message, delivery) {
+			stale()
+			return
+		}
+		if receipt.receivedAt.IsZero() {
+			claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
+			reader, ok := s.deps.AgentPublisher.(directSendReceiptReader)
+			if !ok || !keyed || receipt.token == "" {
+				stale()
+				return
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			proofCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.key, receipt.token)
+			cancel()
+			if err != nil || at.IsZero() || eventID == "" {
+				stale()
+				return
+			}
+			s.acceptDeliveryLocked(w, r, actor, message, number, mode, late, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID})
+			return
+		}
+		if envelopeID != nil && *envelopeID != receipt.eventID {
+			stale()
+			return
+		}
+	}
+	var receivedAt *time.Time
+	if !fresh && !(late && unanswered) {
+		receivedAt = &receipt.receivedAt
 	}
 	accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries set accepted_at = now(), accepted_as = $3,
@@ -441,14 +489,23 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 				then now() + $5::bigint * interval '1 microsecond' end,
 			handoff = case when $6 then 'pending' end, session_id = $7
 		where message_id = $1 and attempt = $2
+		  and ($8::timestamptz is null or $8::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
 		returning `+messageDeliveryColumns,
 		message.ID, number, acceptedAsUserTurn, mode == acceptWithWriteReceipt || mode == acceptWithHandoff,
-		s.writeReceiptHorizon().Microseconds(), mode == acceptWithHandoff, actor.ID,
+		s.writeReceiptHorizon().Microseconds(), mode == acceptWithHandoff, actor.ID, receivedAt,
 	))
+	if receivedAt != nil && errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	event := messageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
+		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
+		AcceptedAs: acceptedAsUserTurn, Target: messageTarget(message.Target),
+	})
 	appended, err := s.appendEvent(ctx, tx, event)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -472,6 +529,14 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 
 func acceptAnswered(attempt model.MessageDelivery) bool {
 	return messageDeliverySettled(attempt) || attempt.ReplyReason != nil
+}
+
+func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from messages where id = $1 for no key update`, id)
+}
+
+func lockWithdrawnMessages(ctx context.Context, tx pgx.Tx, ids []string) error {
+	return store.ExecLockWait(ctx, tx, `select id from messages where id = any($1::uuid[]) order by id for no key update`, ids)
 }
 
 type pendingMessageDelivery struct {

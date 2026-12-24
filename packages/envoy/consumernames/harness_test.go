@@ -68,7 +68,6 @@ func (m *memStore) WriteSentinel(_ context.Context, state StoreState, revision u
 	return m.seq, nil
 }
 
-// The contract plants values that bypass the writer's family check.
 func (m *memStore) PutSentinel(data []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -210,17 +209,18 @@ func (f *fakeServer) infoLocked(name string, c *fakeConsumer) *jetstream.Consume
 	return info
 }
 
-func (f *fakeServer) Delete(_ context.Context, name string) error {
+func (f *fakeServer) Delete(_ context.Context, name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deletes = append(f.deletes, name)
 	if f.deleteFault != nil {
 		if err := f.deleteFault(name); err != nil {
-			return err
+			return false, err
 		}
 	}
+	_, held := f.consumers[name]
 	delete(f.consumers, name)
-	return nil
+	return held, nil
 }
 
 func (f *fakeServer) create(logical string) CreateFunc {

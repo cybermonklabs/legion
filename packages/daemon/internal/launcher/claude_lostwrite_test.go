@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The inputs of the real repaired-session row, which TestMain's guard keeps.
@@ -89,4 +90,16 @@ func TestTheLaunchersSaveAndRestoreKeepATranscriptTheBridgeRepairedAndItsJournal
 		}
 	}
 	c.stop(2)
+}
+
+func (c *claudeRig) awaitRow(path, want string) {
+	c.t.Helper()
+	var got string
+	var ok bool
+	if !testwait.Holds(waitBound(c.t), 20*time.Millisecond, func() bool {
+		got, ok = c.row(path)
+		return ok && got == want
+	}) {
+		c.t.Fatalf("the table holds %q (row %t) at %s, want %q", got, ok, path, want)
+	}
 }

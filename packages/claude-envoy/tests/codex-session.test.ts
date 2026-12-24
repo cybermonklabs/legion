@@ -54,6 +54,7 @@ import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-c
 import { type CodexInboxItem, inboxContext } from "../src/codex/codex-inbox"
 import { dispatchPrompt, hookContextEntry } from "../src/codex/codex-message-id"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
+import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import {
   callingThread,
   codexDispatchClient,
@@ -65,6 +66,7 @@ import {
   codexProcessId,
   codexSessionRecordFile,
   codexSubcommand,
+  lineNamesSharedAppServer,
   markSharedCodexThreadEnded,
   openTranscript,
   pruneCodexSessionRecords,
@@ -77,6 +79,7 @@ import {
   resumedSessionRecord,
   type SharedCodexState,
   sharedAppServer,
+  sharedAppServerLater,
   sharedCodexEndedFile,
   sharedCodexMutationDirectory,
   sharedCodexRecordActive,
@@ -90,7 +93,6 @@ import {
   codexCommandRefusal,
   createCodexUserTurnRouter,
 } from "../src/codex/codex-user-turns"
-import { processStarted } from "../src/session-identity"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
 import { recoveryEndedLine, recoveryQueuedLine } from "../src/user-turn-router"
 import {
@@ -184,22 +186,25 @@ describe("the Codex session record", () => {
     expect(() => sharedCodexRecordFile(state, pid, "../first")).toThrow("invalid thread id")
   })
 
-  test("a record is this process's only when it names this process's start", () => {
+  test("a record is this process's only when it names this process's start", async () => {
+    const started = await processStartedLater(process.pid)
     const record = {
       codex_executable: null,
       codex_home: "/h",
       cwd: "/w",
-      codex_started: processStarted(process.pid) ?? null,
+      codex_started: started ?? null,
       session_id: "s",
       source: null,
       transcript_path: null,
     }
     expect(record.codex_started).not.toBeNull()
-    expect(recordOfProcess(record, process.pid)).toBe(true)
-    expect(recordOfProcess({ ...record, codex_started: "1" }, process.pid)).toBe(false)
-    expect(recordOfProcess({ ...record, codex_started: null }, process.pid)).toBe(false)
+    expect(recordOfProcess(record, started)).toBe(true)
+    expect(recordOfProcess({ ...record, codex_started: "1" }, started)).toBe(false)
+    expect(recordOfProcess({ ...record, codex_started: null }, started)).toBe(false)
+    expect(recordOfProcess(record, undefined)).toBe(false)
     const exited = Bun.spawnSync(["true"]).pid
-    expect(recordOfProcess(record, exited)).toBe(false)
+    expect(processStarted(exited, 5_000)).toBeUndefined()
+    expect(await processStartedLater(exited)).toBeUndefined()
   })
 
   test("Codex's shared app server is told apart from a codex process of its own", async () => {
@@ -210,8 +215,10 @@ describe("the Codex session record", () => {
     try {
       await untilListedAs(shared, sharedArgv)
       await untilListedAs(own, ownArgv)
-      expect(sharedAppServer(shared.pid)).toBe(true)
-      expect(sharedAppServer(own.pid)).toBe(false)
+      expect(sharedAppServer(shared.pid, 60_000)).toBe(true)
+      expect(sharedAppServer(own.pid, 60_000)).toBe(false)
+      expect(await sharedAppServerLater(shared.pid)).toBe(true)
+      expect(await sharedAppServerLater(own.pid)).toBe(false)
     } finally {
       shared.kill()
       own.kill()
@@ -338,6 +345,26 @@ describe("the Codex session record", () => {
       stop.abort()
       pending.resolve(undefined)
     }
+  })
+
+  test("where there is no /proc, ps's line of the arguments names the shared app server where, past a value that may hold blanks, it ends in that subcommand and its options", () => {
+    expect(lineNamesSharedAppServer("codex app-server --managed-daemon")).toBe(true)
+    expect(lineNamesSharedAppServer("codex agents --no-daemon")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -c model=x app-server")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -- app-server")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -C /My Project app-server --managed-daemon")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -C /My Project app-server --listen unix://x")).toBe(true)
+    expect(lineNamesSharedAppServer('codex -c model="o3 mini" agents')).toBe(true)
+    expect(lineNamesSharedAppServer("sh -c read line; : app-server")).toBe(true)
+    expect(lineNamesSharedAppServer("sh -c read line; :")).toBe(false)
+    expect(lineNamesSharedAppServer("codex -m gpt-5 list the agents in this repo")).toBe(false)
+    expect(lineNamesSharedAppServer("codex -m gpt-5 fix app-server tests")).toBe(false)
+    expect(lineNamesSharedAppServer("codex -m gpt-5 fix app-server --now tests please")).toBe(false)
+    expect(lineNamesSharedAppServer("codex -C app-server")).toBe(false)
+    expect(lineNamesSharedAppServer("codex resume app-server")).toBe(false)
+    expect(lineNamesSharedAppServer("codex fix the app-server tests")).toBe(false)
+    expect(lineNamesSharedAppServer("codex --dangerously-bypass-hook-trust")).toBe(false)
+    expect(lineNamesSharedAppServer("codex")).toBe(false)
   })
 
   test("the records of codex processes that exited are pruned, and a live one's is kept", async () => {
@@ -950,6 +977,7 @@ describe("the Codex router of a person's messages", () => {
     ])
   })
 
+  // If this test fails because it is brittle, delete it.
   test("an accept that landed with no answer back defers without native work and retains its cause", async () => {
     const landed = new DispatchWriteLandedError(
       IDEMPOTENCY_KEY_COMMITTED,

@@ -920,6 +920,7 @@ export function createInboxNotifier(
         content: notification.content,
         blocks: notification.blocks,
         message: notification.messageId,
+        carried: notification.carried,
         published_at: notification.publishedAt,
         wait_start: notification.waitStart,
         stored_at: notification.storedAt,

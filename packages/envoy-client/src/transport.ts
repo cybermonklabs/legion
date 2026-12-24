@@ -378,6 +378,7 @@ export type SubscribeInput = {
   readonly registrationProof?: string;
   readonly plugin: { readonly name: string; readonly version: string };
   readonly place?: TmuxPlace;
+  readonly fenced?: () => boolean;
 };
 
 export function newClientInstanceID(): string {
@@ -688,6 +689,19 @@ export class EnvoyStoppingError extends Error {
 }
 markClass(EnvoyStoppingError, "legion.envoy-client.EnvoyStoppingError");
 
+export class EnvoyUnreachedError extends Error {
+  override readonly name = "EnvoyUnreachedError";
+}
+
+export class EnvoyUnansweredError extends Error {
+  override readonly name = "EnvoyUnansweredError";
+}
+
+export function mayHaveReachedListener(error: unknown): boolean {
+  if (error instanceof EnvoyApiError) return mayHaveReachedServer(error.details.status);
+  return error instanceof EnvoyUnansweredError;
+}
+
 const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
 
 export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => Promise<void> {
@@ -699,6 +713,7 @@ type RequestOptions = {
   readonly retry?: boolean;
   readonly registrationProof?: string;
   readonly afterUnanswered?: boolean;
+  readonly afterReached?: boolean;
   readonly onUnanswered?: () => void;
   readonly onNotSent?: () => void;
   readonly onAttempt?: () => void;
@@ -706,11 +721,13 @@ type RequestOptions = {
   readonly actingSession?: string;
   readonly readsKeyTaken?: boolean;
   readonly lastWord?: boolean;
+  readonly fenced?: () => boolean;
 };
 
 type AttemptOutcome =
   | { readonly response: Response; readonly body: string }
   | { readonly unanswered: unknown }
+  | { readonly reachedNothing: unknown }
   | { readonly notSent: unknown }
   | { readonly stopping: true };
 
@@ -748,8 +765,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     }
   };
 
-  const noAnswer = (method: string | undefined, url: string, error: unknown): Error =>
-    new Error(`${method ?? "GET"} ${shown(url)} got no answer: ${errorClass(error)}`);
+  const noAnswer = (
+    method: string | undefined,
+    url: string,
+    error: unknown,
+    Kind: new (message: string) => Error = Error
+  ): Error => new Kind(`${method ?? "GET"} ${shown(url)} got no answer: ${errorClass(error)}`);
 
   const attemptOnce = async (
     url: string,
@@ -793,10 +814,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         redirect: "manual",
       });
     } catch (error) {
-      const failed = noAnswer(init.method, url, error);
-      if (reachedNothing(error)) return { notSent: failed };
+      if (reachedNothing(error)) return { reachedNothing: error };
       withoutNotice?.();
-      return { unanswered: failed };
+      return { unanswered: noAnswer(init.method, url, error, EnvoyUnansweredError) };
     }
     withoutNotice?.();
     if (unminted !== undefined && response.status === 401) {
@@ -813,7 +833,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       if (response.status >= 400 && response.status < 500) {
         return { response, body: `(its body did not arrive: ${errorClass(error)})` };
       }
-      return { unanswered: noAnswer(init.method, url, error) };
+      return { unanswered: noAnswer(init.method, url, error, EnvoyUnansweredError) };
     }
   };
 
@@ -826,11 +846,13 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     const url = `${baseUrl}${path}`;
     const tries = options.retry === false ? 1 : attempts;
     const gated = STOP_GATE[call] === "refused";
-    const refusedByStop = (): boolean => gated && config.stopping?.() === true;
+    const refusedByStop = (): boolean =>
+      (gated && config.stopping?.() === true) || options.fenced?.() === true;
     let busUnanswered: EnvoyApiError | undefined;
     let sent = false;
     let unanswered = options.afterUnanswered === true;
     let lastEnd: (() => unknown) | undefined;
+    let reachedNothingOnly = options.afterReached !== true;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
@@ -846,16 +868,34 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         if (sent && lastEnd !== undefined) throw lastEnd();
         throw new EnvoyStoppingError(call, init.method ?? "GET", shown(url));
       }
+      reachedNothingOnly &&= "reachedNothing" in outcome;
       let end: () => unknown;
       if ("unanswered" in outcome) {
         unanswered = true;
         options.onUnanswered?.();
         sent = true;
         end = () => busUnanswered ?? outcome.unanswered;
+      } else if ("reachedNothing" in outcome) {
+        end = () => {
+          options.onNotSent?.();
+          return (
+            busUnanswered ??
+            noAnswer(
+              init.method,
+              url,
+              outcome.reachedNothing,
+              unanswered ? EnvoyUnansweredError : reachedNothingOnly ? EnvoyUnreachedError : Error
+            )
+          );
+        };
       } else if ("notSent" in outcome) {
         end = () => {
           options.onNotSent?.();
-          return busUnanswered ?? outcome.notSent;
+          if (busUnanswered !== undefined) return busUnanswered;
+          const notSent = outcome.notSent;
+          return unanswered
+            ? new EnvoyUnansweredError(messageFor(notSent), { cause: notSent })
+            : notSent;
         };
       } else {
         const { response, body } = outcome;
@@ -968,6 +1008,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         await post("subscribe", "/v1/interests/subscribe", subscribeBody(input), {
           actingSession: input.sessionID,
           busUnansweredStands: true,
+          ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
           ...(input.registrationProof !== undefined && {
             registrationProof: input.registrationProof,
           }),
@@ -1151,6 +1192,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const ROUND_WAIT_MAX_MS = 2_000;
           const deadline = performance.now() + 30_000;
           let wait = 250;
+          let afterReached = false;
+          let afterUnanswered = conditioned;
           for (;;) {
             let unanswered = false;
             let notSent = false;
@@ -1163,7 +1206,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
                 {
                   actingSession: input.sessionID,
                   retry: false,
-                  afterUnanswered: conditioned,
+                  afterUnanswered,
+                  afterReached,
                   timeoutMs: Math.min(timeoutMs, remaining, ROUND_MS),
                   lastWord: remaining <= 2 * ROUND_MS + ROUND_WAIT_MAX_MS,
                   onUnanswered: () => {
@@ -1176,12 +1220,16 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
               );
               break;
             } catch (error) {
+              afterReached ||= !(error instanceof EnvoyUnreachedError);
+              afterUnanswered ||= unanswered;
               if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
                 retryState.legacy = true;
                 retryState.conditioned = false;
                 conditioned = false;
                 raw = await post("setRole", "/v1/roles/set", body, {
                   actingSession: input.sessionID,
+                  afterReached,
+                  afterUnanswered,
                 });
                 break;
               }

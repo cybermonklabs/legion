@@ -107,7 +107,7 @@ export function savedSendOutcome(facts: SavedSendFacts): SavedSendOutcome | unde
 
 export type UserTurnAcceptFrame = Pick<
   ConsumerFrame,
-  "storedAt" | "storedAtMs" | "delivered" | "receivedAtMonotonicMs"
+  "storedAt" | "storedAtMs" | "delivered" | "receivedAtMonotonicMs" | "claimFirstHandling"
 >;
 
 export type LateAcceptReason = "before_receipts" | "behind_bridge_hold";
@@ -775,11 +775,15 @@ async function freshUserTurn(
     frame !== undefined && elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0
       ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
       : undefined;
+  const firstHandling = frame?.claimFirstHandling?.();
   try {
     answer = await client.acceptMessageDelivery(
       delivery.id,
       delivery.attempt,
-      { actor: { id: options.actorId, kind: "session" } },
+      {
+        actor: { id: options.actorId, kind: "session" },
+        ...(firstHandling === undefined ? {} : { firstHandling }),
+      },
       {
         beforeFirstSend: () => {
           try {

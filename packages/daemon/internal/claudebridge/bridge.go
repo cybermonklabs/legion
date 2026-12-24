@@ -72,6 +72,7 @@ type delivery struct {
 	stored            string // its line's stored_at (InboxDelivery.StoredAt); "" where it gives none
 	content           string
 	blocks            []json.RawMessage
+	carried           string
 	answer            chan<- InboxAnswer
 	seq               uint64
 	readBound         <-chan time.Time
@@ -175,6 +176,7 @@ type bridge struct {
 	filed           map[JournalAttempt]struct{}
 	reports         *turnReports
 	promptRun       string
+	turnCarried     string
 	turnOwn         ownResult
 	hasTurnOwn      bool
 	queue, taking   []delivery
@@ -872,6 +874,9 @@ func (b *bridge) sendNext(orElse func()) {
 	if b.turn == "" {
 		b.beginRun("")
 	}
+	if d.carried != "" {
+		b.turnCarried = d.carried
+	}
 	input := d.uuid
 	if input == "" {
 		input = uuid.NewString()
@@ -1066,7 +1071,7 @@ func (b *bridge) savingAt(seq uint64) *delivery {
 func (b *bridge) beginRun(prompt string) {
 	var id [16]byte
 	_, _ = rand.Read(id[:])
-	b.turn, b.promptRun, b.turnOwn, b.hasTurnOwn = hex.EncodeToString(id[:]), prompt, ownResult{}, false
+	b.turn, b.promptRun, b.turnOwn, b.hasTurnOwn, b.turnCarried = hex.EncodeToString(id[:]), prompt, ownResult{}, false, ""
 	b.emit(shimwire.AgentStart{})
 	b.publishTurn()
 }
@@ -1285,14 +1290,6 @@ type contentBlock struct {
 	Input json.RawMessage `json:"input"`
 }
 
-func blocksOf(message json.RawMessage) []contentBlock {
-	var m struct {
-		Content []contentBlock `json:"content"`
-	}
-	_ = json.Unmarshal(message, &m)
-	return m.Content
-}
-
 func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 	var m struct {
 		Content []contentBlock `json:"content"`
@@ -1409,7 +1406,7 @@ func (b *bridge) anotherTurnsResult(res resultLine) {
 	if b.hasTurnOwn && b.turnOwn.sequence == 0 {
 		b.turnOwn.sequence = b.reports.reserve()
 	}
-	b.reports.turnEnded(0, refusal, res.httpStatus, false)
+	b.reports.turnEnded(0, refusal, res.httpStatus, false, "")
 	b.anotherTurnEnded(res)
 	b.ownTurnEnds()
 	if p := b.pendingStop; p != nil && p.cancelsLapsed && b.stoppedAnotherTurn(p) {
@@ -1489,7 +1486,11 @@ func (b *bridge) endTurn(p *turnStop, aborted bool) {
 	b.emit(shimwire.AgentEnd{})
 	var sequence uint64
 	if ran {
-		sequence = b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus, b.promptRun != "")
+		carried := ""
+		if b.promptRun == "" {
+			carried = b.turnCarried
+		}
+		sequence = b.reports.turnEnded(own.sequence, own.refusal, own.res.httpStatus, b.promptRun != "", carried)
 	}
 	if prompt := b.promptRun; prompt != "" {
 		b.promptRun = ""

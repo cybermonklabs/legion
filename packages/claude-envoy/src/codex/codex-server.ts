@@ -64,7 +64,7 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
-import { processStarted, SessionIdentity } from "../session-identity"
+import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import {
@@ -96,6 +96,7 @@ import {
   unregisterServer,
   waitForOwnership,
 } from "./codex-owner"
+import { beginStop, onStop, processStarted, processStartedLater } from "./codex-process-reads"
 import { codexRuntime, codexRuntimesDirectory, holdCodexRuntime } from "./codex-runtime"
 import {
   type CodexSessionRecord,
@@ -114,6 +115,7 @@ import {
   sessionEnded,
   sharedAppServer,
   sharedAppServerExit,
+  sharedAppServerLater,
   sharedCodexRecordActive,
   sharedCodexRecordFile,
   watchRecord,
@@ -609,7 +611,7 @@ async function codexRuntimeOptions(
 
 function waitForRecord(
   file: string,
-  pid: number,
+  started: Promise<string | undefined>,
   signal: AbortSignal,
   ended: (sessionId: string) => Promise<boolean>,
 ): Promise<CodexSessionRecord | undefined> {
@@ -618,7 +620,8 @@ function waitForRecord(
     const look = (): void => {
       void readCodexSessionRecord(file)
         .then(async (record) => {
-          if (signal.aborted || record === undefined || !recordOfProcess(record, pid)) return
+          if (signal.aborted || record === undefined || !recordOfProcess(record, await started))
+            return
           if ((await ended(record.session_id)) || signal.aborted) return
           unwatchFile(file, look)
           done(record)
@@ -632,6 +635,22 @@ function waitForRecord(
     })
     look()
   })
+}
+
+interface Observed<T> {
+  known?: { readonly value: T }
+  readonly waiters: Set<(value: T) => void>
+}
+
+function observe<T>(fact: Promise<T>, stopped: () => boolean): Observed<T> {
+  const observed: Observed<T> = { waiters: new Set() }
+  void fact.then((value) => {
+    if (stopped()) return
+    observed.known = { value }
+    for (const waiter of observed.waiters) waiter(value)
+    observed.waiters.clear()
+  })
+  return observed
 }
 
 export function waitForResumedSession(
@@ -665,11 +684,23 @@ export function waitForResumedSession(
 }
 
 export async function runCodexEnvoyServer(): Promise<void> {
+  try {
+    await serveCodex()
+  } finally {
+    await beginStop()
+  }
+}
+
+async function serveCodex(): Promise<void> {
   const codexPid = process.ppid
-  const shared = sharedAppServer(codexPid)
+  const stopping = new AbortController()
+  onStop(() => stopping.abort())
+  const stopped = (): boolean => stopping.signal.aborted
+  const sharedness = observe(sharedAppServerLater(codexPid), stopped)
+  const codexStarted = processStartedLater(codexPid)
+  const observedCodexStart = observe(codexStarted, stopped)
   let legacy: CodexThreadRuntime | undefined
   let notReady = "this session's Envoy side starts at its first prompt"
-  const stopping = new AbortController()
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
   const options = await codexRuntimeOptions(process.cwd(), codexPid, warn)
@@ -680,6 +711,28 @@ export async function runCodexEnvoyServer(): Promise<void> {
   let recheck: ReturnType<typeof setInterval> | undefined
   const endedNow = (sessionId: string): Promise<boolean> =>
     sessionEnded(codexEndedFile(stateDirectory, codexPid, sessionId))
+  const within = async <T>(
+    fact: Observed<T>,
+    signal?: AbortSignal,
+    by?: number,
+  ): Promise<T | undefined> => {
+    if (fact.known !== undefined) return fact.known.value
+    const ended =
+      signal === undefined ? stopping.signal : AbortSignal.any([stopping.signal, signal])
+    if (ended.aborted) return undefined
+    const { promise, resolve } = Promise.withResolvers<T | undefined>()
+    const stop = (): void => resolve(undefined)
+    fact.waiters.add(resolve)
+    ended.addEventListener("abort", stop, { once: true })
+    const id = by === undefined ? undefined : setTimeout(stop, Math.max(0, by - performance.now()))
+    try {
+      return await promise
+    } finally {
+      clearTimeout(id)
+      fact.waiters.delete(resolve)
+      ended.removeEventListener("abort", stop)
+    }
+  }
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
@@ -690,14 +743,14 @@ export async function runCodexEnvoyServer(): Promise<void> {
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     const thread = callingThread(request.params._meta)
     if (request.params.name === "dispatch") {
-      const answer = await runDispatchTool(request.params.arguments, thread)
+      const answer = await runDispatchTool(request.params.arguments, thread, signal)
       return {
         content: [{ text: answer.text, type: "text" as const }],
         ...(answer.isError ? { isError: true } : {}),
       }
     }
     const { name, arguments: args } = request.params
-    if (shared) {
+    if (await within(sharedness, signal)) {
       return mcpResult(
         await callSharedCodexTool(
           serversDirectory,
@@ -713,6 +766,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
   const runDispatchTool = async (
     raw: unknown,
     thread: string | undefined,
+    signal: AbortSignal,
   ): Promise<{ readonly text: string; readonly isError?: boolean }> => {
     const parsed = DispatchToolArguments.safeParse(raw)
     if (!parsed.success)
@@ -728,10 +782,21 @@ export async function runCodexEnvoyServer(): Promise<void> {
         text: "dispatch: this call names no Codex thread in _meta.threadId, so the dispatch tool ran nothing: it acts only as the thread Codex names there, never as a session a record or an argument names\n[exit 2]",
       }
     }
+    const factsBy = performance.now() + DISPATCH_TOOL_TIMEOUT_MS
+    const shared = (await within(sharedness, signal, factsBy)) ?? true
     const read = shared
       ? await readCodexSessionRecord(sharedCodexRecordFile(stateDirectory, codexPid, thread))
       : await readCodexSessionRecord(recordFile)
-    const current = read !== undefined && recordOfProcess(read, codexPid) ? read : undefined
+    const current =
+      read !== undefined && recordOfProcess(read, await within(observedCodexStart, signal, factsBy))
+        ? read
+        : undefined
+    if (signal.aborted) {
+      return {
+        isError: true,
+        text: "dispatch: the call was cancelled before its command ran\n[exit 2]",
+      }
+    }
     const sessionId = thread
     const own = current?.session_id === sessionId ? current : undefined
     const home = own?.codex_home ?? codexHome(process.env)
@@ -756,10 +821,8 @@ export async function runCodexEnvoyServer(): Promise<void> {
     return { text: `${output}${output.endsWith("\n") || output === "" ? "" : "\n"}[exit ${code}]` }
   }
 
-  const stop = (): void => stopping.abort()
-  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const
+  const stop = (): void => void beginStop()
   process.stdin.once("end", stop)
-  for (const signal of signals) process.once(signal, stop)
 
   try {
     await server.connect(new StdioServerTransport())
@@ -767,7 +830,7 @@ export async function runCodexEnvoyServer(): Promise<void> {
     const owning = await waitForOwnership(
       serversDirectory,
       process.pid,
-      processStarted(process.pid) ?? null,
+      (await within(observe(processStartedLater(process.pid), stopped))) ?? null,
       stopping.signal,
       (entry) => {
         self = entry
@@ -792,27 +855,33 @@ export async function runCodexEnvoyServer(): Promise<void> {
       )
     }, OWNER_RECHECK_MS)
     recheck.unref?.()
+    const shared = await within(sharedness)
+    if (shared === undefined) return
     if (shared) {
       await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
     } else {
       const binding = new AbortController()
       const signal = AbortSignal.any([stopping.signal, binding.signal])
       const record = await Promise.race([
-        waitForRecord(recordFile, codexPid, signal, endedNow),
+        waitForRecord(recordFile, codexStarted, signal, endedNow),
         waitForResumedSession(codexPid, codexProcessEnv(codexPid, process.env), signal, endedNow),
       ])
       binding.abort()
       if (record === undefined) return
-      legacy = startCodexThreadRuntime(record, options, { recordFile, endedNow })
+      legacy = startCodexThreadRuntime(record, options, {
+        recordFile,
+        endedNow,
+        started: codexStarted,
+      })
       const abort = (): void => legacy?.stop()
       stopping.signal.addEventListener("abort", abort, { once: true })
       if (stopping.signal.aborted) abort()
       await legacy.done
     }
   } finally {
+    void beginStop()
     clearInterval(recheck)
     process.stdin.off("end", stop)
-    for (const signal of signals) process.off(signal, stop)
     if (self !== undefined) await unregisterServer(serversDirectory, self).catch(() => undefined)
     await server.close().catch(() => undefined)
   }
@@ -823,6 +892,14 @@ export async function runCodexEnvoyStandby(
   appServerStart: string,
   fromHook: boolean,
 ): Promise<void> {
+  try {
+    await standBy(codexPid, appServerStart, fromHook)
+  } finally {
+    await beginStop()
+  }
+}
+
+async function standBy(codexPid: number, appServerStart: string, fromHook: boolean): Promise<void> {
   if (!Number.isSafeInteger(codexPid) || codexPid <= 1) return
 
   const warn = (text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`)
@@ -833,59 +910,59 @@ export async function runCodexEnvoyStandby(
   )
   const { stateDirectory } = options
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
-  if (!appServerRuns(codexPid, appServerStart)) {
-    await deregisterAfterAppServerExit(options, appServerStart)
-    return
-  }
-  if (fromHook) {
-    await delay(RECORD_POLL_MS)
-    if ((await acceptingCodexOwner(serversDirectory)) !== undefined) return
-    if (!appServerRuns(codexPid, appServerStart)) {
-      await deregisterAfterAppServerExit(options, appServerStart)
-      return
-    }
-  }
   const stopping = new AbortController()
-  const stop = (): void => stopping.abort()
-  const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const
-  for (const signal of signals) process.once(signal, stop)
+  onStop(() => stopping.abort())
+  const stop = (): void => void beginStop()
   let entry: CodexServerEntry | undefined
-  let waiting = true
-  let checking = false
-  let emptySince: number | undefined
-  const checkLifetime = async (): Promise<void> => {
-    if (!appServerRuns(codexPid, appServerStart)) {
-      stop()
-      return
-    }
-    if (!waiting || checking || stopping.signal.aborted) return
-    checking = true
-    try {
-      if (fromHook) {
-        const owner = await acceptingCodexOwner(serversDirectory)
-        if (waiting && owner !== undefined && owner.pid !== process.pid) {
-          stop()
-          return
-        }
-      }
-      const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart)
-      if (!waiting) return
-      if (state.live.size > 0) emptySince = undefined
-      else {
-        emptySince ??= performance.now()
-        if (
-          state.endedRegistrations.length === 0 ||
-          performance.now() - emptySince >= STANDBY_EMPTY_GRACE_MS
-        )
-          stop()
-      }
-    } catch {
-    } finally {
-      checking = false
-    }
-  }
-  const lifetime = setInterval(() => void checkLifetime(), STANDBY_LIFETIME_POLL_MS)
+  let lifetime: ReturnType<typeof setInterval> | undefined
+  let leftToOwner = false
   try {
+    if (!appServerRuns(codexPid, appServerStart)) return
+    if (fromHook) {
+      await delay(RECORD_POLL_MS)
+      if (stopping.signal.aborted) return
+      if ((await acceptingCodexOwner(serversDirectory)) !== undefined) {
+        leftToOwner = true
+        return
+      }
+      if (!appServerRuns(codexPid, appServerStart)) return
+    }
+    if (stopping.signal.aborted) return
+    let waiting = true
+    let checking = false
+    let emptySince: number | undefined
+    const checkLifetime = async (): Promise<void> => {
+      if (!appServerRuns(codexPid, appServerStart)) {
+        stop()
+        return
+      }
+      if (!waiting || checking || stopping.signal.aborted) return
+      checking = true
+      try {
+        if (fromHook) {
+          const owner = await acceptingCodexOwner(serversDirectory)
+          if (waiting && owner !== undefined && owner.pid !== process.pid) {
+            stop()
+            return
+          }
+        }
+        const state = await readSharedCodexState(stateDirectory, codexPid, appServerStart)
+        if (!waiting) return
+        if (state.live.size > 0) emptySince = undefined
+        else {
+          emptySince ??= performance.now()
+          if (
+            state.endedRegistrations.length === 0 ||
+            performance.now() - emptySince >= STANDBY_EMPTY_GRACE_MS
+          )
+            stop()
+        }
+      } catch {
+      } finally {
+        checking = false
+      }
+    }
+    lifetime = setInterval(() => void checkLifetime(), STANDBY_LIFETIME_POLL_MS)
     const owner = await waitForOwnership(
       serversDirectory,
       process.pid,
@@ -903,15 +980,15 @@ export async function runCodexEnvoyStandby(
     waiting = false
     await runSharedCodexOwner(serversDirectory, owner, options, stopping.signal, appServerStart)
   } finally {
+    void beginStop()
     clearInterval(lifetime)
-    for (const signal of signals) process.off(signal, stop)
     if (entry !== undefined) await unregisterServer(serversDirectory, entry).catch(() => undefined)
-    await deregisterAfterAppServerExit(options, appServerStart)
+    if (!leftToOwner) await deregisterAfterAppServerExit(options, appServerStart)
   }
 }
 
 function appServerRuns(codexPid: number, started: string): boolean {
-  return processStarted(codexPid) === started && sharedAppServer(codexPid)
+  return processStarted(codexPid) === started && sharedAppServer(codexPid) === true
 }
 
 async function deregisterAfterAppServerExit(
@@ -1230,7 +1307,11 @@ export async function cleanEndedSharedRegistrations(
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
   { stateDirectory, codexPid, configFile, build, warn }: CodexRuntimeOptions,
-  legacy?: { recordFile: string; endedNow: (thread: string) => Promise<boolean> },
+  legacy?: {
+    recordFile: string
+    endedNow: (thread: string) => Promise<boolean>
+    started: Promise<string | undefined>
+  },
 ): CodexThreadRuntime {
   let record = bound
   let runtime: ChannelToolRuntime | undefined
@@ -1272,7 +1353,7 @@ function startCodexThreadRuntime(
     if (legacy !== undefined)
       stopWatchingRecord = watchRecord(
         legacy.recordFile,
-        codexPid,
+        legacy.started,
         legacy.endedNow,
         (next, ended) => {
           if (next.session_id === record.session_id) {

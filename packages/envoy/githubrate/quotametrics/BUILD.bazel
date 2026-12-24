@@ -14,6 +14,7 @@ go_library(
 go_test(
     name = "quotametrics_test",
     srcs = ["metrics_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/githubrate/quotametrics/quotametrics_test.tsv",
     deps = [
         ":quotametrics",
         "//packages/envoy/githubrate",

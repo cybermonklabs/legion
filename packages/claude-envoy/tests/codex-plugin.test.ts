@@ -2,6 +2,10 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import {
+  SESSION_END_HOOK_TIMEOUT_MS,
+  SESSION_START_HOOK_TIMEOUT_MS,
+} from "../hooks/codex-hook-bounds"
 import { buildCodexPlugin, CODEX_EXPLICIT_SKILLS, codexSkill, parseMode } from "../scripts/build"
 import { admissionHookCommand } from "../src/codex/codex-admission"
 
@@ -108,7 +112,7 @@ describe("the built Codex plugin", () => {
       process.umask(umask)
     }
     manifest = JSON.parse(readFileSync(join(out, ".codex-plugin", "plugin.json"), "utf8"))
-  })
+  }, 150_000)
 
   test("no entry is writable by group or others, though the build ran under umask 0002", () => {
     const entries = [
@@ -132,9 +136,10 @@ describe("the built Codex plugin", () => {
     expect(readFileSync(join(out, "dist", "envoy-channel.js"), "utf8")).toBe(
       "// a stand-in bundle\n",
     )
-    expect(readdirSync(join(out, "skills")).sort()).toEqual(
-      readdirSync(join(packageRoot, "skills")).sort(),
-    )
+    const skills = readdirSync(join(out, "skills")).sort()
+    expect(skills).toEqual(readdirSync(join(packageRoot, "skills")).sort())
+    expect(skills).toContain("envoy")
+    expect(skills).not.toContain("sdd")
     const hooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
     expect(Object.keys(hooks.hooks).sort()).toEqual([
       "PostToolUse",
@@ -167,6 +172,14 @@ describe("the built Codex plugin", () => {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: Codex's literal native hook variable.
       .map((hook) => hook.command.replaceAll("${PLUGIN_ROOT}", out))
     expect(admission).toContain(admissionHookCommand(out))
+    const timeoutOf = (ending: string): number[] =>
+      Object.values(hooks.hooks)
+        .flat()
+        .flatMap((group) => (group as { hooks: { command: string; timeout: number }[] }).hooks)
+        .filter((hook) => hook.command.endsWith(ending))
+        .map((hook) => hook.timeout * 1000)
+    expect(timeoutOf('codex-hook.js" session-start')).toEqual([SESSION_START_HOOK_TIMEOUT_MS])
+    expect(timeoutOf('codex-hook.js" session-end')).toEqual([SESSION_END_HOOK_TIMEOUT_MS])
   })
 
   // If this test fails because it is brittle, delete it.

@@ -42,8 +42,7 @@ func TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain
 	if a.State != record.TaskPassed || a.PassedHead != "head-a1" {
 		t.Fatalf("A after its pass at head-a1 = %+v; want it passed at head-a1", a)
 	}
-	if b.State != record.TaskRunning || b.StepWait != record.StepWaitJoin || b.Counts.Pass != 1 {
-		t.Fatalf("B, whose own pull request merged and whose pass of A is of head-a, after A passed at head-a1 = state %s, wait %q, "+
-			"pass %d; want it joined again at its step, one pass counted", b.State, b.StepWait, b.Counts.Pass)
+	if b.State != record.TaskRunning || b.StepWait != record.StepWaitNone || b.Counts.Pass != 1 || b.JoinedInputs["a"] != "head-a1" {
+		t.Fatalf("B after A passed at head-a1 = %+v; want it restarted at its step with head-a1 and one pass counted", b)
 	}
 }

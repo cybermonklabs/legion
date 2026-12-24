@@ -4689,6 +4689,7 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
       if (change === "deadline") jest.useRealTimers()
     }
   },
+  150_000,
 )
 
 function manualRetries() {

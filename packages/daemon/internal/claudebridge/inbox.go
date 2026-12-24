@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -52,6 +53,7 @@ type InboxDelivery struct {
 	RowSeen       bool              `json:"row_seen,omitempty"`
 	RehandUUID    bool              `json:"rehand_uuid,omitempty"`
 	HandoffRecord bool              `json:"handoff_record,omitempty"`
+	Carried       string            `json:"carried,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -108,8 +110,20 @@ const (
 
 const InboxLongestPath = inboxDirPrefix + "0123456789" + "/" + inboxSocketName
 
+const inboxFallbackBase = "/tmp"
+
+func inboxBase(base string) string {
+	if base == "" {
+		base = os.TempDir()
+	}
+	if len(base)+len("/"+InboxLongestPath) < len(syscall.RawSockaddrUnix{}.Path) {
+		return base
+	}
+	return inboxFallbackBase
+}
+
 func listenInbox(tempDir string, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
-	dir, err := os.MkdirTemp(tempDir, inboxDirPrefix)
+	dir, err := os.MkdirTemp(inboxBase(tempDir), inboxDirPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("make the inbox directory: %w", err)
 	}
@@ -254,7 +268,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				if d.UUID == "" {
 					d.UUID = heldTag(d.ID)
 				}
-				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, published: d.PublishedAt, stored: d.StoredAt, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, mark: d.RehandUUID && d.TakeReceipts, handoffRecord: d.HandoffRecord && d.TakeReceipts && d.Message != "", queuedAt: waitStartOf(d.WaitStart), answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, published: d.PublishedAt, stored: d.StoredAt, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, mark: d.RehandUUID && d.TakeReceipts, handoffRecord: d.HandoffRecord && d.TakeReceipts && d.Message != "", queuedAt: waitStartOf(d.WaitStart), carried: d.Carried, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":

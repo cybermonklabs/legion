@@ -101,6 +101,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		located, identity = r.reconcilePaneUsers(ctx, retained)
 	}
 	r.adoptExactly(located)
+	if r.paneBroker != nil {
+		r.keepAdoptedPaneSessions(located)
+	}
 	r.displaceExactly(foreigners)
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}
 	for _, entry := range r.trackedProcesses() {
