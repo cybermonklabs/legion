@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -46,18 +44,14 @@ func assignedPullsGitHub(t *testing.T, head42 string) string {
 	return github.URL
 }
 
-type preparedReview struct{ base, head string }
-
 type assignedReviewerRig struct {
-	t        *testing.T
-	pool     *store.Pool
-	clock    *heldClock
-	rt       *fake.Runtime
-	conn     *fake.Conn
-	token    claim.Token
-	machine  *supervise.Machine
-	mu       sync.Mutex
-	prepared []preparedReview
+	t       *testing.T
+	pool    *store.Pool
+	clock   *heldClock
+	rt      *fake.Runtime
+	conn    *fake.Conn
+	token   claim.Token
+	machine *supervise.Machine
 }
 
 const assignedReviewerProbe = 7 * time.Second
@@ -80,16 +74,9 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 		identity: func(context.Context, appauth.AppRole, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {
 			return runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}, nil
 		},
-		hostWorkspaces:  true,
-		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewCommits:   w.reviewCommits,
-		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, base, head string) error {
-			rig.mu.Lock()
-			defer rig.mu.Unlock()
-			rig.prepared = append(rig.prepared, preparedReview{base: base, head: head})
-			return nil
-		},
-		reviewGit: "/usr/bin/git",
+		hostWorkspaces: true,
+		reviewCommits:  w.reviewCommits,
+		reviewGit:      "/usr/bin/git",
 	}
 	ctx := context.Background()
 	rig.rt = fake.NewRuntime()
@@ -145,12 +132,6 @@ func (rig *assignedReviewerRig) assign(number int, head string) {
 	writeRecords(rig.t, rig.pool, assignReview("CAPTURE-1", number, head))
 }
 
-func (rig *assignedReviewerRig) prepares() []preparedReview {
-	rig.mu.Lock()
-	defer rig.mu.Unlock()
-	return slices.Clone(rig.prepared)
-}
-
 func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedHead))
@@ -168,9 +149,6 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	spawns := rig.rt.CallsOf("Spawn")
 	if len(spawns) != 1 || spawns[0].Spec.ReviewHead != assignedHead || spawns[0].Spec.ReviewBase != assignedBase {
 		t.Fatalf("the retried reviewer's launches = %+v, want exactly one, reviewing %s..%s", spawns, assignedBase, assignedHead)
-	}
-	if got := rig.prepares(); !slices.Equal(got, []preparedReview{{base: assignedBase, head: assignedHead}}) {
-		t.Fatalf("the reviewer's commits were prepared %+v, want once, %s..%s", got, assignedBase, assignedHead)
 	}
 	rig.ready()
 	rig.handle(supervise.RequestDeliver{Claim: rig.token, Task: "review round one", Phase: phase.Reviewing, Generation: 1})
@@ -219,9 +197,6 @@ func TestAnAssignedReviewerWhosePullRequestMovedWaitsForANewAssignment(t *testin
 	}
 	if got := rig.machine.Claim(); got.Budgets.LaunchFailures != 0 {
 		t.Errorf("the reviewer launched after its wait was charged %d failed launches, want none", got.Budgets.LaunchFailures)
-	}
-	if got := rig.prepares(); !slices.Equal(got, []preparedReview{{base: assignedBase, head: assignedMovedHead}}) {
-		t.Fatalf("the reviewer's commits were prepared %+v, want once, %s..%s", got, assignedBase, assignedMovedHead)
 	}
 }
 

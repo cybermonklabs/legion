@@ -165,8 +165,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	git := resolveReviewGit(preferredGit, searchPath)
 	served := p.repositories.servesRepository
 	roleReader := func(apps appauth.Source) (handle.RoleReader, handle.DefaultBranchReader) {
-		token := sessionRepositoryReadToken(apps, served)
-		return handle.NewRoleReader(git, cfg.GitOrigin, token), handle.NewDefaultBranchReader(git, cfg.GitOrigin, token)
+		return handle.NewRoleReader(git, cfg.GitOrigin, sessionRepositoryReadToken(apps, served)), p.defaultBranch
 	}
 	p.newRuntime = sandboxRuntime(reads.client, opts, served, p.repositories.serving, cfg.RepositoryRenames,
 		p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, roleReader, nil)

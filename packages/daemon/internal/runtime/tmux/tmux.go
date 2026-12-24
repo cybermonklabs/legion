@@ -47,6 +47,7 @@ type Options struct {
 	SessionWork             handle.SessionWork
 	ReviewGit               string
 	ProvisionSession        func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
+	PrepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	DispatchTokenBroker     bool
 	GitHubBundles           func() *appauth.Bundles
 	ControllerCredential    runtime.ControllerCredential
@@ -81,6 +82,7 @@ type Runtime struct {
 	stateDir                string
 	sessionWork             handle.SessionWork
 	provisionSession        func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
+	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewGit               string
 	streamAddress           string
 	daemonURL               string
@@ -243,6 +245,7 @@ func New(opts Options) (*Runtime, error) {
 		stateDir:                opts.StateDir,
 		sessionWork:             opts.SessionWork,
 		provisionSession:        opts.ProvisionSession,
+		prepareReview:           opts.PrepareReview,
 		reviewGit:               opts.ReviewGit,
 		streamAddress:           opts.StreamAddress,
 		daemonURL:               opts.DaemonURL,

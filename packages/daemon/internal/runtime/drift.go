@@ -27,7 +27,6 @@ const (
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
 	DriftMergedHeads            DriftKind = "merged_heads"
-	DriftCheckoutRepository     DriftKind = "checkout_repository"
 )
 
 type DriftDeclaration struct {
@@ -111,13 +110,6 @@ var driftDeclarations = []DriftDeclaration{
 		"read of the workspace counts a squash-merged pull request's final head as work that origin " +
 		"does not hold, a commit no role's push can land, and that read keeps the pod for ever. Only a " +
 		"pod made on the current image reads the heads."},
-	{Kind: DriftCheckoutRepository, Drains: true, StartWaits: true, Reason: "A pod clones one repository into the " +
-		"issue's workspace and holds that repository's owner's gh directories for its whole life, so a " +
-		"session whose checkout names another repository cannot start in it, while every role already in " +
-		"the pod keeps working on the pod's repository. That launch is refused with a wait that names the " +
-		"pod and is charged nothing (ErrAwaitingPodRound), and writes nothing, so the drift opens a round " +
-		"only while such a launch waits, and that round, whose read keeps a pod that holds work, asks each " +
-		"role to push first."},
 }
 
 func DriftDeclarations() []DriftDeclaration {

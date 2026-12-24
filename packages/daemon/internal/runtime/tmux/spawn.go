@@ -385,15 +385,42 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 	return nil
 }
 
+func (r *Runtime) launchWorkspace(ctx context.Context, spec runtime.SpawnSpec, work handle.Work) (workspace.Copy, error) {
+	req := workspace.Request{StateDir: r.stateDir, Repo: spec.Repository, Issue: spec.Issue, DefaultBranch: spec.DefaultBranch}
+	target := handle.Checkout(work)
+	if target.Ref != "" {
+		var err error
+		if req.Repo, err = handle.CheckoutRepository(work); err != nil {
+			return workspace.Copy{}, err
+		}
+		if r.sessionWork.ReadDefaultBranch != nil {
+			if req.DefaultBranch, err = r.sessionWork.ReadDefaultBranch(ctx, req.Repo); err != nil {
+				return workspace.Copy{}, fmt.Errorf("read the default branch of %s: %w", req.Repo, err)
+			}
+		}
+	}
+	if spec.Role == claim.RoleController || req.Repo.IsZero() || r.provisionSession == nil {
+		dir, err := r.workspaceDir(spec)
+		return workspace.Copy{Workspace: workspace.Workspace{Dir: dir}}, err
+	}
+	provisioned, err := r.provisionSession(ctx, req, target)
+	if err != nil || spec.ReviewHead == "" {
+		return provisioned, err
+	}
+	if err := r.prepareReview(ctx, spec.Issue, req.Repo, spec.Env[workspace.ReviewGitExecEnv], spec.ReviewBase, spec.ReviewHead); err != nil {
+		return workspace.Copy{}, fmt.Errorf("prepare review: %w", err)
+	}
+	return provisioned, nil
+}
+
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	var target workspace.Checkout
+	var work handle.Work
 	engineWork := spec.Session.Mode == "a2" || spec.Session.RuntimeHandle != ""
 	if engineWork {
-		work, err := r.sessionWork.Resolve(ctx, &spec)
-		if err != nil {
+		var err error
+		if work, err = r.sessionWork.Resolve(ctx, &spec); err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
-		target = handle.Checkout(work)
 		if err := r.sessionWork.Compose(ctx, &spec, work); err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
@@ -416,22 +443,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 	}
-	var workDir string
-	var checked workspace.Copy
-	if target.Ref != "" {
-		if r.provisionSession == nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: the tmux runtime has no session workspace provisioner", spec.Claim)
-		}
-		checked, err = r.provisionSession(ctx, workspace.Request{
-			StateDir: r.stateDir, Repo: spec.Repository, Issue: spec.Issue, DefaultBranch: spec.DefaultBranch,
-		}, target)
-		workDir = checked.Dir
-	} else {
-		workDir, err = r.workspaceDir(spec)
-	}
+	checked, err := r.launchWorkspace(ctx, spec, work)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	workDir := checked.Dir
 	resumedByID := spec.ResumeSession
 	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
 		var found string

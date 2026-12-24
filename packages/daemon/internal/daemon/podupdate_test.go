@@ -65,7 +65,6 @@ type podUpdateRole struct {
 	unasked     bool
 	left        string
 	pod         string
-	sandbox     string
 	suspendedBy supervise.SuspendSource
 	serving     uint64
 	given       int64
@@ -144,9 +143,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 				pod = podUpdatePod
 			}
 			c.Locator = podUpdateLocator(token, podUpdateIssue, pod)
-			if role.sandbox != "" {
-				c.Locator.Sandbox.Name = role.sandbox
-			}
 		}
 		if role.round != "" {
 			opened := podUpdateStart

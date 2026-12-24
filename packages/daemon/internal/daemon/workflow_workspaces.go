@@ -104,11 +104,16 @@ func (w *workflowRuntime) knownIdentity(app appauth.AppRole) (runtime.GitIdentit
 	return known.KnownIdentity(app)
 }
 
-func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error {
+func (w *workflowRuntime) provisionLaunch(ctx context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error) {
 	if w.outbox == nil {
-		return fmt.Errorf("provision the workspace of %s: the workflow's outbox is not attached yet", issue)
+		return workspace.Copy{}, fmt.Errorf("provision the workspace of %s: the workflow's outbox is not attached yet", req.Issue)
 	}
-	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
+	return w.outbox.provisionLaunch(ctx, req, target)
+}
+
+func (w *workflowRuntime) defaultBranchOf(ctx context.Context, repo ghrepo.Repository) (string, error) {
+	read, err := w.defaultBranches.Named(ctx, repo)
+	return read.DefaultBranch, err
 }
 
 func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {

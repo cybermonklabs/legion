@@ -1,8 +1,11 @@
 package tmux
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -621,5 +624,63 @@ func TestAPaneWorksInTheWorkspaceItsRuntimeLocates(t *testing.T) {
 	}
 	if info, err := os.Stat(own); err != nil || !info.IsDir() {
 		t.Fatalf("the issue's own workspace %s was not made: %v", own, err)
+	}
+}
+
+func TestAnA1ReviewerOnAnIssueWithNoWorkspaceIsProvisionedThenPreparedThenStarted(t *testing.T) {
+	t.Parallel()
+	const head, base, git = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222", "/usr/bin/git"
+	launch := func(t *testing.T, refuse error) (*fakeServerRuntime, workspace.Workspace, runtime.SpawnSpec, []string, error) {
+		t.Helper()
+		f := newFakeServerRuntimeWith(t, nil, quietLog(), nil)
+		spec := f.spec(t, claim.RoleReviewer)
+		located, err := workspace.Location(f.stateDir, spec.Repository, spec.Issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(located.Dir); err != nil {
+			t.Fatal(err)
+		}
+		spec.ReviewHead, spec.ReviewBase = head, base
+		spec.Env[workspace.ReviewHeadEnv], spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewGitExecEnv] = head, base, git
+		var steps []string
+		f.provisionSession = func(_ context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error) {
+			steps = append(steps, fmt.Sprintf("provision %s %s %s %q", req.Issue, req.Repo, req.DefaultBranch, target.Ref))
+			return workspace.Copy{Workspace: located}, os.MkdirAll(located.Dir, 0o700)
+		}
+		f.prepareReview = func(_ context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
+			if _, err := os.Stat(located.Dir); err != nil {
+				return fmt.Errorf("the review objects go into the provisioned workspace: %w", err)
+			}
+			started := slices.ContainsFunc(f.argvs, func(argv []string) bool { return verb(argv) == "new-window" })
+			steps = append(steps, fmt.Sprintf("prepare %s %s %s %s..%s started=%t", issue, repo, git, base, head, started))
+			return refuse
+		}
+		_, err = f.Spawn(t.Context(), spec)
+		return f, located, spec, steps, err
+	}
+
+	f, located, spec, steps, err := launch(t, nil)
+	if err != nil {
+		t.Fatalf("Spawn of the reviewer: %v", err)
+	}
+	want := []string{
+		`provision LEGION-43 acme/widgets main ""`,
+		"prepare LEGION-43 acme/widgets " + git + " " + base + ".." + head + " started=false",
+	}
+	if !slices.Equal(steps, want) {
+		t.Fatalf("the reviewer's launch ran %q, want %q", steps, want)
+	}
+	if got := strings.Join(f.pairs(t), "\n"); !strings.Contains(got, "LEGION_WORKSPACE="+located.Dir+"\n") {
+		t.Errorf("the reviewer did not start in its issue's provisioned workspace %s: %s", located.Dir, got)
+	}
+
+	refused := errors.New("the recorded commit is unavailable")
+	f, _, spec, _, err = launch(t, refused)
+	if !errors.Is(err, refused) || !strings.Contains(err.Error(), string(spec.Claim)) {
+		t.Errorf("Spawn of a reviewer whose commits cannot be prepared = %v, want the refusal naming the claim", err)
+	}
+	if slices.ContainsFunc(f.argvs, func(argv []string) bool { return verb(argv) == "new-window" }) {
+		t.Error("a reviewer whose commits could not be prepared was started")
 	}
 }

@@ -166,7 +166,7 @@ func (m provisionMode) check() error {
 func (m provisionMode) provisioner(ws workspaceProcess) func(context.Context, workspace.Runner, workspace.Request) (workspace.Workspace, error) {
 	if m.checkout.Ref != "" {
 		return func(ctx context.Context, run workspace.Runner, req workspace.Request) (workspace.Workspace, error) {
-			copy, err := (workspace.Runtime{Runner: run, Request: req}).Provision(ctx, m.checkout)
+			copy, err := workspace.ProvisionCheckout(ctx, run, req, m.checkout)
 			return copy.Workspace, err
 		}
 	}

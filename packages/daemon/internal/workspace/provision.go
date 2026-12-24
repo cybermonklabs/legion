@@ -403,10 +403,6 @@ func TaskLocation(issue Workspace, branch string) (Workspace, error) {
 }
 
 func TaskCopies(issue Workspace) ([]Workspace, error) {
-	return issueCopies(issue, false)
-}
-
-func issueCopies(issue Workspace, includeSessions bool) ([]Workspace, error) {
 	if !located(issue) {
 		return nil, fmt.Errorf("the workspace %#v is not a workspace Location names", issue)
 	}
@@ -429,17 +425,7 @@ func issueCopies(issue Workspace, includeSessions bool) ([]Workspace, error) {
 		if !ok || !entry.IsDir() {
 			continue
 		}
-		var task Workspace
-		var err error
-		switch {
-		case isSessionCopyPart(part) && !includeSessions:
-			continue
-		case isSessionCopyPart(part):
-			task = issue
-			task.Dir = filepath.Join(beside, name)
-		default:
-			task, err = taskLocation(issue, issue.Bookmark+"."+part)
-		}
+		task, err := taskLocation(issue, issue.Bookmark+"."+part)
 		if err != nil || task.Dir != filepath.Join(beside, name) || slices.ContainsFunc(copies, func(w Workspace) bool { return w.Dir == task.Dir }) {
 			continue
 		}
@@ -449,6 +435,10 @@ func issueCopies(issue Workspace, includeSessions bool) ([]Workspace, error) {
 }
 
 func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
+	return provisionTaskCopy(ctx, checkout, run, issueWorkspace, branch, "", log)
+}
+
+func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace, branch, at string, log func(string)) (Workspace, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
 		return Workspace{}, err
@@ -508,6 +498,13 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
+			return Workspace{}, err
+		}
+	} else if at != "" {
+		if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "import"); err != nil {
+			return Workspace{}, err
+		}
+		if err := registerWorkspace(ctx, run, task, at, nil); err != nil {
 			return Workspace{}, err
 		}
 	} else {

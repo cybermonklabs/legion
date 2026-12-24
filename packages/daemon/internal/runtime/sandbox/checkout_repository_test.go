@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -79,11 +78,7 @@ func checkoutSessionWork(t *testing.T, issue string, repo ghrepo.Repository, pod
 	return work, start
 }
 
-func checkoutReasons(drift runtime.DriftReasons) runtime.DriftReasons {
-	return slices.DeleteFunc(slices.Clone(drift), func(r runtime.DriftReason) bool { return r.Kind != runtime.DriftCheckoutRepository })
-}
-
-func TestACheckoutOfAnotherRepositoryWaitsForTheRoundOfAPodWhoseLaunchersStarted(t *testing.T) {
+func TestACheckoutOfAnotherRepositoryInAPodWhoseLaunchersStartedIsAMismatch(t *testing.T) {
 	t.Parallel()
 	tester := workerSpec(t)
 	work, start := checkoutSessionWork(t, tester.Issue, checkoutElsewhere, "")
@@ -95,43 +90,19 @@ func TestACheckoutOfAnotherRepositoryWaitsForTheRoundOfAPodWhoseLaunchersStarted
 	reviewer.Session = start
 	g.launcher(reviewer.Claim)
 	_, err := g.r.Spawn(g.ctx, reviewer)
-	var wait *runtime.AwaitingPodRound
-	if !errors.As(err, &wait) {
-		t.Fatalf("the checkout's launch = %v, want the wait for its pod's update round", err)
+	if !errors.Is(err, runtime.ErrCheckoutMismatch) {
+		t.Fatalf("the checkout's launch = %v, want checkout_mismatch", err)
+	}
+	for _, want := range []string{running.Sandbox.PodUID, tester.Repository.String(), checkoutElsewhere.String()} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the mismatch %q does not name %q", err, want)
+		}
 	}
 	if pod := g.pod(name); pod == nil || string(pod.UID) != running.Sandbox.PodUID {
 		t.Fatalf("the pod after the checkout's launch is %v, want the tester's pod %s still running", pod, running.Sandbox.PodUID)
 	}
 	if s := g.sandbox(name); s.mode() == modeSuspended {
-		t.Fatalf("the checkout's launch suspended the Sandbox %s, want it kept running for the round", name)
-	}
-	if wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != running.Sandbox.PodUID || wait.Pod.Sandbox.Name != name {
-		t.Fatalf("the wait names the pod %+v, want the running pod %s of %s", wait.Pod.Sandbox, running.Sandbox.PodUID, name)
-	}
-	for _, want := range []string{running.Sandbox.PodUID, tester.Repository.String(), checkoutElsewhere.String()} {
-		if !strings.Contains(wait.Reason, want) {
-			t.Errorf("the wait's reason %q does not name %q", wait.Reason, want)
-		}
-	}
-
-	drift, err := g.r.PodDrift(g.ctx, runtime.Known{Claim: reviewer.Claim, Locator: &wait.Pod})
-	if err != nil {
-		t.Fatalf("the drift read through the waiting reviewer: %v", err)
-	}
-	named := checkoutReasons(drift)
-	if len(named) != 1 || !strings.Contains(named[0].Text, checkoutElsewhere.String()) || !strings.Contains(named[0].Text, tester.Repository.String()) {
-		t.Fatalf("the drift read through the waiting reviewer = %+v, want one reason of the kind %s naming %s and %s",
-			drift, runtime.DriftCheckoutRepository, tester.Repository, checkoutElsewhere)
-	}
-	if !runtime.DriftCheckoutRepository.StartWaits() || !runtime.DriftCheckoutRepository.Drains() {
-		t.Errorf("the kind %s drains %t and makes a start wait %t, want both: the roles in the pod keep working",
-			runtime.DriftCheckoutRepository, runtime.DriftCheckoutRepository.Drains(), runtime.DriftCheckoutRepository.StartWaits())
-	}
-	if drift, err := g.r.PodDrift(g.ctx, runtime.Known{Claim: tester.Claim, Locator: &running}); err != nil || len(checkoutReasons(drift)) != 0 {
-		t.Errorf("the drift read through the running tester = %+v, %v, want no checkout reason: it waits for nothing", drift, err)
-	}
-	if drift, err := g.r.IssuePodDrift(g.ctx, tester.Issue, running.Sandbox.PodUID, []claim.Role{claim.RoleTester}); err != nil || len(checkoutReasons(drift)) != 0 {
-		t.Errorf("the drift read by the issue = %+v, %v, want no checkout reason: no claim names the wait there", drift, err)
+		t.Fatalf("the checkout's launch suspended the Sandbox %s, want it kept running", name)
 	}
 }
 

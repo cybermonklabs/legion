@@ -42,18 +42,10 @@ func Split(task string) (body, sentence string, named bool) {
 }
 
 func IsHead(commit string) bool {
-	return len(commit) == 40 && lowerHex(commit)
-}
-
-func IsHeadIn(format, commit string) bool {
-	if format == "sha256" {
-		return len(commit) == 64 && lowerHex(commit)
+	if len(commit) != 40 {
+		return false
 	}
-	return IsHead(commit)
-}
-
-func lowerHex(s string) bool {
-	for _, c := range []byte(s) {
+	for _, c := range []byte(commit) {
 		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
