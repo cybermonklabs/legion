@@ -99,14 +99,6 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	}
 }
 
-// heldClock is a clock that moves only when the test advances it, as kvwatch's own tests hold
-// theirs: a stale bound measured on it is passed by the test's advance, never by how long the
-// steps before that advance took.
-//
-// A clock held at the moment a test starts is safe beside a real NATS bucket: every record the
-// server stores after that has a Created at or after it, so no deadline the registry measures
-// from a record passes until the test moves the clock (moveTo), and a test that moves it past a
-// record's deadline computes that moment from the record's own Created (recordCreated).
 type heldClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -124,8 +116,6 @@ func (c *heldClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// moveTo sets the clock to when, which a test computes from what it read (a record's Created),
-// rather than advancing it by a fixed span from wherever it stood.
 func (c *heldClock) moveTo(when time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

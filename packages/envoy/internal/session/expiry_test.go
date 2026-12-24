@@ -70,8 +70,6 @@ func watchedPurge(key string, revision uint64) watchedEntry {
 	return purge
 }
 
-// waitUntil waits until condition holds. Its one bound is the test binary's deadline (waitFor):
-// an expiry timer a loaded machine fires late is not a failure.
 func waitUntil(t *testing.T, condition func() bool) {
 	t.Helper()
 	waitFor(t, "the registry's expiry", condition)
@@ -117,7 +115,6 @@ func fence(r *SessionRegistry, id string) (uint64, bool) {
 func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	t.Parallel()
 	const ttl = 20 * time.Millisecond
-	// kept is how many of the ids the writer puts and deletes; the ids past it lapse.
 	const kept = 32
 	const readers = 3
 	r := newTestRegistry(ttl)
@@ -129,8 +126,6 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	// stopped stops every goroutine and joins it, once, on every path out of the concurrent phase:
-	// the deferred call covers a wait that gives up.
 	stopped := sync.OnceFunc(func() {
 		close(stop)
 		wg.Wait()
@@ -168,7 +163,6 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 			}
 		})
 	}
-	// The writer starts once every reader has, so each wave it makes comes after the readers began.
 	testwait.Until(t, "the readers to start", func() (int64, bool) {
 		n := began.Load()
 		return n, n == readers
@@ -196,13 +190,12 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 		}
 	})
 
-	// progress is what the concurrent phase has done, which a wait that gives up prints.
 	type progress struct {
 		Failed        bool
-		Lapsed        bool           // the test has seen a lapsing id gone from the copy
-		Passes        [readers]int64 // each reader's full passes over the ids
-		PassesAtLapse [readers]int64 // each reader's passes when the test saw that
-		Waves         int64          // the writer's full waves over its ids
+		Lapsed        bool
+		Passes        [readers]int64
+		PassesAtLapse [readers]int64
+		Waves         int64
 	}
 	current := func() progress {
 		p := progress{Failed: t.Failed()}
@@ -217,15 +210,10 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 		return p, p.Failed || (slices.Min(p.Passes[:]) >= 1 && p.Waves >= 1)
 	})
 	if !started.Failed {
-		// Each lapsing row's deadline is one TTL from its put, which lands while the writer and
-		// the readers run however late a loaded machine started them. No other write names these
-		// ids, so the first revision passes the fence.
 		for _, put := range puts[kept:] {
 			put.revision, put.created = 1, time.Now()
 			r.applyWatched(put)
 		}
-		// lapsed reads the copy itself under the shared lock, not Get, which answers a row past its
-		// deadline absent before the expiry callback has removed it.
 		lapsed := func() bool {
 			r.mu.RLock()
 			defer r.mu.RUnlock()
@@ -240,14 +228,10 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 		var atLapse [readers]int64
 		testwait.Until(t, "the expiry callback to remove a lapsing row, each reader's two passes over the ids and one more begun after that removal, and the writer's two waves, or a reader's failure", func() (progress, bool) {
 			if !seen && lapsed() {
-				// Read after the removal was seen: a reader that had made n passes then is in a
-				// pass that may have begun before it, and its pass n+2 began after it.
 				seen, atLapse = true, current().Passes
 			}
 			p := current()
 			p.Lapsed, p.PassesAtLapse = seen, atLapse
-			// Each reader had made a pass before the lapsing puts, so n+2 is its third pass at
-			// the least, past the two it must make.
 			done := seen && p.Waves >= 2
 			for k, n := range p.Passes {
 				done = done && n >= atLapse[k]+2
@@ -257,8 +241,6 @@ func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	}
 	stopped()
 
-	// The rows leave the copy itself, which the expiry callback empties: read under the shared
-	// lock, not through Get, which answers a row past its deadline absent while the copy holds it.
 	waitUntil(t, func() bool {
 		r.mu.RLock()
 		defer r.mu.RUnlock()

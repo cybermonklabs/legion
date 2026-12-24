@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// reapStoredMessageCap is the read cap: it bounds the reads one walk makes on one subject, its
-// seek's reads included (storedWalk). A reaped session's stored-message count walks each form of
-// its agent subject, so it can make twice the cap's reads while both forms are read.
-// reapStoredReadBudget is the pass-wide read budget: the time a whole pass spends on those counts,
-// measured on one clock (readBudget). A pass holds no caller's deadline, but it shares one bus
-// with every delivery this listener makes, and counts that read a whole retention window per
-// record would take that bus away from them. Each read is cancelled at the read budget's deadline
-// as well, on the same clock, since a stored-message read waits 10 s of its own otherwise
-// (bus.Client.NextStoredMessage), which is twice the budget for every count a pass makes. A count
-// that stopped at either bound says so on its log line, so the number is never read as the whole
-// of what was stored.
 const (
 	reapStoredMessageCap = 500
 	reapStoredReadBudget = 5 * time.Second
@@ -277,10 +266,6 @@ type readBudget struct {
 
 func (b readBudget) left() time.Duration { return b.deadline.Sub(b.clock.Now()) }
 
-// storedWalk is one reaped session's walk of the notification stream: what it looks for, and what
-// it has left to look with. The seek and the count share one walk, so the read cap bounds the
-// whole of its reading on its subject and not each phase of it; the read budget is the pass's,
-// shared by every walk the pass makes.
 type storedWalk struct {
 	reaper  SessionReaper
 	subject string
@@ -295,17 +280,9 @@ type storedOutcome uint8
 const (
 	storedFound storedOutcome = iota
 	storedNone
-	// storedStopped: the read cap (reapStoredMessageCap), the pass-wide read budget's deadline
-	// (reapStoredReadBudget), ctx, or a read that failed ended the walk, so what it counted is a
-	// part of what was stored.
 	storedStopped
 )
 
-// next reads the first message at or after seq on the walk's subject, and spends one of the
-// walk's reads against the read cap (reapStoredMessageCap).
-//
-// A message past the last sequence the pass read for the stream is one stored since that read,
-// which this count does not reach for: it is the end of the walk, as no message at all is.
 func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, storedOutcome) {
 	if w.reads >= reapStoredMessageCap || w.budget.left() < 0 || ctx.Err() != nil {
 		return bus.StoredMessage{}, storedStopped

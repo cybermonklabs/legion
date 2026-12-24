@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openWatchedRegistry opens a session registry on conn with the registry fixture's options
-// (givenUpRegistryOptions), whose KV watcher has finished its initial scan. conn is a fixture's
-// (bustest.Fixture), so the registry creates the session bucket it finds missing.
 func openWatchedRegistry(t *testing.T, conn *natsgo.Conn) *SessionRegistry {
 	t.Helper()
 	registry, err := OpenSessionRegistry(t.Context(), conn, givenUpRegistryOptions(t)...)
@@ -53,18 +50,13 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, uri)
-	// The first connection waits for JetStream to answer through the hold (testnats.Connect).
 	testnats.Connect(t, hold.URL()).Close()
-	// This connection's dial and handshake wait until the test's give-up (untilGiveUp), not
-	// nats.go's own two seconds (natsgo.Timeout).
 	conn, err := natsgo.Connect(hold.URL(), natsgo.FlusherTimeout(0), natsgo.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
 	t.Cleanup(conn.Close)
 	registry := openWatchedRegistry(t, bustest.Fixture(conn))
-	// A registry with no watcher reading its bucket has nothing for StopWatch to stop, and would
-	// pass the row with any StopWatch. The wait ends at once on the watcher's terminal error.
 	if err := registry.watch().WaitFollowing(testwait.Context(t)); err != nil {
 		t.Fatalf("inconclusive: the registry's watcher does not follow its bucket (%v), so StopWatch has no watch to stop", err)
 	}
@@ -85,9 +77,6 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 	}
 }
 
-// consumeNoting is a bucket's jetstream handle whose watches hand their updates on as they are, and
-// whose watchers send, on ids, the id of the goroutine that first reads their updates: a watcher's
-// consume, which reads them until they close.
 type consumeNoting struct {
 	jetstream.KeyValue
 	ids chan uint64

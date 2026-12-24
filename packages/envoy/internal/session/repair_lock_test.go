@@ -37,9 +37,8 @@ import (
 func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		open func(t *testing.T) (*KnownSessions, *nats.Conn)
-		// returns is what Rewatch must answer once its run is over.
+		name    string
+		open    func(t *testing.T) (*KnownSessions, *nats.Conn)
 		returns error
 	}{
 		{
@@ -87,8 +86,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 		},
 	} {
 		for _, ending := range []struct {
-			name string
-			// whileWaiting ends the run once Rewatch waits for the lock, rather than before the call.
+			name         string
 			whileWaiting bool
 		}{
 			{name: "the run over before the call"},
@@ -120,9 +118,6 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 					testwait.Receive(t, "Rewatch to wait for the retry's lock under its run's context", run.asked)
 					end()
 				}
-				// The test holds repairMu until its cleanup, so a Rewatch that waited for the lock the
-				// retry's attempt holds never answers: its answer, however late a loaded machine gives
-				// it, is the claim (testwait.Receive).
 				err := testwait.Receive(t, "Rewatch to return once its run ended, with the retry's lock held", rewatched)
 				if !errors.Is(err, tc.returns) {
 					t.Fatalf("Rewatch returned %v after %s, want %v", err, time.Since(started), tc.returns)
@@ -133,8 +128,6 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 	}
 }
 
-// askedContext is a context that tells the test, by closing asked, when its Done channel is first
-// asked for.
 type askedContext struct {
 	context.Context
 	asked chan struct{}

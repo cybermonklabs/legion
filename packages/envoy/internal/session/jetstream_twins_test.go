@@ -1,12 +1,5 @@
 package session
 
-// A write through a bucket handle given its caller's context (bus.KeyValue.CreateWithin,
-// UpdateWithin, PutWithin, DeleteWithin, and so DeleteAt's and DeleteAtRead's deletes) goes through
-// the handle's jetstream handle, not its legacy one, and every write a caller can give up on takes
-// that route. So a test that injects a fault into a write injects it into both: each legacy
-// wrapper below that holds a write fault has a jetstream twin that holds the same fault over the
-// wrapper's own state, and each helper that installs the wrapper (SessionRegistry.callThrough,
-// useKnownKV) installs the twin as the handle's jetstream handle (watchHandleFor).
 import (
 	"context"
 

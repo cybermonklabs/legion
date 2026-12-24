@@ -21,8 +21,6 @@ func readRecord(t *testing.T, sessions *session.SessionRegistry, sessionID strin
 // If this test fails because it is brittle, delete it.
 func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	t.Parallel()
-	// No row here judges an age, and the registry fixture has no TTL that could expire
-	// ses_recorded first.
 	client := session.GivenUpClient(t)
 	sessions := session.GivenUpRegistry(t, client)
 	if err := sessions.Put("ses_recorded", session.SessionEntry{MachineID: "test-machine", Dir: "/test"}); err != nil {
@@ -32,8 +30,6 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	elsewhere := &store.Interest{SessionID: "ses_target", MachineID: "other-machine"}
 	stopped := &store.Interest{SessionID: "ses_target", Stopped: true}
 	unanswered := fmt.Errorf("read session ses_unread from the bucket: %w", context.DeadlineExceeded)
-	// A row elsewhere is that listener's whatever the read answered, so the outcome of those two
-	// rows would hold over a read that did not answer: each read is checked for its own answer.
 	recordElsewhere := readRecord(t, sessions, "ses_recorded")
 	if recordElsewhere != nil {
 		t.Fatalf("the read of ses_recorded for the row elsewhere answered %v, want a record", recordElsewhere)

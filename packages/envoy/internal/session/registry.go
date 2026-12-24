@@ -169,10 +169,8 @@ type sessionRegistryOpts struct {
 	staleBound        time.Duration
 	log               *slog.Logger
 	now               func() time.Time
-	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
-	// sets another.
-	clock      envoyclock.Clock
-	bucketWrap func(bus.KeyValue) bus.KeyValue
+	clock             envoyclock.Clock
+	bucketWrap        func(bus.KeyValue) bus.KeyValue
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {
@@ -264,9 +262,7 @@ func (s lastSeenSession) expired(now time.Time) bool {
 }
 
 type SessionRegistry struct {
-	now func() time.Time
-	// clock arms the expiry timer (armExpiryLocked). A test sets it at the open or, on a registry
-	// built from a struct literal, directly; nil is the wall clock (envoyclock.Real).
+	now               func() time.Time
 	clock             envoyclock.Clock
 	liveWindow        time.Duration
 	goneHorizon       time.Duration

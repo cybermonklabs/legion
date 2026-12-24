@@ -15,8 +15,6 @@ import (
 func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	// The held registry clock defines ages and registration timestamps; reapPass supplies a
-	// separate stationary budget clock.
 	clock := &heldClock{now: time.Now()}
 	var logs logtest.Buffer
 	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
@@ -37,11 +35,6 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 		}
 	}
 	publish("old-form", contracts.LegacyAgentSubject(sessionID))
-	// The count takes a message whose stamp, in the stream's nanoseconds, is later than the start
-	// of the registration's millisecond (storedWalk.firstAfter), so the registration is the
-	// millisecond before the one the stream stamped the first message counted in: a count that
-	// left that message out is one too few. The registration is the record's UpdatedAt on the held
-	// state clock, not the moment its write reaches the server.
 	first, err := client.LastStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(sessionID))
 	if err != nil {
 		t.Fatalf("read the stamp of the first message stored for %s: %v", sessionID, err)

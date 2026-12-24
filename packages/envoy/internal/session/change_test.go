@@ -30,9 +30,6 @@ func watchSessionChanges(t *testing.T, r *SessionRegistry) (<-chan sessionChange
 	return changes, stop
 }
 
-// awaitSessionChange reads the changes reported until one is what want accepts, and returns it.
-// Each read's one bound is the test binary's deadline (testwait.Receive): a loaded machine that is
-// slow to report a change is not a failure.
 func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(sessionChange) bool, what string) sessionChange {
 	t.Helper()
 	label := "a change reported: " + what
@@ -47,9 +44,6 @@ func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(se
 func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	// No TTL: nothing expires, so a change is reported live however long the machine takes to
-	// deliver it. Both registries read one held clock, so the follower judges the writer's write
-	// live at the moment it was written.
 	clock := &heldClock{now: time.Now()}
 	writer := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	follower := givenUpRegistry(t, client, WithSessionClock(clock.Now))

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openBindingRegistry opens a registry on the registry fixture (givenUpRegistry) and waits until
-// its copy follows the bucket.
 func openBindingRegistry(t *testing.T, client *bus.Client, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
 	r := givenUpRegistry(t, client, options...)

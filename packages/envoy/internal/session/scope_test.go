@@ -130,8 +130,6 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 				}
 				return stored
 			}
-			// A refresh in the registration's millisecond would leave credential_at matching
-			// updated_at whether or not it moved it.
 			now.Advance(time.Second)
 			_, own, registration, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 			if err != nil || !own {

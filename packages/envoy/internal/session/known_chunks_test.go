@@ -293,19 +293,6 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 	}
 }
 
-// openKnownOn opens the known-session store on conn with the waits of givenUpKnownOptions, the
-// clock now and any extra options, and waits for its cache. The serving open's one request those
-// waits do not bound, the jetstream handle's STREAM.INFO, no option of the store's reaches: it waits
-// the bucket-read timeout of the bus client owning conn, on that client's clock, and on the wall
-// clock where no client owns conn; so conn should be the client fixture's (givenUpClient), whose
-// clock ends that read at the test's give-up. A missing bucket's create (bus.EnsureKeyValue) first
-// opens a handle of its own: each send of its STREAM.INFO is cut at its read limit, 630 ms at first
-// and doubled after each send that draws no answer, up to bus.RequestTimeout, and then sent again
-// (bus.readAgain); the read is made again while the member answering reports the bucket missing
-// (bus.awaitBucketApplied); and the whole create runs under the client's start hang guard
-// (bus.WithStartHangGuard, 36 s unless set). The read limits run on that client's clock, so on the
-// fixture's client none ends before the give-up; the guard is armed otherwise and keeps its 36 s
-// (givenUpOptions). An extra option can set other waits.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
 	options := append(append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionClock(now)), extra...)
@@ -580,9 +567,6 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	cache := &holdingCache{Cache: knownCache{known}}
 	gate := cache.holdApply(t, id)
 	known.watcher = kvwatch.New("known session store", kv, cache, kvwatch.WithLogger(log), kvwatch.WithRequestWait(kv.DefaultWait()))
-	// The row's subject: the copy never takes the manifest the gate holds back, so the collection's
-	// barrier (WaitCaughtUp) can only end at this wait, and the collection must then skip and warn.
-	// The span sets how soon that skip comes, not whether it comes.
 	known.chunkBarrierWait = 20 * time.Millisecond
 	t.Cleanup(known.StopWatch)
 	defer gate.open()

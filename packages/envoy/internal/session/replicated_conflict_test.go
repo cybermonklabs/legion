@@ -16,8 +16,6 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 	cluster := testnats.StartCluster(t, 3)
 	conn := bustest.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
-	// No row here judges an age: the registry fixture has no TTL, which would let a registration a
-	// row deletes expire first.
 	reg, err := OpenSessionRegistry(t.Context(), conn, append(givenUpRegistryOptions(t), WithSessionReplicas(3))...)
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)

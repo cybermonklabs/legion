@@ -38,8 +38,6 @@ func (g *gate) pass(through func()) {
 	close(g.done)
 }
 
-// waitClosed waits for ch, which names what, to close. Its one bound is the test binary's
-// deadline (testwait.Receive): a loaded machine that is slow to reach a gate is not a failure.
 func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
 	testwait.Receive(t, what, ch)
@@ -101,16 +99,6 @@ func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 	return g
 }
 
-// holdingRegistry opens a registry on the registry fixture (givenUpRegistry) with the test's
-// options, waits for its first read to complete, and rebuilds its watcher (rebuildWatcher) to feed
-// it through a holdingCache and read watcherNow as its stale bound's clock.
-//
-// With the fixture's options alone the registry runs with no TTL, so it creates its bucket with no
-// maximum age, and reads a clock held at the moment it opened (heldClock). So no record leaves the
-// bucket before the read the test holds finds it, no row passes a deadline, and every session the
-// test registers stays within its live window, however long the machine takes over that read: a
-// row's state changes only when the test moves a clock. A test that gives a TTL gets a bucket of
-// that maximum age, which also bounds its watcher's stale episode (kvwatch's boundFor).
 func holdingRegistry(t *testing.T, client *bus.Client, watcherNow func() time.Time, options ...SessionRegistryOption) (*SessionRegistry, *holdingCache) {
 	t.Helper()
 	r := givenUpRegistry(t, client, options...)
@@ -173,14 +161,6 @@ func putRaw(t *testing.T, kv natsgo.KeyValue, sessionID string, entry SessionEnt
 	return revision
 }
 
-// deliverFiller writes ses_filler 20 times through r's bucket handle and waits for r's watcher to
-// deliver the last write. nats.go moves an ordered consumer whose stream was deleted and created
-// again onto the new stream at the last sequence it delivered + 1, 5 to 20 s after the delete (it
-// looks for activity every 10 s and resets at a look that finds none since the one before), and a
-// record delivered then is checked against the bucket's stream, which starts a read of the new
-// bucket (kvwatch confirmStream). A consumer that has delivered more records than the new bucket
-// will hold has nothing of it to deliver: once this returns, a bucket recreated with fewer than 20
-// records starts no such read, however long the machine takes.
 func deliverFiller(t *testing.T, r *SessionRegistry) {
 	t.Helper()
 	var last uint64
@@ -432,8 +412,6 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 	delayed := &delayingKV{KeyValue: base.Legacy()}
 	held := &holdingCache{Cache: sessionCache{r}}
 	rebuildWatcher(t, r, bus.NewKeyValue(delayed, delayed.watching(base.WatchHandle()), base.Streams()), held, kvwatch.WithStreamProbeInterval(0))
-	// Even with no probe, the old consumer could find the recreate below by itself; filled first
-	// (deliverFiller), it cannot, and the Rewatch stays the only thing that moves the epoch.
 	deliverFiller(t, r)
 
 	js, err := jetStreamUntilGiveUp(t, client.Conn)
@@ -494,10 +472,6 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	clock := &heldClock{now: time.Now()}
 	r := givenUpRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now))
 	waitFollowing(t, r)
-	// No probe, so no read of the bucket's stream runs on a timer, and no record reaches the
-	// watcher after the recreate below: the old bucket is filled first (deliverFiller), and the
-	// watcher has applied ses_a's Put and Delete before it (WaitCaughtUp). So nothing finds the
-	// recreate while the test runs, and the watcher stays on epoch 0.
 	rebuildWatcher(t, r, r.watcher.KV(), sessionCache{r}, kvwatch.WithStreamProbeInterval(0))
 
 	deliverFiller(t, r)
@@ -507,12 +481,6 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	if err := r.Delete(context.Background(), "ses_a"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	// Put and Delete bring the copy up to their own records before the watcher delivers them, so the
-	// copy's fence would answer at once; the watcher's own progress counts only the records it
-	// applied. A record it applied after the recreate, on a stream confirmation older than
-	// streamConfirmMaxAge, would read the stream first, find the new bucket and move the epoch.
-	// Asked with no bound of its own, WaitCaughtUp answers at once whether the watcher has caught up
-	// with the stream's last record, and testwait asks again until it has.
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the watcher to apply ses_a's Put and Delete", func() (kvwatch.Progress, bool) {
 		progress, err := r.watcher.WaitCaughtUp(ctx, 0)
@@ -816,9 +784,6 @@ func TestAKeptRowIsJudgedByItsAgePastTheStaleBound(t *testing.T) {
 	}
 }
 
-// registryWatchingOn opens a registry on the registry fixture (givenUpRegistry) with the test's
-// options, and rebuilds its watcher (rebuildWatcher) to read watcherNow, as its stale bound's clock,
-// with no stream probe, once its first read has completed.
 func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time.Time, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
 	r := givenUpRegistry(t, client, options...)

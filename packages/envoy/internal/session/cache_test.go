@@ -54,10 +54,6 @@ func waitFollowing(t *testing.T, r *SessionRegistry) {
 	}
 }
 
-// cacheReady waits for r's cache to become ready (WaitForCacheReady: the session registry's first
-// read ending, or the known-session store's servable completed read rather than merely a first
-// timed-out scan ending) and fails the test when that wait returns an error. Its one bound is the
-// test binary's deadline (testwait.Receive).
 func cacheReady(t *testing.T, r interface{ WaitForCacheReady(context.Context) error }) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -229,9 +225,6 @@ func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
 func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	// Pre-populate via a first registry, then open a second to simulate a
-	// listener restart against existing KV state. Both read one held clock, so the second judges
-	// ses_boot live at the moment the first wrote it, however long the machine takes between them.
 	clock := &heldClock{now: time.Now()}
 	reg1 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	if err := reg1.Put("ses_boot", SessionEntry{Port: 7, MachineID: "m1"}); err != nil {
@@ -239,8 +232,6 @@ func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	}
 
 	reg2 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
-	// A scan the idle timer ended releases readiness too (kvwatch.Watcher.WaitReady), so the row
-	// waits for a read that completed before it reads what the bucket already held.
 	waitFollowing(t, reg2)
 	entries, err := reg2.List()
 	if err != nil {

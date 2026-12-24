@@ -179,8 +179,6 @@ type faultyDeleteKeyValue struct {
 	fault   func(n int) error
 }
 
-// armFault sets the fault and resets the call count to 0, so a test arms the fault only for the
-// deletes it drives next (DeleteIf's), past any delete the watcher's rebuild made (rebuildWatcher).
 func (kv *faultyDeleteKeyValue) armFault(fault func(n int) error) {
 	kv.mu.Lock()
 	kv.deletes = 0
@@ -219,8 +217,6 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 	if errors.Is(rawWrongLastSeq, nats.ErrKeyExists) || !bus.IsCASConflict(rawWrongLastSeq) {
 		t.Fatalf("the fault %v: errors.Is(nats.ErrKeyExists) = %t, bus.IsCASConflict = %t; want false, true", rawWrongLastSeq, errors.Is(rawWrongLastSeq, nats.ErrKeyExists), bus.IsCASConflict(rawWrongLastSeq))
 	}
-	// A timeout of the leader read DeleteAt makes after a refusal also answers EntryUnanswered with
-	// an error, so the second row names the error its fault injects.
 	serverWriteFailed := errors.New("the bucket did not answer the server-written delete")
 	for _, tc := range []struct {
 		name    string
@@ -407,8 +403,6 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 		cached, err := r.Get(sessionID)
 		return err == nil && cached.RepositoryGap == mark && cached.Epoch == "e2"
 	})
-	// A refresh in the millisecond of the writer's registration would leave credential_at matching
-	// updated_at whether or not it moved it.
 	now.Advance(time.Second)
 	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	if err != nil {
@@ -574,7 +568,6 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 			client := givenUpClient(t)
 			now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
 			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
-			// The cancel is losingUpdateKV's escape from a loop that keeps losing past its bound.
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			const sessionID = "ses_clear_every_write_lost"

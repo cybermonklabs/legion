@@ -96,16 +96,12 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 
-	// A store of the row's own, on a connection of its own whose refusals the row counts, with a
-	// retry an hour away, so the open is the only thing that sends the lookup.
 	refused := &refusals{}
 	counting, err := testnats.ConnectSeed(t, grant.URL, seed, nats.ErrorHandler(refused.handle))
 	if err != nil {
 		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
 	}
 	t.Cleanup(counting.Close)
-	// Observe the real refusal while the open waits. Its result is received without comparing
-	// delivery against another request.
 	type opened struct {
 		known *KnownSessions
 		err   error
@@ -140,7 +136,6 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		t.Fatalf("a store opened with no open wait of its own gives each attempt %s, want knownBucketOpenWait's %s: the open's one attempt waits longer than the listener's start should wait before it opens /v1",
 			wait, knownBucketOpenWait)
 	}
-	// The open has returned, so its attempt has handed its JetStream context over already.
 	var opening nats.JetStreamContext
 	select {
 	case opening = <-openings:
@@ -173,10 +168,6 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	}
 	t.Cleanup(known.StopWatch)
 
-	// The gate waits for nothing over a bucket that is not open. It is asked under a live context
-	// that names no deadline, as the listener's start asks it under a budget of its own, so a gate
-	// that waited would not answer, and the wait for its answer would fail at the test's give-up,
-	// naming it. It answers while the bucket is still not open, since no grant has come.
 	ready := make(chan error, 1)
 	go func() { ready <- known.WaitForCacheReady(t.Context()) }()
 	if err := testwait.Receive(t, "WaitForCacheReady over a bucket that is not open to answer", ready); err != nil {
@@ -225,18 +216,10 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	}
 }
 
-// knownLookupSubject is the request a lookup of the known-session bucket sends:
-// nats.go's JetStreamContext.KeyValue reads the bucket's stream.
 const knownLookupSubject = "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket
 
-// refusalMark is a subject the row publishes to on a connection whose user may publish nowhere it
-// names, so the server refuses it after every publish the connection sent before it.
 const refusalMark = "session.test.refusal-mark"
 
-// refusals counts the publishes the server refused a connection, from the permissions violations
-// it reports to the connection's error handler (nats.ErrorHandler). The server refuses a
-// connection's publishes in the order the connection sent them, and nats.go hands the reports to
-// the handler one at a time in the order it read them.
 type refusals struct {
 	mu      sync.Mutex
 	lookups int
@@ -261,16 +244,12 @@ func (r *refusals) handle(_ *nats.Conn, _ *nats.Subscription, err error) {
 	}
 }
 
-// refusedLookup reports whether the server has refused a lookup of the bucket.
 func (r *refusals) refusedLookup() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.lookups > 0
 }
 
-// after is how many lookups of the bucket the server refused conn before it refused a publish to
-// refusalMark sent now, so every lookup conn sent before this call is counted, however long the
-// reports took to arrive.
 func (r *refusals) after(t testing.TB, conn *nats.Conn) int {
 	t.Helper()
 	if err := conn.Publish(refusalMark, nil); err != nil {
@@ -286,15 +265,6 @@ func (r *refusals) after(t testing.TB, conn *nats.Conn) int {
 	return r.lookups
 }
 
-// jetStreamMaxWait is the wait nats.go gives each request through js that names no wait or
-// deadline of its own (nats.go@v1.56.1-0.20261214110948-3817e088bf1f jsm.go:1874-1880): the
-// MaxWait js was built with, or nats.go's default of 5 s (js.go:303, :318). nats.go keeps it in an
-// unexported field, js.opts.wait (js.go:253-276), and exports no reading of it, so it is read
-// through reflect, whose Value.Int reads an unexported field, under the bus's wrappers, each of
-// which embeds the context it wraps as JetStreamContext. It is read exactly, and not from a pull
-// request's expiry, which is the time left to that wait less the smaller of a tenth of it and 5 s
-// (js.go:3301-3313), read as the request is sent: a stall before the send shortens it, so a longer
-// wait can read as a shorter one.
 func jetStreamMaxWait(t testing.TB, js nats.JetStreamContext) time.Duration {
 	t.Helper()
 	v := reflect.ValueOf(js)
@@ -353,8 +323,6 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	filling.StopWatch()
 
 	grant.Grant(t, "nothing.this.store.uses")
-	// The scan is held at its second entry, not its first, so the first is in the cache while it is
-	// held: a store that answered before its scan was whole would answer that record.
 	second := newGate(t)
 	var beforeMu sync.Mutex
 	beforeCalls := 0

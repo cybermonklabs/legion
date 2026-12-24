@@ -27,8 +27,6 @@ func setupHeldNATS(t *testing.T) *bus.Client {
 	return setupNATS(t, bustest.Held(t)...)
 }
 
-// openKnown opens the known-session store on a client of the package's shared NATS server
-// (givenUpClient), with a clock the test moves (openKnownOn).
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
 	return openKnownOn(t, givenUpClient(t).Conn, now)
@@ -179,13 +177,6 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	requireKept("TouchWithin")
 }
 
-// observedKnown is openKnown with the store's watcher feeding its cache through a holdingCache, so
-// a test can wait for the watcher to deliver back a record the store wrote through (holdApply on
-// the record's key, opened at once). Once the first read has completed it rebuilds the store's
-// watcher (rebuildWatcher) as startWatch builds it, over the same bucket, with the store's logger
-// and watch options, as holdingRegistry rebuilds the session registry's, and returns once the
-// replacement's own first read has completed, so a delivery the gate meets after that is of a write
-// the test makes.
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
 	known := openKnownOn(t, givenUpClient(t).Conn, now, extra...)
@@ -379,8 +370,6 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
 	logs := &lockedWriter{}
-	// The moves on this store keep the store's 10 s serve wait, which ends each must-fail move with
-	// the failure its row expects.
 	options := append(append(givenUpKnownOptions(t),
 		WithKnownSessionServeWait(knownBucketServeWait),
 		WithKnownSessionReplicas(1),
@@ -411,8 +400,6 @@ func watchHandle(known *KnownSessions) nats.KeyValue {
 
 const knownBackLine = "the known-session cache is back"
 
-// awaitKnown waits for what to hold. Its one bound is the test binary's deadline (waitFor): a
-// repair a loaded machine makes late is not a failure.
 func awaitKnown(t *testing.T, what string, holds func() bool) {
 	t.Helper()
 	waitFor(t, what, holds)
@@ -522,8 +509,6 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	}
 	retired := watchHandle(known)
 
-	// The cluster takes the listener back: a store that stopped refuses new repair arms
-	// (armRepairLocked), leaves no retry timers armed, and moves nothing.
 	grant.Grant(t, knownBucketGrant()...)
 	known.repairMu.Lock()
 	known.armRepairLocked(known.retryFirst)
@@ -554,7 +539,6 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
 	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		// The store re-arms a refused open at this backoff; the listener's client sets it too.
 		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond),
 	)...)
 	conn := bustest.Fixture(client.Conn)
@@ -649,11 +633,9 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	// The grant carries the bucket only while bustest.Client starts, which waits for $JS.API.INFO.
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
 	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		// The store re-arms a refused open at this backoff; the listener's client sets it too.
 		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond),
 	)...)
 	conn := bustest.Fixture(client.Conn)
@@ -694,15 +676,12 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	})
 }
 
-// knownOverBusGrant is knownOverGrant on a bus client's connection, as the listener opens the store:
-// a refused move ends at the refusal, and the store re-arms it at the client's no-grant backoff.
 func knownOverBusGrant(t *testing.T, first, longest time.Duration) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
 	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		// The store re-arms a refused move at this backoff; the listener's client sets it too.
 		bus.WithCopiedBucketNoGrantBackoff(first),
 	)...)
 	conn := bustest.Fixture(client.Conn)

@@ -40,14 +40,6 @@ func setupSessionBus(t *testing.T, uri string, options ...bus.ConnectOption) *bu
 	return client
 }
 
-// agelessSessionBucket creates the test's session bucket with no maximum age before a registry
-// opens it, so the server drops no record while the test runs. A registry opened on it keeps the
-// bucket as it is (bus.EnsureKeyValue) and, finding no TTL there, expires its rows by the TTL it
-// was opened with (WithSessionTTL), measured on its own clock alone: a test that holds that clock
-// (heldClock) decides when a row passes its deadline, and the server's real time decides nothing.
-// It returns the bucket, for a test that writes to it before a registry opens it. The create and
-// every request through the bucket it returns wait until the test's give-up
-// (jetStreamUntilGiveUp), not nats.go's own five seconds.
 func agelessSessionBucket(t *testing.T, client *bus.Client) natsgo.KeyValue {
 	t.Helper()
 	js, err := jetStreamUntilGiveUp(t, client.Conn)
@@ -61,10 +53,6 @@ func agelessSessionBucket(t *testing.T, client *bus.Client) natsgo.KeyValue {
 	return kv
 }
 
-// recordCreated is the moment the server stored key's latest record in kv, which a registry
-// measures that record's deadline from once its watcher delivers it (expiryFor). The server stamps
-// it in real time and no registry clock moves it, so a test that moves a held clock past a
-// deadline moves it to a moment computed from here.
 func recordCreated(t *testing.T, kv natsgo.KeyValue, key string) time.Time {
 	t.Helper()
 	entry, err := kv.Get(key)
@@ -192,9 +180,6 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 		t.Fatalf("expected entry to exist immediately: %v", err)
 	}
 
-	// The row's deadline is one TTL past the write's own UpdatedAt (the held clock) until the
-	// watcher delivers its record, and one TTL past the record's Created after that. Created is
-	// the later of the two, so a moment past it is past the deadline either way.
 	clock.moveTo(recordCreated(t, reg.watcher.KV().Legacy(), "ses_expiry").Add(ttl + time.Millisecond))
 	if _, err := reg.Get("ses_expiry"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(ses_expiry) past its TTL = %v, want %v", err, natsgo.ErrKeyNotFound)
@@ -222,19 +207,12 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 		t.Fatalf("put failed: %v", err)
 	}
 	first := recordCreated(t, kv, id)
-	// The refresh is stamped past the first record's Created: Put writes the held clock's whole
-	// milliseconds as UpdatedAt.
 	clock.moveTo(first.Add(2 * time.Millisecond))
 	written := time.UnixMilli(clock.Now().UnixMilli())
 	if err := reg.Put(id, entry); err != nil {
 		t.Fatalf("refresh put failed: %v", err)
 	}
 	second := recordCreated(t, kv, id)
-	// The row holds the refresh at its revision in one of two forms, whichever reached the copy
-	// last, since the copy refuses only lower revisions: Put's own write, due one TTL past its
-	// UpdatedAt, or the watcher's delivery, due one TTL past its Created. The first record's
-	// deadline is one TTL past its Created at the latest. So a moment past that and short of the
-	// earlier of the refresh's two deadlines answers the same whichever form the row holds.
 	refreshed := second
 	if written.Before(refreshed) {
 		refreshed = written
@@ -406,7 +384,6 @@ func TestSessionRegistryDeleteIf_RetriesOnceAfterALostCompareAndSwap(t *testing.
 func TestSessionRegistryDeleteIf_DeletesAMalformedValueThatNamesAnotherInstance(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
-	// No TTL: expiry must not hide a broken delete of the malformed value.
 	reg := givenUpRegistry(t, givenUpClient(t), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	waitFollowing(t, reg)
 
@@ -592,10 +569,6 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryUnlessBothConditionsHold(t *testin
 	}
 }
 
-// openRegistryForInstanceDelete opens a registry whose cache has caught up with its bucket, so a
-// conditional-delete test reads what it seeded and nothing else. The registry fixture has no TTL,
-// so nothing the test seeded expires however long the machine takes between the seed and the
-// reads after it.
 func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	t.Helper()
 	reg := givenUpRegistry(t, givenUpClient(t))
@@ -635,8 +608,6 @@ func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	// No TTL: nothing expires, so the record written after the rewatch is read however long the
-	// machine takes to deliver it.
 	registry := givenUpRegistry(t, client)
 	cacheReady(t, registry)
 
@@ -647,10 +618,6 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 		t.Fatal("stopped watcher should make the registry unhealthy")
 	}
 
-	// The replacement is a bus client's, with the client fixture's bounds, so the Rewatch's handle
-	// open and stream read, the Ping's stream read and the new watcher's consumer create each end at
-	// the test's give-up: on a connection no bus client owns, the bus bounds the first three by
-	// bus.RequestTimeout's 10 s.
 	replacement := bustest.Client(t, url, givenUpOptions(t)...)
 	if err := registry.Rewatch(testwait.Context(t), replacement.Conn); err != nil {
 		t.Fatalf("rewatch registry: %v", err)
@@ -686,9 +653,6 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
 	client := givenUpClient(t)
-	// No TTL: nothing expires, so only the watcher's eviction of the malformed value empties the
-	// cache. With a TTL the entry's own deadline would empty it too, and the wait below, which ends
-	// at the test's deadline rather than at a span, would pass with the eviction broken.
 	reg := givenUpRegistry(t, client, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	cacheReady(t, reg)
 
@@ -717,8 +681,6 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	// No TTL: nothing expires, so the read at the end finds the remote entry however long the
-	// machine takes after its write.
 	reg := givenUpRegistry(t, client)
 	cacheReady(t, reg)
 
@@ -758,7 +720,6 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	// No TTL: expiry must not hide a stale watcher update that bypassed the revision fence.
 	reg := givenUpRegistry(t, client)
 	cacheReady(t, reg)
 
@@ -775,8 +736,6 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	history := &historyFailSessionJS{KeyValue: base.WatchHandle(), key: sessionID, err: errors.New("injected history failure")}
 	held := &holdingCache{Cache: sessionCache{reg}}
 	rebuildWatcher(t, reg, bus.NewKeyValue(base.Legacy(), history, base.Streams()), held)
-	// The delete's own marker, delivered, would fence the stale update by itself, so its delivery
-	// waits until the row has read the copy: the fence the row reads is the one the delete leaves.
 	held.holdApply(t, sessionID)
 	if err := reg.Delete(context.Background(), sessionID); err != nil {
 		t.Fatalf("Delete: %v", err)
@@ -791,11 +750,6 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	}
 }
 
-// callThrough rebuilds r's watcher (rebuildWatcher) over r's bucket handle with kv, a wrapper of its
-// legacy handle that watches through the handle's own jetstream one, in that legacy handle's place,
-// so r calls the bucket through kv from then on. A write the registry sends under its caller's
-// context goes through the jetstream handle, so kv's jetstream twin is installed there when kv has
-// one (watchHandleFor).
 func (r *SessionRegistry) callThrough(t *testing.T, kv natsgo.KeyValue) {
 	t.Helper()
 	base := r.watch().KV()
@@ -832,10 +786,6 @@ func (kv *interleavingSessionWriteKeyValue) Update(key string, value []byte, las
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-// historyFailSessionJS is a bucket's jetstream handle whose watch of key alone fails with err,
-// counted in failed: that watch is the read of key's history (bus.KeyValue.ReadHistory) a delete
-// makes as it reconciles its copy (reconcileDeleted). A watch of any other keys, the watcher's own
-// of the whole bucket among them, is the handle's.
 type historyFailSessionJS struct {
 	jetstream.KeyValue
 
@@ -852,9 +802,6 @@ func (kv *historyFailSessionJS) Watch(ctx context.Context, keys string, opts ...
 	return nil, kv.err
 }
 
-// waitFor waits until condition holds, and fails the test naming what when it never does. Its one
-// bound is the test binary's deadline (testwait.Until): a loaded machine that is slow to bring the
-// state about is not a failure.
 func waitFor(t testing.TB, what string, condition func() bool) {
 	t.Helper()
 	testwait.Until(t, what, func() (bool, bool) {
