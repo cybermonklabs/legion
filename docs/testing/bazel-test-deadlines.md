@@ -5,7 +5,7 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
 
 1. A wait of `testwait` gives up before go test's alarm, naming what it waited for.
    Envoy's `internal/testwait.Margin()` keeps the smaller of 30 s and a quarter of the binary's budget, reckoned once from its start to the earlier of its own deadline and `LEGION_DEADLINE_END`.
-   The daemon's `internal/testwait` keeps the smaller of 30 s and a quarter of `-test.timeout`.
+   The daemon's `internal/testwait` keeps 30 s, and in `Receive` and `Returns` the smaller of 30 s and a quarter of `-test.timeout`.
 
 2. Go test's alarm (`-test.timeout`) panics the binary with every goroutine's stack no later than the end of `deadline.sh`'s budget, 5 s before its TERM.
    `deadline.sh` exports that budget as `TEST_TIMEOUT` (at least 1 s), and its end, in epoch seconds, as `LEGION_DEADLINE_END`.

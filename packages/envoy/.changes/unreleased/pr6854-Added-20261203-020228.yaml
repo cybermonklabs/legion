@@ -36,15 +36,15 @@ body: |-
   `server_process_fence_protocols`, keyed by its instance; a process of an earlier build writes no
   row there. A database trigger on `server_processes` (migration
   `20261208055908_server_processes_legion_fence_trigger`) refuses the registration of a process
-  with no row at 1 once any fence stands, so no raise succeeds beside an earlier build and no
-  earlier build starts once a fence is raised (rolling back past a standing fence requires clearing
-  `legion_fences` first). Neither migration takes an `ACCESS EXCLUSIVE` lock on `server_processes`:
+  with no row at 1 once any fence stands, so no earlier build starts once a fence is raised
+  (rolling back past a standing fence requires clearing `legion_fences` first), and a raise beside
+  such a process's row answers `503 FENCE_NOT_CHECKED`. Neither migration takes an `ACCESS EXCLUSIVE` lock on `server_processes`:
   the registration table has no foreign key, and the trigger's own migration takes
   `SHARE ROW EXCLUSIVE`, which waits for no reader, under a 500 ms `lock_timeout`.
 
   An issue's role-holder set carries a `revision` (`issue_role_holder_revisions`, migration
   `20261202231036_issue_role_holder_revisions`), raised once by this build's write where it changes
-  a pair of the answered set, and by triggers on `issue_role_holders` and
+  a pair of the answered set, and by triggers on `issue_role_holders` (the same migration) and
   `issue_role_session_holders` (migration `20261222211500_issue_role_session_holder_revisions`) for
   each other write that changes a pair of either table, which does not set this build's
   `legion.role_holder_revision` (0 before any pair changes; this build's repair of a drifted

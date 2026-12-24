@@ -918,10 +918,10 @@ const pruneStatement = `
 	select count(*) from pruned`
 
 // Prune is one pass of RunPrune (pruneStatement), on the shared pool or a transaction its caller
-// holds, and answers how many processes it pruned. RunPrune is its one caller outside tests; a test
-// of another package calls it to prune at a moment of its own beside a registration's heartbeat, in
-// a transaction it holds open as a barrier where it needs one (api's fence tests of a checking
-// build's registration).
+// holds, and answers how many processes it pruned. RunPrune's leased pass (runPruneOn) is its one
+// caller outside tests; a test of another package calls it to prune at a moment of its own beside
+// a registration's heartbeat, in a transaction it holds open as a barrier where it needs one (api's
+// fence tests of a checking build's registration).
 func Prune(ctx context.Context, db store.Queryer) (int64, error) {
 	var pruned int64
 	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {

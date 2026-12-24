@@ -7,9 +7,9 @@
 -- 20261203183106_issue_role_holders_by_session), so a write that changes its pairs and moves no row
 -- of issue_role_holders raised nothing: a publication of the release before this one that names
 -- no holder, over an issue whose copy in issue_role_holders a roll left empty, clears the answered
--- set and deletes no row there. These triggers run issue_role_holders_revise, that migration's
--- function, after each row a statement inserts into or deletes from issue_role_session_holders,
--- and after each update whose old and new pair differ in role or session, so a change of a claim,
+-- set and deletes no row there. These triggers run issue_role_holders_revise, the function of
+-- migration 20261202231036_issue_role_holder_revisions, after each row a statement inserts into or
+-- deletes from issue_role_session_holders, and after each update whose old and new pair differ in role or session, so a change of a claim,
 -- of works_step, of daemon_proven or of recorded_at alone raises nothing. The function raises the
 -- revision once per transaction, whichever table's rows it changes, and nothing for a
 -- transaction that set legion.role_holder_revision: a role-holder write of this build, which

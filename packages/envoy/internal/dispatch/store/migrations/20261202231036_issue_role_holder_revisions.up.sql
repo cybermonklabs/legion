@@ -46,7 +46,8 @@
 -- (text) and its operators are not qualified.
 --
 -- The release before this one never reads the table and writes issue_role_holders as before, so
--- the two run against this schema at once (cmd/dispatch/README.md, "Database migrations").
+-- the two run against this schema at once (docs/site/src/content/docs/dispatch/server/processes.md,
+-- "Two builds at once").
 --
 -- Locks: the migration takes issue_role_holders SHARE ROW EXCLUSIVE first, then the new table's
 -- foreign key takes issues SHARE ROW EXCLUSIVE, and each CREATE TRIGGER keeps issue_role_holders,

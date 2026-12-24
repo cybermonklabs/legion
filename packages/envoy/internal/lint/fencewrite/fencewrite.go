@@ -170,9 +170,9 @@ type Route struct {
 	WriteClass     string
 }
 
-// DaemonWrite is whether a Legion daemon's write reaches the fence's wrapper on route, so the walk
-// takes it: a route that is not a GET, not the raise, and not one an outer layer refuses a daemon's
-// credential first (OuterRefusal).
+// DaemonWrite is whether the walk takes route as a Legion daemon's write: a route that is not a
+// GET, not the raise (the fence's own write, whose caller the wrapper checks but no epoch), and
+// not one an outer layer refuses a daemon's credential first (OuterRefusal).
 func DaemonWrite(route Route) bool {
 	return route.Method != http.MethodGet && !route.RaisesFence && OuterRefusal(route) == ""
 }

@@ -27,12 +27,12 @@ type Fence struct {
 // two-key lock space.
 const (
 	// FenceGateNamespace is the first key of a project's fence gate ("FENC"), its second the
-	// hashtext of the project's key, as an owner lock's is. A daemon write's transaction that wrote
-	// holds it shared from its step to its commit (TransactionStep), and a raise holds it
-	// exclusively (RaiseFence), so a raise waits for every transaction that passed its check under
-	// an older epoch. A transaction lock: it ends with the transaction, and it writes nothing to the
-	// heap. A raise can wait behind a writer that holds the gate while that writer waits for a lock
-	// its commit takes, up to RaiseLockTimeout. The controller's publication and a write the
+	// hashtext of the project's key. A daemon write's transaction that wrote holds it shared from
+	// its step to its commit (TransactionStep), and a raise holds it exclusively (RaiseFence), so a
+	// raise waits for every transaction that passed its check under an older epoch. A transaction
+	// lock: it ends with the transaction, and it writes nothing to the heap. A raise can wait behind
+	// a writer that holds the gate while that writer waits for a lock its commit takes, up to
+	// RaiseLockTimeout. The controller's publication and a write the
 	// controller rule admits each take the project's owner lock before the gate, so no wait closes a
 	// cycle through project_controllers. Two projects whose keys hash to one value share a gate:
 	// their writers never wait on each other, and a raise of either waits for the writers of both.
@@ -171,7 +171,8 @@ const (
 // (store.WithFenceStep): epoch is the write's Legion-Epoch, 0 for a write that names none. A
 // transaction that wrote nothing, a read-only snapshot inside the write among them, commits as it
 // would with no step, and is counted nowhere.
-// A transaction that wrote is judged on the fence read after the gate, held shared to its commit:
+// A transaction that wrote is judged so, at read committed on the fence read after the gate, which
+// it holds shared to its commit:
 //
 //   - at an isolation level other than read committed it is refused (*FenceIsolationError, which
 //     is ErrFenceIsolation), counted OutcomeIsolation, whatever its epoch, and logged with the
@@ -286,7 +287,7 @@ const (
 //
 // A wait that outlasts its bound (55P03 lock_not_available) answers ErrFenceBusy, and the raise
 // changes nothing. A raise of one project takes no lock of another's, but a gate two projects'
-// keys share. RaiseFence is the one writer of legion_fences outside the migrations (the
+// keys share. RaiseFence is the one writer of legion_fences outside the migrations and tests (the
 // fencewriter analyzer, under internal/lint).
 func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int64, by string, hooks RaiseHooks) (RaiseResult, error) {
 	read, err := ReadFence(ctx, pool, project)

@@ -821,8 +821,9 @@ func TestARaiseWaitsForEveryProcessToCheckTheFence(t *testing.T) {
 }
 
 // TestNoEarlierBuildRegistersOnceAFenceStands holds the fence's trigger on server_processes
-// (legion_fence_activation, migration 20261208055908), which judges the row of a build that does not
-// check the fence (it registered no fence protocol) as that build registers it (earlierBuildAdmit).
+// (server_processes_legion_fence_activation, migration 20261208055908, which runs the function
+// legion_fence_activation), which judges the row of a build that does not check the fence (it
+// registered no fence protocol) as that build registers it (earlierBuildAdmit).
 //
 // With no fence, such a registration at REPEATABLE READ is refused LF001 whatever the fences, and
 // at READ COMMITTED it is admitted. With FENCEA's fence at 1, a new process's registration is
@@ -1639,7 +1640,7 @@ func TestTheFirstRaiseCutsAnUnfencedWrite(t *testing.T) {
 // passes the first check at fence 2 and is held there (afterFenceCheck); FENCEA's fence is raised
 // to 3, and released, the write's transaction is refused at its step. That refusal writes one line
 // of legionFenceRefusedMessage naming the route, the project, epoch 2, fence 3, STALE_EPOCH and
-// check="transaction", as the first check's refusal names its own.
+// check="transaction", which the first check's refusal does not add to its own line.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
@@ -1810,14 +1811,15 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 //     the gate after, reads 4 and is refused at its step: the issue is created with the related
 //     issues it offered, and no near_copy_checks, related_checks or write_suggestions row records
 //     its checks.
-//     Then a create whose records' first attempts wait at the gate behind a raise from 4 to 5 held
-//     once it holds the gate (afterRaiseGate), past their bound, so each is retried in the
-//     background (retryRecord); released, the raise commits 5, and each retry, which takes the
+//     Then a create whose near-copy and related-check records' first attempts wait at the gate
+//     behind a raise from 4 to 5 held once it holds the gate (afterRaiseGate), past their bound,
+//     so each of the two is retried in the background (retryRecord; persistSuggestions logs its
+//     failure and is not retried); released, the raise commits 5, and each retry, which takes the
 //     create's fence step over, reads 5 and is refused: no row of either commits after the raise
 //     returned.
 //
-// A control of each at the fence's own epoch, with no raise, stores the edit and the records, so
-// each refusal is the fence's.
+// A control of each at the fence's own epoch, with no raise, stores the edit, the near-copy check
+// and the related check, so each refusal is the fence's.
 func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	t.Parallel()
 	type admissionRows struct {

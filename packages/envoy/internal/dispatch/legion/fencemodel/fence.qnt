@@ -49,8 +49,7 @@ module fence {
     raises' = raises,
   }
 
-  // The step's first statement takes the gate shared, granted only while no raise holds it
-  // exclusively.
+  // The step takes the gate shared, granted only while no raise holds it exclusively.
   action takeGate(w: int): bool = all {
     writes.get(w).phase == "open",
     not(writes.get(w).gated),
@@ -60,7 +59,7 @@ module fence {
     raises' = raises,
   }
 
-  // The step's second statement reads the committed fence, after the gate.
+  // The step reads the committed fence, after the gate.
   action readFence(w: int): bool = all {
     writes.get(w).phase == "open",
     writes.get(w).gated,
@@ -132,8 +131,8 @@ module fence {
     writes.get(w).phase == "committed" implies writes.get(w).raisedBefore <= w
   )
 
-  // A write at epoch 1 holds the gate shared when the raise to 2 asks, so the raise cannot take it:
-  // the raise waits for the write to commit and returns after it.
+  // Once the raise to 2 has asked, a write at epoch 1 takes the gate shared, so the raise cannot
+  // take it: the raise waits for the write to commit and returns after it.
   run raiseWaitsForTheWriteTest =
     init
       .then(ask(1)).then(gateRaise(1)).then(commitRaise(1))

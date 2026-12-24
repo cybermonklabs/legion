@@ -39,9 +39,10 @@ const (
 // legion.TransactionStep before its COMMIT through the store pool's fence slot
 // (store.WithFenceStep), and legion.RaiseFence, its answer at once and its gate, as the raise route
 // calls it. After each step it compares the model's state with what the database and the code answer.
-// A trace holds only the steps the model took, so wherever the model refuses a raise the gate, it
-// probes that the code also waits for it, and before each raise commits, it queues probes behind
-// it that must read what it wrote.
+// A trace holds only the steps the model took, so where the model has a raise above the fence wait
+// for the gate, it probes that the code waits too, and before a raise that moves the fence commits,
+// or while a write that has not taken the gate is open, it queues probes behind it that must read
+// what it commits.
 func TestTheFenceCodeAgreesWithItsModel(t *testing.T) {
 	t.Parallel()
 	seeds, traces := modelBounds(t)

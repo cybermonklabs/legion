@@ -39,8 +39,8 @@ type Call struct {
 }
 
 // Shape is a route's method and pattern as a Call spells the route it calls,
-// "<method> <pattern>" with each wildcard of the pattern written {}: a call serves the routes whose
-// Shape is its Method, a space and its Pattern.
+// "<method> <pattern>" with each wildcard of the pattern written {}: the routes whose Shape is a
+// call's Method, a space and its Pattern serve the call.
 func Shape(method, pattern string) string {
 	return method + " " + wildcard.ReplaceAllString(pattern, "{}")
 }

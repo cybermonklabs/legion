@@ -1874,7 +1874,8 @@ func TestARoomLoadingWhileThisProcessesWriteCommitsStandsAtTheHead(t *testing.T)
 // instances, and whose commit a step then refuses before its COMMIT, stands at the head the
 // rollback leaves. The commit looks the room's load and its resident document up once, and marks
 // and records its versions on what that lookup found (takeResidentVersions), so the refusal sets
-// back every record it moved. The load here begins between the lookup and the record
+// back every record it moved, but on a load that starts between the record and the refusal, whose
+// room the refusal fails (Ledger.Commit). The load here begins between the lookup and the record
 // (afterResidentLookup): it takes none of the refused versions in, and the room it starts holds
 // only what the store holds. A record of the versions on that load, which no mark names, would
 // start the room one past the head: a version the store never held, which would let a derived

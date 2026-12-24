@@ -105,6 +105,10 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/derived", Handler: s.postDerived, Scope: scopeProject, Versions: onlyV2}
 })
 
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/clocked", Handler: s.postClocked, Scope: scopeProject, Versions: onlyV2}
+})
+
 // scopeRule is a rule a route names beside its OAuth scopes. The scope gate lets a credential that
 // proves its session, as a Legion daemon's does, past the scopes of a route that names
 // controllerRule, whose own gate runs inside the fence's wrapper.

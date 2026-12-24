@@ -1657,10 +1657,10 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 }
 
 // A process registers at this build's fence protocol (FenceProtocol), which no Instance carries, in
-// its row of server_process_fence_protocols, so neither a registration that names nothing but its
-// build and keys nor the heartbeat that writes its pruned rows again reads as a build that does not
-// check the Legion fence: the process has its fence row at 1 both times, and EarlierFenceBuilds
-// lists neither. A process with no such row would hold every raise of a project's fence at 503
+// its row of server_process_fence_protocols, so neither its registration nor the heartbeat that
+// writes its pruned rows again reads as a build that does not check the Legion fence: the process
+// has its fence row at 1 both times, and EarlierFenceBuilds lists neither. A process with no such
+// row would hold every raise of a project's fence to a higher epoch at 503
 // FENCE_NOT_CHECKED (legion.RaiseFence), and once a fence stands the database refuses its insert
 // (the trigger of migration 20261208055908). A registration that records no process records no
 // fence row either: one whose precondition answers false, which tryRegister asks before admit
@@ -1672,6 +1672,7 @@ func TestAProcessRegistersTheFenceProtocol(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	database := storetest.Open(t)
 	registration := mustRegisterHolding(t, database, "c1", "K0", fake)
+	heartbeatADayAhead(t, database, registration.ID)
 	checksTheFence := func(what string) {
 		t.Helper()
 		if exists, protocol := fenceRegistration(t, database, registration.ID); !exists || protocol != FenceProtocol {

@@ -12,7 +12,7 @@ Any other raise waits for the gate exclusively, granted only while no write hold
 Each write records the highest epoch of the raises that had returned when it committed.
 
 `noOlderCommitAfterRaise` checks that no write whose epoch is below a returned raise's epoch commits after that raise returns.
-`raiseWaitsForTheWriteTest` runs a write at epoch 1 that holds the gate when the raise to 2 asks: the raise waits, and returns after the write commits.
+`raiseWaitsForTheWriteTest` runs a write at epoch 1 that takes the gate once the raise to 2 has asked: the raise waits, and returns after the write commits.
 `theWriteAfterTheRaiseRollsBackTest` runs the raise to 2 holding the gate before that write takes it: the write reads the raised fence and rolls back.
 
 ## The replay
@@ -44,7 +44,7 @@ It needs `DISPATCH_TEST_DATABASE_URL` and the pinned Quint, as [Tools](../../../
 
 - `go-step-reads-before-gate.patch` makes `TransactionStep` take the gate and read the fence in one statement, whose snapshot is taken before it waits for the gate, so a write queued behind a raise compares its epoch with the fence the raise replaced.
 
-- `go-raise-reads-before-gate.patch` makes `RaiseFence` read the fence before it takes the gate, so a raise queued behind a raise that moves the fence writes over it or fails.
+- `go-raise-reads-before-gate.patch` makes `RaiseFence` read the fence before it takes the gate, so a raise queued behind a raise that moves the fence fails.
 
 - `go-raise-at-fence-waits.patch` makes `RaiseFence` answer at once only a raise below the fence it reads, so a raise at the fence's own epoch goes on to the gate, where the model returns at once.
 

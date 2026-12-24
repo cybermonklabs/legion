@@ -16,6 +16,7 @@ const SharedPool = storePackage + ".Pool"
 
 const (
 	storePackage   = report.ModulePath + "/internal/dispatch/store"
+	clockPackage   = report.ModulePath + "/clock"
 	legionPackage  = report.ModulePath + "/internal/dispatch/legion"
 	pgxPackage     = "github.com/jackc/pgx/v5"
 	requestContext = "(*net/http.Request).Context"
@@ -440,7 +441,7 @@ func (b *builder) callOrigins(n *node, c *ast.CallExpr, visiting map[*types.Var]
 			contexts = append(contexts, contextArg{index: index, origins: b.contextOrigins(n, argument, visiting)})
 		}
 	}
-	if called != nil && called.Pkg() != nil && report.InModule(called.Pkg().Path()) {
+	if called != nil && called.Pkg() != nil && report.InModule(called.Pkg().Path()) && !clockDerives(called) {
 		o := at(FromCall, "")
 		o.callee, o.args = b.targetOf(called), contexts
 		return []*origin{o}
@@ -453,6 +454,62 @@ func (b *builder) callOrigins(n *node, c *ast.CallExpr, visiting map[*types.Var]
 		name = guardName(called) + "()"
 	}
 	return []*origin{at(FromNothing, name+", which takes no context")}
+}
+
+func clockDerives(fn *types.Func) bool {
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return false
+	}
+	concrete := !types.IsInterface(recv.Type())
+	clock := fn.Pkg()
+	if concrete && clock.Path() != clockPackage {
+		clock = importOf(clock, clockPackage)
+	}
+	if clock == nil || clock.Path() != clockPackage {
+		return false
+	}
+	declared, _ := clock.Scope().Lookup("Clock").(*types.TypeName)
+	if declared == nil {
+		return false
+	}
+	iface, ok := declared.Type().Underlying().(*types.Interface)
+	if !ok {
+		return false
+	}
+	if concrete {
+		base := recv.Type()
+		if pointer, ok := base.(*types.Pointer); ok {
+			base = pointer.Elem()
+		}
+		if !types.Implements(types.NewPointer(base), iface) {
+			return false
+		}
+	}
+	for method := range iface.Methods() {
+		if method.Name() == fn.Name() && types.Identical(method.Type(), fn.Type()) && returnsContext(method.Signature()) {
+			return true
+		}
+	}
+	return false
+}
+
+func importOf(pkg *types.Package, path string) *types.Package {
+	for _, imported := range pkg.Imports() {
+		if imported.Path() == path {
+			return imported
+		}
+	}
+	return nil
+}
+
+func returnsContext(sig *types.Signature) bool {
+	for result := range sig.Results().Variables() {
+		if isContext(result.Type()) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *builder) stepOrigin(n *node, c *ast.CallExpr, visiting map[*types.Var]bool) *origin {

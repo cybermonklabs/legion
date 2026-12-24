@@ -216,8 +216,9 @@ const (
 	FromRequest OriginKind = iota + 1
 	// FromNothing is a context made from no request, What saying how: a call of a function of
 	// no body in the module that takes no context (context.Background), a package variable, a
-	// variable no assignment fills, store.WithFenceStep with a step that is no request's, or an
-	// expression the summary does not follow.
+	// variable no assignment fills, a struct literal that sets no embedded context,
+	// store.WithFenceStep with a step that is no request's, or an expression the summary does not
+	// follow.
 	FromNothing
 	// FromParam is a parameter of a function of the package, Param, named What.
 	FromParam
@@ -231,9 +232,12 @@ const (
 )
 
 // Origin is one place a context may come from; a list of them is every place one expression's
-// context may come from. A context that holds a request's values comes from no FromNothing.
+// context may come from.
 // For a call of a function of no body in the module (another module's, package context's, a
-// function value), the context it returns comes from its first context argument.
+// function value), the context it returns comes from its first context argument. So does the one
+// a clock returns from a method of clock.Clock that returns a context (WithTimeout, WithDeadline),
+// called on an interface of package clock or on a type that implements clock.Clock: the clock's
+// contract decides it, not whichever implementation the program holds, a test double among them.
 type Origin struct {
 	Kind   OriginKind
 	At     Pos
@@ -344,7 +348,8 @@ type Interface struct {
 }
 
 // Store's Calls are the calls whose result the package's function bodies store in a variable
-// or field of a function type.
+// or field of a function type, by an assignment of one value to each target or by a var
+// declaration.
 type Store struct {
 	Var    int
 	Values []Value

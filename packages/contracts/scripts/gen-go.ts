@@ -1329,9 +1329,9 @@ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
 // (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
 // is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
 // a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
-// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After; and
-// RoleHoldersChangedCode, a write of an issue's role-holder set whose expected_revision is not the
-// stored set's. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
+// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
+// them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
+// expected_revision is not the stored set's, whatever its epoch. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
 // packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
 const (
 	LegionEpochHeader      = ${JSON.stringify(LEGION_EPOCH_HEADER)}

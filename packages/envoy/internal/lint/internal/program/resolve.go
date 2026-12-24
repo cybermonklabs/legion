@@ -381,9 +381,9 @@ func (p *Program) Handler(declaration *routes.Declaration) *Func {
 	return p.Method(declaration.Handler)
 }
 
-// Method is the method whose full name is full (types.Func.FullName:
-// "(*<path>.server).<name>"); nil for a name of any other form and where the closure keeps no
-// such method.
+// Method is the method whose full name is full (types.Func.FullName: "(<path>.<type>).<name>",
+// or "(*<path>.<type>).<name>" for a pointer receiver); nil for a name of another form and where
+// the closure keeps no such method.
 func (p *Program) Method(full string) *Func {
 	recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ").")
 	if !ok || !strings.HasPrefix(full, "(") {
@@ -445,8 +445,8 @@ func (p *Program) Package(path string) *Package {
 // Fields is what the closure stores in the fields of the struct type typ ("<package path>.<type
 // name>"), and in the fields of each unnamed struct type one of them has: each function a field
 // holds, written in place or named, returned by a call stored there or handed to a parameter that
-// fills it; and each call stored in a field of a function type, whose arguments a rule can read
-// too.
+// fills it; and each call stored in a field of a function type (by an assignment of one value to
+// each target or by a var declaration), whose arguments a rule can read too.
 func (p *Program) Fields(typ string) (funcs []*Func, calls []*CallSite) {
 	prefix := typ + "."
 	var keys []string

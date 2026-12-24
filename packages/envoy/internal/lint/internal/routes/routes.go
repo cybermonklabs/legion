@@ -219,10 +219,12 @@ func (d *Declaration) Unknown(field string) bool {
 
 // Unread is each call of declareRoute or declareRow the reader could not read as a declaration at
 // all, each of the two functions the package does not declare, each field of routeDecl and
-// routeRow it neither reads nor names in Unmodelled and each entry of keyedRereads it cannot place
-// on a route where fields holds FieldReread (Table.Unreadable), then each field it could not read
-// of each declaration of the table that is one of fields, in the table's order and then each
-// declaration's: what a rule that reads those fields reports, never passing a row over.
+// routeRow it neither reads nor names in Unmodelled and, where fields holds FieldReread, a
+// keyedRereads that is missing or no map literal and each key of it that is no string constant
+// (Table.Unreadable; a key that names no declareRoute declaration, and a nil value, place
+// nothing), then each field it could not read of each declaration of the table that is one of
+// fields, in the table's order and then each declaration's: what a rule that reads those fields
+// reports, never passing a row over.
 func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	return func(yield func(Unread) bool) {
 		for _, unread := range t.Unreadable {
