@@ -996,7 +996,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		appended = append(appended, released)
 	}
 	if stopping {
-		stopped, err := s.stopWorkDescendants(ctx, tx, ledger, call.writer, engineController, key, after.RunEpoch, stopChildren)
+		stopped, err := s.stopWorkDescendants(ctx, tx, ledger, call.writer, engineController, key, stopChildren)
 		if err != nil {
 			return issueWriteResult{}, err
 		}

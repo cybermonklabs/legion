@@ -2927,9 +2927,7 @@ type IssueEventPayload struct {
 	// /api/v2/issues/{key}/status-writes): the UUID its caller sent, which names the one write
 	// that made the event. No other event of that write carries it, and no event of any other
 	// write does.
-	WriteID                string `json:"write_id,omitempty"`
-	StoppedByIssue         string `json:"stopped_by_issue,omitempty"`
-	StoppedByIssueRunEpoch int64  `json:"stopped_by_issue_run_epoch,omitempty"`
+	WriteID string `json:"write_id,omitempty"`
 	// AcceptancePreviousStatus is set only on the close a project's proven Legion daemon makes
 	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
 	AcceptancePreviousStatus string `json:"acceptance_previous_status,omitempty"`
