@@ -193,9 +193,12 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	cut := databaseCut(t, world.raw)
 	fillTextVersionsPast(t, world.raw, cut)
 	state.Cut = cut.Time()
-	for _, table := range []string{"agent_tokens", "agent_read_tokens"} {
-		if _, err := world.raw.Pool.Exec(t.Context(), "update "+table+" set last_used_at = $1", state.Cut.Add(30*24*time.Hour)); err != nil {
-			t.Fatalf("stage last use of %s: %v", table, err)
+	for _, staged := range []struct{ table, column string }{
+		{"agent_tokens", "last_used_at"}, {"agent_read_tokens", "last_used_at"},
+		{"merge_window_repositories", "read_at"}, {"merge_window_queues", "read_at"},
+	} {
+		if _, err := world.raw.Pool.Exec(t.Context(), "update "+staged.table+" set "+staged.column+" = $1", state.Cut.Add(30*24*time.Hour)); err != nil {
+			t.Fatalf("stage %s.%s: %v", staged.table, staged.column, err)
 		}
 	}
 	data, err := json.Marshal(state)
