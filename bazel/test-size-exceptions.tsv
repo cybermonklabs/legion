@@ -1,10 +1,8 @@
 # label	size	timeout	deadline_seconds (- = none)
-//:check_image_trigger_paths_test	small	short	-	//.github/scripts:check_image_trigger_paths_test
 //:check_release_credentials_test	medium	moderate	-	//.github/scripts:check_release_credentials_test
 //:release_build_legion_test	medium	moderate	-	//.github/scripts:release_build_legion_test
 //:release_push_test	medium	long	-	//.github/scripts:release_push_test
 //bazel/go:check_go_work_sum	medium	moderate	-
-//bazel/go:go_name_lists_test	small	short	-	//.github/scripts:go_name_lists_test
 //bazel/go:shard_fixture_test	small	short	-
 //bazel/release:release_concurrency_test	medium	moderate	-	//.github/scripts:release_concurrency_test
 //bazel/tools:defs_test	medium	moderate	-

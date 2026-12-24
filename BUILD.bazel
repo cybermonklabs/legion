@@ -257,8 +257,6 @@ tool_harness_test(
         ".github/scripts/workflow_paths.py",
         "//bazel/sh:test-lib.sh",
     ],
-    parts = "--parts",
-    shard_count = 13,
     tools = ["pyyaml"],
 )
 
