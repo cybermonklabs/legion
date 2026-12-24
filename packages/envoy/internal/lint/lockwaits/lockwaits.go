@@ -379,6 +379,9 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/refs/kept_counts_worker.go": {
 		"fillNext": {{"select a from unnest($1::text[]) a where not exists ( select 1 from backlink_counts c", embeddedTryWaitsForNothing}},
 		"recount":  {{"select m.target_id from ( select distinct target_id from backlink_marks", embeddedTryWaitsForNothing}}},
+	"internal/dispatch/refs/one_source_seed.go": {
+		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
+		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/cursor_fill.go": {
 		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/document_search_fill.go": {

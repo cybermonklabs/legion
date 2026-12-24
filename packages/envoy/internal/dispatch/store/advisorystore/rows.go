@@ -45,6 +45,10 @@ const (
 	HashInput
 	ExtendedHashInput
 	BackendPID
+	// ExtendedHashLiteral is the hashtextextended of a constant name, with seed 0.
+	ExtendedHashLiteral
+	// InputNumber is a bigint the caller supplies whole, as a storetest run's 64 random bits are.
+	InputNumber
 )
 
 type InputTransform uint8
@@ -60,12 +64,13 @@ func (k Key) hashesInput() bool {
 	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput
 }
 
-func literal(n int64) KeyPart            { return KeyPart{Form: Literal, Number: n} }
-func hashName(name string) KeyPart       { return KeyPart{Form: HashLiteral, Text: name} }
-func hashInput(prefix string) KeyPart    { return KeyPart{Form: HashInput, Text: prefix} }
-func extendedHash(prefix string) KeyPart { return KeyPart{Form: ExtendedHashInput, Text: prefix} }
-func single(part KeyPart) Key            { return Key{First: part} }
-func pair(first, second KeyPart) Key     { return Key{First: first, Second: second} }
+func literal(n int64) KeyPart              { return KeyPart{Form: Literal, Number: n} }
+func hashName(name string) KeyPart         { return KeyPart{Form: HashLiteral, Text: name} }
+func hashInput(prefix string) KeyPart      { return KeyPart{Form: HashInput, Text: prefix} }
+func extendedHash(prefix string) KeyPart   { return KeyPart{Form: ExtendedHashInput, Text: prefix} }
+func extendedHashName(name string) KeyPart { return KeyPart{Form: ExtendedHashLiteral, Text: name} }
+func single(part KeyPart) Key              { return Key{First: part} }
+func pair(first, second KeyPart) Key       { return Key{First: first, Second: second} }
 
 // Statement is the text of a take for one supported mode and scope. Text can be a fragment.
 type Statement struct {
@@ -265,6 +270,7 @@ const (
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
 	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
 	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
+	pushWaitsSQL                  = `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
 	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
 	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
@@ -279,6 +285,8 @@ const (
 	storetestTemplateHoldShared  = `select pg_advisory_lock_shared(hashtext($1), hashtext($2))`
 	storetestTemplateHoldTry     = `select pg_try_advisory_lock(hashtext($1), hashtext($2))`
 	storetestTemplateHoldUnlock  = `select pg_advisory_unlock(hashtext($1), hashtext($2))`
+	storetestRunTry              = `select pg_try_advisory_lock($1)`
+	storetestRunUnlock           = `select pg_advisory_unlock($1)`
 )
 
 const (
@@ -401,6 +409,12 @@ var (
 		ChanceMeeting: chance32,
 		KeyCapturedAt: "e957641d",
 		Statements:    []Statement{{Shared, Session, storetestTemplateHoldShared}, {Tried, Session, storetestTemplateHoldTry}}, unlockSQL: storetestTemplateHoldUnlock,
+	}
+	StoretestRun = Row{
+		Name: "storetest-run", Key: single(KeyPart{Form: InputNumber}), Modes: Tried, Scopes: Session, Extent: PerEntity,
+		Guards:        "The databases of one storetest binary's run against the sweep of another binary: the binary holds its run's key on its owner connection for as long as it runs, and draws another run where a session holds the key it drew, and a sweep drops a run's databases only where it takes the key at once, holding it through the run's drops, in the server's postgres database.",
+		KeyCapturedAt: "26dd3ca8",
+		Statements:    []Statement{{Tried, Session, storetestRunTry}}, unlockSQL: storetestRunUnlock,
 	}
 	DashboardAssets = Row{
 		Name: "dashboard-assets", Key: single(hashName(DashboardAssetsName)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
@@ -680,6 +694,13 @@ var (
 		KeyCapturedAt: "d53d2670",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowBaseSQL}},
 	}
+	PushWaits = Row{
+		Name: "push-waits", Key: single(extendedHashName("dispatch:push-waits")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The push waits of every enrolled person: the sender's comparison of the asks that wait on them with push_waits and its queue of their deliveries (push's reconcile), and an enrollment's seed of a newly enrolled person's waits (pushstore.Put).",
+		Why:           "The comparison reads every enrolled person and deletes each push wait its read did not find, so an enrollment that seeded a person's baseline between that read and that delete would lose the baseline; one key orders each enrollment wholly before or after each comparison.",
+		KeyCapturedAt: "5deaf867",
+		Statements:    []Statement{{Exclusive, Transaction, pushWaitsSQL}},
+	}
 	// The freeze pass tries HNSWFreezeWork; only freezetest's fixture holds it, waiting, to hold
 	// every pass off until both of its processes have booted.
 	HNSWFreezeWork = Row{
@@ -713,13 +734,13 @@ var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
-	&StoretestTemplateHold, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
+	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns,
 }
 

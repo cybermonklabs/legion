@@ -600,4 +600,23 @@ select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || :'repo', 0
 \echo '# captured at d53d2670 (internal/dispatch/delivery/window_facts.go:551)'
 select 'merge-window-base', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
 rollback;
+
+-- 5deaf867 internal/dispatch/push/pushstore/subscriptions.go:24-27, the lock of the push waits,
+-- which the sender's comparison (push/deliveries.go:24) and an enrollment (subscriptions.go:40)
+-- take first in their transactions
+begin;
+select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0)) \g /dev/null
+\echo '# captured at 5deaf867 (internal/dispatch/push/pushstore/subscriptions.go:25)'
+select 'push-waits', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 26dd3ca8 internal/dispatch/store/storetest/runs.go:62-66,108,182,191, the try of a run's key, its
+-- 16 hex read as the 8 bytes of one bigint (runKey), by the binary that claims the run and by a
+-- sweep, which lets it go after the run's drops; here a run whose key is negative
+\set run fedcba9876543210
+select ('x' || :'run')::bit(64)::bigint as run_key \gset
+select pg_try_advisory_lock(:run_key) \g /dev/null
+\echo '# captured at 26dd3ca8 (internal/dispatch/store/storetest/runs.go:108)'
+select 'storetest-run', 'tried', 'session', 'key=' || :run_key, * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
 \endif
