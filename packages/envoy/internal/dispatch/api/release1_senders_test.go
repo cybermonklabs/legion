@@ -30,16 +30,18 @@ import (
 // settle; the comment side it mirrored of a message of this build, under a comment.created of
 // its own and a message intent of this build, whose mention is gone; and two replies to s1 in the
 // carried thread, each a comment and a message of one id with a comment.created of its own, its
-// mention in steer and its attempt 1 sent on both sides. On each reply a message Retry of this
-// build in aside, through its route, opens message attempt 2 under a message intent of its own,
-// and that release mirrors the attempt on the comment side. Behind the direct posts in the
-// undeliverable pass's order stands an attempt of this build on the issue whose comment no longer
-// holds its mention.
+// mention in steer and its attempt 1 pending under its comment intent. This build's relay sends
+// each reply's attempt 1, and that release mirrors it, sent, to the message side; only then does a
+// message Retry of this build in aside, through its route, open message attempt 2 under a message
+// intent of its own, which that release mirrors on the comment side, and both claims of attempt 2
+// lapse. Behind the direct posts in the undeliverable pass's order stands an attempt of this build
+// on the issue whose comment no longer holds its mention.
 //
 // After three passes of the sweep this build's relay sends what is due. The attempt of this build
 // is settled failed with its cause, and every one of the later release's rows reads as it did. The
-// listener was sent each reply's message attempt 2 once, under its message intent's key, and
-// nothing else; and the sweep's reads scan none of comments, messages or events whole.
+// listener was sent each reply's attempt 1 once, under its comment intent's key, and its message
+// attempt 2 once, under its message intent's key, and nothing else; and the sweep's reads scan none
+// of comments, messages or events whole.
 func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -57,21 +59,22 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	carried := rig.laterCarriedPost(issue, "12 minutes")
 	gone := rig.strandMentions(issue, 1, "9 minutes", false)[0]
 	mirrored := rig.laterMirroredMessage(issue, "8 minutes")
-	// Each reply's message side takes a Retry of this build in aside, a mode other than the
-	// mention's own steer, through the route, which opens message attempt 2 under its own message
-	// intent, as no attempt of the reply is pending, and the later release mirrors that attempt on
-	// the comment side.
-	const mirrorMode = "aside"
 	replies := make([]string, 2)
 	for index := range replies {
 		replies[index] = rig.laterMirroredReply(issue, carried, "10 minutes")
-		retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+replies[index]+"/deliveries",
+	}
+	relaySeededIntents(t, served, database, replies...)
+	const mirrorMode = "aside"
+	for _, reply := range replies {
+		rig.mirrorCommentAttempt(reply, 1)
+		retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+reply+"/deliveries",
 			map[string]any{"delivery": mirrorMode}, "alice")
 		if answered := decodeBody[model.MessageDelivery](t, retry); retry.Code != http.StatusCreated || answered.Attempt != 2 {
 			t.Fatalf("the message Retry in %s of the reply %s: status=%d body=%s, want 201 with attempt 2",
-				mirrorMode, replies[index], retry.Code, retry.Body.String())
+				mirrorMode, reply, retry.Code, retry.Body.String())
 		}
-		rig.mirrorMessageAttempt(replies[index], 2)
+		rig.mirrorMessageAttempt(reply, 2)
+		rig.lapseAttemptClaims(reply, 2)
 	}
 	laterPosts := append(slices.Clone(directs), carried)
 	laterReleaseReads := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
@@ -135,11 +138,11 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	}
 	var relayedKeys []string
 	for _, reply := range replies {
-		relayedKeys = append(relayedKeys, reply+":"+mirrorMode)
+		relayedKeys = append(relayedKeys, reply+":session:s1:steer", reply+":"+mirrorMode)
 	}
 	slices.Sort(relayedKeys)
 	if keys := keysOf(sends); !slices.Equal(keys, relayedKeys) {
-		t.Errorf("the listener was sent %v, want each reply's message intent relayed once, %v", keys, relayedKeys)
+		t.Errorf("the listener was sent %v, want each reply's comment intent and message intent relayed once, %v", keys, relayedKeys)
 	}
 
 	reads := statements.Matching("from comment_deliveries d", "order by d.created_at")
@@ -262,7 +265,7 @@ func (rig sweepRig) laterMirroredMessage(issue, ago string) string {
 }
 
 // mirroredRetryAttemptsRead reads, for LaterReleaseRows, the comment attempt 2 of each post $1
-// names: the later release's mirror of the Retry of this build that laterMirroredReply writes.
+// names: the later release's mirror of a reply's Retry of this build (mirrorMessageAttempt).
 const mirroredRetryAttemptsRead = `select 'mirrored attempts', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.comment_id), '')
 	from comment_deliveries r where r.comment_id = any($1::uuid[]) and r.attempt = 2`
 
@@ -270,7 +273,8 @@ const mirroredRetryAttemptsRead = `select 'mirrored attempts', coalesce(string_a
 // issue, to s1, whose Retry that release took up in mode: the comment and the message of one id,
 // with no comment.created, its mention in steer, the Retry's attempt 1 on the comment side,
 // pinned to s1 and pending under a claim that lapsed, opened ago, with its comment intent, and
-// that release's copy of the attempt on the message side. It answers the post's id.
+// that release's copy of the attempt on the message side, so every pending attempt of the post is
+// that release's. It answers the post's id.
 func (rig sweepRig) laterRetriedCarriedPost(issue, ago, mode string) string {
 	rig.t.Helper()
 	var post string
@@ -305,9 +309,9 @@ func (rig sweepRig) laterRetriedCarriedPost(issue, ago, mode string) string {
 }
 
 // laterMirroredReply writes the later release's reply to s1 in thread, a thread on issue: the
-// comment and the message of one id, its mention in steer, its comment.created, and its attempt 1,
-// opened a minute before ago and sent under that attempt's comment intent, settled, with that
-// release's copy of the attempt on the message side. It answers the reply's id.
+// comment and the message of one id, its mention in steer, its comment.created, and its attempt 1
+// on the comment side, opened ago, pending under the claim of its comment intent, which is due. It
+// answers the reply's id.
 func (rig sweepRig) laterMirroredReply(issue, thread, ago string) string {
 	rig.t.Helper()
 	var reply string
@@ -324,17 +328,11 @@ func (rig sweepRig) laterMirroredReply(issue, thread, ago string) string {
 	`, reply, thread)
 	rig.exec(`
 		with mentioned as (insert into comment_mentions (comment_id, target, delivery) values ($1, 'session:s1', 'steer'))
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, claimed_at,
-		                                created_at, requested_by)
-		values ($1, 'session:s1', 1, 'steer', 's1', $3, 'sent', now() - $2::interval - interval '1 minute',
-		        now() - $2::interval - interval '1 minute', '{"kind":"user","id":"alice"}')
-	`, reply, ago, "envelope-"+reply)
-	rig.exec(`
-		insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, claimed_at, created_at,
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at,
 		                                requested_by)
-		select comment_id, attempt, delivery, session_id, envelope_id, state, claimed_at, created_at, requested_by
-		from comment_deliveries where comment_id = $1 and attempt = 1
-	`, reply)
+		values ($1, 'session:s1', 1, 'steer', 's1', 'pending', now() - $2::interval, now() - $2::interval,
+		        '{"kind":"user","id":"alice"}')
+	`, reply, ago)
 	payload, err := json.Marshal(map[string]any{"id": reply})
 	if err != nil {
 		rig.t.Fatalf("encode the reply's comment.created: %v", err)
@@ -342,16 +340,44 @@ func (rig sweepRig) laterMirroredReply(issue, thread, ago string) string {
 	insertEventRow(rig.t, rig.database, issue, "comment.created", `{"kind":"user","id":"alice"}`, string(payload), time.Now())
 	rig.exec(`
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
-		                              reason, delivery, dedupe_id, state, attempt_count, claimed_at, first_tried_at,
-		                              created_at, settled_at)
+		                              reason, delivery, dedupe_id, claimed_at, created_at)
 		select 'comment', d.comment_id, d.target, d.attempt, e.id, 'issue:' || e.issue_key, e.seq, 's1',
-		       'mention', d.delivery, d.comment_id::text || ':session:s1:steer', 'sent', 1, d.claimed_at, d.claimed_at,
-		       d.created_at, d.claimed_at
+		       'mention', d.delivery, d.comment_id::text || ':session:s1:steer', d.claimed_at, d.created_at
 		from comment_deliveries d
 		join events e on e.issue_key = $2 and e.type = 'comment.created' and e.payload ->> 'id' = d.comment_id::text
 		where d.comment_id = $1 and d.attempt = 1
 	`, reply, issue)
 	return reply
+}
+
+// mirrorCommentAttempt writes the later release's mirror of the comment attempt of post on the
+// message side, every column as the comment side holds it, as that release's mirror copies each
+// write of an attempt in the writer's own transaction.
+func (rig sweepRig) mirrorCommentAttempt(post string, attempt int) {
+	rig.t.Helper()
+	rig.exec(`
+		insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, claimed_at, created_at,
+		                                requested_by)
+		select comment_id, attempt, delivery, coalesce(session_id, ''), envelope_id, state, claimed_at, created_at, requested_by
+		from comment_deliveries where comment_id = $1 and attempt = $2
+	`, post, attempt)
+}
+
+// lapseAttemptClaims moves the claim of attempt of post ten minutes back on both sides and on the
+// pending intent that names it, as a claim whose holder stopped renewing it.
+func (rig sweepRig) lapseAttemptClaims(post string, attempt int) {
+	rig.t.Helper()
+	rig.exec(`
+		with lapsed as (select now() - interval '10 minutes' as at),
+		message_side as (
+			update message_deliveries set claimed_at = (select at from lapsed) where message_id = $1 and attempt = $2
+		),
+		comment_side as (
+			update comment_deliveries set claimed_at = (select at from lapsed) where comment_id = $1 and attempt = $2
+		)
+		update delivery_intents set claimed_at = (select at from lapsed)
+		where post_id = $1 and attempt = $2 and state = 'pending'
+	`, post, attempt)
 }
 
 // mirrorMessageAttempt writes the later release's mirror of the message attempt of post on the

@@ -3772,11 +3772,15 @@ func intentNamesSQL(kinds, post, attempt string) string {
 }
 
 // LaterReleaseIntentSQL is true of the delivery_intents row named row when it is a comment intent
-// of a post the later release wrote (LaterReleasePostSQL), or a message or broadcast intent whose
-// attempt a comment intent names (intentNamesSQL): the one a Retry of this build in the attempt's
-// own mode commits over a pending attempt of that release, which that release sends.
+// of a post the later release wrote (LaterReleasePostSQL), or an intent whose attempt an intent of
+// the post's other side names (intentNamesSQL): a message or broadcast intent whose attempt a
+// comment intent names, which a Retry of this build in the attempt's own mode commits over a
+// pending attempt of that release, and a comment intent whose attempt a message or broadcast intent
+// names, which that release's Retry commits over its mirror of an attempt of this build. Such an
+// attempt is that release's to send, so this build relays neither intent of the pair.
 func LaterReleaseIntentSQL(row string) string {
-	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and ` + LaterReleasePostSQL(row+`.post_id`) + `)
+	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and (` + LaterReleasePostSQL(row+`.post_id`) + `
+			or ` + intentNamesSQL(messageIntentKindsSQL, row+`.post_id`, row+`.attempt`) + `))
 		or (` + row + `.post_kind in ` + messageIntentKindsSQL + ` and ` + intentNamesSQL(commentIntentKindsSQL, row+`.post_id`, row+`.attempt`) + `))`
 }
 

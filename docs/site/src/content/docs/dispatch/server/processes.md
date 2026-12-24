@@ -535,7 +535,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That build copies each message into such a comment under the message's own id, so a write rechecks ownership once its body has arrived and before it is used (`refuseOwnerlessCommentAfterDecoder`, `checkCommentAfterBody`).
   A route the `/api/v2` decoder reads checks after the decoder; any other route checks when its JSON reader has decoded the body or when the keyed layer has spooled or digested it, before claiming a key or replaying an answer.
   A copy that committed while the caller held the body is refused, and no key keeps an answer.
-  The recheck reads no body itself: the layer that reads the body answers its limit, `Expect: 100-continue` and a failed read; an unkeyed undecoded `/api/v1` write that reads no body, such as a browser's follow or a delete with no body, is checked once, before the sight gate.
+  The recheck reads no body itself: the layer that reads the body answers its limit, `Expect: 100-continue` and a failed read.
+  A write the keyed layer does not take and whose handler reads no body, such as a browser's follow or unfollow or a delete with no body, is checked once, before the sight gate: an undecoded `/api/v1` PUT or DELETE, which takes no `Idempotency-Key`, or an undecoded `/api/v1` POST or PATCH sent with none.
   The recheck's read runs independently of the client's close, within the keyed layer's bookkeeping deadline, so a client's half-close does not cancel that read before the keyed layer runs the write.
   A message's id that no comment holds gets the answer of an id no row has.
   So a later build may write a post to one session as such a comment while this build serves beside it, or after a rollback to this build.

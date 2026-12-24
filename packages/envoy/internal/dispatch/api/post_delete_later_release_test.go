@@ -26,8 +26,9 @@ import (
 // message attempt 2 pending. Each leaves its rows as it answers them, appends one delivery
 // receipt, the failed attempt's, with that cause, and leaves the later release's attempt, its
 // claim included, and the intent that names it as they were. A post the later release carried,
-// with no comment.created, has only that release's attempts: a delete of it as a comment or as a
-// message leaves each of them and each intent as they were, and appends no receipt.
+// with no comment.created, whose every pending attempt is that release's (laterRetriedCarriedPost):
+// a delete of it as a comment or as a message leaves each of them and each intent as they were, and
+// appends no receipt.
 func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -155,10 +156,10 @@ func seedLaterCarriedPostClaimFree(t *testing.T, db *store.Store) string {
 // comments - the comment with no issue and no document and the message of one id, with no
 // comment.created, and a broadcast's copy where kind is broadcast - whose attempt 1 failed and
 // whose new attempt 2 the later release opened with its comment intent and mirrored on the message
-// side, and the Retry of this build in the same mode that took that pending attempt over on the
-// message side: its claim, written now, and its intent of kind, due, on agent:<session>. It
-// answers the post.
-func seedLaterMovedRetry(t *testing.T, db *store.Store, session, kind string) string {
+// side, its claim lapsed; then a Retry of this build in the same mode through the route, which
+// resumes that pending attempt on the message side and commits its intent of kind, due, on
+// agent:<session>, as the seed asserts. It answers the post.
+func seedLaterMovedRetry(t *testing.T, db *store.Store, rig *relayRig, session, kind string) string {
 	t.Helper()
 	target := "session:" + session
 	author := laterJSON(t, laterAuthor)
@@ -191,52 +192,70 @@ func seedLaterMovedRetry(t *testing.T, db *store.Store, session, kind string) st
 		select 'comment', $1, $2, 2, 'agent:' || $3, $3, 'mention', 'steer', $4, d.claimed_at
 		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 2
 	`, post, target, session, model.CommentMentionIdempotencyKey(post, target, "steer"))
-	laterExec(t, db, "the Retry's claim of the message attempt and its intent", `
-		with claimed as (
-			update message_deliveries set claimed_at = now() where message_id = $1 and attempt = 2
-			returning message_id, attempt, delivery, claimed_at
-		)
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, claimed_at)
-		select $4, message_id, $2, attempt, 'agent:' || $3, $3, $5, delivery, $6, claimed_at from claimed
-	`, post, target, session, kind, reason, model.MessageIdempotencyKey(post, "steer"))
+	what := "the Retry of this build in steer of " + session + "'s carried message"
+	if attempt := createdAttempt(t, what, dispatchAs(t, rig.handler, http.MethodPost,
+		"/api/v1/messages/"+post+"/deliveries", map[string]any{"delivery": "steer"})); attempt != 2 {
+		t.Fatalf("%s answered attempt %d, want 2: the later release's pending attempt, resumed", what, attempt)
+	}
+	var committed []model.DeliveryIntent
+	for _, intent := range intentsOfPost(t, db, post) {
+		if intent.PostKind != model.IntentPostComment {
+			committed = append(committed, intent)
+		}
+	}
+	key := model.MessageIdempotencyKey(post, "steer")
+	if len(committed) != 1 || committed[0].PostKind != kind || committed[0].Reason != reason || committed[0].Attempt != 2 ||
+		committed[0].EventOwner != "agent:"+session || committed[0].State != model.IntentPending || committed[0].DedupeID != key {
+		t.Fatalf("%s committed the intents %+v, want one %s intent of attempt 2 on agent:%s, pending under %s",
+			what, committed, kind, session, key)
+	}
 	return post
 }
 
-// seedLaterRetryNamingThisBuildsAttempt writes a direct message to session that the later release
-// carried into comments - the comment with no issue and no document and the message of one id,
-// with no comment.created - whose attempt 1 failed; the Retry of this build in steer that opened
-// attempt 2 on the message side twenty minutes ago, with its message intent, due on
-// agent:<session>, under a claim long lapsed; the later release's copy of that attempt on the
-// comment side; and that release's own Retry in steer, which took the attempt over on both sides
-// as it writes a Retry: its claim, written now on both sides, and its comment intent of the same
-// attempt. This build's Retry rules cannot keep that pair from forming, since it is the later
-// release's Retry that names this build's attempt. It answers the post.
-func seedLaterRetryNamingThisBuildsAttempt(t *testing.T, db *store.Store, session string) string {
+// seedLaterRetriesOfAReply writes the later release's reply on T-1 to s-taken in thread, a moved
+// thread, whose attempt both builds' Retries name: the comment and the message of one id, its
+// mention of s-taken and its comment.created, published; its attempt 1 failed on both sides; its
+// attempt 2, a Retry of this build of the reply as a message, pending under its message intent,
+// which was tried and waits out a back-off an hour out, and the later release's copy of it on the
+// comment side; and that release's comment Retry in the same mode, which took that copy over as it
+// writes a Retry: its claim, written now on both sides, and its comment intent of attempt 2, due.
+// The reply has its comment.created, so only the intent the other side holds of attempt 2 makes
+// each intent the later release's. It answers the reply.
+func seedLaterRetriesOfAReply(t *testing.T, db *store.Store, rig *relayRig, thread string) string {
 	t.Helper()
-	target := "session:" + session
+	target := "session:" + laterTaken
 	author := laterJSON(t, laterAuthor)
-	post := laterString(t, db, "the carried direct message", `
-		insert into comments (issue_key, artifact_id, author, body) values (null, null, $1, $2) returning id::text
-	`, author, session+", a direct message this build retried and the later release retried again.")
-	laterExec(t, db, "the carried direct message's message and mention", `
+	body := "s-taken, a reply in the moved thread that both builds retried."
+	post := seedComment(t, db, relayIssue, laterAuthor, body, &thread)
+	laterExec(t, db, "the reply's message and its mention", `
 		with mentioned as (insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer'))
-		insert into messages (id, author, body, target) select id, author, body, $2 from comments where id = $1
-	`, post, target)
-	laterExec(t, db, "the carried direct message's attempts, this build's Retry's pending", `
+		insert into messages (id, issue_key, author, body, target, in_reply_to)
+		select id, issue_key, author, body, $2, $3 from comments where id = $1
+	`, post, target, thread)
+	created := appendEvent(t, db, rig.broker, model.Event{
+		IssueKey: new(relayIssue), Type: "comment.created", Actor: laterAuthor,
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: post, IssueKey: new(relayIssue), Author: laterAuthor, Body: body, ReplyTo: &thread,
+			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(laterTaken)}},
+		}},
+	})
+	laterExec(t, db, "the reply's comment.created, published", `update events set published_at = now() where id = $1`, created.ID)
+	laterExec(t, db, "the reply's attempts as messages, this build's Retry's pending", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, claimed_at, created_at, requested_by)
 		values ($1, 1, 'steer', $2, 'failed', 'not sent: the listener refused it', now() - interval '30 minutes',
 		        now() - interval '30 minutes', $3),
 		       ($1, 2, 'steer', $2, 'pending', null, now() - interval '20 minutes', now() - interval '20 minutes', $3)
-	`, post, session, author)
-	laterExec(t, db, "this build's Retry's message intent", `
+	`, post, laterTaken, author)
+	laterExec(t, db, "the Retry's message intent, backed off", `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
-		                              dedupe_id, claimed_at, created_at)
-		select 'message', d.message_id, $2, d.attempt, 'agent:' || $3, $3, 'direct', d.delivery, $4, d.claimed_at, d.created_at
+		                              dedupe_id, claimed_at, attempt_count, next_attempt_at, first_tried_at, last_error,
+		                              created_at)
+		select 'message', d.message_id, $2, d.attempt, 'issue:' || $3, $4, 'direct', d.delivery, $5, d.claimed_at, 1,
+		       now() + interval '1 hour', d.created_at, 'the listener was not up', d.created_at
 		from message_deliveries d where d.message_id = $1 and d.attempt = 2
-	`, post, target, session, model.MessageIdempotencyKey(post, "steer"))
+	`, post, target, relayIssue, laterTaken, model.MessageIdempotencyKey(post, "steer"))
 	laterCopyAttempts(t, db, post, target)
-	laterExec(t, db, "the later release's Retry of the attempt: its claim on both sides and its comment intent", `
+	laterExec(t, db, "the later release's Retry of its copy of attempt 2: its claim on both sides and its comment intent", `
 		with claim as (select now() as at),
 		message_side as (
 			update message_deliveries set claimed_at = (select at from claim) where message_id = $1 and attempt = 2
@@ -246,8 +265,8 @@ func seedLaterRetryNamingThisBuildsAttempt(t *testing.T, db *store.Store, sessio
 		)
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
 		                              dedupe_id, claimed_at)
-		select 'comment', $1, $2, 2, 'agent:' || $3, $3, 'mention', 'steer', $4, at from claim
-	`, post, target, session, model.CommentMentionIdempotencyKey(post, target, "steer"))
+		select 'comment', $1, $2, 2, 'issue:' || $3, $4, 'mention', 'steer', $5, at from claim
+	`, post, target, relayIssue, laterTaken, model.CommentMentionIdempotencyKey(post, target, "steer"))
 	return post
 }
 
