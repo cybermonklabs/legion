@@ -55,6 +55,7 @@ func TestAMergedIssuesCloseReachesDispatchWhateverTheOrderItsOwnEchoesArriveIn(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newOwnerMoveRig(t)
+			r.movesToTesting()
 			tc.run(r)
 			recorded := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild).Status
 			r.mergesAndCloses(tc.verifying)
@@ -84,6 +85,7 @@ func TestANextChangesStatusReachesDispatchWhenTheEchoOfTheDaemonsTestingArrivesA
 	t.Parallel()
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}
 	r := newOwnerMoveRig(t)
+	r.movesToTesting()
 	r.dispatch.append(daemon, "testing")
 	r.catchUp()
 	r.movesToMerging()
@@ -133,6 +135,21 @@ func (r *ownerMoveRig) startsFirstPhase() {
 		return r.engine.SettleFact(ctx, tx)
 	}); err != nil {
 		r.t.Fatalf("start the first phase of the child's change: %v", err)
+	}
+}
+
+func (r *ownerMoveRig) movesToTesting() {
+	r.t.Helper()
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		child, err := r.records.Issue(ctx, tx, ownerMoveChild)
+		if err != nil {
+			return err
+		}
+		child.Status = "testing"
+		_, err = seedIssueAt(ctx, tx, r.records, *child, phase.Testing)
+		return err
+	}); err != nil {
+		r.t.Fatalf("move the child to testing: %v", err)
 	}
 }
 

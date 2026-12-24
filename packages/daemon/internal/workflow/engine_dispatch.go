@@ -317,7 +317,7 @@ func statusMoved(recorded *record.Issue, fact intake.DispatchIssue) bool {
 }
 
 func staleOwnEcho(recorded *record.Issue, fact intake.DispatchIssue) bool {
-	if !fact.DaemonActor || fact.StatusMoveSeq != 0 || recorded == nil || fact.Status == recorded.Status || fact.Status == record.DoneStatus {
+	if !fact.DaemonActor || fact.StatusMoveSeq != 0 || recorded == nil || fact.Status == record.DoneStatus {
 		return false
 	}
 	for _, status := range phaseStatus {

@@ -321,7 +321,7 @@ Run only `TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive`, on a
 It must pass the real 503, actual retry preparation, held-snapshot and real checks-close milestones, then fail the child assertion starting `the original retry listing prepared before the checks close replaced that close`.
 The eleventh control's read gate makes no history read for this status-equal listing, so it can prevent entry into retry; a failure waiting for retry setup is not evidence of this race.
 
-The twelfth control removes both `!fact.DaemonActor` and `fact.StatusMoveSeq != 0` from `staleOwnEcho`'s rejection condition in `internal/workflow/engine_dispatch.go`, leaving its checks of the record's own status and of a phase status.
+The twelfth control removes both `!fact.DaemonActor` and `fact.StatusMoveSeq != 0` from `staleOwnEcho`'s rejection condition in `internal/workflow/engine_dispatch.go`, leaving its checks of a recorded issue and of a phase status other than done.
 That mutation preserves a close for every such phase-status observation, including a genuine fresh person's move.
 Run only `TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive`, with its own fresh broker.
 It must fail the assertion starting `the held listing hid the person's fresh testing round trip behind the checks close`, after delivery and observation advance to 4.
