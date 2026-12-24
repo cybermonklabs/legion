@@ -15,7 +15,6 @@ type EngineClaimRun struct {
 	Known          bool
 	Current        bool
 	ReceiptCurrent bool
-	PostClose      bool
 }
 
 func ReadEngineClaimRun(ctx context.Context, tx pgx.Tx, project string, c supervise.Claim) (EngineClaimRun, error) {
@@ -52,12 +51,7 @@ func ReadEngineClaimRun(ctx context.Context, tx pgx.Tx, project string, c superv
 	switch issue.Mode {
 	case "a1":
 		if OutOfWorkflow(issue.Status) {
-			if issue.Status == DoneStatus && (c.Pending == nil || c.Pending.RetroRun > 0 || c.Pending.RetroWake()) {
-				run.PostClose, err = A1PostCloseClaimCurrent(ctx, tx, issue.IssueKey, c.Token)
-				run.Current = run.PostClose
-				run.ReceiptCurrent = run.PostClose
-			}
-			return run, err
+			return run, nil
 		}
 		err = tx.QueryRow(ctx, `select
 			coalesce((select case when $2::bigint > 0 then daemon_legacy_run_epoch(d.key, $2) else d.run_epoch end

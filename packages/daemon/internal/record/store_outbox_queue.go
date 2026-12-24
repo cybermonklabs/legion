@@ -65,11 +65,11 @@ const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, 
 
 const (
 	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-		run_scoped, run_epoch, run_generation, run_claim, retro_start, run_revision)
+		run_scoped, run_epoch, run_generation, run_claim, run_revision)
 		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10,
 			case when $10 then coalesce(nullif($11::bigint, 0), (select daemon_legacy_run_epoch($2, coalesce(nullif($12::bigint, 0), generation)) from issues where key = $2)) end,
 			case when $10 then coalesce(nullif($12::bigint, 0), (select generation from issues where key = $2)) end,
-			case when $15 and not exists (select 1 from issues where key = $2 and key = tree) then '' else $13 end, $14,
+			case when $14 and not exists (select 1 from issues where key = $2 and key = tree) then '' else $13 end,
 			case when $10 then (select last_dispatch_seq from issues where key = $2) end)`
 	enqueueGatewayClassConflictSQL = `
 		on conflict (issue, payload) where kind = 'gateway_class'
@@ -101,7 +101,7 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	var id int64
 	if err := tx.QueryRow(ctx, statement+" returning id",
 		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil,
-		row.runScoped, row.runEpoch, row.runGeneration, row.runClaim, row.retroStart, row.runClaimRoot).Scan(&id); err != nil {
+		row.runScoped, row.runEpoch, row.runGeneration, row.runClaim, row.runClaimRoot).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
@@ -160,7 +160,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 				and held.run_epoch is not distinct from issues.run_epoch
 				and held.epoch_stop_generation < held.generation)
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-			run_scoped, run_epoch, run_generation, run_claim, retro_start, run_revision)
+			run_scoped, run_epoch, run_generation, run_claim, run_revision)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
 					and owed.payload->'generation' = ($2::jsonb)->'generation'
@@ -177,7 +177,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 				else '{}'::jsonb end,
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
 			coalesce(owed.created_at, now()), '', null, true,
-			binding.run_epoch, binding.generation, $12, $13, binding.revision
+			binding.run_epoch, binding.generation, $12, binding.revision
 		from (select
 			coalesce(nullif($10::bigint, 0), (select daemon_legacy_run_epoch($1, coalesce(nullif($11::bigint, 0), generation)) from issues where key = $1)) as run_epoch,
 			coalesce(nullif($11::bigint, 0), (select generation from issues where key = $1)) as generation,
@@ -185,7 +185,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 		left join owed on owed.run_epoch is not distinct from binding.run_epoch`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
 		string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease), string(claim.RoleArchitect),
-		row.runEpoch, row.runGeneration, row.runClaim, row.retroStart); err != nil {
+		row.runEpoch, row.runGeneration, row.runClaim); err != nil {
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil

@@ -1,9 +1,9 @@
--- Stop every daemon. Reconcile pending starts, stops and checked closes with
--- Dispatch and back up the store before dropping the local close evidence.
+-- Stop every daemon. Reconcile pending starts and stops with Dispatch and
+-- back up the store before this rollback.
 --
 -- begin;
 -- alter table outbox drop column if exists run_scoped, drop column if exists run_generation,
---     drop column if exists run_revision, drop column if exists run_claim, drop column if exists retro_start;
+--     drop column if exists run_revision, drop column if exists run_claim;
 -- drop index if exists session_attempts_launch_identity;
 -- drop index if exists outbox_project_kind_due;
 -- create index outbox_project_kind_due on outbox (project, kind, next_at)
@@ -13,15 +13,8 @@
 --     'issue_branch', 'task_branch', 'task_pull_requests_close', 'task_copy_remove',
 --     'check_wake', 'check_look', 'check_bound', 'retro_bound', 'wait_due', 'core_point'
 -- );
--- update outbox set payload = payload - 'closedOnChecks'
--- where kind = 'dispatch_status' and payload ? 'closedOnChecks';
--- alter table status_write_ids drop column if exists a1_close_from_epoch;
--- alter table engine_issues drop column if exists a1_close_epoch;
 -- delete from schema_version where version = 20261223213027;
 -- commit;
-
-alter table status_write_ids add column a1_close_from_epoch bigint;
-alter table engine_issues add column a1_close_epoch bigint;
 
 create index session_attempts_launch_identity on session_attempts (claim_token, launch_generation, session_id)
 where session_id <> '';
@@ -29,8 +22,7 @@ where session_id <> '';
 alter table outbox add column run_scoped boolean not null default false,
     add column run_generation bigint,
     add column run_revision bigint,
-    add column run_claim text not null default '',
-    add column retro_start boolean not null default false;
+    add column run_claim text not null default '';
 
 update outbox o set run_scoped = true
 where (kind = 'supervise' and payload->>'op' = 'start')
@@ -59,9 +51,7 @@ update outbox o set run_generation = case
         case when kind = 'wait_due' then (select s.claim from step_starts s
             where s.issue = o.issue and s.declared_wait->>'id' = o.payload->>'id' limit 1) end,
         case when kind in ('supervise', 'agent_message', 'phase_ended', 'hook_prompt', 'cap_prompt', 'update_ask', 'notice')
-            then 'legion-' || lower(project) || '-' || lower(issue) || '-' || coalesce(payload->>'role', 'architect') end, ''),
-    retro_start = kind = 'supervise' and
-        (coalesce(payload->>'retroWake' = 'true', false) or coalesce(payload->>'retroRun' not in ('', '0'), false))
+            then 'legion-' || lower(project) || '-' || lower(issue) || '-' || coalesce(payload->>'role', 'architect') end, '')
 where run_scoped;
 
 update outbox o set run_epoch = case

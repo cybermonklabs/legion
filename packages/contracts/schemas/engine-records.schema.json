@@ -51,7 +51,6 @@
         "mode": { "$ref": "engine-events.schema.json#/$defs/EngineMode" },
         "mode_epoch": { "type": "integer", "minimum": 0 },
         "mode_state": { "enum": ["active", "draining"] },
-        "a1_close_write_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "legion": { "type": "boolean" },
         "eligible": { "type": "boolean" },
         "eligibility_revision": { "type": "integer", "minimum": 0 },

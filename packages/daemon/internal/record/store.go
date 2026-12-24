@@ -971,15 +971,11 @@ func pauseFreeClause(holds []pauseHold) string {
 
 func sqlText(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
-const outboxCurrentInProjection = `coalesce(
-	(o.run_epoch = i.run_epoch)
-	or (o.run_epoch = i.run_epoch - 1 and i.mode = 'a1' and i.status = 'done' and i.a1_close_epoch = i.run_epoch
-		and (o.retro_start or (o.kind <> 'supervise' and exists (
-			select 1 from claims c where c.token = o.run_claim and c.issue = i.issue_key and ` + a1CloseKeepsClaim + `)))), false)`
+const outboxCurrentInProjection = `coalesce((o.run_epoch = i.run_epoch), false)`
 
 const outboxEpochFree = `(not outbox.run_scoped or coalesce((
 		select ` + outboxCurrentInProjection + ` from engine_issues i
-		cross join lateral (select outbox.run_epoch, outbox.retro_start, outbox.kind, outbox.run_claim) o
+		cross join lateral (select outbox.run_epoch) o
 		where i.issue_key = outbox.issue and i.project = outbox.project),
 		outbox.kind <> 'engine_request' and (outbox.run_epoch is null
 			or outbox.run_epoch = (select d.run_epoch from issues d where d.key = outbox.issue))))`

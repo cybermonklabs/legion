@@ -73,12 +73,8 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		}
 		issue := run.Issue
 		if issue.Mode == "a1" {
-			runEpoch := issue.RunEpoch
-			if run.PostClose {
-				runEpoch--
-			}
 			start = runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a1",
-				RunEpoch: runEpoch, ModeEpoch: issue.ModeEpoch, Architect: c.Role == claim.RoleArchitect}
+				RunEpoch: issue.RunEpoch, ModeEpoch: issue.ModeEpoch, Architect: c.Role == claim.RoleArchitect}
 			return nil
 		}
 		attempt = run.Attempt

@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -21,16 +19,6 @@ type EngineRunStop struct {
 }
 
 func (EngineRunStop) OutboxKind() OutboxKind { return OutboxKindEngineRunStop }
-
-const a1CloseKeepsClaim = `coalesce(
-	i.mode = 'a1' and i.status = 'done' and i.a1_close_epoch = i.run_epoch
-	and c.run_epoch = i.run_epoch - 1 and exists (
-		select 1 from issues d where d.key = c.issue and d.run_epoch = c.run_epoch and (
-			(d.key = d.tree and d.linger_until is not null and c.role = 'architect')
-			or exists (select 1 from run_retros r where r.issue = d.key and r.generation = d.generation
-				and r.agent = c.token and r.opened_at is not null and r.ended_at is null)
-		)
-	), false)`
 
 // RetireEngineRuns uses the committed projection in this transaction. It writes process stops
 // with the ending attempts so a restart cannot lose a stop between recording it and acting on it.
@@ -69,7 +57,6 @@ func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, 
 		  and not exists (select 1 from session_attempts a where a.claim_token = c.token
 		      and a.launch_generation = c.generation and a.run_epoch = i.run_epoch and a.mode_epoch = i.mode_epoch
 		      and a.state in ('starting', 'running', 'waiting'))
-		  and not `+a1CloseKeepsClaim+`
 		  and c.generation > c.epoch_stop_generation and c.state not in ('queued', 'retired')
 		returning c.issue, c.token, c.generation, c.session
 	)
@@ -132,15 +119,6 @@ func EngineLaunchWasRetired(ctx context.Context, tx pgx.Tx, token, session strin
 	return ended, err
 }
 
-func A1PostCloseClaimCurrent(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error) {
-	var allowed bool
-	err := tx.QueryRow(ctx, `select exists (
-		select 1 from engine_issues i join claims c on c.issue = i.issue_key
-		where i.issue_key = $1 and c.token = $2 and `+a1CloseKeepsClaim+`
-	)`, issue, token).Scan(&allowed)
-	return allowed, err
-}
-
 func SaveA1BacklogCursor(ctx context.Context, tx pgx.Tx, issue Issue, to phase.Phase, status string) error {
 	if status != "backlog" || to != phase.Done || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
@@ -193,22 +171,4 @@ func CarryReturningA1Backlog(ctx context.Context, tx pgx.Tx, records Store, issu
 		return false, fmt.Errorf("restore the parked A1 steps of %s: %w", issue.Key, err)
 	}
 	return true, nil
-}
-
-func ObserveA1Close(ctx context.Context, tx pgx.Tx, fact *engineevent.IssueStatusChangedEngine) error {
-	if fact.Mode != "a1" || fact.Payload.WriterKind != "daemon" || fact.Payload.Reason != "close" ||
-		fact.Payload.NewStatus != DoneStatus || fact.Payload.RequestID == nil ||
-		fact.Payload.PreviousRunEpoch != fact.RunEpoch-1 {
-		return nil
-	}
-	id, err := uuid.Parse(*fact.Payload.RequestID)
-	if err != nil {
-		return nil
-	}
-	_, err = tx.Exec(ctx, `update engine_issues e set a1_close_epoch = e.run_epoch
-		from status_write_ids w where e.issue_key = $1 and e.run_epoch = $2 and e.mode = 'a1'
-		  and e.project = $3 and e.status = 'done' and e.revision >= $4 and e.applied_event_seq >= $5
-		  and w.issue = e.issue_key and w.write_id = $6 and w.a1_close_from_epoch = $2 - 1`,
-		fact.IssueKey, fact.RunEpoch, fact.Project, fact.Revision, fact.EventSeq, id)
-	return err
 }

@@ -1,1 +1,0 @@
-drop index concurrently if exists events_engine_issue_status_replay;

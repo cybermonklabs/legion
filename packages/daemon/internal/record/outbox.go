@@ -304,7 +304,6 @@ type OutboxRow struct {
 	runGeneration  uint64
 	runClaim       claim.Token
 	runClaimRoot   bool
-	retroStart     bool
 }
 
 type FirstPublish struct {

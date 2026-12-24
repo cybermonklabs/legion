@@ -13,7 +13,6 @@ func (r *OutboxRow) scopeRun(payload OutboxPayload) {
 		r.runScoped = p.Op == "start"
 		r.runGeneration = p.Generation
 		r.runClaim = r.recipient(p.Claim, p.Role)
-		r.retroStart = p.RetroRun != 0 || p.RetroWake
 	case Notice:
 		r.runScoped = p.Kind != "child-status" && p.Kind != "child-closed"
 		if p.Kind == CoreObligationOwnerNotice {

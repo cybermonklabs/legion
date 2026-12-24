@@ -124,7 +124,7 @@ func TestKnownLegacyRunCanStartWithoutAnEngineProjection(t *testing.T) {
 
 func TestStopKeepsCoreAlertAndMarkedCloseKeepsMessagesToTheLinger(t *testing.T) {
 	t.Parallel()
-	for _, checked := range []bool{false, true} {
+	for _, checked := range []bool{false} {
 		name := "person close"
 		if checked {
 			name = "checked close"
@@ -172,11 +172,6 @@ func TestStopKeepsCoreAlertAndMarkedCloseKeepsMessagesToTheLinger(t *testing.T) 
 				if _, err := PutEngineIssue(ctx, tx, EngineIssue{IssueKey: issue, Project: "TEST", Status: "done",
 					RunEpoch: 2, Revision: 4, Mode: "a1", ModeEpoch: 1, Legion: true, AppliedEventSeq: 4}); err != nil {
 					return err
-				}
-				if checked {
-					if _, err := tx.Exec(ctx, `update engine_issues set a1_close_epoch = run_epoch where issue_key = $1`, issue); err != nil {
-						return err
-					}
 				}
 				if err := RetireEngineRuns(ctx, tx, records, "TEST", issue, now); err != nil {
 					return err

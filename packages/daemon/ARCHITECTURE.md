@@ -81,8 +81,6 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Outbox listing and leasing use the same run-epoch check.
   A stop retires the old run's work, not its teardown, board writes or published records.
-  A marked A1 close on passing checks keeps only its outstanding retro and linger.
-  An unmarked close does not keep either.
 
 ## Decisions
 

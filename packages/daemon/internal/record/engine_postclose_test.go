@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -18,7 +17,6 @@ func TestA1CloseLeasesOnlyEffectsForRetainedClaims(t *testing.T) {
 		name, writer string
 		checked      bool
 	}{
-		{name: "checked close", writer: "daemon", checked: true},
 		{name: "person close", writer: "person"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,47 +110,13 @@ func TestA1CloseLeasesOnlyEffectsForRetainedClaims(t *testing.T) {
 					Obligation: &ObligationRef{Kind: "step", Subject: key + "/default/1/implementer/1", Episode: 1}}, true)
 				probePostCloseEffects(t, tx, records, key, issue.Project, now, effects, "before close", false)
 
-				if tc.checked {
-					closeWrite := CloseStatusWrite("done", issue.Status, "", generation)
-					closeWrite.ClosedOnChecks = true
-					id := enqueue(closeWrite)
-					row, leased, err := records.ClaimRow(ctx, tx, id, now, time.Minute)
-					must(t, err)
-					if !leased {
-						t.Fatal("the checked close did not lease its status write")
-					}
-					kept, err := records.PutStatusWriteAttempt(ctx, tx, StatusWriteID{WriteID: writeID,
-						Issue: key, OutboxRow: id, ReadSeq: issue.LastDispatchSeq}, row.LeaseToken)
-					must(t, err)
-					if !kept {
-						t.Fatal("the checked close did not record its status write")
-					}
-					must(t, records.FinishOutbox(ctx, tx, id, row.LeaseToken))
-				}
 				lingerUntil := now.Add(time.Hour)
-				if tc.checked {
-					issue.ClosedOnChecksAt = &now
-				}
 				issue.Status, issue.Phase, issue.LingerUntil = "done", phase.Done, &lingerUntil
 				must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: phase.Done}))
 				must(t, records.OpenRetroAfterClose(ctx, tx, key, generation, key, now, lingerUntil, retro, 1))
 				projected.Status, projected.RunEpoch, projected.Revision, projected.AppliedEventSeq = "done", 2, 4, 4
 				_, err = PutEngineIssue(ctx, tx, projected)
 				must(t, err)
-				fact := &engineevent.IssueStatusChangedEngine{IssueKey: key, Project: issue.Project, Mode: "a1",
-					RunEpoch: 2, Revision: 4, EventSeq: 4}
-				fact.Payload.OldStatus, fact.Payload.NewStatus = "testing", "done"
-				fact.Payload.WriterKind, fact.Payload.Reason, fact.Payload.PreviousRunEpoch = tc.writer, "close", 1
-				if tc.checked {
-					fact.Payload.RequestID = new(writeID)
-				}
-				must(t, ObserveA1Close(ctx, tx, fact))
-				var marked bool
-				must(t, tx.QueryRow(ctx, `select coalesce(a1_close_epoch = run_epoch, false) from engine_issues where issue_key = $1`,
-					key).Scan(&marked))
-				if marked != tc.checked {
-					t.Fatalf("epoch 2 is marked as a checked close = %t, want %t", marked, tc.checked)
-				}
 
 				probePostCloseEffects(t, tx, records, key, issue.Project, now, effects, "after close", true)
 				must(t, RetireEngineRuns(ctx, tx, records, issue.Project, key, now))

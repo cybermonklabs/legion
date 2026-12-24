@@ -1264,7 +1264,7 @@ const statusWriteReads = 3
 
 func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) error {
 	send := r.patchStatus
-	if payload.Kind == record.NextChangeStatusRow || payload.ClosedOnChecks {
+	if payload.Kind == record.NextChangeStatusRow {
 		send = (&nextChangeWrite{r: r, rule: rule}).send
 	}
 	for range statusWriteReads {

@@ -168,11 +168,6 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 		}
 		switch event.Value.(type) {
 		case *engineevent.IssueStatusChangedEngine, *engineevent.IssueLabelsChangedEngine:
-			if status, ok := event.Value.(*engineevent.IssueStatusChangedEngine); ok {
-				if err := record.ObserveA1Close(ctx, tx, status); err != nil {
-					return err
-				}
-			}
 			return record.RetireEngineRuns(ctx, tx, w.records, w.dispatchProject, event.IssueKey, w.clockNow(), w.wakeEngineStop)
 		}
 		return nil
