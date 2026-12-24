@@ -7,7 +7,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -34,11 +33,6 @@ const stateQuantum = time.Minute
 // contextKey is the key of envoy_fanout that holds key's context state.
 func contextKey(partition uint32, key protocol.ContextKey) string {
 	return store.ContextPrefix(partition) + key.Session + "." + key.Context
-}
-
-// authorityKey is the key of envoy_fanout that holds project's authority as partition applied it.
-func authorityKey(partition uint32, project string) string {
-	return "authority." + strconv.FormatUint(uint64(partition), 10) + "." + project
 }
 
 // saved are the state keys of envoy_fanout as the owner last read or committed them: each
@@ -73,7 +67,7 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 			state.Cut = &protocol.Position{StreamID: checkpoint.CutStreamID, Seq: *checkpoint.CutSeq}
 		}
 	}
-	contextPrefix, authorityPrefix := store.ContextPrefix(p.partition), authorityKey(p.partition, "")
+	contextPrefix, authorityPrefix := store.ContextPrefix(p.partition), store.AuthorityKey(p.partition, "")
 	keys, err := p.owner.RecoveredState()
 	if err != nil {
 		return protocol.State{}, saved{}, err
@@ -179,7 +173,7 @@ func (p *Partition) changes(state protocol.State, through uint64) (map[string][]
 		if bytes.Equal(next.authority[project], encoded) {
 			continue
 		}
-		changed[authorityKey(p.partition, project)] = encoded
+		changed[store.AuthorityKey(p.partition, project)] = encoded
 		next.authority[project] = encoded
 	}
 	return changed, next, nil

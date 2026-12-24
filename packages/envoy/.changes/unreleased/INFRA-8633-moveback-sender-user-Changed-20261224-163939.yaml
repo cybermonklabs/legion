@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `listenerwire.CheckMoveBackSender` accepts a request on `envoy.fanout.v1.moveback` only where the
+  server's `Nats-Request-Info` names a `user` equal to its `name_tag`, beside account `CLIENTS`, a
+  `name_tag` under `operator/` and an empty `svc`, as INFRA-8633's spec v97, R5, states. It no
+  longer requires the user `service`: where the auth callout's answer names the user, as the
+  broker's callout does for each entry, nats-server writes that name as both `user` and
+  `name_tag`, so a request from the operator entry never carried `service` and the check refused
+  it. Its test holds a header block that nats-server 2.15.4 wrote for such a request across a
+  shared import.
+time: 2026-12-24T16:39:39Z
+custom:
+  Issue: INFRA-8633

@@ -167,7 +167,8 @@ func (h *hub) awaitPulling(t *testing.T) {
 // and a NATS server's port at 0, 65536 and 99999, each required setting missing, a Batch of 0, a
 // partition count of 0 and one above listenerwire.FanoutMaxPartitions, a malformed agent-input
 // cut, ENVOY_FANOUT_MARKS maybe and on, since this release carries no mark work,
-// ENVOY_FANOUT_SOURCE_CHECK maybe, and one project more than one session's wake key holds. Every
+// ENVOY_FANOUT_SOURCE_CHECK maybe, one project more than one session's wake key holds, and
+// listenerwire.CatchupAuthorityProjectsMax+1 projects, one more than the authority writer takes. Every
 // other setting of each row is valid for a hub, and the HTTP port is one the test holds bound, so a
 // start that took a malformed value would go on to its HTTP listen, which fails, exiting 1 and
 // naming the HTTP port. ENVOY_FANOUT_MARKS unset and off, ENVOY_FANOUT_SOURCE_CHECK unset, off and
@@ -210,6 +211,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		set(service.MarksSetting, "on"),
 		set(service.SourceCheckSetting, "maybe"),
 		set(service.ProjectsSetting, projects(listenerwire.FanoutWakeProjectsMax+1)),
+		set(service.ProjectsSetting, projects(listenerwire.CatchupAuthorityProjectsMax+1)),
 	)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
