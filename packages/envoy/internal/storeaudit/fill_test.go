@@ -64,13 +64,17 @@ func createsStore(list storesites.List, p string, run storesites.Settings, store
 }
 
 // makeStores makes each of stores on acc by its register maker, with the switch unset: a copied
-// bucket by `envoy-infra buckets create`, a row by the table's Apply, a store of the session
-// listener's by that listener's start. It answers what each maker did, for the report.
+// bucket by `envoy-infra buckets create`, which makes each of bus.CopiedBuckets, a bucket no process
+// needs and the register lists no maker of among them; a row by the table's Apply; a store of the
+// session listener's by that listener's start. It answers what each maker did, for the report.
 func (c *cluster) makeStores(t *testing.T, list storesites.List, acc *runAccount, stores []string, replicas int) []string {
 	t.Helper()
 	var buckets, rows, sessionListener []string
 	for _, store := range stores {
 		maker, ok := makerOf(list, store)
+		if !ok && slices.Contains(bus.CopiedBuckets(), strings.TrimPrefix(store, "KV_")) {
+			maker, ok = storesites.Maker{Kind: storesites.MakerBucketsCreate}, true
+		}
 		if !ok {
 			t.Fatalf("the register lists no maker of %s", store)
 		}
@@ -452,11 +456,19 @@ func probedStores(t *testing.T, list storesites.List) []string {
 	t.Helper()
 	probed := map[string]bool{}
 	for _, name := range switched {
-		run := productionRun(processNamed(t, list, name), firstHub, untagged, true).settings
-		for _, site := range list.Sites {
-			if slices.ContainsFunc(reachesOf(site, name, run), func(r storesites.Reach) bool { return r.Use == storesites.UseProbe }) {
-				probed[site.Store] = true
-			}
+		for _, store := range probedBy(list, name, productionRun(processNamed(t, list, name), firstHub, untagged, true).settings) {
+			probed[store] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(probed))
+}
+
+// probedBy are the stores p probes under run, sorted.
+func probedBy(list storesites.List, p string, run storesites.Settings) []string {
+	probed := map[string]bool{}
+	for _, site := range list.Sites {
+		if slices.ContainsFunc(reachesOf(site, p, run), func(r storesites.Reach) bool { return r.Use == storesites.UseProbe }) {
+			probed[site.Store] = true
 		}
 	}
 	return slices.Sorted(maps.Keys(probed))

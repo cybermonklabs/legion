@@ -23,20 +23,21 @@ import (
 // runfiles' copy of it, which //packages/envoy:go_tree fills, under Bazel.
 var moduleRoot = filepath.Join("..", "..")
 
-// The accounts of a test's cluster beside $G: the callout service's, the cluster's own admin's
-// (for the hub's wait on its members), the system account, whose user drives a reconnect, and one
-// JetStream account for each run.
+// The accounts of the process's cluster beside $G: the callout service's, the cluster's own admin's
+// (for the hub's wait on its members), the system account, whose user drives a reconnect and reads
+// the members' STATSZ, and one JetStream account for each run.
 const (
 	authAccount = "AUTH"
 	hubAccount  = "HUB"
 	sysAccount  = "$SYS"
 )
 
-// cluster is a test's three-server cluster (processhub), with one JetStream account for each
+// cluster is the process's three-server cluster (processhub), with one JetStream account for each
 // run it holds: each with a static admin of its own, who fills the account and subscribes its audit
 // events and stream requests, and nothing else of any other run.
 type cluster struct {
 	*processhub.Hub
+	mu       sync.Mutex
 	accounts []*runAccount
 	sysSeed  string
 }
@@ -48,8 +49,13 @@ type runAccount struct {
 	used               bool
 }
 
-// startCluster starts a cluster of the test's own with runs accounts.
-func startCluster(t *testing.T, runs int) *cluster {
+// electionBound is how long the process's cluster waits for its first meta leader once its members
+// are ready. A fresh cluster elects one in seconds, and in tens of seconds on a loaded node; one
+// that has elected none in two minutes fails the process's start, naming the election.
+const electionBound = 2 * time.Minute
+
+// startCluster starts the process's cluster with runs accounts.
+func startCluster(t testing.TB, runs int) *cluster {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	hubSeed, hubKey := testnats.User(t)
@@ -97,10 +103,8 @@ authorization {
 		Keys:          keys,
 		Authorization: authorization,
 		AdminSeed:     hubSeed,
+		ElectionBound: electionBound,
 	})
-	for _, acc := range c.accounts {
-		c.requireProductionLimits(t, acc)
-	}
 	return c
 }
 
@@ -135,17 +139,123 @@ func (c *cluster) requireProductionLimits(t *testing.T, acc *runAccount) {
 	}
 }
 
-// account is a run account no run has taken yet.
+// account is a run account no run has taken yet, which t's run takes once it holds production's
+// limits. When t ends, the last memberLogLines lines of each member's output since the take are
+// logged where t failed, and the account's stores are deleted, which the next run's need room for
+// (clearAccount).
 func (c *cluster) account(t *testing.T) *runAccount {
 	t.Helper()
+	c.mu.Lock()
+	var acc *runAccount
 	for _, a := range c.accounts {
 		if !a.used {
-			a.used = true
-			return a
+			a.used, acc = true, a
+			break
 		}
 	}
-	t.Fatalf("the cluster holds %d run accounts, and every one has a run", len(c.accounts))
-	return nil
+	c.mu.Unlock()
+	if acc == nil {
+		t.Fatalf("the cluster holds %d run accounts, and every one has a run", len(c.accounts))
+	}
+	c.requireProductionLimits(t, acc)
+	marks := c.outputMarks()
+	reserved := c.reservedStorage(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			for i, member := range c.Members {
+				out := member.Output.String()
+				t.Logf("the last %d lines of member n%d's output since %s's run took its account:\n%s", memberLogLines, i+1, acc.name, lastLines(out[min(marks[i], len(out)):], memberLogLines))
+			}
+		}
+		c.clearAccount(t, acc, reserved)
+	})
+	return acc
+}
+
+// memberLogLines bounds the member's output a failed run logs: a run that waits until its test's
+// deadline traces far more, and Bazel's server runs out of memory printing such a log.
+const memberLogLines = 50000
+
+// reservedStorage is each member's file-store reserve for the declared sizes of the streams it
+// holds, by its server id, from its /jsz.
+func (c *cluster) reservedStorage(t *testing.T) map[string]uint64 {
+	t.Helper()
+	reserved := map[string]uint64{}
+	for i := range c.Monitors {
+		var info struct {
+			ID       string `json:"server_id"`
+			Reserved uint64 `json:"reserved_storage"`
+		}
+		if err := c.Monitor(i, "/jsz", &info); err != nil {
+			t.Fatalf("read n%d's /jsz: %v", i+1, err)
+		}
+		reserved[info.ID] = info.Reserved
+	}
+	return reserved
+}
+
+// clearAccount deletes each stream of acc, then waits until each member whose reserve stood above
+// before, its reserve when acc's run took the account, has sent a STATSZ that holds it at or below
+// that: a member's STATSZ is how the meta leader learns its reserve, and the leader places no copy
+// of a store on a member whose reserve it holds too high for it, so the next run's stores fit where
+// acc's did.
+func (c *cluster) clearAccount(t *testing.T, acc *runAccount, before map[string]uint64) {
+	t.Helper()
+	sys, err := testnats.ConnectSeed(t, c.URLs[0], c.sysSeed, nats.Name("storeaudit system"))
+	if err != nil {
+		t.Fatalf("connect to n1 as the system user: %v", err)
+	}
+	defer sys.Close()
+	statsz := make(chan *nats.Msg, 1<<10)
+	if _, err := sys.ChanSubscribe("$SYS.SERVER.*.STATSZ", statsz); err != nil {
+		t.Fatalf("subscribe the members' STATSZ: %v", err)
+	}
+	if err := sys.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	waiting := map[string]bool{}
+	for id, reserved := range c.reservedStorage(t) {
+		if reserved > before[id] {
+			waiting[id] = true
+		}
+	}
+	conn := c.admin(t, acc, 0)
+	defer conn.Close()
+	js, err := conn.JetStream(nats.MaxWait(30 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range listNames(t, conn, "$JS.API.STREAM.NAMES", 30*time.Second) {
+		if err := js.DeleteStream(name); err != nil {
+			t.Errorf("delete %s's stream %s: %v", acc.name, name, err)
+		}
+	}
+	testwait.Until(t, "a STATSZ without "+acc.name+"'s reserve from each member that held it", func() ([]string, bool) {
+		for read := false; !read; {
+			select {
+			case msg := <-statsz:
+				var stats struct {
+					Server struct {
+						ID string `json:"id"`
+					} `json:"server"`
+					Stats struct {
+						JetStream *struct {
+							Stats *struct {
+								Reserved uint64 `json:"reserved_storage"`
+							} `json:"stats"`
+						} `json:"jetstream"`
+					} `json:"statsz"`
+				}
+				if err := json.Unmarshal(msg.Data, &stats); err == nil && stats.Stats.JetStream != nil && stats.Stats.JetStream.Stats != nil &&
+					stats.Stats.JetStream.Stats.Reserved <= before[stats.Server.ID] {
+					delete(waiting, stats.Server.ID)
+				}
+			default:
+				read = true
+			}
+		}
+		return slices.Sorted(maps.Keys(waiting)), len(waiting) == 0
+	})
 }
 
 // admin connects to member i as acc's admin, its replies under targetInbox.
@@ -527,7 +637,8 @@ func listNames(t *testing.T, conn *nats.Conn, subject string, wait time.Duration
 
 // startCallout starts the calloutd of a run, or of its makers, which places each service entries
 // lists in acc, with the grants of the directory grants names where it names one (calloutd
-// -service-grants) and the release's grants where it is "".
+// -service-grants) and the release's grants where it is "". A calloutd still running when t ends is
+// stopped then, so the next test's starts on the process's cluster.
 func (c *cluster) startCallout(t *testing.T, acc *runAccount, tokens, grants string, entries []string) {
 	t.Helper()
 	args := []string{"-account", acc.name, "-services", strings.Join(entries, " "), "-service-tokens", tokens}
@@ -537,4 +648,15 @@ func (c *cluster) startCallout(t *testing.T, acc *runAccount, tokens, grants str
 	if err := c.StartCallout(t, args...); err != nil {
 		t.Fatalf("start the calloutd of %s: %v", acc.name, err)
 	}
+	t.Cleanup(func() {
+		p := c.Callout()
+		if p == nil {
+			return
+		}
+		select {
+		case <-p.Exited:
+		default:
+			c.StopCallout(t)
+		}
+	})
 }

@@ -80,7 +80,7 @@ func ownHubRuns(list storesites.List, p storesites.Process) []ownHubRun {
 }
 
 // servesOnItsOwnHub runs, in build b under grant, the process's own-hub run named runName, one of
-// ownHubRuns, on a cluster of the test's own.
+// ownHubRuns, on an account of its own.
 func servesOnItsOwnHub(t *testing.T, name, runName, grant string, b build) {
 	list, p, c := soleRun(t, name)
 	runs := ownHubRuns(list, p)

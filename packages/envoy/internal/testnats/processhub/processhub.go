@@ -61,6 +61,10 @@ type Config struct {
 	// AdminSeed is the seed of a static user whose account has JetStream and who may publish
 	// $JS.API.> and subscribe _INBOX.>: the wait for the cluster reads and probes JetStream as it.
 	AdminSeed string
+	// ElectionBound, where set, bounds the wait for the members' first JetStream meta leader once
+	// each member is ready: a start whose members elect none within it fails, naming that wait.
+	// Unset, that wait gives up with the test's other waits.
+	ElectionBound time.Duration
 }
 
 // Hub is one external three-member cluster.
@@ -73,6 +77,7 @@ type Hub struct {
 	URLs, Monitors, Confs []string
 	Members               []*cmdtest.Process
 	adminSeed             string
+	electionBound         time.Duration
 	callout               *cmdtest.Process
 	http                  *http.Client
 	ctx                   context.Context
@@ -85,9 +90,9 @@ var ErrCalloutRuns = errors.New("a calloutd of this hub still runs")
 // starts the members, and returns once the cluster places a three-copy stream (awaitCluster).
 // NATS cannot inherit a listener, and every route must be known before the members start, so a
 // bind lost after LoopbackPorts returns retries the whole start on fresh ports and a fresh host.
-func Start(t *testing.T, config Config) *Hub {
+func Start(t testing.TB, config Config) *Hub {
 	t.Helper()
-	h := &Hub{Binaries: config.Binaries, Dir: t.TempDir(), adminSeed: config.AdminSeed, ctx: testwait.Context(t)}
+	h := &Hub{Binaries: config.Binaries, Dir: t.TempDir(), adminSeed: config.AdminSeed, electionBound: config.ElectionBound, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}
 	t.Cleanup(h.http.CloseIdleConnections)
 	h.Keys = filepath.Join(h.Dir, "keys")
@@ -323,7 +328,7 @@ func (h *Hub) RoutedIn(i int, account string) (map[string]bool, error) {
 }
 
 // admin connects to server as the admin static user.
-func (h *Hub) admin(t *testing.T, server string) *nats.Conn {
+func (h *Hub) admin(t testing.TB, server string) *nats.Conn {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, server, h.adminSeed, nats.Name(t.Name()+"/hub admin"))
 	if err != nil {
@@ -341,10 +346,15 @@ func (h *Hub) admin(t *testing.T, server string) *nats.Conn {
 // both when it registers the first route of a peer's pool (internal/topology's IsMomentary), as
 // each reconnect after a duplicate route does in a cluster's first seconds; until the peer's next
 // STATSZ a create of a declared store fails "no suitable peers for placement, peer offline"
-// (internal/testnats's statisticsHeld, required by Cluster.AwaitReady).
-func (h *Hub) awaitCluster(t *testing.T) {
+// (internal/testnats's statisticsHeld, required by Cluster.AwaitReady). The wait for the meta
+// leader gives up at the hub's ElectionBound, where it has one.
+func (h *Hub) awaitCluster(t testing.TB) {
 	t.Helper()
-	testwait.Until(t, "one JetStream meta leader holding every member current and online", func() (string, bool) {
+	election := t
+	if h.electionBound > 0 {
+		election = within(t, h.electionBound)
+	}
+	testwait.Until(election, "one JetStream meta leader holding every member current and online", func() (string, bool) {
 		leader, ready := "", 0
 		for i := range h.Monitors {
 			var info struct {
@@ -465,6 +475,25 @@ func (h *Hub) awaitCluster(t *testing.T) {
 		}
 		return "", true
 	})
+}
+
+// bounded is a test whose waits give up at end.
+type bounded struct {
+	testing.TB
+	end time.Time
+}
+
+// Deadline is end and the margin a wait keeps before a deadline, so a wait under b gives up at end
+// (testwait.GiveUpAt).
+func (b bounded) Deadline() (time.Time, bool) { return b.end.Add(testwait.Margin()), true }
+
+// within is t with its waits ending d from now, or t where its own waits give up first.
+func within(t testing.TB, d time.Duration) testing.TB {
+	end := time.Now().Add(d)
+	if giveUp, ok := testwait.GiveUpAt(t); ok && giveUp.Before(end) {
+		return t
+	}
+	return bounded{TB: t, end: end}
 }
 
 // settledRoutes reads every member's route connections from its /routez and answers them as
