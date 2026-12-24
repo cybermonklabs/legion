@@ -580,11 +580,14 @@ func checkGitVolume(dir string, statfs func(string, *syscall.Statfs_t) error) er
 		}
 		dir = parent
 	}
-	if volume.Blocks == 0 {
+	if volume.Blocks == 0 || volume.Bsize == 0 {
 		return fmt.Errorf("%w: Git volume reported no capacity", errGitDiskPressure)
 	}
-	if volume.Bavail <= volume.Blocks/5 {
-		return fmt.Errorf("%w: refusing to start Git work with only %.1f%% of the volume available; need more than 20%%", errGitDiskPressure, 100*float64(volume.Bavail)/float64(volume.Blocks))
+	blockSize := uint64(volume.Bsize)
+	reserveBlocks := min(volume.Blocks/5, (4<<30)/blockSize)
+	if volume.Bavail <= reserveBlocks {
+		return fmt.Errorf("%w: refusing to start Git work with %d bytes available (%.1f%%); need more than %d bytes",
+			errGitDiskPressure, volume.Bavail*blockSize, 100*float64(volume.Bavail)/float64(volume.Blocks), reserveBlocks*blockSize)
 	}
 	return nil
 }

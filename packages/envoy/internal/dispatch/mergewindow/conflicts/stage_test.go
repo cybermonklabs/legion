@@ -32,12 +32,18 @@ func TestDiskPressureRefusesStagingBurstAndAllowsRecovery(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	gitDir := t.TempDir()
 	handler := conflicts.NewDiskGuardedHandler(gitDir, o.URL(), 2)
-	var available atomic.Uint64
+	var total, available atomic.Uint64
+	total.Store(100)
+	var knownBlockSize atomic.Bool
+	knownBlockSize.Store(true)
 	conflicts.SetGitVolumeStat(handler, func(path string, volume *syscall.Statfs_t) error {
 		if path != gitDir {
 			return fmt.Errorf("measured %q, not the worker volume %q", path, gitDir)
 		}
-		volume.Blocks, volume.Bavail = 100, available.Load()
+		volume.Blocks, volume.Bavail = total.Load(), available.Load()
+		if knownBlockSize.Load() {
+			volume.Bsize = 4096
+		}
 		return nil
 	})
 	server := httptest.NewServer(handler)
@@ -80,6 +86,21 @@ func TestDiskPressureRefusesStagingBurstAndAllowsRecovery(t *testing.T) {
 	}
 
 	client := conflicts.NewClient(server.URL, server.Client())
+	total.Store(1 << 28)
+	available.Store(1 << 20)
+	if err := refused(); err != nil {
+		t.Fatalf("exactly 4 GiB available on a shared disk: %v", err)
+	}
+	available.Add(1)
+	knownBlockSize.Store(false)
+	if err := refused(); err != nil {
+		t.Fatalf("unreadable block size: %v", err)
+	}
+	knownBlockSize.Store(true)
+	if shared, err := client.Stage(t.Context(), req); err != nil || shared.SHA == "" {
+		t.Fatalf("4 GiB and one block available on a shared disk: %+v, %v", shared, err)
+	}
+	total.Store(100)
 	available.Store(21)
 	first, err := client.Stage(t.Context(), req)
 	if err != nil || first.SHA == "" {
