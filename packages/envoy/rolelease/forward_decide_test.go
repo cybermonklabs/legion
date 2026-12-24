@@ -49,13 +49,10 @@ func (w *s3World) terminal(ctx context.Context, key, path string, duplicateAt *t
 	}
 	fwd := w.forwardRead(info.Generation)
 	at := time.Now().UTC()
-	copy := rolelease.BoundCopy{StreamID: s3LaneStream, Sequence: 50, StoredAt: at, KeepUntil: at.Add(72 * time.Hour)}
-	move := func(choice rolelease.MoveChoice) (*rolelease.Batch, error) {
-		return w.impl.applyMoveSend(key, read, rolelease.MoveApply{Choice: choice, Mode: rolelease.ModeOrdinary, Forward: fwd})
-	}
-	decided := func(d rolelease.MoveDecision) rolelease.MoveChoice {
+	copy := rolelease.StoredCopy{StreamID: s3LaneStream, Sequence: 50, StoredAt: at, KeepUntil: at.Add(72 * time.Hour)}
+	move := func(d rolelease.MoveDecision) (*rolelease.Batch, error) {
 		d.ActivationID = recActivation
-		return rolelease.MoveChoice{Decision: &d}
+		return w.impl.applyMoveSend(key, read, rolelease.MoveApply{Decision: d, Forward: fwd})
 	}
 	var batch *rolelease.Batch
 	switch path {
@@ -70,11 +67,11 @@ func (w *s3World) terminal(ctx context.Context, key, path string, duplicateAt *t
 	case "refused":
 		batch, err = w.impl.settleBinding(key, read, *s3Bound(rolelease.BindingRefused, 0), fwd, duplicateAt)
 	case "move-stored":
-		batch, err = move(decided(rolelease.MoveDecision{Stored: &rolelease.StoredCopy{StreamID: copy.StreamID, Sequence: copy.Sequence, StoredAt: copy.StoredAt}}))
+		batch, err = move(rolelease.MoveDecision{Stored: &rolelease.StoredCopy{StreamID: copy.StreamID, Sequence: copy.Sequence, StoredAt: copy.StoredAt}})
 	case "move-canonical":
-		batch, err = move(rolelease.MoveChoice{Canonical: true})
+		batch, err = move(rolelease.MoveDecision{Canonical: rolelease.ModeOrdinary})
 	case "move-lost":
-		batch, err = move(decided(rolelease.MoveDecision{Lost: true}))
+		batch, err = move(rolelease.MoveDecision{Lost: true})
 	default:
 		return nil, fmt.Errorf("no terminal path %q", path)
 	}

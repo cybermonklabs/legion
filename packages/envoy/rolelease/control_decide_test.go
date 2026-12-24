@@ -1,6 +1,7 @@
 package rolelease_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ type s3Ctl struct {
 	drain     func(uint64, string, string, uint64, rolelease.DrainAnswer, map[string]bool) (rolelease.DrainState, error)
 	gate      func(uint64, string, []byte, bool) error
 	moveApply func(string, rolelease.Entry, rolelease.MoveDecision) (*rolelease.Batch, error)
+	moveCopy  func(rolelease.GenerationCopy, uint64, rolelease.Listing, time.Time) (rolelease.CopyPlan, error)
 }
 
 func realCtl() s3Ctl {
@@ -38,6 +40,7 @@ func realCtl() s3Ctl {
 		drain:     rolelease.DecideDrain,
 		gate:      rolelease.CheckRebuildGate,
 		moveApply: rolelease.ApplyMoveControl,
+		moveCopy:  rolelease.MoveCopy,
 	}
 }
 
@@ -270,6 +273,82 @@ func (w *ctlWorld) close(ctx context.Context, n int, activation string) error {
 		return err
 	}
 	return w.apply(ctx, *batch)
+}
+
+func (w *ctlWorld) generationMove(ctx context.Context) error {
+	key, err := rolelease.CompleteKey(s3Gen)
+	if err != nil {
+		return err
+	}
+	value, err := rolelease.EncodeComplete(rolelease.Complete{Generation: s3Gen, From: s3Gen - 1})
+	if err != nil {
+		return err
+	}
+	w.leases.Put(key, value)
+	obj := leasetest.NewGenerationObject()
+	advanced(obj, s3Gen+1)
+	return newHelper(w.leases, obj, realMove.with(func(s *moveSteps) { s.copy = w.impl.moveCopy })).run(ctx, actID(int(s3Gen)+1))
+}
+
+func (w *ctlWorld) prepare(ctx context.Context) error {
+	moved, err := rolelease.EncodeAccountsMoved(rolelease.AccountsMovedKey, rolelease.AccountsMoved{MovedAt: time.Now().UTC().Add(-time.Hour)})
+	if err != nil {
+		return err
+	}
+	record, err := rolelease.ReadRoleRecord(ctx, w.leases, s3Gen, recRole)
+	if err != nil {
+		return err
+	}
+	head, revision, err := w.head()
+	if err != nil {
+		return err
+	}
+	read := rolelease.HeadRead{}
+	if head != nil {
+		read = rolelease.HeadRead{Head: *head, Revision: revision, Found: true}
+	}
+	prepared, err := rolelease.DecidePrepare(rolelease.PrepareRequest{
+		Generation: s3Gen, RecoveryID: rolelease.BootstrapRecoveryID, Role: recRole, ActivationID: recActivation, Mover: rolelease.MoverOperator, At: time.Now(),
+		AccountsMoved: rolelease.KeyRead{Entry: rolelease.Entry{Key: rolelease.AccountsMovedKey, Value: moved, Revision: 1}, Found: true}, Lease: record, Head: read,
+	})
+	if err != nil || prepared.Batch == nil {
+		return err
+	}
+	return w.apply(ctx, *prepared.Batch)
+}
+
+func ctlCopyRewrite(rewrite func(rolelease.ControlRecord) *rolelease.ControlRecord) func(rolelease.GenerationCopy, uint64, rolelease.Listing, time.Time) (rolelease.CopyPlan, error) {
+	return func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
+		plan, err := rolelease.MoveCopy(copy, movingAck, listing, at)
+		if err != nil {
+			return plan, err
+		}
+		var batches []rolelease.Batch
+		for _, batch := range plan.Batches {
+			var ops []rolelease.KeyOp
+			for _, op := range batch.Ops {
+				r, err := rolelease.DecodeAdmissionRecord(op.Key, op.Value)
+				if err != nil || r.Control == nil {
+					ops = append(ops, op)
+					continue
+				}
+				next := rewrite(*r.Control)
+				if next == nil {
+					continue
+				}
+				if op.Value, err = rolelease.EncodeAdmissionRecord(op.Key, rolelease.AdmissionRecord{Control: next}); err != nil {
+					return plan, err
+				}
+				ops = append(ops, op)
+			}
+			if len(ops) > 0 {
+				batch.Ops = ops
+				batches = append(batches, batch)
+			}
+		}
+		plan.Batches = batches
+		return plan, nil
+	}
 }
 
 func TestControlOneShotDispatchAndExecutorStart(t *testing.T) {
@@ -529,6 +608,64 @@ func TestControlIdsFreezeAcrossActivationAndGeneration(t *testing.T) {
 				return s3Check(s3Expect(errors.Is(err, rolelease.ErrStoreFull) && !recorded, "the full store answered %v with a record %t", err, recorded), s3Expect(w.actsOf(s3Key(2)) == 0, "the refused control acted"))
 			})
 		}},
+		{"generation", func(impl s3Ctl) error {
+			return ctlBubble(impl, func(ctx context.Context, w *ctlWorld) error {
+				w.nctl = 10
+				if err := w.running(ctx, 1, "conn-1"); err != nil {
+					return err
+				}
+				if err := w.resultOf(ctx, 1, ctlOpKey(s3ID(1)), "conn-1", "released"); err != nil {
+					return err
+				}
+				if err := w.running(ctx, 2, "conn-2"); err != nil {
+					return err
+				}
+				if err := w.impl.onUnknown(w, ctx, 2); err != nil {
+					return err
+				}
+				if err := w.admit(ctx, 3); err != nil {
+					return err
+				}
+				if err := w.dispatchClaim(ctx, 3); err != nil {
+					return err
+				}
+				if err := w.close(ctx, 3, recActivation); err != nil {
+					return err
+				}
+				before := map[int][]byte{}
+				for n := 1; n <= 3; n++ {
+					e, _ := w.leases.Peek(s3Key(n))
+					before[n] = e.Value
+				}
+				if err := w.generationMove(ctx); err != nil {
+					return err
+				}
+				replays := map[int]rolelease.ControlReplay{
+					1: {Step: rolelease.ControlStepResult, Result: "released"},
+					2: {Step: rolelease.ControlStepEffectUnknown},
+					3: {Step: rolelease.ControlStepFresh},
+				}
+				var errs []error
+				for n := 1; n <= 3; n++ {
+					key := rolelease.AdmissionKey(s3Gen+1, s3ID(n))
+					e, ok := w.leases.Peek(key)
+					if !ok || !bytes.Equal(e.Value, before[n]) {
+						errs = append(errs, fmt.Errorf("the move carried id %d as %q, not its record %q byte for byte", n, e.Value, before[n]))
+						continue
+					}
+					r, err := rolelease.DecodeAdmissionRecord(key, e.Value)
+					if err != nil {
+						return err
+					}
+					changed := ctlRequest(n)
+					changed.AttemptID = "attempt-new"
+					errs = append(errs,
+						s3Expect(w.impl.replay(*r.Control) == replays[n], "id %d replays %+v in the new generation, want %+v", n, w.impl.replay(*r.Control), replays[n]),
+						s3Expect(w.impl.check(r, ctlRequest(n)) == nil && w.impl.check(r, changed) != nil, "the binding checks of id %d changed across the generation move", n))
+				}
+				return s3Check(append(errs, s3Expect(w.actsOf(s3Key(1)) == 1 && w.actsOf(s3Key(2)) == 1 && w.actsOf(s3Key(3)) == 0, "acts %v", w.acts))...)
+			})
+		}},
 	}
 	faults := []recFault[s3Ctl]{
 		{"reset-an-id-in-the-move", "activation", ctlWith(real, func(c *s3Ctl) {
@@ -542,6 +679,22 @@ func TestControlIdsFreezeAcrossActivationAndGeneration(t *testing.T) {
 				b := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteControlClose}, rolelease.UpdateOp(key, value, read.Revision))
 				return &b, err
 			}
+		})},
+		{"reset-an-id-in-the-move", "generation", ctlWith(real, func(c *s3Ctl) {
+			c.moveCopy = ctlCopyRewrite(func(r rolelease.ControlRecord) *rolelease.ControlRecord {
+				if r.State != rolelease.ControlEffectUnknown {
+					return &r
+				}
+				return &rolelease.ControlRecord{State: rolelease.ControlAdmitted, Command: r.Command, Digest: r.Digest, Owner: r.Owner, Scope: r.Scope, Role: r.Role, AttemptID: r.AttemptID}
+			})
+		})},
+		{"purge-an-id-in-the-move", "generation", ctlWith(real, func(c *s3Ctl) {
+			c.moveCopy = ctlCopyRewrite(func(r rolelease.ControlRecord) *rolelease.ControlRecord {
+				if r.State == rolelease.ControlDone {
+					return nil
+				}
+				return &r
+			})
 		})},
 	}
 	recRunRows(t, real, rows, faults)
@@ -628,7 +781,22 @@ func TestControlKindOwnerAndCommandReuseFailsClosed(t *testing.T) {
 					}
 				}
 				head, _, _ := w.head()
-				return s3Check(append(errs, s3Expect(w.actsOf(s3Key(1)) == 1, "the act ran %d times", w.actsOf(s3Key(1))), s3Expect(head != nil && head.Open == 0, "the head holds %+v after the result", head))...)
+				errs = append(errs, s3Expect(w.actsOf(s3Key(1)) == 1, "the act ran %d times", w.actsOf(s3Key(1))), s3Expect(head != nil && head.Open == 0, "the head holds %+v after the result", head))
+				w.leases.LoseNextAnswer()
+				lost := w.prepare(ctx)
+				landed := len(w.journal.Landed())
+				again := w.prepare(ctx)
+				prepared, err := rolelease.ReadRoleRecord(ctx, w.leases, s3Gen, recRole)
+				closed, _, _ := w.head()
+				errs = append(errs, err,
+					s3Expect(errors.Is(lost, rolelease.ErrAnswerLost) && prepared.State == rolelease.RecordPrepared && closed != nil && closed.Closed == recActivation, "after the lost prepare answer (%v) the role reads %s with the head %+v", lost, prepared.State, closed),
+					s3Expect(again == nil && len(w.journal.Landed()) == landed, "the prepare ran again after its lost answer: %v", again))
+				startedAfter := w.running(ctx, 2, "conn-2")
+				known, _, _ := w.control(1)
+				waiting, _, _ := w.control(2)
+				return s3Check(append(errs,
+					s3Expect(errors.Is(startedAfter, rolelease.ErrControlUnavailable) && waiting.State == rolelease.ControlDispatched && w.actsOf(s3Key(2)) == 0, "a CONTROL after the prepare's lost answer started: %v, %s", startedAfter, waiting.State),
+					s3Expect(w.impl.replay(known) == rolelease.ControlReplay{Step: rolelease.ControlStepResult, Result: "released"}, "the known id replays %+v after the prepare", w.impl.replay(known)))...)
 			})
 		}},
 	}

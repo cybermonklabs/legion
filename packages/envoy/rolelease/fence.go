@@ -116,20 +116,13 @@ const (
 	BindingRefused          BindingKind = "refused"
 )
 
-// BoundCopy is the copy that a repeat or foreign_duplicate binding names.
-type BoundCopy struct {
-	StreamID  string
-	Sequence  uint64
-	StoredAt  time.Time
-	KeepUntil time.Time
-}
-
 // FenceBinding is a legacy SEND's binding: the action's publication digest, the kind, and either
-// the named copy or the whole selected refusal answer.
+// the copy that a repeat or foreign_duplicate binding names, with its keep deadline, or the whole
+// selected refusal answer.
 type FenceBinding struct {
 	Digest string
 	Kind   BindingKind
-	Copy   *BoundCopy
+	Copy   *StoredCopy
 	Answer *SelectedAnswer
 }
 
@@ -142,25 +135,15 @@ const FenceBindingMaxBytes = len(`{"digest":"`) + 64 + len(`","kind":"refused","
 	len(HolderUnresponsive) + len(`"}}}`)
 
 type fenceBindingWire struct {
-	Digest *string        `json:"digest,omitzero"`
-	Kind   *string        `json:"kind,omitzero"`
-	Copy   *boundCopyWire `json:"copy,omitzero"`
-	Answer *answerWire    `json:"answer,omitzero"`
-}
-
-type boundCopyWire struct {
-	StreamID  *string `json:"stream_id,omitzero"`
-	Sequence  *uint64 `json:"sequence,omitzero"`
-	StoredAt  *string `json:"stored_at,omitzero"`
-	KeepUntil *string `json:"keep_until,omitzero"`
+	Digest *string     `json:"digest,omitzero"`
+	Kind   *string     `json:"kind,omitzero"`
+	Copy   *copyWire   `json:"copy,omitzero"`
+	Answer *answerWire `json:"answer,omitzero"`
 }
 
 // EncodeFenceBinding encodes a binding. It refuses a binding that DecodeFenceBinding would refuse.
 func EncodeFenceBinding(binding FenceBinding) ([]byte, error) {
-	wire := fenceBindingWire{Digest: new(binding.Digest), Kind: new(string(binding.Kind)), Answer: answerToWire(binding.Answer)}
-	if c := binding.Copy; c != nil {
-		wire.Copy = &boundCopyWire{StreamID: new(c.StreamID), Sequence: new(c.Sequence), StoredAt: new(formatFixedTime(c.StoredAt)), KeepUntil: new(formatFixedTime(c.KeepUntil))}
-	}
+	wire := fenceBindingWire{Digest: new(binding.Digest), Kind: new(string(binding.Kind)), Copy: copyToWire(binding.Copy), Answer: answerToWire(binding.Answer)}
 	data, err := encodeCanonical(wire)
 	if err != nil {
 		return nil, err
@@ -180,9 +163,8 @@ func DecodeFenceBinding(data []byte) (FenceBinding, error) {
 	}
 	c := recordCheck{kind: KindFenceBinding}
 	binding := FenceBinding{Digest: c.hex("digest", wire.Digest, 64), Kind: BindingKind(c.text("kind", wire.Kind))}
-	if w := wire.Copy; w != nil {
-		stored := copyFromWire(&c, "copy", copyWire{StreamID: w.StreamID, Sequence: w.Sequence, StoredAt: w.StoredAt})
-		binding.Copy = &BoundCopy{StreamID: stored.StreamID, Sequence: stored.Sequence, StoredAt: stored.StoredAt, KeepUntil: c.time("copy.keep_until", w.KeepUntil)}
+	if wire.Copy != nil {
+		binding.Copy = copyFromWire(&c, "copy", *wire.Copy, keepRequired)
 	}
 	if wire.Answer != nil {
 		binding.Answer = answerFromWire(&c, "answer", *wire.Answer)

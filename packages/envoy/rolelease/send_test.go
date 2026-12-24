@@ -54,7 +54,7 @@ func s3Send(pub string) rolelease.CanonicalSend {
 
 func s3Legacy(pub string, kind rolelease.ActionKind) rolelease.LegacySend {
 	return rolelease.LegacySend{
-		Send: s3Send(pub), Kind: kind, Target: s3Target, Holder: recHolder(),
+		Send: s3Send(pub), Mode: rolelease.ModeOrdinary, Kind: kind, Target: s3Target, Holder: recHolder(),
 		MessageID: "legacy-" + pub, Prefixed: "role-forward:" + recDigest,
 	}
 }
@@ -133,13 +133,13 @@ type s3Impl struct {
 	recordPreemption func(string, rolelease.Entry, string) (rolelease.SendRecord, rolelease.Batch, error)
 	settleBinding    func(string, rolelease.Entry, rolelease.FenceBinding, *rolelease.ForwardRead, *time.Time) (*rolelease.Batch, error)
 	settleOwnCopy    func(string, rolelease.Entry, rolelease.StoredCopy, *rolelease.ForwardRead, *time.Time) (*rolelease.Batch, error)
-	decideMoveSend   func(rolelease.MoveInput, rolelease.SendRecord, string, rolelease.MoveSendEvidence) (rolelease.MoveChoice, error)
+	decideMoveSend   func(rolelease.MoveInput, rolelease.SendRecord, string, rolelease.MoveSendEvidence) (rolelease.MoveDecision, error)
 	applyMoveSend    func(string, rolelease.Entry, rolelease.MoveApply) (*rolelease.Batch, error)
 	decideMoveCtl    func(rolelease.MoveInput, rolelease.ControlRecord) (rolelease.MoveDecision, error)
 	applyMoveCtl     func(string, rolelease.Entry, rolelease.MoveDecision) (*rolelease.Batch, error)
 	admitSuperseding func(string, rolelease.Entry, rolelease.ControlRequest) (rolelease.ControlRecord, rolelease.Batch, error)
 	claimStart       func(string, rolelease.Entry, string, time.Time) (rolelease.ControlRecord, rolelease.Batch, error)
-	recordMove       func(*s3World, context.Context, string, rolelease.MoveChoice) error
+	recordMove       func(*s3World, context.Context, string, rolelease.MoveDecision) error
 }
 
 func realS3() s3Impl {
@@ -192,19 +192,15 @@ type s3World struct {
 }
 
 type s3Imported struct {
-	data      []byte
-	canonical bool
+	data []byte
 }
 
-func s3RecordWithImport(w *s3World, _ context.Context, key string, choice rolelease.MoveChoice) error {
-	imported := s3Imported{canonical: choice.Canonical}
-	if choice.Decision != nil {
-		data, err := rolelease.EncodeMoveDecision(*choice.Decision)
-		if err != nil {
-			return err
-		}
-		imported.data = data
+func s3RecordWithImport(w *s3World, _ context.Context, key string, decision rolelease.MoveDecision) error {
+	data, err := rolelease.EncodeMoveDecision(decision)
+	if err != nil {
+		return err
 	}
+	imported := s3Imported{data: data}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.imported[key] = imported
@@ -900,7 +896,7 @@ func TestInterruptedSendCompletesFromItsRecord(t *testing.T) {
 			i.decideExecution = func(r rolelease.SendRecord, c rolelease.ExecutionContext) (*rolelease.ExecutorAction, error) {
 				a, err := rolelease.DecideExecution(r, c)
 				if a != nil && c.Cause == rolelease.CausePass {
-					a.Target, a.Holder = "notifications.role.INFRA.reviewer.other", rolelease.ObservedHolder{Session: "ses_03newer"}
+					a.Target, a.Holder = "notifications.role.INFRA.reviewer.other", &rolelease.HolderSnapshot{Session: "ses_03newer"}
 				}
 				return a, err
 			}
@@ -1027,11 +1023,11 @@ func s3NL6(impl s3Impl) error {
 				s3Expect(open.State == rolelease.SendAccepting && s3Landed(w) == landed, "no responders changed the record to %s or wrote %d writes", open.State, s3Landed(w)-landed),
 				s3Expect(fwd.Record.Outstanding == 1, "the outstanding count is %d, want 1", fwd.Record.Outstanding))
 			in := rolelease.MoveInput{ActivationID: recActivation, Activating: s3ListenerFree(recActivation, 7), Scan: rolelease.MoveScan{Complete: true, CapturedAt: time.Now()}}
-			choice, err := w.impl.decideMoveSend(in, open, recDigest, rolelease.MoveSendEvidence{})
+			decision, err := w.impl.decideMoveSend(in, open, recDigest, rolelease.MoveSendEvidence{})
 			if err != nil {
 				return err
 			}
-			batch, err := w.impl.applyMoveSend(key, read, rolelease.MoveApply{Choice: choice, Mode: rolelease.ModeOrdinary, Forward: w.forwardRead(s3Gen)})
+			batch, err := w.impl.applyMoveSend(key, read, rolelease.MoveApply{Decision: decision, Forward: w.forwardRead(s3Gen)})
 			if err != nil {
 				return err
 			}

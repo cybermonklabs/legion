@@ -22,7 +22,7 @@ func TestAFakePresenceKeepsEmptyIDPresenceApartFromProcessHeartbeats(t *testing.
 		if err != nil || !record.StoredAt.Equal(start) {
 			t.Fatalf("the empty-id presence reads %+v, %v; a process heartbeat refreshed it", record, err)
 		}
-		time.Sleep(leasetest.PresenceExpiry - 10*time.Minute - time.Nanosecond)
+		time.Sleep(rolelease.PresenceExpiry - 10*time.Minute - time.Nanosecond)
 		if _, err := p.Read(t.Context(), "ses-1", ""); err != nil {
 			t.Errorf("the empty-id presence is gone before its expiry: %v", err)
 		}

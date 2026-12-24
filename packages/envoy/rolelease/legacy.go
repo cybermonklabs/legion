@@ -24,10 +24,11 @@ func CheckCompletion(completer VerifiedCaller, record SendRecord) error {
 }
 
 // LegacySend is a no-lease SEND that confirmed no-lease authority sends by a listener action: the
-// send, the action's kind, exact target and observed holder, a keep's message id or a forward's
-// holder-specific ForwardMsgID, and a forward's role-forward:<forward digest> id.
+// send, its delivery mode, the action's kind, exact target and observed holder, a keep's message id
+// or a forward's holder-specific ForwardMsgID, and a forward's role-forward:<forward digest> id.
 type LegacySend struct {
 	Send      CanonicalSend
+	Mode      SendMode
 	Kind      ActionKind
 	Target    string
 	Holder    *HolderSnapshot
@@ -36,14 +37,14 @@ type LegacySend struct {
 }
 
 // AdmitLegacyAction records a legacy action before its execution: the create-if-absent at key of an
-// accepting record of the listener-action path with its action and creation time. A forward's
-// creation batch also writes the leader-read fwd.<generation> at its revision and freezes the id
-// form: before the switch the legacy form, with the outstanding count raised by one; after it the
-// prefixed form.
+// accepting record of the listener-action path with its action, the send's delivery mode and its
+// creation time. A forward's creation batch also writes the leader-read fwd.<generation> at its
+// revision and freezes the id form: before the switch the legacy form, with the outstanding count
+// raised by one; after it the prefixed form.
 func AdmitLegacyAction(key string, send LegacySend, forward *ForwardRead) (SendRecord, Batch, error) {
 	record := send.Send.newRecord(SendAccepting)
 	record.Path = PathAction
-	record.Action = &LegacyAction{Kind: send.Kind, Target: send.Target, Envelope: string(send.Send.Envelope), MessageID: send.MessageID, Holder: send.Holder}
+	record.Action = &LegacyAction{Kind: send.Kind, Target: send.Target, Envelope: string(send.Send.Envelope), MessageID: send.MessageID, Mode: send.Mode, Holder: send.Holder}
 	kinds := []WriteKind{WriteNewAdmission}
 	var extra []KeyOp
 	if send.Kind == ActionForward {
@@ -97,10 +98,10 @@ type ExecutionContext struct {
 }
 
 // DecideExecution is the execution request of an open legacy action, or nil for none: it carries the
-// recorded target, envelope, message id (suffixed by a recorded nonce) and holder, and the action's
-// deadline. It sends none at or after the deadline, none while legacyRoleRoute is false, none for a
-// same-id retry, and from the minute pass none before the store's timeout has passed since the
-// action's creation; it counts no executions.
+// recorded target, envelope, message id (suffixed by a recorded nonce) and holder facts, and the
+// action's deadline. It sends none at or after the deadline, none while legacyRoleRoute is false,
+// none for a same-id retry, and from the minute pass none before the store's timeout has passed
+// since the action's creation; it counts no executions.
 func DecideExecution(record SendRecord, c ExecutionContext) (*ExecutorAction, error) {
 	switch c.Cause {
 	case CauseCreation, CausePass, CauseRetry:
@@ -115,11 +116,7 @@ func DecideExecution(record SendRecord, c ExecutionContext) (*ExecutorAction, er
 		return nil, nil
 	}
 	a := record.Action
-	action := &ExecutorAction{Target: a.Target, Envelope: []byte(a.Envelope), MsgID: actionMsgID(*a), Deadline: deadline}
-	if a.Holder != nil {
-		action.Holder = ObservedHolder{Session: a.Holder.Session, ClientInstanceID: a.Holder.Process}
-	}
-	return action, nil
+	return &ExecutorAction{Target: a.Target, Envelope: []byte(a.Envelope), MsgID: actionMsgID(*a), Holder: a.Holder, Deadline: deadline}, nil
 }
 
 func actionMsgID(a LegacyAction) string {
@@ -159,12 +156,12 @@ func RecordPreemption(key string, read Entry, nonce string) (SendRecord, Batch, 
 	return record, batch, err
 }
 
-// EvidenceCopy is one copy that an evidence read or a publish met: the named copy, the
-// publication-digest stamp it carries ("" for none), and for a forward's occurrence of its recorded
-// id whether its subject and its forward digest verify, or for a keep whether it holds the action's
-// message.
+// EvidenceCopy is one copy that an evidence read or a publish met: the named copy with its keep
+// deadline, the publication-digest stamp it carries ("" for none), and for a forward's occurrence of
+// its recorded id whether its subject and its forward digest verify, or for a keep whether it holds
+// the action's message.
 type EvidenceCopy struct {
-	Copy        BoundCopy
+	Copy        StoredCopy
 	Stamp       string
 	SubjectOK   bool
 	DigestOK    bool
@@ -198,7 +195,7 @@ const (
 type ActDecision struct {
 	Step    ActStep
 	Binding *FenceBinding
-	Copy    *BoundCopy
+	Copy    *StoredCopy
 }
 
 // DecideAct decides an execution from the evidence found after its turn, before any policy: the
@@ -245,7 +242,7 @@ func DecideAct(action LegacyAction, digest string, ev ExecutionEvidence, refusal
 	return ActDecision{Step: ActPublish}, nil
 }
 
-func bindCopy(kind BindingKind, digest string, c BoundCopy) ActDecision {
+func bindCopy(kind BindingKind, digest string, c StoredCopy) ActDecision {
 	return ActDecision{Step: ActBind, Binding: &FenceBinding{Digest: digest, Kind: kind, Copy: &c}}
 }
 
@@ -260,8 +257,8 @@ func SettleOwnCopy(key string, read Entry, copy StoredCopy, forward *ForwardRead
 }
 
 // SettleBinding settles an open legacy action from its binding: a repeat or foreign_duplicate
-// binding stored on the named copy, a refused binding refused with its answer, by the same batch
-// rules as SettleOwnCopy.
+// binding stored on the named copy with its keep deadline, a refused binding refused with its
+// answer, by the same batch rules as SettleOwnCopy.
 func SettleBinding(key string, read Entry, binding FenceBinding, forward *ForwardRead, duplicateAt *time.Time) (*Batch, error) {
 	if _, err := EncodeFenceBinding(binding); err != nil {
 		return nil, err
@@ -271,7 +268,8 @@ func SettleBinding(key string, read Entry, binding FenceBinding, forward *Forwar
 			r.State, r.Answer = SendRefused, binding.Answer
 			return
 		}
-		r.State, r.Copy = SendStored, &StoredCopy{StreamID: binding.Copy.StreamID, Sequence: binding.Copy.Sequence, StoredAt: binding.Copy.StoredAt}
+		bound := *binding.Copy
+		r.State, r.Copy = SendStored, &bound
 	})
 }
 
@@ -396,51 +394,46 @@ type MoveSendEvidence struct {
 	Copies  []EvidenceCopy
 }
 
-// MoveChoice is a move's decision for one open legacy SEND: Decision for its cases 1, 2, 3 and 5, or
-// Canonical for case 4, whose first application selects the canonical answer on the new lease.
-type MoveChoice struct {
-	Decision  *MoveDecision
-	Canonical bool
-}
-
 // DecideMoveSend is a move's decision for an open legacy SEND, the first case that applies: (1) its
-// binding; (2) its own copy, which carries the action's publication digest; (3) a keep's live copy of
-// the same message, or a forward's occurrence of its recorded id with a verified subject and forward
-// digest and another stamp or none; (4) with the scan's capture before the action's deadline, the
-// canonical send decision; (5) the old-record end. It refuses without the move's evidence.
-func DecideMoveSend(in MoveInput, record SendRecord, digest string, ev MoveSendEvidence) (MoveChoice, error) {
+// binding, stored on the bound copy with its keep deadline, or refused; (2) its own copy, which
+// carries the action's publication digest, stored with the copy's stream identity, sequence and
+// stored time; (3) a keep's live copy of the same message, or a forward's occurrence of its
+// recorded id with a verified subject and forward digest and another stamp or none, stored on that
+// copy with its keep deadline; (4) with the scan's capture before the action's deadline, the
+// canonical send decision for the delivery mode that the action recorded, whose first application
+// selects the answer; (5) the old-record end. It refuses without the move's evidence.
+func DecideMoveSend(in MoveInput, record SendRecord, digest string, ev MoveSendEvidence) (MoveDecision, error) {
 	if err := checkMove(in); err != nil {
-		return MoveChoice{}, err
+		return MoveDecision{}, err
 	}
 	if !openAction(record) {
-		return MoveChoice{}, fmt.Errorf("%w: the record is no open legacy action", ErrRecordState)
+		return MoveDecision{}, fmt.Errorf("%w: the record is no open legacy action", ErrRecordState)
 	}
-	decided := func(d MoveDecision) (MoveChoice, error) {
+	decided := func(d MoveDecision) (MoveDecision, error) {
 		d.ActivationID = in.ActivationID
-		return MoveChoice{Decision: &d}, nil
-	}
-	stored := func(c BoundCopy) (MoveChoice, error) {
-		return decided(MoveDecision{Stored: &StoredCopy{StreamID: c.StreamID, Sequence: c.Sequence, StoredAt: c.StoredAt}})
+		return d, nil
 	}
 	if b := ev.Binding; b != nil {
 		if b.Kind == BindingRefused {
 			return decided(MoveDecision{Refused: b.Answer})
 		}
-		return stored(*b.Copy)
+		bound := *b.Copy
+		return decided(MoveDecision{Stored: &bound})
 	}
 	forward := record.Action.Kind == ActionForward
 	for _, c := range ev.Copies {
 		if c.Stamp == digest && (!forward || c.SubjectOK && c.DigestOK) {
-			return stored(c.Copy)
+			own := StoredCopy{StreamID: c.Copy.StreamID, Sequence: c.Copy.Sequence, StoredAt: c.Copy.StoredAt}
+			return decided(MoveDecision{Stored: &own})
 		}
 	}
 	for _, c := range ev.Copies {
 		if (forward && c.SubjectOK && c.DigestOK) || (!forward && c.SameMessage) {
-			return stored(c.Copy)
+			return decided(MoveDecision{Stored: &c.Copy})
 		}
 	}
 	if in.Scan.CapturedAt.Before(LegacyActionDeadline(record.CreatedAt)) {
-		return MoveChoice{Canonical: true}, nil
+		return decided(MoveDecision{Canonical: record.Action.Mode})
 	}
 	return decided(MoveDecision{Lost: true})
 }
@@ -479,21 +472,21 @@ func SelectCanonical(record SendRecord, mode SendMode, holder *HolderSnapshot) S
 	return SelectedAnswer{Outcome: OutcomeStored}
 }
 
-// MoveApply is one application of a move's SEND decision: the choice, and for case 4 the send's
-// delivery mode and the new lease's holder at this application; for a counted legacy-form forward,
-// the leader read of fwd.<generation>.
+// MoveApply is one application of a move's SEND decision: the decision, the new lease's holder at
+// this application, on which case 4's first application selects, and for a counted legacy-form
+// forward the leader read of fwd.<generation>.
 type MoveApply struct {
-	Choice  MoveChoice
-	Mode    SendMode
-	Holder  *HolderSnapshot
-	Forward *ForwardRead
+	Decision MoveDecision
+	Holder   *HolderSnapshot
+	Forward  *ForwardRead
 }
 
 // ApplyMoveSend applies a move's decision to its SEND record after the commit, by the move, the
 // minute pass or a same-id retry. An open action takes the decision once, case 4's first application
-// selecting the answer and converting a positive selection to a canonical accepting record with its
-// selected answer and holder; a counted legacy-form forward goes through its forward batch. A record
-// that is no longer open, converted or settled, changes nothing (nil).
+// selecting the answer for the delivery mode that the decision carries from the action and
+// converting a positive selection to a canonical accepting record with its selected answer and
+// holder; a counted legacy-form forward goes through its forward batch. A record that is no longer
+// open, converted or settled, changes nothing (nil).
 func ApplyMoveSend(key string, read Entry, apply MoveApply) (*Batch, error) {
 	record, err := readSend(key, read)
 	if err != nil {
@@ -503,17 +496,13 @@ func ApplyMoveSend(key string, read Entry, apply MoveApply) (*Batch, error) {
 		return nil, nil
 	}
 	next := record
-	d := apply.Choice.Decision
-	switch {
-	case apply.Choice.Canonical:
-		answer := SelectCanonical(record, apply.Mode, apply.Holder)
+	switch d := apply.Decision; {
+	case d.Canonical != "":
+		answer := SelectCanonical(record, d.Canonical, apply.Holder)
+		next.State, next.Answer = SendAccepting, &answer
 		if answer.Outcome == OutcomeRefused {
-			next.State, next.Answer = SendRefused, &answer
-		} else {
-			next.State, next.Answer = SendAccepting, &answer
+			next.State = SendRefused
 		}
-	case d == nil || d.Close != "":
-		return nil, fmt.Errorf("%w: no SEND decision", ErrRecordState)
 	case d.Stored != nil:
 		next.State, next.Copy = SendStored, d.Stored
 	case d.Refused != nil:
