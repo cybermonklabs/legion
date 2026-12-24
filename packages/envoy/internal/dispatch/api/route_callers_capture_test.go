@@ -442,6 +442,7 @@ type callerRun struct {
 	held     map[callerRow]bool
 	failures map[string][]string
 	counts   map[string]map[string]int
+	reached  map[string]bool
 }
 
 func (run *callerRun) fail(pass, format string, args ...any) {
@@ -588,7 +589,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	began := time.Now()
 	mounts := callerMounts(t)
 	requests := callerRequests(t, mounts)
-	run := &callerRun{capture: *captureCallerAnswers, failures: map[string][]string{}, counts: map[string]map[string]int{}}
+	run := &callerRun{capture: *captureCallerAnswers, failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[string]bool{}}
 	if !run.capture {
 		run.want, run.held = map[callerRow]callerAnswer{}, map[callerRow]bool{}
 		table := readCallerAnswers(t)
