@@ -384,7 +384,7 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 			go func() { done <- test.call(ctx, r) }()
 			waitClosed(t, held.reached, "the old bucket to answer the delayed call")
 
-			js, err := jetStreamUntilGiveUp(t, client.Conn)
+			js, err := client.Conn.JetStream()
 			if err != nil {
 				t.Fatalf("jetstream: %v", err)
 			}
