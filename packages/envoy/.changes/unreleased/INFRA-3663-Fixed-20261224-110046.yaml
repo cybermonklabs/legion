@@ -41,23 +41,28 @@ body: |-
     any 4 h of the last 24 h, so the byte bound sets the floor, about 55 to 75 minutes back. A pass
     reads the floor at its start and reads no stretch when that read fails; a drain reuses a floor
     read in the last 5 minutes. A copy a pass named is still read at its sequence whatever its age.
-  - No read below the floor skips a copy unnoticed. A stretch the floor passes is given up in one
-    notice on `notifications.envoy.kept.given-up.<role>` (`bus.KeptLaneGivenUp`: the role, the
-    lane's keep time, the sequences given up, the floor and its store time; the stretch may hold
-    copies or none), counted on `envoy_role_kept_sweep_floor_gave_up_total` and logged (`listener
-    gave up a kept stretch below the read floor unread`): a seen stretch's part below the floor,
-    the part below the floor of an unseen lane a pass first reads, and the part below the floor a
-    drain's read by subject would start in, before that read; the read fails when the notice is not
-    written. No copy there gets its own dead letter or expiry notice. A listener's notice covers
-    only the part of the lane past the highest sequence it already gave up, so a floor that moves
-    on past a waiting copy gives that copy up in a notice of its own; the message id names the lane
-    and both ends of the stretch, so the stream stores each stretch once within its 72 h duplicate
-    window. A listener writes at most one per lane for each floor it reads, a pass's or a drain's,
-    which it reads again at most every 5 minutes: at most 12 an hour per listener for a lane the
-    floor keeps passing, and two listeners can each notice the same part. Seeding gives up
-    the part below the floor of each lane whose cursor lies below it, so the first deploy writes
-    about one notice per such lane, most of them for stretches that hold no copy. Nothing reads the
-    new subject yet; Dispatch's outbox reads only `notifications.envoy.kept.expired.>`.
+  - A lane's stored cursor moves past a sequence only when that copy was ended or forwarded, a
+    read that started at or below it proved it empty, or a given-up notice covering it was stored
+    in the same stream first. A read by subject that would start below the read floor is refused,
+    never moved up. The drain that meets the refusal reads the floor afresh, stores one notice on
+    `notifications.envoy.kept.given-up.<role>` (`bus.KeptLaneGivenUp`: the stream, the role, the
+    lane's keep time, the cursor it gave up from, the sequences from one past the cursor's `kept`
+    to one below the floor or below the next copy the sweep named, the floor and its store time,
+    and the cursor's claim when its copy lies in the stretch; the stretch may hold copies or none),
+    and only then moves the cursor to the notice's end by compare-and-set, naming the notice in the
+    cursor's `given_up`. A notice that is not stored leaves the cursor where it was. Each give-up
+    is counted on `envoy_role_kept_sweep_floor_gave_up_total` and logged (`listener kept role drain
+    gave up a kept stretch below the read floor unread`). No copy there gets its own dead letter or
+    expiry notice. The sweep gives nothing up. The range comes from the cursor stored in the same
+    stream, so a moved floor, a new stream, sequences that went back, another listener and a
+    restart all give up exactly what the stored cursor has not passed. A cursor's `kept` now means
+    ended, forwarded or given up through. The notice's message id names the stream, lane, cursor
+    and stretch, so the stream stores one notice per stored cursor state that falls behind the
+    floor; two drains racing from the same cursor, or a drain that stops between the notice and
+    the cursor write, can store an overlapping one. The first deploy writes about one notice per
+    lane whose cursor lies below the floor when a drain first reads it, most of them for stretches
+    that hold no copy. Nothing reads the new subject yet; Dispatch's outbox reads only
+    `notifications.envoy.kept.expired.>`.
   - Each pass spends at most 300 stored-message reads on the lanes' stretches, one every 200 ms,
     and leaves the rest for the next pass: for an unseen lane its last copy and its cursor, then up
     to the scan bound of copies by subject, after which the stretch starts past the last copy it
