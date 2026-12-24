@@ -67,7 +67,7 @@ if (parentPort) {
         string,
         ((event: unknown, context: SessionContext) => Promise<unknown>)[]
       >();
-      const entries: { customType: string; data: unknown }[] = [];
+      const entries: { type: "custom"; customType: string; data: unknown }[] = [];
       const on: PiApi["on"] = (event, handler) => {
         const hooks = handlers.get(event) ?? [];
         hooks.push(handler as (event: unknown, context: SessionContext) => Promise<unknown>);
@@ -77,7 +77,7 @@ if (parentPort) {
         on,
         registerCommand: () => {},
         appendEntry: (customType: string, data: unknown) => {
-          entries.push({ customType, data });
+          entries.push({ type: "custom", customType, data });
         },
       } satisfies Pick<PiApi, "on" | "registerCommand" | "appendEntry">;
       legionExtension(promptHost as unknown as PiApi);
@@ -85,10 +85,11 @@ if (parentPort) {
         .list()
         .find((entry) => entry.session.sessionManager.getSessionId() === request.sessionID);
       if (!own) throw new Error(`No worker roster entry for ${request.sessionID}`);
+      // As in Oh My Pi, the session's branch holds the entries the plugin appends.
       const context = {
         agent: { kind: own.kind, id: own.id },
-        sessionManager: { getSessionId: () => request.sessionID },
-      } as SessionContext;
+        sessionManager: { getSessionId: () => request.sessionID, getBranch: () => entries },
+      } as unknown as SessionContext;
       const beforeStart = handlers.get("before_agent_start");
       const beforeRequest = handlers.get("before_provider_request");
       if (!beforeStart?.length || !beforeRequest?.length) {
@@ -274,6 +275,7 @@ if (parentPort) {
         },
         entries: [
           {
+            type: "custom",
             customType: "experiments",
             data: {
               v: 1,
@@ -314,6 +316,7 @@ if (parentPort) {
         prepared: undefined,
         entries: [
           {
+            type: "custom",
             customType: "experiments",
             data: {
               v: 1,

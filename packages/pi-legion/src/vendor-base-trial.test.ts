@@ -79,7 +79,8 @@ describe("parseTrialConfig", () => {
     expect(at("2026-01-15T00:00:00Z").holdbackEnd).toBe(Date.parse("2026-01-15T00:00:00Z"));
     expect(at(declared.startsAt).holdbackEnd).toBe(Date.parse(declared.startsAt));
     expect(trialConfig.holdbackEnd).toBeUndefined();
-    for (const outside of ["2025-12-31T23:59:59Z", declared.endsAt, "next week", 7])
+    // 2026 is a number: only the type check refuses it, because Date.parse reads "2026" as startsAt.
+    for (const outside of ["2025-12-31T23:59:59Z", declared.endsAt, "next week", 2026])
       expect(() => at(outside)).toThrow("holdbackEndsAt");
   });
 });
@@ -140,6 +141,7 @@ describe("createVendorBaseTrial", () => {
     const payload: Record<string, unknown> = { a: 1 };
     expect(await trial().payload({ payload, model, subagent: true, issueKey })).toEqual({
       payload: { a: 1, replaced: true },
+      exposure: result.exposure,
     });
   });
 
@@ -159,7 +161,7 @@ describe("createVendorBaseTrial", () => {
     });
     const result = await throwing.payload({ payload: { a: 1 }, model, subagent: false, issueKey });
     expect(result.payload).toBeUndefined();
-    expect(result.failure).toMatchObject({
+    expect(result.exposure).toMatchObject({
       status: "failed",
       issueKey,
       detail: "request: Error: row matches twice",
@@ -201,9 +203,9 @@ describe("createVendorBaseTrial", () => {
     const result = await trial().blocks({ blocks: ["base"], model, subagent: false, issueKey });
     expect(result.blocks).toBeUndefined();
     expect(result.exposure.status).toBe("control");
-    expect(await trial().payload({ payload: { a: 1 }, model, subagent: false, issueKey })).toEqual(
-      {}
-    );
+    expect(await trial().payload({ payload: { a: 1 }, model, subagent: false, issueKey })).toEqual({
+      exposure: result.exposure,
+    });
   });
 
   test("a one-arm trial gives every issue of the assignee the vendor prompt", async () => {
@@ -248,6 +250,16 @@ describe("createVendorBaseTrial", () => {
     const after = await holdback.blocks({ blocks: ["base"], model, subagent: false, issueKey });
     expect(after.exposure).toMatchObject({ arm: "vendor", status: "applied", issueKey });
     expect(after.blocks).toEqual(["VENDOR"]);
+    now = Date.parse("2026-01-14T23:59:59Z");
+    const request: Record<string, unknown> = { a: 1 };
+    expect(await holdback.payload({ payload: request, model, subagent: false, issueKey })).toEqual({
+      exposure: before.exposure,
+    });
+    now = Date.parse("2026-01-15T00:00:30Z");
+    expect(await holdback.payload({ payload: request, model, subagent: false, issueKey })).toEqual({
+      payload: { a: 1, replaced: true },
+      exposure: after.exposure,
+    });
   });
 
   test("another person's issue, an issue-less session and a time outside the window are left out", async () => {

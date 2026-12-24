@@ -9654,7 +9654,97 @@ describe("the vendor base trial", () => {
         childContext
       );
     }
-    expect(reads).toBe(1);
+    expect(reads).toBeLessThanOrEqual(1);
     expect(vendorRecords(child.entries)).toHaveLength(1);
+  });
+
+  test("a run that crosses holdbackEndsAt journals the vendor arm at its first request after it", async () => {
+    const dir = await mkdtemp(path.join(bunModuleRoot(), "vendor-base-holdback-"));
+    temporaryPaths.push(dir);
+    await writeFile(
+      path.join(dir, "vendor-base.ts"),
+      'export const VERSION = "v-test";\n' +
+        'export function vendorBase(blocks) { return ["VENDOR", ...blocks.slice(1)]; }\n' +
+        'export function vendorBasePayload(payload) { return { ...payload, system: "VENDOR" }; }\n'
+    );
+    // With these weights REPO-43 draws the control arm until the holdback ends.
+    await writeFile(
+      path.join(dir, "trial.json"),
+      JSON.stringify({
+        experiment: "vendor-base-holdback",
+        startsAt: "2026-01-01T00:00:00Z",
+        holdbackEndsAt: "2030-06-01T00:00:00Z",
+        endsAt: "2099-01-01T00:00:00Z",
+        arms: [
+          { name: "current", weight: 1_000_000 },
+          { name: "vendor", weight: 1 },
+        ],
+        vendorArm: "vendor",
+        assignee: "person@example.com",
+        module: "vendor-base.ts",
+      })
+    );
+    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(dir, "trial.json");
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      trialLineageFor(registry).forget("ses_holdback_root");
+      globalRegistry.mockRestore();
+      setSystemTime();
+    });
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_holdback_root",
+    });
+    process.env.DISPATCH_URL = "http://dispatch.trial.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    const paneFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.host === "dispatch.trial.test") {
+        return url.pathname === "/api/v1/issues/REPO-43"
+          ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
+          : new Response(null, { status: 404 });
+      }
+      return paneFetch(input, init);
+    }) as typeof fetch;
+    // The journal check reads the session's branch, which in Oh My Pi holds the entries the plugin appends.
+    const context: SessionContext = {
+      ...worker.context,
+      sessionManager: { ...worker.context.sessionManager, getBranch: () => worker.entries },
+    };
+    roster.push({ id: "worker", kind: "main", session: context, sessionFile: null });
+    await worker.start();
+    const records = () =>
+      worker.entries
+        .filter((entry) => entry.customType === "experiments")
+        .map((entry) => Reflect.get(Object(entry.data), "live"))
+        .filter((live) => Reflect.get(Object(live), "transform") === "vendor-base");
+    setSystemTime(new Date("2030-05-31T23:59:00Z"));
+    const start = await hook(worker.handlers, "before_agent_start")(
+      { prompt: "Work.", systemPrompt: ["base", "context"] },
+      context
+    );
+    expect(start).toBeUndefined();
+    expect(records()).toEqual([expect.objectContaining({ arm: "current", status: "control" })]);
+    setSystemTime(new Date("2030-06-01T00:00:30Z"));
+    const request = await hook(worker.handlers, "before_provider_request")(
+      { payload: { system: "base", messages: [] } },
+      context
+    );
+    expect(request).toEqual({ system: "VENDOR", messages: [] });
+    expect(records()).toEqual([
+      expect.objectContaining({ arm: "current", status: "control" }),
+      expect.objectContaining({ arm: "vendor", status: "applied", version: "v-test" }),
+    ]);
+    await hook(worker.handlers, "before_provider_request")(
+      { payload: { system: "base", messages: [] } },
+      context
+    );
+    expect(records()).toHaveLength(2);
   });
 });

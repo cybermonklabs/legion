@@ -275,20 +275,26 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
       }
     },
 
-    /** The replaced request body, or none; a module that throws leaves the body and reports a failed exposure. */
+    /**
+     * The replaced request body, or none, with the exposure this request had: a request after the holdback
+     * end or after endsAt can have another arm or status than its run's start. A request the module leaves
+     * unchanged reports nothing; a module that throws leaves the body and reports a failed exposure.
+     */
     async payload<T>(
       input: TrialInput & { readonly payload: T }
-    ): Promise<{ payload?: T; failure?: TrialExposure }> {
+    ): Promise<{ payload?: T; exposure?: TrialExposure }> {
       const { exposure, config: trial } = await decide(input.issueKey);
-      if (!trial || exposure.status !== "applied") return {};
+      if (!trial || exposure.status !== "applied") return { exposure };
       try {
         const vendor = await module(trial.module);
         const payload = vendor.vendorBasePayload(input.payload, input.model, {
           subagent: input.subagent,
         });
-        return payload === undefined ? {} : { payload };
+        return payload === undefined
+          ? {}
+          : { payload, exposure: { ...exposure, version: vendor.VERSION } };
       } catch (error) {
-        return { failure: { ...exposure, status: "failed", detail: `request: ${String(error)}` } };
+        return { exposure: { ...exposure, status: "failed", detail: `request: ${String(error)}` } };
       }
     },
   };
