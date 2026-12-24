@@ -157,6 +157,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }
@@ -166,6 +167,7 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
 }

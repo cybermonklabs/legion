@@ -197,6 +197,10 @@ var (
 	// DocServiceUnavailable means a room or store could not serve the document. Retry it;
 	// this is not [DocumentUnloadable] and does not call for a rebuild.
 	DocServiceUnavailable = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
+	// DocumentDeletedSinceRead refuses a write of a document's content made at a count of deletes
+	// other than the document's, from any caller but an earlier page, which EarlierPageRefused
+	// answers (docs.ErrDocumentDeletedSinceRead). Nothing is written.
+	DocumentDeletedSinceRead = both("DOCUMENT_DELETED_SINCE_READ", http.StatusConflict)
 	// DocumentLive refuses a rebuild without deleting anything when a room still holds the
 	// document, another rebuild is running, or the head moved. See docs.Service.holdRoomForRebuild
 	// for room checks and docs.liveRebuildRefusal for the refusal text and advice. A rebuild
@@ -219,8 +223,13 @@ var (
 	// YYYY-MM-DD form, from 0001-01-01 to 9999-12-31, that formats back to the original string
 	// without trimming. This applies to POST /api/v1/issues and /api/v2/issues and PATCH on
 	// their /{key} paths. The request writes nothing and appends no event.
-	DueDateInput               = both("DUE_DATE_INPUT", http.StatusBadRequest)
-	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
+	DueDateInput  = both("DUE_DATE_INPUT", http.StatusBadRequest)
+	DurationInput = both("DURATION_INPUT", http.StatusBadRequest)
+	// EarlierPageRefused refuses a write of document text from an earlier page, one that names its
+	// build and not the document-delete capability (webcaps), to a document whose count of deletes
+	// is above 0 (docs.ErrEarlierPageRefused); the document socket refuses such a page's upgrade
+	// with it as plain text. Nothing is written.
+	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
 	EnvoyRefilling             = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
@@ -495,8 +504,10 @@ var (
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
 	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
 	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
-	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
-	PostDeleted           = both("POST_DELETED", http.StatusConflict)
+	// PodViewUnavailable refuses a configured pod view that cannot read its bindings or series.
+	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
+	PossibleDuplicate  = both("POSSIBLE_DUPLICATE", http.StatusConflict)
+	PostDeleted        = both("POST_DELETED", http.StatusConflict)
 	// PreconditionFailed means a write's precondition no longer holds. For
 	// PUT /api/v2/comments/{id}/body, another save or block-index pass changed the body ETag
 	// after the caller read it. Nothing is written; the message names the current ETag and
@@ -638,9 +649,15 @@ var (
 	TokenExpired      = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	TokenRevoked      = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput  = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
-	TurnRequiresAsk   = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
-	Unauthorized      = both("UNAUTHORIZED", http.StatusUnauthorized)
-	UnknownCheck      = both("UNKNOWN_CHECK", http.StatusBadRequest)
+	// TransactionOutcomeUnknown is a write whose bound of one server transaction ended while its
+	// COMMIT ran, so it may stand: a read shows whether it does.
+	TransactionOutcomeUnknown = both("TRANSACTION_OUTCOME_UNKNOWN", http.StatusServiceUnavailable)
+	// TransactionTimeout is a write whose transaction was stopped at the bound of one server
+	// transaction before its COMMIT, so it rolled back and wrote nothing.
+	TransactionTimeout = both("TRANSACTION_TIMEOUT", http.StatusServiceUnavailable)
+	TurnRequiresAsk    = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
+	Unauthorized       = both("UNAUTHORIZED", http.StatusUnauthorized)
+	UnknownCheck       = both("UNKNOWN_CHECK", http.StatusBadRequest)
 	// VersionNotFound is a version of a document that it does not have: the 404 of a /api/v2 path
 	// that names one, of the form of The Spec's read of a version in either version (spec_form.go),
 	// which /api/v1 answers under the same name, and of the version a Define body names
@@ -790,6 +807,9 @@ var (
 	// model group for them (DISPATCH_REWRITE_DEFINE_MODEL_*).
 	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable)
 	DefineNoModel  = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable)
+	// RewriteInstructionsTooLong refuses a Rewrite whose instructions pass their bound, before a
+	// run starts.
+	RewriteInstructionsTooLong = both("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest)
 	// DefinitionInput refuses a Define no definition can be made of: no words, too many or too
 	// long selections, neither or both of an ask and a document, a document with no words, or a
 	// version with an ask that is no decision block's.
@@ -1231,13 +1251,9 @@ var (
 	// 409 and /api/v2 under its own.
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 
-	// DocSocketCredentialRefused refuses a request of the document socket, GET /ws/doc/{room},
-	// that presents no broker-issued token and whose sign-in does not resolve, with an
-	// Authorization header that is not blank beside it: the shared bearer, a personal token, a
-	// service-account token or any other scheme, none of which the socket reads
-	// (refuseDocumentSocketCredential). The socket is a mount beside the route table that no
-	// /api/v2 path serves, so the version its refusals answer for is /api/v1's
-	// (requestAPIVersion), and /api/v2 never answers the code.
+	// DocSocketCredentialRefused refuses a shared bearer or Kubernetes service-account token
+	// at GET /ws/doc/{room}. A sign-in sent beside either does not change that answer.
+	// This mount beside the API route table uses the /api/v1 refusal format (requestAPIVersion).
 	DocSocketCredentialRefused = v1Only("DOC_SOCKET_CREDENTIAL_REFUSED", http.StatusUnauthorized)
 
 	// The refusals of the reasoning and node-state /api/v1 routes (#4193), which await their

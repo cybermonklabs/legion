@@ -551,6 +551,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"design_gates.step":               {meets: "design_gates_step_check", literal: "'spec'"},
 	"embedding_window_states.kind":    {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
 	"embeddings.kind":                 {meets: "embeddings_kind_check", literal: "'issue'"},
+	"embeddings_write_counts.class":   {meets: "embeddings_write_counts_class_check", literal: "'insert'"},
 	"event_recipients.addressee_kind": {meets: "event_recipients_addressee_kind_check and event_recipients_role_check, a session's row", literal: "'session'"},
 	"event_recipients.reason":         {meets: "event_recipients_reason_check and event_recipients_published_check, a route's row", literal: "'route'"},
 	"events": {
@@ -634,6 +635,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
 		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
 	},
+	"merge_window_label_writes.action":  {meets: "merge_window_label_writes_action_check", literal: "'add'"},
+	"merge_window_label_writes.outcome": {meets: "merge_window_label_writes_outcome_check", literal: "'written'"},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
 			"where the seed gives every integer column of a row the row's own number",

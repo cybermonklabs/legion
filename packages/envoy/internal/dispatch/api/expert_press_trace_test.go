@@ -50,18 +50,18 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	replyToAskAs(t, rig.handler, issueKey, askID, expertPressSession, unshownText("I **checked** the sample."))
 	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
 
-	// The hidden-target check (withinSeenTarget) on the answers and the comment posts reads that
+	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             13,
-		"bearer-get-ask":             11,
+		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
-		"cookie-post-answer":         37,
-		"cookie-post-comment":        36,
-		expertPressSendName:          26,
-		expertPressBlockAnswer:       51,
-		expertPressBlockAnswerChange: 57,
-		expertPressAskReply:          38,
+		"cookie-post-answer":         37 + 4*timeoutBookkeepingStatements,
+		"cookie-post-comment":        36 + 4*timeoutBookkeepingStatements,
+		expertPressSendName:          26 + 2*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       51 + 6*timeoutBookkeepingStatements,
+		expertPressBlockAnswerChange: 57 + 6*timeoutBookkeepingStatements,
+		expertPressAskReply:          38 + 4*timeoutBookkeepingStatements,
 		meInboxCookieList:            10,
 		meInboxCookieListNoTrees:     10,
 		meInboxCookieCounts:          4,

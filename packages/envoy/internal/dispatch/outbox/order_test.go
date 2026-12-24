@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -1637,7 +1638,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		return ids
 	}
 	fresh()
-	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 
@@ -1659,7 +1660,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	// measured run pays for the marking instead. A vacuum removes the dead rows and their index
 	// entries outright, judging by this database's own transactions, so the runs below measure
 	// the claim and none of that cleanup.
-	if _, err := database.Pool.Exec(ctx, `vacuum (index_cleanup on) events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (index_cleanup on) events`); err != nil {
 		t.Fatalf("vacuum events: %v", err)
 	}
 

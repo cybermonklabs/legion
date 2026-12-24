@@ -21,7 +21,7 @@ The `Worker Image` workflow runs the Dockerfile's probes.
 To check a branch without publishing an image, run `gh workflow run worker-image.yaml --ref <branch> -f publish=false`.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
-the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
+the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/cipher-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
 the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
 the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `release.yaml`, which calls it on a release).
 The Dockerfile probes the image before the final browser payload scan.
@@ -59,9 +59,10 @@ In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and 
 npm reuses a published version, the tag step accepts its own tag, and the release step reuses a published release.
 A dispatch or whole-run rerun skips builds only if a different run completed all three publishers for the exact same commit.
 A rerun cannot use its own earlier attempt as that receipt, so it can repeat builds; the worker-image job can still reuse an already attested digest.
-`release.yaml`'s production arrivals share one `release-production` concurrency group, which holds one running and one pending run; a newer arrival replaces the pending one.
-To release the commit of a replaced run, rerun it with `gh run rerun <run-id>`, which keeps its source commit.
-A release waits for no CI run: each arrival releases its own `main` commit, unless every publisher already finished that commit.
+Pushes and manual dispatches to `main` share `release-production`. The group holds one running and one pending run; a new arrival replaces the pending one, but never the running one.
+The source job checks the exact `refs/heads/main` spelling before any publisher starts. GitHub matches the concurrency group condition without regard to case, so do not dispatch to a case variant of `main`.
+The newer commit covers earlier changes still present in it. Versioned packages compare their release paths with their last tag; image publishers can reuse an already attested digest.
+Neither a staging CI completion nor a merge-queue CI completion can displace a pending release.
 
 The build has no prerequisites outside this repository.
 After the first push there is one human action:

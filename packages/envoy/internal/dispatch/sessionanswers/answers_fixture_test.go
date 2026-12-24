@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -162,7 +163,7 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	case pass.Written != 0:
 		f.t.Fatalf("the catch-up pass wrote %d rows the fixture had not written beside its events", pass.Written)
 	}
-	if _, err := f.database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, f.database.Pool, `vacuum (analyze)`); err != nil {
 		f.t.Fatalf("vacuum and analyze the fixture: %v", err)
 	}
 	answersWritten = f.answersValues

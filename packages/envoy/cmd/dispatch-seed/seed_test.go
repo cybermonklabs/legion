@@ -69,7 +69,9 @@ const pairScale = 0.0025
 const oldSchemaScale = 0.001
 
 const dropBeforeSearchTable = `
-	drop function search_items_bm25_config cascade;
+	drop table search_items_bm25_terms, search_items_bm25_terms_fill;
+	drop function search_items_bm25_terms_write, search_items_bm25_terms_of, search_items_bm25_min_bytes,
+	              search_items_bm25_fieldnorm, search_items_bm25_fingerprint, search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`

@@ -1097,25 +1097,6 @@ type BackwardMove struct {
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
 
-type RetryOrEscalateDecision string
-
-const (
-	RetryDecision    RetryOrEscalateDecision = "retry"
-	EscalateDecision RetryOrEscalateDecision = "escalate"
-)
-
-type RetryOrEscalate struct {
-	Issue      string
-	Decision   RetryOrEscalateDecision
-	Reason     string
-	By         claim.Token
-	Generation uint64
-	Claim      claim.Token
-	Task       string
-}
-
-func (f RetryOrEscalate) namedIssue() (string, bool) { return f.Issue, true }
-
 type RestartPhase struct {
 	Issue        string
 	Role         claim.Role
@@ -1306,14 +1287,6 @@ func (f BackwardMove) Request() (Request, bool) {
 }
 
 func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
-
-func (f RetryOrEscalate) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "retry_or_escalate"}, f.By != ""
-}
-
-func (f RetryOrEscalate) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("RETRY_STALE_GENERATION", "the retry_or_escalate", f.Issue, f.Generation, now, "Read the issue again before you decide its hold. This decision changed nothing.")
-}
 
 func (f CloseRoot) Request() (Request, bool) {
 	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
@@ -1639,29 +1612,23 @@ type PodBackstopDue struct {
 
 func (f PodBackstopDue) namedIssue() (string, bool) { return f.Issue, true }
 
-type WorkerSilent struct {
-	Issue      string
-	Role       claim.Role
-	Claim      claim.Token
-	Generation uint64
-	LastStep   time.Time
-	Bound      time.Duration
-	Waiting    bool
+// OlderPluginTask is the boot's step for one live claim whose session registered a plugin below
+// the floor a phase worker's task needs (workflow.Config.TaskPluginFloor), that is up between
+// turns and holds no task (internal/daemon's raisePluginFloors). Its handler queues the task the
+// Legion plugin's ask for its agent's task would answer the claim — the resume task of the phase it
+// owes, or the owner step of the acceptance it owes — as a start row carrying the floor, so the
+// restart onto a plugin that asks brings that task with it; a claim that owes neither is queued
+// nothing. The daemon applies it from the live claims at its boot, never from an event, and its id
+// names the claim, its launch and the floor, so one launch below one floor is one fact. Run is the
+// issue generation the claim serves (supervise.Claim.ServingRun).
+type OlderPluginTask struct {
+	Issue string
+	Role  claim.Role
+	Claim claim.Token
+	Run   uint64
 }
 
-func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }
-
-type WorkerBackgroundStalled struct {
-	Issue      string
-	Role       claim.Role
-	Claim      claim.Token
-	Generation uint64
-	Since      time.Time
-	Kinds      []string
-	Bound      time.Duration
-}
-
-func (f WorkerBackgroundStalled) namedIssue() (string, bool) { return f.Issue, true }
+func (f OlderPluginTask) namedIssue() (string, bool) { return f.Issue, true }
 
 type Handler interface {
 	Apply(context.Context, pgx.Tx, Fact) (Result, error)
@@ -1854,47 +1821,11 @@ func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
 }
 
-func RetryOfPlanSinksHold(code, words string) *Refusal {
-	return &Refusal{Status: 409, Code: code, Message: words + " " + record.PlanSinksArchitectCallInstruction}
-}
-
 func stoppedSentence(issue, task, reason string) string {
 	if strings.HasPrefix(reason, fmt.Sprintf("task %s of %s ", task, issue)) {
 		return reason
 	}
 	return fmt.Sprintf("task %s of %s was stopped: %s", task, issue, reason)
-}
-
-func RetryOfHeldParent(issue string, from phase.Phase, holding string) *Refusal {
-	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForChildren(issue, from, holding) + " This retry changed nothing."}
-}
-
-func HeldParentWaitsForChildren(issue string, from phase.Phase, holding string) string {
-	return fmt.Sprintf("%s waits before %s while %s. %s", issue, HeldParentWaitsBefore(from), holding, HeldParentRetroStarts)
-}
-
-func HeldParentWaitsBefore(from phase.Phase) string {
-	if from == phase.Merging {
-		return "its merge and its retro"
-	}
-	return "its retro"
-}
-
-const HeldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
-	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
-	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
-
-func RetryOfHeldParentUntilTreeRuns(issue string, from phase.Phase, tree string, lingers bool) *Refusal {
-	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForTree(issue, from, tree, lingers) + " This retry changed nothing."}
-}
-
-func HeldParentWaitsForTree(issue string, from phase.Phase, tree string, lingers bool) string {
-	before := HeldParentWaitsBefore(from)
-	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", tree, before)
-	if lingers {
-		waits = fmt.Sprintf("its tree %s lingers after its root left the workflow, and Legion starts %s once the tree runs again", tree, before)
-	}
-	return fmt.Sprintf("%s waits before %s, and no issue holds it any longer: %s.", issue, before, waits)
 }
 
 func ChildInOtherTree(key, tree, want string) *Refusal {
