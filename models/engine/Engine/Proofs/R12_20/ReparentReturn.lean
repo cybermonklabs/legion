@@ -2,7 +2,7 @@ import Engine.Proofs.R12b.ParentScript
 
 namespace Engine.V7.Proofs.R12_20
 
-open Engine.V6 Contracts TimedFleet R12b.ParentTrace
+open Engine.V6 Contracts TimedFleet R12b.ParentTrace FairContinuation
 
 private def authorChoice : ParentChoice := ⟨0, 3, 0, .takeWork⟩
 private def destinationRow : V3.IssueRow := ⟨.todo, false, ⟨0, 0⟩⟩
@@ -38,7 +38,8 @@ private def created (merge : OpaqueMerge.State) :=
   let w := eng.world
   advance s (.engine (.create 2)) { eng with world := { w with dispatch := w.dispatch.createIssue 2 none destinationRow } }
 
-private def rowFor (s : RuleRunner.State) (i : Nat) : Issue := ((world s).dispatch.issues i).getD {}
+private def rowFor (s : RuleRunner.State) (i : Nat) : Issue :=
+  ((world s).dispatch.issues i).getD { row := destinationRow }
 
 private def moveChild (s : RuleRunner.State) (parent : Nat) : RuleRunner.State :=
   let eng := (fleet s).engine
@@ -80,7 +81,7 @@ private theorem movedDrain {s : RuleRunner.State} (configured : s.native.limits 
       change put (world s).dispatch.issues 1 _ i = some row
       simpa [put, child] using found
   · rintro i ⟨kind, id⟩ e h; cases kind <;> cases h
-  · rintro i ⟨kind, id⟩ e h; cases kind <;> cases h
+  · rintro i ⟨kind, id⟩ h; cases kind <;> cases h
 
 private theorem selectedReparent {s : RuleRunner.State} (configured : s.native.limits = some {})
     (mode : s.modeIssue = none) (gap : s.gap = none) (empty : s.native.pendingInput = none)
@@ -89,38 +90,47 @@ private theorem selectedReparent {s : RuleRunner.State} (configured : s.native.l
     RuleRunner.Step Original s .dispatch (.fleet (.base (.engine (.engine (.reparented 1))))) (moveChild s parent) := by
   apply baseAdvance (.engine _ _ _ _ (.reparent _ 1 parent _ _ _ stored existsParent distinct rfl) rfl)
     trivial trivial trivial trivial mode gap
-  · rw [RuleRunner.Rules.permitsNativeFleet, configured]
+  · simp only [RuleRunner.Rules.permitsNativeFleet, configured]
     exact ⟨by simp [RuleRunner.Rules.allowsNormal, empty], trivial⟩
   · exact movedDrain configured stored parent
 
 /-- The Original can durably commit a choice, cancel it while the child is
 elsewhere, and see the same exact child run return. -/
-theorem cancelledParentChoiceBecomesCurrentAgain (merge : OpaqueMerge.State) :
-    RuleRunner.Path Original (personWaitingDelivered merge) (parentReturns merge) ∧
-    (fleet (parentReturns merge)).engine.decisions duty = some .takeWork ∧
-    (fleet (parentReturns merge)).engine.parentEffects duty = none ∧
-    (fleet (parentReturns merge)).engine.cancelledChoices duty = some .childMoved ∧
-    duty.current (world (parentReturns merge)) ∧ ¬ ParentCancellation.childMoved.matches duty (world (parentReturns merge)) := by
+private theorem returnEdges (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (personWaitingDelivered merge) .agent
+      (.fleet (.base (.engine (.decide duty)))) (authored merge) ∧
+    RuleRunner.Step Original (authored merge) .dispatch
+      (.fleet (.base (.engine (.commitParentChoice duty)))) (committed merge) ∧
+    RuleRunner.Step Original (committed merge) .dispatch
+      (.fleet (.base (.engine (.engine (.create 2))))) (created merge) ∧
+    RuleRunner.Step Original (created merge) .dispatch
+      (.fleet (.base (.engine (.engine (.reparented 1))))) (outward merge) ∧
+    RuleRunner.Step Original (outward merge) .dispatch
+      (.fleet (.base (.engine (.cancelParentChoice duty)))) (cancelled merge) ∧
+    RuleRunner.Step Original (cancelled merge) .dispatch
+      (.fleet (.base (.engine (.engine (.reparented 1))))) (parentReturns merge) := by
   have h1 : RuleRunner.Step Original (personWaitingDelivered merge) .agent (.fleet (.base (.engine (.decide duty)))) (authored merge) := by
     have stays : duty.current (world (personWaitingDelivered merge)) :=
-      ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ ne => by simp at ne⟩
+      ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ [0]; decide⟩
     apply baseAdvance (.parentDecides _ duty ⟨1, 2⟩ _ authorChoice rfl stays rfl rfl rfl ⟨rfl, rfl⟩ rfl)
       trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
-    apply ordinaryDrain rfl (fun _ row found => ⟨row, found, rfl, rfl⟩)
+    apply ordinaryDrain (s := personWaitingDelivered merge) rfl
+    · intro i row found; exact ⟨row, found, rfl, rfl⟩
     · rintro i ⟨kind, id⟩ effect h; cases kind <;> cases h
     · rintro i ⟨kind, id⟩ h; cases kind <;> cases h
   have h2 : RuleRunner.Step Original (authored merge) .dispatch (.fleet (.base (.engine (.commitParentChoice duty)))) (committed merge) := by
     have stays : duty.current (world (authored merge)) :=
-      ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ ne => by simp at ne⟩
+      ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ [0]; decide⟩
     apply baseAdvance (.commitParentChoice _ duty authorChoice _ rfl stays rfl rfl rfl ⟨rfl, rfl⟩ rfl rfl (by decide))
       trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
-    apply ordinaryDrain rfl (fun _ row found => ⟨row, found, rfl, rfl⟩)
+    apply ordinaryDrain (s := authored merge) rfl
+    · intro i row found; exact ⟨row, found, rfl, rfl⟩
     · rintro i ⟨kind, id⟩ effect h; cases kind <;> cases h
     · rintro i ⟨kind, id⟩ h; cases kind <;> cases h
   have h3 : RuleRunner.Step Original (committed merge) .dispatch (.fleet (.base (.engine (.engine (.create 2))))) (created merge) := by
     apply baseAdvance (.engine _ _ _ _ (.create _ 2 none destinationRow rfl rfl) rfl)
       trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
-    apply ordinaryDrain rfl
+    apply ordinaryDrain (s := committed merge) rfl
     · intro i row found
       by_cases new : i = 2
       · subst i; cases found
@@ -133,13 +143,55 @@ theorem cancelledParentChoiceBecomesCurrentAgain (merge : OpaqueMerge.State) :
   have h5 : RuleRunner.Step Original (outward merge) .dispatch (.fleet (.base (.engine (.cancelParentChoice duty)))) (cancelled merge) := by
     apply baseAdvance (.cancelParentChoice _ duty .childMoved rfl (by intro stale; cases stale.1) (by intro h; cases h) rfl rfl)
       trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩
-    apply ordinaryDrain rfl (fun _ row found => ⟨row, found, rfl, rfl⟩)
+    apply ordinaryDrain (s := outward merge) rfl
+    · intro i row found; exact ⟨row, found, rfl, rfl⟩
     · rintro i ⟨kind, id⟩ effect h; cases kind <;> cases h
     · rintro i ⟨kind, id⟩ h; cases kind <;> cases h
   have h6 := selectedReparent (s := cancelled merge) rfl rfl rfl rfl 0 (by decide) rfl rfl
-  refine ⟨.next (.next (.next (.next (.next (.next (.nil _) h1) h2) h3) h4) h5) h6, rfl, rfl, rfl, ?_, ?_⟩
-  · exact ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ notHeld => by simp at notHeld⟩
+  exact ⟨h1, h2, h3, h4, h5, h6⟩
+
+theorem cancelledParentChoiceBecomesCurrentAgain (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (personWaitingDelivered merge) (parentReturns merge) ∧
+    (fleet (parentReturns merge)).engine.decisions duty = some .takeWork ∧
+    (fleet (parentReturns merge)).engine.parentEffects duty = none ∧
+    (fleet (parentReturns merge)).engine.cancelledChoices duty = some .childMoved ∧
+    duty.current (world (parentReturns merge)) ∧
+    ¬ ParentCancellation.childMoved.matches duty (world (parentReturns merge)) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := returnEdges merge
+  refine ⟨.next (.next (.next (.next (.next (.next .initial h1) h2) h3) h4) h5) h6, rfl, rfl, rfl, ?_, ?_⟩
+  · exact ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ [0]; decide⟩
   · exact fun notMoved => notMoved rfl
+
+def returnSegment (merge : OpaqueMerge.State) : Prefix Original 6 where
+  state
+    | 0 => personWaitingDelivered merge
+    | 1 => authored merge
+    | 2 => committed merge
+    | 3 => created merge
+    | 4 => outward merge
+    | 5 => cancelled merge
+    | _ => parentReturns merge
+  owner n := if n = 0 then .agent else .dispatch
+  event
+    | 0 => .fleet (.base (.engine (.decide duty)))
+    | 1 => .fleet (.base (.engine (.commitParentChoice duty)))
+    | 2 => .fleet (.base (.engine (.engine (.create 2))))
+    | 3 | 5 => .fleet (.base (.engine (.engine (.reparented 1))))
+    | _ => .fleet (.base (.engine (.cancelParentChoice duty)))
+  sender _ := parentTailMail false
+  senderEvent _ := none
+  valid n before := by
+    obtain ⟨a, b, c, d, e, f⟩ := returnEdges merge
+    rcases n with _ | _ | _ | _ | _ | _ | later
+    · exact ⟨a, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨b, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨c, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨d, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨e, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨f, rfl, Or.inr (Or.inl trivial)⟩
+    · omega
+
+#print axioms returnSegment
 
 #print axioms cancelledParentChoiceBecomesCurrentAgain
 
