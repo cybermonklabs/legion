@@ -44,8 +44,8 @@ The run's checks, in order:
 3. `acceptance-rig` starts PostgreSQL in a container with `start_docker_postgres`, builds `envoy-dispatch` with `-tags testhooks` as `single-node-acceptance.sh` does, and calls `start_scratch_dispatch` with `DISPATCH_NATS_DISABLED=1`, since no NATS and no Envoy listener run here; it starts no agent.
 
 4. `loadtest-stack` installs PostgreSQL 18 from PGDG when it is missing, with the pgvector and pg_textsearch 1.5.1 packages that `bazel/postgres/extensions.bzl` pins, checked against their sums, and PGDG's key checked against the sum `.github/docker/browser.Dockerfile` pins.
-   It then runs `stack.sh setup` and `stack.sh start`, makes an empty `dispatch_seed` database in the stack's PostgreSQL, and runs `stack.sh reset`, which starts Dispatch from a copy of that template as each load-test step does.
-   The empty template stands in for `stack.sh seed`, whose writes take tens of minutes and have no bearing on the server's start.
+   It then runs `stack.sh setup` and `stack.sh start`, makes an empty `dispatch_seed` database in the stack's PostgreSQL, migrates it with the stack's own `envoy-dispatch migrate`, and runs `stack.sh reset`, which installs the commit trigger on a copy of that template and starts Dispatch from it, as each load-test step does.
+   The migrated empty template stands in for `stack.sh seed`, whose writes take tens of minutes and have no bearing on the server's start.
 
 5. `list-read` runs `git grep -l -E 'envoy-dispatch|[.]/cmd/dispatch|dispatchd' -- '*.sh' '*.ts' '*.yml' '*.yaml' ':!**/.changes/**'` from the checkout's root, and reads `scripts/e2e/testdata/compose-step-setting/launchers.tsv`: one tab-separated row of each listed file, `path`, `kind` and `detail`.
    A `sets` row prints each line of the file that names the step, a comment's left out; a `via` row prints those lines of the file its detail names, the file that sets the step for that start (a helper, a stack file or a test's helper); a `none` row prints its reason.

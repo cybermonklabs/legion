@@ -224,10 +224,17 @@ stack() {
 }
 stack setup
 stack start
-# reset starts Dispatch on a copy of the seed's template database. An empty template stands in
-# for the seed, whose writes take tens of minutes and have no bearing on the server's start.
-/usr/lib/postgresql/18/bin/psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$(jq -er .ports.postgres "$loadtest_root/stack.json")" \
+# reset starts Dispatch on a copy of the seed's template database, and first installs the commit
+# trigger on that copy, which needs the migrated schema. An empty template that this build's
+# envoy-dispatch migrates stands in for the seed, whose writes take tens of minutes and have no
+# bearing on the server's start.
+loadtest_postgres=$(jq -er .ports.postgres "$loadtest_root/stack.json")
+/usr/lib/postgresql/18/bin/psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$loadtest_postgres" \
   -U postgres -d postgres -c 'create database dispatch_seed' || fail "the stack's Postgres refused the empty seed database"
+env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$work" TMPDIR="$work" \
+  DATABASE_URL="postgres://postgres@127.0.0.1:$loadtest_postgres/dispatch_seed?sslmode=disable" \
+  "$loadtest_root/bin/envoy-dispatch" migrate >"$evidence/logs/loadtest-seed-migrate.log" 2>&1 ||
+  fail "envoy-dispatch migrate on the empty seed database failed; see $evidence/logs/loadtest-seed-migrate.log"
 stack reset "$evidence/logs/loadtest-dispatch.log"
 require_setting_off "http://127.0.0.1:$(jq -er .ports.dispatch "$loadtest_root/stack.json")" loadtest-stack
 stack stop
@@ -251,8 +258,8 @@ for path in "${listed[@]}"; do
   case ${kind[$path]:-} in
     sets | via)
       [ "${kind[$path]}" = sets ] || target=${detail[$path]}
-      lines=$(step_lines "$target")
-      if [ -z "$lines" ]; then
+      setting_lines=$(step_lines "$target")
+      if [ -z "$setting_lines" ]; then
         problems+=("$path starts the server, and $target holds no line that sets $step")
         continue
       fi
@@ -262,7 +269,7 @@ for path in "${listed[@]}"; do
         else
           printf '%s via %s:%s\n' "$path" "$target" "$line"
         fi
-      done <<<"$lines"
+      done <<<"$setting_lines"
       ;;
     none)
       if [ -z "${detail[$path]}" ]; then
