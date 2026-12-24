@@ -24,6 +24,7 @@ import {
   requestBody,
   upstreamUrl,
 } from "./http-relay";
+import { serveOnLoopbacks } from "./loopback-listener";
 
 export interface ProxiedRequest {
   readonly id: string;
@@ -371,93 +372,103 @@ async function receiveRum(request: Request): Promise<Response> {
   }
 }
 
-const listener = Bun.serve<RoundRobinSocket>({
-  hostname: "127.0.0.1",
-  idleTimeout: 0,
-  port: ports.dispatch.port,
-  async fetch(request, server) {
-    const { pathname } = new URL(request.url);
-    if (pathname.includes("/_proxy/")) return answerOwn(request, pathname);
-    if (captureRum && pathname === "/api/v2/rum") return receiveRum(request);
-    const pin = pinOf(request, pathname);
-    if (pin instanceof Response) return pin;
-    const websocket = isWebSocketUpgrade(request);
-    const headers = forwardedHeaders(request.headers, websocket);
-    headers.delete(processPinHeader);
-    const host = request.headers.get("host");
-    if (host !== null) headers.set("host", host);
-    if (websocket) {
-      const target = chooseTarget("websocket", pin);
-      if (target === undefined) return noProcessRunning();
-      const url = upstreamUrl(request, upstreams[target].origin, true);
-      const data: RoundRobinSocket = {
-        headers: Object.fromEntries(headers),
-        path: `${url.pathname}${url.search}`,
-        pending: [],
-        target,
-        url: url.href,
-      };
-      if (handshake === "passthrough") {
-        const answer = await openUpstream(data.url, data.headers).catch((error: unknown) =>
-          unreachable(target, "E2E_UPGRADE_UNANSWERED", `answered no upgrade: ${String(error)}`)
-        );
-        if (answer instanceof Response) return answer;
-        if ("refused" in answer) {
-          const { body, contentType, status } = answer.refused;
-          refusedUpgrades.push({ at: Date.now(), body, path: data.path, status, upstream: target });
-          return new Response(body, {
-            headers: contentType === undefined ? {} : { "Content-Type": contentType },
-            status,
-          });
+function serveOn(hostname: string, port: number) {
+  return Bun.serve<RoundRobinSocket>({
+    hostname,
+    idleTimeout: 0,
+    port,
+    async fetch(request, server) {
+      const { pathname } = new URL(request.url);
+      if (pathname.includes("/_proxy/")) return answerOwn(request, pathname);
+      if (captureRum && pathname === "/api/v2/rum") return receiveRum(request);
+      const pin = pinOf(request, pathname);
+      if (pin instanceof Response) return pin;
+      const websocket = isWebSocketUpgrade(request);
+      const headers = forwardedHeaders(request.headers, websocket);
+      headers.delete(processPinHeader);
+      const host = request.headers.get("host");
+      if (host !== null) headers.set("host", host);
+      if (websocket) {
+        const target = chooseTarget("websocket", pin);
+        if (target === undefined) return noProcessRunning();
+        const url = upstreamUrl(request, upstreams[target].origin, true);
+        const data: RoundRobinSocket = {
+          headers: Object.fromEntries(headers),
+          path: `${url.pathname}${url.search}`,
+          pending: [],
+          target,
+          url: url.href,
+        };
+        if (handshake === "passthrough") {
+          const answer = await openUpstream(data.url, data.headers).catch((error: unknown) =>
+            unreachable(target, "E2E_UPGRADE_UNANSWERED", `answered no upgrade: ${String(error)}`)
+          );
+          if (answer instanceof Response) return answer;
+          if ("refused" in answer) {
+            const { body, contentType, status } = answer.refused;
+            refusedUpgrades.push({
+              at: Date.now(),
+              body,
+              path: data.path,
+              status,
+              upstream: target,
+            });
+            return new Response(body, {
+              headers: contentType === undefined ? {} : { "Content-Type": contentType },
+              status,
+            });
+          }
+          data.opened = answer.opened;
         }
-        data.opened = answer.opened;
+        if (server.upgrade(request, { data })) return undefined;
+        data.opened?.socket.close();
+        return new Response("WebSocket upgrade failed", { status: 400 });
       }
-      if (server.upgrade(request, { data })) return undefined;
-      data.opened?.socket.close();
-      return new Response("WebSocket upgrade failed", { status: 400 });
-    }
-    const body = await requestBody(request);
-    if (!pathname.includes("/_test/")) {
-      const target = chooseTarget("http", pin);
-      if (target === undefined) return noProcessRunning();
-      return forward(request, target, headers, body);
-    }
-    const targets = runningProcesses();
-    if (targets.length === 0) return noProcessRunning();
-    if (targets.length === 1) return forward(request, targets[0], headers, body);
-    const [a, b] = await Promise.all([
-      forward(request, "a", headers, body),
-      forward(request, "b", headers, body),
-    ]);
-    if (a.ok && !b.ok) {
-      await a.body?.cancel();
-      return b;
-    }
-    await b.body?.cancel();
-    return a;
-  },
-  websocket: relayWebSocket<RoundRobinSocket>({
-    closed(ws) {
-      if (ws.data.record) ws.data.record.open = false;
-    },
-    upstreamClosed(ws, code, reason) {
-      if (ws.data.record?.open === true && ws.data.record.closed === undefined) {
-        ws.data.record.closed = { code, reason };
+      const body = await requestBody(request);
+      if (!pathname.includes("/_test/")) {
+        const target = chooseTarget("http", pin);
+        if (target === undefined) return noProcessRunning();
+        return forward(request, target, headers, body);
       }
+      const targets = runningProcesses();
+      if (targets.length === 0) return noProcessRunning();
+      if (targets.length === 1) return forward(request, targets[0], headers, body);
+      const [a, b] = await Promise.all([
+        forward(request, "a", headers, body),
+        forward(request, "b", headers, body),
+      ]);
+      if (a.ok && !b.ok) {
+        await a.body?.cancel();
+        return b;
+      }
+      await b.body?.cancel();
+      return a;
     },
-    opened(ws) {
-      const { path, target } = ws.data;
-      ws.data.record = {
-        id: nextSocketId++,
-        open: true,
-        openedAt: Date.now(),
-        path,
-        upstream: target,
-      };
-      sockets.push(ws.data.record);
-    },
-  }),
-});
+    websocket: relayWebSocket<RoundRobinSocket>({
+      closed(ws) {
+        if (ws.data.record) ws.data.record.open = false;
+      },
+      upstreamClosed(ws, code, reason) {
+        if (ws.data.record?.open === true && ws.data.record.closed === undefined) {
+          ws.data.record.closed = { code, reason };
+        }
+      },
+      opened(ws) {
+        const { path, target } = ws.data;
+        ws.data.record = {
+          id: nextSocketId++,
+          open: true,
+          openedAt: Date.now(),
+          path,
+          upstream: target,
+        };
+        sockets.push(ws.data.record);
+      },
+    }),
+  });
+}
+
+const listener = serveOnLoopbacks("round-robin proxy", ports.dispatch, serveOn).v4;
 
 console.log(
   `round-robin proxy on ${listener.url.origin} for ${upstreams.a.name} at ${upstreams.a.origin} ` +

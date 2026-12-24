@@ -301,6 +301,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       writeProbeSpec(specFiles);
       writeProbeSpec(unservedFiles);
       writeFileSync(
