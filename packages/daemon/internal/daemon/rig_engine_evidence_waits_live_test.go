@@ -174,10 +174,11 @@ func testPublishedEvidenceWaits(t *testing.T, testFirst bool) {
 				if err := json.Unmarshal(wire, &answer); err != nil || answer.Answer != "committed" {
 					t.Fatalf("record acceptance: %s (%v)", wire, err)
 				}
-				if err := json.Unmarshal(answer.Result, &receipt); err != nil || receipt.EvidenceID == "" || receipt.Standing != "holds" {
+				if err := json.Unmarshal(answer.Result, &receipt); err != nil ||
+					receipt.EvidenceID == nil || *receipt.EvidenceID == "" || receipt.Standing != "holds" {
 					t.Fatalf("read acceptance receipt: %s (%v)", answer.Result, err)
 				}
-				id, state = receipt.EvidenceID, "unread"
+				id, state = *receipt.EvidenceID, "unread"
 				receive(id, "holds")
 				produce = func() {
 					exec(`update pull_request_heads set state='closed',event_at=clock_timestamp() where repo=$1 and number=$2`, repo, tc.number)
