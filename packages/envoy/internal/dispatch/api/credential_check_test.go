@@ -1699,9 +1699,9 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 // expires while that read waits is refused before any 101. B's store reads its clock at at, the
 // token is minted to live 4 s past it and dials B's document socket while the read waits
 // (holdViewerGate); the first check is armed one check after the open, the token's expiry moves to
-// at, and B's clock moves a check at a time to the end of B's entry for the token, whose check
-// refuses it. The upgrade is then refused 401 TOKEN_EXPIRED, what a request with the token is
-// answered, while the read still waits.
+// at, and B's clock moves a check at a time to the end of B's entry for the token, which its 4 s of
+// life end, and whose check refuses it. The upgrade is then refused 401 TOKEN_EXPIRED, what a request
+// with the token is answered, while the read still waits.
 //
 // Control: the document socket's checks starting once its admission is recorded
 // (seenDocumentSocket), after the gate's reads, arm no check while the read waits, and the row gives
@@ -1722,7 +1722,7 @@ func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWai
 	})
 	awaitArmedAt(t, pair.b.clock, "the document upgrade's first check while its viewer read waits", opened.Add(check))
 	setTokenExpiry(t, pair.database, tokenKinds[0], id, at)
-	next := opened.Add(identity.IdentityCacheTTL)
+	next := opened.Add(life)
 	socketChecksResolve(t, pair.b.served, pair.b.clock, pair.b.reads, opened.Add(check), next, check, nil, "the expiring token's document upgrade")
 	pair.b.clock.Set(next)
 	testwait.Receive(t, "the document upgrade's answer while its viewer read waits on the lock", upgrade.answered)
