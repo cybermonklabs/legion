@@ -59,6 +59,10 @@ import (
 // TestEveryOutboxKindIsInExactlyOneLane does, and fails a kind its tables name neither as a role
 // publisher nor as not one with the reason: a kind added later fails here until someone decides
 // which it is.
+//
+// Each flow's answers run in a top-level test of their own, named in flowTests, so that
+// daemon_test's shards share them out: together they take longer than one shard's deadline. This
+// test fails a flow of roleFlows that flowTests does not name.
 func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testing.T) {
 	t.Parallel()
 	flows := roleFlows()
@@ -99,18 +103,14 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 	}
 
 	for _, flow := range flows {
-		t.Run(flow.name, func(t *testing.T) {
-			t.Parallel()
-			for _, answer := range roleAnswers {
-				if answer.keptOnly && !flow.keeps {
-					continue
-				}
-				t.Run(answer.name, func(t *testing.T) {
-					t.Parallel()
-					runRoleAnswer(t, flow, answer)
-				})
-			}
-		})
+		if flowTests[flow.name] == "" {
+			t.Errorf("roleFlows names %s, which flowTests names no test for: add a test that calls runFlowAnswers(t, %q)", flow.name, flow.name)
+		}
+	}
+	for name := range flowTests {
+		if !slices.ContainsFunc(flows, func(flow roleFlow) bool { return flow.name == name }) {
+			t.Errorf("flowTests names %s, which roleFlows does not", name)
+		}
 	}
 	t.Run("broker_mode_401_broker_token_not_active", func(t *testing.T) {
 		t.Parallel()
@@ -156,6 +156,67 @@ func TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer(t *testin
 		t.Parallel()
 		runTerminalRefusalCommitsOnce(t, flows)
 	})
+}
+
+var flowTests = map[string]string{
+	"notice":                "TestANoticeEndsOnEachFinalAnswer",
+	"role_message":          "TestARoleMessageEndsOnEachFinalAnswer",
+	"role_message_conflict": "TestAConflictRoleMessageEndsOnEachFinalAnswer",
+	"phase_ended":           "TestAPhaseEndedMessageEndsOnEachFinalAnswer",
+	"hook_prompt":           "TestAHookPromptEndsOnEachFinalAnswer",
+	"cap_prompt":            "TestACapPromptEndsOnEachFinalAnswer",
+	"update_ask":            "TestAnUpdateAskEndsOnEachFinalAnswer",
+	"controller_notice":     "TestAControllerNoticeEndsOnEachFinalAnswer",
+	"merge_queue_removal":   "TestAMergeQueueRemovalEndsOnEachFinalAnswer",
+	"merge_forward":         "TestAMergeForwardMessageEndsOnEachFinalAnswer",
+}
+
+func TestANoticeEndsOnEachFinalAnswer(t *testing.T) { runFlowAnswers(t, "notice") }
+
+func TestARoleMessageEndsOnEachFinalAnswer(t *testing.T) { runFlowAnswers(t, "role_message") }
+
+func TestAConflictRoleMessageEndsOnEachFinalAnswer(t *testing.T) {
+	runFlowAnswers(t, "role_message_conflict")
+}
+
+func TestAPhaseEndedMessageEndsOnEachFinalAnswer(t *testing.T) { runFlowAnswers(t, "phase_ended") }
+
+func TestAHookPromptEndsOnEachFinalAnswer(t *testing.T) { runFlowAnswers(t, "hook_prompt") }
+
+func TestACapPromptEndsOnEachFinalAnswer(t *testing.T) { runFlowAnswers(t, "cap_prompt") }
+
+func TestAnUpdateAskEndsOnEachFinalAnswer(t *testing.T) { runFlowAnswers(t, "update_ask") }
+
+func TestAControllerNoticeEndsOnEachFinalAnswer(t *testing.T) {
+	runFlowAnswers(t, "controller_notice")
+}
+
+func TestAMergeQueueRemovalEndsOnEachFinalAnswer(t *testing.T) {
+	runFlowAnswers(t, "merge_queue_removal")
+}
+
+func TestAMergeForwardMessageEndsOnEachFinalAnswer(t *testing.T) {
+	runFlowAnswers(t, "merge_forward")
+}
+
+func runFlowAnswers(t *testing.T, name string) {
+	t.Helper()
+	t.Parallel()
+	flows := roleFlows()
+	at := slices.IndexFunc(flows, func(flow roleFlow) bool { return flow.name == name })
+	if at < 0 {
+		t.Fatalf("roleFlows names no flow %q", name)
+	}
+	flow := flows[at]
+	for _, answer := range roleAnswers {
+		if answer.keptOnly && !flow.keeps {
+			continue
+		}
+		t.Run(answer.name, func(t *testing.T) {
+			t.Parallel()
+			runRoleAnswer(t, flow, answer)
+		})
+	}
 }
 
 const conflictConfirmPublishesNothing = "reads a conflicting head again on GitHub and applies the answer as a fact (conflictConfirm); it publishes nothing. " +

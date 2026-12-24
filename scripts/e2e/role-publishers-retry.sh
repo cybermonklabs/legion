@@ -421,6 +421,13 @@ go_companion() {
   [ "$status" = 0 ] && go_tests_passed "$log" "$name" || failed=1
 }
 go_companion internal/daemon TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer "$evidence/outbox-answers-floors.log"
+for flow_test in TestANoticeEndsOnEachFinalAnswer TestARoleMessageEndsOnEachFinalAnswer \
+  TestAConflictRoleMessageEndsOnEachFinalAnswer TestAPhaseEndedMessageEndsOnEachFinalAnswer \
+  TestAHookPromptEndsOnEachFinalAnswer TestACapPromptEndsOnEachFinalAnswer TestAnUpdateAskEndsOnEachFinalAnswer \
+  TestAControllerNoticeEndsOnEachFinalAnswer TestAMergeQueueRemovalEndsOnEachFinalAnswer \
+  TestAMergeForwardMessageEndsOnEachFinalAnswer; do
+  go_companion internal/daemon "$flow_test" "$evidence/outbox-answers-$flow_test.log"
+done
 go_companion internal/daemon TestAReadyArchitectReleasesOnlyItsOwnNotices "$evidence/outbox-ready.log"
 go_companion internal/daemon TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions "$evidence/outbox-rehold.log"
 go_companion internal/daemon TestANoticeItsArchitectsSessionDidNotConfirmIsQueuedAgainOnTheReholdSchedule "$evidence/outbox-successful-rehold.log"
