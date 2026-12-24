@@ -81,7 +81,7 @@ func prepareStartup(build buildOptions) *startupState {
 	}
 
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	ctx, cancel := context.WithCancel(signals)
+	ctx, cancelCtx := context.WithCancel(signals)
 	state := &startupState{
 		env:                  env,
 		boot:                 boot,
@@ -96,14 +96,17 @@ func prepareStartup(build buildOptions) *startupState {
 		holdLines:            build.holdLines,
 		serveFailure:         build.serveFailure,
 		ctx:                  ctx,
-		cancel:               cancel,
 		intakeLimits:         build.limits,
 		githubRateFirstAfter: build.githubRateFirstAfter,
 		met:                  metrics.New(),
 	}
 	state.lines.Watch(signals, state.killAfter)
-	// A signal ends ctx too, and Begin then keeps the window the signal's kill opened (killAfter).
-	context.AfterFunc(ctx, state.lines.Begin)
+	// Begin comes before ctx ends, so a signal that lands after a failure's cancel finds the window
+	// the failure opened rather than taking it as the stop's first cause.
+	state.cancel = func() {
+		state.lines.Begin()
+		cancelCtx()
+	}
 	return state
 }
 

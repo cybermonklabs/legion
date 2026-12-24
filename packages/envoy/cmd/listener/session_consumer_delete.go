@@ -286,10 +286,11 @@ func endedByLapse(sessionID string, absent bool) {
 	}
 }
 
-// finishedDeletes decides each delete of a session's consumer that one of the session consumers'
-// calls finished (bus.SessionConsumers.SetDeleteFinished, which startConsumerNaming sets to
-// finished): a goroutine of its own reads the session's key from the bucket's leader under ctx,
-// and writes the lapsed line where that read finds no message at all.
+// finishedDeletes decides each delete of a session's consumer that a call of a session consumer
+// handle on either of the listener's clients finished (bus.Client.SetDeleteFinished, which
+// startConsumerNaming sets to finished on both): a goroutine of its own reads the session's key
+// from the bucket's leader under ctx, and writes the lapsed line where that read finds no message
+// at all.
 type finishedDeletes struct {
 	ctx        context.Context
 	delivery   *sessionDelivery

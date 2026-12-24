@@ -24,7 +24,6 @@ type freshSessions struct {
 	names        *consumernames.Names
 	store        *consumernames.KVStore
 	observe      atomic.Pointer[func(consumernames.Operation, consumernames.Outcome)]
-	finished     atomic.Pointer[func(sessionID string)]
 	storeRefusal atomic.Pointer[error]
 	key          atomic.Pointer[keyRefusal]
 }
@@ -125,27 +124,32 @@ func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, co
 	}
 }
 
-// SetDeleteFinished sets the hook told of each session whose current consumer one of s's calls
-// deleted by finishing a delete an earlier call left open, a delete the server accepted
-// (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info, UpdateFilter,
-// RestartAtFloor, RestartAtFloorDroppingRequests, KeepListed and CleanRetired, each once the
-// selection step that finished it has returned, whatever the call answers after it. Delete is
-// not among them: its answer carries that delete as its own (SessionConsumerDelete.Deleted).
-// finished runs on the caller's goroutine, which can hold the caller's locks, so it must return
-// at once. A delete finished before the hook is set is told to none, so a caller sets it before
-// its first call of s, as it sets ObserveNames. It does nothing in the fixed mode, which keeps no
-// record.
+// SetDeleteFinished sets the hook told of each session whose current consumer a call of one of c's
+// session consumer handles deleted by finishing a delete an earlier call left open, a delete the
+// server accepted (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info,
+// UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, KeepListed and CleanRetired, each
+// once the selection step that finished it has returned, whatever the call answers after it, and
+// SessionReadFloor, whose Info is made on a handle of c's own. Delete is not among them: its answer
+// carries that delete as its own (SessionConsumerDelete.Deleted). Every handle on c tells this one
+// hook, so no handle the client makes for itself finishes a delete that no hook decides. finished
+// runs on the caller's goroutine, which can hold the caller's locks, so it must return at once. A
+// delete finished before the hook is set is told to none, so a caller sets it before its first
+// call on c, as it sets ObserveNames. Nothing calls it in the fixed mode, which keeps no record.
+func (c *Client) SetDeleteFinished(finished func(sessionID string)) {
+	c.deleteFinished.Store(&finished)
+}
+
+// SetDeleteFinished sets the hook of s's client (Client.SetDeleteFinished), which every handle on
+// that client tells.
 func (s *SessionConsumers) SetDeleteFinished(finished func(sessionID string)) {
-	if s.fresh != nil {
-		s.fresh.finished.Store(&finished)
-	}
+	s.client.SetDeleteFinished(finished)
 }
 
 func (s *SessionConsumers) deleteFinished(sessionID string, deleted *consumernames.Deletion) {
 	if deleted == nil {
 		return
 	}
-	if finished := s.fresh.finished.Load(); finished != nil {
+	if finished := s.client.deleteFinished.Load(); finished != nil {
 		(*finished)(sessionID)
 	}
 }

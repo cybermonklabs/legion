@@ -31,7 +31,7 @@ func freshSweepRig(t *testing.T, uri string) *sweepRig {
 }
 
 // watchFinishedDeletes decides the deletes the calls of m's session consumers finish, under ctx,
-// hooked as startConsumerNaming hooks it.
+// hooked on them as startConsumerNaming hooks them.
 func watchFinishedDeletes(ctx context.Context, m *sessionDelivery, d *listenerDeps) *finishedDeletes {
 	finished := newFinishedDeletes(ctx, m, d.sessions)
 	m.consumers.SetDeleteFinished(finished.finished)
@@ -380,4 +380,41 @@ func TestAListenerDecidesTheDeletesItsCallsFinishFromItsConsumerNamingsStart(t *
 		t.Fatalf("UNKNOWN: after the info read the stream still holds %s", current)
 	}
 	lines.RequireSessionEnds(t, lapsing, "once the info read finished the delete", lapsedOnce)
+}
+
+// A read of a session consumer's floor on the listener's own client (bus.Client.SessionReadFloor,
+// as a held copy's decision, a takeover's start and an agent message with no record make it) whose
+// selection step finishes the delete a lapsed session's sweep left open writes the session's one
+// lapsed line: the start of the consumer naming hooks that client as well as the session
+// consumers' (startConsumerNaming). The same read again writes none, and neither does the retry by
+// name of the failed delete, which finds the consumer gone.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAFloorReadThatFinishesALapsedSessionsDeleteWritesOneLapsedLine(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "finished-deletes", time.Hour)
+	uri, admin := selectionHub(t)
+	rig := freshSweepRig(t, uri)
+	ctx := testwait.Context(t)
+	finished := newFinishedDeletes(ctx, rig.deps.consumers, rig.deps.sessions)
+	t.Cleanup(finished.running.Wait)
+	converted := func(err error) { t.Errorf("the fresh naming mode stopped the listener: %v", err) }
+	if err := startConsumerNaming(false, rig.deps.consumers.consumers, finished, rig.deps.client, metrics.New(), rig.harness.config.logger, converted); err != nil {
+		t.Fatalf("start the consumer naming: %v", err)
+	}
+	const lapsing = "ses_finished_by_floor_read"
+	current := openLapsedDelete(t, rig, admin, lapsing)
+	read := func() error {
+		_, _, err := rig.deps.client.SessionReadFloor(ctx, lapsing)
+		return err
+	}
+	err := read()
+	finished.running.Wait()
+	if slices.Contains(consumersOf(t, admin, lapsing), current) {
+		t.Fatalf("UNKNOWN: after the floor read, which answered %v, the stream still holds %s", err, current)
+	}
+	lines.RequireSessionEnds(t, lapsing, fmt.Sprintf("once the floor read, which answered %v, finished the delete", err), lapsedOnce)
+	err = read()
+	rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+	finished.running.Wait()
+	lines.RequireSessionEnds(t, lapsing, fmt.Sprintf("after the floor read again, which answered %v, and the retry by name", err), lapsedOnce)
 }

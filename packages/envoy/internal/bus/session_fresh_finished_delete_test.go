@@ -72,7 +72,8 @@ type freshCall struct {
 }
 
 // finishingFreshCalls is every call of the session consumers but Delete whose selection step
-// settles the session's record, and so finishes a delete an earlier call left open.
+// settles the session's record, and so finishes a delete an earlier call left open, and the
+// client's SessionReadFloor, whose Info is made on a handle of the client's own.
 var finishingFreshCalls = []freshCall{
 	{"Info", func(ctx context.Context, consumers *SessionConsumers, session string, _ []string, _ *jetstream.ConsumerInfo) error {
 		_, err := consumers.Info(ctx, session)
@@ -109,14 +110,19 @@ var finishingFreshCalls = []freshCall{
 		_, err := consumers.CleanRetired(ctx, session)
 		return err
 	}},
+	{"Client.SessionReadFloor", func(ctx context.Context, consumers *SessionConsumers, session string, _ []string, _ *jetstream.ConsumerInfo) error {
+		_, _, err := consumers.client.SessionReadFloor(ctx, session)
+		return err
+	}},
 }
 
 // Every fresh call but Delete whose selection step finishes a delete an earlier call left open, a
 // delete the server accepted, tells the hook SetDeleteFinished set of the session once, whatever it
 // answers after: Info and UpdateFilter, which then find no current, each restart, which finds none
-// either, KeepListed, which keeps nothing, each create, which makes a fresh current, and
-// CleanRetired. The same call again finishes nothing and tells nothing. Delete answers that delete
-// as its own and tells the hook nothing, so the listener decides it once, from its own answer.
+// either, KeepListed, which keeps nothing, each create, which makes a fresh current, CleanRetired,
+// and the client's SessionReadFloor, whose handle the hook reaches through the client. The same
+// call again finishes nothing and tells nothing. Delete answers that delete as its own and tells the
+// hook nothing, so the listener decides it once, from its own answer.
 func TestEveryFreshCallButDeleteTellsOfTheDeleteItsSelectionFinished(t *testing.T) {
 	t.Parallel()
 	const session = "ses_fresh_finished"
