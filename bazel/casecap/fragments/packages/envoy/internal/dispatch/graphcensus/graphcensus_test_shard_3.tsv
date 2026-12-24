@@ -1,0 +1,14 @@
+["TestABacklogOfRowsNoPassCanWriteTakesNoOwnerLock"]	300
+["TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart"]	300
+["TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration"]	300
+["TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue"]	300
+["TestTheAskCopyCensusCountsCopiesBeforeTheWaitingTypeMigration"]	300
+["TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode"]	300
+["TestTheBackfillHoldsTheOwnerRowWhileItWaitsForTheOwedRow"]	300
+["TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples"]	300
+["TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone"]	300
+["TestThePointerGuardRefusesAPairWhoseBlockNodeIsGone"]	300
+["TestTheProjectCensusNamesALiveNodeWhoseRowIsGone"]	300
+["TestTheScopeFillStatesTheProjectAsATupleNotOnlyTheColumn"]	300
+["TestTheStoreCensusRefusesAKindThatCheckedNoRow"]	300
+["TestTwoSizingRunsOverAnUnchangedDatabaseAgree"]	300
