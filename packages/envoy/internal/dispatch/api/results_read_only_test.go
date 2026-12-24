@@ -397,7 +397,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		issue := pair.issue(t, "ROM", parityBeforeMergeCheck)
 		pair.record(t, issue, "k1", headCommit)
 		pair.github.answersPulls(func(string) string {
-			return "[" + parityOpenPullTitled(61, headCommit, issue+" the work") + "," +
+			return "[" + parityOpenPullMentioning(61, headCommit, issue) + "," +
 				parityOpenPullTitled(62, newHeadCommit, "Tidy the build") + "]"
 		})
 		pair.github.limitsCommitsOf(62)
@@ -544,9 +544,9 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair, issue := pushed(t)
 		pair.github.answersPulls(func(sha string) string {
 			if sha == behindHeadCommit {
-				return parityOpenPull(61, headCommit, issue)
+				return "[" + parityOpenPullMentioning(61, headCommit, issue) + "]"
 			}
-			return "[" + parityOpenPullTitled(61, newHeadCommit, issue+" moved") + "," +
+			return "[" + parityOpenPullMentioning(61, newHeadCommit, issue) + "," +
 				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
 		})
 		read := pair.read(t, issue, "the read that discards an attributed fetch")
@@ -568,7 +568,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		serial.clock.set(pair.clock.now())
 		serialIssue := serial.issue(t, "ROB", siblingChecks)
 		serial.record(t, serialIssue, "k1", behindHeadCommit)
-		serial.github.answersPulls(func(string) string { return parityOpenPull(61, headCommit, serialIssue) })
+		serial.github.answersPulls(func(string) string { return "[" + parityOpenPullMentioning(61, headCommit, serialIssue) + "]" })
 		serial.writersRead(t, serialIssue, "the one-fetch serial state")
 		serial.record(t, serialIssue, "k3", headCommit)
 		settleAndQuiesce(t, serial.writer.rig, serial.writer.documentClock)
@@ -1214,15 +1214,25 @@ func parityOpenPull(number int, head, issueKey string) string {
 	return "[" + parityOpenPullTitled(number, head, issueKey+" the work") + "]"
 }
 
+const parityPullUpdatedAt = "2026-11-05T07:15:08Z"
+
+func parityOpenPullMentioning(number int, head, issueKey string) string {
+	return parityOpenPullText(number, head, "Tidy the build", "Follows "+issueKey+".", parityPullUpdatedAt)
+}
+
 func parityOpenPullTitled(number int, head, title string) string {
-	return parityOpenPullUpdated(number, head, title, "2026-11-05T07:15:08Z")
+	return parityOpenPullUpdated(number, head, title, parityPullUpdatedAt)
 }
 
 func parityOpenPullUpdated(number int, head, title, updatedAt string) string {
-	return fmt.Sprintf(`{"number":%d,"title":%q,"body":"","html_url":"https://github.com/%s/pull/%d",
+	return parityOpenPullText(number, head, title, "", updatedAt)
+}
+
+func parityOpenPullText(number int, head, title, body, updatedAt string) string {
+	return fmt.Sprintf(`{"number":%d,"title":%q,"body":%q,"html_url":"https://github.com/%s/pull/%d",
 		"state":"open","merged":false,"updated_at":%q,
 		"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}`,
-		number, title, parityRepo, number, updatedAt, head, parityRepo)
+		number, title, body, parityRepo, number, updatedAt, head, parityRepo)
 }
 
 func parityLinkedPull(number int, head, base, mergeCommit string) string {

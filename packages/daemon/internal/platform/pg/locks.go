@@ -35,6 +35,8 @@ const (
 	unlockClaimIndexBuild     = `select pg_advisory_unlock(4849322681856246872)`
 )
 
+const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext($1::text))`
+
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	sql, err := takeSQL(key)
 	if err != nil {

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -83,7 +84,7 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 	if report.Project == "" {
 		report.Project = cfg.Project
 	}
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := openMergeHistoryStore(ctx, cfg.PostgresDSN, cfg.Project)
 	if err != nil {
 		return fail("connect", err)
 	}
@@ -122,6 +123,10 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 		return 1
 	}
 	return 0
+}
+
+func openMergeHistoryStore(ctx context.Context, dsn, project string) (*store.Store, error) {
+	return store.OpenGated(ctx, dsn, pg.Gate{Project: project}, nil)
 }
 
 func readMergeCandidates(ctx context.Context, cfg config.Config, project string, repos []string, pool *store.Pool, rows []record.MergeHistoryRow, flags mergeCandidateFlags) (mergeCandidateReport, error) {
