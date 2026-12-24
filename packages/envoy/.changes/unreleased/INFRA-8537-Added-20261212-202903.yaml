@@ -13,7 +13,10 @@ body: |-
   bytes is cut as the letter's other fields are. Dispatch's expiry notice (`bus.KeptCopyExpiry`) takes an optional
   `final_reason` (`expired`, `lost` or `recipient_refused`, an open string), which the listener
   writes only when its walk takes over another writer's claim of a loss or a refusal; the walk then
-  ends the copy for that reason and keeps the claim's `_unconfirmed` qualifier. The expiry notice,
+  ends the copy for that reason and keeps the claim's `_unconfirmed` qualifier. Where the bus refuses
+  that end unsent, the walk gives the claim up and keeps it in the drain cursor's `released` beside
+  `dead_letter`, so the next walk ends the copy for that reason too, and Dispatch's handover forwards
+  no copy the cursor ends for a loss or a refusal. The expiry notice,
   the envelope and the role-lane exception's body, now one declaration,
   `listenerwire.RoleLaneException`, that the daemon reads too, take an optional open-string
   `read_state`, which says that Envoy cannot tell whether the message was read and changes no
