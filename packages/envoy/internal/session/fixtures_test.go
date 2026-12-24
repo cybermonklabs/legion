@@ -48,7 +48,6 @@ func givenUpWallOptions(t testing.TB) []bus.ConnectOption {
 	wait := untilGiveUp(t)
 	return []bus.ConnectOption{
 		bus.WithRequestWait(wait),
-		bus.WithBucketReadTimeout(wait),
 		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
 	}
 }
