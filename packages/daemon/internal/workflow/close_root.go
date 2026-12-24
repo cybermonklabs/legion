@@ -69,7 +69,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	started, when := merged || !closableAtPhase(root.Phase), intake.ClosedBeforeFirstPhase
 	var unread *intake.Refusal
 	if !merged && root.Phase == phase.Held {
-		if started, unread, err = e.heldWorkRan(ctx, tx, root, fact.Held); err != nil {
+		if started, unread, err = e.heldWorkRan(ctx, tx, root, fact.Branches); err != nil {
 			return nil, "", err
 		}
 		when = intake.ClosedBeforeWorkRan
@@ -81,8 +81,8 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 		}
 	}
 	if fact.Carrier != "" {
-		if refusal := carrierRefusal(root, fact.Carrier, shown); refusal != nil {
-			return refusal, "", nil
+		if refusal, err := e.carrierRefusal(ctx, tx, root, fact.Carrier, shown); err != nil || refusal != nil {
+			return refusal, "", err
 		}
 	}
 	members, err := e.treeMembers(ctx, tx, root)
@@ -141,8 +141,8 @@ func (e *Engine) startedCloseRefusal(ctx context.Context, tx pgx.Tx, root record
 	if err != nil {
 		return nil, "", err
 	}
-	if open := openPullRequests(sets, fact.Held); open != "" {
-		return blocked(open+", which the close would leave behind",
+	if open := recordedOpenPullRequests(sets); len(open) > 0 {
+		return blocked("pull request "+strings.Join(open, ", ")+" is open, which the close would leave behind",
 			"Close it with your own App (gh pr close) unless its work should merge, then close again.")
 	}
 	if shown == nil {
@@ -164,23 +164,67 @@ func (e *Engine) startedCloseRefusal(ctx context.Context, tx pgx.Tx, root record
 		return blocked(fmt.Sprintf("its defect %s is open", strings.Join(ids, ", ")),
 			"Withdraw each one you judge moot with its reason (withdraw_defect), then close again; a person's request ends only by that person's done.")
 	}
+	when := intake.ClosedWithNoPullRequest
 	switch {
 	case merged:
-		return nil, intake.ClosedAfterMerge, nil
+		when = intake.ClosedAfterMerge
 	case fact.Carrier != "":
-		return nil, intake.ClosedAfterWorkStarted, nil
-	}
-	var opened []string
-	for _, key := range slices.Sorted(maps.Keys(sets)) {
-		for _, pr := range sets[key] {
-			opened = append(opened, fmt.Sprintf("%s#%d", pr.Repo, pr.Number))
+		when = intake.ClosedAfterWorkStarted
+		dependents, err := e.store.OpenDependents(ctx, tx, root.Project, root.Key)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(dependents) > 0 {
+			return blocked(fmt.Sprintf("%s is blocked_by it, and its done would start them before %s merges the work", strings.Join(dependents, ", "), fact.Carrier),
+				fmt.Sprintf("Move each onto the carrier first: dispatch issue blocker add --issue <dependent> --blocked-by %s, then dispatch issue blocker remove --issue <dependent> --blocked-by %s; then close again.",
+					fact.Carrier, root.Key))
+		}
+	default:
+		var opened []string
+		for _, key := range slices.Sorted(maps.Keys(sets)) {
+			for _, pr := range sets[key] {
+				opened = append(opened, fmt.Sprintf("%s#%d", pr.Repo, pr.Number))
+			}
+		}
+		if len(opened) > 0 {
+			return blocked(fmt.Sprintf("pull request %s of its tree was opened while none of its work merged, and the close names no carrier", strings.Join(opened, ", ")),
+				"Name the issue that carries its work as the carrier, or ask a person, whose done closes it.")
 		}
 	}
-	if len(opened) == 0 {
-		return nil, intake.ClosedWithNoPullRequest, nil
+	plan, err := e.store.Plan(ctx, tx, root.Key, root.Generation)
+	if err != nil {
+		return nil, "", err
 	}
-	return blocked(fmt.Sprintf("pull request %s of its tree was opened while none of its work merged, and the close names no carrier", strings.Join(opened, ", ")),
-		"Name the issue that carries its work as the carrier, or ask a person, whose done closes it.")
+	branches := record.IssueBranches(root.Key, plan)
+	read := branchesShown(fact.Branches)
+	for _, branch := range branches {
+		if _, ok := read[branch]; !ok {
+			return branchesUnread(root, branch, branches), "", nil
+		}
+	}
+	var open, unmerged []string
+	for _, branch := range branches {
+		got := read[branch]
+		if len(got.OpenPullRequests) > 0 {
+			numbers := make([]string, len(got.OpenPullRequests))
+			for i, number := range got.OpenPullRequests {
+				numbers[i] = fmt.Sprintf("#%d", number)
+			}
+			open = append(open, fmt.Sprintf("pull request %s is open on %s", strings.Join(numbers, ", "), branch))
+		}
+		if got.Unmerged() {
+			unmerged = append(unmerged, got.Words())
+		}
+	}
+	if len(open) > 0 {
+		return blocked(strings.Join(open, ", and ")+", which the close would leave behind",
+			"Close it with your own App (gh pr close) unless its work should merge, then close again.")
+	}
+	if len(unmerged) > 0 && fact.Carrier == "" {
+		return blocked(strings.Join(unmerged, ", and ")+", and nobody carries that work",
+			"Name the issue that carries it as the carrier, or merge it, then close again.")
+	}
+	return nil, when, nil
 }
 
 func (e *Engine) dispatchCopies(ctx context.Context, tx pgx.Tx, keys ...string) (map[string]record.DispatchIssueRow, error) {
@@ -195,22 +239,37 @@ func (e *Engine) dispatchCopies(ctx context.Context, tx pgx.Tx, keys ...string) 
 	return shown, nil
 }
 
-func carrierRefusal(root record.Issue, carrier string, shown map[string]record.DispatchIssueRow) *intake.Refusal {
+func (e *Engine) carrierRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, carrier string, shown map[string]record.DispatchIssueRow) (*intake.Refusal, error) {
 	invalid := func(format string, args ...any) *intake.Refusal {
 		return refused("CLOSE_CARRIER_INVALID", fmt.Sprintf(format, args...)+"; close_root changed nothing").Refusal
 	}
-	switch row, copied := shown[carrier]; {
+	row, copied := shown[carrier]
+	switch {
 	case carrier == root.Key:
-		return invalid("%s cannot carry its own work: name the issue that carries it", root.Key)
+		return invalid("%s cannot carry its own work: name the issue that carries it", root.Key), nil
 	case !claim.KeyOfProject(root.Project, carrier):
-		return invalid("the carrier %s is not an issue of project %s, the project of %s: name an issue of %s that carries its work", carrier, root.Project, root.Key, root.Project)
+		return invalid("the carrier %s is not an issue of project %s, the project of %s: name an issue of %s that carries its work", carrier, root.Project, root.Key, root.Project), nil
 	case !copied:
 		return invalid("the daemon holds no Dispatch copy of the carrier %s: name an issue of project %s that carries the work of %s, or close again once the daemon has read %s",
-			carrier, root.Project, root.Key, carrier)
+			carrier, root.Project, root.Key, carrier), nil
 	case row.Status == "icebox":
-		return invalid("the carrier %s is in icebox, so it carries no work: name an issue that is open or done", carrier)
+		return invalid("the carrier %s is in icebox, so it carries no work: name an issue that is open or done", carrier), nil
 	}
-	return nil
+	recorded, err := e.store.Issue(ctx, tx, carrier)
+	if err != nil {
+		return nil, err
+	}
+	if row.Status != record.DoneStatus && (recorded == nil || recorded.Status != record.DoneStatus) {
+		return nil, nil
+	}
+	if row.Merge != nil && len(row.Merge.Merges) > 0 || recorded != nil && recorded.Merge.Merged() {
+		return nil, nil
+	}
+	pr, err := e.store.MergePullRequestRow(ctx, tx, carrier)
+	if err != nil || record.IssueMerged(pr) {
+		return nil, err
+	}
+	return invalid("the carrier %s is done, and the daemon records no merge of its own, so it carries no work: name an open issue, or a done one whose own merge holds the work", carrier), nil
 }
 
 func treeKeys(root record.Issue, members []record.Issue) []string {
@@ -223,7 +282,7 @@ func treeKeys(root record.Issue, members []record.Issue) []string {
 	return keys
 }
 
-func openPullRequests(sets map[string][]record.PullRequest, held *intake.HeldRead) string {
+func recordedOpenPullRequests(sets map[string][]record.PullRequest) []string {
 	var open []string
 	for _, key := range slices.Sorted(maps.Keys(sets)) {
 		for _, pr := range sets[key] {
@@ -232,23 +291,22 @@ func openPullRequests(sets map[string][]record.PullRequest, held *intake.HeldRea
 			}
 		}
 	}
-	var phrases []string
-	if len(open) > 0 {
-		phrases = append(phrases, "pull request "+strings.Join(open, ", ")+" is open")
-	}
-	if held != nil {
-		for _, branch := range held.Branches {
-			if len(branch.OpenPullRequests) == 0 {
-				continue
-			}
-			numbers := make([]string, len(branch.OpenPullRequests))
-			for i, number := range branch.OpenPullRequests {
-				numbers[i] = fmt.Sprintf("#%d", number)
-			}
-			phrases = append(phrases, fmt.Sprintf("pull request %s is open on %s", strings.Join(numbers, ", "), branch.Branch))
+	return open
+}
+
+func branchesShown(read *intake.BranchesRead) map[string]intake.BranchRead {
+	shown := map[string]intake.BranchRead{}
+	if read != nil {
+		for _, branch := range read.Branches {
+			shown[branch.Branch] = branch
 		}
 	}
-	return strings.Join(phrases, ", and ")
+	return shown
+}
+
+func branchesUnread(root record.Issue, branch string, branches []string) *intake.Refusal {
+	return refused(intake.CloseBranchesUnread, fmt.Sprintf("the close of %s read nothing of its branch %s on GitHub, which its plan names now (its branches: %s): "+
+		"it started or came to be held, or its plan gained the branch, after the read. Nothing changed; close again", root.Key, branch, strings.Join(branches, ", "))).Refusal
 }
 
 func (e *Engine) endCloseWait(ctx context.Context, tx pgx.Tx, root *record.Issue) error {
@@ -273,7 +331,7 @@ func closableAtPhase(p phase.Phase) bool {
 	return p == phase.Admitted || p == phase.AwaitingPerson
 }
 
-func (e *Engine) heldWorkRan(ctx context.Context, tx pgx.Tx, root record.Issue, held *intake.HeldRead) (bool, *intake.Refusal, error) {
+func (e *Engine) heldWorkRan(ctx context.Context, tx pgx.Tx, root record.Issue, held *intake.BranchesRead) (bool, *intake.Refusal, error) {
 	project, err := claim.ProjectToken(root.Project)
 	if err != nil {
 		return false, nil, err
@@ -297,17 +355,11 @@ func (e *Engine) heldWorkRan(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return false, nil, err
 	}
 	branches := record.IssueBranches(root.Key, plan)
-	read := map[string]intake.BranchRead{}
-	if held != nil {
-		for _, branch := range held.Branches {
-			read[branch.Branch] = branch
-		}
-	}
+	read := branchesShown(held)
 	for _, branch := range branches {
 		shown, ok := read[branch]
 		if !ok {
-			return false, refused(intake.CloseBranchesUnread, fmt.Sprintf("the close of %s read nothing of its branch %s on GitHub, which its plan names now (its branches: %s): "+
-				"it came to be held, or its plan gained the branch, after the read. Nothing changed; close again", root.Key, branch, strings.Join(branches, ", "))).Refusal, nil
+			return false, branchesUnread(root, branch, branches), nil
 		}
 		if shown.Ahead > 0 || len(shown.OpenPullRequests) > 0 {
 			return true, nil, nil

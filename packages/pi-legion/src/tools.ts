@@ -958,8 +958,8 @@ export function createLegionTool(deps: {
         "close_root is refused the same way, with the same two codes in the same order, while an issue beneath the root " +
         "is still in the workflow or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
-        "close_root also ends a root whose work started, once no worker of its tree is in a turn, no pull request of its tree is open and it holds no label person-request: " +
-        "pass carrier, the open or done issue of the project that carries its work, for a fold, and with no carrier it closes only when its work merged with no defect open or no pull request of its tree was ever opened. " +
+        "close_root also ends a root whose work started, once no worker of its tree is in a turn, no pull request of its tree is open, no defect of it is open and it holds no label person-request: " +
+        "for a fold, move each issue blocked_by the root onto the carrier and pass carrier, an open issue of the project or a done one whose own merge holds the work, and with no carrier it closes only when its work merged or never opened a pull request and no branch of it holds work main lacks. " +
         "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +

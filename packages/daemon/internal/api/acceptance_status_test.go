@@ -638,8 +638,10 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var statuses *statusRecorder
+			judgements, judgedBeforeRead := 0, tc.route == "/legion/v1/roots/close"
 			judge := movedWhileJudged{AcceptanceJudge: &acceptanceJudge{}, move: func(ctx context.Context, issue string) {
-				if tc.moved == "" {
+				judgements++
+				if tc.moved == "" || judgedBeforeRead && judgements == 1 {
 					return
 				}
 				statuses.moved(issue, tc.moved)

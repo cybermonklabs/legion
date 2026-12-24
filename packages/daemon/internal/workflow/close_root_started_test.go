@@ -77,34 +77,73 @@ func assertClosedByItsArchitect(t *testing.T, pool *pgxpool.Pool, engine *Engine
 	assertOutboxCount(t, pool, "linger_close", 1)
 }
 
+func seedCarrierMerge(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedIssue(t, pool, record.Issue{Key: startedCarrier, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: startedCarrier,
+		Project: "LEGION", Title: "carrier", Phase: phase.Done, Generation: 1, Status: record.DoneStatus, Rank: "W", LastDispatchSeq: 1})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, startedCarrier, record.Merge{Number: 50, Head: headTwo, SHA: waitLaterMerge,
+			Base: "main", Repo: "sjawhar/legion"})
+		return err
+	})
+}
+
 func TestAnArchitectClosesItsStartedRootFoldedIntoItsCarrier(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"in_progress", "done"} {
-		t.Run("a carrier "+status, func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  string
+		arrange func(t *testing.T, pool *pgxpool.Pool)
+		read    *intake.BranchesRead
+		posts   string
+	}{
+		{name: "an open carrier", status: "in_progress", read: branchesRead("legion/LEGION-208"),
+			posts: "Closed by its architect after its work started, folded into dispatch://LEGION-300: LEGION-300 carries the proof at 4abc85b2"},
+		{name: "a done carrier whose own merge holds the work", status: "done", arrange: seedCarrierMerge, read: branchesRead("legion/LEGION-208"),
+			posts: "Closed by its architect after its work started, folded into dispatch://LEGION-300: LEGION-300 carries the proof at 4abc85b2"},
+		{name: "an open carrier of a branch that holds work main lacks", status: "in_progress",
+			read: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 3, Head: headOne}}},
+			posts: "Closed by its architect after its work started, folded into dispatch://LEGION-300 (its branch legion/LEGION-208 holds 3 commits its base lacks, at " +
+				headOne + "): LEGION-300 carries the proof at 4abc85b2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine, root := startedRoot(t)
-			mirrorIssue(t, pool, startedCarrier, status)
+			mirrorIssue(t, pool, startedCarrier, tc.status)
+			if tc.arrange != nil {
+				tc.arrange(t, pool)
+			}
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestClosed, Issue: root.Key, Repo: "sjawhar/legion", Number: 41,
 				Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
 
 			mustTake(t, "the architect's close of its folded root", applyFacts(t, pool, engine)("close",
-				intake.CloseRoot{Issue: root.Key, Reason: "LEGION-300 carries the proof at 4abc85b2", Carrier: startedCarrier}))
+				intake.CloseRoot{Issue: root.Key, Reason: "LEGION-300 carries the proof at 4abc85b2", Carrier: startedCarrier, Branches: tc.read}))
 
-			assertClosedByItsArchitect(t, pool, engine, root.Key,
-				"Closed by its architect after its work started, folded into dispatch://LEGION-300: LEGION-300 carries the proof at 4abc85b2")
+			assertClosedByItsArchitect(t, pool, engine, root.Key, tc.posts)
 		})
 	}
 }
 
 func TestAnArchitectClosesItsStartedRootThatNeverOpenedAPullRequest(t *testing.T) {
 	t.Parallel()
-	pool, engine, root := startedRoot(t)
+	for _, tc := range []struct {
+		name string
+		read *intake.BranchesRead
+	}{
+		{name: "its branch holds nothing main lacks", read: branchesRead("legion/LEGION-208")},
+		{name: "main holds the changes of its branch", read: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 2, InBase: true}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, root := startedRoot(t)
 
-	mustTake(t, "the architect's close of a root that needs no change", applyFacts(t, pool, engine)("close",
-		intake.CloseRoot{Issue: root.Key, Reason: "main's proof already holds against the new statements"}))
+			mustTake(t, "the architect's close of a root that needs no change", applyFacts(t, pool, engine)("close",
+				intake.CloseRoot{Issue: root.Key, Reason: "main's proof already holds against the new statements", Branches: tc.read}))
 
-	assertClosedByItsArchitect(t, pool, engine, root.Key,
-		"Closed by its architect after its work started, with no pull request ever opened: main's proof already holds against the new statements")
+			assertClosedByItsArchitect(t, pool, engine, root.Key,
+				"Closed by its architect after its work started, with no pull request ever opened: main's proof already holds against the new statements")
+		})
+	}
 }
 
 func TestAnArchitectClosesItsMergedRootWithNothingOpen(t *testing.T) {
@@ -119,7 +158,8 @@ func TestAnArchitectClosesItsMergedRootWithNothingOpen(t *testing.T) {
 		t.Fatalf("withdraw defect %d: %v", withdrawn, err)
 	}
 
-	mustTake(t, "the architect's close of its merged root", rig.fact(intake.CloseRoot{Issue: waitRoot, Reason: "its proof is on main", Generation: waitGeneration}))
+	mustTake(t, "the architect's close of its merged root", rig.fact(intake.CloseRoot{Issue: waitRoot, Reason: "its proof is on main", Generation: waitGeneration,
+		Branches: branchesRead("legion/" + waitRoot)}))
 
 	got := rig.issue(waitRoot)
 	if got.Phase != phase.Done || got.Status != record.DoneStatus || got.NextChange != 0 {
@@ -139,6 +179,8 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 		name    string
 		arrange func(t *testing.T, pool *pgxpool.Pool, root record.Issue)
 		carrier string
+		read    *intake.BranchesRead
+		unread  bool
 		code    string
 		says    string
 	}{
@@ -165,6 +207,24 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 		}, carrier: startedCarrier, code: "CLOSE_CARRIER_INVALID", says: "the carrier LEGION-300 is in icebox"},
 		{name: "its carrier is of another project", carrier: "OTHR-9", code: "CLOSE_CARRIER_INVALID", says: "the carrier OTHR-9 is not an issue of project LEGION"},
 		{name: "its carrier is unknown", carrier: "LEGION-301", code: "CLOSE_CARRIER_INVALID", says: "no Dispatch copy of the carrier LEGION-301"},
+		{name: "its done carrier records no merge of its own", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+			mirrorIssue(t, pool, startedCarrier, "done")
+		}, carrier: startedCarrier, code: "CLOSE_CARRIER_INVALID", says: "the carrier LEGION-300 is done, and the daemon records no merge of its own"},
+		{name: "an open issue is blocked by it", arrange: func(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "LEGION-400", Project: "LEGION", Seq: 1,
+					Status: record.Carry("todo"), Blockers: record.Carry([]string{root.Key})})
+			})
+		}, carrier: startedCarrier, code: "CLOSE_AFTER_PHASE_STARTED",
+			says: "LEGION-400 is blocked_by it, and its done would start them before LEGION-300 merges the work, so close_root changed nothing. " +
+				"Move each onto the carrier first: dispatch issue blocker add --issue <dependent> --blocked-by LEGION-300, then dispatch issue blocker remove --issue <dependent> --blocked-by LEGION-208"},
+		{name: "its branch holds work main lacks and nobody carries it",
+			read: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 1, Head: headOne}}},
+			code: "CLOSE_AFTER_PHASE_STARTED", says: "its branch legion/LEGION-208 holds 1 commit its base lacks, at " + headOne + ", and nobody carries that work"},
+		{name: "a pull request the record does not hold is open on its branch", carrier: startedCarrier,
+			read: &intake.BranchesRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", OpenPullRequests: []int{43}}}},
+			code: "CLOSE_AFTER_PHASE_STARTED", says: "pull request #43 is open on legion/LEGION-208"},
+		{name: "the close read none of its branches", carrier: startedCarrier, unread: true, code: "CLOSE_BRANCHES_UNREAD", says: "legion/LEGION-208"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -174,7 +234,11 @@ func TestCloseRootOfAStartedRootNamesWhatIsInTheWay(t *testing.T) {
 				tc.arrange(t, pool, root)
 			}
 
-			result := applyFacts(t, pool, engine)("close", intake.CloseRoot{Issue: root.Key, Reason: "folded", Carrier: tc.carrier})
+			read := tc.read
+			if read == nil && !tc.unread {
+				read = branchesRead("legion/LEGION-208")
+			}
+			result := applyFacts(t, pool, engine)("close", intake.CloseRoot{Issue: root.Key, Reason: "folded", Carrier: tc.carrier, Branches: read})
 			if result.Refusal == nil || result.Refusal.Code != tc.code || !strings.Contains(result.Refusal.Message, tc.says) {
 				t.Fatalf("the close = %+v, want refused %s saying %q", result.Refusal, tc.code, tc.says)
 			}

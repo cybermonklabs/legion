@@ -30,7 +30,7 @@ import (
 type heldRootGitHub struct {
 	url                                  string
 	mu                                   sync.Mutex
-	compare, compareRefusal              string
+	compare, compareBack, compareRefusal string
 	compareStatus, refStatus, listStatus int
 	open                                 []int
 	served                               []string
@@ -38,7 +38,7 @@ type heldRootGitHub struct {
 
 func newHeldRootGitHub(t *testing.T) *heldRootGitHub {
 	t.Helper()
-	g := &heldRootGitHub{compare: `{"status":"identical","ahead_by":0}`, compareRefusal: `{"message":"Not Found"}`}
+	g := &heldRootGitHub{compare: `{"status":"identical","ahead_by":0}`, compareBack: `{"status":"identical","ahead_by":0}`, compareRefusal: `{"message":"Not Found"}`}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -52,6 +52,8 @@ func newHeldRootGitHub(t *testing.T) *heldRootGitHub {
 				return
 			}
 			_, _ = io.WriteString(w, g.compare)
+		case "compare/legion/LEGION-208...main":
+			_, _ = io.WriteString(w, g.compareBack)
 		case "git/ref/heads/legion/LEGION-208":
 			if g.refStatus != 0 {
 				w.WriteHeader(g.refStatus)
@@ -108,10 +110,16 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 		want  intake.BranchRead
 		paths []string
 	}{
-		{name: "a branch ahead of main with a pull request open on it", serve: func(g *heldRootGitHub) {
-			g.compare, g.open = `{"status":"ahead","ahead_by":2}`, []int{7}
-		}, want: intake.BranchRead{Branch: "legion/LEGION-208", Ahead: 2, OpenPullRequests: []int{7}},
-			paths: []string{"compare/main...legion/LEGION-208", "pulls"}},
+		{name: "a branch ahead of main whose changes main holds, with a pull request open on it", serve: func(g *heldRootGitHub) {
+			g.compare = `{"status":"ahead","ahead_by":2,"files":[{"filename":"Proof.lean","status":"modified","sha":"b1"}]}`
+			g.compareBack, g.open = `{"status":"ahead","ahead_by":1,"files":[{"filename":"Proof.lean","status":"modified","sha":"b1"}]}`, []int{7}
+		}, want: intake.BranchRead{Branch: "legion/LEGION-208", Ahead: 2, InBase: true, OpenPullRequests: []int{7}},
+			paths: []string{"compare/main...legion/LEGION-208", "compare/legion/LEGION-208...main", "pulls"}},
+		{name: "a branch ahead of main with a change main lacks", serve: func(g *heldRootGitHub) {
+			g.compare = `{"status":"ahead","ahead_by":2,"files":[{"filename":"Proof.lean","status":"modified","sha":"b1"}]}`
+			g.compareBack = `{"status":"ahead","ahead_by":1,"files":[{"filename":"Proof.lean","status":"modified","sha":"b0"}]}`
+		}, want: intake.BranchRead{Branch: "legion/LEGION-208", Ahead: 2, Head: headSHA},
+			paths: []string{"compare/main...legion/LEGION-208", "compare/legion/LEGION-208...main", "git/ref/heads/legion/LEGION-208", "pulls"}},
 		{name: "a branch GitHub does not hold", serve: func(g *heldRootGitHub) {
 			g.compareStatus, g.refStatus = http.StatusNotFound, http.StatusNotFound
 		}, want: intake.BranchRead{Branch: "legion/LEGION-208"},
@@ -135,7 +143,7 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 				t.Fatalf("close = %d: %s", closed.Code, closed.Body)
 			}
 			want := intake.CloseRoot{Issue: "LEGION-208", Reason: "The person answered: close it.", By: architect.token, Generation: treeGeneration,
-				Held: &intake.HeldRead{Branches: []intake.BranchRead{tc.want}}}
+				Branches: &intake.BranchesRead{Branches: []intake.BranchRead{tc.want}}}
 			if got := facts.recorded(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Fatalf("close facts = %#v, want %#v", got, want)
 			}

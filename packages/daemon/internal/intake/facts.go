@@ -1309,17 +1309,32 @@ type CloseRoot struct {
 	Carrier    string
 	By         claim.Token
 	Generation uint64
-	Held       *HeldRead
+	Branches   *BranchesRead
 }
 
-type HeldRead struct {
+type BranchesRead struct {
 	Branches []BranchRead
 }
 
 type BranchRead struct {
 	Branch           string
 	Ahead            int
+	InBase           bool
+	Head             string
 	OpenPullRequests []int
+}
+
+// Unmerged says whether the branch holds work its base lacks: a commit the base lacks whose
+// changes the base does not hold either.
+func (b BranchRead) Unmerged() bool { return b.Ahead > 0 && !b.InBase }
+
+// Words name the branch, how many commits it holds that its base lacks, and its head.
+func (b BranchRead) Words() string {
+	commits := "commits"
+	if b.Ahead == 1 {
+		commits = "commit"
+	}
+	return fmt.Sprintf("its branch %s holds %d %s its base lacks, at %s", b.Branch, b.Ahead, commits, b.Head)
 }
 
 const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
@@ -1335,12 +1350,29 @@ const (
 )
 
 // Message is the comment a close posts on the root: when is one of the Closed constants, and a
-// named carrier adds its link.
+// named carrier adds its link and the words of each branch of the root whose work it carries.
 func (f CloseRoot) Message(when string) string {
 	if f.Carrier != "" {
 		when += ", folded into dispatch://" + f.Carrier
+		if carried := f.UnmergedBranches(); len(carried) > 0 {
+			when += " (" + strings.Join(carried, "; ") + ")"
+		}
 	}
 	return "Closed by its architect " + when + ": " + f.Reason
+}
+
+// UnmergedBranches holds the words of each branch the close read that holds work its base lacks.
+func (f CloseRoot) UnmergedBranches() []string {
+	if f.Branches == nil {
+		return nil
+	}
+	var words []string
+	for _, branch := range f.Branches.Branches {
+		if branch.Unmerged() {
+			words = append(words, branch.Words())
+		}
+	}
+	return words
 }
 
 // LongestMessage is at least as long as every Message the close can post.
