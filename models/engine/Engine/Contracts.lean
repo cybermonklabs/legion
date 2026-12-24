@@ -3581,6 +3581,19 @@ def r12_20_childMoved (mutant : Rules) : Prop :=
     (fun r _ n w => ∀ m ≥ n, ¬ w.1.current (world (r.state m)) ∧ w.2.current (world (r.state m)) ∧
       (fleet (r.state m)).engine.cancelledChoices w.1 = none ∧ (fleet (r.state m)).engine.owed w.2 = none)
 
+/-- R62: "It checks that the child still belongs to that parent and is not
+stopped." A stop raises the child's run epoch, so a parent choice recorded
+before it is no longer current; the mutant commits it anyway. -/
+def r12_20_childStopped : Prop :=
+  ExactControl { fleet := .staleParentChoice } ParentRemedy true
+    (fun r _ n (w : ParentDutyKey × ParentChoice) =>
+      (fleet (r.state n)).engine.parentChoices w.1 = some w.2 ∧
+      (fleet (r.state n)).engine.decisions w.1 = none ∧
+      ∃ x stop, (world (r.state n)).dispatch.issues w.1.child.issue = some x ∧
+        x.stopped = some stop ∧ stop.stopped = w.1.child)
+    (fun r _ n w => ∀ m ≥ n, (fleet (r.state m)).engine.decisions w.1 = none)
+    (fun r _ n w => ∃ m ≥ n, (fleet (r.state m)).engine.decisions w.1 = some w.2.choice)
+
 def WorkRecord {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   r9A r b ∧ r9C r ∧ OncePerAction r b ∧ ReportCurrent r
 def r12_22_doubleAction (mutant : Rules) : Prop :=

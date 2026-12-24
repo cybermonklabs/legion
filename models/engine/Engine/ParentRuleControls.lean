@@ -174,4 +174,53 @@ theorem wrongIssueNoticeRecipientControl :
   exact ⟨.next (.next .initial (.native enqueueDuty)) (.native committed), rfl, rfl, _,
     .next .initial (.sendsIssueNoticeToController _ _ duty rfl enqueueDuty), rfl, rfl, rfl⟩
 
+private def childStopRequest : TerminalRequest := .stop childKey (.person 0) 0 0
+private def childStopSubmitted : State := { authored .letRetry with fleet := { (authored .letRetry).fleet with
+  finalRequests := put (authored .letRetry).fleet.finalRequests 7 (some childStopRequest) } }
+
+/-- R62: "It checks that the child still belongs to that parent and is not
+    stopped." The child's stop raises its run epoch, so the parent's recorded
+    choice is no longer current: the original can only cancel it as stale,
+    and the mutant commits it. -/
+theorem stoppedChildDispositionControl :
+    ∃ stopped cancelled bad, Path .original fixture stopped ∧ ¬ duty.current stopped.fleet.engine.world ∧
+      stopped.fleet.engine.parentChoices duty = some (author .letRetry) ∧
+      Step stopped .dispatch (.base (.engine (.cancelParentChoice duty))) cancelled ∧
+      cancelled.fleet.engine.cancelledChoices duty = some .staleRun ∧
+      Audit.MoveWith .staleParentChoice stopped .dispatch (.base (.engine (.commitParentChoice duty))) bad ∧
+      bad.fleet.engine.decisions duty = some .letRetry := by
+  let source := childStopSubmitted
+  let world := source.fleet.engine.world
+  let after := world.stopFamily childKey child (.person 0)
+  let answer : TerminalState := { source.fleet.terminal with
+    engine := { source.fleet.engine with world := after }
+    replies := put source.fleet.finalReplies 7 (some .committed) }
+  let stopped := source.afterBase (.terminal (.answer 7)) (source.fleet.applyTerminal answer)
+  have submit : Step (authored .letRetry) .agent (.base (.terminal (.submit 7))) source :=
+    .base _ _ _ _ (.terminal _ _ _ _
+      (.submit _ 7 childStopRequest rfl ⟨child, rfl, rfl, rfl, rfl, by intro _ h; cases h⟩) trivial) trivial trivial
+  have stop : TerminalCommit childStopRequest world after :=
+    .stop world childKey (.person 0) 0 0 child rfl rfl (Or.inl rfl) rfl rfl (by intro _ h; cases h)
+  have commit : Step source .dispatch (.base (.terminal (.answer 7))) stopped :=
+    .base source .dispatch (.terminal (.answer 7)) _ (.terminal _ _ _ answer
+      (.accept _ 7 childStopRequest after rfl rfl stop) trivial) trivial trivial
+  have stale : ¬ duty.current stopped.fleet.engine.world := by
+    rintro ⟨_, _, x, _, found, _, same, _, _⟩
+    have epoch : (stopped.fleet.engine.world.dispatch.issues 1).map (·.row.basis.epoch) = some 1 := rfl
+    change stopped.fleet.engine.world.dispatch.issues 1 = some x at found
+    rw [found] at epoch
+    have zero := congrArg EscalationKey.epoch same
+    simp [Issue.key, duty, childKey] at zero epoch
+    omega
+  have cancel : Step stopped .dispatch (.base (.engine (.cancelParentChoice duty)))
+      (withEngine stopped { stopped.fleet.engine with
+        cancelledChoices := put stopped.fleet.engine.cancelledChoices duty (some .staleRun) }) :=
+    engineStep (.cancelParentChoice _ duty .staleRun rfl stale stale rfl rfl) trivial trivial trivial trivial
+  have bad := Audit.MoveWith.staleParentChoice stopped duty (author .letRetry) parent rfl rfl rfl rfl rfl
+    ⟨rfl, rfl⟩ rfl rfl
+  exact ⟨stopped, _, _, .next (.next (setup _ .letRetry) (.native submit)) (.native commit), stale, rfl,
+    cancel, rfl, bad, rfl⟩
+
+#print axioms stoppedChildDispositionControl
+
 end Engine.V7.TimedFleet.ParentControls
