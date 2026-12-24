@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -12,10 +13,107 @@ import (
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestSessionProjectCutIncludesAnOldWriteThatCommitsWhileInstalling(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const installVersion = 20261223161937
+	db := openMigratedTestStore(t, migrationBefore(t, installVersion))
+	runner := storeWithPool(t, db.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	})
+	if _, err := db.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CUT', 'Cut', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	held, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Rollback(context.WithoutCancel(ctx)) }()
+	var event int64
+	if err := held.QueryRow(ctx, `
+		insert into events (project_key, seq, type, actor, payload, notify)
+		values ('CUT', 1, 'project.updated', '{"kind":"session","id":"old-writer","proven":true}', '{}', false)
+		returning id`).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	migrated := make(chan error, 1)
+	go func() { migrated <- runner.Migrate(ctx) }()
+	waitForQueuedLock(t, db, "events", "ShareRowExclusiveLock")
+	if err := held.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-migrated:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var cut int64
+	if err := runner.Pool.QueryRow(ctx, `select through_event from session_projects_backfill`).Scan(&cut); err != nil {
+		t.Fatal(err)
+	}
+	if event <= 0 || cut != event {
+		t.Fatalf("old event %d committed while trigger installation waited; installation cut is %d", event, cut)
+	}
+}
+
+func TestTheSessionProjectsWriterRejectsAnotherTable(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := openTestStore(t)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CUT', 'Cut', 'alice');
+		set local role pg_read_all_data;
+		create temp table other_event_feed (
+			issue_key text, artifact_id uuid, project_key text, actor jsonb, created_at timestamptz);
+		create trigger other_writer after insert on other_event_feed for each row
+			execute function public.events_session_projects_inserted()`); err != nil {
+		t.Fatalf("attach the trigger function to a table owned by the read role: %v", err)
+	}
+	probe, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = probe.Rollback(ctx) }()
+	_, err = probe.Exec(ctx, `insert into other_event_feed (project_key, actor, created_at)
+		values ('CUT', '{"kind":"session","id":"from-another-table","proven":true}', now())`)
+	var denied *pgconn.PgError
+	if !errors.As(err, &denied) || denied.Code != "P0001" || denied.Message != "session projects can only be recorded by the events trigger" {
+		if err != nil {
+			t.Fatalf("other table insert met a different error: %v", err)
+		}
+		var pairs int
+		if err := probe.QueryRow(ctx, `select count(*) from session_projects where session_id = 'from-another-table'`).Scan(&pairs); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("other table insert succeeded, writing %d session project pairs", pairs)
+	}
+	if err := probe.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var pairs int
+	if err := tx.QueryRow(ctx, `select count(*) from session_projects where session_id = 'from-another-table'`).Scan(&pairs); err != nil {
+		t.Fatal(err)
+	}
+	if pairs != 0 {
+		t.Fatalf("refused insert wrote %d session project pairs", pairs)
+	}
+}
 
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
 // up-migration identities from testdata/older_migrations.txt and body digests from
@@ -219,6 +317,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261223003600_github_rate_limits_shared_started_at": {
 			"github_rate_limits": {"AccessExclusiveLock"},
+		},
+		"20261223161937_session_projects_writer": {
+			"events":                  {"ShareRowExclusiveLock"},
+			"session_projects":        {"RowExclusiveLock"},
+			"session_projects_filled": {"RowExclusiveLock"},
 		},
 		"20261224024523_file_text": {
 			"artifacts": {"ShareRowExclusiveLock"},

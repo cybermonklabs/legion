@@ -58,6 +58,7 @@ func TestASelectOfAWritingSQLFunctionIsAWrite(t *testing.T) {
 	t.Parallel()
 	for _, statement := range []string{
 		"select embeddings_enqueue($1, $2, $3)",
+		"select public.events_session_projects_inserted()",
 		"select user_threads_record($1, $2, $3, $4, $5, $6, $7, $8, $9)",
 		"with logged as (select delivery_change_log($1, null, null, null, null, null)) select 1 from logged",
 	} {

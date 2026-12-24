@@ -9,9 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -62,6 +65,71 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	if rows[0]["capabilities"] == nil || rows[0]["roles"] == nil {
 		t.Fatalf("missing slices must encode as []: %v", rows[0])
 	}
+}
+
+func TestAgentsListUsesSessionSightBeforeAndAfterFill(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedExec(t, database, "projects and session pairs", `
+		insert into projects (key, name, owner, default_assignee, visibility) values
+			('OPEN', 'Open', 'bob', 'bob', 'public'), ('HUSH', 'Hush', 'bob', 'bob', 'private');
+		insert into people (email, member_kind) values ('reader@example.com', 'restricted');
+		insert into session_projects (session_id, project_key) values
+			('public', 'OPEN'), ('private', 'HUSH'), ('fields-private', 'OPEN');
+	`)
+	listenerURL, _ := sessionsListener(t, `[
+		{"session_id":"public","title":"Public","last_seen":200,"projects":["OPEN"]},
+		{"session_id":"private","title":"Private act","last_seen":100,"projects":["OPEN"]},
+		{"session_id":"fields-private","title":"Private current title","last_seen":300,"projects":["HUSH"]},
+		{"session_id":"own","title":"Own","last_seen":400,"projects":["HUSH"]}]`)
+	rig := newBrokerTokenRigOn(t, testServerOptions{store: database, envoyURL: listenerURL})
+	caller := newBrokerCaller(t)
+	const token = "an-agents-list-viewer"
+	viewerToken := personScopedTokenAnswer(caller.jkt)
+	viewerToken.Session = "own"
+	rig.broker.Says(token, viewerToken)
+	check := func(login string, want []string) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			path := "/api/" + version + "/agents"
+			var response *httptest.ResponseRecorder
+			if login == "" {
+				response = rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+			} else {
+				response = dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+			}
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s agents: status %d: %s", version, response.Code, response.Body.String())
+			}
+			var rows []agentResponse
+			if version == "v1" {
+				rows = decodeBody[[]agentResponse](t, response)
+			} else {
+				rows = decodeBody[page[agentResponse]](t, response).Items
+			}
+			got := make([]string, 0, len(rows))
+			for _, row := range rows {
+				got = append(got, row.SessionID)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s agents = %v, want %v", version, got, want)
+			}
+		}
+	}
+	check("alice", []string{})
+	check("reader@example.com", []string{})
+	check("", []string{"own"})
+	seedExec(t, database, "committed fill marker", `insert into session_projects_filled default values`)
+	viewer, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identityVisible bool
+	if err := database.Pool.QueryRow(t.Context(), `select `+access.SessionClause("'fields-private'", "$1"),
+		access.VisibilityArgument(viewer)).Scan(&identityVisible); err != nil || !identityVisible {
+		t.Fatalf("fields-private must pass session sight but fail only the current-fields rule: visible=%t err=%v", identityVisible, err)
+	}
+	check("alice", []string{"public"})
 }
 
 // GET /api/v1/agents carries the machine label the listener answered for a session, beside its
@@ -149,6 +217,110 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	if rows[1].SessionID != "reviewer" || rows[1].OpenAsks != 0 || rows[1].LastActivity != nil {
 		t.Fatalf("reviewer row = %#v, want no open asks or activity", rows[1])
 	}
+}
+
+// A body-named, unproved act can leave a session's row visible without making the act visible.
+func TestAcceptanceAgentsDoesNotRevealPrivateActivityFromAnUnprovedAct(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedExec(t, db, "one visible project and one private project", `
+		insert into projects (key, name, owner, default_assignee, visibility) values
+			('OPEN', 'Open', 'bob', 'bob', 'public'), ('HUSH', 'Hush', 'bob', 'bob', 'private');
+		insert into people (email, member_kind) values ('reader@example.com', 'restricted');
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('OPEN', 'person', 'reader@example.com', '{"kind":"user","id":"bob"}');
+		insert into events (project_key, seq, type, actor, payload, notify, created_at)
+		values ('OPEN', 1, 'project.updated', '{"kind":"session","id":"public-session","proven":true}', '{}', false, '2026-01-01 00:00:00+00');
+		insert into session_projects_filled default values;
+	`)
+	listener, _ := sessionsListener(t, `[{"session_id":"public-session","title":"Public", "last_seen":200,"projects":["OPEN"]}]`)
+	rig := newBrokerTokenRigOn(t, testServerOptions{store: db, envoyURL: listener})
+	const public = "2026-01-01T00:00:00Z"
+	const private = "2026-01-02T00:00:00Z"
+	check := func(viewer, want string) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			resp := dispatchRequest(t, rig.handler, http.MethodGet, "/api/"+version+"/agents", nil, viewer)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s %s agents status = %d: %s", version, viewer, resp.Code, resp.Body.String())
+			}
+			var rows []agentResponse
+			if version == "v1" {
+				rows = decodeBody[[]agentResponse](t, resp)
+			} else {
+				rows = decodeBody[page[agentResponse]](t, resp).Items
+			}
+			if len(rows) != 1 || rows[0].SessionID != "public-session" || rows[0].LastActivity == nil {
+				t.Fatalf("%s %s did not get the visible session and its activity: %s", version, viewer, resp.Body.String())
+			}
+			got, err := time.Parse(time.RFC3339Nano, *rows[0].LastActivity)
+			if err != nil || got.UTC().Format(time.RFC3339) != want {
+				t.Errorf("%s %s last_activity = %s, want %s (parse error %v)", version, viewer, *rows[0].LastActivity, want, err)
+			}
+		}
+	}
+	check("reader@example.com", public)
+	seedExec(t, db, "one private write naming the public session without credential proof", `
+		insert into events (project_key, seq, type, actor, payload, notify, created_at)
+		values ('HUSH', 1, 'project.updated', '{"kind":"session","id":"public-session"}', '{}', false, '2026-01-02 00:00:00+00');
+	`)
+	var pairs int
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) from session_projects where session_id='public-session' and project_key='HUSH'`).Scan(&pairs); err != nil || pairs != 0 {
+		t.Fatalf("unproved event recorded a pair: %d, %v", pairs, err)
+	}
+	check("bob", private)
+	check("alice", public)
+	check("reader@example.com", public)
+}
+
+func TestAcceptanceAgentsDoesNotCountPrivateAsks(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedExec(t, db, "projects, membership, and visible work", `
+		insert into projects (key, name, owner, default_assignee, visibility) values
+			('OPEN', 'Open', 'bob', 'bob', 'public'), ('HUSH', 'Hush', 'bob', 'bob', 'private');
+		insert into people (email, member_kind) values ('reader@example.com', 'restricted');
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('OPEN', 'person', 'reader@example.com', '{"kind":"user","id":"bob"}');
+		insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('OPEN-1', 'OPEN', 1, 'Visible work', 'todo', '{"kind":"user","id":"bob"}', 'U'),
+			('HUSH-1', 'HUSH', 1, 'Hidden work', 'todo', '{"kind":"user","id":"bob"}', 'U');
+		insert into session_projects (session_id, project_key) values ('public-session', 'OPEN');
+		insert into session_projects_filled default values;
+		insert into asks (issue_key, author, question, state)
+		values ('OPEN-1', '{"kind":"session","id":"public-session"}', 'Public question', 'open');
+	`)
+	listener, _ := sessionsListener(t, `[{"session_id":"public-session","title":"Public", "last_seen":200,"projects":["OPEN"]}]`)
+	handler := agentsHandlerWithStore(t, listener, db)
+	check := func(viewer string, want int) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			resp := dispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/agents", nil, viewer)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("%s %s agents status = %d: %s", version, viewer, resp.Code, resp.Body.String())
+			}
+			var rows []agentResponse
+			if version == "v1" {
+				rows = decodeBody[[]agentResponse](t, resp)
+			} else {
+				rows = decodeBody[page[agentResponse]](t, resp).Items
+			}
+			if len(rows) != 1 || rows[0].SessionID != "public-session" {
+				t.Fatalf("%s %s did not get the visible session: %s", version, viewer, resp.Body.String())
+			}
+			if got := rows[0].OpenAsks; got != want {
+				t.Errorf("%s %s open_asks = %d, want %d", version, viewer, got, want)
+			}
+		}
+	}
+	check("reader@example.com", 1)
+	seedExec(t, db, "one open ask in the hidden project", `
+		insert into asks (issue_key, author, question, state)
+		values ('HUSH-1', '{"kind":"session","id":"public-session"}', 'Private question', 'open');
+	`)
+	check("bob", 2)
+	check("alice", 1)
+	check("reader@example.com", 1)
 }
 
 // A bearer session needs to see who advertises which delivery modes before it targets a

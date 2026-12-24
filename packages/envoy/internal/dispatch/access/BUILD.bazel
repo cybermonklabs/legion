@@ -9,6 +9,7 @@ go_library(
         "items.go",
         "listed.go",
         "members.go",
+        "session_projects_fill.go",
         "store.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/access",

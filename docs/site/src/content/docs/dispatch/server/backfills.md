@@ -1,6 +1,22 @@
 ---
 title: Backfills
 ---
+
+### Backfilling session project activity
+
+Dispatch records which project a session writes in only when the broker token proves that session.
+On the first upgrade, Dispatch rebuilds the records from the stored event log.
+The history pass keeps unmarked session acts through 24 hours after the first `proven` actor mark, which Dispatch records for signed-in people and sessions proved by the broker.
+If the old log has no mark, the pass keeps its ambiguous session acts.
+The 24-hour window covers a rolling upgrade in which an older server could still write an act without the mark.
+The database takes over new writes when it installs the event trigger, so unproved acts after that point cannot enter the history pass.
+
+`envoy-dispatch migrate` runs the backfill when the deployment uses a separate migration step.
+Otherwise it runs at server startup.
+The pass commits the recovered pairs and its completion marker together and a later run leaves both unchanged.
+While any project is private and the marker is absent, the agents list shows a viewer only its own session.
+Once filled, the list also shows other sessions that pass the existing session and roster visibility rules.
+
 ### Backfilling the node and tuple store
 
 `envoy-dispatch backfill-graph-store` writes the nodes and tuples of the comments, document blocks and block references written before the store existed — every row of the three projected tables that names no node, since migration `20261109022248` added the columns and filled none of them.

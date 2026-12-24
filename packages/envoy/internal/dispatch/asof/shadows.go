@@ -362,6 +362,7 @@ var MachineryTables = map[string]string{
 		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
 		"and that token which marks the keyword relation counts (store.TextVersions.SQL). " +
 		"It holds no Dispatch content.",
+	"session_projects_backfill": "It bounds the event log the session project fill reads. It holds no Dispatch content.",
 	"session_projects_filled": "It records that the fill of session_projects finished, which decides whether the session rule " +
 		"(access.SessionClause) reads a session's project pairs. A search's owner rule for a comment or an ask of no project " +
 		"binds that rule, at the present and at a cut (api/search.go, searchOwnedReadable), and reads who may see what as " +
