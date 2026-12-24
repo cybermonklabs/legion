@@ -20,8 +20,10 @@ type connWatch struct {
 }
 
 func (c *Client) watchConnection() connWatch {
-	changed := c.ConnectionChanged()
-	conn := c.Connection()
+	return c.watchConnectionOn(c.ConnectionChanged(), c.Connection())
+}
+
+func (c *Client) watchConnectionOn(changed <-chan struct{}, conn *nats.Conn) connWatch {
 	if conn == nil {
 		return connWatch{client: c, changed: changed}
 	}
@@ -31,7 +33,11 @@ func (c *Client) watchConnection() connWatch {
 }
 
 func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, bool) {
-	return readHeldWithin(ctx, c.lockHeld(ctx), c.watchConnection)
+	if !c.lockHeld(ctx) {
+		return readWithin(ctx, c.watchConnection)
+	}
+	changed, conn := c.ConnectionChanged(), c.Connection()
+	return readHeldWithin(ctx, true, conn, func() connWatch { return c.watchConnectionOn(changed, conn) })
 }
 
 func (c *Client) unreadBeforeSend(ctx context.Context) error {
@@ -217,13 +223,32 @@ func (c *Client) lockHeld(ctx context.Context) bool {
 	return (c != nil && c.lossAtOnce) || LockHeld(ctx)
 }
 
-func readHeldWithin[T any](ctx context.Context, held bool, read func() T) (T, bool) {
+func readHeldWithin[T any](ctx context.Context, held bool, conn *nats.Conn, read func() T) (value T, answered bool) {
 	if !held {
 		return readWithin(ctx, read)
 	}
-	bounded, cancel := context.WithTimeout(ctx, ConnLockWait)
-	defer cancel()
-	return readWithin(bounded, read)
+	answer := make(chan T, 1)
+	go func() { answer <- read() }()
+	budget := time.NewTimer(ConnLockWait)
+	defer budget.Stop()
+	for {
+		select {
+		case value = <-answer:
+			return value, true
+		case <-ctx.Done():
+			return value, false
+		case <-budget.C:
+			select {
+			case value = <-answer:
+				return value, true
+			default:
+			}
+			if life := followed(conn); life == nil || !life.reportsUp() {
+				return value, false
+			}
+			budget.Reset(ConnLockWait)
+		}
+	}
 }
 
 type lockHeldKey struct{}
@@ -330,7 +355,7 @@ func sentNothingWhileDown(ctx context.Context, err error) bool {
 }
 
 func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject string) error {
-	if closed, read := readHeldWithin(ctx, c.lockHeld(ctx), conn.IsClosed); read && closed {
+	if closed, read := readHeldWithin(ctx, c.lockHeld(ctx), conn, conn.IsClosed); read && closed {
 		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
 	}
 	return Reconnecting(nats.ErrConnectionReconnecting)

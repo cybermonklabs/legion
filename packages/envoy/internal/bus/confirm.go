@@ -39,7 +39,7 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
-	before, answered := readHeldWithin(ctx, held, func() connState { return observe(conn) })
+	before, answered := readHeldWithin(ctx, held, conn, func() connState { return observe(conn) })
 	if !answered {
 		if held && ctx.Err() == nil {
 			return errHeldStateUnread

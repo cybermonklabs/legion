@@ -1,11 +1,11 @@
 kind: Fixed
 body: |-
-  Envoy limits each pre-send connection read to `ConnLockWait` (100 ms) for requests
-  made under `WithLockHeld` or through the session consumers' client. An unanswered
-  read while the request context is live reports an unsent connection loss. The marker
-  check runs before the reply subscription. The read that classifies a request error
-  after the send has the same limit. On timeout, `ErrReconnecting` wraps the original
-  error instead of reporting an unsent request.
+  For requests under `WithLockHeld` or through the session consumers' client, Envoy
+  checks the last reported connection status every `ConnLockWait` (100 ms) while a
+  pre-send read waits for the NATS lock. If the connection is still up, the read
+  continues within the caller's context. Otherwise the request reports an unsent
+  loss. The marker check runs before the reply subscription. After the send, a
+  timeout classifying an error wraps the original error with `ErrReconnecting`.
 
   The listener reads kept lane heads and processes claim takeover records without
   holding the role guard. It takes the guard for the handover and checks the cursor

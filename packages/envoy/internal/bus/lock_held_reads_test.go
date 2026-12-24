@@ -21,8 +21,6 @@ import (
 
 const heldCallWindow = 15 * time.Second
 
-const heldCallTries = 3
-
 func answeringSubject(t *testing.T, what string) (subject string, responder *nats.Conn, counted *nats.Subscription) {
 	t.Helper()
 	responder = testnats.Connect(t, testnats.URL(t))
@@ -55,47 +53,6 @@ func requestsReached(t *testing.T, conn, responder *nats.Conn, counted *nats.Sub
 	return reached
 }
 
-type lockTake struct {
-	release func()
-	err     error
-}
-
-func takeLockOnce(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, taken chan<- lockTake) func() {
-	var (
-		once    sync.Once
-		mu      sync.Mutex
-		ended   bool
-		release func()
-	)
-	t.Cleanup(func() {
-		mu.Lock()
-		ended = true
-		letGo := release
-		mu.Unlock()
-		if letGo != nil {
-			letGo()
-		}
-	})
-	return func() {
-		once.Do(func() {
-			letGo, err := hold.TakeWriteLock(conn)
-			mu.Lock()
-			over := ended
-			if !over {
-				release = letGo
-			}
-			mu.Unlock()
-			if over {
-				if letGo != nil {
-					letGo()
-				}
-				err = errors.New("the row had ended before its seam took nats.go's connection lock")
-			}
-			taken <- lockTake{release: letGo, err: err}
-		})
-	}
-}
-
 type heldCall struct {
 	answer <-chan error
 	id     uint64
@@ -110,45 +67,44 @@ func startHeldCall(call func() error) heldCall {
 	return heldCall{answer: answer, id: <-started}
 }
 
-func reachSeam[T any](t *testing.T, arm func() <-chan T, call func() error) (T, heldCall) {
+func stopBeforeRead(t *testing.T, set func(func()), call func() error) (heldCall, func()) {
 	t.Helper()
-	for try := 1; ; try++ {
-		reached := arm()
-		started := startHeldCall(call)
-		select {
-		case report := <-reached:
-			return report, started
-		case err := <-started.answer:
-			select {
-			case report := <-reached:
-				kept := make(chan error, 1)
-				kept <- err
-				return report, heldCall{answer: kept, id: started.id}
-			default:
-			}
-			if try < heldCallTries && errors.Is(err, ErrRequestLostWithConnection) && RequestUnsent(err) {
-				t.Logf("try %d answered %v without running its seam: a read before the seam ran out its bound of ConnLockWait on a free lock; making the call again", try, err)
-				continue
-			}
-			t.Fatalf("control: the call answered %v without running its seam", err)
-		case <-testwait.Context(t).Done():
-			t.Fatal("control: gave up waiting for the call to reach its seam")
-		}
+	reached, resume := make(chan struct{}), make(chan struct{})
+	proceed := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(proceed)
+	set(sync.OnceFunc(func() {
+		close(reached)
+		<-resume
+	}))
+	started := startHeldCall(call)
+	select {
+	case <-reached:
+		return started, proceed
+	case err := <-started.answer:
+		t.Fatalf("the request answered %v before reaching the read", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the request never reached the read")
 	}
+	return heldCall{}, nil
 }
 
-func heldTake(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, set func(seam func()), call func() error) (lockTake, heldCall) {
+func heldReconnectRead(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, set func(func()), call func() error) (func(), heldCall) {
 	t.Helper()
-	take, started := reachSeam(t, func() <-chan lockTake {
-		taken := make(chan lockTake, 1)
-		set(takeLockOnce(t, hold, conn, taken))
-		return taken
-	}, call)
-	if take.err != nil {
-		t.Fatalf("the seam could not take nats.go's connection lock: %v", take.err)
+	started, proceed := stopBeforeRead(t, set, call)
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	life := followed(conn)
+	if life == nil || !life.reportsUp() {
+		t.Fatal("the client has no live status before the reconnect report")
 	}
-	t.Cleanup(take.release)
-	return take, started
+	life.states <- nats.RECONNECTING
+	if life.reportsUp() {
+		t.Fatal("the status record missed the reconnect report")
+	}
+	proceed()
+	return func() {
+		life.states <- nats.CONNECTED
+		release()
+	}, started
 }
 
 func answeredWhileHeld(t *testing.T, conn *nats.Conn, what string, call heldCall) error {
@@ -222,7 +178,7 @@ func TestALockHeldRequestWithoutAdmissionAnswersTheLossWhenItsReadsWaitForNatsLo
 			t.Run(form.name, func(t *testing.T) {
 				calls.Store(0)
 				held := form.client.Connection()
-				release := form.hold.HoldWriteLockUnfrozen(t, held)
+				form.hold.HoldReconnectUntilEnded(t, held)
 				ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 				defer cancel()
 				call := startHeldCall(func() error {
@@ -233,7 +189,7 @@ func TestALockHeldRequestWithoutAdmissionAnswersTheLossWhenItsReadsWaitForNatsLo
 				if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || calls.Load() != 0 || ctx.Err() != nil {
 					t.Errorf("the request answered %v (unsent: %t, ctx: %v) after %d request(s), want ErrRequestLostWithConnection, unsent, while ctx runs, and none", err, RequestUnsent(err), ctx.Err(), calls.Load())
 				}
-				release()
+				releaseUntilConnected(t, form.hold, held)
 			})
 		}
 	})
@@ -241,7 +197,7 @@ func TestALockHeldRequestWithoutAdmissionAnswersTheLossWhenItsReadsWaitForNatsLo
 		calls.Store(0)
 		ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 		defer cancel()
-		take, call := heldTake(t, hold, conn, func(seam func()) { beforeSend.Store(&seam) }, func() error {
+		release, call := heldReconnectRead(t, hold, conn, func(seam func()) { beforeSend.Store(&seam) }, func() error {
 			_, err := RequestOnConnectionWithoutWait(WithLockHeld(ctx), client, request)
 			return err
 		})
@@ -249,7 +205,7 @@ func TestALockHeldRequestWithoutAdmissionAnswersTheLossWhenItsReadsWaitForNatsLo
 		if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || calls.Load() != 0 || ctx.Err() != nil {
 			t.Errorf("the request answered %v (unsent: %t, ctx: %v) after %d request(s), want ErrRequestLostWithConnection, unsent, while ctx runs, and none", err, RequestUnsent(err), ctx.Err(), calls.Load())
 		}
-		take.release()
+		release()
 	})
 	t.Run("no_lock_held_control", func(t *testing.T) {
 		calls.Store(0)
@@ -296,7 +252,7 @@ func TestALockHeldRequestOnAnUnownedConnectionAnswersTheLossWhenItsWatchWaitsFor
 
 	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 	defer cancel()
-	take, call := heldTake(t, hold, unowned, func(seam func()) {
+	call, proceed := stopBeforeRead(t, func(seam func()) {
 		begins := func(conn *nats.Conn) {
 			if conn == unowned {
 				seam()
@@ -307,11 +263,13 @@ func TestALockHeldRequestOnAnUnownedConnectionAnswersTheLossWhenItsWatchWaitsFor
 		_, err := RequestConfirmedMsgOnConn(WithLockHeld(ctx), unowned, &nats.Msg{Subject: subject, Data: []byte("{}")})
 		return err
 	})
+	release := hold.HoldWriteLockUnfrozen(t, unowned)
+	proceed()
 	err := answeredWhileHeld(t, unowned, "a request on a connection no client owns whose watch waits for nats.go's lock", call)
 	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || ctx.Err() != nil {
 		t.Errorf("the request on a connection no client owns answered %v (unsent: %t, ctx: %v) while nats.go's lock held its watch, want ErrRequestLostWithConnection, unsent, while ctx runs", err, RequestUnsent(err), ctx.Err())
 	}
-	take.release()
+	release()
 	if reached := requestsReached(t, unowned, responder, counted); reached != 0 {
 		t.Errorf("the request answered unsent and %d request(s) reached the responder's subject", reached)
 	}
@@ -334,7 +292,7 @@ func TestALockHeldRequestNamesItsErrorWithinConnLockWaitWhileNatsLockIsHeld(t *t
 			t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
 			ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 			defer cancel()
-			take, call := heldTake(t, hold, conn, func(seam func()) { client.replyWaitBegins.Store(&seam) }, func() error {
+			release, call := heldReconnectRead(t, hold, conn, func(seam func()) { client.replyWaitBegins.Store(&seam) }, func() error {
 				_, err := client.requestConfirmed(form.mark(ctx), fmt.Sprintf("lock-held.no-responders.%d", time.Now().UnixNano()), []byte("{}"))
 				return err
 			})
@@ -342,7 +300,7 @@ func TestALockHeldRequestNamesItsErrorWithinConnLockWaitWhileNatsLockIsHeld(t *t
 			if !errors.Is(err, nats.ErrNoResponders) || !errors.Is(err, ErrReconnecting) || ctx.Err() != nil {
 				t.Errorf("the request answered %v (ctx: %v) while nats.go's lock held the read that names its error, want nats.ErrNoResponders named as made while nats.go reconnects, while ctx runs", err, ctx.Err())
 			}
-			take.release()
+			release()
 		})
 	}
 }
@@ -354,7 +312,7 @@ func TestALockHeldConsumerUpdateAnswersTheLossWhenItsVersionReadWaitsForNatsLock
 
 	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 	defer cancel()
-	take, call := heldTake(t, hold, conn, func(seam func()) {
+	release, call := heldReconnectRead(t, hold, conn, func(seam func()) {
 		begins := func(read *nats.Conn) {
 			if read == conn {
 				seam()
@@ -369,42 +327,29 @@ func TestALockHeldConsumerUpdateAnswersTheLossWhenItsVersionReadWaitsForNatsLock
 	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || ctx.Err() != nil {
 		t.Errorf("the consumer update answered %v (unsent: %t, ctx: %v) while nats.go's lock held its read of the server's version, want ErrRequestLostWithConnection, unsent, while ctx runs", err, RequestUnsent(err), ctx.Err())
 	}
-	take.release()
+	release()
 }
 
 func TestALockHeldRequestWhoseConnectionDroppedBeforeItsSendAnswersTheLoss(t *testing.T) {
 	t.Parallel()
-	type pause struct {
-		at, goOn chan struct{}
-		release  func()
-	}
-	var armed atomic.Pointer[pause]
+	var armed atomic.Pointer[func()]
 	client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour), withBeforeRequestSend(func() {
-		if p := armed.Swap(nil); p != nil {
-			close(p.at)
-			<-p.goOn
+		if seam := armed.Swap(nil); seam != nil {
+			(*seam)()
 		}
 	}))
 	conn := client.Connection()
 	stored := contracts.LegacyAgentSubject(fmt.Sprintf("ses_lock_held_dropped_%d", time.Now().UnixNano()))
 	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 	defer cancel()
-	var current *pause
-	_, call := reachSeam(t, func() <-chan struct{} {
-		p := &pause{at: make(chan struct{}), goOn: make(chan struct{})}
-		p.release = sync.OnceFunc(func() { close(p.goOn) })
-		t.Cleanup(p.release)
-		current = p
-		armed.Store(p)
-		return p.at
-	}, func() error {
+	call, proceed := stopBeforeRead(t, func(seam func()) { armed.Store(&seam) }, func() error {
 		_, err := client.LastStoredMessage(WithLockHeld(ctx), stored)
 		return err
 	})
 	life := lifeOf(conn).current()
 	hold.HoldReconnectUntilEnded(t, conn)
 	testwait.Receive(t, "the connection's life to end at the drop", life)
-	current.release()
+	proceed()
 	err := answeredWhileHeld(t, conn, "the read whose connection dropped before its send, while a handshake holds nats.go's lock,", call)
 	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || ctx.Err() != nil {
 		t.Errorf("the read whose connection dropped before its send answered %v (unsent: %t, ctx: %v), want ErrRequestLostWithConnection, unsent, while ctx runs", err, RequestUnsent(err), ctx.Err())
@@ -526,18 +471,6 @@ func TestALockHeldCallMadeWhileItsConnectionIsDownAnswersTheLossAtOnce(t *testin
 	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the client's connection to reconnect once the proxy was restored", conn.IsConnected)
 }
 
-func lockHeldBoundedOn[T any](t *testing.T, ctx context.Context, kv KeyValue, call func() (T, error)) (T, bool, error) {
-	t.Helper()
-	for try := 1; ; try++ {
-		value, answered, err := BoundedOn(WithLockHeld(ctx), kv, call)
-		if try < heldCallTries && !answered && errors.Is(err, ErrRequestLostWithConnection) && !Reconnected(ctx, err) {
-			t.Logf("try %d answered %v, a loss naming no client, without its call: the wait's read ran out its bound of ConnLockWait on a free lock; making the call again", try, err)
-			continue
-		}
-		return value, answered, err
-	}
-}
-
 func TestALockHeldCallOnAClosedUnownedConnectionAnswersNatsClose(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)}, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
@@ -558,7 +491,7 @@ func TestALockHeldCallOnAClosedUnownedConnectionAnswersNatsClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 	defer cancel()
 	var calls int
-	_, answeredCall, err := lockHeldBoundedOn(t, ctx, kv, func() (struct{}, error) {
+	_, answeredCall, err := BoundedOn(WithLockHeld(ctx), kv, func() (struct{}, error) {
 		calls++
 		return struct{}{}, conn.Flush()
 	})
@@ -586,7 +519,7 @@ func TestALockHeldCallOnAReplacedConnectionAnswersItsClientsLoss(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 	defer cancel()
-	_, answeredCall, err := lockHeldBoundedOn(t, ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
+	_, answeredCall, err := BoundedOn(WithLockHeld(ctx), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 	if answeredCall || !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || errors.Is(err, nats.ErrConnectionClosed) {
 		t.Fatalf("a marked call on the handle of the replaced connection answered %v (answered %t), want the loss, unsent, and not nats.ErrConnectionClosed", err, answeredCall)
 	}
@@ -594,7 +527,7 @@ func TestALockHeldCallOnAReplacedConnectionAnswersItsClientsLoss(t *testing.T) {
 		t.Fatalf("Reconnected did not match %v, so the loss names no client and its caller reads it as lasting", err)
 	}
 	fresh := lostReplyBucket(t, client)
-	if _, _, err := lockHeldBoundedOn(t, ctx, fresh, func() (nats.KeyValueEntry, error) { return fresh.Get("key") }); !errors.Is(err, nats.ErrKeyNotFound) {
+	if _, _, err := BoundedOn(WithLockHeld(ctx), fresh, func() (nats.KeyValueEntry, error) { return fresh.Get("key") }); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("a marked call on a handle of the client's connection answered %v, want the bucket's own answer", err)
 	}
 }
@@ -607,7 +540,7 @@ func TestALockHeldRequestGivesItsReadBeforeThePublishConnLockWait(t *testing.T) 
 	t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
 	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 	defer cancel()
-	take, call := heldTake(t, hold, conn, func(seam func()) {
+	release, call := heldReconnectRead(t, hold, conn, func(seam func()) {
 		begins := func(context.Context) { seam() }
 		client.beforeConfirmedPublish.Store(&begins)
 	}, func() error {
@@ -618,7 +551,7 @@ func TestALockHeldRequestGivesItsReadBeforeThePublishConnLockWait(t *testing.T) 
 	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || ctx.Err() != nil {
 		t.Errorf("the request answered %v (unsent: %t, ctx: %v) while nats.go's lock held its read before the publish, want ErrRequestLostWithConnection, unsent, while ctx runs", err, RequestUnsent(err), ctx.Err())
 	}
-	take.release()
+	release()
 	if reached := requestsReached(t, conn, responder, counted); reached != 0 {
 		t.Errorf("the request answered unsent and %d request(s) reached the responder's subject", reached)
 	}
@@ -642,7 +575,7 @@ func TestALockHeldGatedRequestGivesItsMarkerReadConnLockWait(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
 	defer cancel()
-	take, call := heldTake(t, hold, conn, func(seam func()) { beforeSend.Store(&seam) }, func() error {
+	release, call := heldReconnectRead(t, hold, conn, func(seam func()) { beforeSend.Store(&seam) }, func() error {
 		_, err := client.requestGated(WithLockHeld(ctx), &nats.Msg{Subject: subject, Data: []byte("{}")})
 		return err
 	})
@@ -650,7 +583,7 @@ func TestALockHeldGatedRequestGivesItsMarkerReadConnLockWait(t *testing.T) {
 	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || errors.Is(err, ErrMarkerUnread) || ctx.Err() != nil {
 		t.Errorf("the gated request answered %v (unsent: %t, ctx: %v) while nats.go's lock held its marker read, want ErrRequestLostWithConnection, unsent, while ctx runs", err, RequestUnsent(err), ctx.Err())
 	}
-	take.release()
+	release()
 	if reached := requestsReached(t, conn, responder, counted); reached != 0 {
 		t.Errorf("the gated request answered unsent and %d request(s) reached the responder's subject", reached)
 	}

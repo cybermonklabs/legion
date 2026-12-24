@@ -699,9 +699,11 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
-		bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), ConnLockWait)
-		defer cancel()
-		if reconnecting, answered := readWithin(bounded, func() bool { return connecting(conn) }); !answered || reconnecting {
+		reconnecting, answered := readHeldWithin(ctx, true, conn, func() bool { return connecting(conn) })
+		if !answered {
+			return (*Client)(nil).unreadBeforeSend(ctx)
+		}
+		if reconnecting {
 			return (*Client)(nil).lostOrClosed(nil, true)
 		}
 		return nil
@@ -919,8 +921,8 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 }
 
 // RequestOnConnectionWithoutWait makes one watched request without waiting for admission.
-// A caller holding a lock sends nothing if the connection is down or either pre-send read
-// exceeds ConnLockWait. Other callers get nats.go's refusal when it reconnects.
+// A caller holding a lock sends nothing when the connection is down. A slow read keeps
+// waiting within ctx while the connection's status record still reports it up.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {
@@ -937,7 +939,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if client.beforeRequestSend != nil {
 		client.beforeRequestSend()
 	}
-	down, read := readHeldWithin(ctx, held, func() bool { return connecting(watch.conn) })
+	down, read := readHeldWithin(ctx, held, watch.conn, func() bool { return connecting(watch.conn) })
 	if !read {
 		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx))
 	}
