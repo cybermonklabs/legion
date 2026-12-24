@@ -21,7 +21,7 @@ import (
 
 var programs = map[string][]string{
 	"github.com/sjawhar/envoy":         {"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"},
-	"github.com/sjawhar/legion/daemon": {"./cmd/legion"},
+	"github.com/sjawhar/legion/daemon": {"./cmd/legion", "./cmd/legiond"},
 }
 
 var jsapiSeeds = []seed{
