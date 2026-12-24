@@ -41,15 +41,19 @@ func RetireEngineRuns(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, 
 		where i.project = $1 and i.issue_key = d.key and ($2 = '' or i.issue_key = $2) and d.run_epoch is null
 		  and (i.revision = d.last_dispatch_seq or (i.run_epoch = 1 and i.revision >= d.last_dispatch_seq)
 		       or ($2 = '' and i.revision >= d.last_dispatch_seq))
-		returning d.key, d.generation, d.tree_generation, d.run_epoch,
-			(i.run_epoch = 1 or i.revision = d.last_dispatch_seq) as known
-	), claim_binding as (
-		update claims c set run_epoch = b.run_epoch from bound b
-		where c.issue = b.key and c.serving_generation in (b.generation, b.tree_generation) and c.run_epoch is null and b.known
+		returning d.key, d.generation, d.tree_generation, d.run_epoch
 	)
-	update outbox o set run_epoch = case when b.known then b.run_epoch else 0 end
-	from bound b where o.issue = b.key and o.run_scoped and o.run_epoch is null
-	  and o.run_generation in (b.generation, b.tree_generation)`, project, issue); err != nil {
+	update claims c set run_epoch = b.run_epoch from bound b
+	where c.issue = b.key and (c.serving_generation in (b.generation, b.tree_generation) or c.serving_generation = 0)
+	  and c.run_epoch is null and b.run_epoch = 1`, project, issue); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update outbox o set run_epoch = case
+		when i.run_epoch = 1 or i.revision = o.run_revision then i.run_epoch else 0 end
+	from engine_issues i join issues d on d.key = i.issue_key and d.run_epoch = i.run_epoch
+	where i.project = $1 and ($2 = '' or i.issue_key = $2) and o.issue = i.issue_key
+	  and o.run_scoped and o.run_epoch is null and coalesce(o.run_revision, 0) <= i.revision
+	  and o.run_generation in (d.generation, d.tree_generation)`, project, issue); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, `with attempts as (

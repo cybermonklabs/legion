@@ -481,6 +481,7 @@ type Deps struct {
 	PrepareEngineLaunch     func(context.Context, Claim) (runtime.SessionStart, error)
 	EngineSpecs             EngineSpecs
 	CheckEngineLaunch       func(context.Context, Claim) error
+	CheckEngineDelivery     func(context.Context, Claim) error
 	RecordEngineReceipt     func(context.Context, Claim) error
 	EngineOwnsIssue         func(context.Context, string) (bool, error)
 	RecordClaimEnd          func(context.Context, Claim, ClaimEndKind) error

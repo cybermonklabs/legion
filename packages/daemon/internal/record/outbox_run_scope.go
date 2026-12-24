@@ -4,7 +4,7 @@ import "github.com/sjawhar/legion/daemon/internal/claim"
 
 func (r OutboxRow) RunScoped() bool { return r.runScoped }
 
-func (r *OutboxRow) BindRunEpoch(epoch int64) { r.runEpoch = &epoch }
+func (r *OutboxRow) BindRunEpoch(epoch int64) { r.runEpoch = epoch }
 
 func (r *OutboxRow) scopeRun(payload OutboxPayload) {
 	r.runScoped = true
@@ -16,14 +16,15 @@ func (r *OutboxRow) scopeRun(payload OutboxPayload) {
 		r.retroStart = p.RetroRun != 0 || p.RetroWake
 	case Notice:
 		r.runScoped = p.Kind != "child-status" && p.Kind != "child-closed"
-		role := p.Role
-		if role == "" {
-			role = claim.RoleArchitect
+		if p.Kind == CoreObligationOwnerNotice {
+			r.runClaim = p.Claim
+		} else {
+			r.runClaim = r.recipient("", claim.RoleArchitect)
+			r.runClaimRoot = NoticeStartsAtParent(p.Kind, p.Role)
 		}
-		r.runClaim = r.recipient(p.Claim, role)
 	case ControllerNotice:
 		class, _ := ControllerNoticeClass(p.Kind)
-		r.runScoped = class != ClassAlert
+		r.runScoped = class != ClassAlert && claim.IsIssueKey(r.Issue)
 	case RoleMessage:
 		r.runClaim = claim.Token(p.Role)
 	case AgentMessage:
@@ -38,7 +39,9 @@ func (r *OutboxRow) scopeRun(payload OutboxPayload) {
 		r.runClaim = r.recipient(p.Claim, p.Role)
 	case WaitDue:
 		r.runClaim = p.Claim
-	case EngineRequestPost, MergeQueueRead, MergeQueueRemoval, ConflictConfirm, MergeForwardMessage:
+	case MergeForwardMessage:
+		r.runClaim = r.recipient(p.Claim, p.Role)
+	case EngineRequestPost, MergeQueueRead, MergeQueueRemoval, ConflictConfirm:
 	default:
 		r.runScoped = false
 	}

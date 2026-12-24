@@ -229,6 +229,7 @@ go_test(
         "due_rows_project_scope_test.go",
         "engine_issues_test.go",
         "engine_outbox_epoch_test.go",
+        "engine_postclose_test.go",
         "engine_requests_test.go",
         "engine_snapshot_test.go",
         "export_test.go",

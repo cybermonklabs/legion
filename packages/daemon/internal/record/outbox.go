@@ -300,9 +300,10 @@ type OutboxRow struct {
 	StateTx        int64
 	FirstPublish   *FirstPublish
 	runScoped      bool
-	runEpoch       *int64
+	runEpoch       int64
 	runGeneration  uint64
 	runClaim       claim.Token
+	runClaimRoot   bool
 	retroStart     bool
 }
 

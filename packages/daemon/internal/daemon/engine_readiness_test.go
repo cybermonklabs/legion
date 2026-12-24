@@ -145,8 +145,10 @@ func TestEngineFeedRetriesBootWithoutUsingStaleA2(t *testing.T) {
 		}
 		snapshot := engineevent.EngineSnapshot{
 			Project: "TEST", Watermark: 10, Rank: engineevent.EngineSnapshotRank{OrderedKeys: []string{}},
-			Issues: []engineevent.EngineSnapshotIssue{{IssueKey: fact.IssueKey, Status: "in_progress",
-				Revision: 11, RunEpoch: 3, Mode: "a2", ModeEpoch: 1, ModeState: "active", Legion: true, CreatedAt: "2026-01-01T00:00:00Z"}},
+			Issues: []engineevent.EngineSnapshotIssue{
+				{IssueKey: fact.IssueKey, Status: "in_progress", Revision: 11, RunEpoch: 3, Mode: "a2", ModeEpoch: 1, ModeState: "active", Legion: true, CreatedAt: "2026-01-01T00:00:00Z"},
+				{IssueKey: oldA1Issue, Status: "in_progress", Revision: 8, RunEpoch: 2, Mode: "a1", ModeEpoch: 1, ModeState: "active", Legion: true, CreatedAt: "2026-01-01T00:00:00Z"},
+			},
 			Obligations: []engineevent.EngineSnapshotObligation{}, Plans: []engineevent.EngineSnapshotPlan{},
 			ArchitectAuthority: []engineevent.EngineSnapshotAuthority{},
 			SessionRequests: []engineevent.EngineSnapshotSessionRequest{{IssueKey: fact.IssueKey, State: "open",

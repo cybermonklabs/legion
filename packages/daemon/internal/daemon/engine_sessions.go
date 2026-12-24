@@ -20,6 +20,7 @@ import (
 
 func (w *workflowRuntime) attachEngineSessionHooks(deps *supervise.Deps) {
 	deps.CheckEngineLaunch = w.checkEngineLaunch
+	deps.CheckEngineDelivery = w.checkEngineDelivery
 	deps.PrepareEngineLaunch = w.prepareEngineLaunch
 	deps.RecordEngineReceipt = w.recordEngineReceipt
 	deps.RecordClaimEnd = w.recordClaimEnd
@@ -31,7 +32,7 @@ func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Clai
 		return runtime.LocatedEngineLaunch{}, false, nil
 	}
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := w.readClaimRun(ctx, tx, c)
+		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
 		if err != nil {
 			return err
 		}
@@ -203,7 +204,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		if err != nil {
 			return err
 		}
-		if !run.Current {
+		if !run.ReceiptCurrent {
 			if enginefault.SkipReceiptEpoch() {
 				return nil
 			}
@@ -214,13 +215,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 			return nil
 		}
 		if attempt.State != record.SessionStarting {
-			if attempt.ID == "" || attempt.SessionID != c.Session || attempt.LaunchGeneration != c.Generation {
-				return claim.SameAgentRefusal
-			}
 			return nil
-		}
-		if attempt.SessionID != c.Session || attempt.LaunchGeneration != c.Generation {
-			return claim.SameAgentRefusal
 		}
 		if attempt.AgentKey == "" {
 			attempt.AgentKey = record.FreshSessionKey(attempt.ID)
@@ -234,6 +229,13 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		run, err := w.readClaimRun(ctx, tx, c)
+		if err != nil {
+			return err
+		}
+		if !run.ReceiptCurrent || run.Attempt.ID != attempt.ID {
+			return claim.SameAgentRefusal
+		}
 		_, ran, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.clockNow())
 		if err == nil && !ran {
 			return claim.SameAgentRefusal

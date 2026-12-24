@@ -9,12 +9,13 @@ import (
 )
 
 type EngineClaimRun struct {
-	Issue     EngineIssue
-	Attempt   SessionAttempt
-	Projected bool
-	Known     bool
-	Current   bool
-	PostClose bool
+	Issue          EngineIssue
+	Attempt        SessionAttempt
+	Projected      bool
+	Known          bool
+	Current        bool
+	ReceiptCurrent bool
+	PostClose      bool
 }
 
 func ReadEngineClaimRun(ctx context.Context, tx pgx.Tx, project string, c supervise.Claim) (EngineClaimRun, error) {
@@ -32,8 +33,17 @@ func ReadEngineClaimRun(ctx context.Context, tx pgx.Tx, project string, c superv
 		}
 	}
 	if !run.Projected {
-		run.Known, err = EngineAttemptIdentifiesClaim(ctx, tx, string(c.Token), c.Session, c.Generation)
-		run.Current = !run.Known
+		var identified, local, bound bool
+		identified, err = EngineAttemptIdentifiesClaim(ctx, tx, string(c.Token), c.Session, c.Generation)
+		if err == nil && !identified {
+			err = tx.QueryRow(ctx, `select
+				exists (select 1 from issues where key = $1),
+				exists (select 1 from issues where key = $1 and run_epoch is not null)
+					or exists (select 1 from claims where token = $2 and epoch_stop_generation >= $3 and $3::bigint > 0)`,
+				c.Issue, c.Token, c.Generation).Scan(&local, &bound)
+		}
+		run.Known, run.Current = identified || local || bound, !identified && !bound
+		run.ReceiptCurrent = run.Current
 		return run, err
 	}
 	issue := run.Issue
@@ -46,6 +56,7 @@ func ReadEngineClaimRun(ctx context.Context, tx pgx.Tx, project string, c superv
 			if issue.Status == DoneStatus && (c.Pending == nil || c.Pending.RetroRun > 0 || c.Pending.RetroWake()) {
 				run.PostClose, err = A1PostCloseClaimCurrent(ctx, tx, issue.IssueKey, c.Token)
 				run.Current = run.PostClose
+				run.ReceiptCurrent = run.PostClose
 			}
 			return run, err
 		}
@@ -53,16 +64,21 @@ func ReadEngineClaimRun(ctx context.Context, tx pgx.Tx, project string, c superv
 		if legacy == 0 {
 			legacy = c.ServingGeneration
 		}
-		var epoch *int64
-		err = tx.QueryRow(ctx, `select case when $2::bigint > 0 then daemon_legacy_run_epoch($1, $2)
-			else (select run_epoch from claims where token = $3) end`, c.Issue, legacy, c.Token).Scan(&epoch)
-		run.Current = epoch != nil && *epoch == issue.RunEpoch
+		err = tx.QueryRow(ctx, `select
+			coalesce((select case when $2::bigint > 0 then daemon_legacy_run_epoch(d.key, $2) else d.run_epoch end
+				from issues d where d.key = $1), 0) = $6
+			and not exists (select 1 from claims c where c.token = $3 and $4::bigint > 0 and c.epoch_stop_generation >= $4),
+			exists (select 1 from claims c where c.token = $3 and c.issue = $1
+				and c.generation = $4 and c.session = $5 and c.run_epoch = $6
+				and c.epoch_stop_generation < c.generation)`,
+			c.Issue, legacy, c.Token, c.Generation, c.Session, issue.RunEpoch).Scan(&run.Current, &run.ReceiptCurrent)
 	case "a2":
 		if OutOfWorkflow(issue.Status) {
 			return run, nil
 		}
 		if a := run.Attempt; a.ID != "" {
 			run.Current = a.Issue == c.Issue && a.Role == string(c.Role) && a.RunEpoch == issue.RunEpoch && a.ModeEpoch == issue.ModeEpoch
+			run.ReceiptCurrent = run.Current && a.LaunchGeneration == c.Generation && a.SessionID != "" && a.SessionID == c.Session
 			return run, nil
 		}
 		var retired bool

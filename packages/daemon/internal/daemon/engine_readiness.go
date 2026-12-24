@@ -17,8 +17,9 @@ func (w *workflowRuntime) engineProjectionReady() bool {
 }
 
 func (w *workflowRuntime) readClaimRun(ctx context.Context, tx pgx.Tx, c supervise.Claim) (record.EngineClaimRun, error) {
+	ready := w.engineProjectionReady()
 	run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
-	if err == nil && run.Known && !w.engineProjectionReady() {
+	if err == nil && run.Known && (!ready || !w.engineProjectionReady()) {
 		err = errEngineProjectionUnavailable
 	}
 	return run, err

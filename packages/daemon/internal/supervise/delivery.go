@@ -460,6 +460,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		m.log.Info("supervise: no connection; the delivery waits for the shim's hello", "delivery", p.ID)
 		return nil
 	}
+	if m.deps.CheckEngineDelivery != nil {
+		if err := m.deps.CheckEngineDelivery(ctx, m.claim); err != nil {
+			return err
+		}
+	}
 	drop, err := m.pendingDrop(ctx, *p)
 	if err != nil {
 		return err

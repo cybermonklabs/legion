@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -964,19 +965,32 @@ func TestEngineSnapshotWakesTheStopLaneBeforeTheSweep(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			tree := startLaneTree(t, nil)
 			ctx := t.Context()
-			token := mustClaimToken(t, tree.root.Key, claim.RoleImplementer)
+			role := claim.RoleArchitect
+			token := mustClaimToken(t, tree.root.Key, role)
 			session := "old-process"
-			loc, err := tree.rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: claim.RoleImplementer, Generation: 1})
+			loc, err := tree.rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: role, Generation: 1})
 			if err != nil {
 				t.Fatal(err)
 			}
 			seedSessionClaim(t, tree.pool, string(token), "legion", tree.root.Key, tree.root.Key, session)
-			if _, err := tree.pool.Exec(ctx, `update claims set run_epoch=1 where token=$1`, token); err != nil {
-				t.Fatal(err)
+			if path == "gap" {
+				engine := record.EngineIssue{IssueKey: tree.root.Key, Project: "LEGION", Status: "in_progress",
+					RunEpoch: 1, Revision: 1, Mode: "a1", ModeEpoch: 1, Legion: true, AppliedEventSeq: 1}
+				if err := store.Transact(ctx, tree.pool, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := record.PutEngineIssue(ctx, tx, engine); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `update claims set run_epoch=1 where token=$1`, token)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			sup := tree.runner.supervisor
-			c := supervise.Claim{Token: token, Role: claim.RoleImplementer, Issue: tree.root.Key, Tree: tree.root.Tree,
-				Project: "legion", Generation: 1, Session: session, State: supervise.StateIdle, Locator: &loc}
+			c := supervise.Claim{Token: token, Role: role, Issue: tree.root.Key, Tree: tree.root.Tree,
+				Project: "legion", Generation: 1, ServingGeneration: 1, Session: session, State: supervise.StateIdle, Locator: &loc}
+			w := &workflowRuntime{pool: tree.pool, records: tree.runner.records, dispatchProject: "LEGION", outbox: tree.runner, now: tree.clock.Now}
+			w.attachEngineSessionHooks(&sup.deps)
 			m, err := supervise.NewMachine(ctx, sup.deps, c)
 			if err != nil {
 				t.Fatal(err)
@@ -995,10 +1009,13 @@ func TestEngineSnapshotWakesTheStopLaneBeforeTheSweep(t *testing.T) {
 					tree.root.Key, tree.clock.Now().UTC().Format(time.RFC3339Nano))
 			}))
 			defer server.Close()
-			w := &workflowRuntime{pool: tree.pool, records: tree.runner.records, dispatchProject: "LEGION",
-				outbox: tree.runner, now: tree.clock.Now, dispatch: dispatch.New(server.URL, 1, server.Client().Transport)}
+			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			w.dispatch = client
+			w.engineEvents = engineJournalReaderFunc(func(context.Context, string, int64) (engineevent.EngineEventsPage, error) {
+				return engineevent.EngineEventsPage{}, nil
+			})
 			if path == "boot" {
-				_, err = w.loadEngineSnapshot(ctx, 5)
+				_, err = w.readEngineSnapshotAtBoot(ctx)
 			} else {
 				cursor := int64(1)
 				err = w.recoverEngineGap(ctx, &cursor, 1, 5)
@@ -1014,6 +1031,21 @@ func TestEngineSnapshotWakesTheStopLaneBeforeTheSweep(t *testing.T) {
 				}
 				return false
 			})
+			if path == "boot" {
+				if err := w.recordEngineReceipt(ctx, c); !errors.Is(err, claim.SameAgentRefusal) {
+					t.Fatalf("old A1 process ready after the snapshot: %v, want refusal", err)
+				}
+				tree.spawn.gate.open()
+				tree.commit(t, "fresh-after-upgrade", tree.start(t, role))
+				testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "a fresh architect from the resumed run", func() bool {
+					for _, call := range tree.rt.CallsOf("Spawn") {
+						if call.Spec.Claim == token && call.Spec.Generation > c.Generation && call.Spec.Session.RunEpoch == 2 {
+							return true
+						}
+					}
+					return false
+				})
+			}
 		})
 	}
 }

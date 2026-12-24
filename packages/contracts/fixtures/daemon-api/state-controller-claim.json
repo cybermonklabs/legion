@@ -96,7 +96,6 @@
   "issues": {
     "LEGION-208": {
       "key": "LEGION-208",
-      "generation": 1,
       "phase": "admitted",
       "status": "in_progress",
       "tree": "LEGION-208",
@@ -219,7 +218,6 @@
     },
     "LEGION-209": {
       "key": "LEGION-209",
-      "generation": 1,
       "phase": "admitted",
       "status": "todo",
       "tree": "LEGION-208",
@@ -237,7 +235,6 @@
     },
     "LEGION-210": {
       "key": "LEGION-210",
-      "generation": 1,
       "phase": "admitted",
       "status": "todo",
       "tree": "LEGION-210",
@@ -278,7 +275,6 @@
     },
     "LEGION-211": {
       "key": "LEGION-211",
-      "generation": 2,
       "phase": "implementing",
       "status": "todo",
       "tree": "LEGION-211",

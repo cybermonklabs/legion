@@ -118,8 +118,9 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 		return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
 	if issue.DispatchRunEpoch > 0 {
-		if _, err := tx.Exec(ctx, `update issues set run_epoch = $2 where key = $1 and run_epoch is distinct from $2`,
-			issue.Key, issue.DispatchRunEpoch); err != nil {
+		bindNewGeneration := before.generation != issue.Generation
+		if _, err := tx.Exec(ctx, `update issues set run_epoch = $2 where key = $1 and ($3 or run_epoch is null)
+			and run_epoch is distinct from $2`, issue.Key, issue.DispatchRunEpoch, bindNewGeneration); err != nil {
 			return "", fmt.Errorf("bind the observed Dispatch run of %s: %w", issue.Key, err)
 		}
 	}
@@ -149,9 +150,10 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 }
 
 type issueBeforeWrite struct {
-	existed  bool
-	high     bool
-	observed *IssueObservation
+	existed    bool
+	high       bool
+	observed   *IssueObservation
+	generation uint64
 }
 
 func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObserved bool) (issueBeforeWrite, error) {
@@ -159,14 +161,15 @@ func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObse
 	var resolvedKnown bool
 	var observed *IssueObservation
 	var err error
+	var generation uint64
 	if withObserved {
 		var obs IssueObservation
-		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", priority, resolved_known, resolved_priority from issues where key = $1 for update", key)
-		obs, err = scanObservedIssue(row, &priority, &resolvedKnown, &resolvedPriority)
+		row := tx.QueryRow(ctx, "select "+observedIssueColumns+", priority, resolved_known, resolved_priority, generation from issues where key = $1 for update", key)
+		obs, err = scanObservedIssue(row, &priority, &resolvedKnown, &resolvedPriority, &generation)
 		observed = &obs
 	} else {
-		err = tx.QueryRow(ctx, "select priority, resolved_known, resolved_priority from issues where key = $1 for update", key).
-			Scan(&priority, &resolvedKnown, &resolvedPriority)
+		err = tx.QueryRow(ctx, "select priority, resolved_known, resolved_priority, generation from issues where key = $1 for update", key).
+			Scan(&priority, &resolvedKnown, &resolvedPriority, &generation)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueBeforeWrite{}, nil
@@ -177,7 +180,7 @@ func lockedIssueBeforeWrite(ctx context.Context, tx pgx.Tx, key string, withObse
 	own, _ := DispatchPriority(priority)
 	resolved, _ := DispatchPriority(resolvedPriority)
 	high := (Issue{Priority: own, Resolved: Resolved{Priority: resolved, Known: resolvedKnown}}).StartsNow()
-	return issueBeforeWrite{existed: true, high: high, observed: observed}, nil
+	return issueBeforeWrite{existed: true, high: high, observed: observed, generation: generation}, nil
 }
 
 func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
