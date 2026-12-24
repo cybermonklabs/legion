@@ -215,7 +215,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "held",
 	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
-	"design-approved", "design-changes-requested", "carried-gate-opened",
+	"design-approved", "design-changes-requested", "carried-gate-opened", DesignGateOverdueNotice,
 	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
@@ -233,6 +233,8 @@ var validNoticeKinds = []NoticeKind{
 	CoreObligationOwnerNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
 }
+
+const DesignGateOverdueNotice NoticeKind = "design-gate-overdue"
 
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
