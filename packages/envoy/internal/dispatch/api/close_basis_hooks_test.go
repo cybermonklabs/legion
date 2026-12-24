@@ -170,7 +170,7 @@ func TestSettledCICheckRefreshesCloseBasis(t *testing.T) {
 	requireStoredVerificationBasis(t, rig, key, new(int64(verification.Version.Number)), false)
 
 	ctx := t.Context()
-	settler := checkStatesSettler{pool: rig.database.Pool, events: rig.deps.Events}
+	settler := newCheckStatesSettler(&server{deps: rig.deps}, nil, checkStatesTestSchedule, checkStatesHooks{})
 	computed := checkStatesComputed{
 		artifact: &verification.Artifact.ID,
 		heads: []headStates{{

@@ -33,7 +33,7 @@ func (s *server) captureResultCloseBasis(ctx context.Context, tx pgx.Tx, result 
 	var issue engineIssue
 	err := tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key=$1 and
 		(mode='a2' or exists (select from work_records where issue_key=$1))`, result.CheckIssueKey).
-		Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision)
+		Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision, &issue.Parent, &issue.AuthorityEpoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

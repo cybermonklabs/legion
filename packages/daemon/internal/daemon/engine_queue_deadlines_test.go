@@ -49,6 +49,12 @@ func newClockedEngineWaits(t *testing.T) *clockedEngineWaits {
 			}
 			r.wakes <- delivery.Target + ":" + delivery.Key
 			_, _ = rw.Write([]byte(`{"event_id":"wake-event"}`))
+		case req.Method == http.MethodGet &&
+			strings.HasPrefix(req.URL.Path, "/api/v2/issues/TEST-") &&
+			req.URL.Query().Get("exclude") == "artifacts":
+			issue := strings.TrimPrefix(req.URL.Path, "/api/v2/issues/")
+			rw.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, issue)
 		case req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/api/v2/issues/TEST-") && strings.HasSuffix(req.URL.Path, "/session-facts"):
 			var fact engineevent.EngineSessionFactRequest
 			if json.NewDecoder(req.Body).Decode(&fact) != nil {
@@ -64,7 +70,8 @@ func newClockedEngineWaits(t *testing.T) *clockedEngineWaits {
 	}))
 	t.Cleanup(server.Close)
 	w.outbox.notices = notify.New(server.URL, "")
-	w.engineFacts = dispatch.New(server.URL, 1, nil)
+	client := dispatch.New(server.URL, 1, nil)
+	w.dispatch, w.engineFacts = client, client
 	w.githubAPI, w.outbox.githubAPI = server.URL+"/github", server.URL+"/github"
 	return r
 }
