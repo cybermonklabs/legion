@@ -116,8 +116,8 @@ interface AnswerViewProps {
 
 interface AnswerPresentation {
   readonly stale?: boolean;
-  readonly intro?: ReactNode;
-  readonly action?: ReactNode;
+  readonly namesWords?: boolean;
+  readonly onOpenInPanel?: (() => void) | undefined;
   readonly errorStep?: string | undefined;
 }
 
@@ -142,31 +142,8 @@ export function AnswerPanel({
           answer.error !== GOING_ERROR_SERVER_RESTARTED
             ? " Ask for the full answer."
             : undefined,
-        intro: (
-          <>
-            {answer.replayed ? (
-              <p className={`mb-2 ${noteClassName}`} data-testid="going-answer-replayed">
-                Your last question: “{answer.words}”
-              </p>
-            ) : null}
-            {stale ? (
-              <p className={`mb-2 ${noteClassName}`} data-testid="going-answer-stale" role="status">
-                Answer to your earlier words: “{answer.words}”
-                {answerSettled(answer) ? null : ", stopped before it finished"}
-              </p>
-            ) : null}
-          </>
-        ),
-        action: offered ? (
-          <Button
-            data-testid="going-answer-open"
-            onClick={onOpenInPanel}
-            type="button"
-            variant="secondary-compact"
-          >
-            Open in panel
-          </Button>
-        ) : null,
+        namesWords: true,
+        onOpenInPanel: offered ? onOpenInPanel : undefined,
       }}
     />
   );
@@ -181,8 +158,8 @@ export function ShortAnswerPanel({
 }: AnswerViewProps & { readonly presentation?: AnswerPresentation }): ReactNode {
   useLayoutEffect(() => onPaint?.(), [onPaint]);
   const stale = presentation?.stale === true;
-  const actions =
-    onStop !== undefined || (presentation?.action !== undefined && presentation.action !== null);
+  const onOpenInPanel = presentation?.onOpenInPanel;
+  const actions = onStop !== undefined || onOpenInPanel !== undefined;
   const answering = !stale && !answerSettled(answer);
   return (
     <section
@@ -197,7 +174,21 @@ export function ShortAnswerPanel({
         className={`max-h-[28vh] overflow-y-auto px-3 pt-3 text-sm ${actions ? "pb-1" : "pb-3"}`}
         data-testid="going-answer-body"
       >
-        {presentation?.intro}
+        {presentation?.namesWords === true ? (
+          <>
+            {answer.replayed ? (
+              <p className={`mb-2 ${noteClassName}`} data-testid="going-answer-replayed">
+                Your last question: “{answer.words}”
+              </p>
+            ) : null}
+            {stale ? (
+              <p className={`mb-2 ${noteClassName}`} data-testid="going-answer-stale" role="status">
+                Answer to your earlier words: “{answer.words}”
+                {answerSettled(answer) ? null : ", stopped before it finished"}
+              </p>
+            ) : null}
+          </>
+        ) : null}
         <AnswerBody answer={answer} errorStep={presentation?.errorStep} stale={stale}>
           {children}
         </AnswerBody>
@@ -215,7 +206,16 @@ export function ShortAnswerPanel({
               Stop
             </Button>
           )}
-          {presentation?.action}
+          {onOpenInPanel === undefined ? null : (
+            <Button
+              data-testid="going-answer-open"
+              onClick={onOpenInPanel}
+              type="button"
+              variant="secondary-compact"
+            >
+              Open in panel
+            </Button>
+          )}
         </div>
       ) : null}
     </section>
