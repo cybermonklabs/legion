@@ -53,12 +53,6 @@ func (r *rig) recordedEnv(name string) string {
 	return value
 }
 
-// Claude Code's model calls go through the bridge's capture: ANTHROPIC_BASE_URL names the
-// capture's loopback listener, which sends each call on to the provider the environment named
-// (the default one where it names none) with the path it had; and the loopback address joins
-// NO_PROXY and no_proxy, whatever they held, so a proxy the environment names never carries a
-// call to the capture. The journal holds the capture's start, each hand-over names that capture,
-// and the answer is recorded before Claude Code reads it.
 func TestClaudeCodesModelCallsGoThroughTheCapture(t *testing.T) {
 	var mu sync.Mutex
 	var paths []string
@@ -184,10 +178,6 @@ func toolModelCalls(gate string) int {
 	return 0
 }
 
-// Each process Claude Code starts inherits the capture's ANTHROPIC_BASE_URL. A tool's model call
-// through it goes through the capture, which records the answer in the journal after the Send's
-// hand-over, so a restart replays nothing of that Send (replayBar); and a call that a process the
-// tool left running makes once the bridge has ended finds no capture there, and fails.
 func TestAToolsModelCallGoesThroughTheCaptureAndFailsOnceTheBridgeEnds(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -234,17 +224,6 @@ func TestAToolsModelCallGoesThroughTheCaptureAndFailsOnceTheBridgeEnds(t *testin
 	}
 }
 
-// A hand-over takes the capture's gate whole (WithForwardPaused), which waits for a model answer
-// the capture is writing to Claude Code. Claude Code reads that answer only after it has written
-// its stdout, so while a hand-over waits on the gate the bridge reads Claude Code's stdout on: a
-// bridge that stopped reading would hold Claude Code, the answer and the hand-over all for good.
-//
-// The first Send's take waits for a sync of its row, which no read has found yet, so the bridge
-// reads the transcript at once (holdUnsynced) and again on its clock (rereadOwed), while the later
-// Send waits in the queue. Claude Code holds its turn after the first Send's echo until a read has
-// found the first Send's row, so that read always meets the queued later Send. The later Send is
-// another Dispatch message, whose UUID is of no family of the first's (uuidFamily): the row of the
-// first does not supersede it.
 func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T) {
 	const answerBytes = 48 << 20
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -302,13 +281,6 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 	r.waitFor("Claude Code to read the whole answer", func() bool { return strings.Contains(r.recorded(), "model read 50331648") })
 }
 
-// A replay after a compaction: Claude Code takes nothing of a hand-over, no
-// model answer follows it, and the bridge is killed after the journal rewrote itself once another
-// delivery settled from the transcript. The rewrite keeps the capture's start and the hand-over,
-// so the restart hands the Send over once more, exactly once and byte for byte, from the local
-// file and from the launcher's store alike. A rewrite settles a delivery by its row only once a
-// sync has covered that row, so the Send, whose record the rewrite that settles the other delivery
-// follows, is written once the fsync of the configuration directory, the last of that sync, ended.
 func TestARestartReplaysAHandoverNoModelAnswerFollowedAfterACompaction(t *testing.T) {
 	for _, store := range []bool{false, true} {
 		t.Run(map[bool]string{false: "local file", true: "launcher's store"}[store], func(t *testing.T) {
@@ -384,20 +356,6 @@ func TestARestartReplaysAHandoverNoModelAnswerFollowedAfterACompaction(t *testin
 	}
 }
 
-// The capture is a witness only where every model call of Claude Code's goes through it. Claude
-// Code sends them elsewhere when a provider switch is on, in its environment or in the env of any
-// settings source it applies to itself, or when managed settings set ANTHROPIC_BASE_URL. Then no
-// capture starts: Claude Code's environment and command line stay the bridge's own, and the
-// hand-over names no capture, so no restart replays it. A source that cannot be read counts as one
-// that sets them; a switch Claude Code reads as off does not.
-//
-// The global config and user, project, local and flag settings that set ANTHROPIC_BASE_URL chain
-// the capture in front of it: the capture forwards to the URL of the last of them in Claude Code's
-// order, global config, user, project, local, flag, and Claude Code gets one --settings, the
-// bridge's own merged into it, whose env names the capture and turns every provider switch off, so
-// the model call reaches that URL through the capture. No capture starts where the working
-// directory's and its repository root's files of one tier name different URLs, or where the URL
-// carries a credential.
 func TestTheCaptureStartsOnlyWhereEveryModelCallGoesThroughIt(t *testing.T) {
 	write := func(t *testing.T, path, text string) {
 		t.Helper()
@@ -655,11 +613,6 @@ func passedSettings(t *testing.T, recorded, config string) (settings struct{ Env
 	return settings, "", ""
 }
 
-// Each UserPromptSubmit hook a settings source of Claude Code's names is one Legion does not own,
-// since Legion's own come from its plugins' hooks.json: user, project and local settings, and the
-// --settings argument as a file or as JSON. A source that cannot be read or parsed counts as one
-// that names a hook, and a source that names only other events' hooks, or none in its list,
-// names none.
 func TestAUserPromptSubmitHookOfAnySettingsSourceIsForeign(t *testing.T) {
 	const hook = `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"exit 0"}]}]}}`
 	write := func(t *testing.T, path, text string) {

@@ -3105,7 +3105,6 @@ const (
 	DeliveryStateFailed  = "failed"
 )
 
-// Native transcript evidence, independent of a delivery's state, error, reply or withdrawal.
 const (
 	WriteReceiptPending     = "pending"
 	WriteReceiptWritten     = "written"
@@ -3113,26 +3112,15 @@ const (
 	WriteReceiptTaken       = "taken"
 )
 
-// WriteReceipts are the native-write receipts a message delivery attempt may hold.
 var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten, WriteReceiptUnconfirmed, WriteReceiptTaken}
 
-// Whether the accepting session records its handoff of a Send, and has (MessageDelivery.Handoff).
 const (
 	HandoffPending  = "pending"
 	HandoffRecorded = "recorded"
 )
 
-// Handoffs are the handoff states a message delivery attempt may hold.
 var Handoffs = []string{HandoffPending, HandoffRecorded}
 
-// DeliveryTake is a session's report of a take whose transcript record is missing: Claude Code
-// took the Send, and the take is proved by evidence other than its row. Reason row_unsaved is a
-// take whose row is not saved yet; turn_incomplete is a take a restart found with its row missing,
-// which names the tool requests its output records hold (Tools, ToolRecord named),
-// says it recorded none where a capture that started before the handoff recorded no response
-// after it (none), or says the session may have started tools it could not record (unknown).
-// TurnEnded is a take whose turn reached its own result with no Stop's interrupt aborting it,
-// and HistoryLost one whose rows a crash lost from the restarted session's history.
 type DeliveryTake struct {
 	Reason      string   `json:"reason" enum:"row_unsaved,turn_incomplete"`
 	Tools       []string `json:"tools,omitempty"`
@@ -3835,11 +3823,6 @@ type UserAgentStateEventPayload struct {
 	SessionID string `json:"session_id"`
 }
 
-// SessionHeldEventPayload is `session_held.updated`: the count of a session's held identities or
-// its reason changed (api/delivery_held.go, recordSessionHeld). It carries what the write left,
-// as the agents reads answer it, so an open live view redraws the session's held line on it
-// rather than at its next poll; like the other issue-less conversation events it is owned by the
-// session, and it never notifies (events.Quiet).
 type SessionHeldEventPayload struct {
 	SessionID  string  `json:"session_id"`
 	HeldCount  int     `json:"held_count"`
@@ -3913,8 +3896,7 @@ type MessageAcceptedEventPayload struct {
 	Target     string `json:"target"`
 }
 
-// MessageWithdrawnEventPayload is message.withdrawn on the attempt to SessionID that the Stop's
-// answer names, or, where it names none, the newest attempt to SessionID at the press.
+// MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
 // Target is the original message target, including the session owning an issue-less event.
 type MessageWithdrawnEventPayload struct {
 	MessageID string `json:"message_id"`

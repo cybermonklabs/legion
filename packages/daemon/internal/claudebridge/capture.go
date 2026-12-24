@@ -29,21 +29,12 @@ const (
 	captureRetryMost   = time.Second
 )
 
-// CaptureGate orders the bridge's hand-overs against the capture's writes to Claude Code. A batch
-// holds it shared from the append that makes its record durable, or that the journal refused,
-// until its bytes are written, and a hand-over holds it whole (WithForwardPaused). So a byte of the
-// first model answer written after a hand-over's stdin write has a record whose seq is above the
-// hand-over's, and a byte that goes unrecorded is written only while a durable model answer's
-// record follows every hand-over.
 type CaptureGate struct {
 	forwards  sync.RWMutex
 	handovers uint64
 	answered  atomic.Uint64
 }
 
-// WithForwardPaused runs handover, the hand-over's append and its stdin write, once no batch is
-// between its record and the end of its write, while no other starts, and returns its error. A
-// batch whose write Claude Code does not read holds handover back until Claude Code reads it.
 func (g *CaptureGate) WithForwardPaused(handover func() error) error {
 	g.forwards.Lock()
 	defer g.forwards.Unlock()
@@ -54,7 +45,6 @@ func (g *CaptureGate) WithForwardPaused(handover func() error) error {
 	return err
 }
 
-// CaptureConfig is a capture's inputs.
 type CaptureConfig struct {
 	ID                              string
 	Journal                         *Journal
@@ -71,10 +61,6 @@ type CaptureConfig struct {
 	keepsBody func(method, path string) bool
 }
 
-// StartCapture records the capture's start in cfg.Journal, durably, and then serves on a
-// loopback port until stop is called or ctx ends. baseURL is the listener's, for
-// ANTHROPIC_BASE_URL. stop cancels every request and returns once each has ended; a request
-// whose journal append is under way ends once the append answers.
 func StartCapture(ctx context.Context, cfg CaptureConfig) (baseURL string, stop func() error, err error) {
 	switch {
 	case cfg.ID == "":

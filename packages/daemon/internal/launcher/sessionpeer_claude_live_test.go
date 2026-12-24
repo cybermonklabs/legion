@@ -39,24 +39,6 @@ func init() {
 	guardKeep = append(guardKeep, liveClaudeCodeEnv, liveLegionEnv)
 }
 
-// A real Claude Code generation under a writer audience, as the daemon starts one in a gVisor
-// issue pod: the real launcher, its session proxy signing in with the writer token through a dialer
-// that stands for the Cloud SQL connector, the real role-init, and under the shim's stand-in (the
-// real shim needs a daemon) the real `legion claude-bridge` running real Claude Code against a local
-// Messages API. The start names the bridge's `legion` as agentExecutable, and the shim's child
-// reaches it through the start wrapper and the plugin selector, two `/bin/sh -c … exec "$@"`
-// layers, as the daemon's start does; Claude Code runs the daemon's flags (claudelaunch.Argv) with
-// no plugin and no MCP server, since the Send reaches the bridge's inbox as claude-envoy would
-// deliver it, and the save gate on, as for a pod that keeps no volume.
-//
-// One person's Send is taken and its settled line read and acknowledged, so the take and the ack
-// are durable in the journal's row. The generation then stops, its configuration directory is
-// emptied, as a new pod's disk holds none of it, and a second generation resumes: the launcher
-// restores the transcript and the journal from their rows, the bridge reads its journal's row as it
-// opens, all through that generation's proxy, and the same Send given again is answered taken with
-// no second hand-over. The proxy logs no refusal in either generation, and the process it pinned is
-// the shim's direct child running the bridge's executable, with Claude Code under it.
-//
 //nolint:paralleltest // it writes the package variables roleHome (useRoleLayout), launcherExecutable (roleExecutable) and ptraceScopeFile (useTraceScope), and environment variables of the whole process (sessionDatabaseAt).
 func TestARealClaudeCodeBridgesJournalIsAdmittedThroughTheWriterProxy(t *testing.T) {
 	claudeCode, legion := os.Getenv(liveClaudeCodeEnv), os.Getenv(liveLegionEnv)

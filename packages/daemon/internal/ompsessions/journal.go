@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// JournalStore keeps a Claude Code bridge's journal in Oh My Pi's session table, beside the
-// bridge's own file, so the pod's disk dying loses no line the store confirmed. The row at the
-// journal's absolute path holds the journal's lines, one JSON object each with its seq, read as
-// any session is (Read) and written with Append and Replace. It is the bridge's JournalSink
-// (claudebridge.JournalSink), which the bridge's process opens from its environment
-// (OpenJournalStore).
 type JournalStore struct {
 	path    string
 	dsnFile string
@@ -42,11 +36,6 @@ type journalLine struct {
 	line []byte
 }
 
-// OpenJournalStore is the store of the journal at path for a process whose environment is env:
-// nil where env keeps no session in a database (StorageVariable is not SQLStorage, or
-// DSNFileVariable names no file), so the journal is its local file alone. It connects nothing. A
-// call opens a connection when the store holds none open, reading the URL file afresh, in either
-// spelling the file holds (journalClientURL); a database it cannot reach is that call's error.
 func OpenJournalStore(env []string, path string) (*JournalStore, error) {
 	file := strings.TrimSpace(shimwire.EnvValue(env, DSNFileVariable))
 	if shimwire.EnvValue(env, StorageVariable) != SQLStorage || file == "" {
@@ -60,7 +49,6 @@ func OpenJournalStore(env []string, path string) (*JournalStore, error) {
 
 var journalCallTimeout = 10 * time.Second
 
-// Load is every line the row holds, in seq order, and none where the table holds no row.
 func (s *JournalStore) Load(ctx context.Context) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -69,10 +57,6 @@ func (s *JournalStore) Load(ctx context.Context) ([]byte, error) {
 	return s.read(ctx)
 }
 
-// Append adds batch, whole lines in rising seq order, to the row. A line whose seq the row holds
-// must be the line it holds, byte for byte, and is not stored again, so a batch given again after
-// an answer that was lost is taken once. Every other line must have a seq above each seq the row
-// holds. Seqs may skip: a rewrite keeps each record's seq.
 func (s *JournalStore) Append(ctx context.Context, batch []byte) error {
 	lines, err := journalLines(batch)
 	if err != nil {
@@ -119,9 +103,6 @@ func (s *JournalStore) Append(ctx context.Context, batch []byte) error {
 	return nil
 }
 
-// Replace makes the row hold exactly lines, whole lines in rising seq order, in one transaction,
-// so one that fails leaves the row as it was. A line whose seq the row holds must be the line it
-// holds, byte for byte: a rewrite keeps each record whole.
 func (s *JournalStore) Replace(ctx context.Context, lines []byte) error {
 	kept, err := journalLines(lines)
 	if err != nil {

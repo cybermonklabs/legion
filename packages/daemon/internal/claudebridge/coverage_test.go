@@ -32,8 +32,6 @@ func writeProgram(t *testing.T, name, body string) string {
 	return path
 }
 
-// The coverage list is releases with their direct client-factory call counts, read whole: a list
-// that is not one panics in every test binary, before any build ships it.
 func TestTheCoverageListIsReleasesWithTheirCallSiteCounts(t *testing.T) {
 	t.Parallel()
 	if len(coveredVersions) == 0 {
@@ -56,9 +54,6 @@ func TestTheCoverageListIsReleasesWithTheirCallSiteCounts(t *testing.T) {
 	}
 }
 
-// The version a capture records is the first word Claude Code prints for --version, read with
-// PATH and HOME alone and within its bound; anything else is no version, and the probe never
-// waits past its bound, even for a child that keeps its output open.
 func TestClaudeCodesVersionIsTheFirstWordItPrintsForVersion(t *testing.T) {
 	t.Parallel()
 	credential := "fixture-only-key"
@@ -109,11 +104,6 @@ func TestClaudeCodesVersionIsTheFirstWordItPrintsForVersion(t *testing.T) {
 	})
 }
 
-// A listed setting is one that can make Claude Code send a model call the coverage runs did not
-// drive: an attended CLAUDE_CODE_ENTRYPOINT, CLAUDE_CODE_ENABLE_CFC set to anything but off, or
-// --chrome, in the environment, on the command line or in a settings source's env, or
-// --managed-settings on the command line in either form, whatever it holds. sdk-cli, a Legion
-// launch's own entrypoint, and an explicit off are not, nor is an argument that only begins so.
 func TestAListedSettingIsNamedWhereverItIsSet(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -162,9 +152,6 @@ func TestAListedSettingIsNamedWhereverItIsSet(t *testing.T) {
 	}
 }
 
-// Recovery rests on a capture's start only where it names a version the coverage runs read and no
-// listed setting: an unlisted version, an unknown one, a setting, or no start at all bars replay,
-// each with words that say which.
 func TestACapturesStartBarsReplayUnlessItNamesAListedVersionAndNoSetting(t *testing.T) {
 	t.Parallel()
 	setting := "the bridge's environment sets CLAUDE_CODE_ENTRYPOINT=remote, with which Claude Code compacts an idle session"
@@ -218,9 +205,6 @@ exec `+shellprefix.Literal(cfg.Argv[0])+` "$@"
 `)
 }
 
-// The capture's start and each hand-over name the version Claude Code printed for --version; the
-// start also names a listed setting. A probe that fails records no version and the launch goes on:
-// the Send is taken all the same.
 func TestTheCapturesStartAndEachHandoverNameTheClaudeCodeVersion(t *testing.T) {
 	for _, row := range []struct {
 		name, answers, version, setting, logs string
@@ -256,9 +240,6 @@ func TestTheCapturesStartAndEachHandoverNameTheClaudeCodeVersion(t *testing.T) {
 	}
 }
 
-// The bridge probes the Claude Code version at every start, so a session whose capture does not
-// start knows it too: each hand-over names the version --version printed, and a probe that fails
-// names none and is logged. 2.1.205 is a release older than any the coverage runs read.
 func TestABridgeWhoseCaptureDoesNotStartKnowsTheClaudeCodeVersion(t *testing.T) {
 	for _, row := range []struct {
 		name, answers, version, logs string
@@ -289,9 +270,6 @@ func TestABridgeWhoseCaptureDoesNotStartKnowsTheClaudeCodeVersion(t *testing.T) 
 	}
 }
 
-// The scan finds Claude Code's one model-client factory and counts its direct calls: the name
-// followed by `({`, after a byte that ends no identifier or member access. A binary with one more
-// call than the list says for its version fails the comparison, as does a version not on the list.
 func TestTheScanCountsTheDirectClientFactoryCalls(t *testing.T) {
 	t.Parallel()
 	head := "async function m$(e){let{apiKey:a,maxRetries:b,model:c,fetchOverride:d}=e;}"

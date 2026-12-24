@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The bridge logs each time its journal cannot record once, at the first failure, and once more at
-// the next durable batch, with the outage's length, however many retries fail between: the lines
-// that count outages no model answer went through, which the capture's lines miss.
 func TestTheBridgeLogsEachJournalOutageOnceWithItsLength(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -53,12 +50,6 @@ func TestTheBridgeLogsEachJournalOutageOnceWithItsLength(t *testing.T) {
 	}
 }
 
-// B, the journal cannot be written: no frame with a native UUID is handed over without a durable
-// record. A marked person's Send is refused frame_unrecorded, which tells the plugin the bridge
-// could not record it, and is not kept: it is never written until the plugin offers it again; a
-// marked agent's frame is answered frame_unrecorded, held, answered so again on resubmission,
-// handed over once the journal records again and settled on the receipts connection; an unmarked
-// line stays pending, today's answer, until its frame is recorded and taken.
 func TestAnUnwritableJournalKeepsFramesUntilItCanRecordThem(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -135,19 +126,6 @@ func TestAnUnwritableJournalKeepsFramesUntilItCanRecordThem(t *testing.T) {
 	}
 }
 
-// A frame that waits in the bridge's queue when the journal becomes unwritable gets the answer it
-// gets when it comes while the journal cannot record: a marked person's Send is refused
-// frame_unrecorded once, held record_unsaved and never written, also once the journal records
-// again; a marked agent's frame is answered frame_unrecorded once and handed over once the journal
-// records again; an unmarked line stays pending until its frame is recorded and taken, and is
-// answered ok once. From that answer the session's held count reads the frame, and a person's Send
-// its own hold. The frame waits behind an open of the journal tried again after a failed one, which
-// fails, or has not ended within untakenReportAfter of its start, so a person reads the held line
-// within the 30 s they are promised; or behind a frame ahead of it whose handover record cannot be
-// made durable while the journal is open. A bridge that answers only the frames that come once the
-// journal is unwritable leaves such a frame unanswered, unreported and uncounted for as long as the
-// outage lasts, and one that keeps the journal unwritable once an open that outlasted its bound
-// succeeds never hands the kept frame over.
 func TestAnUnwritableJournalAnswersTheFramesQueuedBeforeIt(t *testing.T) {
 	const (
 		failedOpen   = "a retried open fails"
@@ -277,17 +255,6 @@ func TestAnUnwritableJournalAnswersTheFramesQueuedBeforeIt(t *testing.T) {
 	}
 }
 
-// The journal cannot be opened at the first start after a bridge that kept no journal, which left
-// row R in the transcript. A person's Send arrives while it is shut: it is refused frame_unrecorded,
-// and the read of the transcript it starts loads no restored rows, since no journal is open. An
-// open tried again succeeds, and the plugin offers the Send again. A read that loads the restored
-// rows comes first, tried again where it fails, and the journal records them and how far that read
-// went before any handover. The journal held no record of a read before this start, so the
-// first-start rule applies: a Send of R's words is answered transcript_unread and never written,
-// and a Send of other words is handed over once. A bridge that hands the Send over on the first
-// read's snapshot records no read at this start and matches no row by its words, and one that
-// tries a failed read that loads them again only for a frame waiting when it failed never hands
-// the Send over.
 func TestAJournalOpenedLateLoadsTheRestoredRowsBeforeAnyHandover(t *testing.T) {
 	const restoredWords = "Upgrade row case J: the row a bridge that kept no journal wrote."
 	const row = "3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c"
@@ -361,9 +328,6 @@ func TestAJournalOpenedLateLoadsTheRestoredRowsBeforeAnyHandover(t *testing.T) {
 	}
 }
 
-// A take the journal cannot record yet answers a marked line take_unrecorded, which claims no
-// write, and owes it a settled line after its owed mark; an unmarked line stays pending until the
-// take is durable.
 func TestAnUnrecordedTakeStaysPendingOrOwesASettledReceipt(t *testing.T) {
 	for _, marked := range []bool{true, false} {
 		t.Run(map[bool]string{true: "marked", false: "unmarked"}[marked], func(t *testing.T) {
@@ -408,13 +372,6 @@ func TestAnUnrecordedTakeStaysPendingOrOwesASettledReceipt(t *testing.T) {
 	}
 }
 
-// A frame whose handover record waits behind a batch in flight when that batch fails is answered
-// as a frame that comes while the journal cannot record is (holdUnrecorded): a marked agent's
-// message is refused frame_unrecorded at once, and not handed over while no record can be written.
-// The batch here is the sealed record of the turn before, which the turn's end does not wait for,
-// and which the journal keeps trying. A bridge that tells only the failed batch's records leaves
-// the handover queued behind that record, which goes first at every retry, so the frame waits with
-// no answer for as long as the journal cannot record.
 func TestAFrameQueuedBehindABatchThatFailsIsAnsweredUnrecorded(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -444,18 +401,6 @@ func TestAFrameQueuedBehindABatchThatFailsIsAnsweredUnrecorded(t *testing.T) {
 	}
 }
 
-// A batch in flight fails, with a record the journal keeps trying queued behind it and then a
-// person's Send's handover record; behind that Send waits a line of a frame Claude Code ran. The
-// Send is refused frame_unrecorded, which ends the turn begun for it, and the line, which Claude
-// Code may still run, is held undecided: its undecided mark is recorded while the queue is told.
-// Once the journal records again, each record is written once and none is lost: the failed
-// batch's, the queued one's and the mark. The Send's handover record never reached the journal's
-// file, so it is not filed, and a Stop withdraws the Send at once, waiting for no durable
-// withdrawal. The batch fails as the store leaves it unconfirmed, its records in the file, or as
-// one not written. A bridge that puts back the queue it read before telling it loses the mark, or
-// writes the refused Send's handover and the queued record in the batch the mark starts, and the
-// queued record again at the retry; one that tells the queue the batch's unconfirmed error files
-// the Send, so its Stop waits for a withdrawal no restart needs.
 func TestRecordsTheNoticeOfAFailedBatchMakesAreWrittenOnceAndItsQueuedHandoverIsNotFiled(t *testing.T) {
 	const (
 		flightUUID = "66666666-6666-4666-8666-666666666661"
@@ -587,12 +532,6 @@ func TestRecordsTheNoticeOfAFailedBatchMakesAreWrittenOnceAndItsQueuedHandoverIs
 	}
 }
 
-// An op's unwritable may record (endTurnWithout, holdUndecided), also while the ops queued for an
-// open of the journal are told that it failed, or that it has not ended within untakenReportAfter
-// of its start: the op tried again goes back to the queue ahead of that record, and once an open
-// succeeds each is written once, in that order. The queued op is the test's own, whose unwritable
-// records a record the journal keeps trying. A bridge that puts back the queue it read before
-// telling it loses that record.
 func TestRecordsTheNoticeOfAnOpenThatEndsUnopenedMakesAreWrittenOnce(t *testing.T) {
 	const (
 		queuedUUID = "66666666-6666-4666-8666-666666666663"

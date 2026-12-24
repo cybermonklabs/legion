@@ -50,8 +50,8 @@
 # setup each session is told (one model turn) to follow the issue topic
 # notifications.dispatch.issue.<KEY>.> and the run's own team topic
 # notifications.team.live-delivery-<run>, and to hold a role of its own; the listener's registry is
-# then read to show them. Then eight windows run, or those --disruptions names, one disruption
-# each, with every event of the window published while the disruption holds:
+# then read to show them. Then seven windows run, one disruption each, with every event of the
+# window published while the disruption holds:
 #
 #   a  both sessions SIGKILLed and resumed under the same id (omp --resume <session file>; the
 #      bridge relaunched with claude --resume <id>)
@@ -160,12 +160,6 @@
 # counted 0 in both sessions (the negative control), and the rest of the table is printed and not
 # judged.
 #
-# --dispatch-from-build also builds Dispatch and its web app from --build-from's immutable tree.
-# It takes no SESSION_DELIVERY_DISPATCH_BIN or SESSION_DELIVERY_WEB_DIST, which name builds of
-# this checkout.
-# Without it, --build-from deliberately keeps Dispatch current for mixed-version proofs.
-# dev-oidc-issuer stays this checkout's either way (SESSION_DELIVERY_OIDC_ISSUER_BIN may still
-# name a prebuilt one), since an older tree may have no cmd/dev-oidc-issuer.
 # --plugins-from <rev> is the mixed rollout: pi-envoy and claude-envoy are built from <rev>, as
 # --build-from builds them, and everything else — the listeners, natsd, fixturebuckets, Dispatch,
 # the bridge — stays this checkout's. It is the pair a release meets first, a hub already updated
@@ -312,10 +306,6 @@
 #   SESSION_DELIVERY_CLAUDE_CODE  the Claude Code version bunx runs (default: the worker image's
 #                                 pin, packages/daemon/docker/claude-code/package.json)
 #   SESSION_DELIVERY_HEARTBEAT_MS the sessions' ENVOY_HEARTBEAT_MS (default 10000)
-#   SESSION_DELIVERY_LIVE_WINDOW  optional ENVOY_SESSION_LIVE_WINDOW for both listeners and Dispatch
-#   SESSION_DELIVERY_GONE_HORIZON optional ENVOY_SESSION_GONE_HORIZON for those same three processes
-#   SESSION_DELIVERY_REAP_INTERVAL optional ENVOY_SESSION_REAP_INTERVAL for both listeners
-#                                 omitted values keep the services' production defaults
 #   SESSION_DELIVERY_SETTLE_S     per-window wait for every marker (default 60)
 #   SESSION_DELIVERY_HOLD_S       wait after that for a repeat (default 15)
 #   SESSION_DELIVERY_EVIDENCE_DIR default a fresh directory under TMPDIR; kept and printed

@@ -10,10 +10,6 @@ import (
 
 const deliveryHandoffVersion = 20261217003000
 
-// The migration adds handoff, handed_over_at and taken to every attempt as null, rewriting none,
-// under ACCESS EXCLUSIVE on message_deliveries alone, and checks every later write: a handoff is
-// pending or recorded, recorded exactly when it has a time, a take report rides only on a taken
-// receipt and names a known reason, and taken is a receipt the check takes.
 func TestDeliveryHandoffMigrationAddsTheColumnsWithoutRewritingAnAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -99,9 +95,6 @@ func TestDeliveryHandoffMigrationAddsTheColumnsWithoutRewritingAnAttempt(t *test
 	refused(`update message_deliveries set write_receipt = 'saved' where attempt = 2`, "message_write_receipt_valid")
 }
 
-// The rollback refuses while an attempt holds a taken receipt, keeping the columns and the
-// record; once none does it drops the columns, narrows the receipt check back and deletes its
-// record, and the next boot applies the migration again.
 func TestDeliveryHandoffRollbackWaitsForTakenReceiptsAndIsAppliedAgainAfter(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

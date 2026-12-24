@@ -513,7 +513,6 @@ func (f captureFailingFile) Sync() error {
 	return f.File.Sync()
 }
 
-// The first model answer after a hand-over holds each batch the journal cannot record.
 func TestCaptureHoldsTheResponseWhileTheJournalCannotRecordIt(t *testing.T) {
 	t.Parallel()
 	for _, unwritable := range []string{"store", "local sync"} {
@@ -626,7 +625,6 @@ func (c *captureCountingTransport) RoundTrip(r *http.Request) (*http.Response, e
 }
 
 func TestCaptureStopsReadingAtItsHoldAndAStopEndsTheProvidersRequest(t *testing.T) {
-	// Not parallel: it holds the two seconds in which a Stop must end the provider's request,
 	const limit = 64 << 10
 	aborted := make(chan time.Time, 1)
 	delta := captureEvent("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"`+strings.Repeat("x", 1000)+`"}}`)
@@ -892,8 +890,6 @@ func TestCaptureKeepsTheBytesOfAModelMessagesAnswerAlone(t *testing.T) {
 	}
 }
 
-// The control: a capture that kept the bytes of every answer would hold the issued tokens in the
-// journal and the store, so the credential check above sees them where they are.
 func TestACaptureThatKeptEveryAnswersBytesWouldHoldTheIssuedTokens(t *testing.T) {
 	t.Parallel()
 	rig := captureFederation(t, func(string, string) bool { return true })
@@ -1574,10 +1570,6 @@ func captureThroughWithin(t *testing.T, client *http.Client, req *http.Request, 
 	return testwait.ReceiveWithin(t, bound, what, "the capture lets it through while the journal refuses its records", answer)
 }
 
-// The capture tells an answer that carries no model output from a model answer by its call's
-// method and path: a token count, the model list, one model's lookup, the account and an OAuth
-// token exchange keep no hand-over from a replay; the call that names the session, a turn's model
-// call and a call the capture does not know do.
 func TestCaptureTellsAnswersWithoutModelOutputApartByTheirCall(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1614,8 +1606,6 @@ func TestCaptureTellsAnswersWithoutModelOutputApartByTheirCall(t *testing.T) {
 	}
 }
 
-// While the store refuses, the first model answer after a hand-over reaches Claude Code only once
-// the journal takes its records, which then follow the hand-over.
 func TestCaptureHoldsTheFirstModelAnswerAfterAHandoverUntilTheJournalTakesIt(t *testing.T) {
 	t.Parallel()
 	rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true})
@@ -1645,10 +1635,6 @@ func TestCaptureHoldsTheFirstModelAnswerAfterAHandoverUntilTheJournalTakesIt(t *
 	}
 }
 
-// Once a model answer's record follows the hand-over, a later model answer of the turn goes on to
-// Claude Code while the store refuses its records. Of its records, the one the journal wrote to
-// its file before the store refused it goes to the store once the store takes records again; those
-// the journal did not write are dropped.
 func TestCaptureLetsALaterModelAnswerOfTheTurnThroughWhileTheJournalRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true})
@@ -1682,9 +1668,6 @@ func TestCaptureLetsALaterModelAnswerOfTheTurnThroughWhileTheJournalRefusesIt(t 
 	}
 }
 
-// While an outage runs, a later model answer goes on to Claude Code without waiting for the journal
-// at all, so a store that hangs, rather than refuses, holds it back for none of its call timeout;
-// the first model answer after a hand-over still waits until the journal takes its records.
 func TestCaptureLetsALaterAnswerThroughAStoreThatHangs(t *testing.T) {
 	t.Parallel()
 	const callTimeout = 6 * time.Second
@@ -1721,9 +1704,6 @@ func TestCaptureLetsALaterAnswerThroughAStoreThatHangs(t *testing.T) {
 	}
 }
 
-// An answer whose turn had no hand-over since the last one a model answer was recorded after goes
-// on to Claude Code while the journal refuses its records: where no hand-over came at all, and
-// where the first model answer after the one that came was held until the journal took it.
 func TestCaptureLetsAnAnswerThroughWhereNoHandoverCameSinceTheLastHeldOne(t *testing.T) {
 	t.Parallel()
 	t.Run("no hand-over since the capture started", func(t *testing.T) {
@@ -1764,9 +1744,6 @@ func TestCaptureLetsAnAnswerThroughWhereNoHandoverCameSinceTheLastHeldOne(t *tes
 	})
 }
 
-// An answer that carries no model output goes on to Claude Code while the store refuses its
-// records, also right after a hand-over, and does not count as the hand-over's first model answer:
-// the model answer after it is held until the journal takes it.
 func TestCaptureNeverHoldsAnAnswerWithoutModelOutput(t *testing.T) {
 	t.Parallel()
 	rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true})
@@ -1797,9 +1774,6 @@ func TestCaptureNeverHoldsAnAnswerWithoutModelOutput(t *testing.T) {
 	}
 }
 
-// A hand-over that comes while a later model answer goes on unrecorded makes the rest of that
-// answer the hand-over's first model answer: no byte of it reaches Claude Code after the
-// hand-over's stdin write before a record after the hand-over is durable.
 func TestCaptureHoldsTheRestOfALaterAnswerOnceAHandoverComes(t *testing.T) {
 	t.Parallel()
 	clock := &atomic.Int64{}
@@ -1866,9 +1840,6 @@ func TestCaptureHoldsTheRestOfALaterAnswerOnceAHandoverComes(t *testing.T) {
 	}
 }
 
-// The capture logs each outage of the journal as it sees it, from the first refused record to the
-// next durable one or its stop, with its length and what it let through, and each answer it let
-// through unrecorded once that answer ends, in a form a reader can count.
 func TestCaptureLogsEachOutageAndEachAnswerItLetThroughUnrecorded(t *testing.T) {
 	t.Parallel()
 	rig := newCaptureRig(t, captureAnswering(), captureRigOptions{store: true})

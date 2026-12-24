@@ -71,9 +71,6 @@ func writeRowKConfig(t testing.TB, f rowKFile) string {
 	return path
 }
 
-// Each boot's file of the case K driver passes the loader `legion start` runs: the boot's worker
-// image, the implementer on Claude Code with its model route, the round's bound, the release
-// clocks and the run's secrets broker.
 func TestTheUpgradeRowKindFilesLoad(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

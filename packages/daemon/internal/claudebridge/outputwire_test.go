@@ -55,9 +55,6 @@ func failNextSync(t *testing.T, files *journalFiles, held journalHeld) {
 	held.free()
 }
 
-// B, output after a hand-over: the first assistant line after a frame is handed over, a tool_use,
-// is recorded, naming the frame, its response and the tool, by its id and its name, and forwarded
-// only once that record is durable; the turn's later lines wait behind it in order.
 func TestOutputOfAnUnsealedTurnIsForwardedOnlyOnceItsRecordIsDurable(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -89,9 +86,6 @@ func TestOutputOfAnUnsealedTurnIsForwardedOnlyOnceItsRecordIsDurable(t *testing.
 	r.takenOnceSynced(inbox, "send")
 }
 
-// The output record names every frame of the turn that was not answered not taken: here a frame
-// whose step ended with a result that named no input, taken by its transcript row, and the next
-// frame Claude Code ran after it.
 func TestAnOutputRecordNamesEveryFrameOfItsTurn(t *testing.T) {
 	r := journalRig(t, &journalFiles{}, nil, readAhead, nil, "-p", "--resume", sessionID)
 	first := r.dialInbox()
@@ -108,10 +102,6 @@ func TestAnOutputRecordNamesEveryFrameOfItsTurn(t *testing.T) {
 	})
 }
 
-// While the journal cannot be written during a turn that holds a hand-over, whether that frame
-// is decided or not, the bridge reads on, forwards none of the turn's output and says why; once
-// it records again, the held output's records and a failed_write marker are written, then the
-// output is forwarded in order, once.
 func TestOutputHeldWhileTheJournalCannotRecordIsForwardedOnceItCan(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -169,10 +159,6 @@ func TestOutputHeldWhileTheJournalCannotRecordIsForwardedOnceItCan(t *testing.T)
 	}
 }
 
-// Output after the handover, where the capture's witness alone would replay the frame: output
-// observed while the journal could not be written, then the journal writable again before the
-// bridge ends: the held output's records are in the journal, so the restart does not hand the
-// frame over again; with no take it is undecided and owned.
 func TestARestartAfterHeldOutputWasRecordedDoesNotHandTheFrameOverAgain(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -212,7 +198,6 @@ func TestARestartAfterHeldOutputWasRecordedDoesNotHandTheFrameOverAgain(t *testi
 	}
 }
 
-// A later unrelated append failure cannot re-open a sealed turn's output barrier.
 func TestOutputAfterTheTurnIsSealedDoesNotWaitForTheJournal(t *testing.T) {
 	files := &journalFiles{}
 	clock := &stopClock{}
@@ -238,10 +223,6 @@ func TestOutputAfterTheTurnIsSealedDoesNotWaitForTheJournal(t *testing.T) {
 	}
 }
 
-// Past the cap: while the journal cannot record, the bridge holds at most recordingBacklogLimit
-// of an unsealed turn's output and then stops reading Claude Code's stdout, so Claude Code's writes
-// wait on the pipe; once the journal records again the output is forwarded in order and reading
-// goes on.
 func TestHeldOutputStopsReadingAtItsCap(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -272,11 +253,6 @@ func TestHeldOutputStopsReadingAtItsCap(t *testing.T) {
 	r.waitFor("Claude Code to write every line", func() bool { return strings.Contains(r.recorded(), "flooded") })
 }
 
-// A held sync and a kill: with the journal healthy, Claude Code's model answer reaches it
-// through the capture, recorded first, and the bridge reads a tool_use whose output record's sync
-// is held. Nothing of it is forwarded; the bridge is killed and the restore drops every byte not
-// synced, so the journal holds the hand-over and the answer recorded after it, and no output
-// record. The restart does not hand the frame over again: undecided and owned.
 func TestAKillBeforeAToolUsesRecordIsSyncedLeavesTheFrameUndecided(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -328,8 +304,6 @@ func TestAKillBeforeAToolUsesRecordIsSyncedLeavesTheFrameUndecided(t *testing.T)
 	}
 }
 
-// Lines read while one batch is syncing share the next batch, in both durable copies. The
-// first line may proceed when its own batch finishes; neither later line may proceed then.
 func TestOutputReadDuringASyncSharesTheNextBatch(t *testing.T) {
 	files, sink := &journalFiles{}, &journalStore{}
 	j, err := OpenJournal(context.Background(), JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open})
@@ -406,12 +380,6 @@ func (s *heldOutputStore) Append(ctx context.Context, data []byte) error {
 	return s.journalStore.Append(ctx, data)
 }
 
-// A whole tool-result line larger than the memory cap stays byte-exact in private scratch while
-// the store is blocked. While the Stop waits, the reader reads on past the cap into the spool, so
-// Claude Code finishes the line and answers the interrupt; its result, a prompt check's, shows no
-// interrupt ending the turn, so the Stop answers at its existing bound. Once the store returns,
-// every chunk and each completion record precede normal handling, and the journal holds the bytes
-// of every spooled line exactly as Claude Code wrote them.
 func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 	const size = 12 << 20
 	sink := &heldOutputStore{entered: make(chan struct{}), release: make(chan struct{})}
@@ -544,8 +512,6 @@ func nativeTestLine(text string) *nativeLine {
 	return &nativeLine{data: []byte(text), size: int64(len(text))}
 }
 
-// A later line with no new output metadata still waits behind an unrelated failed append.
-// Its normal side effect, not merely its own metadata record, must wait for both copies.
 func TestNonOutputMetadataLinesWaitAfterAnUnrelatedAppendFails(t *testing.T) {
 	for _, local := range []bool{true, false} {
 		for _, kind := range []string{"plain assistant", "lifecycle", "control response"} {
@@ -624,8 +590,6 @@ func TestNonOutputMetadataLinesWaitAfterAnUnrelatedAppendFails(t *testing.T) {
 	}
 }
 
-// After durability, valid large retained fields use the ordinary native handlers unchanged.
-// The tool arguments and provider failure must survive outbound shim framing too.
 func TestDurableOversizedNativeFieldsRetainTheirContent(t *testing.T) {
 	const size = 9 << 20
 	checkText := func(t *testing.T, got, prefix string) {
@@ -903,16 +867,6 @@ func spooledLines(t *testing.T, records []JournalRecord) []string {
 	return lines[:len(lines)-1]
 }
 
-// A Stop while the store refuses the turn's output: Claude Code's result, which says the interrupt
-// ended the turn, waits behind the tool call whose output record the store refuses. Two person's
-// Sends wait queued behind the turn, never handed over: claude-envoy 7.3.0's own line, which stays
-// pending, and a current client's line, which is refused frame_unrecorded and held record_unsaved
-// as the store begins to refuse, as a Send that comes then is. The Stop is answered stopped from
-// that held result within its bound, and withdraws both, naming each. Claude Code is handed
-// neither once the store records again and the held lines are acted on in order, nor the current
-// client's Send when its plugin offers it again, which is answered withdrawn. Once the journal
-// holds the withdrawals, a restarted bridge answers each Send's line, and 7.3.0's card of its
-// Send, withdrawn again, and hands none over.
 func TestAStopIsAnsweredFromAHeldResultAndWithdrawsTheQueuedSends(t *testing.T) {
 	const second = "77777777-7777-4777-8777-777777777772"
 	files, sink, clock, held := &journalFiles{}, &journalStore{}, &stopClock{}, &fakeHeld{}
@@ -1002,12 +956,6 @@ func (r *rig) restartedWith(prepare func(config string)) *rig {
 	}, "-p", "--resume", sessionID)
 }
 
-// The Stop at the 8 MiB bound: with the store refusing, Claude Code's tool results fill the
-// bridge's cap of unconfirmed output, and Claude Code waits on its stdout with its answer to the
-// interrupt and its result behind them. While the Stop waits, the bridge reads on past the cap into
-// its spool, and logs how far, so the Stop is answered stopped from the held result within its
-// bound. Once the store records again every line is acted on in order, and the journal holds the
-// bytes of each line the bridge spooled exactly as Claude Code wrote it.
 func TestAStopAtTheReadCapReadsOnIntoTheSpool(t *testing.T) {
 	results := make([]string, 72)
 	for i := range results {

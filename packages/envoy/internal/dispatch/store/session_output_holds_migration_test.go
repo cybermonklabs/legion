@@ -121,10 +121,6 @@ func TestSessionOutputHoldsMigrationPreservesAttemptReasonsAndRollbackBoundary(t
 	}
 }
 
-// The rollback waits for 20261214193336's, which replaces the session check again: run first, it
-// would leave that migration recorded with its widening gone, never applied again. The holds here
-// fit the check it would put back, so only that order refuses it. Rolled back in order, each
-// undoes its own widening, and the next boot applies both again.
 func TestSessionOutputHoldsRollbackWaitsForTheLaterWideningsRollback(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

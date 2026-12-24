@@ -14,23 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// TestServedRowsLaunch writes, for scripts/e2e/claude-served-rows.sh, what this runtime builds for
-// a Claude Code implementer's launch in a pod that keeps its volume: the start command's
-// environment (launcherCommand), the pod's Claude configuration directory and generation
-// directory, which that environment names, and the agent command and MCP document claudelaunch
-// builds, fresh and resumed, over the paths the stack names (SERVED_ROWS_LEGION,
-// SERVED_ROWS_PLUGIN) with a placeholder in braces for each path a session gives. A pod that keeps
-// its volume, since the stack runs no launcher whose committed save a default pod's bridge would
-// wait for (claudelaunch.SaveGateVariable).
-//
-// The launch is one under dispatch_token_broker that keeps a live pod with no exchange identity,
-// settled as relaunch settles it (keptBy, then dispatchCredential): it carries the transition token
-// as DISPATCH_TOKEN in its start command's Files, and its role reads it through
-// DISPATCH_TOKEN_FILE, which each session points at the stack's own token. A launch that builds its
-// pod under the setting carries no Dispatch token, since its role trades the pod's identity at the
-// secrets broker, which the stack does not run. The kept pod was built before the runtime enrolled
-// with that broker, so the start names no broker either. The shell builds it with -tags e2e; run
-// by hand, it skips.
 func TestServedRowsLaunch(t *testing.T) {
 	t.Parallel()
 	out := os.Getenv("SERVED_ROWS_LAUNCH_OUT")

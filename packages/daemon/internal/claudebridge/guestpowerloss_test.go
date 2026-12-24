@@ -41,38 +41,6 @@ type guestEvidence struct {
 	DSNFile    string   `json:"dsn_file,omitempty"`
 }
 
-// TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore is the named test `the
-// delivery journal survives loss of unsynced writes and launcher restore`. It runs only inside the
-// guest kernel scripts/e2e/guest-power-loss.sh boots, where the journal sits on a device-mapper
-// device (dm-flakey) that discards every write no fsync made durable when the script simulates a
-// power loss; elsewhere it skips. Each case runs twice: its write phase drives the journal to the
-// point the case is cut at, records what it saw, and blocks until the script kills the test binary;
-// the script then cuts the power, and the check phase, a new process, reads what is left.
-//
-//   - take-boundary: the real bridge over the rig's fake Claude Code, cut where a take's record must
-//     be synced before its answer, with the take's record written and its sync held. The
-//     handover's exact frame and the capture's start, both synced before Claude Code read the
-//     frame, survive, and where the inbox client read a take answer before the cut, so does the
-//     take.
-//   - answer-observed: the same bridge, with every fsync of Claude Code's transcript held until the
-//     inbox client has read the take answer, which may only say take_unrecorded then, and no
-//     settled line has come; cut once the syncs are freed, the settled line has come and the
-//     bridge forwarded the turn's tool start. The handover's exact frame, the take and the output
-//     record survive, in that order, and the Send's row survives in the transcript, which sits
-//     beside the journal on the same device: a Send whose settled line went out is one whose row
-//     survives the crash.
-//   - create-or-replace: a journal created in a new directory, then replaced by a second open's
-//     rewrite, cut right after the appends behind that rewrite. Every frame answered durable
-//     survives. The device holds ext4 with no journal of its own, so a rename is durable only
-//     through the directory's fsync.
-//   - launcher-restore: a journal whose store is a PostgreSQL database, cut after twenty frames
-//     and a take of the last, with a copy of its file kept from when ten frames were durable. It
-//     is restored into a fresh workspace from the store alone, as the launcher restores the
-//     journal's row (claudeKeeper in internal/launcher), and opened on its store; then the older
-//     copy is put back as the local file and the journal is opened on its store again, as a
-//     bridge restarts on a disk that came back older than its row. Each time every frame and take
-//     answered durable survives: the rebuild from the store keeps the take, and an older local
-//     file is joined with the row by seq, never taken in its place.
 func TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore(t *testing.T) {
 	value := os.Getenv(guestPowerLossVariable)
 	if value == "" {

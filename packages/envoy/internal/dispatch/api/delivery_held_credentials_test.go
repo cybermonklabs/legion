@@ -73,12 +73,6 @@ func heldRefusal(t *testing.T, response *httptest.ResponseRecorder) string {
 	return decodeBody[refusalAnswer](t, response).Code
 }
 
-// In a pod the broker's token proves the session; a token the broker no longer holds live, as it
-// answers for an expired one ({"active": false}), and a live token of another session change
-// nothing. The other session's token is refused 403 ACTOR_SESSION_MISMATCH under the bridge's
-// own body, which names the attempt's session, and 403 HELD_FORBIDDEN under a body that names its
-// own session. The project records no proven sessions, so only the token decides; the live token of
-// the session is taken first, so the refusals are the token's.
 func TestAnExpiredOrAnotherSessionsBrokerTokenChangesNoHold(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -184,12 +178,6 @@ func TestTheHeldRouteTakesACredentialWhereTheAcceptRouteDoes(t *testing.T) {
 	}
 }
 
-// In a project that records proven sessions, a held report under a credential that proves no
-// session - a person's own token and a Kubernetes service-account token, beside the shared agent
-// token TestHeldReportsRequireProofWhereTheProjectRecordsProvenSessions reads - is refused 403
-// HELD_NOT_PROVEN and changes nothing: no attempt hold, no session count and no event, and the
-// session's read of the message shows no held line. With the rule off the same credential is
-// taken, so the refusal is the rule's.
 func TestAPersonalOrServiceAccountTokenProvesNoSessionToHeldReports(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"message issue", "session history", "listener registration", "published role"} {

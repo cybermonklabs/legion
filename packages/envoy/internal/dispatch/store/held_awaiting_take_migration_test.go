@@ -83,9 +83,6 @@ func TestHeldAwaitingTakeMigrationWidensTheAttemptCheckAlone(t *testing.T) {
 	refused(`update message_deliveries set held_reason = 'output_unsaved' where attempt = 2`, "message_delivery_held_reason_valid")
 }
 
-// The rollback refuses while an attempt holds awaiting_take, keeping its record; once the hold
-// clears it narrows the attempt check back to 20261214193336's reasons and deletes its record, and
-// the next boot applies the migration again.
 func TestHeldAwaitingTakeRollbackWaitsForItsHoldsAndIsAppliedAgainAfter(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

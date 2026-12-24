@@ -172,9 +172,6 @@ func (p *crashPipe) Read(f func(uintptr) bool) error {
 	})
 }
 
-// Control hands f the copy's relay pipe while it holds bytes the bridge has not read, and Claude
-// Code's pipe otherwise, under the relay's lock: the bridge's probe for unread output
-// (claudeOutput.unread) then counts every byte, in one pipe or the other.
 func (p *crashPipe) Control(f func(uintptr)) error {
 	s := p.owner.stdout
 	if s == nil {
@@ -274,12 +271,6 @@ func crashEvidence(kind JournalKind) bool {
 	return false
 }
 
-// Sync fails or holds an append that carries evidence while the fault says so, and with
-// fail_evidence_after_take or hold_evidence_after_take only once a sync that carried a take has
-// committed; holds for good an append that carries a take while hold_take is set or a lost-row
-// repair's record while hold_repair is set, holds an append that carries a model answer's record
-// until release_response while hold_response is set, and otherwise syncs and copies the file whole
-// to durable-<dev>-<ino>.jsonl: the image a restore after a power loss or a kill under fault keeps.
 func (f *crashFile) Sync() error {
 	info, err := f.Stat()
 	if err != nil {
@@ -415,13 +406,6 @@ func (s *crashSink) Append(ctx context.Context, batch []byte) error {
 	return nil
 }
 
-// TestCrashFixtureBridge runs the bridge as `legion claude-bridge` does, over the claude command
-// line CF_ARGV names, with the seams above; the fixture starts this test binary as its bridge and
-// kills it with SIGKILL. CF_MANAGED_DIR, where set, is where the bridge reads managed settings,
-// since the account that runs the fixture cannot write /etc/claude-code. CF_FAULT, where set, is the
-// journal fault from the start: the start's own repair runs before the control socket can be
-// dialled. CF_COPY_STDOUT, where set, has the helper keep Claude Code's stdout from its first byte
-// (crashStdout). Run by hand, it skips.
 func TestCrashFixtureBridge(t *testing.T) {
 	if os.Getenv("CF_ROLE") != "bridge" {
 		t.Skip("runs only as the crash fixture's bridge process")

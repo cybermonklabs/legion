@@ -436,13 +436,6 @@ func runHeldParity(t *testing.T, name string, held HeldReporter) heldParityRun {
 	return run
 }
 
-// M1's bridge arm: one frame script runs with a reporter that sends every held report to a
-// stand-in Dispatch whose answers are the contract's shapes, and with the no-op reporter a pane
-// without Dispatch gets (TestHeldReporterOfAPaneWithoutDispatchIsANoOp). The journal's decisions,
-// the inbox's answers, the queue's order, the replays and the acknowledgements are the same: the
-// answers and receipts are required step by step in both runs, and the journal's records, each
-// Send's takes as one (runHeldParity), and the writes of each line to Claude Code are compared. The
-// reporting run did report: the Send's attempt held behind_undecided, then cleared.
 func TestHeldReportsChangeNoBridgeDecision(t *testing.T) {
 	client, url, reports := contractDispatch(t)
 	reporter := NewHeldReporter(HeldReporterConfig{DispatchURL: url, SessionID: "bridge-session", HTTP: client})
@@ -513,11 +506,6 @@ func undeclared(t *testing.T, dir, component string, typ reflect.Type) []string 
 	return missing
 }
 
-// TestHeldReportsAreDispatchsContract holds what the bridge sends Dispatch and reads of its
-// answers (heldreport.go, takenreport.go) to Dispatch's OpenAPI documents, as the contracts
-// package holds them: each body the reporter posts, for each reason it reports, which the
-// stand-in checks against the input of the route it finds for it (contractDispatch); each word it
-// sends or decides by; the members it reads of a message's record; and the codes heldAgain reads.
 func TestHeldReportsAreDispatchsContract(t *testing.T) {
 	reasons := []HeldReason{HeldRecordUnsaved, HeldBehindUndecided, HeldUndecidedInput, HeldAwaitingTake, HeldOutputUnsaved, HeldOutputAndMessages}
 	var attemptReasons, sessionReasons []string

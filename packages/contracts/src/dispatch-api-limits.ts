@@ -87,8 +87,6 @@ export const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
 export const TAKEN_TOOL_NAMES_MAX = 64;
 export const TAKEN_TOOL_NAME_MAX_BYTES = 200;
 
-/**
- */
 export const MINUTES_ATTRIBUTE_MAX = 10_000;
 
 export const IDEMPOTENCY_KEY_MAX = 128;

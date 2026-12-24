@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// A Stop whose step ended a delivery unechoed waits in settling for a read of the transcript, and
-// the reads keep failing past its bound, so it answers stopped and goes on waiting. It holds the
-// queued Sends it may still withdraw, those queued by its step's end, until a read decides: such a
-// Send stays unwritten past the unechoed delivery's bound. A Send that came after it answered is no
-// part of it and goes by the ordinary rules, which here hold it behind nothing, so it is handed
-// over while the reads still fail. A bridge that holds every queued Send while any Stop settles
-// leaves that later Send unanswered for as long as the reads fail.
 func TestASettlingStopHoldsOnlyTheSendsItMayStillWithdraw(t *testing.T) {
 	for _, row := range []struct {
 		name           string

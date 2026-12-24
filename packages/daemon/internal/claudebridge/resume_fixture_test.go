@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// TestClaudeResumeReadsTheContractsFixture holds claudeResume's leaf rule, chain walk and step,
-// which copy Claude Code's loader as claude-envoy's live view also does (resumedLeaf and chainTo in
-// packages/claude-envoy/src/claude-transcript.ts), to fixtures/claude-resume-leaf.json, which
-// claude-envoy's src/claude-transcript.test.ts reads against the TypeScript: a change to either
-// copy's rules that the other does not follow is red on the side that did not move.
 func TestClaudeResumeReadsTheContractsFixture(t *testing.T) {
 	var fixture struct {
 		StepMs int64 `json:"step_ms"`

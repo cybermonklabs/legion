@@ -350,12 +350,7 @@ func readableMessage(viewer string, atCut bool) string {
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
 // node holds it (asks.NodeAnswerJSONOf). At a cut the asks shadow names no node, so that read takes
-// the answer that the ask's newest state event at the cut carries. A person's direct command that
-// its session accepted reads its attempt's recorded command outcome, else not sent where the
-// attempt holds an older host's stopped receipt or a Stop's withdrawal that no reply preceded,
-// else the outcome the session's reply words show, else not known. One the session took and did
-// not accept reads not sent where a Stop withdrew the latest attempt it took before the session
-// stored a reply, else not known.
+// the answer that the ask's newest state event at the cut carries.
 func itemRows(viewer string, atCut bool) string {
 	return `
 	select 'answer' as kind, a.id::text as id, (n.answer->>'at')::timestamptz as at,

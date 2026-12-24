@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// Recovery replays a hand-over only into a Claude Code no listed setting reaches, on the condition
-// that no Legion launch sets one. So each Claude Code launch this runtime builds, for each role
-// Claude Code runs and for a resumed session, gives the bridge an environment and a command line in
-// which the bridge's own check (claudebridge.Config.UncoveredSetting) finds none: the role
-// container's environment with the start command's after it, as the launcher passes both on
-// (workerOf), and Claude Code's command line after claude-bridge's "--", as the plugin selector
-// execs it. That command line passes no --managed-settings either, read here apart from the
-// bridge's check.
 func TestNoClaudeCodePodLaunchSetsASettingTheBridgesCoverageCheckLists(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())

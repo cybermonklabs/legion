@@ -133,8 +133,6 @@ func journalStarts(t *testing.T, files *journalFiles) {
 
 const sendScript = "script queued,started,init,echo,assistant,completed,result:self:1"
 
-// A frame with a native UUID reaches Claude Code only once its handover record is durable,
-// the record carries the exact line, and receipt_required is the line's own mark.
 func TestAFrameIsWrittenOnlyOnceItsHandoverIsDurable(t *testing.T) {
 	for _, marked := range []bool{true, false} {
 		t.Run(map[bool]string{true: "marked", false: "unmarked"}[marked], func(t *testing.T) {
@@ -174,8 +172,6 @@ func TestAFrameIsWrittenOnlyOnceItsHandoverIsDurable(t *testing.T) {
 	}
 }
 
-// A frame whose handover record is being made durable is neither queued nor handed over yet.
-// A resubmission that arrives then joins it, and the frame is written once.
 func TestAResubmissionWhileItsHandoverIsRecordedIsNotWrittenTwice(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -200,7 +196,6 @@ func TestAResubmissionWhileItsHandoverIsRecordedIsNotWrittenTwice(t *testing.T) 
 	}
 }
 
-// A take is answered only once its record is durable.
 func TestATakeIsAnsweredOnlyOnceItsRecordIsDurable(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)

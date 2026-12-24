@@ -11,13 +11,6 @@ import (
 	"time"
 )
 
-// TestTheDuplicateWindowIsTheContractsOwn holds deliveryDuplicateWindow and keptRoleWindowMax to
-// the contract's DELIVERY_DUPLICATE_WINDOW_MS and KEPT_ROLE_WINDOW_MAX_MS
-// (packages/contracts/src/dispatch-api-limits.ts), which this module cannot import, so it reads
-// the constants the contract's generator (packages/contracts/scripts/gen-go.ts) writes from them
-// into Envoy's contracts package. A longer Envoy window beside a stale copy would let a
-// restored_rows record, or a dropped hand-over's kept event id, lapse while a relay can still
-// bring a frame it covers again, so a change of either side fails here until the other follows.
 func TestTheDuplicateWindowIsTheContractsOwn(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "envoy", "internal", "contracts", "generated.go")
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)

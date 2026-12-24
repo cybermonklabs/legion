@@ -946,9 +946,6 @@ func requireWithdrawnAttempts(t *testing.T, handler http.Handler, database *stor
 	}
 }
 
-// A session that withdrew a restored older attempt of a message names that attempt in its answer
-// (withdrawn_attempts), and the Stop withdraws that attempt alone: the message's newer attempt,
-// which the session was handed, keeps no withdrawal.
 func TestAStopWithdrawsTheAttemptItsAnswerNames(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
@@ -959,8 +956,6 @@ func TestAStopWithdrawsTheAttemptItsAnswerNames(t *testing.T) {
 	requireWithdrawnAttempts(t, handler, database, message, "restored", 1)
 }
 
-// An answer that names no attempt, as a plugin built before withdrawn_attempts answers, has the
-// newest attempt to the session at the press withdrawn, here attempt 2.
 func TestAStopAnswerNamingNoAttemptWithdrawsTheNewestAttempt(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
@@ -971,9 +966,6 @@ func TestAStopAnswerNamingNoAttemptWithdrawsTheNewestAttempt(t *testing.T) {
 	requireWithdrawnAttempts(t, handler, database, message, "newest", 2)
 }
 
-// One answer can withdraw both attempts of a message, a restored attempt 1 and a handed attempt 2:
-// with withdrawn_attempts each pair of message and attempt is a withdrawal, a repeated pair is read
-// once, and the Stop's answer names the message once.
 func TestAStopAnswerNamingBothAttemptsOfAMessageWithdrawsBoth(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
@@ -984,11 +976,6 @@ func TestAStopAnswerNamingBothAttemptsOfAMessageWithdrawsBoth(t *testing.T) {
 	requireWithdrawnAttempts(t, handler, database, message, "both", 1, 2)
 }
 
-// A session that does not know which attempt of a message it withdrew names that entry null, and
-// Dispatch withdraws that message's newest attempt at the press for it, as for an answer that names
-// no attempt, while every other entry keeps the attempt it names: the first message's attempt 2,
-// the second's attempt 1. Where the null entry's newest attempt is one another entry names too,
-// as the third message's attempt 2 is, that attempt is withdrawn once.
 func TestAStopAnswerEntryWithAnUnknownAttemptWithdrawsTheNewestAttemptForThatEntryAlone(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
@@ -1004,9 +991,6 @@ func TestAStopAnswerEntryWithAnUnknownAttemptWithdrawsTheNewestAttemptForThatEnt
 	requireWithdrawnAttempts(t, handler, database, both, "unknown", 2)
 }
 
-// A named attempt that is not the answering session's, or that the message does not have, is
-// skipped: the Stop withdraws nothing, though the message has an attempt to that session, and its
-// answer names no message.
 func TestAStopAnswerSkipsANamedAttemptOfAnotherSessionOrNone(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()

@@ -255,7 +255,6 @@ nats_urls:
   - $nats_url
 probe_interval_seconds: 5
 worker_wakes_per_minute: 0
-# The root architect is a stub that never registers; its registration deadline is three of these.
 worker_boot_timeout_seconds: 1200
 worker_backends:
   implementer: claude

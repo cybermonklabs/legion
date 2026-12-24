@@ -90,11 +90,6 @@ func TestAttemptHeldRefusesAnotherSessionWithoutChanges(t *testing.T) {
 	}
 }
 
-// Until the relay settles a Send its attempt names no session, and the session its committed
-// delivery intent names may report the attempt held, as it may accept it: the report is taken
-// and records that session on the attempt, while another session's is refused and changes
-// nothing. Control: on an attempt whose intent names another session, the same report from s1 is
-// refused as the route refused every report on an unsettled attempt before it read the intent.
 func TestAnUnsettledAttemptTakesAHeldReportOnlyFromTheSessionItsIntentNames(t *testing.T) {
 	t.Parallel()
 	live, sent := true, []map[string]any{}

@@ -188,12 +188,6 @@ func envInt(t *testing.T, name string) int {
 	return n
 }
 
-// TestServedRowsLoad runs SERVED_ROWS_LOAD_COPIES copies of the bridge's journal, each over its
-// own journal store (one connection to the store, as a bridge holds) and its own local file in
-// SERVED_ROWS_LOAD_DIR. Each copy plays the template turn SERVED_ROWS_LOAD_TURNS times, one turn
-// every SERVED_ROWS_LOAD_PERIOD_MS, its Append calls at the template's times, its journal's own
-// rewrites dropping each settled attempt. Each commit and each turn goes to SERVED_ROWS_LOAD_OUT.
-// Run by hand, it skips.
 func TestServedRowsLoad(t *testing.T) {
 	outPath := os.Getenv("SERVED_ROWS_LOAD_OUT")
 	if outPath == "" {

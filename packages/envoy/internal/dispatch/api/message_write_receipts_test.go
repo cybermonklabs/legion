@@ -666,11 +666,6 @@ func TestWriteReceiptExplicitStopSettlesRecoveryAndCancelsItsDeadline(t *testing
 	}
 }
 
-// TestWriteReceiptLateNativeEvidenceKeepsTheExpiryOfAWithdrawnSend: a Stop that withdraws a Send
-// Dispatch already expired settles it, so native evidence arriving after both records the write
-// and corrects nothing: the attempt stays failed with the expiry's notice. The expiry fact stays
-// beside that failure on the live row, the late receipt's answer and the receipt it appends, which
-// a past-time read projects; without it the failure reads as the session's own refusal.
 func TestWriteReceiptLateNativeEvidenceKeepsTheExpiryOfAWithdrawnSend(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
@@ -715,11 +710,6 @@ func TestWriteReceiptLateNativeEvidenceKeepsTheExpiryOfAWithdrawnSend(t *testing
 		readWithdrawnMessage(t, world.handler, world.message.ID+"?as_of="+after.UTC().Format(time.RFC3339Nano)).Deliveries[0])
 }
 
-// TestWriteReceiptExpiryKeepsTheReachedSessionInTheStoreCensus: the listener took the Send, so
-// its settle recorded the session it reached (graphstore.QueueReached). Dispatch's later expiry
-// of the native write fails the attempt, and the session was reached all the same: a node is
-// history, so the store census still holds that session to the node the settle wrote, whose
-// receipt the log keeps.
 func TestWriteReceiptExpiryKeepsTheReachedSessionInTheStoreCensus(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -1190,11 +1180,6 @@ func TestWriteReceiptReplyAndHostFailurePreserveExpiryEvidenceUntilNativeConfirm
 	}
 }
 
-// TestWriteReceiptAHostErrorAfterAnExpiryClearsTheExpiryAndSettlesTheAttempt: Dispatch's expiry is
-// its own outcome and a host error stored after it is the session's. The error clears the expiry
-// fact, so recovery reads the attempt settled, neither the deadline worker nor a stale locked
-// reconciliation fails it again, and a read at a cut between the two still shows the expiry the
-// receipt of that time recorded.
 func TestWriteReceiptAHostErrorAfterAnExpiryClearsTheExpiryAndSettlesTheAttempt(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -1246,11 +1231,6 @@ func TestWriteReceiptAHostErrorAfterAnExpiryClearsTheExpiryAndSettlesTheAttempt(
 	}
 }
 
-// TestWriteReceiptSettlednessIsTheExpiryFactNotTheErrorText: whether a failed attempt is settled
-// is the expiry fact and never its text. A host failure worded as the expiry's notice is the
-// session's own settled outcome, which recovery, the deadline worker and a late receipt all
-// leave alone; an expiry whose notice reads otherwise, as one stored under another wording would,
-// is still Dispatch's, which recovery leaves open and a late receipt corrects.
 func TestWriteReceiptSettlednessIsTheExpiryFactNotTheErrorText(t *testing.T) {
 	t.Parallel()
 	t.Run("a host failure in the expiry's words", func(t *testing.T) {
@@ -1315,9 +1295,6 @@ func TestWriteReceiptObsoleteAcceptModesCannotSpendANewReservation(t *testing.T)
 	}
 }
 
-// TestWriteReceiptRecoveryAndReceiptAreServedAtV2Alone: the recovery and the write receipt are
-// /api/v2 routes, and no /api/v1 path serves either, nor any path named written, so a request to
-// one of those paths changes nothing; the /api/v2 paths answer.
 func TestWriteReceiptRecoveryAndReceiptAreServedAtV2Alone(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -1379,11 +1356,6 @@ func TestWriteReceiptNativeConfirmationDistinguishesMissingMessageFromUnavailabl
 	}
 }
 
-// TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead holds the write
-// receipt to the refusal accept and recover make: a caller with no Authorization header, a
-// person's browser among them, is 403 ACCEPT_FORBIDDEN before the route reads the message or the
-// attempt, so a message that does not exist is not what refuses it and a database that cannot
-// answer is never asked.
 func TestWriteReceiptNativeConfirmationRefusesACallerWithoutABearerBeforeAnyRead(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -1621,10 +1593,6 @@ func TestWriteReceiptReschedulingRechecksTheLockedDeadlineAndOutcome(t *testing.
 	}
 }
 
-// A gone session's attempt whose handoff the session recorded may still be held by that session,
-// so the deadline leaves it unfailed, with its pending receipt and no deadline; one whose handoff
-// the session records but never recorded was never handed over, and fails unconfirmed as an
-// attempt of a session that records no handoff does.
 func TestWriteReceiptDeadlineFailsOnlyAGoneAttemptWhoseHandoffIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	for _, recorded := range []bool{true, false} {
@@ -1661,9 +1629,6 @@ func TestWriteReceiptDeadlineFailsOnlyAGoneAttemptWhoseHandoffIsNotRecorded(t *t
 	}
 }
 
-// The handoffs route records the accepting session's handoff once; another session, a cookie
-// caller and an attempt nobody accepted are refused, a repeat keeps the first time, and a settled
-// attempt is answered as it stands. handoff=required on an accept needs write_receipt=required.
 func TestTheHandoffRouteRecordsTheAcceptingSessionsHandoffOnce(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -1704,10 +1669,6 @@ func TestTheHandoffRouteRecordsTheAcceptingSessionsHandoffOnce(t *testing.T) {
 	}
 }
 
-// A handoff clear puts a recorded attempt back to a handoff not recorded, so the deadline fails it
-// unconfirmed once its session is gone. A clear before the deadline keeps the due time the accept
-// set; a clear after a gone session's deadline left the recorded attempt with none sets one at
-// once, which the next pass reads.
 func TestTheHandoffClearLetsTheDeadlineFailAGoneSessionsAttempt(t *testing.T) {
 	t.Parallel()
 	for _, lapsed := range []bool{false, true} {
@@ -1766,9 +1727,6 @@ func TestTheHandoffClearLetsTheDeadlineFailAGoneSessionsAttempt(t *testing.T) {
 	}
 }
 
-// Dispatch refuses a clear where it knows the attempt is past its handoff: a written or taken
-// receipt, a stored reply, a withdrawal or a host failure. The clear then answers the attempt as it
-// stands, with its record and its deadline kept.
 func TestTheHandoffClearAnswersAnAttemptPastItsHandoffAsItStands(t *testing.T) {
 	t.Parallel()
 	session := map[string]any{"kind": "session", "id": "s1"}
@@ -1831,11 +1789,6 @@ func TestTheHandoffClearAnswersAnAttemptPastItsHandoffAsItStands(t *testing.T) {
 	}
 }
 
-// The clear route takes only the accepting session's clear: an attempt nobody accepted, another
-// session and a cookie caller are 403 ACCEPT_FORBIDDEN and change nothing. A clear of an attempt
-// with no record, a session's that records no handoffs among them, and a repeat answer the attempt
-// as it stands. A clear appends the attempt's receipt, so an open view reads it, and the next
-// record records again.
 func TestTheHandoffClearRouteTakesOnlyTheAcceptingSessionsClear(t *testing.T) {
 	t.Parallel()
 	t.Run("a session that records its handoffs", func(t *testing.T) {
@@ -1906,9 +1859,6 @@ func TestTheHandoffClearRouteTakesOnlyTheAcceptingSessionsClear(t *testing.T) {
 	})
 }
 
-// A taken report stores write_receipt taken with what the session knows of its take; a malformed
-// report is refused and changes nothing; a written receipt replaces the taken one, and a later
-// taken report never replaces a written one.
 func TestWriteReceiptTakenReportIsReplacedByWrittenAndNeverReplacesIt(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)

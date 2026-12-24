@@ -753,11 +753,6 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	}
 }
 
-// An accept is judged fresh when it reads the attempt under the message's lock, not when its
-// transaction began (acceptFresh says why). Here the delay between the accept's transaction start
-// and its read is its wait, on a backend of its own, behind the test's hold of the message row,
-// and the attempt is then dated so that it was fresh when that accept's transaction began and is
-// past its minute by the database's clock.
 func TestAcceptThatWaitedForTheMessageLockPastTheMinuteIsRefusedAsStale(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -864,13 +859,6 @@ func attemptRequest(t *testing.T, session, messageID, path string) *http.Request
 	return request
 }
 
-// A recovery pass of the session can reach Dispatch while the session's own accept of the same
-// attempt is still open there. The recovery waits for that accept on the message's lock and
-// answers the acceptance the accept committed, unanswered and owed its write receipt, so the
-// accept's frame alone hands the Send over; it never answers that the session holds no acceptance
-// while one is being committed, and it adds none of its own. The test holds attempt 1's row: the
-// accept takes the message's lock and queues behind the hold, and the recovery queues behind the
-// accept.
 func TestARecoveryThatMeetsAnOpenAcceptOfItsAttemptWaitsForItAndAnswersItsAcceptance(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -914,12 +902,6 @@ func TestARecoveryThatMeetsAnOpenAcceptOfItsAttemptWaitsForItAndAnswersItsAccept
 	}
 }
 
-// A frame of an attempt can reach Dispatch again while the session's accept of its first frame is
-// still open there, as a frame the listener hands a restarted process does. The second accept
-// waits for the first on the message's lock and answers the acceptance the first committed, still
-// unanswered, and records no acceptance of its own. The test holds attempt 1's row: the first
-// accept takes the message's lock and queues behind the hold, and the second queues behind the
-// first.
 func TestASecondAcceptThatMeetsAnOpenAcceptOfItsAttemptAnswersTheFirstAcceptance(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1217,11 +1199,6 @@ var lateAcceptReasons = []struct{ handled, why string }{
 	{"behind_bridge_hold", "the frame waited behind the bridge's hold"},
 }
 
-// A frame whose first accept comes after the accept's minute for a reason the session states
-// beside write_receipt=required, of an attempt nothing answered, is taken past the minute: the
-// attempt is accepted as the session's turn, with its write receipt pending and its handoff record
-// asked, and one message.accepted event is appended. The same accept without the statement is
-// refused as stale, so only the statement makes the late accept.
 func TestALateAcceptThatStatesWhyItIsLateIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, reason := range lateAcceptReasons {
@@ -1257,10 +1234,6 @@ func TestALateAcceptThatStatesWhyItIsLateIsTaken(t *testing.T) {
 	}
 }
 
-// A statement of why the first accept is late lifts the minute alone, and only for an attempt
-// nothing answered: a withdrawal, a stored reply and an error reply's reason each keep the minute,
-// and every other check of the accept stands as for any accept. Each refusal names its check, and
-// nothing is recorded. Either statement needs write_receipt=required.
 func TestALateAcceptThatStatesWhyItIsLateKeepsEveryOtherRefusal(t *testing.T) {
 	t.Parallel()
 	const stated = "write_receipt=required&handled=REASON"

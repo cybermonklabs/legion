@@ -172,10 +172,6 @@ func (w stopOrderWorld) requireTheReplyStands(message, answer model.Message, sen
 	requireCommandAnswer(w.t, w.answers(), message, send.outcome)
 }
 
-// A reply, with or without a command outcome, commits before the Stop that names its Send: the
-// Send reached the session, so the Stop leaves the attempt as the reply left it, records no
-// withdrawal, and does not claim the Send in its answer. The reply's own retry is still answered
-// the stored reply.
 func TestAStopAfterTheSessionsReplyLeavesTheReplyAndWithdrawsNothing(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -203,10 +199,6 @@ func TestAStopAfterTheSessionsReplyLeavesTheReplyAndWithdrawsNothing(t *testing.
 	}
 }
 
-// A Stop's withdrawal commits before the session's answer: the Send never reached the session, so
-// a body reply, and then an error report, store nothing - no reply, no command outcome, no event -
-// and each is answered 200 the withdrawn attempt as it stands, which the route answers for an
-// attempt that is already settled. The answers list reads the command as not sent.
 func TestAReplyAfterAStopWithdrewTheAttemptStoresNothing(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -259,13 +251,6 @@ func TestAReplyAfterAStopWithdrewTheAttemptStoresNothing(t *testing.T) {
 	}
 }
 
-// A Stop chooses the attempt it withdraws and then writes the withdrawal; a reply that commits
-// between the two is first, and the Stop leaves its attempt alone. The test holds the attempt's
-// row and nothing else. The reply queues behind that hold at its lock of the attempt, and the Stop,
-// which takes no lock the hold or the reply holds before it has chosen the attempt, queues behind
-// them at the attempt's row, with that choice made; each is watched by its own backend
-// (oneConnectionHandler). The hold then ends: the reply, first in the row's queue, commits, and the
-// Stop goes on from the choice it made before the reply was stored.
 func TestAReplyThatCommitsWhileAStopWaitsForTheAttemptWins(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -323,15 +308,6 @@ func TestAReplyThatCommitsWhileAStopWaitsForTheAttemptWins(t *testing.T) {
 	}
 }
 
-// The session's accept of a Send and a Stop's withdrawal of the same attempt each decide the Send,
-// and the withdrawal stands whichever commits first: an accept the Stop meets while it is open,
-// whose answer, computed before the withdrawal, reads the Send accepted and unanswered, or an
-// accept that reaches Dispatch after the Stop withdrew its attempt. From then on each accept of the
-// attempt, such as one of a frame the listener hands the session again, and each recovery answer
-// the attempt answered, with the Stop's withdrawal, so no process of the session hands the Send
-// over after the Stop. Where the Stop meets the open accept, the test holds attempt 1's row: the
-// accept takes the message's lock and queues behind the hold, and the Stop queues behind the
-// accept for that lock.
 func TestAStopAndAnAcceptOfOneAttemptLeaveItWithdrawnWhicheverCommitsFirst(t *testing.T) {
 	t.Parallel()
 	for _, acceptFirst := range []bool{true, false} {
@@ -464,10 +440,6 @@ func (w stopOrderWorld) seedAttempt(message model.Message, attempt int, session 
 	`, message.ID, attempt, session, accepted, withdrawn)
 }
 
-// After a Stop withdrew attempt 1 and the person retried the Send to the same session, that
-// session's follow-up naming attempt 1, the request an older CLI sends, is stored on attempt 2,
-// the attempt it received: 201, attempt 2's reply, and attempt 1 as the Stop left it. The reply's
-// retry, naming attempt 1 again, is answered attempt 2's stored reply.
 func TestAReplyNamingAWithdrawnAttemptIsStoredOnTheSessionsRetry(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -504,12 +476,6 @@ func TestAReplyNamingAWithdrawnAttemptIsStoredOnTheSessionsRetry(t *testing.T) {
 	}
 }
 
-// After a Stop withdrew attempt 1, the Send's next attempt can go to another session, the one the
-// message's route reaches once the first has ended; attempt 2 here is that retry's row, to a
-// session the listener names as no successor of the first. That session's follow-up naming
-// attempt 1 is stored on its own attempt 2. The first session's late follow-up naming attempt 1,
-// whose latest attempt of the message is the withdrawn one, is answered 200 that attempt as the
-// Stop left it and stores nothing.
 func TestAReplyFromTheSessionARetryReachedIsStoredOnItsAttempt(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -551,13 +517,6 @@ func TestAReplyFromTheSessionARetryReachedIsStoredOnItsAttempt(t *testing.T) {
 	}
 }
 
-// No Stop withdrew attempt 1 here: it is the first session's, and attempt 2 is the message's
-// attempt to a second session that took it over, one the listener names as no successor of the
-// first. The second session's follow-up naming attempt 1, the request the deployed CLI sends
-// where its read of the message finds no attempt of its own session's, is stored on its own
-// attempt 2 because attempt 1 is another session's that it may not answer, though no Stop
-// withdrew attempt 1: 201, attempt 2's reply, and attempt 1 still the first session's, with no
-// reply and no withdrawal.
 func TestAReplyFromTheSessionThatTookOverAnAttemptNoStopWithdrewIsStoredOnItsAttempt(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -589,12 +548,6 @@ func TestAReplyFromTheSessionThatTookOverAnAttemptNoStopWithdrewIsStoredOnItsAtt
 	}
 }
 
-// The other side of the three tests above: a follow-up body naming the replying session's own
-// attempt that no Stop withdrew stays on that attempt, even where a later attempt of the message
-// exists. Here the session accepted attempt 1, and the person's retry then opened attempt 2 to the
-// same session as an Aside; the reply naming attempt 1 is stored on attempt 1, and attempt 2 holds
-// no reply. The attempt-order model leaves this case to this test (packages/pi-shared/test/
-// attempt-table.ts, ORDER_BOUNDS: the agent's reply runs only where attempt 1 is withdrawn).
 func TestAReplyNamingAnAttemptNoStopWithdrewStaysOnItAfterARetry(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -640,11 +593,6 @@ func TestAReplyNamingAnAttemptNoStopWithdrewStaysOnItAfterARetry(t *testing.T) {
 	}
 }
 
-// An error report and a command outcome name the attempt the plugin handled, and keep it, with
-// follow_up or without. After a Stop withdrew attempt 1 and the session accepted the retry's
-// attempt 2, an error report naming attempt 1 is answered 200 that attempt as the Stop left it, and
-// a command outcome naming attempt 1, which no accept proves, is refused; attempt 2 holds no
-// failure, reply or command outcome.
 func TestAnErrorReportOrACommandOutcomeKeepsTheAttemptItNames(t *testing.T) {
 	t.Parallel()
 	w := newStopOrderWorld(t, 1)
@@ -708,10 +656,6 @@ func (w stopOrderWorld) requireNoReplies(what string, attempts []model.MessageDe
 	}
 }
 
-// A follow-up body naming an attempt after the first is judged on that attempt alone, as a
-// plugin names the attempt it handled and the CLI the one it chose: where a Stop withdrew attempt
-// 2 it stores nothing and is answered 200 attempt 2 as the Stop left it, though the replying
-// session holds attempt 3 of the message, which keeps no reply.
 func TestAFollowUpNamingAWithdrawnLaterAttemptStoresNothingAndIsNotMoved(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -735,9 +679,6 @@ func TestAFollowUpNamingAWithdrawnLaterAttemptStoresNothingAndIsNotMoved(t *test
 	}
 }
 
-// A follow-up body naming another session's attempt after the first, which the replying session
-// may not answer, is refused 403 REPLY_FORBIDDEN on that attempt, though the replying session
-// holds attempt 3 of the message, which keeps no reply.
 func TestAFollowUpNamingAnotherSessionsLaterAttemptIsRefusedAndNotMoved(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -755,11 +696,6 @@ func TestAFollowUpNamingAnotherSessionsLaterAttemptIsRefusedAndNotMoved(t *testi
 	}
 }
 
-// A body reply without follow_up naming attempt 1 is judged on attempt 1, as a plugin's first
-// answer names the attempt it handled, though the replying session holds attempt 2 of the
-// message: where a Stop withdrew attempt 1 it stores nothing and is answered 200 attempt 1 as the
-// Stop left it, and where attempt 1 is another session's that the replying session may not answer
-// it is refused 403 REPLY_FORBIDDEN. Attempt 2 keeps no reply either way.
 func TestABodyReplyWithoutFollowUpNamingTheFirstAttemptIsNotMoved(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -793,9 +729,6 @@ func TestABodyReplyWithoutFollowUpNamingTheFirstAttemptIsNotMoved(t *testing.T) 
 	}
 }
 
-// A session the listener names as one that replaced attempt 1's session may answer attempt 1
-// (roleHolderReply), and its follow-up naming attempt 1 is stored there, on the attempt it was
-// handed, though it holds attempt 2 of the message itself, which keeps no reply.
 func TestAFollowUpOnTheFirstAttemptFromASessionThatMayAnswerItStaysThere(t *testing.T) {
 	t.Parallel()
 	const replaced, successor = "ses_moved_a", "ses_moved_b"
@@ -823,11 +756,6 @@ func TestAFollowUpOnTheFirstAttemptFromASessionThatMayAnswerItStaysThere(t *test
 	}
 }
 
-// A follow-up body naming a withdrawn attempt 1 is stored on the replying session's turn among
-// its later attempts, chosen as the CLI chooses: the attempt it accepted that no Stop withdrew,
-// else its latest that no Stop withdrew. Here that is attempt 2 in each row, whether attempt 3 is
-// withdrawn or a card beside the accepted attempt 2, and where no attempt is accepted and a Stop
-// withdrew attempt 3. Attempt 3 keeps no reply.
 func TestAFollowUpOnAWithdrawnFirstAttemptIsStoredOnTheSessionsTurnAmongItsLaterAttempts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

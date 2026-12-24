@@ -1052,10 +1052,7 @@ var (
 	// SourceMapsBusy is a source map read (GET /api/v2/source-maps/{file}) that took none of the
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
-	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
-	// RecoverNoAcceptance means the calling session has no stored acceptance of the attempt
-	// named by POST /api/v2/messages/{id}/deliveries/{attempt}/recover.
-	// Another accepted attempt remains AcceptAlreadyAccepted.
+	SourceMapsBusy      = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
 	RecoverNoAcceptance = v2Only("RECOVER_NO_ACCEPTANCE", http.StatusConflict)
 	// OutageNotReady is an outage write (POST /api/v2/projects/{key}/legion-outages) the
 	// project's state does not take yet: a join of an item while another item's outage is open,

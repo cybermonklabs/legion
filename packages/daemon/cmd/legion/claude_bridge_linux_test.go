@@ -157,14 +157,6 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	}
 }
 
-// A microVM pod's shim names itself the parent of the process it starts in the agent's place
-// (shimwire.NotDumpableParentVariable), and the bridge it starts makes itself not dumpable before
-// anything else (becomeNotDumpable), so the launcher's session peer check, which reads that state
-// at each connection, admits the bridge's journal store. The controls stay dumpable: a bridge whose
-// variable names another process, as a `legion claude-bridge` that Claude Code ran would carry it,
-// and a bridge with none, as in a gVisor pod or a tmux pane. Each is read as the check reads it:
-// the owners of /proc/<pid>/status and of /proc/<pid>, which differ only for a process that is not
-// dumpable, whose per-process files the kernel gives to root (task_dump_owner, fs/proc/base.c).
 func TestClaudeBridgeMakesItselfNotDumpableWhereItsShimNamedItsParent(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {

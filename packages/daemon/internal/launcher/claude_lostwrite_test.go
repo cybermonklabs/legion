@@ -24,14 +24,6 @@ func init() {
 	guardKeep = append(guardKeep, lostWriteConfigEnv, lostWriteSessionEnv, lostWriteOutEnv)
 }
 
-// A real Claude Code session whose transcript the Claude Code bridge repaired at a start after a
-// lost write (LEGION_LOST_WRITE_CONFIG, its configuration directory, and LEGION_LOST_WRITE_SESSION,
-// its session): its transcript holds the rows the repair wrote, labelled as Legion's, and the
-// bridge's journal the records the repair wrote from. A generation saves both through the
-// launcher's keeper, the journal as the bridge's store append does; a replacement generation on a
-// pod that lost its disk finds both restored before its child starts, byte for byte.
-// LEGION_LOST_WRITE_OUT, where set, receives what the replacement found, for a resume of the same
-// session from the restored files alone.
 func TestTheLaunchersSaveAndRestoreKeepATranscriptTheBridgeRepairedAndItsJournal(t *testing.T) {
 	config, session := os.Getenv(lostWriteConfigEnv), os.Getenv(lostWriteSessionEnv)
 	if config == "" || session == "" {

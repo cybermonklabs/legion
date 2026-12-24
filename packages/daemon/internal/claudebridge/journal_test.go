@@ -163,15 +163,6 @@ func TestJournalSettledThousandShrinkAndOwedSurvives(t *testing.T) {
 	}
 }
 
-// A held record of a line saved behind undecided input stays while its attempt is unsettled and
-// its message withdrawn by no record, and a rewrite drops it once a withdrawn record names its
-// message, keeping the withdrawn record, or once its attempt is settled. A marked one, the only
-// record of its attempt that carries receipt_required, stays past its withdrawal while the refused
-// line it owes waits for its ack, so the plugin still gets that line, and goes once that ack is
-// durable. So does a marked one whose handoff record Dispatch refused for good: its held,
-// undecided and refused records stay while that refused line waits for its ack, and a rewrite
-// drops every record of its attempt once the ack is durable, so the journal keeps no given-up Send
-// for good. A held record without its exact frame or its message is refused.
 func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 	t.Parallel()
 	held := func(id string) JournalRecord {
@@ -234,11 +225,6 @@ func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 	}
 }
 
-// A not-taken decision settles its attempt only up to the frame's next save: a marked frame
-// offered again after that decision, its refused line acknowledged, and saved behind input
-// Claude Code had not decided is owned once more, so a rewrite keeps its held record and its
-// handover until a take or a withdrawal ends it. A rewrite that still reads the attempt as
-// decided not taken drops the saved frame, and no later bridge can hand it over.
 func TestJournalHeldRecordSavedAfterANotTakenDecisionStays(t *testing.T) {
 	t.Parallel()
 	line := []byte("stdin again\n")
@@ -265,9 +251,6 @@ func TestJournalHeldRecordSavedAfterANotTakenDecisionStays(t *testing.T) {
 	}
 }
 
-// A rewrite keeps, while a take is unsettled, the output records of its turn with the tool names
-// they carry, which a restart's report of that take reads (incompleteTake), and drops them once the
-// take settles.
 func TestJournalRewriteKeepsTheToolNamesOfAnUnsettledTake(t *testing.T) {
 	t.Parallel()
 	settled := false
@@ -519,11 +502,6 @@ func TestJournalLocalSyncErrorDoesNotReachSink(t *testing.T) {
 	}
 }
 
-// A rewrite of the journal's own that renamed its file over the journal but whose directory sync
-// failed leaves the rename able to vanish at a power loss, and with it every record appended to
-// the renamed file, which with no store nothing else holds. The journal logs that failure once,
-// and refuses each later append, writing nothing, until the sync of the directory it tries first
-// succeeds.
 func TestJournalAFailedDirectorySyncAfterARewriteRefusesAppendsUntilOneSucceeds(t *testing.T) {
 	t.Parallel()
 	failing := errors.New("directory sync failed")
@@ -676,9 +654,6 @@ func TestJournalRewriteKeepsResultOnlyFrameAndUndecidedEffectsWhole(t *testing.T
 	}
 }
 
-// A found row settles its delivery, and so does a restart's decided take whose read found the
-// take's own row (row_found). A decided take without row_found settles nothing: the restart took
-// it with its turn incomplete, or found only a descendant of it, and the next restart judges it.
 func TestJournalADecidedTakeSettlesOnlyWhereItsRowWasFound(t *testing.T) {
 	t.Parallel()
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
@@ -1032,13 +1007,6 @@ func TestJournalStoreStaysBoundedToTheKeptRecords(t *testing.T) {
 	}
 }
 
-// A rewrite keeps, in the transcript_read record it keeps, the event id of each hand-over it drops
-// of a line that names no Dispatch message, at that hand-over's time, and each id an earlier such
-// record kept, while Envoy may still store a copy of its frame: its stream's 72 hours and its kept
-// lane's 3 hours from the hand-over (droppedLive). An id past that goes at the next rewrite, also
-// one that drops no record. A person's Send's hand-over leaves no id: Dispatch's time of its
-// message, which every copy of its frame carries, proves its line new or not. A rewrite that keeps
-// no such id lets a later bridge read a copy of a dropped hand-over as new by its stored time.
 func TestARewriteKeepsTheEventIDOfEachHandoverItDropsWhileEnvoyMayStoreItAgain(t *testing.T) {
 	t.Parallel()
 	fresh := JournalDropped{ID: "evt-fresh", At: time.Now().Add(-time.Hour).UTC()}
@@ -1082,14 +1050,6 @@ func TestARewriteKeepsTheEventIDOfEachHandoverItDropsWhileEnvoyMayStoreItAgain(t
 	}
 }
 
-// The journal's own rewrites, each after the record of how far its read went (JournalOptions.Mark),
-// keep the event ids of the agent hand-overs they drop, and a lapsed one goes, in a journal kept in
-// a store, which refuses a line whose seq it holds with other bytes. Each rewrite keeps every kept
-// line byte for byte under its seq and records the newest read again at the next seq with the ids,
-// so after each the store holds exactly the file's lines, and no rewrite fails: the first drops an
-// agent's and a person's settled hand-overs, the second another agent's, the third no hand-over,
-// and only carries the ids onto its own read. A rewrite that writes the kept ids into the record it
-// keeps, under that record's seq, is refused by the store and drops nothing.
 func TestEveryRewriteLeavesTheStoreHoldingExactlyTheKeptLines(t *testing.T) {
 	t.Parallel()
 	fresh := JournalDropped{ID: "evt-fresh", At: time.Now().Add(-time.Hour).UTC()}
@@ -1213,11 +1173,6 @@ func TestJournalFailedStoreReplaceDropsNothing(t *testing.T) {
 	}
 }
 
-// A rewrite of the journal's own that its store refuses drops nothing: the file keeps every line it
-// held, the store keeps its own, and both stay one copy of the journal. No caller waits on such a
-// rewrite, so the journal logs the refusal, once, with the store's own words; a later append goes
-// on at the next seq. A journal that says nothing of a refused rewrite hides a journal that has
-// stopped compacting.
 func TestARewriteTheStoreRefusesIsLoggedAndLeavesTheFileAsItWas(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("the store refused the replace")
@@ -1467,8 +1422,6 @@ func journalAuxiliary(t *testing.T, request uint64) JournalRecord {
 	return journalLine(t, fmt.Sprintf(`{"kind":"response","capture_id":"capture","request":%d,"auxiliary":true}`, request))
 }
 
-// An auxiliary answer's record follows the handover and carries no model output, so ResponseSince
-// counts it for nothing, also once the journal opens again from its file.
 func TestJournalResponseSinceCountsNoAuxiliaryAnswerAlsoAfterAReopen(t *testing.T) {
 	t.Parallel()
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
@@ -1487,8 +1440,6 @@ func TestJournalResponseSinceCountsNoAuxiliaryAnswerAlsoAfterAReopen(t *testing.
 	}
 }
 
-// A response record without the auxiliary field is a model answer's, so it keeps the handover
-// before it from a replay, and a rewrite keeps it.
 func TestJournalResponseSinceCountsAResponseWithoutTheAuxiliaryMark(t *testing.T) {
 	t.Parallel()
 	holds := func(JournalAttempt) (bool, error) { return false, nil }
@@ -1514,8 +1465,6 @@ func TestJournalResponseSinceCountsAResponseWithoutTheAuxiliaryMark(t *testing.T
 	}
 }
 
-// A rewrite keeps, after an unsettled handover, the first model answer's response record, which is
-// what ResponseSince reads, whatever auxiliary answers come before it, and keeps none of theirs.
 func TestJournalRewriteKeepsTheFirstModelAnswerAfterAnAuxiliaryOne(t *testing.T) {
 	t.Parallel()
 	holds := func(JournalAttempt) (bool, error) { return false, nil }
@@ -1546,8 +1495,6 @@ func TestJournalRewriteKeepsTheFirstModelAnswerAfterAnAuxiliaryOne(t *testing.T)
 	}
 }
 
-// A rewrite keeps, of the responses, the first one of its capture after an unsettled handover,
-// which is all a restart reads of them (ResponseSince), and drops the others, before it and after.
 func TestJournalRewriteKeepsTheFirstResponseAfterAnUnsettledHandover(t *testing.T) {
 	t.Parallel()
 	holds := func(a JournalAttempt) (bool, error) { return a.ID != "unsettled", nil }
@@ -1607,9 +1554,6 @@ func TestJournalRewriteKeepsTheFirstResponseAfterAnUnsettledHandover(t *testing.
 	}
 }
 
-// The capture outlives the deliveries it serves: a rewrite between a settled hand-over and the
-// next one keeps its start, or the next hand-over would name a capture with no durable start and
-// a kill would leave it undecided rather than replayed.
 func TestJournalRewriteKeepsTheRunningCapturesStart(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
@@ -2216,10 +2160,6 @@ func takenTurn(id, capture string, request uint64) []JournalRecord {
 		{Kind: JournalSealed, Handovers: attempt}}
 }
 
-// A Send taken by its echo whose turn is sealed stays whole until a read of the transcript finds
-// its row, since Claude Code can drop a transcript append that fails: then a rewrite drops every
-// record of it, so the file and the store's row hold the newest capture's start and the
-// checkpoint alone, however many such Sends came before.
 func TestJournalRewriteDropsATakenSealedTurnOnlyOnceItsRowIsFound(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
@@ -2247,11 +2187,6 @@ func TestJournalRewriteDropsATakenSealedTurnOnlyOnceItsRowIsFound(t *testing.T) 
 	}
 }
 
-// An owed Send stays whole across rewrites, with the start of the capture its handover names and
-// the first response of that capture after it, which bars its replay; so does a Send taken by its
-// echo whose row Claude Code never wrote. Every later response, and every record of the Sends
-// taken and sealed after them whose rows a read found, goes. The journal's size then holds however
-// many turns follow, and a reopened journal still shows a response after the owed handover.
 func TestJournalRewriteKeepsAnOwedSendAndOneResponseAfterIt(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
@@ -2299,10 +2234,6 @@ func TestJournalRewriteKeepsAnOwedSendAndOneResponseAfterIt(t *testing.T) {
 	}
 }
 
-// The first capture start after an unsettled handover ends the subagent rows recovery counts
-// against that handover (absenceUnproved), so a rewrite keeps it, in the file and the store, though
-// no unsettled handover names its capture and a later capture has started; a reopened journal
-// still holds it as written. Once that handover settles, a rewrite drops it.
 func TestJournalRewriteKeepsTheFirstCaptureStartAfterAnUnsettledHandover(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
@@ -2353,12 +2284,6 @@ func TestJournalRewriteKeepsTheFirstCaptureStartAfterAnUnsettledHandover(t *test
 	}
 }
 
-// A take whose row Claude Code never wrote stays whole after a restart decides it taken without
-// finding that row, its turn incomplete or only a descendant of it found: the launcher restores
-// the journal from the store (Load), the restart records its decision, and the journal's next
-// rewrite of its own, whose read finds no row of the take, keeps the take's handover, the take and
-// its output in the file and the store. A decision whose read found the take's row (row_found)
-// settles it, and that rewrite drops every record of it.
 func TestJournalKeepsATakeARestartDecidedWithoutItsRow(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -2412,10 +2337,6 @@ func TestJournalKeepsATakeARestartDecidedWithoutItsRow(t *testing.T) {
 	}
 }
 
-// The journal reads the transcript (Read) before each rewrite it makes every rewriteEvery appends,
-// so the Sends taken by their echo whose rows that read finds go without a Rewrite call, and the
-// journal stays bounded, while a take whose row Claude Code never wrote stays. The open reads
-// nothing: a restart decides what the journal holds from its own read.
 func TestJournalReadsTheTranscriptBeforeEachRewriteOfItsOwn(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -2464,11 +2385,6 @@ func TestJournalReadsTheTranscriptBeforeEachRewriteOfItsOwn(t *testing.T) {
 	}
 }
 
-// The journal's goroutine reads the transcript before a rewrite (transcriptRows.read) while the
-// loop keeps the rows its own reads find and the rewrite asks for them: all of them go through the
-// one lock, a read goes on from where the last one ended, so a row written between two reads is
-// found by the second, and each row counts once the journal is open and the sync of its file has
-// run.
 func TestTranscriptRowsReadOnTheJournalsGoroutineBesideTheLoop(t *testing.T) {
 	t.Parallel()
 	cfg := nativeFixture(t, nativeRow(dispatchUUID))
@@ -2508,10 +2424,6 @@ func TestTranscriptRowsReadOnTheJournalsGoroutineBesideTheLoop(t *testing.T) {
 	}
 }
 
-// The bridge reads the transcript before each rewrite of the journal's own (journalOptions), so a
-// Send taken by its echo whose row Claude Code wrote leaves the journal, though no delivery after
-// it made the loop read the transcript again, and the journal stays bounded; a Send whose row
-// Claude Code never wrote stays.
 func TestTheBridgesJournalForgetsATakenSendOnceItsRowIsWritten(t *testing.T) {
 	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.rewriteEvery = 4 }, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
@@ -2548,9 +2460,6 @@ func TestTheBridgesJournalForgetsATakenSendOnceItsRowIsWritten(t *testing.T) {
 	}
 }
 
-// A rewrite keeps, of the sync_failed records of each transcript file, the one that bars the most,
-// also where every delivery has settled, so a later bridge bars that file's rows by it; a record
-// that names no file is refused.
 func TestJournalRewriteKeepsTheSyncFailureThatBarsTheMostOfEachFile(t *testing.T) {
 	t.Parallel()
 	path := claudelaunch.JournalPath(t.TempDir(), "session")
@@ -2684,9 +2593,6 @@ func (s *syncRig) waitSynced(uuid string) {
 	}
 }
 
-// An fsync covers the rows whose bytes end within the file's size, taken by fstat before it began:
-// a row a read finds while that fsync runs, appended after it began, counts only once a later fsync
-// succeeds, though the first one returned after the read.
 func TestAnFsyncCoversTheRowsItsFileHeldWhenItBegan(t *testing.T) {
 	t.Parallel()
 	s := newSyncRig(t)
@@ -2703,8 +2609,6 @@ func TestAnFsyncCoversTheRowsItsFileHeldWhenItBegan(t *testing.T) {
 	s.waitSynced("b")
 }
 
-// One fsync of a transcript file runs at a time: rows a read finds while one runs wait for it, and
-// the next fsync, which covers them, begins once it has returned.
 func TestOneFsyncOfATranscriptFileRunsAtATime(t *testing.T) {
 	t.Parallel()
 	s := newSyncRig(t)
@@ -2729,9 +2633,6 @@ func TestOneFsyncOfATranscriptFileRunsAtATime(t *testing.T) {
 	}
 }
 
-// The size that bars rows after a failed fsync is the file's, taken by fstat once the fsync
-// returned: a row appended after the read and before the failure never counts, while a row written
-// after the failure counts once a later fsync covers it.
 func TestARowAppendedBeforeAFailedFsyncReturnedNeverCounts(t *testing.T) {
 	t.Parallel()
 	s := newSyncRig(t)

@@ -64,38 +64,6 @@ type heldAttemptBody struct {
 
 const heldNone = "none"
 
-// TestAPaneBearerProvesNoBridgeSessionToHeldReports answers whether a held report that `legion
-// claude-bridge` sends with a tmux pane's credential proves the bridge's Claude Code session, in a
-// project that records proven sessions, and what the live view then shows. Under tmux the pane's
-// DISPATCH_TOKEN_FILE is the copy of the daemon's dispatch_token_file that boot writes for every
-// pane (runtime.WriteDispatchTokenFile), here the deployment's shared agent token, and the bridge
-// presents it as a bearer (claudeBridgeHeldTransport). In a pod under DISPATCH_TOKEN_BROKER=1 the
-// bridge trades the role's pod identity at the broker for a token naming its session instead, the
-// control. The session is one of P's through the implementer role P's daemon publishes for it on
-// P's issue, one of the ways Dispatch's held rule finds a session's projects
-// (refuseUnprovenHeldReport).
-//
-// The bridge built from this checkout runs behind a stand-in Claude Code, and its start-up report
-// of the session's held count, and the report it makes as it ends, are read at the proxy: with P's
-// proven_sessions on, the pane's bearer is refused 403 HELD_NOT_PROVEN, which the bridge prints on
-// the pane, and the broker's token is taken; with it off, the pane's bearer is taken. The bridge's
-// bodies for the session's held count and for one attempt's hold, the reports a held Send makes,
-// are then sent under each credential to the session route and the attempt route. The attempt is
-// a person's direct message to the session, written as sent straight into Dispatch's tables as
-// delivery_held_policy_test.go writes one: the rig's listener takes no send, and Dispatch holds no
-// attempt for a session it could not deliver to that a bridge would hold.
-//
-// After each report the session's session_holds row and the attempt's held_reason are read from
-// the database, and the live view's two reads as the web app makes them, as the person: the
-// session's state (GET /api/v1/agents/states, useAgentStates), whose held_count and held_reason
-// draw the session line while the count is positive and a reason is set
-// (AgentConversationPage.tsx's session-held), and the session's conversations (GET
-// /api/v1/agents/{session_id}/messages, agentMessagesQuery), whose latest attempt's held_reason
-// draws the attempt's held line (AgentRuntimeThread.tsx's storedDeliveryNotice). For a sent attempt
-// with no reply, receipt, withdrawal or reply reason, which the test requires of this one, the
-// view's attemptOutcome is pending while held_reason is set, whose attemptLines carry heldNotice's
-// line, and sent otherwise, which draws none. The states read lists only a session the listener
-// lists, so the rig's listener here lists the bridge's session as live (heldListener).
 func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 	t.Parallel()
 	var listed atomic.Pointer[string]

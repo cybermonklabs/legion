@@ -136,15 +136,6 @@ func uncoveredVersion(version string) string {
 	return "Claude Code " + version + " is not a version the coverage runs read (" + read + ")"
 }
 
-// UncoveredSetting is why a setting of this launch can make Claude Code send a model call the
-// coverage runs did not drive, or "": a listed CLAUDE_CODE_ENTRYPOINT (attendedEntrypoints), which
-// arms idle compaction, or CLAUDE_CODE_ENABLE_CFC or --chrome, which can wire the Claude in Chrome
-// server, whether in the environment, on the command line or in the env of a settings source Claude
-// Code applies (settingsSources); or --managed-settings on the command line, whatever it holds:
-// Claude Code 2.1.310 and 2.1.311 load managed settings from it, and the bridge reads none of them.
-// The capture still starts and sees whatever comes through it.
-// It is exported because recovery opens only on the condition that no Legion launch sets a listed
-// setting, which each runtime's tests hold the launches it builds to.
 func (cfg Config) UncoveredSetting() string {
 	if why := listedSetting("the bridge's environment", func(name string) string { return envValue(cfg.Env, name) }); why != "" {
 		return why

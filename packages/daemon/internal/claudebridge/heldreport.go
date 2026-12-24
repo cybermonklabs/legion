@@ -23,59 +23,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// HeldReason is why the bridge holds a person's Send, as Dispatch's held routes name it
-// (packages/envoy/internal/dispatch/api/delivery_held.go). HeldNone clears a hold.
 type HeldReason string
 
 const (
-	HeldNone            HeldReason = ""
-	HeldRecordUnsaved   HeldReason = "record_unsaved"
-	HeldBehindUndecided HeldReason = "behind_undecided"
-	// HeldUndecidedInput is the hold of the input Claude Code has not decided itself, apart from
-	// the Sends that wait behind it.
-	HeldUndecidedInput HeldReason = "undecided_input"
-	// HeldAwaitingTake is the hold of a Send that waits behind no undecided input and no unsaved
-	// record: one that waited behind an input whose take is now durable, or that went past an input
-	// undecided at its pass bound, and so waits in the bridge's own queue, behind a running turn
-	// at most; a line of a client that takes no receipts, from the queue or its handover until
-	// its take is durable and a sync covers its row (holdUnmarked, awaitRow); and a marked Send
-	// whose durable take waits for its row's sync (awaitTake). It replaces the attempt's stale
-	// HeldBehindUndecided, and no session count counts it.
-	HeldAwaitingTake HeldReason = "awaiting_take"
-	// HeldOutputUnsaved and HeldOutputAndMessages are valid only for the session's count: output
-	// alone, and output while deliveries are held too.
+	HeldNone              HeldReason = ""
+	HeldRecordUnsaved     HeldReason = "record_unsaved"
+	HeldBehindUndecided   HeldReason = "behind_undecided"
+	HeldUndecidedInput    HeldReason = "undecided_input"
+	HeldAwaitingTake      HeldReason = "awaiting_take"
 	HeldOutputUnsaved     HeldReason = "output_unsaved"
 	HeldOutputAndMessages HeldReason = "output_and_messages"
 )
 
-// HeldAttempt is one Dispatch delivery attempt: the message and the attempt's number.
 type HeldAttempt struct {
 	MessageID string
 	Attempt   int
 }
 
-// HeldReporter is the bridge as the one writer of held state to Dispatch: each attempt's hold and
-// the session's held count. Every method returns at once and nothing it sends changes the
-// bridge's loop, its answers, its journal or what it writes to Claude Code: a report decides
-// nothing about a delivery, and Dispatch writes only held_reason and held_at for it.
-//
-// Reports of one attempt, and of the session's count, go out one at a time in the order they
-// were asked for, and a report asked for while an earlier one is in flight replaces any report
-// still waiting behind it, so the newest state is always the last one sent. A report Dispatch
-// gives no answer to, or refuses for a cause that can pass (heldAgain), waits to be made again
-// once readBackoff has passed on the clock, until Dispatch takes it, a newer state replaces it,
-// or Close; only a refusal by which it can never be taken is Dispatch's last word on it. The
-// bridge clears an attempt hold only after its positive take is durable. Other settlements
-// retire the bridge's local count; Dispatch clears their attempt holds in its settlement
-// transaction. A session count of zero clears no attempt hold. After restart the bridge reports
-// its journal's state.
-//
-// It is also the bridge's one reader of Dispatch's record of a Send's withdrawal (Withdrawal),
-// and its one writer, with the same credential, of the error replies that claude-envoy 7.3.0 to
-// 10.0.6, whose lines carry no take_receipts mark, leave unposted: the reply for a Send the bridge
-// withdrew that Dispatch never heard of (WithdrawalReply), the reply for a Send the bridge gave up
-// (GivenUpReply), and the cannot-tell reply for a Send the first-start rule refused
-// (CannotTellReply).
 type HeldReporter interface {
 	Attempt(a HeldAttempt, reason HeldReason)
 	Session(count int, reason HeldReason)
@@ -87,11 +51,6 @@ type HeldReporter interface {
 	Close(bound <-chan time.Time)
 }
 
-// WithdrawalRead is what Withdrawal read: Withdrawn where Dispatch's record shows the attempt
-// withdrawn, Body the message's body in that record, whole, "" where it gives none (a deleted
-// message), Unreached where that record shows the attempt never reached Claude Code by Dispatch's
-// account (heldThread.unreached), and Err where the record could not be read, which says nothing
-// either way.
 type WithdrawalRead struct {
 	Withdrawn bool
 	Body      string
@@ -99,17 +58,11 @@ type WithdrawalRead struct {
 	Err       error
 }
 
-// WithdrawalReplied is what WithdrawalReply or GivenUpReply did: Attempt is the attempt it posted
-// the reply on, 0 where Dispatch's record left none to post it on, and Err why the record could not
-// be read or Dispatch did not take the post, which says nothing of what Dispatch holds.
 type WithdrawalReplied struct {
 	Attempt int
 	Err     error
 }
 
-// HeldReporterConfig is where held reports go: Dispatch, the bridge's own Claude Code session
-// they are made as, the client that carries the session's credential, the bridge's log and its
-// clock (Config.Clock; nil is the wall clock).
 type HeldReporterConfig struct {
 	DispatchURL string
 	SessionID   string
@@ -133,9 +86,6 @@ var (
 	errHeldAnswerTooLong = errors.New("Dispatch's answer is longer than the bridge reads of it")
 )
 
-// NewHeldReporter is the reporter cfg describes, or a nil one, whose every method does nothing,
-// where cfg names no Dispatch, no session or no client: cmd/legion's claudeBridgeHeldClient has
-// logged why.
 func NewHeldReporter(cfg HeldReporterConfig) HeldReporter {
 	base := strings.TrimRight(cfg.DispatchURL, "/")
 	if base == "" || cfg.SessionID == "" || cfg.HTTP == nil {

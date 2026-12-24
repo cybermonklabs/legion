@@ -409,23 +409,6 @@ func (w *heldWorld) runBridge(run heldBridgeRun) []proxyRecord {
 	return records
 }
 
-// M5-pod, M5-proven and M5 under tmux, through `legion claude-bridge` built from the checkout:
-//
-//   - A pod whose role is not told DISPATCH_TOKEN_BROKER=1 (the launch of a deployment without
-//     dispatch_token_broker, which names DISPATCH_TOKEN_FILE in its place) sends its held reports
-//     and the mirror-gap withdrawal reply on the shared bearer: with P's proven_sessions off the
-//     reports are taken and shown, with it on they are refused 403 HELD_NOT_PROVEN and change
-//     nothing, and the reply is taken under both (M5-pod).
-//   - Under tmux with the rule on, the pane's bearer is refused each held report, and no held line
-//     and no session line shows, while the reply route takes the bridge's mirror-gap reply and the
-//     accept, written and reply routes take the plugin's calls on the same bearer; a person's own
-//     token and a service-account token are refused each held report too (M5-proven).
-//   - With the rule off, for the pane's bearer, the session's broker token, a person's own token
-//     and a service-account token, the held route takes the bridge's report of an attempt exactly
-//     where the accept route takes the accept of it, and another session's broker token is refused
-//     by both (M5).
-//
-// The pod with DISPATCH_TOKEN_BROKER=1 is the control: its reports are taken under the rule.
 func TestHeldReportsAndTheMirrorGapReplyUnderEachCredential(t *testing.T) {
 	t.Parallel()
 	issuer, serviceToken := startHeldIssuer(t)
@@ -520,11 +503,6 @@ func TestHeldReportsAndTheMirrorGapReplyUnderEachCredential(t *testing.T) {
 	}
 }
 
-// A broker token that has expired, and the live token of another session, change no hold (M5):
-// the session's own token, traded at the rig's broker, is taken first, so each refusal is the
-// token's. Once that token's life is over and the broker's introspection reads it inactive, the
-// same token is refused 401 BROKER_TOKEN_NOT_ACTIVE; another role's token under the bridge's body
-// is refused 403 ACTOR_SESSION_MISMATCH; and neither changes the attempt or the session's count.
 func TestAnExpiredOrAnotherSessionsBrokerTokenChangesNoHoldLive(t *testing.T) {
 	t.Parallel()
 	w := newHeldWorld(t, 2*time.Minute, "", nil)
@@ -604,14 +582,6 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// M1's Dispatch-side decisions match the arm with no reports: of two pairs of accepted Sends of the
-// session, the bridge built from the checkout reports one of each pair held undecided_input, and
-// its session's count with it, under the pane's bearer with proven sessions off. Then the
-// recovery of each attempt, the written receipt of the first pair and Dispatch's gone deadline of
-// the second, which the rig's listener answers gone (rigListener's 404) once the attempt's
-// deadline, an ENVOY_SESSION_GONE_HORIZON of 60 s from its accept, has passed, are each the same
-// for the held Send as for the Send with no report: the answers and the stored attempts, held fields
-// apart (heldDecision). The held Send of the second pair keeps its hold past the expiry.
 func TestHeldReportsChangeNoRecoveryReceiptOrGoneDeadlineDecisionLive(t *testing.T) {
 	t.Parallel()
 	w := newHeldWorld(t, 15*time.Minute, "", []string{"ENVOY_SESSION_GONE_HORIZON=60s"})
@@ -664,18 +634,6 @@ func TestHeldReportsChangeNoRecoveryReceiptOrGoneDeadlineDecisionLive(t *testing
 	bridge.hangUp()
 }
 
-// Rollout, against main's builds (heldBaseDispatchEnv, heldBaseLegionEnv), which a missing build
-// fails rather than skips:
-//
-//   - A Dispatch built from the checkout serves a session whose bridge is main's build, which makes
-//     no held report: the bridge posts nothing to a held route, Dispatch refuses it nothing, the
-//     live view shows no held line, and the session's Send is as Dispatch stored it.
-//   - Main's Dispatch answers the held route of the bridge built from the checkout 404, which the
-//     bridge reads as a Dispatch older than it and sends again; its pane names that refusal once,
-//     whatever number of times it sends, the bridge runs on, and the Send is as Dispatch stored it.
-//   - Once that Dispatch is replaced by the checkout's build on the same database, the bridge's
-//     next send shows the newest state, the Send held undecided_input and the session line, within
-//     30 s of the new build's start.
 func TestHeldReportsRollOutBehindDispatch(t *testing.T) {
 	t.Parallel()
 	baseDispatch, baseLegion := os.Getenv(heldBaseDispatchEnv), os.Getenv(heldBaseLegionEnv)

@@ -8,14 +8,6 @@ import (
 	"testing"
 )
 
-// The journal holds a stopped turn's repair durable (JournalRecoveryRepaired), which marks that a
-// start wrote its rows once, not that the transcript a later start restores still holds them. Where
-// the restored transcript predates the repair, as where the store kept the repair's record but the
-// launcher's save after it never reached the store, the start writes the stopped turn again, each
-// row once, so Claude Code starts on the turn stopped and the restart takes the Send on its row,
-// handing nothing over. Where the restored transcript holds both rows, the start writes nothing and
-// records nothing more. A start that skips every attempt with a durable repair leaves the first
-// case's Send with no row and no handover: the session loses it.
 func TestAStoppedTurnWhoseRepairIsDurableIsPlannedFromTheRestoredTranscript(t *testing.T) {
 	_, line := repairSeed(t, true)
 	message := frameMessage(t, line)

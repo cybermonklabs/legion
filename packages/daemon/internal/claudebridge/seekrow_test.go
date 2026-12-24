@@ -148,12 +148,6 @@ const stalledScript = "script queued,started,init,model:hold,row,line:row-writte
 
 var unechoedScript = strings.Replace(stalledScript, ",echo,", ",", 1)
 
-// A Send Claude Code started, whose row it wrote to the transcript after its model request, is
-// taken on that row while the model answer stalls, after message_start or after the first block's
-// delta: the read its start sets off a read gap (rereadDelay) later takes it, on the bridge's clock
-// raised by that one gap, and its line is answered and settled while the provider still holds the
-// answer. Its echo, once the answer goes on, decides nothing more: the frame has one take, on its
-// row, and was written once.
 func TestASendIsTakenOnItsRowWhileItsModelAnswerStalls(t *testing.T) {
 	for _, row := range []struct{ name, head string }{
 		{name: "after message_start", head: eventMessageStart},
@@ -178,11 +172,6 @@ func TestASendIsTakenOnItsRowWhileItsModelAnswerStalls(t *testing.T) {
 	}
 }
 
-// An agent's line Claude Code started and wrote to its transcript with no echo, as Claude Code
-// 2.1.310 and 2.1.311 run a body that holds <local-command-stdout> or <bash-stdout>, is answered
-// taken on its row one read gap after its start, while its model answer is still held, so before
-// its step's result: the row alone proves the take. Its one take is on its row, and it was written
-// once.
 func TestAnUnechoedAgentLineIsAnsweredTakenOnItsRowBeforeItsStepsResult(t *testing.T) {
 	clock := &stopClock{}
 	provider := newStalledProvider(t, eventMessageStart)
@@ -201,10 +190,6 @@ func TestAnUnechoedAgentLineIsAnsweredTakenOnItsRowBeforeItsStepsResult(t *testi
 	takenOnceOn(t, r, dispatchUUID, JournalEvidenceRow)
 }
 
-// Where Claude Code reports no lifecycle states, the capture's first model request since the
-// hand-over is what starts the read: an auxiliary request (count_tokens) starts none, however many
-// read gaps pass, though the transcript holds the frame's row already; the frame's model request
-// then has the read take it on that row while its answer stalls.
 func TestTheCapturesModelRequestStartsTheReadAndAnAuxiliaryRequestDoesNot(t *testing.T) {
 	clock := &stopClock{}
 	provider := newStalledProvider(t, eventMessageStart)
@@ -233,10 +218,6 @@ func TestTheCapturesModelRequestStartsTheReadAndAnAuxiliaryRequestDoesNot(t *tes
 	takenOnceOn(t, r, dispatchUUID, JournalEvidenceRow)
 }
 
-// A model request of another's after the hand-over, as a session title's is, starts the reads
-// before Claude Code has written the frame's row, and they decide nothing: not the row of another
-// UUID that carries the frame's very words, read gap after read gap. Once Claude Code writes the
-// frame's own row, the next read takes it, while its model answer stalls.
 func TestReadsBeforeTheFramesRowDecideNothingUntilItsRow(t *testing.T) {
 	clock := &stopClock{}
 	provider := newStalledProvider(t, eventMessageStart)
@@ -268,9 +249,6 @@ func TestReadsBeforeTheFramesRowDecideNothingUntilItsRow(t *testing.T) {
 	takenOnceOn(t, r, dispatchUUID, JournalEvidenceRow)
 }
 
-// A Send whose client takes receipts, taken on its row while its model answer stalls, is answered
-// only as its row's sync allows: take_unrecorded, which claims no take its client keeps, while that
-// sync is held, and its settled line only once the sync covers the row.
 func TestASendTakenOnItsRowWhileItsAnswerStallsIsSettledOnlyOnceItsRowIsSynced(t *testing.T) {
 	clock := &stopClock{}
 	provider := newStalledProvider(t, eventMessageStart)
@@ -303,12 +281,6 @@ func TestASendTakenOnItsRowWhileItsAnswerStallsIsSettledOnlyOnceItsRowIsSynced(t
 	takenOnceOn(t, r, dispatchUUID, JournalEvidenceRow)
 }
 
-// A Send taken on its row while its model answer stalls, whose echo or result naming it alone then
-// comes while no sync covers that row, and whose row's sync then fails, is told taken: its
-// transcript_unread line carries the report row_unsaved, which its client posts as the taken
-// receipt in place of the cannot-tell reply, since that echo or result proves the take. The journal
-// holds that evidence's take after the row's, so a restart reads the same. A bridge that drops
-// what comes after a take by row tells the client nothing of the take.
 func TestAnEchoOrResultAfterATakeByRowProvesTheTakeWhoseRowsSyncFails(t *testing.T) {
 	for _, row := range []struct{ name, script, evidence string }{
 		{name: "its echo", script: stalledScript, evidence: JournalEvidenceEcho},
@@ -345,14 +317,6 @@ func TestAnEchoOrResultAfterATakeByRowProvesTheTakeWhoseRowsSyncFails(t *testing
 	}
 }
 
-// A Send taken on its row while its model answer stalls, whose row no sync can cover before its
-// echo comes, is told what that echo proves: the sync of its row fails while the answer stalls, or
-// the fsync of the transcript's directory failed before its row, which bars every row of the file.
-// Its client gets no transcript_unread line while the step is open and the echo can still come;
-// once the echo, or a result naming it alone, comes, the line it gets carries the report
-// row_unsaved, and where the step ends with neither, the line goes out then with no report, the
-// cannot-tell reply. A bridge that answers such a take, or sends its line, as soon as its row is
-// lost tells the client nothing of the take its echo proves a moment later.
 func TestARowLostBeforeTheEchoOfATakeByRowWaitsForThatEcho(t *testing.T) {
 	noEcho := strings.Replace(unechoedScript, "result:self:1", "result:both:1", 1)
 	for _, row := range []struct {
@@ -429,14 +393,6 @@ func TestARowLostBeforeTheEchoOfATakeByRowWaitsForThatEcho(t *testing.T) {
 	}
 }
 
-// A Send its row took while its step was open, whose row no sync can cover, is told what its echo
-// proves where the bridge acts on that echo before the row's take record is durable: the echo,
-// read while another batch was in flight, waits for a barrier of its own, the row's take record
-// waits behind that barrier, and the echo is acted on once the barrier is durable. The Send's
-// answer, or the transcript_unread line after its take_unrecorded answer, carries the report
-// row_unsaved. A bridge that stops waiting for the echo once it acts on it, before the echo's take
-// record is durable, answers the Send transcript_unread at the row's take record with no report,
-// and owes it no line that could carry one.
 func TestAnEchoActedOnBeforeTheTakeOfItsRowIsDurableStillReportsTheTake(t *testing.T) {
 	b, _ := identityWriter(t)
 	b.native = map[string]struct{}{dispatchUUID: {}}
@@ -492,9 +448,6 @@ func TestAnEchoActedOnBeforeTheTakeOfItsRowIsDurableStillReportsTheTake(t *testi
 	}
 }
 
-// An echo that comes within the read gap after the frame's start takes it as before, though its
-// row is in the transcript, and ends the reads for it: read gaps that pass while its step is still
-// open start none.
 func TestAnEchoWithinTheReadGapTakesTheFrameAndEndsTheReads(t *testing.T) {
 	clock := &stopClock{}
 	provider := newStalledProvider(t, answerEvents)
@@ -517,12 +470,6 @@ func TestAnEchoWithinTheReadGapTakesTheFrameAndEndsTheReads(t *testing.T) {
 	takenOnceOn(t, r, dispatchUUID, JournalEvidenceEcho)
 }
 
-// A Send its row took while its model answer stalled, whose echo comes while a stop of its turn is
-// pending, keeps that take for the stopped turn's repair, as the echo of a frame no row took does:
-// once the turn's result is read, the journal holds the recovery record of its row, naming the row
-// that row follows. A sync covers the row before the stop, so the echo, which proves nothing a
-// synced row does not, adds no take (provesRowTake); an echo that comes before the row's sync
-// adds one (TestAnEchoOrResultAfterATakeByRowProvesTheTakeWhoseRowsSyncFails).
 func TestASendItsRowTookKeepsItsStoppedTurnsRecordAtAnEchoDuringAStop(t *testing.T) {
 	clock := &stopClock{}
 	provider := newStalledProvider(t, eventMessageStart)

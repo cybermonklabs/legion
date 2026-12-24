@@ -107,8 +107,6 @@ const (
 	heldSavedBody = `{"actor":{"id":"bridge-session","kind":"session"},"held":true,"reason":"record_unsaved"}`
 )
 
-// An attempt's hold goes to its own route as the bridge's session, with its reason; a clear
-// sends held false and no reason.
 func TestHeldAttemptIsReportedToItsRouteAsTheSession(t *testing.T) {
 	t.Parallel()
 	server, requests := heldDispatch(t, nil)
@@ -129,9 +127,6 @@ func TestHeldAttemptIsReportedToItsRouteAsTheSession(t *testing.T) {
 	requireHeldBody(t, testwait.Receive(t, "the attempt's clear", requests), heldClearBody)
 }
 
-// While one attempt's report waits on Dispatch, every call returns at once, another attempt's
-// report goes out beside it, and the waiting attempt's next report is the newest state alone:
-// a hold and then a clear never leave the hold last.
 func TestHeldAttemptReportsAreSerialAndCoalesceToTheNewestState(t *testing.T) {
 	t.Parallel()
 	gate := make(chan struct{})
@@ -175,7 +170,6 @@ func TestHeldAttemptReportsAreSerialAndCoalesceToTheNewestState(t *testing.T) {
 	requireNoRequest(t, requests, "a's 1000 holds were superseded by its clear before they were sent")
 }
 
-// The session's count goes to its own route, and coalesces as an attempt's state does.
 func TestHeldSessionCountIsSerialAndCoalescesToTheNewestCount(t *testing.T) {
 	t.Parallel()
 	gate := make(chan struct{})
@@ -264,10 +258,6 @@ func heldBoundPassed() <-chan time.Time {
 	return passed
 }
 
-// A Dispatch that takes reports and never answers holds no call: each report's call is given up
-// at its bound on the bridge's clock, and the report is made again once readBackoff has passed
-// for its failures in a row, 1 s and then 2 s. Each kind of failure is logged once, naming the
-// bound.
 func TestHeldReportsADispatchNeverAnswersAreMadeAgainAndLoggedOnce(t *testing.T) {
 	t.Parallel()
 	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
@@ -311,15 +301,6 @@ func TestHeldReportsADispatchNeverAnswersAreMadeAgainAndLoggedOnce(t *testing.T)
 	}
 }
 
-// A refusal for a cause that can pass (an outage's 503, a 429, or an older Dispatch's 404 for a
-// route it lacks or 400 for a reason it does not know yet, which it takes once upgraded) leaves
-// the report to be made again on the reporter's clock (readBackoff), 1 s after its first refusal
-// in a row and 2 s after its second, until Dispatch takes it, and it is never sent again once it
-// has: a hold Dispatch once refused is not lost. A refusal by which the report can never be taken
-// is Dispatch's last word on it, and the report may drop: a 403, as for another session's attempt
-// or a credential that proves no session, its answer however long, and MESSAGE_NOT_FOUND. Such a
-// report is sent once and never again, and no wait is asked for. Each refusal's status and code is
-// logged once, and the line says whether the report is sent again.
 func TestHeldRefusalsAreMadeAgainUnlessFinalAndLoggedOncePerKind(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -393,9 +374,6 @@ func TestHeldRefusalsAreMadeAgainUnlessFinalAndLoggedOncePerKind(t *testing.T) {
 	}
 }
 
-// A report waiting to be made again gives way to a newer state of its attempt asked for
-// meanwhile: the newer state is what goes once the wait has passed, and the stale one is never
-// sent again.
 func TestHeldReportWaitingToBeMadeAgainGivesWayToANewerState(t *testing.T) {
 	t.Parallel()
 	var failed atomic.Bool
@@ -418,9 +396,6 @@ func TestHeldReportWaitingToBeMadeAgainGivesWayToANewerState(t *testing.T) {
 	requireNoRequest(t, requests, "the hold the clear replaced is never sent again")
 }
 
-// Close ends the report in flight, drops what is queued and sends nothing for any later call,
-// logging none of it: the bridge closed it on purpose. The report's bound never passes on this
-// row's clock, so only Close can end the report Dispatch holds.
 func TestHeldCloseEndsTheReportInFlightAndDropsTheQueue(t *testing.T) {
 	t.Parallel()
 	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
@@ -446,8 +421,6 @@ func TestHeldCloseEndsTheReportInFlightAndDropsTheQueue(t *testing.T) {
 	}
 }
 
-// Close sends the session's count the bridge asked for last, queued behind one in flight, before
-// it ends: the bridge reports the count 0 as Claude Code ends, and Close is its last call.
 func TestHeldCloseSendsTheSessionsLastCount(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -476,9 +449,6 @@ func TestHeldCloseSendsTheSessionsLastCount(t *testing.T) {
 	}
 }
 
-// A Dispatch that never answers the session's last count holds Close only until the bound the
-// bridge gives it, so a hung Dispatch keeps the bridge's exit inside the time the bridge has left;
-// nothing is logged of it.
 func TestHeldCloseWaitsForTheSessionsCountOnlyUntilItsBound(t *testing.T) {
 	t.Parallel()
 	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
@@ -512,7 +482,6 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
-// Close ends an attempt's report waiting to be made again at once: nothing of it is sent after.
 func TestHeldCloseEndsAReportWaitingToBeMadeAgain(t *testing.T) {
 	t.Parallel()
 	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
@@ -532,9 +501,6 @@ func TestHeldCloseEndsAReportWaitingToBeMadeAgain(t *testing.T) {
 	requireNoRequest(t, requests, "a closed reporter sends nothing")
 }
 
-// The session's count waiting to be made again when Close comes, the newest the bridge asked
-// for, goes at once, without waiting out its wait: an earlier failure does not hold back the
-// bridge's count of 0 at its exit.
 func TestHeldCloseSendsTheSessionsCountWaitingToBeMadeAgainAtOnce(t *testing.T) {
 	t.Parallel()
 	var failed atomic.Bool
@@ -558,9 +524,6 @@ func TestHeldCloseSendsTheSessionsCountWaitingToBeMadeAgainAtOnce(t *testing.T) 
 	testwait.Receive(t, "Close to return once Dispatch took the count", closed)
 }
 
-// heldAttemptOf reads no attempt from a line that breaks a rule of the bridge's own beside those
-// claude-envoy's row ids hold (TestInboxRowIDsReadTheContractsFixture): a legacy uuid that is not
-// the message's tag, and the line of claude-envoy 7.3.0, which names its message alone.
 func TestHeldAttemptOfRefusesALineOfNoAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, uuid, legacy, message string }{
@@ -576,10 +539,6 @@ func TestHeldAttemptOfRefusesALineOfNoAttempt(t *testing.T) {
 	}
 }
 
-// A line that names its message alone is resolved off the loop from Dispatch's record of the
-// message: only one attempt this session accepted that nothing settled is held, and its clear
-// goes to that same attempt with no second read. None, several, another session's, an attempt
-// not accepted and each settlement leave the attempt unreported.
 func TestHeldMessageResolvesOneAcceptedUnsettledAttemptOfTheSession(t *testing.T) {
 	t.Parallel()
 	const accepted = `"accepted_at":"2026-12-14T00:00:00Z","accepted_as":"user_turn"`
@@ -647,10 +606,6 @@ func TestHeldMessageResolvesOneAcceptedUnsettledAttemptOfTheSession(t *testing.T
 	}
 }
 
-// A clear of a message this reporter holds nothing of — the take a restarted bridge's journal
-// shows, of a hold an earlier bridge sent — reads Dispatch's record of the message and clears
-// only the one attempt this session accepted that Dispatch shows held, settled or not. None held,
-// several, another session's and one not accepted are left as they are.
 func TestHeldMessageClearOfAHoldThisReporterDidNotSendClearsTheOneHeldAttempt(t *testing.T) {
 	t.Parallel()
 	const accepted = `"accepted_at":"2026-12-14T00:00:00Z","accepted_as":"user_turn"`
@@ -700,12 +655,6 @@ func TestHeldMessageClearOfAHoldThisReporterDidNotSendClearsTheOneHeldAttempt(t 
 	}
 }
 
-// A line that names its message alone is held once Dispatch's record of the message can be read:
-// a read Dispatch fails with a 5xx, does not answer within its call's bound, or refuses for a
-// query key an older Dispatch does not know yet, is made again once readBackoff has passed on
-// the reporter's clock, and the hold goes to the one attempt the read that lands finds. A read
-// Dispatch refuses as of no such message, or answers with more than the bridge reads of a
-// thread, is its last word: nothing is read again, and nothing is held.
 func TestHeldMessageWhoseReadFailsIsReadAgain(t *testing.T) {
 	t.Parallel()
 	const thread = `{"id":"m","deliveries":[{"message_id":"m","attempt":4,"session_id":"bridge-session","state":"sent","accepted_at":"2026-12-14T00:00:00Z"}],"replies":[]}`
@@ -772,8 +721,6 @@ func TestHeldMessageWhoseReadFailsIsReadAgain(t *testing.T) {
 	}
 }
 
-// Dispatch answers a held report with the attempt and the message's stored body, which can be
-// long: a report it took is not logged as a failure, however long its answer.
 func TestHeldReportDispatchTookWithALongAnswerLogsNothing(t *testing.T) {
 	t.Parallel()
 	server, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
@@ -789,7 +736,6 @@ func TestHeldReportDispatchTookWithALongAnswerLogsNothing(t *testing.T) {
 	}
 }
 
-// A clear that comes while the message is being read is never followed by the hold.
 func TestHeldMessageClearedDuringItsReadIsNotLeftHeld(t *testing.T) {
 	t.Parallel()
 	gate := make(chan struct{})
@@ -816,8 +762,6 @@ func TestHeldMessageClearedDuringItsReadIsNotLeftHeld(t *testing.T) {
 	}
 }
 
-// A configuration that names no Dispatch, no session or no client reports nothing, and its
-// reporter can be called and closed.
 func TestHeldReporterOfAPaneWithoutDispatchIsANoOp(t *testing.T) {
 	t.Parallel()
 	server, requests := heldDispatch(t, nil)
@@ -838,12 +782,6 @@ func TestHeldReporterOfAPaneWithoutDispatchIsANoOp(t *testing.T) {
 	requireNoRequest(t, requests, "an unconfigured reporter sends nothing")
 }
 
-// Withdrawal reads Dispatch's record of a message as the bridge's session, the route the message
-// lookup reads, and finds the attempt by the Envoy envelope a card carries: withdrawn where a
-// stop's answer named it (withdrawn_at), or where claude-envoy 7.3.0 failed it with its refusal of
-// a Send the bridge withdrew and Dispatch did not expire it itself. Any other attempt, another
-// envelope's or another session's, decides nothing, and a read Dispatch refuses or never answers
-// is no answer either way.
 func TestHeldWithdrawalIsDispatchsRecordOfTheCardsAttempt(t *testing.T) {
 	t.Parallel()
 	const refusal = `"error":"Claude Code did not run this message: the Legion bridge withdrew it (withdrawn by a stop of turn t). Send it again to run it."`
@@ -895,12 +833,6 @@ func TestHeldWithdrawalIsDispatchsRecordOfTheCardsAttempt(t *testing.T) {
 	})
 }
 
-// WithdrawalReply reads Dispatch's record of a message the bridge withdrew, as the bridge's session,
-// and, where it shows no attempt of this session withdrawn or refused, posts claude-envoy 7.3.0's
-// reply for a Send the bridge withdrew to the reply route, as the session, naming the one attempt
-// this session accepted that nothing settled. It posts nothing where the record shows the
-// withdrawal already, or names no such attempt or several; a read or a post Dispatch refuses is an
-// error, which the bridge tries again.
 func TestHeldWithdrawalReplyPostsToTheOneOpenAttempt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -971,12 +903,6 @@ func TestHeldWithdrawalReplyPostsToTheOneOpenAttempt(t *testing.T) {
 	})
 }
 
-// GivenUpReply posts the error reply of a person's Send the bridge gave up at its third lasting
-// drop, by the drop, word for word the current claude-envoy's (GIVEN_UP_REPLIES in
-// packages/claude-envoy/src/user-turn-router.ts), as the bridge's session, to the reply route,
-// naming the one attempt this session accepted that nothing settled. A Send no attempt of this
-// session accepted keeps "Sent to …": nothing is posted for it, nor for an attempt something
-// settled already, the reply among them.
 func TestHeldGivenUpReplyPostsTheDropsReplyToTheOneOpenAttempt(t *testing.T) {
 	t.Parallel()
 	attempt := func(n int, fields string) string {
@@ -1027,13 +953,6 @@ func TestHeldGivenUpReplyPostsTheDropsReplyToTheOneOpenAttempt(t *testing.T) {
 	}
 }
 
-// CannotTellReply posts the cannot-tell reply of an older plugin's Send the first-start rule
-// refused, word for word the current claude-envoy's (NATIVE_WRITE_UNKNOWN_REPLY in
-// packages/claude-envoy/src/user-turn-router.ts), with reason transcript_unread, which Dispatch
-// reads as not yet known and which leaves the attempt as it stands, as the bridge's session, to the
-// reply route, naming the one attempt this session accepted that nothing settled. Nothing is posted
-// for an attempt no session accepted, one settled, one withdrawn, or one whose reply gave a reason
-// already, which Dispatch holds.
 func TestHeldCannotTellReplyPostsTheReplyWithItsReasonToTheOneOpenAttempt(t *testing.T) {
 	t.Parallel()
 	attempt := func(n int, fields string) string {

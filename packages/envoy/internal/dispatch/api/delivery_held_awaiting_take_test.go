@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// An attempt that waited behind an input whose take is now durable is reported awaiting_take,
-// which replaces its stale behind_undecided and keeps it held. No session is held for it: a
-// session's report naming it is 400 HELD_INPUT and changes nothing.
 func TestAwaitingTakeIsAnAttemptsHeldReasonAndNoSessions(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)

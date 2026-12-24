@@ -677,8 +677,6 @@ func (t *transcriptRows) markReads() {
 	t.mu.Unlock()
 }
 
-// JournalPath is where this bridge's journal lies: claudelaunch.JournalPath under the Claude
-// configuration directory the transcript read resolves (claudeConfigDir), for the session cfg names.
 func (cfg Config) JournalPath() (string, error) {
 	config, err := claudeConfigDir(cfg.Env)
 	if err != nil {

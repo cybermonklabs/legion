@@ -332,10 +332,10 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 // TestTheStatesReadOrdersBySessionID: three sessions whose last_seen order is not their id order
 // answer in id order, at /api/v1 and at /api/v2 alike, with the same bytes; a session named by id
 // that also holds a named role is listed once, and a session neither named nor holding a named role
-// is not listed. Each item carries the eleven fields of a state row, held_count and held_reason
-// among them, and no other, so neither open_asks, last_activity nor the tmux_place the listener
-// named reaches it; last_seen is null for a live session and the listener's number for an
-// unresponsive one, and host is machine_id where the listener names none.
+// is not listed. Each item carries the nine fields of a state row and no other, so neither
+// open_asks, last_activity nor the tmux_place the listener named reaches it; last_seen is null for
+// a live session and the listener's number for an unresponsive one, and host is machine_id where
+// the listener names none.
 func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 	t.Parallel()
 	one := statesSession("ses-order-1", statesSeen+300_000)

@@ -144,15 +144,6 @@ func requireDone(t *testing.T, r *rig, rows ...string) {
 	}
 }
 
-// A failed write lost a turn's rows while Claude Code lived, its closing row, which Claude Code never
-// shows on its stdout, among them, and the row of a later Send landed 30s after the turn's answer,
-// naming that closing row as its parent; Claude Code then wrote a last-prompt row naming the later
-// Send. Claude Code's resume goes on past a missing parent only to a row at most 5s before it, so
-// past the later Send it would hold none of the repaired rows. The start writes the turn back and,
-// after it, one gap row before the later Send, labelled as Legion's under a uuid of Legion's own:
-// a system row of subtype informational resting on the repaired answer, the row the step back would
-// find with no limit in time, 1ms before the later Send. It writes no last-prompt row: Claude Code
-// resumes from the later Send already.
 func TestAStartWritesAGapRowBeforeALaterRowWhoseParentNoSourceKeeps(t *testing.T) {
 	restored := claudeRow(repairParent, "") + laterSendRow(laterPastStep) + claudeLastPrompt(laterSend)
 	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
@@ -174,9 +165,6 @@ func TestAStartWritesAGapRowBeforeALaterRowWhoseParentNoSourceKeeps(t *testing.T
 	requireDone(t, r, dispatchUUID, observedAnswer, gapRowID(laterSend))
 }
 
-// Where the later Send's row lands 4.8s after the turn's answer, Claude Code's resume steps from it
-// to the repaired answer by itself: the start writes the turn back, and neither a gap row nor a
-// last-prompt row, Claude Code's own naming the later Send.
 func TestAStartWritesNoGapRowWhereClaudeCodesStepReachesTheRepairedRows(t *testing.T) {
 	restored := claudeRow(repairParent, "") + laterSendRow(laterWithinStep) + claudeLastPrompt(laterSend)
 	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
@@ -192,16 +180,6 @@ func TestAStartWritesNoGapRowWhereClaudeCodesStepReachesTheRepairedRows(t *testi
 	requireDone(t, r, dispatchUUID, observedAnswer)
 }
 
-// Claude Code resumes from its last last-prompt row's leaf, moved on to the file's last row where
-// that row descends from it by parent, and writes such a row only as it writes the session's
-// metadata. Where the last one names a row before the lost turn and no later row comes after it,
-// the repaired rows descend from it, and Claude Code resumes from them: the start writes no
-// last-prompt row. Where a later Send's row names a missing parent, it descends from no row the
-// leaf rule follows, and Claude Code would resume from the repaired answer and drop the later Send:
-// the start writes one last-prompt row, labelled as Legion's, naming the later Send, as the file's
-// last line, after the gap row where the later Send came 30s after. With no last-prompt row
-// Claude Code resumes from the file's last row, where the repair writes, and the start writes one
-// too.
 func TestTheStartWritesALastPromptRowOnlyWhereClaudeCodeWouldResumeBeforeTheLaterSend(t *testing.T) {
 	for _, row := range []struct {
 		name, restored string
@@ -241,17 +219,6 @@ const claudeWithdrawn = `{"type":"last-prompt","leafUuid":null,"explicit":true,"
 const timelessSendRow = `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 	`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend + `","timestamp":""}` + "\n"
 
-// Where Claude Code's resume of the restored file holds no conversation, the start writes the turn
-// back and leaves that as it is. A file that ends with Claude Code's last-prompt row naming no row
-// starts a fresh conversation, as after a person's own clear: the start writes no gap row and no
-// last-prompt row naming a row, and after the turn, whose rows would end that clear, Legion's
-// last-prompt row naming none. A start whose write a crash cut after the turn's answer, before that
-// row, leaves the next start to finish the repair: judged without the turn it finds there, the file
-// before the repair resumes no earlier row, so that start writes the same row; one that judged the
-// file with the turn in it would find the clear ended, write no such row, and leave Claude Code to
-// resume the conversation from before the person's clear. A file whose resume exits, as where the
-// row Claude Code would resume from has no time, whether its parent is missing or it has none, gets
-// no row a resume reads: no gap row and no last-prompt row.
 func TestTheStartLeavesAResumeThatHoldsNoConversation(t *testing.T) {
 	for _, row := range []struct {
 		name, restored string
@@ -299,12 +266,6 @@ func TestTheStartLeavesAResumeThatHoldsNoConversation(t *testing.T) {
 	}
 }
 
-// Claude Code's own closing row of a turn, neverPrinted here, names a parent the transcript lacks and
-// holds no time, and the later Send rests on it: Claude Code's resume walks from the later Send to
-// that row and stops there, since it steps back from no row with no time. The later Send is newer
-// than the turn the start writes back, so the start writes the turn and nothing that changes that
-// resume: no gap row before the row with no time, which no step could reach, and no last-prompt
-// row, which would drop the later Send.
 func TestTheStartLeavesAResumeThatStopsAtARowWithNoTime(t *testing.T) {
 	timeless := `{"parentUuid":"f9000000-0000-4000-8000-000000000001","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"system","subtype":"stop_hook_summary","uuid":"` + neverPrinted + `","timestamp":""}` + "\n"
@@ -328,17 +289,6 @@ func TestTheStartLeavesAResumeThatStopsAtARowWithNoTime(t *testing.T) {
 	requireDone(t, r, dispatchUUID, observedAnswer)
 }
 
-// Claude Code's resume of the restored file as it stands can exit where the turn the start writes
-// back ends that exit: the row with no time it would resume from, the turn's own parent or Claude
-// Code's answer below a later Send whose parent no source keeps, is no longer the file's last row
-// once the turn is written after it, and Claude Code resumes from the turn's answer instead. The
-// start judges the exit on the file with the turn, so it writes what that resume needs, as for any
-// resume: nothing more where the turn rests on the row with no time; past the later Send, the gap
-// row before it and Legion's last-prompt row naming it, the newest row whose resume holds the turn.
-// It logs no exit and records the repair done. A start that judged the file without the turn would
-// log an exit in both and write neither row; past the later Send, its reread, judging the file the
-// same way, would record the repair done with a resume from the turn's answer that drops the later
-// Send.
 func TestTheStartJudgesAnExitWithTheTurnItWritesBack(t *testing.T) {
 	timelessParent := `{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"an earlier answer"}]},"uuid":"` + repairParent + `"}` + "\n"
@@ -419,18 +369,6 @@ func finishingStart(t *testing.T, restored string, rows ...string) *rig {
 	return r
 }
 
-// Claude Code's later Send rests on the answer the start writes back, and a newer conversation of
-// Claude Code's own ends the file. Claude Code resumes from a file's last row, moved on only to its
-// newest descendant, never to a newer row off its chain, so the file as it stands, and as it would
-// stand had no row been lost, the turn in its place before the newer conversation, resumes from the
-// newer answer (claude-resume-leaf.json, measured on 2.1.310 and 2.1.311). Written back after the
-// newer conversation, the answer is the file's last row, and Claude Code would resume the turn's
-// branch instead: from the later Send where its time parses, from the answer where it has none, and
-// nowhere where its time is empty or does not parse, as the pass below the last row takes it then.
-// So the start writes the turn and Legion's last-prompt row naming the newer answer, and records
-// the repair done: Claude Code resumes as it would have had no row been lost. A start whose write a
-// crash cut after the answer, before that row, leaves the next start to finish the repair the same
-// way, judging the file before the repair without the turn it finds there.
 func TestTheStartResumesWhatTheFileWouldHoldHadNoRowBeenLost(t *testing.T) {
 	for _, row := range []struct {
 		name, time string
@@ -488,17 +426,6 @@ const (
 		`","timestamp":"2026-12-16T09:30:00.100Z"}` + "\n"
 )
 
-// A later Send whose time does not parse rests on the answer the start writes back, and stands in
-// the file before the turn's parent, which an older conversation of Claude Code's own ends. Claude
-// Code writes no Send before its turn's parent, so no other input reaches this rule. The file as it
-// stands resumes from the older answer, its last row: the pass below the last row finds no row,
-// though the later Send's time, as a string, ranks newest. Had no row been lost, the turn would
-// stand last in the file, after the older conversation, which is older than the turn, and Claude
-// Code would exit, as the pass below the turn's answer takes the later Send. The repaired file
-// would exit the same way, so the start names the row the file resumed from before the repair,
-// the older answer, in Legion's last-prompt row, and records the repair done: the resume is the one
-// the file had, and the repair moves nobody into an exit. A start whose write a crash cut after the
-// answer, before that row, leaves the next start to finish the repair the same way.
 func TestTheStartKeepsTheResumeTheFileHadWhereTheNeverLostFileWouldExit(t *testing.T) {
 	later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend +
@@ -539,17 +466,6 @@ func TestTheStartKeepsTheResumeTheFileHadWhereTheNeverLostFileWouldExit(t *testi
 	}
 }
 
-// Claude Code's last-prompt row names the turn's parent, written before the turn as Claude Code
-// writes the session's metadata, and a later Send resting on the turn's answer and a newer
-// conversation of Claude Code's own follow. Claude Code moves a last-prompt row's leaf on to the
-// file's last row only where that row rests on it, so the file as it stands, and as it would stand
-// had no row been lost, resumes from the turn's parent: the newer answer, their last row, rests on
-// no row before it (claude-resume-leaf.json, measured on 2.1.310 and 2.1.311). Written back after
-// the newer conversation, the turn's answer is the file's last row and rests on the parent, so
-// Claude Code would resume the turn, and a last-prompt row naming the parent would change nothing.
-// So the start writes the turn and Legion's last-prompt row naming the parent, explicit, which
-// Claude Code resumes from as named, and records the repair done: Claude Code resumes as it would
-// have had no row been lost.
 func TestTheStartWritesAnExplicitLastPromptRowWhereClaudeCodeWouldMovePastIt(t *testing.T) {
 	later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend +
@@ -576,18 +492,6 @@ func TestTheStartWritesAnExplicitLastPromptRowWhereClaudeCodeWouldMovePastIt(t *
 	}
 }
 
-// An earlier repair wrote back a turn lost below a newer conversation of Claude Code's own, whose
-// answer, the turn's parent here, it named in Legion's last-prompt row. Claude Code then resumed
-// from that answer, wrote its own last-prompt row naming it with the session's metadata, and took
-// the turn a later failed write lost, a later Send resting on that turn's answer, and another
-// newer conversation. The earlier repair is recorded done, or its record stayed owed, as where its
-// read back failed, and Claude Code started all the same. As in the file without the earlier
-// repair, the file as it stands, and as it would stand had no row been lost, resumes from the
-// turn's parent, while the turn written back after the newer conversation would move the resume
-// onto the turn. The earlier repair's row naming the parent no longer decides Claude Code's resume,
-// whether that repair is done or this start finishes it. So the start writes its own last-prompt
-// row naming the parent, explicit, after the earlier one, and records the repair done, the earlier
-// rows with it where they were owed, and Claude Code resumes as it would have had no row been lost.
 func TestASecondRepairWritesItsOwnLastPromptRowWhereAnEarlierRepairNamedTheSameRow(t *testing.T) {
 	const (
 		earlierParent = "e1000000-0000-4000-8000-000000000001"
@@ -654,14 +558,6 @@ func TestASecondRepairWritesItsOwnLastPromptRowWhereAnEarlierRepairNamedTheSameR
 	}
 }
 
-// A start of a bridge before the explicit leaf row wrote the turn back, after Claude Code's own
-// last-prompt row naming the turn's parent, a later Send and a newer conversation, and its plain
-// last-prompt row naming the parent, and the repair's record stayed owed. That row is the file's
-// last last-prompt row with no main row after it, yet Claude Code moves its leaf on to the turn's
-// answer, the file's last row, which rests on the parent, so the row decides no resume. The next
-// start finishes the repair: it writes an explicit last-prompt row naming the parent after the
-// plain one, records the repair done, and Claude Code resumes from the parent, as it would have
-// had no row been lost.
 func TestAStartFinishingARepairWritesItsLeafRowWhereAnOlderPlainOneDecidesNoResume(t *testing.T) {
 	later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","gitBranch":"main","type":"user","message":{"role":"user","content":[{"type":"text","text":"the later Send"}]},"uuid":"` + laterSend +
@@ -703,10 +599,6 @@ func TestAStartFinishingARepairWritesItsLeafRowWhereAnOlderPlainOneDecidesNoResu
 	}
 }
 
-// A crash after the start wrote the turn back with its gap row or its last-prompt row, before the
-// repair's record was durable, or within the gap row, leaves the next start to finish the repair
-// from the file: it writes no row the file holds again, writes the gap row cut short whole on a
-// line of its own, once, writes no second last-prompt row, and records the repair done.
 func TestTheGapRowAndTheLastPromptRowAreWrittenOnceAcrossARepeat(t *testing.T) {
 	gapped := claudeRow(repairParent, "") + laterSendRow(laterPastStep) + claudeLastPrompt(laterSend)
 	stale := claudeRow(repairParent, "") + claudeLastPrompt(repairParent) + laterSendRow(laterWithinStep)
@@ -876,12 +768,6 @@ func resumedConversation(c *claudeResume, names map[string]string) []string {
 	return rows
 }
 
-// The leaf rule and the chain walk give the conversation Claude Code resumed from each transcript:
-// the later Send 4.8s, 5s and 5.001s after REPAIRED with a last-prompt row naming it, and 4.8s
-// after with none; 30s after with a gap row of each kind before it, and with a row of a type that
-// is no message; and a last-prompt row older than the repaired turn, explicit or not, with no later
-// Send, with one 4.8s after, and with one 30s after behind a gap row, then each with a last-prompt
-// row of Legion's after the repaired turn.
 func TestTheResumeRuleHoldsTheConversationClaudeCodeResumed(t *testing.T) {
 	all := []string{"Q", "A", "LOST", "REPAIRED", "LATER"}
 	repaired := []string{"Q", "A", "LOST", "REPAIRED"}
@@ -917,9 +803,6 @@ func TestTheResumeRuleHoldsTheConversationClaudeCodeResumed(t *testing.T) {
 	}
 }
 
-// From a last-prompt row older than the repaired turn and a later Send 4.8s after REPAIRED whose
-// parent no row holds, Claude Code resumed from REPAIRED and dropped the later Send: the leaf rule
-// gives REPAIRED, and the newest row whose resume holds the repaired rows is the later Send.
 func TestTheLeafRuleGivesTheRowClaudeCodeResumedFromBehindAStaleLastPromptRow(t *testing.T) {
 	c := resumeOf(t, probeHead(t)+probeLastPrompt(probeAnswer, false, false)+probeLaterAt(t, 9900)+probeLostTurn(t))
 	if got, _ := c.leaf(); got != probeRepaired {
@@ -930,9 +813,6 @@ func TestTheLeafRuleGivesTheRowClaudeCodeResumedFromBehindAStaleLastPromptRow(t 
 	}
 }
 
-// A last-prompt row of Legion's naming REPAIRED, the row a leaf rule that takes the repaired rows'
-// end picks, resumes from REPAIRED and drops the later Send, as Claude Code did from a stale one;
-// one naming the later Send holds every row.
 func TestALastPromptRowNamingTheRepairedAnswerDropsTheLaterSend(t *testing.T) {
 	file := probeHead(t) + probeLastPrompt(probeAnswer, false, false) + probeLaterAt(t, 9900) + probeLostTurn(t)
 	if got := resumedConversation(resumeOf(t, file+probeLastPrompt(probeRepaired, false, true)), probeNames); slices.Contains(got, "LATER") {
@@ -943,10 +823,6 @@ func TestALastPromptRowNamingTheRepairedAnswerDropsTheLaterSend(t *testing.T) {
 	}
 }
 
-// Each transcript the start repairs, with the later Send 30s after the repaired answer behind a
-// last-prompt row of Claude Code's naming it, 4.8s after behind one, and 4.8s and 30s after a stale
-// one or none, resumes by Claude Code's rules with the row before the turn, the turn and the later
-// Send once, in order.
 func TestAResumeOfTheRepairedTranscriptHoldsTheTurnAndTheLaterSend(t *testing.T) {
 	for _, row := range []struct{ name, restored string }{
 		{"the later Send 30s after, named by Claude Code's last-prompt row", claudeRow(repairParent, "") + laterSendRow(laterPastStep) + claudeLastPrompt(laterSend)},

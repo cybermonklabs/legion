@@ -74,26 +74,6 @@ func heldCallsOf(held *fakeHeld, method, message string) int {
 	return n
 }
 
-// That upgrade, as it was recorded: a claude-envoy 9.0.2 pane is kept, and
-// after the resume its plugin sends S1, which the bridge before the upgrade had already handed to
-// Claude Code, as a card. The relaunched bridge, at the first start after that journal-less bridge,
-// decides the card by the first-start rule: Dispatch's record, which it reads for the card anyway,
-// gives S1's whole body, and the card its time (at), so S1's restored row holds the card's words.
-// That row may be S1's or another input of those words, so the card is refused transcript_unread
-// and never written, its refusal journaled as S1's own line's (heldTag). S1 is reported held
-// undecided_input, and the bridge posts S1's cannot-tell reply to Dispatch, once, which that
-// plugin never posts: the person reads that whether S1 arrived cannot be told, not that it was
-// delivered. The plugin offers the card twice more, each refused the same way, and its relay then
-// gives the card up with a notice that carries S1's words, which is answered withdrawn and never
-// reaches Claude Code; no given-up reply goes over the cannot-tell reply. The body is Dispatch's,
-// not the card's, which 9.0.2 cuts where it is long. A card the bridge cannot decide (Dispatch's
-// record gives no body, or cannot be read) is held: not handed over, its message's attempt
-// reported held undecided_input to Dispatch, so the person's card reads held, not delivered; the
-// relay's notice that gives the card up is answered withdrawn and never reaches Claude Code, and
-// the hold stays. A later read that gives the body decides the card as above. Of two kept cards of
-// one text and one row, each is refused so, never written, and reported held, and each Send gets
-// its cannot-tell reply. A rule that takes the card on S1's row answers it taken and posts
-// nothing, and the person keeps reading S1 delivered from that plugin's early acceptance.
 func TestAtAFirstStartAKeptPluginsCardIsDecidedByTheRestoredRowOfDispatchsBody(t *testing.T) {
 	cannotTold := func(r *rig, held *fakeHeld, message string) {
 		r.t.Helper()
@@ -236,11 +216,6 @@ func TestAtAFirstStartAKeptPluginsCardIsDecidedByTheRestoredRowOfDispatchsBody(t
 	})
 }
 
-// The kept card of that first start, refused by the first-start rule while the journal cannot
-// record the refusal: until the refusal is durable the card is not answered and the cannot-tell
-// reply waits, so only a hold keeps the person from reading S1 delivered from that plugin's early
-// acceptance. S1 is reported held within the hold's bound of the card's arrival, while the
-// refusal still waits.
 func TestAKeptCardRefusedByTheFirstStartRuleIsHeldWhileItsRefusalWaits(t *testing.T) {
 	held, files := &fakeHeld{withdrawal: dispatchBody(keptCardWords)}, &journalFiles{}
 	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
@@ -276,11 +251,6 @@ func TestAKeptCardRefusedByTheFirstStartRuleIsHeldWhileItsRefusalWaits(t *testin
 	waiting.free()
 }
 
-// The kept card of that first start, refused by the first-start rule while the journal already
-// cannot record: S1 is held undecided_input, a Send the rule cannot tell taken or not, and stays so
-// once the refusal is durable, when the card is answered transcript_unread and S1's cannot-tell
-// reply goes out. A bridge that ends the outage's hold of a refusal by clearing whatever holds its
-// Send clears S1's hold there, and the person reads S1 delivered from its plugin's early acceptance.
 func TestAKeptCardRefusedByTheFirstStartRuleDuringAJournalOutageKeepsItsSendHeld(t *testing.T) {
 	held, files, clock := &fakeHeld{withdrawal: dispatchBody(keptCardWords)}, &journalFiles{}, &stopClock{}
 	r := heldRig(t, held, files, clock, nil, func(config string) {
@@ -337,15 +307,6 @@ func unreadKeptRig(t *testing.T, rows string, held HeldReporter) (*rig, func()) 
 	}
 }
 
-// A kept plugin's card at that first start, whose Send's record in Dispatch cannot be read while no
-// read of the transcript has loaded the snapshot either, so whether the first-start rule may match
-// it is not known: the Send is reported held undecided_input, counted in the session's holds, before
-// any read succeeds, and the card waits unanswered and unwritten. Once a read loads the snapshot,
-// the rule decides the hold: where a restored row holds the card's words, the Send stays held and
-// the read of Dispatch's record that then succeeds refuses the card transcript_unread and posts the
-// Send's cannot-tell reply; where none does, the hold ends at the next read of Dispatch's record. A
-// bridge that holds nothing before the snapshot loads leaves the person's card reading delivered,
-// from that plugin's early acceptance, while both reads fail.
 func TestAKeptCardIsHeldWhileNeitherDispatchNorTheTranscriptCanBeRead(t *testing.T) {
 	otherRow := strings.Replace(keptRow, keptCardWords, "Another input that says something else.", 1)
 	for _, row := range []struct {
@@ -437,11 +398,6 @@ func (d *keptDispatch) heldPosts() []heldWire {
 	return slices.Clone(d.held)
 }
 
-// A tmux pane's bridge on a project that records proven sessions holds a kept
-// card it cannot decide at a first start, here one whose message Dispatch's record gives no body
-// of, and reports its attempt held undecided_input. Dispatch refuses the pane's unproven bearer
-// 403 HELD_NOT_PROVEN and stores no hold, so the person's card still reads Delivered with no word;
-// the bridge logs the refusal and goes on, and Claude Code is written nothing.
 func TestAKeptCardsHoldOnAProvenSessionsProjectIsRefusedAndTheCardStillReadsDelivered(t *testing.T) {
 	dispatch := newKeptDispatch(t)
 	files := &journalFiles{}
@@ -519,15 +475,6 @@ func unrowedRig(t *testing.T, rows string, record, journal []byte) *rig {
 	return r
 }
 
-// That upgrade with S2 sent in the old pane's stop grace: the kept plugin
-// accepted S2 and never handed it over, so no row of the restored transcript holds it, and it sends
-// S2 back as a card. At the first start after the bridge that kept no journal, where Dispatch's
-// record shows S2's attempt never reached Claude Code, the card goes as the person's own line: S2's
-// words under its attempt's row id, written once, and the plugin is answered on the card's id. A
-// picture of S2 reaches Claude Code as its link, once, as the card would have carried it. Where any
-// check fails, the card goes as a card: a message no person wrote, an attempt with a
-// write receipt or no acceptance, one answered by another reply, one opened before Envoy's window,
-// a row of the restored transcript that holds S2's words, or a start after the first.
 func TestAtAFirstStartAKeptCardOfAnUnrowedSendGoesAsThePersonsOwnLine(t *testing.T) {
 	card := releasedCardLine(unrowedCardID, keptCardOf(unrowedCardID, unrowedMessage, `"`+unrowedWords+`"`))
 	ownLine := func(t *testing.T, r *rig, words string) {

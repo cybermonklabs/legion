@@ -81,49 +81,6 @@ func callSitesBar(version string, calls int) string {
 	return ""
 }
 
-// The named test of the capture's coverage, against a real Claude Code (coverageClaudeEnv):
-// the binary's version is on the coverage list with its direct client-factory call count, and
-// each known caller of the model, driven under the bridge with Legion's launch, goes through the
-// capture. For each: the stand-in provider sees the call, and the journal holds a response record
-// for each request the provider answered; no model call reaches the egress witness, the proxy
-// Claude Code's other traffic goes to; and neither the journal, the store behind it nor the
-// bridge's log holds the launch's credential or the system prompt every request body carries. A
-// listed setting records itself in the capture's start, --managed-settings on the command line
-// whatever it holds, and a provider switch starts no capture, so recovery stays closed for each.
-// These cases keep the journal's store in memory, where every batch the journal sent it is read.
-//
-// The answer that names a Bash tool is durable before Claude Code has a byte of it on each store a
-// launch's journal is durable on: Oh My Pi's session table in PostgreSQL, which a pod's journal
-// writes beside its file, and the local file alone, a tmux pane's. While the write of that answer's
-// record waits where the store makes it durable, the tool does not start; once the tool starts, a
-// cut restores a journal, the session table's row or the file as its last sync left it, that holds
-// the answer. Nor does the session table hold the credential or the system prompt.
-//
-// A tool's own model call goes through the capture by the ANTHROPIC_BASE_URL it inherits, its
-// answer recorded after the Send's hand-over as a model answer, which keeps that hand-over from a
-// replay, and a call there fails once the bridge has ended (Child). A Stop of a turn whose answer
-// the provider has held 130 s before any byte ends the turn within 2 s, and the next Send runs in
-// the same Claude Code. Managed settings that set ANTHROPIC_BASE_URL start no capture, and a Claude
-// Code that reports a version the coverage runs did not read is captured with recovery closed; the
-// hand-over names the version Claude Code printed either way (Probe). A healthy cut of such a Claude
-// Code, stopped before it reads a Send and killed with its bridge, leaves nothing of the Send's
-// turn, and the restart replays nothing: it leaves the Send undecided. Under an OAuth sign-in whose
-// token Claude Code refreshes, and under workload identity federation, whose token exchange and
-// refresh go through the capture, no token a stand-in issued is in the journal, the store or the
-// log.
-//
-// Where the global config, user, project or local settings, or the launch's own --settings, name
-// the provider, and the bridge's environment and each source before it in Claude Code's order
-// name a decoy, every call reaches the provider through the capture and none reaches the decoy:
-// the --settings the bridge passes wins over each of them, and the capture forwards to the URL
-// Claude Code would call without it. Settings files changed while Claude Code runs, to name the
-// decoy and turn a provider switch on, send no call past the capture either, though Claude Code
-// applies the change: a request after it carries the header only the changed files name. Nor does
-// the bridge's own --settings file rewritten while Claude Code runs, to name the decoy or to drop
-// the capture's URL and the provider switches, as user settings change beside it. A gateway login
-// stored before Claude Code starts turns it to that gateway, and no capture starts; one stored
-// while Claude Code runs sends no call there, since Claude Code restores a stored login only as it
-// starts.
 func TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed(t *testing.T) {
 	binary := os.Getenv(coverageClaudeEnv)
 	if binary == "" {
@@ -226,7 +183,6 @@ func coverageResumeCases() []coverageResumeCase {
 	}
 }
 
-// Native resume is an external dependency of lost-row repair, so each listed release exercises it through the capture.
 func TestALegionResumeKeepsTheRowsClaudeCodesLoaderWalks(t *testing.T) {
 	binary := os.Getenv(coverageClaudeEnv)
 	if binary == "" {
@@ -559,7 +515,6 @@ func coverageMarkers(t *testing.T, run *coverageRun, prefix, name string) []stri
 	return got
 }
 
-// The control must reach the resumed-request comparison, not fail a bridge handshake.
 func TestTheResumeCoverageRejectsAParentOnlyLoader(t *testing.T) {
 	if os.Getenv(coverageClaudeEnv) == "" {
 		t.Skip("set " + coverageClaudeEnv + " to run the loader control beside the coverage run, which has Python 3")
@@ -642,7 +597,6 @@ const (
 	coverageLocalFile
 )
 
-// String names the store as a case's failures do.
 func (s coverageStore) String() string {
 	switch s {
 	case coveragePostgres:

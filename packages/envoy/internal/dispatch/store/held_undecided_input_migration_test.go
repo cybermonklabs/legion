@@ -130,12 +130,6 @@ func requireRollbackWaits(t *testing.T, store *Store, down string, own, later in
 	}
 }
 
-// The rollback waits for 20261214211525's, which replaces the attempt check again: run first, it
-// would leave that migration recorded with its widening gone, never applied again. The holds fit
-// the checks it would put back, so only that order refuses it. After that rollback, it refuses
-// while an attempt or a session holds undecided_input, or a session output_and_messages, keeping
-// its record; once they drain it narrows both checks and deletes its record, and the next boot
-// applies the migration again.
 func TestHeldUndecidedInputRollbackUndoesOnlyAfterTheLaterWideningAndItsHolds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

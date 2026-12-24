@@ -381,8 +381,7 @@ var (
 )
 
 // The conditions of the delivery attempt an accept names (PUT
-// /api/v2/messages/{id}/deliveries/{attempt}/state), and those of them a recovery of an existing
-// acceptance names (POST /api/v2/messages/{id}/deliveries/{attempt}/recover).
+// /api/v2/messages/{id}/deliveries/{attempt}/state).
 var (
 	AcceptOfIndirectMessage      = Condition{"accept of a message not sent directly to the session"}
 	AcceptOfMessageNoPersonWrote = Condition{"accept of a message no person wrote"}
@@ -396,21 +395,11 @@ var (
 	AcceptOfStaleAttempt         = Condition{"accept of an attempt older than a minute"}
 )
 
-// The conditions of a recovery and of a write receipt (POST
-// /api/v2/messages/{id}/deliveries/{attempt}/write-receipts) of a delivery attempt.
 var (
-	// RecoverOfUnacceptedAttempt is a recovery of an attempt the calling session holds no
-	// acceptance of.
 	RecoverOfUnacceptedAttempt = Condition{"recovery of an attempt the session has not accepted"}
-	// WriteReceiptNotTheAccepter is a write receipt from a cookie caller, or from a session that
-	// did not accept the attempt.
 	WriteReceiptNotTheAccepter = Condition{"write receipt from a caller other than the attempt's accepting session"}
-	// WriteReceiptTakenInvalid is a taken report whose reason, tool record or tool names break
-	// the route's rule.
-	WriteReceiptTakenInvalid = Condition{"taken report with an unknown reason, tool record or tool names"}
-	// HandoffNotTheAccepter is a handoff record from a cookie caller, or from a session that did
-	// not accept the attempt.
-	HandoffNotTheAccepter = Condition{"handoff record from a caller other than the attempt's accepting session"}
+	WriteReceiptTakenInvalid   = Condition{"taken report with an unknown reason, tool record or tool names"}
+	HandoffNotTheAccepter      = Condition{"handoff record from a caller other than the attempt's accepting session"}
 )
 
 // The conditions of a write another write changed the ground under.

@@ -88,9 +88,6 @@ func (r *rig) messageWrites(legacy, exact int) string {
 	return recorded
 }
 
-// The bridge names its inbox as the sign that it guards an exact line's legacy UUID, whatever
-// value of the variable it inherited, as it names it for stop lines
-// (TestTheBridgeTellsClaudeCodeItReadsAStopLine).
 func TestTheBridgeTellsClaudeCodeItGuardsAnExactLinesLegacyUUID(t *testing.T) {
 	for _, inherited := range []string{"", "/different/inbox.sock"} {
 		t.Run("inherited="+inherited, func(t *testing.T) {
@@ -104,8 +101,6 @@ func TestTheBridgeTellsClaudeCodeItGuardsAnExactLinesLegacyUUID(t *testing.T) {
 	}
 }
 
-// A legacy_uuid names another line's UUID, so a line that names one with no uuid of its own, or
-// one equal to its uuid, is refused, and nothing is written.
 func TestALineWhoseLegacyUUIDHasNoOtherUUIDBesideItIsRefused(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -127,10 +122,6 @@ func TestALineWhoseLegacyUUIDHasNoOtherUUIDBesideItIsRefused(t *testing.T) {
 	}
 }
 
-// An older client's line stays queued after its client closes, since the bridge has no event for
-// a client that is gone. An exact line of the same message that comes while it waits, after the
-// first read loaded the snapshot, is not written beside it: it is answered legacy_unknown, never
-// taken, since the queued line proves no write, and the queued line is written once.
 func TestAnExactLineIsNotWrittenBesideAnOlderClientsQueuedLine(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "wait r1")
@@ -152,11 +143,6 @@ func TestAnExactLineIsNotWrittenBesideAnOlderClientsQueuedLine(t *testing.T) {
 	r.messageWrites(1, 0)
 }
 
-// A line of the legacy UUID that the bridge wrote to Claude Code stays evidence of a possible
-// write for the bridge's life, though Claude Code refused it before checking its prompt and it
-// was answered not taken and left every list the bridge keeps. No read finds a row of it, so an
-// exact line of the same message that comes then, a person's Send, marked or not, or a card of
-// it, is answered legacy_unknown and not written.
 func TestAnExactLineIsNotWrittenAfterTheBridgeWroteItsLegacyUUID(t *testing.T) {
 	const words = "say the message once"
 	for _, row := range []struct {
@@ -193,10 +179,6 @@ func TestAnExactLineIsNotWrittenAfterTheBridgeWroteItsLegacyUUID(t *testing.T) {
 	}
 }
 
-// An exact line claims its legacy UUID for the bridge's life, whether it still waits in the queue
-// or Claude Code already took it: an older client's line of that UUID that comes after it is
-// answered superseded and never written. Another attempt's exact line of the same message, which
-// names the same legacy UUID, is still written and taken.
 func TestAnOlderClientsLineAfterAnExactLineIsSuperseded(t *testing.T) {
 	t.Run("the exact line waits in the queue", func(t *testing.T) {
 		r := newRig(t, "-p", "--resume", sessionID)
@@ -238,12 +220,6 @@ func TestAnOlderClientsLineAfterAnExactLineIsSuperseded(t *testing.T) {
 	})
 }
 
-// The transcript of a resumed session decides between the two families by their own rows. A row
-// of the legacy UUID is a write of the message an earlier release made, so an exact line of the
-// message is answered taken and not written, and the older client's line is taken too. A row of
-// the exact UUID answers the exact line taken and claims the legacy UUID before that answer, so an
-// older client's line of it is superseded, whether it comes later or waits unsent in the queue
-// when the exact line comes.
 func TestTheTranscriptsRowsDecideBetweenAnExactLineAndAnOlderClientsLine(t *testing.T) {
 	t.Run("a row of the legacy UUID", func(t *testing.T) {
 		r := newRig(t, "-p", "--resume", sessionID)
@@ -289,20 +265,6 @@ func TestTheTranscriptsRowsDecideBetweenAnExactLineAndAnOlderClientsLine(t *test
 	})
 }
 
-// Before the first read of the transcript loads the snapshot, an exact line waits in the queue
-// undecided. Once the read ends, the lines are decided in the order they came, as later ones are:
-// an older client's line queued first leaves the exact line legacy_unknown and is written once,
-// and one that comes after the exact line is superseded once the read ends, never written. A row
-// of the exact UUID answers the exact line taken and supersedes the older client's line queued
-// before it. A first read that fails decides neither line and counts neither written: both wait,
-// and the read rereadDelay later on the bridge's clock decides them as the first row does.
-//
-// Where the reads fail until the exact line's bound, that line, a person's Send, is given up: it
-// is refused transcript_unread, unwritten, and the bridge never writes the older client's line of
-// the same Send queued behind it either. That line came rereadDelay later, so its own bound ends
-// rereadDelay after the exact line's; the read under way at the exact line's bound succeeds before
-// it, finds no row of it, and so it is refused transcript_unread too, and Claude Code is written
-// neither line.
 func TestBeforeTheFirstReadNoOrderWritesAnExactLineBesideAnOlderClientsLine(t *testing.T) {
 	t.Run("the older client's line first", func(t *testing.T) {
 		r := newRig(t, "-p", "--resume", sessionID)
@@ -419,15 +381,6 @@ func (r *rig) waitsForTheSnapshot(id string) {
 	}
 }
 
-// Before the first read of the transcript loads the snapshot, an older client's line that comes
-// after an exact line naming its UUID waits in the queue beside it, and the loaded snapshot decides
-// it as it decides a line that comes later, with the same exceptions to the exact line's claim.
-// Where the transcript records the older client's own row, that row, the message's write, answers
-// the exact line taken, unwritten, and the older client's line taken, not superseded. Where the older
-// client's own earlier line waits ahead of the exact line, that line leaves the exact line
-// legacy_unknown, the later line is refused beside it as already waiting, and the earlier line is
-// written once. Where neither holds, the exact line claims the UUID and the older client's line is
-// superseded once the read ends, never written.
 func TestBeforeTheFirstReadAnOlderClientsLineAfterAnExactLineWaitsForTheSnapshot(t *testing.T) {
 	t.Run("the transcript records the older client's row", func(t *testing.T) {
 		r := newRig(t, "-p", "--resume", sessionID)
@@ -488,14 +441,6 @@ func TestBeforeTheFirstReadAnOlderClientsLineAfterAnExactLineWaitsForTheSnapshot
 	})
 }
 
-// After a restart the bridge knows a person's message only from the transcript, and no line of it
-// has claimed anything. A row of one of its attempts, whose UUID matches the message's legacy UUID
-// in all but its low 31 bits, is that attempt's write of the message: an older client's line of
-// the legacy UUID is then answered superseded and never written, whether it comes before the first
-// read ends or after the snapshot loads, and whatever the attempt's number, the highest included.
-// claude-envoy 7.3.0's next offer of the message, its card, is answered taken and never written
-// either, though the bridge holds no attempt of the message: the journal may have dropped the
-// attempt whose row the transcript holds.
 func TestAnOlderClientsLineAfterARestartIsSupersededByAnAttemptsRow(t *testing.T) {
 	for _, row := range []struct {
 		name, attempt string
@@ -537,12 +482,6 @@ func TestAnOlderClientsLineAfterARestartIsSupersededByAnAttemptsRow(t *testing.T
 	}
 }
 
-// Only UUIDs equal in all but their low 31 bits are one message's. A row of another message's
-// attempt, and a row that differs from the legacy UUID in the bit above those 31, leave an older
-// client's line to be written once and taken. An ID that is not a UUID has no family: a line of
-// one is written beside another such row, and the guard by equality still holds for it, so an
-// exact line that names it as its legacy UUID once Claude Code took it is answered taken from
-// that take, and not written.
 func TestOnlyUUIDsEqualButForTheirLow31BitsAreOneMessages(t *testing.T) {
 	for _, row := range []struct{ name, transcript string }{
 		{name: "another message's attempt", transcript: "44444444-4444-4444-8444-444444444445"},
@@ -579,10 +518,6 @@ func TestOnlyUUIDsEqualButForTheirLow31BitsAreOneMessages(t *testing.T) {
 	})
 }
 
-// A match of a message's UUIDs leads to legacy_unknown or superseded only where one side is the
-// legacy UUID itself. After a restart whose transcript holds attempt 1's exact row and no row of
-// the legacy UUID, attempt 2's exact line is decided by its own UUID alone: it is written once and
-// taken, and its redelivery is answered taken by its own row, not written again.
 func TestAnotherAttemptsExactLineAfterARestartIsWrittenBesideTheFirstAttemptsRow(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.transcriptHolds(nativeRow(exactUUID))
@@ -627,15 +562,6 @@ func (r *rig) sawLegacyRowOnce() {
 	}
 }
 
-// An upgrade relaunched the pane while claude-envoy 7.3.0's line of S1, which names no legacy UUID
-// and carries no receipt mark, had been taken by Claude Code, its row in the transcript under the
-// line's UUID, and before the model answered it. The current plugin offers S1 again, an exact line
-// naming that UUID as its legacy UUID, or its card of S1's attempt. The relaunched bridge's
-// restored transcript holds the row, so Claude Code took the message: either line is taken on that
-// row, its take recorded as resting on it, nothing of it is handed over, and the model reads S1
-// once. A marked Send is answered as any take of it is: taken once a sync covers the row, before
-// that take_unrecorded and then a settled line of its own id and UUID once a sync covers it, and
-// transcript_unread where no sync can cover it.
 func TestAnExactLineWhoseLegacyRowTheRestoredTranscriptHoldsIsTaken(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	released, _ := legacyHandover(t, dispatchUUID, legacyRowWords)
@@ -718,23 +644,6 @@ func mintedRow(t *testing.T, uuid, source string, at time.Time, content []map[st
 	return string(data) + "\n"
 }
 
-// The upgrade again, from a bridge that kept no journal and passed Claude Code no UUID, with the
-// times a real upgrade showed: Claude Code wrote S1's row at 11:24:46.023 under a UUID
-// of its own, which nothing links to S1, and the current plugin offers S1 as its card, issued at
-// 11:24:45.997, so its envelope says 11:24:45. At this bridge's first start, which found no journal
-// of the session, the restored row whose words are S1's body, as the line rule reads both, written
-// no earlier than 2 s before that time, may be S1's own or another input of those words, which the
-// rule cannot tell apart: the card is answered transcript_unread, the cannot-tell answer, and is
-// neither written nor taken, so the model reads S1 once and the person is told it cannot be told.
-// The refusal is recorded, so after a restart, when a journal exists, the card offered again is
-// answered the same way from the journal and still not written. The row may be the attachment
-// Claude Code writes for an input that came mid-turn, and a picture's markdown, which reaches
-// Claude Code as a block of its own, is no word of the row. A row 1.5 s before the message matches
-// the card; one 3 s before matches none, and the card is written. Of two Sends of the same words,
-// only one of which Claude Code took, both cards are refused so and neither is written. A journal a
-// start left that never read the restored transcript, as one refused before Claude Code started
-// leaves, leaves the rule on. A rule that takes a card on a row of its words answers it taken, and
-// the person reads it delivered, though the row may be another input's.
 func TestAtAnUnjournaledStartACardIsRefusedByTheRestoredRowOfItsWords(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 11, 24, 45, 997_000_000, time.UTC)
 	rowAt := time.Date(2026, 12, 15, 11, 24, 46, 23_000_000, time.UTC)
@@ -831,23 +740,6 @@ func upgradeSend(t *testing.T, message, words string, issued time.Time) map[stri
 	return line
 }
 
-// The upgrade once more, for a person's Send rather than its card: a bridge that kept no journal
-// and passed Claude Code no UUID handed it claude-envoy 7.3.0's line of the Send, which Claude Code
-// wrote at 14:27:45.661 under a UUID of its own, and the pod went before the model answered it,
-// taking the plugin's record of the Send with it. The current plugin accepts the Send again and
-// hands this bridge the Send's own line, with the time of the frame's envelope, issued at
-// 14:27:27.816, as published_at. At this bridge's first start, which found no journal of the
-// session, the restored row whose words are the Send's, as the line rule reads both, written no
-// earlier than 2 s before that time, may be the Send's own or another input of those words: the
-// line is answered transcript_unread, its refusal recorded naming that row, and it is neither
-// written nor taken, so no settled line and no written receipt follow, and the model reads the
-// Send once. A line that gives no time, as an older plugin's, is handed over. A row 1.5 s
-// before the message matches the line; one 3 s before matches none, nor does a row a journal record
-// names. Of two Sends of the same words, only one of which Claude Code took, both are refused so
-// and neither is written. A journal a start left that never read the restored transcript leaves the
-// rule on. A row up to the journal's newest transcript_read record, which a journal-keeping bridge
-// read, matches none. A rule that takes the line on a row of its words answers it taken, with its
-// settled line, though the row may be another input's.
 func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsRefusedByTheRestoredRowOfItsWords(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 14, 27, 27, 816_000_000, time.UTC)
 	rowAt := time.Date(2026, 12, 15, 14, 27, 45, 661_000_000, time.UTC)
@@ -933,12 +825,6 @@ func TestAtAnUnjournaledStartAPersonsSendThatGivesItsTimeIsRefusedByTheRestoredR
 	})
 }
 
-// The Send of that first start, refused by the first-start rule while the journal cannot record the
-// refusal: until the refusal is durable its line is not answered, so the Send is reported held
-// record_unsaved, which a person reads in place of its plugin's early acceptance. Once the journal
-// records again the refusal is durable, the hold ends, and the line is answered transcript_unread,
-// as with no outage. A bridge that reports no hold leaves the Send reading accepted with no held
-// line for as long as the journal cannot record.
 func TestASendTheFirstStartRuleRefusesWhileTheJournalCannotRecordIsHeldUntilTheRefusalIsDurable(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 14, 27, 27, 816_000_000, time.UTC)
 	const words = "Upgrade row case K, Send S3: reply with URKS3."
@@ -975,15 +861,6 @@ const (
 	countX2Message = "9e8d7c6b-5a49-4382-a716-151413121110"
 )
 
-// The upgrade once more, with two Sends of the same words in flight, X1 and X2. The current plugin
-// sends a session's frames one after another, so X1's line comes, is answered, and then X2's.
-// Whichever of them the bridge that kept no journal had written, the rule cannot tell X1's row from
-// X2's, or from another input of those words: each line is answered transcript_unread and never
-// written, at equal counts of Sends and rows as where the Sends outnumber the rows, so the model
-// reads those words only in the rows it already has, and neither Send is answered taken on the
-// other's row. A restart answers X2's line from the journal the same way. A rule that takes at
-// equal counts answers X1 taken on X2's row, with its settled line, though X1 never ran; one that
-// writes the Send that finds no row free writes X2 twice.
 func TestAtAnUnjournaledStartEverySendOfARestoredRowsWordsIsRefusedWhateverTheCount(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 16, 2, 10, 250_000_000, time.UTC)
 	const words = "Upgrade row case N, Send X: reply with URNX."
@@ -1068,11 +945,6 @@ func withJournal(t *testing.T, data []byte, rows string) func(config string) {
 	}
 }
 
-// The first start after a bridge that kept no journal, whose Claude Code had taken the person's
-// Send S, is refused before Claude Code starts: that start wrote the journal file, and loaded no
-// restored transcript. The next start still has the rule: S's line, which gives its frame's time,
-// is refused transcript_unread by the restored row of its words and never written, so Claude Code
-// runs S once. A rule that ends once a journal file exists hands S to Claude Code a second time.
 func TestTheFirstStartRuleOutlivesAStartRefusedBeforeClaudeCodeStarts(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 17, 40, 3, 120_000_000, time.UTC)
 	const words = "Upgrade row case R, Send S: reply with URRS."
@@ -1133,14 +1005,6 @@ func rolledForward(r *rig, clean bool, rows string, held HeldReporter) *rig {
 	return next
 }
 
-// A rollback and a roll forward. A journal-keeping bridge took a person's Send and recorded how
-// far its first read of the transcript went; then it was stopped, cleanly or as a crash stops it.
-// A bridge of an earlier release, keeping no journal, then ran the person's Send S under a row
-// id of its own. The bridge that starts next finds a journal that holds a transcript_read record,
-// so the first-start rule matches no row by its words: S's line, of an attempt the journal does not
-// know, is handed over once, and S runs a second time, the re-run a roll forward after a rollback
-// accepts. A rule that matches the rows past a clean end refuses S cannot-tell, as does one that
-// matches every row past the journal's newest record.
 func TestAStartWhoseJournalHoldsAReadMatchesNoRowByItsWords(t *testing.T) {
 	const words = "Upgrade row case F, Send S: reply with URFS."
 	const ran = "e4b5c6d7-8e9f-4a0b-9c2d-3e4f5a6b7c84"
@@ -1159,11 +1023,6 @@ func TestAStartWhoseJournalHoldsAReadMatchesNoRowByItsWords(t *testing.T) {
 	}
 }
 
-// An ordinary restart of a journal-keeping bridge: after its last record, text was typed into its
-// pane, and then the bridge crashed, or was stopped cleanly. The typed row is its own Claude Code's,
-// whichever way it ended, never a row of a run that kept no journal, so a later Send of its words,
-// of an attempt the journal does not know, is handed over once. A rule that matches every unnamed
-// row written after the journal's newest record refuses that Send by the typed row.
 func TestAnOrdinaryRestartTakesNoRowByItsWords(t *testing.T) {
 	const words = "Upgrade row case O: text typed into the pane before the restart."
 	const typed = "1d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f5a"
@@ -1182,13 +1041,6 @@ func TestAnOrdinaryRestartTakesNoRowByItsWords(t *testing.T) {
 	}
 }
 
-// The journal records how far a start's first read of the transcript went before any frame of
-// that start is handed over. Here that record is written but its sync waits when a person's Send
-// arrives, text of the Send's words is then typed into the pane, and the bridge crashes. Claude
-// Code never read the Send, and the next start, whose journal holds the record, matches no row of
-// this run by its words: it hands the Send over once. A bridge that journals the handover before
-// the read's record writes the Send to Claude Code first, and a crash after that write leaves
-// the next start taking this run's rows for those of a run that kept no journal.
 func TestNoFrameIsHandedOverBeforeItsStartsReadIsRecorded(t *testing.T) {
 	const words = "Upgrade row case R: a Send behind the record of the read."
 	const typed = "2e3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a6b"
@@ -1230,14 +1082,6 @@ func TestNoFrameIsHandedOverBeforeItsStartsReadIsRecorded(t *testing.T) {
 	handedOverOnce(t, next, send)
 }
 
-// A bridge that kept no journal left row R of S's words, and S's frame is still in Envoy's stream,
-// which keeps a frame 72 hours. The first journal-keeping start loads R for the first-start rule
-// and records it as such a bridge's row (JournalRestoredRows); once that record is durable it
-// compacts its journal, here after two appends, recording first how far its own read of the
-// transcript went (JournalTranscriptRead), which covers R. S's line comes only after a restart,
-// its attempt one the journal does not know: R is still the rule's, so S is refused
-// transcript_unread by it and never written. A bridge that drops R from the rule at that record
-// writes S, whose words R already gave the model.
 func TestAJournalLessBridgesRowStaysTheFirstStartRulesPastACompaction(t *testing.T) {
 	issued := time.Date(2026, 12, 15, 19, 12, 30, 400_000_000, time.UTC)
 	const words = "Upgrade row case M, Send S: reply with URMS."
@@ -1290,11 +1134,6 @@ func handedOverOnce(t *testing.T, r *rig, line map[string]any) {
 	}
 }
 
-// A journal-keeping run's own row that no record names, here text typed into its pane after its
-// first read of the transcript, is no row of a bridge that kept no journal: the run recorded more
-// after it, so a restart's first-start rule does not take it, and a later frame of an attempt the
-// journal does not know whose words are that text is written once. A rule that takes every
-// unnamed row past the newest transcript_read record takes that frame on the typed row.
 func TestAJournalKeepingRunsTypedRowIsNoRowOfTheFirstStartRule(t *testing.T) {
 	const words = "Upgrade row case T: text typed into the pane."
 	const typed, laterMessage = "0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7"
@@ -1327,11 +1166,6 @@ func TestAJournalKeepingRunsTypedRowIsNoRowOfTheFirstStartRule(t *testing.T) {
 	handedOverOnce(t, again, upgradeSend(t, countX1Message, words, at.Add(-time.Second)))
 }
 
-// A restored_rows record older than Envoy's stream keeps a frame and the rule's skew can no longer
-// be needed: no frame a row of it could take is still in the stream. The first compaction drops
-// it, and a restart's first-start rule does not take its row, which the journal's transcript_read
-// record covers: a frame of that row's words is written once. A journal that keeps such records for
-// ever grows with every journal-less run, and its rule takes that frame on the row.
 func TestARestoredRowsRecordPastEnvoysWindowIsDroppedByACompaction(t *testing.T) {
 	const words = "Upgrade row case W: an old journal-less row."
 	const minted = "1b2c3d4e-5f60-4a71-8b92-a3b4c5d6e7f8"

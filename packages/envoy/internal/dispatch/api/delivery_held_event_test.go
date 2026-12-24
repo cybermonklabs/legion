@@ -35,9 +35,6 @@ func sessionHeldEvents(t *testing.T, world *writeReceiptWorld) []model.SessionHe
 	return payloads
 }
 
-// A session's held report that changes its count or reason appends one session_held.updated
-// carrying what the write left, which an open live view redraws its session line on. Control: a
-// report that changes nothing appends no event, and neither does clearing a count already clear.
 func TestASessionHeldReportAppendsAnEventOnlyWhereItChangesTheHold(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -76,12 +73,6 @@ func TestASessionHeldReportAppendsAnEventOnlyWhereItChangesTheHold(t *testing.T)
 	}
 }
 
-// A session-count write whose transaction rolls back at its commit appends no
-// session_held.updated and leaves the session's hold and its reads as they were, for a new count,
-// a new reason and a clear alike: the event commits with the count or not at all. A constraint
-// trigger on session_holds refuses each write at the commit, after the route has appended its
-// event in the same transaction. Once the trigger is dropped, the same report appends its one
-// event, so the refusal is what kept the event out.
 func TestARolledBackSessionCountAppendsNoEvent(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)

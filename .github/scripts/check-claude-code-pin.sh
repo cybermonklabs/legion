@@ -14,10 +14,6 @@ LOCK = Path("packages/daemon/docker/claude-code/package-lock.json")
 LIST = Path("packages/daemon/internal/claudebridge/coverage-versions.json")
 LOCKED = ("@anthropic-ai/claude-code", "@anthropic-ai/claude-code-linux-x64")
 RELEASE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-# The bridge's reader of the list (coverage.go, readCoveredVersions) panics at package init on a
-# list it refuses, and every `legion` command imports that package, so this check refuses at
-# least what that reader refuses: a release that is not ASCII X.Y.Z, a key beside
-# client_factory_calls, or a count that is not an int64 (a bool, a fraction) or is below 1.
 COUNT_MAX = 2**63 - 1
 
 

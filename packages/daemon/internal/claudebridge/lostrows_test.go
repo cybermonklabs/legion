@@ -207,14 +207,6 @@ func resumedLeaf(t *testing.T, path string) string {
 	return leaf
 }
 
-// A write of the transcript lost the rows of a turn that Claude Code showed on its stdout, while
-// it lived or at a crash. The next start writes them back before Claude Code starts, in the order
-// Claude Code showed them, from the journal's observed rows: it records the repair it owes first,
-// then writes each row under the uuid its line carried, with its exact message, labelled as
-// Legion's, then records the repair done once a read of the file holds every row after its parent.
-// Claude Code starts on the repaired turn, the restart takes the Send on its row, and nothing is
-// handed over again. Where a later row Claude Code wrote rests on the lost answer, the written rows
-// end under it, so the later row stays the one a resume starts from.
 func TestAStartWritesBackTheRowsALostWriteTookFromTheTranscript(t *testing.T) {
 	later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
 		`","type":"user","message":{"role":"user","content":[{"type":"text","text":"the next Send"}]},"uuid":"` + observedLater + `","timestamp":"2026-12-16T10:05:00.000Z"}` + "\n"
@@ -277,11 +269,6 @@ const (
 	neverShownSystem     = "4b1d7a52-6c3e-4f80-9a1b-2c3d4e5f6a74"
 )
 
-// Claude Code writes rows it never shows on its stdout after the row it showed before a lost turn,
-// an attachment at the end of a turn and a local system row among them, and continues the
-// conversation from the newest. The start writes the lost turn's first row on that newest row, so
-// the turn continues Claude Code's own branch rather than forking it at the row shown before it,
-// and a resume holds the turn.
 func TestAStartWritesALostTurnAfterTheRowsClaudeCodeNeverShowedPastItsPredecessor(t *testing.T) {
 	restored := claudeRow(repairParent, "") + neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z") +
 		neverShownRow("system", neverShownSystem, neverShownAttachment, "2026-12-16T09:00:02.000Z")
@@ -298,10 +285,6 @@ func TestAStartWritesALostTurnAfterTheRowsClaudeCodeNeverShowedPastItsPredecesso
 	}
 }
 
-// Where the chain from the row Claude Code showed before a lost turn forks, which row the turn
-// continues cannot be told: the start writes nothing, the repair stays owed and is not done, and
-// the next start tries again. A start whose transcript holds one chain from that row writes each
-// row of the turn once, on the chain's newest row, and records the repair done.
 func TestALostTurnWhoseChainForksStaysOwedUntilAStartReadsOneChain(t *testing.T) {
 	attachment := neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z")
 	forked := claudeRow(repairParent, "") + attachment + neverShownRow("system", neverShownSystem, repairParent, "2026-12-16T09:00:02.000Z")
@@ -333,9 +316,6 @@ func TestALostTurnWhoseChainForksStaysOwedUntilAStartReadsOneChain(t *testing.T)
 	}
 }
 
-// A crash during the repair leaves the next start to finish it, writing each row once: after some
-// of the rows, the rest; after a row cut short with no newline, that row whole on a line of its own
-// and those after it; after every row, the repair's record alone.
 func TestALostRowRepairACrashCutShortIsFinishedAtTheNextStartWritingEachRowOnce(t *testing.T) {
 	echo, call, _, _ := observedLines(t)
 	written := func(uuid, parent, row, source string, data []byte) string {
@@ -387,9 +367,6 @@ func TestALostRowRepairACrashCutShortIsFinishedAtTheNextStartWritingEachRowOnce(
 	}
 }
 
-// The start writes no row whose place no source shows, and says why with what wrote it, what was
-// read and what the person loses: a row Claude Code showed with no row recorded before it. It
-// reports a row of Claude Code's own whose parent no source keeps the same way.
 func TestTheStartReportsARowNoSourcePlaces(t *testing.T) {
 	lines := observedSeed(t)
 	for _, line := range lines {
@@ -420,13 +397,6 @@ func TestTheStartReportsARowNoSourcePlaces(t *testing.T) {
 	}
 }
 
-// Claude Code writes rows for an interrupted tool call when it resumes a turn that a kill cut during
-// the call, and never shows them on its stdout. Where their write failed with the next Send's rows
-// and the journal does not show that a kill cut the call, as where it holds no answer of the call,
-// the start writes the Send's rows back on the call, writes no result row, and reports the call's
-// rows as missing once, with their producer, the sources it read, and what the person and the
-// resumed agent lose: the resumed session holds nothing in their place, and Claude Code leaves the
-// call with no result out of the next model request.
 func TestTheStartReportsTheInterruptedToolRowsNoSourceKeeps(t *testing.T) {
 	lines := afterKilledCall(observedSeed(t))
 	r := lostRig(t, nil, lines, func(config string) {
@@ -505,13 +475,6 @@ func requireCutCallRow(t *testing.T, rows []lostRow, call, answer, parent, sourc
 	}
 }
 
-// A kill cut a turn during a tool call, and the next Send's rows were lost in a failed write with
-// the result row Claude Code writes for the call as it resumes the turn, which it never shows on
-// its stdout. The journal holds the call's answer, no result of the call, and no result of its
-// turn. The next start writes that result row first, in Claude Code's own interrupted form,
-// labelled as Legion's under a uuid of Legion's own, on the call, and the Send's rows after it, so
-// a resume holds the call and its result once and reports no loss. A crash after the result row
-// leaves the next start to write the rest, each row once.
 func TestAStartWritesTheResultRowOfACallAKillCutBeforeTheRowsAfterIt(t *testing.T) {
 	cutRow := cutCallRowOf("toolu_killed")
 	written, err := json.Marshal(map[string]any{"parentUuid": killedCall, "isSidechain": false, "userType": "external", "sessionId": sessionID, "type": "user",
@@ -565,11 +528,6 @@ func TestAStartWritesTheResultRowOfACallAKillCutBeforeTheRowsAfterIt(t *testing.
 	}
 }
 
-// A kill cut a turn during a tool call after the call reached the view and the bridge, and before
-// its rows: the transcript holds none of the turn, and the journal holds the echo and the call. The
-// next start writes them back, then the call's result row in Claude Code's own interrupted form,
-// then the interrupt row a stop leaves, on that result row, so a resume holds the call, its result
-// and the stop.
 func TestAStartEndsATurnAKillCutDuringACallWithTheCallsResultRowThenTheInterruptRow(t *testing.T) {
 	lines := slices.DeleteFunc(observedSeed(t), func(line rawRecord) bool {
 		return line["kind"] == JournalSealed || line["row_uuid"] == observedResult || line["row_uuid"] == observedAnswer
@@ -605,10 +563,6 @@ func afterUnrecordedTurn(lines []rawRecord) []rawRecord {
 	return lines
 }
 
-// A turn with no hand-over ran before the Send's turn, and a failed write lost both: the row Claude
-// Code showed before the Send is in no source. The next start writes the Send's turn on the
-// transcript's own chain end, the newest row nothing rests on, with a label that says so, and
-// reports the turn before it as the accepted loss of a turn with no hand-over, naming its last row.
 func TestAStartWritesATurnAfterAnUnrecordedOneOnTheTranscriptsOwnChainEnd(t *testing.T) {
 	restored := claudeRow(repairParent, "") + neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z")
 	r := lostRig(t, nil, afterUnrecordedTurn(observedSeed(t)), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
@@ -639,11 +593,6 @@ func TestAStartWritesATurnAfterAnUnrecordedOneOnTheTranscriptsOwnChainEnd(t *tes
 	}
 }
 
-// Where the chain from the newest row the journal places before such a turn forks, or a line on it
-// cannot be read, the transcript's own chain end cannot be told: the start writes nothing, the
-// repair stays owed and is not done, and the next start tries again. A start whose transcript holds
-// one chain from that row writes each row of the turn once on its end, past a row of the
-// unrecorded turn that survived.
 func TestATurnAfterAnUnrecordedOneStaysOwedWhereTheTranscriptsChainForksOrCannotBeRead(t *testing.T) {
 	earlierLine := `{"type":"assistant","message":{"id":"msg_earlier","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"an earlier answer"}]},"parent_tool_use_id":null,"session_id":"s","uuid":"` +
 		repairParent + `","timestamp":"2026-12-16T09:00:00.000Z"}`
@@ -701,11 +650,6 @@ const (
 	fallbackOther  = "d4000000-0000-4000-8000-77e1c2a9d6f4"
 )
 
-// A fallback answer that calls a tool, shown as two block lines, then a kill during the call, then
-// the next Send lost in a failed write. The block lines stand for the answer's row, the one row
-// sharing their first 24 characters: the next start writes the call's result row on that row,
-// naming it as the call's answer, and the Send's rows after it. Where two rows share that prefix,
-// which row the lines stand for cannot be told: the start writes nothing and the repair stays owed.
 func TestAStartPlacesTheRowsAfterAFallbackAnswerShownAsBlockLinesOnItsRow(t *testing.T) {
 	message := func(blocks string) string {
 		return `{"id":"msg_fallback","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[` + blocks + `]}`
@@ -778,8 +722,6 @@ const (
 	userBlocks = `{"type":"tool_result","tool_use_id":"toolu_observed_1","content":"ok","is_error":false},{"type":"text","text":"beside the result"}`
 )
 
-// A start whose transcript holds a user row of several blocks writes nothing for its block lines:
-// each block line's row is there.
 func TestAStartWritesNothingForAUserRowOfSeveralBlocksTheTranscriptHolds(t *testing.T) {
 	blockLine := func(uuid, block string) []byte {
 		return []byte(`{"type":"user","message":{"role":"user","content":[` + block + `]},"parent_tool_use_id":null,"session_id":"s","uuid":"` + uuid + `","timestamp":"2026-12-16T10:00:02.000Z"}`)
@@ -805,10 +747,6 @@ func TestAStartWritesNothingForAUserRowOfSeveralBlocksTheTranscriptHolds(t *test
 	}
 }
 
-// A rewrite of the journal drops an observed row's record once a read found its row and a sync
-// covered it, and a block line's record once that holds for the one row sharing its first 24
-// characters. The record of a line no read found a row for stays, and so does that of a uuid of
-// another form sharing those characters, as the attempts of one Dispatch message do.
 func TestAnObservedBlockLinesRecordLeavesTheJournalOnceItsRowIsSynced(t *testing.T) {
 	t.Parallel()
 	const unfound, attempt = "c6000000-0000-4000-8000-000000000000", "c5000000-0000-4000-8000-3e9b1d7a2c65"
@@ -843,8 +781,6 @@ func TestAnObservedBlockLinesRecordLeavesTheJournalOnceItsRowIsSynced(t *testing
 	}
 }
 
-// No repair writes under a live Claude Code: while the Claude Code the Send was handed to runs
-// (the test's own process stands for it), the start writes no lost row and says why.
 func TestAStartWritesNoLostRowWhileTheClaudeCodeThatShowedItLives(t *testing.T) {
 	old := os.Getpid()
 	live, err := (Config{}).processStart(old)
@@ -890,13 +826,6 @@ func answersShown(r *rig, n int) {
 	}
 }
 
-// The cuts the next start repairs, each in a turn that holds a hand-over: a write that failed
-// while Claude Code lived, whose turn a result then ended, and a kill after the step's answer
-// reached the view and the bridge, and before its row, which ended the turn before its result. In
-// each the bridge recorded the rows of the turn Claude Code showed on its stdout, and the
-// transcript holds none of them. The next start writes them back before Claude Code starts, and
-// after the turn the kill cut the interrupt row a stop leaves; the restart hands nothing over
-// again; and a start after that writes nothing more, so the step comes back once.
 func TestAStartWritesBackTheStepAFailedWriteOrAKillCutFromTheTranscript(t *testing.T) {
 	for _, killed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "a write that failed while Claude Code lived", true: "a kill after the step reached the view"}[killed], func(t *testing.T) {
@@ -953,11 +882,6 @@ func interruptRowOf(row string) string {
 	return uuid.NewSHA1(uuid.MustParse("5f0c2b8e-3d61-4a9e-b7c4-1e8d9a2f6c30"), []byte(row)).String()
 }
 
-// Each line of a turn that holds a hand-over and shows a row of the conversation under a uuid of
-// Claude Code's, the call, its result and the answer, gets an observed_row record of its exact
-// bytes, each after the row Claude Code showed before it, and the Send's echo goes with the first
-// of them, after the transcript's last row as Claude Code started. Each is durable before the bridge
-// acts on its line.
 func TestTheBridgeRecordsEachRowClaudeCodeShowsBeforeItActsOnIt(t *testing.T) {
 	r := restartRig(t, &journalFiles{}, nil, readAhead, nil, func(config string) {
 		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, ""))
@@ -992,11 +916,6 @@ func TestTheBridgeRecordsEachRowClaudeCodeShowsBeforeItActsOnIt(t *testing.T) {
 	}
 }
 
-// A row whose line fills the 64 KiB read buffer is spooled, and gets its observed_row record all
-// the same, of its exact bytes, after the row Claude Code showed before it: here the tool's result
-// of 70 KB. The answer after it names that result as its predecessor. A bridge that records no
-// spooled line leaves the repair the call without its result, and the answer after a row that
-// is in no source.
 func TestTheBridgeRecordsARowWhoseLineIsSpooled(t *testing.T) {
 	r := restartRig(t, &journalFiles{}, nil, readAhead, nil, func(config string) {
 		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, ""))
@@ -1021,9 +940,6 @@ func TestTheBridgeRecordsARowWhoseLineIsSpooled(t *testing.T) {
 	r.open()
 }
 
-// An observed_row record stays through every rewrite of the journal until a read finds, and a sync
-// covers, its row, and while an owed repair names its row; an owed repair goes with the done repair
-// that follows it, and the done one with it.
 func TestTheObservedRowsAndTheirRepairStayThroughARewriteUntilTheirRowsAreSynced(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "journal.jsonl")
@@ -1084,8 +1000,6 @@ func TestTheObservedRowsAndTheirRepairStayThroughARewriteUntilTheirRowsAreSynced
 	}
 }
 
-// A journal refuses an observed row without its line, what it shows or its turn's hand-overs, and a
-// repair without its rows or its file.
 func TestTheJournalRefusesAnObservedRowOrARepairWithoutWhatItNames(t *testing.T) {
 	t.Parallel()
 	j, err := OpenJournal(context.Background(), JournalOptions{Path: filepath.Join(t.TempDir(), "journal.jsonl")})
@@ -1114,12 +1028,6 @@ func TestTheJournalRefusesAnObservedRowOrARepairWithoutWhatItNames(t *testing.T)
 var startedOnTurn = []string{dispatchUUID + " " + repairParent + " echo", observedCall + " " + dispatchUUID + " assistant",
 	observedResult + " " + observedCall + " tool_result", observedAnswer + " " + observedResult + " assistant"}
 
-// A frame Claude Code echoed while a stop was pending gets a recovery record of its row, and the
-// stopped-turn repair owns its turn only where that turn shows nothing past the stop. Here the
-// stop did not end the turn: Claude Code showed the turn's rows, with output naming the frame,
-// and a lost write took them from the transcript. The stopped-turn repair writes nothing for such
-// a turn, so the lost-row repair writes its rows back. A repair that leaves every row of a frame
-// with a recovery record to the stopped-turn repair writes neither, and logs nothing.
 func TestAStartWritesBackTheRowsOfAFrameWithARecoveryRecordWhoseTurnRanOn(t *testing.T) {
 	turn := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
 	seed := append(observedSeed(t),

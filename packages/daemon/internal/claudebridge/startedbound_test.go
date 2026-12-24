@@ -6,13 +6,6 @@ import (
 	"time"
 )
 
-// A started frame whose step ended and that gets no final state lapses at the evidence bound: it is
-// answered undecided and no longer counts as a turn Claude Code runs, so a frame queued behind it
-// is decided at its own bound. Here a person's Send of a plugin that takes no receipts, which comes
-// once the undecided frame's pass bound, its evidence bound, has passed, is handed over at once,
-// stays queued with no turn running, and is undecided at its own bound, written once. A bridge
-// that counts the lapsed frame as a running turn stops that bound for good, and the Send waits
-// unanswered for the rest of the bridge's life.
 func TestAFrameQueuedBehindALapsedStartedFrameIsDecidedAtItsOwnBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
@@ -37,8 +30,6 @@ func TestAFrameQueuedBehindALapsedStartedFrameIsDecidedAtItsOwnBound(t *testing.
 	}
 }
 
-// A started frame whose step is still open, as while a tool runs, is no lapsed frame: past many
-// evidence bounds it is not undecided, and its own result and final state then decide it.
 func TestAStartedFrameInAnOpenStepWaitsPastTheEvidenceBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
@@ -57,9 +48,6 @@ func TestAStartedFrameInAnOpenStepWaitsPastTheEvidenceBound(t *testing.T) {
 	}
 }
 
-// A lapsed started frame whose row the transcript comes to hold only after its step's end, and so
-// after the read that end started, is taken by the read its lapse starts, on that row, not left
-// undecided.
 func TestALapsedStartedFrameWhoseRowTheTranscriptHoldsIsTakenByTheReadItsLapseStarts(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)

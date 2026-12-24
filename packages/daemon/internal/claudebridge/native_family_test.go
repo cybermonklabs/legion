@@ -2,12 +2,6 @@ package claudebridge
 
 import "testing"
 
-// The family of a native UUID is every bit but its low 31 (familyOf). The vectors are written by
-// hand from dispatchUUID, whose low 31 bits are 0x33333333: attempt 1 XORs them to 0x33333332,
-// attempt 2 to 0x33333331 and attempt 2147483647 to 0x4ccccccc. Each attempt's UUID and the legacy
-// UUID share one family, as two attempts' UUIDs do, though no two of them are equal. A UUID that
-// differs in the bit above the low 31, in its version, or in any other bit of the family, is
-// another message's. An ID that is not a UUID in its 36-character text form has no family.
 func TestUUIDsOfOneMessageShareAFamilyAndNoOthersDo(t *testing.T) {
 	legacy, ok := familyOf(dispatchUUID)
 	if !ok {

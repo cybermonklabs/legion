@@ -36,9 +36,6 @@ func deliveryReceiptCount(t *testing.T, world *writeReceiptWorld) int {
 	return count
 }
 
-// An error reply with reason transcript_unread ends only the session's wait: the attempt keeps
-// its state, its pending receipt and its undecided_input hold, the answer and every read carry
-// reply_reason, and only the first such reply appends a receipt, which a read at its time shows.
 func TestATranscriptUnreadReplyKeepsTheAttemptAndItsHold(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
@@ -90,9 +87,6 @@ func TestATranscriptUnreadReplyKeepsTheAttemptAndItsHold(t *testing.T) {
 	}
 }
 
-// Without the reason, an error reply settles the attempt failed and clears its hold: the plugin's
-// cannot-tell text alone, and a real host refusal (a `/` command the host refused), whether or not
-// a transcript_unread reply came first.
 func TestAnErrorReplyWithoutAReasonStillSettlesFailedAndClearsTheHold(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -125,9 +119,6 @@ func TestAnErrorReplyWithoutAReasonStillSettlesFailedAndClearsTheHold(t *testing
 	}
 }
 
-// After a transcript_unread reply, the accept route's answers - a repeated accept and a recovery -
-// read the attempt answered, as they read a failed one, so a plugin hands nothing over again. The
-// held-report and written routes read the attempt unsettled.
 func TestOnlyTheAcceptRouteAnswersACodedAttemptAnswered(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -157,9 +148,6 @@ func TestOnlyTheAcceptRouteAnswersACodedAttemptAnswered(t *testing.T) {
 	}
 }
 
-// A decided outcome comes after a transcript_unread reply as it would without it: the written
-// receipt clears the hold and keeps the reply's reason beside it, which the view ranks below the
-// receipt; Dispatch's own expiry keeps both the reason and the hold.
 func TestATranscriptUnreadReplyStaysBesideALaterReceiptOrExpiry(t *testing.T) {
 	t.Parallel()
 	t.Run("written receipt", func(t *testing.T) {
@@ -196,14 +184,6 @@ func TestATranscriptUnreadReplyStaysBesideALaterReceiptOrExpiry(t *testing.T) {
 	})
 }
 
-// After a transcript_unread reply, the session's own reply to the message, sent as `dispatch
-// message` sends it, is stored as the attempt's answer. The conversation its person reads holds
-// that reply under the message and names it as the attempt's reply_id, which the view reads as
-// answered ahead of every other fact (attemptOutcome,
-// packages/dispatch/web/src/features/conversation/attempt-outcome.ts), the cannot-tell's
-// reply_reason included; the attempt reads sent, with no error, hold or reason left. Control: a
-// reply route that stores the reply but leaves a coded attempt naming no reply and keeping its
-// reason keeps the cannot-tell.
 func TestTheSessionsReplyAfterATranscriptUnreadReplyAnswersTheAttempt(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -239,8 +219,6 @@ func TestTheSessionsReplyAfterATranscriptUnreadReplyAnswersTheAttempt(t *testing
 	}
 }
 
-// A reason outside the one code, one with no error, and one beside a command outcome are 400
-// INVALID_MESSAGE, and change nothing.
 func TestAReplyReasonOutsideAnErrorReplyIsRefused(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -273,8 +251,6 @@ func TestAReplyReasonOutsideAnErrorReplyIsRefused(t *testing.T) {
 	}
 }
 
-// unreadDirectRepliesCTE writes the moved-Send reply into its SQL as a quoted literal, which a
-// quote in the reply would end early.
 func TestTheMovedReplyIsASQLLiteral(t *testing.T) {
 	t.Parallel()
 	if strings.Contains(contracts.MovedAcceptedSendReply, "'") {
@@ -282,12 +258,6 @@ func TestTheMovedReplyIsASQLLiteral(t *testing.T) {
 	}
 }
 
-// A session's moved-Send reply that its own cannot-tell reply replaced counts unread nowhere: the
-// Agents page's New replies badge (unread_replies) and the conversation window's unread flag read
-// one count (unreadDirectRepliesCTE), and the web app draws no such reply (shownReplies). Before the
-// replacement the moved reply counts unread, as every session reply under a person's direct
-// message does. Control: a count that takes every session reply under the message counts it after
-// the replacement too.
 func TestAReplacedMovedReplyCountsNoUnreadReply(t *testing.T) {
 	t.Parallel()
 	handler, _, root, reply, _ := directConversationFrom(t, "alice")
@@ -327,13 +297,6 @@ func replyThread(t *testing.T, world *writeReceiptWorld) (model.Message, []model
 	return read.Message, read.Replies
 }
 
-// The cannot-tell reply of the session that accepted a Send, sent after that session's own
-// moved-Send reply, replaces it: the attempt names no reply and carries the reason, its receipt
-// is appended once, and the same reply sent again changes nothing. The attempt keeps its state
-// and its acceptance, the accept route reads it answered, so nothing is handed over again, and
-// the moved reply stays a message of the conversation that no attempt names. Control: the route
-// that answers every error after an answer with the stored reply keeps reply_id, stores no reason
-// and appends no receipt.
 func TestTheAcceptingSessionsCannotTellReplyReplacesItsOwnMovedReply(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
@@ -382,10 +345,6 @@ func TestTheAcceptingSessionsCannotTellReplyReplacesItsOwnMovedReply(t *testing.
 	}
 }
 
-// After any answer but the accepting session's own moved-Send reply, and after that reply for
-// anything but its cannot-tell reply, an error is a retry of the answer: the stored reply answers
-// it marked duplicate, the attempt keeps its reply and stores no reason, and no receipt is
-// appended. A reason other than transcript_unread is refused as it always is.
 func TestAnErrorAfterAnyOtherAnswerKeepsTheStoredReply(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -422,10 +381,6 @@ func TestAnErrorAfterAnyOtherAnswerKeepsTheStoredReply(t *testing.T) {
 	}
 }
 
-// A moved-Send reply that names a session other than the one that accepted the attempt stays the
-// attempt's answer when the accepting session sends its cannot-tell reply, and the accepting
-// session's moved reply stays when another session that may answer the attempt, one that replaced
-// the accepting session, sends that reply: either is answered with the stored reply.
 func TestACannotTellReplyReplacesNoOtherSessionsMovedReply(t *testing.T) {
 	t.Parallel()
 	const replaced, successor = "ses_moved_a", "ses_moved_b"
@@ -459,10 +414,6 @@ func TestACannotTellReplyReplacesNoOtherSessionsMovedReply(t *testing.T) {
 	}
 }
 
-// After a transcript_unread reply, the v2 state write of the attempt's acceptance, PUT
-// .../deliveries/{attempt}/state, answers the coded attempt answered, as the v1 accept and the
-// recovery do, so a plugin that writes its acceptance again hands nothing over again. Before the
-// coded reply the same write answers the attempt unanswered.
 func TestTheStateWriteAnswersACodedAttemptAnswered(t *testing.T) {
 	t.Parallel()
 	world := newWriteReceiptWorld(t)
@@ -491,10 +442,6 @@ func TestTheStateWriteAnswersACodedAttemptAnswered(t *testing.T) {
 	}
 }
 
-// A body reply after a transcript_unread reply moves the attempt: the reply route's settled test
-// reads the coded attempt unsettled, so the body is stored as the attempt's reply, which settles
-// it, clears its hold and drops the reason, as a reply does after no coded reply. A reply route
-// that read the coded attempt settled would answer it as it stands and store nothing.
 func TestABodyReplyAfterACodedReplyMovesTheAttempt(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {

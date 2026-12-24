@@ -25,13 +25,6 @@ func commandOutcomesAt(t *testing.T, f *answersFixture, cut *time.Time, commandO
 	return got
 }
 
-// A Stop that withdrew a command's attempt before the session stored a reply or a command outcome
-// is the first writer: the command never ran, so the list reads it not sent from the withdrawal
-// alone, as it reads the stopped receipt an older host left, and an ordinary Send withdrawn the
-// same way stays unmarked. That holds for an attempt the session accepted and for one a Stop
-// withdrew before any accept, whose row holds a withdrawal and no accept. A command whose
-// withdrawn attempt a later attempt to the session followed reads that later attempt, which has no
-// known outcome. At a cut before the withdrawal no command has a known outcome yet.
 func TestAStopFirstCommandReadsNotSentFromItsWithdrawal(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -90,10 +83,6 @@ func TestAStopFirstCommandReadsNotSentFromItsWithdrawal(t *testing.T) {
 	}
 }
 
-// A row that holds a reply or a command outcome beside a withdrawal - one an older writer can
-// leave - reads the reply or the command outcome: either one means the Send reached the session,
-// so it wins over the withdrawal. This holds for an attempt with no accept too, whose reply proves
-// no outcome and so reads not known rather than not sent.
 func TestACombinedRowReadsItsReplyOrCommandOutcomeOverItsWithdrawal(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)

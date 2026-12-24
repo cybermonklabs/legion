@@ -215,11 +215,6 @@ func TestOnlyAConfirmedAckAfterTheNewestHandoverRetiresASettledLine(t *testing.T
 	}
 }
 
-// A redelivery of a Send whose settled line its client acknowledged, after a rewrite of the journal
-// dropped the Send's handover, take, owed mark and ack record, is answered taken from the ack the
-// rewrite kept in its read record, with no new take, owed mark or settled line: Envoy may bring the
-// frame again long after the rewrite, and a second settled line would settle the Send twice. A
-// rewrite that drops the ack with the rest of its attempt leaves the redelivery a second settled line.
 func TestARedeliveryAfterARewriteGetsNoSecondSettledLine(t *testing.T) {
 	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
 		cfg.journalFile, cfg.rewriteEvery = (&journalFiles{}).open, 1
@@ -252,10 +247,6 @@ func TestARedeliveryAfterARewriteGetsNoSecondSettledLine(t *testing.T) {
 	}
 }
 
-// At a later start, a redelivery of a Send whose settled ack a rewrite kept in its read record, all
-// the journal holds of its attempt, is answered taken from that ack with no owed mark or settled
-// line, though no sync covers its row: it records one new take on the row the restart's read finds,
-// and is never handed over.
 func TestARedeliveryAtALaterStartIsAnsweredFromTheAckARewriteKeptInItsReadRecord(t *testing.T) {
 	loss := &powerLoss{hold: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(loss.hold) })
@@ -279,11 +270,6 @@ func TestARedeliveryAtALaterStartIsAnsweredFromTheAckARewriteKeptInItsReadRecord
 	}
 }
 
-// A rewrite keeps the settled ack of an attempt it otherwise drops while Envoy may still bring
-// that attempt's frame again, also where no read holds the attempt's row, as at a later start;
-// once Envoy can bring the frame no more, the ack goes too, also where it is all the journal holds
-// of its attempt and no read holds the row. Every record of an attempt the rewrite keeps stays, its
-// ack among them, however old.
 func TestARewriteKeepsASettledAckWhileEnvoyMayBringItsFrameAgain(t *testing.T) {
 	t.Parallel()
 	path := claudelaunch.JournalPath(t.TempDir(), "session")
@@ -344,12 +330,6 @@ func TestARewriteKeepsASettledAckWhileEnvoyMayBringItsFrameAgain(t *testing.T) {
 	}
 }
 
-// After a read of the transcript, a rewrite keeps the settled ack of each attempt it otherwise
-// drops in the read record it keeps, not in a record of its own, so after any number of settled
-// takes the journal holds that read record alone. Each such ack still answers a redelivery
-// (settledAcked) after the next rewrite and at a later start, until a later handover of its attempt;
-// one Envoy can no longer bring again goes. A rewrite that keeps each such ack as a record leaves
-// one record more for each settled take.
 func TestARewriteAfterAReadKeepsNoRecordOfEachSettledTake(t *testing.T) {
 	t.Parallel()
 	gone := JournalAttempt{ID: "gone", UUID: "attempt-gone"}

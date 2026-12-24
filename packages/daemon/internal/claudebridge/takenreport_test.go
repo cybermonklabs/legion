@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
-// The report a restart makes of a take with its turn incomplete (reportIncomplete) is what that
-// take's cannot-tell answer and line carry (takenOf), whatever the journal holds of it: its tool
-// names deduplicated in their order, empty names dropped, each cut to Dispatch's bound of 200
-// bytes at a character's start, and the list cut to Dispatch's bound of 64. A bridge that keeps
-// the names as given sends a report Dispatch refuses; one that reads only the journal tells the
-// client row_unsaved or nothing for a turn it found incomplete.
 func TestAReportOfATakeWithItsTurnIncompleteIsWhatItsCannotTellAnswerCarries(t *testing.T) {
 	long := strings.Repeat("a", takenToolNameMaxBytes-1) + "é"
 	names := []string{"Bash", "", "Read", "Bash", long}
@@ -39,11 +33,6 @@ func TestAReportOfATakeWithItsTurnIncompleteIsWhatItsCannotTellAnswerCarries(t *
 	}
 }
 
-// A take that its echo or a result proves, with no report of a restart, carries row_unsaved on its
-// cannot-tell answer and line; a newer take of the attempt by its row carries nothing, and once the
-// attempt's settled line is acknowledged its take carries nothing, nor does a restart's report of
-// it. A bridge that reads an older take record, or keeps a settled one, tells the client the take
-// is unsaved after a sync covered its row.
 func TestTheReportOfATakeFollowsItsNewestTakeRecordUntilItsSettledLineIsAcknowledged(t *testing.T) {
 	b := &bridge{}
 	echoed, restarted := JournalAttempt{ID: "send", UUID: dispatchUUID}, JournalAttempt{ID: "other", UUID: otherUUID}
@@ -75,12 +64,6 @@ func TestTheReportOfATakeFollowsItsNewestTakeRecordUntilItsSettledLineIsAcknowle
 	}
 }
 
-// Evidence other than its row, an echo or a result naming it alone, that proves the take of an
-// attempt recorded unsynced already is journaled with the late take record that owes its client a
-// taken line, in the same batch, so the line is owed once that evidence is durable. A take on its
-// row, and evidence of an attempt not recorded unsynced, whose transcript_unread answer or line
-// has not gone out, owe none. A bridge that journals the evidence alone owes its client nothing,
-// and the client never hears of the take.
 func TestEvidenceAfterItsAttemptWasRecordedUnsyncedOwesATakenLine(t *testing.T) {
 	b := &bridge{}
 	d := delivery{id: "send", uuid: dispatchUUID, message: "dispatch-send", receipts: true}
@@ -119,12 +102,6 @@ func lateRecords(id string) []JournalRecord {
 
 var unsyncedReason = fmt.Sprintf("no sync of the transcript covered its row within %v of its take", unreadBound)
 
-// The journal owes the taken line of a late take record until an ack of that line, also after a
-// restart, whatever ack its attempt's transcript_unread line gets: that line can have gone out
-// before the take, and its ack says nothing of the report. An ack of the attempt's settled line
-// retires the taken line too, since the written receipt its client posts there replaces the taken
-// one. A journal that retires both lines at either ack loses the report where the
-// transcript_unread line's ack comes after the take; one that owes no taken line sends none.
 func TestTheJournalOwesATakenLineUntilItsAckOrTheSettledLinesAck(t *testing.T) {
 	t.Parallel()
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
@@ -211,14 +188,6 @@ func acknowledgedLine(t *testing.T, b *bridge, of string) {
 	settleAll(t, b)
 }
 
-// A late take's taken line goes once to each receipts connection whose opening line lists taken,
-// with the report row_unsaved, after the Send's transcript_unread line, which carries that report
-// too, so the client reads no cannot-tell ahead of it; a connection that lists transcript_unread
-// alone, as a client that predates the taken line opens, gets that report on the transcript_unread
-// line and no taken line, and one that lists neither gets no line. The taken line stays owed once
-// the transcript_unread line is acknowledged, and a new connection then gets it alone, until its
-// own ack. A bridge that sends no taken line, sends it to every connection or again on one, or
-// sends the transcript_unread line with no report ahead of it fails.
 func TestATakenLineGoesOnceToEachReceiptsConnectionThatReadsIt(t *testing.T) {
 	b := lateTakeBridge(t)
 	both := receiptsReader(b, "both", JournalAckUnsynced, JournalAckTaken)
@@ -257,11 +226,6 @@ func TestATakenLineGoesOnceToEachReceiptsConnectionThatReadsIt(t *testing.T) {
 	}
 }
 
-// The transcript_unread line of an attempt whose journal owes a taken line carries the report
-// row_unsaved also where a newer take of the attempt rests on its row alone, which no report names
-// (takenOf): the late take's echo or result still proves the take, and a line with no report reads
-// as the cannot-tell. A bridge that sends that line with no report has its client post the
-// cannot-tell ahead of the taken line.
 func TestATranscriptUnreadLineOfAnAttemptOwedATakenLineCarriesAReport(t *testing.T) {
 	b := lateTakeBridge(t)
 	b.record(&journalOp{records: []JournalRecord{{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceRow, RowFound: true}},
@@ -288,12 +252,6 @@ func TestATranscriptUnreadLineOfAnAttemptOwedATakenLineCarriesAReport(t *testing
 	}
 }
 
-// Once a sync covers the row of a late take whose taken line went out, each receipts connection
-// gets one settled line and no second report: a connection that had the taken line, and one that
-// opens after the sync, which gets the settled line alone though the taken line is not
-// acknowledged, since the written receipt its client posts there replaces the taken one. The ack
-// of that settled line retires the taken line. A bridge that reports the take again on the row's
-// sync, or sends the taken line beside or after the settled line, fails.
 func TestNoTakenLineGoesOutOnceTheSettledLineOfItsRowDoes(t *testing.T) {
 	b := lateTakeBridge(t)
 	taking := receiptsReader(b, "taking", JournalAckUnsynced, JournalAckTaken)

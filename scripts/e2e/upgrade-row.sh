@@ -325,7 +325,6 @@ nats_urls:
   - $nats_url
 probe_interval_seconds: 5
 worker_wakes_per_minute: 0
-# The root architect is a stub that never registers; its registration deadline is three of these.
 worker_boot_timeout_seconds: 1200
 worker_backends:
   implementer: claude
@@ -901,7 +900,6 @@ pod_wrapper() {
   {
     printf '#!/usr/bin/env bash\nbun=%q evidence=%q pod=%q jq=%q\n' "$bun_bin" "$cev" "$cdir/pod" "$(command -v jq)"
     cat <<'EOF'
-# A process's start time, field 22 of its stat read past the last ") ", or nothing once it has exited.
 started() {
   local stat=
   { IFS= read -r -d '' stat <"/proc/$1/stat"; } 2>/dev/null

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Both a blocked local sync and a blocked store publish a session hold through the real reporter.
 func TestUnconfirmedOutputReportsItsSessionHold(t *testing.T) {
 	for _, local := range []bool{true, false} {
 		t.Run(fmt.Sprintf("local_sync_%t", local), func(t *testing.T) {
@@ -77,9 +76,6 @@ func TestUnconfirmedOutputReportsItsSessionHold(t *testing.T) {
 	}
 }
 
-// Output held while deliveries are held reports output_and_messages with the deliveries' count
-// alone, whether the output is of a held delivery or of another hand-over. Draining output
-// restores the independent delivery reason and count and never issues an attempt clear.
 func TestOutputSessionHoldsDeduplicateAndRestoreDeliveryHolds(t *testing.T) {
 	for _, same := range []bool{true, false} {
 		t.Run(fmt.Sprintf("same_message_%t", same), func(t *testing.T) {
@@ -155,10 +151,6 @@ func (s *responseStore) Append(ctx context.Context, data []byte) error {
 	return s.journalStore.Append(ctx, data)
 }
 
-// A model answer the capture holds back, since its record is not durable, is held output of the
-// running turn's hand-over, shown and cleared as a held output record is (trackOutput): at once
-// where the append failed, after outputHeldDelay where the store has not answered it, and cleared
-// once the capture writes the answer to Claude Code.
 func TestACaptureHeldAnswerIsHeldOutputOfTheHandover(t *testing.T) {
 	for _, refused := range []bool{true, false} {
 		t.Run(fmt.Sprintf("refused_%t", refused), func(t *testing.T) {

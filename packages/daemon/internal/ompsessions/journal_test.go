@@ -182,8 +182,6 @@ func TestJournalStoreWithoutDatabaseHasNoSinkAndUnreachableIsAnError(t *testing.
 	}
 }
 
-// Another writer moving the row under a store's last known state makes the store's next write a
-// refused compare-and-set that writes nothing, and the call after it judges the row read afresh.
 func TestJournalStoreRefusesARowThatMovedAndRereadsIt(t *testing.T) {
 	_, file := testdb.DSNFile(t, "legion_journal_moved_test")
 	s, other := journalStoreOn(t, file), journalStoreOn(t, file)
@@ -217,8 +215,6 @@ func TestJournalStoreRefusesARowThatMovedAndRereadsIt(t *testing.T) {
 	journalStored(t, other, journalThird+fourth+fifth)
 }
 
-// A store whose server takes the connection and never answers it fails the call once the call's
-// bound passes, so the bridge takes its journal as unwritable rather than wait on it.
 func TestJournalStoreSilentServerFailsWithinTheCallBound(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -260,9 +256,6 @@ func TestJournalStoreSilentServerFailsWithinTheCallBound(t *testing.T) {
 	}
 }
 
-// A store whose server answers the connection and then stalls in the middle of a call's work
-// fails that call once the call's bound passes, so the bridge takes its journal as unwritable
-// rather than wait on it; the call after the stall ends writes on a new connection.
 func TestJournalStoreStalledServerFailsWithinTheCallBound(t *testing.T) {
 	dsn, file := testdb.DSNFile(t, "legion_journal_stall_test")
 	server, err := url.Parse(dsn)

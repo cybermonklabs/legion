@@ -1,51 +1,5 @@
 //go:build e2e
 
-// The first replacement of a Claude Code worker pod across the upgrade, run by
-// scripts/e2e/upgrade-row-kind.sh on a kind cluster of its own with Agent Sandbox v1.0.3 and
-// gVisor: from the worker image every deployment on record runs (built at f050e034, whose
-// `legion claude-bridge` keeps no journal) onto the image of this checkout's head, whose bridge does.
-// The pod runs its image's bridge and its image's claude-envoy; the resumed session's transcript is
-// the one the new pod's launcher restores from the session store, not a file the old pod left.
-//
-// The whole daemon, booted as `legion start` boots it, runs one task of a scratch project whose
-// implementer is on Claude Code, in a pod of the deployed image, its model this file's stand-in
-// (upgrade_row_kind_world_live_test.go). Every Send is a person's, posted to the run's real
-// Dispatch, which delivers it through the run's Envoy listener to the session's claude-envoy; every
-// call a pod makes to Dispatch reaches that same Dispatch. The daemon is on dispatch_token_broker:
-// each role trades its pod's exchange identity at the run's secrets broker
-// (scripts/e2e/lib/kind-broker.sh) for a Dispatch token of its own session, and the run's Dispatch
-// reads that token back at the same broker. The daemon then stops and boots again on
-// the head's image, as a deployment's upgrade moves both: an image change drains, so the pod keeps
-// running on the deployed image. The driver writes the task's plan in force with a second
-// implementer step, a slot the pod was built without, and the daemon opens an update round over the
-// pod, as automatic_upgrade_live_test.go's part 2 does. The stand-in answers no round's ask, so the
-// round ends at its bound (pod_update_grace_minutes, upgrade_row_kind_config_test.go) and replaces
-// the pod; the implementer resumes in its session in a pod of the head's image.
-//
-// Whether the round's wait for no running turn keeps a Send from being in flight at the
-// replacement: before the bound it does. A turn that runs holds the replacement (readReplacement's
-// waitsForTurn), and the last word the runtime asks one statement before it suspends the pod
-// (replacementDue) refuses a turn that runs or one that started after the workspace read. Two
-// windows are left. At the bound, the round no longer waits for a turn (roundEnd.holding), and a
-// turn that started before the read runs on into the replacement. And after the last word,
-// whatever the bound, a Send that reaches the pod between the suspension's write and the old
-// bridge's SIGTERM to Claude Code, which that bridge follows with SIGKILL 3 s later, meets a pod
-// that is going, which no reading of the round can see. The driver stages both:
-//   - A0, an anchor before the upgrade, and A1, an anchor after the resume;
-//   - S1, sent 45 s before the bound, starts the turn the bound steps over: its answer is held;
-//   - S3, sent 25 s before the bound while S1's answer is held, queues in the old bridge; S1's
-//     answer goes 10 s before the bound, Claude Code takes S3 as the turn's next input, and the
-//     stand-in holds S3's answer until the pod is killed: taken just before the kill;
-//   - S2, sent the moment the pod's deletion begins: it arrives during the stop grace.
-//
-// The verdict (per-send-verdict) has four gates: no person's Send is lost, none reaches the model
-// twice, none comes back as a card in place of the person's own turn, and the session resumes as
-// the same session. A Send is lost where no model request that carried it as
-// its newest input was answered and no request of the resumed session carries it at all. Every step
-// prints `== <name>`, what it read, and `ok <name>` or `FAIL <name>: <why>`; the evidence holds
-// report.json, table.json and table.md, every model request, the transcripts as the session store
-// held them once the old pod was gone and at the end, the new pod's transcript file, the bridge
-// journal, each Send's Dispatch record and each boot's daemon log.
 package daemon
 
 import (
@@ -109,9 +63,7 @@ const (
 	rowKReleaseBefore = 10 * time.Second
 )
 
-// TestUpgradeRowCaseKLive is the driver (the file's header).
 func TestUpgradeRowCaseKLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment, and t.Setenv fixes stall timers.
 	fixtureenv.Live(t)
 	if os.Getenv("LEGION_E2E_CAPTURE_DIR") == "" {
 		t.Skip("scripts/e2e/upgrade-row-kind.sh supplies the private cluster and the evidence directory")

@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// Recovery replays a hand-over only into a Claude Code no listed setting reaches, on the condition
-// that no Legion launch sets one. So each Claude Code pane this runtime opens, for each role Claude
-// Code runs, gives the bridge an environment and a command line in which the bridge's own check
-// (claudebridge.Config.UncoveredSetting) finds none: the pane environment beneath the pane's -e
-// pairs, those pairs, the PATH the pane's command exports, and Claude Code's command line after
-// claude-bridge's "--", word for word as the pane's shell reads it. That command line passes no
-// --managed-settings either, read here apart from the bridge's check.
 func TestNoClaudeCodePaneSetsASettingTheBridgesCoverageCheckLists(t *testing.T) {
 	t.Parallel()
 	for _, role := range runtime.Backends[runtime.BackendClaude].Roles {

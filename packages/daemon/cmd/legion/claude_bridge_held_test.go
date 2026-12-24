@@ -73,10 +73,6 @@ func requireHeldProof(t *testing.T, compact string, key *ecdsa.PrivateKey, metho
 	}
 }
 
-// In a pod under DISPATCH_TOKEN_BROKER=1 the client trades the pod's identity at the broker for
-// a token naming the bridge's own Claude Code session — not AGENT_SECRETS_SESSION — proving the
-// role's own key, and presents that token to Dispatch as DPoP with a proof of the same key. The
-// pane's DISPATCH_TOKEN_FILE is not read on that route.
 func TestHeldClientInAPodTradesForTheBridgeSessionWithTheRoleKey(t *testing.T) {
 	t.Parallel()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -156,8 +152,6 @@ func TestHeldClientInAPodTradesForTheBridgeSessionWithTheRoleKey(t *testing.T) {
 	}
 }
 
-// Under tmux the client presents the pane's DISPATCH_TOKEN_FILE as a bearer, read again for each
-// request, so a rotated token is the one sent; a file it cannot read sends nothing.
 func TestHeldClientUnderTmuxRereadsTheBearerFileForEachRequest(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "dispatch-token")
@@ -210,8 +204,6 @@ func TestHeldClientUnderTmuxRereadsTheBearerFileForEachRequest(t *testing.T) {
 	}
 }
 
-// A pane that gives the bridge no Dispatch credential gets no client and one line naming what it
-// lacks. A pod whose broker route cannot trade does not fall back to a bearer file.
 func TestHeldClientWithoutACredentialIsNilAndSaysWhatIsMissing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

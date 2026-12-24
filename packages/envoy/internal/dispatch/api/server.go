@@ -270,9 +270,7 @@ type Deps struct {
 	// Zero, which every deployment that has not set it runs, is no hedge: a meaning statement that
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
-	SearchHedgeAfter time.Duration
-	// DeliveryGoneHorizon is ENVOY_SESSION_GONE_HORIZON, the listener's authoritative gone
-	// horizon. Zero uses its default.
+	SearchHedgeAfter    time.Duration
 	DeliveryGoneHorizon time.Duration
 	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), so a write reaches
@@ -689,8 +687,7 @@ type DepsInput struct {
 	SessionMoveConsumers   []ServiceSubject
 	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
-	SearchHedgeAfter time.Duration
-	// DeliveryGoneHorizon is ENVOY_SESSION_GONE_HORIZON. See Deps.DeliveryGoneHorizon.
+	SearchHedgeAfter    time.Duration
 	DeliveryGoneHorizon time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
@@ -1169,8 +1166,7 @@ type Background struct {
 	SettleDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
-	EventHead func(context.Context) (int64, error)
-	// RunWriteReceipts reconciles accepted deliveries independently of the send sweep.
+	EventHead        func(context.Context) (int64, error)
 	RunWriteReceipts func(context.Context, <-chan struct{})
 	// PageLogin is the person GET /auth/whoami answers, as the page's admission resolves the
 	// request's credential (pageLogin): the sign-in, or the credential its Authorization header

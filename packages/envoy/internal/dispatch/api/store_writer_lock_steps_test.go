@@ -27,7 +27,7 @@ const storeStepWait = 20 * time.Second
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
 // c-lock-order. The storewriters analyzer holds the register that lists every call site of the node
-// and tuple store's writers, beside the test that drives each site's lock steps. Twenty-four of
+// and tuple store's writers, beside the test that drives each site's lock steps. Twenty-three of
 // them live here, and this test drives them all:
 //
 //   - the comment path (createCommentFor, through queueCommentRow, which queues the node through
@@ -41,9 +41,6 @@ const storeStepWait = 20 * time.Second
 //   - the relay's settle of a comment mention's delivery and of a targeted
 //     message's (settleRelayIntent), each of which records the session it reached under
 //     its receipt, in the batch that appends the receipt (graphstore.QueueReached);
-//   - a late native write receipt (writtenDelivery) that moves an attempt Dispatch expired to
-//     sent, which records the session it reached under its receipt, in the batch that appends
-//     the receipt (graphstore.QueueSessionRecorded);
 //   - the follower route (changeAskFollower, through appendCausingEvent), which follows the ask
 //     for a session before the event it appends and moves the node that follow made onto that
 //     event (graphstore.QueueCaused), and an ask's create (createAskFor), whose node write states

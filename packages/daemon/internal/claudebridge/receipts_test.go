@@ -137,8 +137,6 @@ func failFileSyncs(file *os.File) error {
 	return errors.New("input/output error")
 }
 
-// The receipts opening line gets no answer of its own. Unacked settled and refused lines go out
-// again on reconnect; a durable ack retires precisely that line (including a refusal's count).
 func TestReceiptsReconnectResendsOnlyUnackedLines(t *testing.T) {
 	for _, late := range []string{"echo", "result:self:0:pc"} {
 		t.Run(late, func(t *testing.T) {
@@ -188,8 +186,6 @@ func TestReceiptsReconnectResendsOnlyUnackedLines(t *testing.T) {
 	}
 }
 
-// An undecided frame's late take reaches the receipts connection only once its undecided mark
-// and then its take are durable, so a restart that loses neither can still owe the line.
 func TestLateReceiptsWaitForTheUndecidedMarkerAndDecisionSyncs(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -215,9 +211,6 @@ func TestLateReceiptsWaitForTheUndecidedMarkerAndDecisionSyncs(t *testing.T) {
 	}
 }
 
-// A marked client resubmits a frame (same id and attempt UUID) whenever it reconnects. The
-// bridge answers it from what it holds and never hands the frame over a second time: joined to the
-// frame Claude Code has not decided yet, taken once taken, undecided while undecided.
 func TestAResubmittedFrameIsAnsweredFromWhatTheBridgeHolds(t *testing.T) {
 	for _, state := range []string{"awaiting evidence", "taken", "undecided"} {
 		t.Run(state, func(t *testing.T) {
@@ -275,9 +268,6 @@ func TestAResubmittedFrameIsAnsweredFromWhatTheBridgeHolds(t *testing.T) {
 	}
 }
 
-// A delivery whose third refusal the journal holds is refused, given up, and never handed over
-// again; its three refused lines stay owed until acknowledged, each naming the lasting drop its
-// record names, and none where the record names none.
 func TestAThirdJournaledRefusalGivesTheResubmittedFrameUp(t *testing.T) {
 	seed, _ := earlierHandover(t, nil, []JournalRecord{
 		{Kind: JournalUndecided, ID: "send", UUID: dispatchUUID},
@@ -340,8 +330,6 @@ func laterRead(r *rig, inbox *inboxClient, held string) {
 	r.readSucceeds(held, "", 2)
 }
 
-// A marked person's Send answered transcript_unread stays owed until a later read finds its row:
-// its take is recorded once, and the receipts connection gets one settled line.
 func TestALaterReadThatFindsItsRowTakesASendAnsweredTranscriptUnread(t *testing.T) {
 	r, inbox, held := unreadAtTheBound(t, &journalFiles{}, noLifecycle, "<bash-stdout>the person pasted this output</bash-stdout>")
 	receipts := r.receiptClient("receipts")
@@ -367,17 +355,6 @@ func lateOwedBridge(t *testing.T) *bridge {
 	return b
 }
 
-// Of what Claude Code shows of a Send answered transcript_unread, a UserPromptSubmit hook's drop of
-// the line the bridge wrote, the transcript's removal of it or a block of it at its own turn's
-// start, and its drop unrun at a stop's own cancel, a cancelled state or a cancel answered
-// cancelled, are positive evidence that it never ran. At the read after a hook's drop, its refusal
-// naming that drop is recorded, which owes one refused line naming it, and nothing queues it to be
-// handed over again. Where the stop has its result, the withdrawal of its message and its refusal
-// with the stop's words are recorded, which owes one refused line that says the stop withdrew it.
-// A cancelled state with no stop's cancel, and one after a start, prove neither take nor non-take,
-// so the Send stays owed and the read records nothing. A bridge that reads only a stop's cancel drop
-// as a non-take of such a Send records nothing after a hook's drop; one that reads every lasting
-// drop at the read refuses the Send after a cancelled state no stop asked for.
 func TestAHooksDropOrAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn"
 	withdrawn := []JournalRecord{
@@ -459,11 +436,6 @@ func TestAHooksDropOrAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *tes
 	}
 }
 
-// A person's Send answered transcript_unread that a UserPromptSubmit hook then drops unrun, by the
-// transcript's removal of its line or a block of it at its own turn's start, is refused at the
-// next read the bridge's clock makes for its owed mark: the receipts connection gets one refused
-// line, which names the hook's drop, the journal holds that one refusal and no take, and Claude
-// Code was written the Send once. A bridge that leaves such a Send owed sends no line.
 func TestAHooksDropRefusesASendAnsweredTranscriptUnreadAtTheNextRead(t *testing.T) {
 	removal := `{"type":"queue-operation","operation":"remove","timestamp":"2026-12-13T18:46:40.512Z","sessionId":"s","commandUuid":"` +
 		dispatchUUID + `","reason":"dropped_by_hook"}` + "\n"
@@ -495,10 +467,6 @@ func TestAHooksDropRefusesASendAnsweredTranscriptUnreadAtTheNextRead(t *testing.
 	}
 }
 
-// A Send answered transcript_unread that Claude Code dropped unrun at a stop's cancel is withdrawn
-// for good: a restart from the journal that drop left hands it to no Claude Code, and answers a
-// line of it offered again withdrawn. The control's journal lacks the withdrawal record, as a
-// refusal alone would leave it, and the restart replays the Send under the capture's witness.
 func TestARestartAfterAStopsCancelDropWritesTheSendNoMore(t *testing.T) {
 	for _, row := range []struct {
 		name       string
@@ -542,15 +510,6 @@ func TestARestartAfterAStopsCancelDropWritesTheSendNoMore(t *testing.T) {
 	}
 }
 
-// A Send answered transcript_unread that the read after a UserPromptSubmit hook's removal of its
-// line refused (decideLate) is settled: its client posts that the session never took it, and its
-// person may send it again. A restart from the journal that refusal left hands it to no Claude
-// Code, though the capture's witness that no model response came after its handover, and a
-// restored transcript without it, would replay it on complete context loss (replayBar): the
-// refusal's batch holds the decision that Claude Code did not take it, so the restart leaves it to
-// its next offer. The control's journal lacks that batch, as a crash before it was durable leaves
-// it, and the restart replays the Send. A bridge whose restart judges the refused Send's handover
-// again hands it over once more.
 func TestARestartAfterAHooksDropOfASendAnsweredTranscriptUnreadWritesTheSendNoMore(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -591,12 +550,6 @@ func TestARestartAfterAHooksDropOfASendAnsweredTranscriptUnreadWritesTheSendNoMo
 	}
 }
 
-// A Send answered transcript_unread that Claude Code dropped unrun at the cancel of a stop with no
-// outcome yet waits for that outcome: its withdrawal is recorded provisional, with no refusal, so
-// its client gets no refused line. The stop then has no result by its bound and does not take, so
-// the Send is not withdrawn: a released record follows, no refusal is recorded, and its exact frame
-// goes back to the queue to be handed over again. A bridge that withdraws it at the drop records its
-// withdrawal and refusal at once, whatever the stop's outcome.
 func TestAStopsCancelDropOfASendAnsweredTranscriptUnreadWaitsForTheStopsOutcome(t *testing.T) {
 	b := lateOwedBridge(t)
 	a := JournalAttempt{ID: "send", UUID: dispatchUUID}
@@ -624,9 +577,6 @@ func TestAStopsCancelDropOfASendAnsweredTranscriptUnreadWaitsForTheStopsOutcome(
 	}
 }
 
-// A Send answered transcript_unread whose row a later read does not find stays owed, though the
-// capture forwarded a model response after its hand-over: no line reaches the receipts
-// connection, and no take or refusal is recorded.
 func TestASendAnsweredTranscriptUnreadStaysOwedWhereALaterReadFindsNoRow(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -696,11 +646,6 @@ func (r *rig) owedReadEnds(n int, failed bool) {
 	}
 }
 
-// While a Send answered transcript_unread waits on its owed mark, the bridge reads the transcript
-// again on its own clock, 1 s after the mark and backing off, though nothing else waits for a
-// read. A read that finds its row takes it, once, with one settled line. A Send whose row no read
-// finds stays owed across those reads, with no take, refusal or second hand-over: the Claude Code
-// it went to still runs and may still hold it queued, so its absence proves nothing (decideLate).
 func TestTheBridgeRereadsTheTranscriptForASendAnsweredTranscriptUnread(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -746,9 +691,6 @@ func TestTheBridgeRereadsTheTranscriptForASendAnsweredTranscriptUnread(t *testin
 	}
 }
 
-// A marked person's Send answered transcript_unread, whose bridge then ended, is handed over once
-// more by the restart under the capture's witness, and the replay's take sends the receipts
-// connection one settled line.
 func TestAReplayOfASendAnsweredTranscriptUnreadSendsOneSettledLine(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -778,16 +720,6 @@ func seenLine(content string) map[string]any {
 	return line
 }
 
-// A line marked row_seen after a restart is never handed to Claude Code: it is answered undecided
-// at once and owed, whether the restart lost its attempt's handover record or holds it, and
-// whether the reads of the transcript fail past the bound at which a Send is refused
-// transcript_unread or succeed without its row. A read that then finds its row takes it once,
-// which sends the receipts connection one settled line: the read of the native transcript where
-// no handover is recorded, and the restart's read of the restored transcript where one is. The
-// controls: a bridge that treats the marked line as new refuses the line claude-envoy writes,
-// which has no content, as malformed, and answers a line with content transcript_unread at that
-// bound, or hands it to Claude Code where a read finds no row of it; a bridge that answers a
-// marked line taken from its handover record answers the last row taken at once.
 func TestALineWhoseClientSawItsRowIsNeverHandedOver(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -858,13 +790,6 @@ func TestALineWhoseClientSawItsRowIsNeverHandedOver(t *testing.T) {
 	}
 }
 
-// A line marked row_seen of an attempt an earlier bridge handed over is not answered taken from
-// that handover record: while the restart's read of the transcript fails it is answered undecided
-// and owed, and once a read succeeds and finds no row, the restart hands the frame over once more
-// under the capture's witness of complete context loss (replayBar), whose take sends the receipts
-// connection one settled line. The Send reaches Claude Code once, by that replay, and never for
-// the line. The control, a bridge that answers the marked line taken from its handover record,
-// answers it taken at once.
 func TestALineWhoseClientSawItsRowIsAnsweredAsTheRestartsReplay(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	seed, _ := earlierHandover(t, []JournalRecord{start}, nil, nil)
@@ -905,14 +830,6 @@ func TestALineWhoseClientSawItsRowIsAnsweredAsTheRestartsReplay(t *testing.T) {
 	}
 }
 
-// A take's settled line goes out only once a sync of the transcript covers the take's row: where
-// the fsync of that row fails, no settled line reaches the client. A receipts connection whose
-// opening line lists transcript_unread gets exactly one transcript_unread line in its place, which
-// carries the report row_unsaved since the Send's echo proves the take, and with which its client
-// posts the taken receipt, and its ack retires that line; an older client's connection gets no
-// line at all. The journal holds the take as unsynced, and a later receipts connection has the
-// transcript read no more for it, since no read can help that row. A bridge with no
-// transcript_unread line sends neither connection anything.
 func TestNoSettledLineReportsATakeWhoseRowsSyncFailed(t *testing.T) {
 	files, loss := &journalFiles{}, &powerLoss{failFirst: 1}
 	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
@@ -950,11 +867,6 @@ func TestNoSettledLineReportsATakeWhoseRowsSyncFailed(t *testing.T) {
 	}
 }
 
-// A person's Send whose client takes receipts is answered taken only once a sync of the transcript
-// covers its row: where the bridge's fsync of that row fails, the Send is answered
-// transcript_unread though the journal holds its take, or, where the failure comes after the take,
-// take_unrecorded and then a transcript_unread line. The Send's echo proves the take, so the answer
-// or line carries the report row_unsaved, which its client posts as the taken receipt.
 func TestASendWhoseRowsSyncFailsIsAnsweredTranscriptUnread(t *testing.T) {
 	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.syncTranscript = failFileSyncs }, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
@@ -972,11 +884,6 @@ func TestASendWhoseRowsSyncFailsIsAnsweredTranscriptUnread(t *testing.T) {
 	}
 }
 
-// A line marked row_seen of a Send whose take the journal holds and whose row no sync can cover,
-// its fsync having failed, is answered transcript_unread at once and never handed over, carrying
-// the report row_unsaved since the Send's echo proves the take, so its client posts that report as
-// the taken receipt. A bridge without this rule answers it undecided and owes it a settled line
-// that never goes out.
 func TestALineWhoseClientSawARowNoSyncCoversIsAnsweredTranscriptUnread(t *testing.T) {
 	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.syncTranscript = failFileSyncs }, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
@@ -1020,11 +927,6 @@ func takenWhileSyncHeld(t *testing.T) (r *rig, clock *stopClock, provider *stall
 	return r, clock, provider, receipts, failSyncs
 }
 
-// A line marked row_seen of a Send taken on its row while its model answer stalls, whose row's sync
-// fails while its step is open, is answered undecided and owed, since the Send's echo can still
-// prove the take; once the echo comes, the transcript_unread line its client gets carries the
-// report row_unsaved. A bridge that answers that line transcript_unread as soon as the row is lost
-// tells the client nothing of the take the echo proves a moment later.
 func TestALineMarkedRowSeenOfATakeByRowWhoseRowIsLostWaitsForItsEcho(t *testing.T) {
 	r, _, provider, receipts, failSyncs := takenWhileSyncHeld(t)
 	failSyncs()
@@ -1041,13 +943,6 @@ func TestALineMarkedRowSeenOfATakeByRowWhoseRowIsLostWaitsForItsEcho(t *testing.
 	}
 }
 
-// A Send taken on its row whose unread bound passes while its step is open, its row's sync held,
-// is recorded unsynced, and its client gets its transcript_unread line then. Once its row's sync
-// fails, the step still open and the echo yet to come, a later line of its attempt, Envoy's
-// redelivery of the Send or a line marked row_seen, is answered transcript_unread at once: the
-// attempt's one transcript_unread line went out already, so the later line has none of its own to
-// wait for. A bridge that waits for the echo there answers the redelivery take_unrecorded and the
-// row_seen line undecided, each waiting for a line that went out already.
 func TestALaterLineOfATakeRecordedUnsyncedAtItsBoundIsAnsweredTranscriptUnreadOnceItsRowIsLost(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -1129,13 +1024,6 @@ func lateTakenRig(t *testing.T, script string, acked bool) (r *rig, provider *st
 	return r, provider, taking, older, syncs
 }
 
-// A take recorded unsynced at its bound, whose transcript_unread line went out with no report and
-// was acknowledged, that its echo or a result naming it alone then proves gets one taken line, with
-// the report row_unsaved, on the receipts connection that reads taken lines, which its client posts
-// as the taken receipt over the cannot-tell reply; a connection that reads transcript_unread lines
-// alone gets none. The journal holds the take on that evidence after the take on its row, and the
-// line's ack retires it. A bridge that builds the report only when it sends the transcript_unread
-// line sends nothing after that line, and its client never hears of the take.
 func TestATakeProvedAfterItsTranscriptUnreadLineSendsOneTakenLine(t *testing.T) {
 	for _, row := range []struct{ name, script, evidence string }{
 		{name: "its echo", script: stalledScript, evidence: JournalEvidenceEcho},
@@ -1162,11 +1050,6 @@ func TestATakeProvedAfterItsTranscriptUnreadLineSendsOneTakenLine(t *testing.T) 
 	}
 }
 
-// Once a sync covers the row of a take whose taken line went out, each receipts connection gets
-// one settled line, with which its client posts the written receipt over the taken one, and no
-// second report: the connection that had the taken line, one that never reads it, and one that
-// opens after the sync, though the taken line is not acknowledged. The settled line's ack retires
-// both. A bridge that reports the take again on the row's sync fails.
 func TestARowSyncedAfterItsTakenLineGetsOneSettledLineAndNoSecondReport(t *testing.T) {
 	r, provider, taking, older, syncs := lateTakenRig(t, stalledScript, true)
 	provider.release()
@@ -1191,9 +1074,6 @@ func TestARowSyncedAfterItsTakenLineGetsOneSettledLineAndNoSecondReport(t *testi
 	r.receiptsReads("after the settled ack", codeTranscriptUnread, JournalAckTaken).noAnswer()
 }
 
-// A taken line its client has not acknowledged goes out again on a new receipts connection that
-// reads it, as every owed line does, until its ack there. A bridge that sends it on one connection
-// alone loses the report to a client whose connection ended before its ack.
 func TestATakenLineGoesOutAgainOnANewConnectionUntilItsAck(t *testing.T) {
 	r, provider, taking, _, _ := lateTakenRig(t, stalledScript, true)
 	provider.release()
@@ -1208,11 +1088,6 @@ func TestATakenLineGoesOutAgainOnANewConnectionUntilItsAck(t *testing.T) {
 	r.receiptsReads("after the ack", codeTranscriptUnread, JournalAckTaken).noAnswer()
 }
 
-// A client whose receipts connection ends before it acknowledges a late take's transcript_unread
-// and taken lines gets the report of the take on its new connection before or with the
-// transcript_unread line, never that line alone ahead of it: a transcript_unread line with no
-// report reads as the cannot-tell, which a take its echo proves never shows. A bridge that leaves
-// the report to the taken line alone has that client post the cannot-tell first.
 func TestAReconnectBeforeTheAcksGetsTheReportBeforeOrWithTheTranscriptUnreadLine(t *testing.T) {
 	r, provider, taking, _, _ := lateTakenRig(t, stalledScript, false)
 	provider.release()
@@ -1240,11 +1115,6 @@ func TestAReconnectBeforeTheAcksGetsTheReportBeforeOrWithTheTranscriptUnreadLine
 	r.receiptsReads("after the acks", codeTranscriptUnread, JournalAckTaken).noAnswer()
 }
 
-// A restart whose journal owes the taken line of a late take sends it on each receipts connection
-// that reads it, after the Send's transcript_unread line, which carries the report row_unsaved too,
-// until its ack; a connection that reads transcript_unread lines alone gets that report on the
-// transcript_unread line and no taken line. A restart that reads no taken line from its journal
-// tells such a client nothing of the take.
 func TestARestartSendsTheTakenLineItsJournalOwes(t *testing.T) {
 	seed := append(slices.Clone(observedSeed(t)[:2]),
 		rawRecord{"kind": JournalTake, "id": "send", "uuid": dispatchUUID, "evidence": JournalEvidenceRow, "row_found": true},
@@ -1274,13 +1144,6 @@ func TestARestartSendsTheTakenLineItsJournalOwes(t *testing.T) {
 	r.receiptsReads("after the acks", codeTranscriptUnread, JournalAckTaken).noAnswer()
 }
 
-// A Send answered undecided whose late take waits only for its row's sync is reported held
-// awaiting_take until its settled line goes out, as one answered take_unrecorded for that wait
-// is: Dispatch shows it waiting, with no held line. It goes there straight from its hold as the
-// undecided input, with no none between its take and that hold, and none comes before its settled
-// line. A bridge without this rule reports no hold of it while its row's fsync is held; one that
-// clears its hold at the take and holds it again for the settled line has a reader that loads the
-// attempt in between see it held by nothing.
 func TestASendAnsweredBeforeItsTakeIsHeldAwaitingTakeUntilItsSettledLine(t *testing.T) {
 	reports, files, loss := &fakeHeld{}, &journalFiles{}, &powerLoss{hold: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(loss.hold) })
@@ -1309,12 +1172,6 @@ func TestASendAnsweredBeforeItsTakeIsHeldAwaitingTakeUntilItsSettledLine(t *test
 	r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
 }
 
-// A marked Send whose take the journal cannot record at once is answered take_unrecorded, which
-// owes it a settled line, and held record_unsaved. Once the journal records the take, its row
-// still unsynced, the Send goes from that hold straight to awaiting_take, with no none between,
-// though the owed mark that makes the journal owe that line is not durable yet, and none comes
-// before its settled line. A bridge that clears the hold at the take and holds it again only once
-// the mark is durable has a reader that loads the attempt in between see it held by nothing.
 func TestASendTakenWhileTheJournalCannotRecordGoesStraightToAwaitingTakeOnceItCan(t *testing.T) {
 	reports, loss := &fakeHeld{}, &powerLoss{hold: make(chan struct{})}
 	files := &journalFiles{failSyncOf: `"kind":"take"`}
@@ -1348,13 +1205,6 @@ func TestASendTakenWhileTheJournalCannotRecordGoesStraightToAwaitingTakeOnceItCa
 	r.reported(reports, heldCall{method: "Attempt", attempt: attempt, reason: HeldNone})
 }
 
-// A restart hands a marked Send's frame over once more (a replay), held record_unsaved, and the
-// plugin's new line of the same attempt waits on that frame. One echo takes both in one turn. The
-// replay's own delivery waits for no answer and the journal owes its attempt nothing yet, but the
-// new line waits for its answer, which is take_unrecorded while no sync covers the row: the attempt
-// goes from record_unsaved straight to awaiting_take, with no none between, and gets one settled
-// line once a sync covers the row. A bridge that decides each delivery's hold alone reports none
-// at the replay's take, and the new line's answer then holds the attempt again.
 func TestAReplayAndANewLineOfOneAttemptTakenTogetherGoStraightToAwaitingTake(t *testing.T) {
 	frame, err := userLine("script gate:together,queued,started,init,echo,assistant,completed,result:self:1", nil, dispatchUUID)
 	if err != nil {
@@ -1401,14 +1251,6 @@ func TestAReplayAndANewLineOfOneAttemptTakenTogetherGoStraightToAwaitingTake(t *
 	}
 }
 
-// A restart decides taken a marked Send's attempt an earlier bridge handed over, whose row the
-// restored transcript holds, and holds it record_unsaved until that decision is durable; a new line
-// of the attempt that comes before then waits for the decision. Once it is durable, the restart's
-// own delivery waits for no answer and the journal owes its attempt nothing, but the waiting line
-// waits for its answer, which is take_unrecorded while no sync covers the row: the attempt goes
-// from record_unsaved straight to awaiting_take, with no none between, until its settled line. A
-// bridge that clears the restart's hold before it answers the waiting line reports none, and the
-// line's answer then holds the attempt again.
 func TestARestartsDecidedTakeWithALineWaitingForItsAnswerGoesStraightToAwaitingTake(t *testing.T) {
 	frame, err := userLine(sendScript, nil, dispatchUUID)
 	if err != nil {
@@ -1448,11 +1290,6 @@ func TestARestartsDecidedTakeWithALineWaitingForItsAnswerGoesStraightToAwaitingT
 	}
 }
 
-// A take of a person's Send that waits for its answer counts among its attempt's answering takes
-// (bridge.answering) until answerSynced has given that answer, or, where the journal could not
-// record the take at once, until the owed mark of its take_unrecorded answer is durable, and no
-// longer. A count left standing would let a later delivery of the attempt hold it awaiting_take
-// once nothing owes a settled line that could end that hold.
 func TestATakesAnsweringCountEndsWithItsAnswer(t *testing.T) {
 	for _, outage := range []bool{false, true} {
 		t.Run(map[bool]string{false: "recorded at once", true: "recorded once the journal records again"}[outage], func(t *testing.T) {
@@ -1501,10 +1338,6 @@ func TestATakesAnsweringCountEndsWithItsAnswer(t *testing.T) {
 	}
 }
 
-// A restart clears any hold an earlier bridge reported of a Send marked row_seen whose take the
-// journal holds with no handover of it (oweSeen), as it clears a handed-over Send's whose take it
-// holds: awaiting_take while its settled line waited for its row's sync among them. A bridge
-// without this rule reports nothing of it.
 func TestARestartClearsTheHoldOfATakenRowSeenSendWithNoHandover(t *testing.T) {
 	reports := &fakeHeld{}
 	seed := []JournalRecord{
@@ -1517,9 +1350,6 @@ func TestARestartClearsTheHoldOfATakenRowSeenSendWithNoHandover(t *testing.T) {
 	r.reported(reports, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone})
 }
 
-// A settled ack outlives its client's process: the client saves a retry of the write receipt
-// before it acks, so a redelivery after a restart needs no second settled line, even while the
-// restored row's sync waits.
 func TestASendTakenBeforeARestartOwesNoSecondSettledLineAfterItsDurableAck(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	released, _ := legacyHandover(t, dispatchUUID, legacyRowWords)
@@ -1586,13 +1416,6 @@ func TestASendTakenBeforeARestartOwesNoSecondSettledLineAfterItsDurableAck(t *te
 	}
 }
 
-// A marked person's Send whose row a sync already covers when its take is answered is answered
-// taken, and its settled line follows on a receipts connection all the same, as for a Send held
-// for that sync: its client posts the write receipt at that line or beside the Send's own row, and
-// Claude Code reports that row only over the client's mod link, which may be down. The answer
-// waits for the owed mark that makes the journal owe the line, so a later bridge owes it too, and
-// the client's ack retires it. An unmarked line taken so gets its taken answer alone, with no owed
-// mark. A bridge without this rule answers the marked Send taken at once and sends no settled line.
 func TestASendTakenOnARowASyncCoversGetsItsSettledLine(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	take := JournalRecord{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}
@@ -1637,12 +1460,6 @@ func TestASendTakenOnARowASyncCoversGetsItsSettledLine(t *testing.T) {
 	}
 }
 
-// An older plugin's line that an earlier bridge handed over again under a row id of its own, R,
-// and that bridge died before any model answer, so the restart replays the line under R. A hook
-// then drops the replay for good, and the line goes to Claude Code again: under a new row, since
-// Claude Code skips a line of a uuid it read. A bridge that asks only whether it wrote the line's
-// own uuid writes R a second time, which Claude Code answers with its echo alone, so the Send never
-// runs.
 func TestALineReplayedUnderItsRowGoesAgainUnderANewRowAfterALastingDrop(t *testing.T) {
 	const message, row = "dispatch-f", "5e5e5e5e-5e5e-4e5e-8e5e-5e5e5e5e5e5e"
 	line, err := userLine("cancelscript once,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1", nil, row)

@@ -52,12 +52,6 @@ func deliverReconciled(t *testing.T, b *bridge, d delivery) {
 	b.reconciled(<-b.reading)
 }
 
-// Only newline-terminated rows are read, and the offset the read answers is just past the last of
-// them, which is where the next read starts (readNativeFile): a row still being written is read
-// whole there. A complete line that holds no transcript row proves no write, and its bytes count
-// as read, so it stops neither this read nor the next. Where a row was appended to a fragment a
-// killed process left, the line is the fragment followed by that whole row, and the row is read,
-// however many braces the fragment holds and whatever its strings hold.
 func TestNativeWritesReadTheRowThatEndsEachTerminatedLine(t *testing.T) {
 	complete := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user"}}`
 	fragment := `{"type":"user","uuid":"an-interrupted-row","message":{"role":"us`
@@ -146,10 +140,6 @@ func TestDispatchSendReconcilesCompleteNativeRowsWhileTheFinalRowIsBeingWritten(
 	}
 }
 
-// A process killed while it appended a row leaves a fragment with no newline, and the resumed
-// process's next row completes that line: a complete row that is not JSON. It proves no write,
-// and the read goes on past it, so it finds the delivery's row after it, and the next read starts
-// past both.
 func TestADeliveryIsTakenWhereACompleteRowThatIsNotJSONComesBeforeItsRow(t *testing.T) {
 	malformed := `{"type":"user","uuid":"an-interrupted-row` + `{"type":"assistant","uuid":"the-resumed-row","message":{"role":"assistant"}}` + "\n"
 	text := malformed + nativeRow(dispatchUUID)
@@ -194,13 +184,6 @@ func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testi
 	}
 }
 
-// The test above is a card line that carries its Send's UUID. claude-envoy 7.3.0's card line
-// carries neither the UUID nor the message: after a restart its redelivery of a Send whose attempt
-// it recorded as handled is the card alone, which names the Send only in its envelope's header. A
-// card of a Send whose attempt the restart holds is answered from that attempt, by the card's own
-// id, and never handed to Claude Code: refused plainly while the attempt is undecided, so that
-// client's later deliveries go on, taken once it is decided taken, and nothing recorded under the
-// card's own identity.
 func TestAReleasedCardOfARecoveredSendIsAnsweredFromItsAttempt(t *testing.T) {
 	line, err := userLine(releasedCardBody, nil, releasedCardMessage)
 	if err != nil {
@@ -315,9 +298,6 @@ func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowle
 	}
 }
 
-// A first read of the native transcript that fails proves nothing: it neither acknowledges nor
-// refuses the Send that waited for it, which keeps its place in the queue unsent, and the bridge
-// reads again on its clock (rereadDelay).
 func TestDispatchSendDoesNotSuppressOrInjectWhenNativeReconciliationFails(t *testing.T) {
 	cfg := unreadableNativeFixture(t)
 	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
@@ -360,11 +340,6 @@ func nativeRow(uuid string) string {
 	return `{"type":"user","uuid":"` + uuid + `","message":{"role":"user"}}` + "\n"
 }
 
-// Claude Code's own transcript lookup follows a project directory that is a link
-// (packages/claude-envoy's findClaudeTranscript), so a Send whose row a transcript there holds is
-// written: the bridge must find that UUID and not give the Send to Claude Code again after a
-// restart. A regular file in the projects directory, and a link to one, are no project
-// directory: the read passes over both, and a Send no transcript records still arrives.
 func TestDispatchSendReconcilesATranscriptInALinkedProjectDirectory(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	projects := filepath.Join(filepath.Dir(r.record), "projects")
@@ -496,11 +471,6 @@ func finishTranscript(t *testing.T, transcript *os.File, rows string) {
 	}
 }
 
-// A Send's native UUID is reconciled against the session's transcript, which can be long. While
-// that read is under way the bridge still serves the turn: a Stop reaches Claude Code as its
-// interrupt, and Claude Code's output, the stopped turn's end among it, reaches the daemon. Once
-// the transcript shows the Send written, the Send is acknowledged and never given to Claude Code
-// again, and the Stop names it as no withdrawal: a Stop never names a written Send.
 func TestDispatchSendReconciliationLeavesAStopAndClaudeCodesOutputRunning(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	transcript := r.holdTranscript()
@@ -520,18 +490,6 @@ func TestDispatchSendReconciliationLeavesAStopAndClaudeCodesOutputRunning(t *tes
 	}
 }
 
-// A bridge told to stop while it reads the transcript ends within its own bound on its clock, as
-// it does at any other moment (TestTheBridgeEndsWithAnInboxClientConnected), and answers the Send
-// it could not reconcile with an error: no write of it was proven, so the Send stays owed and
-// Claude Code never read it.
-//
-// The row reads that answer before it raises the clock. The answer waits on no timer of the
-// clock: the stop's SIGTERM ends Claude Code, and once its exit and the end of its stdout reach
-// the loop, the loop answers the Send and closes the inbox (Run). On a raised clock, the inbox's
-// flush bound (inboxFlushTimeout) would fire the moment the close asks for it and pass the
-// connection's write deadline, which can come before the inbox writes the answer the loop already
-// gave, and the client would read the connection's end instead. Raised once the answer is read,
-// the clock still runs every timer of the stop to the full bound, counted from the raise.
 func TestDispatchSendReconciliationLeavesTheBridgeFreeToEnd(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -555,10 +513,6 @@ func TestDispatchSendReconciliationLeavesTheBridgeFreeToEnd(t *testing.T) {
 	}
 }
 
-// A Send whose reconciliation is under way keeps its place: a delivery that comes after it waits
-// behind it, starting no turn of its own, while the bridge still answers the daemon. Once the
-// transcript shows the Send unwritten, the Send is Claude Code's next user message and the later
-// delivery the step after it.
 func TestDispatchSendReconciliationKeepsTheDeliveryOrderAndAnswersTheDaemon(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	transcript := r.holdTranscript()
@@ -585,11 +539,6 @@ func TestDispatchSendReconciliationKeepsTheDeliveryOrderAndAnswersTheDaemon(t *t
 	}
 }
 
-// A Send whose transcript read is still held when its Stop's turn ends stays the Stop's to
-// withdraw: once the transcript shows it unwritten, the Stop withdraws it and names it, and Claude
-// Code never reads it. A read that fails proves neither: the Send is neither refused nor
-// withdrawn, and the Stop waits on for a read that succeeds, as
-// TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds follows to its end.
 func TestDispatchSendReconciledAfterItsStopsTurnEndedIsTheStopsToWithdraw(t *testing.T) {
 	for _, row := range []struct {
 		name      string
@@ -626,9 +575,6 @@ func TestDispatchSendReconciledAfterItsStopsTurnEndedIsTheStopsToWithdraw(t *tes
 	}
 }
 
-// A Stop captures only what was queued before it. A Send the transcript shows written while the
-// Stop's turn still runs leaves the capture, and a delivery that comes after the Stop is no
-// capture of it, whatever place the written Send held: it starts the next turn.
 func TestDispatchSendReconciledBeforeItsStopsTurnEndsLeavesALaterDeliveryToRun(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	transcript := r.holdTranscript()
@@ -653,10 +599,6 @@ func TestDispatchSendReconciledBeforeItsStopsTurnEndsLeavesALaterDeliveryToRun(t
 	}
 }
 
-// A Stop never waits on the transcript's read: its turn ended interrupted, so its bound passing
-// while that read decides what it withdraws answers it stopped, naming nothing
-// (answerWhileReading). The Send it captured stays its own: once the read shows it unwritten, it is
-// withdrawn, late and unnamed, and never reaches Claude Code.
 func TestDispatchSendReconciledPastItsStopsBoundIsStillTheStops(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -679,11 +621,6 @@ func TestDispatchSendReconciledPastItsStopsBoundIsStillTheStops(t *testing.T) {
 	}
 }
 
-// A Send still waiting for the transcript's read when the step of a daemon prompt ends is no step
-// of that prompt's turn, as a delivery still in flight is none (result): the turn ends there, with
-// the prompt's own prompt_result. Once the read shows the Send unwritten, it is Claude Code's next
-// user message, after the prompt, in a turn of its own that carries no prompt_result. Once the
-// read shows it written, it is acknowledged and starts nothing.
 func TestDispatchSendStillReconcilingAtAPromptsResultIsATurnOfItsOwn(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -729,10 +666,6 @@ func TestDispatchSendStillReconcilingAtAPromptsResultIsATurnOfItsOwn(t *testing.
 	}
 }
 
-// A daemon prompt that starts a turn while an earlier Stop still waits for the transcript's read
-// runs as any other turn. The earlier Stop settles against its own turn and what it captured, and
-// names that turn in its withdrawal; the later turn gets no interrupt and no step of the Send, and
-// ends with its own prompt_result.
 func TestDispatchSendReconciliationLeavesALaterPromptsTurnToItself(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	transcript := r.holdTranscript()
@@ -802,10 +735,6 @@ func droppedAtPrompt(id string) InboxAnswer {
 	return InboxAnswer{ID: id, Error: errNotTaken.Error(), Drop: droppedAtPromptCheck}
 }
 
-// Claude Code 2.1.310 writes a user message that holds <local-command-stdout> or <bash-stdout> to
-// its transcript and answers it, but echoes none of it (fakeClaude plays it so). Such a delivery
-// is answered as taken at its step's end, once the read of the transcript after that end finds
-// its row, and Envoy's redelivery of it is answered as taken at once: Claude Code reads it once.
 func TestADeliveryClaudeCodeWroteWithoutAnEchoIsTakenAtItsStepsEnd(t *testing.T) {
 	for _, row := range []struct{ name, body string }{
 		{name: "local-command-stdout", body: "<local-command-stdout>the person pasted this block</local-command-stdout>"},
@@ -832,10 +761,6 @@ func TestADeliveryClaudeCodeWroteWithoutAnEchoIsTakenAtItsStepsEnd(t *testing.T)
 	}
 }
 
-// A process killed while it appended a row leaves a fragment with no newline, which a read stops
-// before. Where Claude Code then appends the delivery's row to the same file, the next complete
-// line is the fragment followed by that whole row: the read after the step finds the row, so the
-// delivery is taken, and Claude Code is written it once.
 func TestADeliveryWhoseRowCompletesAnInterruptedRowIsTakenAndWrittenOnce(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.transcriptHolds(nativeRow("an-earlier-native-turn") + `{"type":"user","uuid":"an-interrupted-row","message":{"role":"us`)
@@ -851,15 +776,6 @@ func TestADeliveryWhoseRowCompletesAnInterruptedRowIsTakenAndWrittenOnce(t *test
 	}
 }
 
-// A Claude Code that reports no lifecycle state of its inputs leaves a delivery it
-// ended its step without writing or echoing to the read of the transcript after that step. A read
-// that finds no row may have passed a write still to come, and absence decides an undecided frame
-// only in a restart's recovery, so the delivery is undecided: owned, answered undecided where its
-// line is marked take_receipts and left pending where it is not, and never written again. Envoy's
-// redelivery of it is answered the same way and never written, and a later delivery waits behind
-// it. Where Claude Code reports states, the same delivery is undecided at its bound
-// (TestAReadWithoutTheRowLeavesAFrameUndecided). A head that answers it not taken has Envoy deliver
-// it again while Claude Code may still run the line it holds.
 func TestADeliveryClaudeCodeNeitherWroteNorEchoedIsUndecidedAndItsRedeliveryIsHeld(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -905,14 +821,6 @@ func undecidedAndHeld(t *testing.T, r *rig, inbox *inboxClient, delivery InboxDe
 	}
 }
 
-// A person's Send of the current claude-envoy, marked rehand_uuid, that a Claude Code reporting no
-// lifecycle state ended its step without writing or echoing, and whose read after that step finds
-// no row, is answered undecided: nothing shows the line left Claude Code's queue. Envoy's
-// redelivery is answered undecided too and goes to Claude Code under no uuid, though its client
-// would take a row id of the bridge's own. Claude Code then runs the line it still held, whose echo
-// takes the Send, and its settled line follows: the Send ran once, under its own uuid. A bridge
-// that hands the redelivery over under a new row id has it run twice, once under each id. A Send E
-// taken first gives the read a transcript to find no row in.
 func TestARedeliveryOfALineAReadFoundNoRowOfWaitsForThatLinesOwnEvidence(t *testing.T) {
 	r := startRig(t, append(slices.Clone(readAhead), noLifecycle...), &stopClock{}, "-p", "--resume", sessionID)
 	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "late"), nil, 0o600) })
@@ -935,10 +843,6 @@ func TestARedeliveryOfALineAReadFoundNoRowOfWaitsForThatLinesOwnEvidence(t *test
 	}
 }
 
-// Envoy's redelivery of a delivery whose step ended without its echo, coming while the read of the
-// transcript after that step is under way, is not written to Claude Code: it waits for that read,
-// whose answer answers both, taken where the transcript holds the row and undecided where it does
-// not.
 func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testing.T) {
 	for _, row := range []struct {
 		name, body string
@@ -975,15 +879,6 @@ func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testi
 	}
 }
 
-// Each read of the transcript after a step reads on from where the last one ended. A transcript
-// cut shorter than that end, or replaced by another file, is read from its start: an offset kept
-// past either would miss the row Claude Code wrote, or start in the middle of one. Last, the test
-// rewrites, in place, every byte the reads have read as one row of the same length, the row of a
-// delivery Claude Code then drops, neither writing nor echoing it. A read that parsed those bytes
-// again would find that row and answer the delivery taken; one that reads on finds none and leaves
-// it undecided, which holds every later delivery back. The deliveries' UUIDs differ outside their
-// low 31 bits, as different messages' UUIDs do: UUIDs equal in all but those are one message's
-// (familyOf).
 func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
 	r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
 	path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
@@ -1090,10 +985,6 @@ func (c *inboxClient) unreconciled(id string) {
 	}
 }
 
-// A read of the transcript after the step that fails proves nothing about the delivery the step
-// ended without echoing, though the part it read holds its row: the delivery is not answered, and
-// the bridge reads again rereadDelay later on its clock. That read succeeds and finds the row, so
-// the delivery is taken, and Claude Code is written it once.
 func TestAFailedReadLeavesTheDeliveryToTheNextReadThatFindsItsRow(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--resume", sessionID)
@@ -1115,9 +1006,6 @@ func TestAFailedReadLeavesTheDeliveryToTheNextReadThatFindsItsRow(t *testing.T) 
 	}
 }
 
-// A delivery Claude Code neither wrote nor echoed is not answered at a failed read either: it waits
-// for the next read, which succeeds and finds no row of it, so it is undecided, its request pending,
-// and Envoy's redelivery is held the same way and never written (undecidedAndHeld).
 func TestAFailedReadThenAReadWithoutTheRowLeavesTheDeliveryUndecidedAndHoldsItsRedelivery(t *testing.T) {
 	clock := &stopClock{}
 	r := startRig(t, noLifecycle, clock, "-p", "--resume", sessionID)
@@ -1134,19 +1022,6 @@ func TestAFailedReadThenAReadWithoutTheRowLeavesTheDeliveryUndecidedAndHoldsItsR
 	undecidedAndHeld(t, r, inbox, delivery)
 }
 
-// Reads of the transcript that keep failing hold a person's Send whose step ended without its
-// echo for unreadBound from that step's end, on the bridge's clock, and no longer: at the bound
-// the Send is refused transcript_unread, which says whether Claude Code wrote it is unknown and
-// proves no write. Until a read succeeds, its redelivery is refused the same way, unwritten, and
-// starts a read; once one succeeds, the snapshot decides the next redelivery, here taken by the
-// row Claude Code wrote. Claude Code is written the Send once.
-//
-// A fresh session's bridge asks its clock for no initialize bound, so the clock runs the bridge's
-// own timers alone, one after another, each to its full length: the second read comes at
-// rereadDelay, and the bound the step's end started at rereadDelay + 3*unreadBound, after the
-// bound the Send's wait for the first read took, which that read ended, and the bound its
-// hand-over started, which its step's end ended, and before the timer of the third read, which
-// the clock never reaches.
 func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *testing.T) {
 	clock := &stopClock{}
 	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
@@ -1176,21 +1051,6 @@ func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *tes
 	}
 }
 
-// An agent's message, a line that names no Dispatch message, has the same bound, since
-// claude-envoy waits for its answer before the session's next delivery: at the bound it is refused
-// as a delivery a failed first read leaves is, and the bridge keeps it, reading on rereadDelay
-// apart. Each redelivery that comes while no read has decided it is refused so too, unwritten,
-// and starts a read, until claude-envoy gives the frame up at its third refusal and delivers it no
-// more. The first read that then starts and succeeds decides the kept message, owed no answer:
-// where Claude Code wrote it, it is taken and never written again. Where Claude Code did not,
-// nothing shows that the line the bridge wrote left Claude Code's queue, so it may still run, and
-// Claude Code skips its uuid if it comes again: the bridge writes it no more, and holds it
-// undecided until its row or the next start decides it. A head that writes it once more writes a
-// line Claude Code skips, and one that writes it under a new uuid may have it run twice.
-//
-// The clock runs the bridge's timers as in the person's Send's row above: the bound passes at
-// rereadDelay + 3*unreadBound, and the third read's timer, which a failed read set before it,
-// comes rereadDelay after.
 func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItUntilItsRowDecidesIt(t *testing.T) {
 	for _, row := range []struct {
 		name, content string
@@ -1233,13 +1093,6 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItUntilItsRowDecidesIt(
 	}
 }
 
-// claude-envoy writes a session's deliveries on one inbox connection, whose answers come in the
-// order of its lines. An agent's message whose step ended without its echo holds its answer while
-// the reads of the transcript fail, and the person's Send behind it on that connection still
-// reaches Claude Code, which takes it, while those reads keep failing; the Send's answer follows
-// the agent's refusal at the bound, which the clock passes as in the rows above. Claude Code
-// predates lifecycle rows (preLifecycleVersion), as one that writes none does, so the Send's echo
-// alone takes it (echoTakes).
 func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *testing.T) {
 	const sendUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
@@ -1263,16 +1116,6 @@ func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *tes
 	}
 }
 
-// The bound of a delivery's wait for a read starts at its step's end, not at a read that fails: a
-// read that never ends, whose open alone can wait, holds the person's Send no longer than
-// unreadBound. At the bound the Send is refused transcript_unread, and the person's next Send,
-// which claude-envoy writes once it has that answer, reaches Claude Code and is taken while that
-// read is still held. Claude Code is written each Send once. The bounds of the first Send's wait
-// for the first read, of its hand-over and of its step's end all end unreadBound after it came, and
-// the clock lets them run that far and no further: a ceiling past them would end the next Send's
-// own hand-over bound, and then its pass bound, as soon as each starts, before Claude Code answers
-// it. Claude Code predates lifecycle rows (preLifecycleVersion), as one that writes none does, so
-// the next Send's echo alone takes it (echoTakes).
 func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	const laterUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
@@ -1295,12 +1138,6 @@ func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	}
 }
 
-// A person's Send with a native UUID that waits for the first read of the transcript to load the
-// snapshot waits no longer than unreadBound from its arrival, a first read that never ends
-// included: at its bound it is refused transcript_unread, with a reason that says the bridge never
-// wrote it. A later Send whose line carries no UUID waits for the same read, since the bridge gives
-// it a UUID of its own before it decides it (an earlier process may have written it), and is
-// refused so at its own bound. Claude Code reads neither.
 func TestADeliveryWhoseFirstReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
@@ -1333,19 +1170,6 @@ func (c *inboxClient) neverWritten(id string) {
 	}
 }
 
-// An agent's message, a line that names no Dispatch message, queued before a read of the
-// transcript has succeeded waits past a read that fails, since an earlier process may have written
-// it, and the bridge reads again rereadDelay later on its clock. Where the reads keep failing until
-// unreadBound after its arrival, it is refused so that Envoy delivers it again, and the bridge
-// keeps it, owed no other answer. Each redelivery starts a read, and is refused so too, unwritten,
-// once that read fails, until claude-envoy gives the frame up at its third refusal. The first read
-// that then succeeds decides the kept message: where its row is there, it is taken and Claude Code
-// is never written it; where it is not, the bridge writes it once.
-//
-// A fresh session's bridge asks its clock for no initialize bound, so the clock runs the bridge's
-// own timers one after another, each to its full length: the second read's timer at rereadDelay,
-// the message's bound at rereadDelay + unreadBound, and then the timer of the read after them,
-// which the second read's failure set, rereadDelay later.
 func TestAnAgentsMessageQueuedBeforeTheFirstSnapshotIsKeptPastItsBoundWhileReadsFail(t *testing.T) {
 	for _, row := range []struct {
 		name, rows string
@@ -1391,11 +1215,6 @@ func TestAnAgentsMessageQueuedBeforeTheFirstSnapshotIsKeptPastItsBoundWhileReads
 	}
 }
 
-// A read already under way when a queued agent's message passes its bound decides the kept
-// message too: the bridge never wrote it, so the read cannot have passed a row it wrote later.
-// Each redelivery is refused at its own bound without another copy kept. The third refusal has
-// claude-envoy give up the frame, but the held read still takes the kept message where its row is
-// and writes it once where none is, without waiting for another read.
 func TestAnAgentsMessageWhoseFirstReadOutlastsItsBoundIsDecidedByThatRead(t *testing.T) {
 	for _, row := range []struct {
 		name, rows string
@@ -1435,16 +1254,6 @@ func TestAnAgentsMessageWhoseFirstReadOutlastsItsBoundIsDecidedByThatRead(t *tes
 	}
 }
 
-// A person's Send, a line that names its Dispatch message, queued before a read of the transcript
-// has succeeded waits past a read that fails as an agent's message does. Where the reads keep
-// failing until unreadBound after its arrival, it is given up: refused transcript_unread, with a
-// reason that says the bridge never wrote it. claude-envoy takes that answer as a write it cannot
-// tell, so recovery answers the Send with its error and the person may send it again
-// (packages/claude-envoy/tests/restored-attempt-rows.test.ts, "a transcript_unread answer to a
-// Send's line holds the Send unknown"). The bridge never writes it afterwards: its redelivery
-// while the reads fail is refused so once the read it starts fails, the person's next Send reaches
-// Claude Code once a read succeeds without the given-up Send's row, and a redelivery after that
-// read is refused so at once. The clock runs as in the agent's message's rows above.
 func TestAPersonsSendQueuedBeforeTheFirstSnapshotIsGivenUpUnwrittenAtItsBound(t *testing.T) {
 	const laterUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
@@ -1476,10 +1285,6 @@ func TestAPersonsSendQueuedBeforeTheFirstSnapshotIsGivenUpUnwrittenAtItsBound(t 
 	}
 }
 
-// A first read of the transcript that fails decides nothing, and the read rereadDelay later on the
-// bridge's clock, within the queued delivery's bound, decides it as a first read that succeeds
-// does, with no refusal: taken where the transcript records its row, and Claude Code is never
-// written it, and written once where it does not.
 func TestAReadThatSucceedsAfterAFailedFirstReadDecidesTheQueuedDelivery(t *testing.T) {
 	for _, row := range []struct {
 		name, rows string
@@ -1510,20 +1315,6 @@ func TestAReadThatSucceedsAfterAFailedFirstReadDecidesTheQueuedDelivery(t *testi
 	}
 }
 
-// A Stop whose turn ends in the gap a failed first read of the transcript leaves, before the next
-// read, while a person's Send it captured from the queue still waits for a read that succeeds,
-// does not settle at its result: an earlier process may have written that Send, so the Stop
-// withdraws it and names it only once a read succeeds without its row (settleStop), and neither
-// withdraws nor names it where that read finds its row, which answers it taken. A read that fails
-// decides neither. A Stop never waits on a read: its turn ended interrupted, so its bound passing
-// first answers it stopped, naming nothing (answerWhileReading), and the Send stays held, the
-// Stop's, until the read that then succeeds without its row withdraws it, late and unnamed; it
-// never reaches Claude Code.
-//
-// The Stop's result starts the second read at once. In the last row the clock runs the third
-// read's timer, which the first read's failure set, at rereadDelay, the Stop's bound at
-// rereadDelay + stopBound, and the fourth read's timer, which the third read's failure set,
-// rereadDelay later, all before the initialize bound and the Send's bound.
 func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.T) {
 	for _, row := range []struct{ name, then string }{
 		{name: "the next read finds its row", then: "row"},
@@ -1576,27 +1367,6 @@ func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.
 	}
 }
 
-// A read that started before a step ended may have passed the row Claude Code wrote in that step,
-// so its success frees no UUID refused at that step's bound. An agent's message ends its step
-// unechoed, and the read after it reads the session's transcript and then waits on a later project
-// directory. Meanwhile the next delivery is sent, Claude Code writes it or drops it after that read
-// passed the transcript, and its step ends without its echo, so the read under way does not cover
-// it. At the bounds both are refused; the read then succeeds, finding the agent's message, which is
-// taken, and nothing of the later delivery. A later line of the later delivery's UUID is still
-// refused and not written, until a read that started after its step's end succeeds:
-//   - a person's Send, whose row Claude Code wrote: a card of its attempt is refused, and starts a
-//     read, which finds the row, so the card after it is taken. Claude Code is written the Send once.
-//   - an agent's message Claude Code dropped, which the bridge keeps: the read that started after
-//     its step's end begins at once and is held, and a redelivery that comes meanwhile is refused.
-//     Once that read finds no row, nothing shows the line the bridge wrote left Claude Code's
-//     queue unrun, and Claude Code skips its uuid if it comes again, so the bridge holds the message
-//     undecided and writes it no more. A head that writes it once more writes a line Claude Code
-//     skips.
-//
-// The clock runs the agent's message's bound for the first read first, then, for each step in
-// turn, the bound its frame's hand-over started, which the step's end ended, and the bound that
-// end started, so the later delivery's bound passes at 5*unreadBound. The fake reports no
-// lifecycle state: where it does, the evidence rule decides the frames instead.
 func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing.T) {
 	const coveredUUID = "55555555-5555-4555-8555-555555555555"
 	for _, row := range []struct {
@@ -1657,20 +1427,6 @@ func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing
 	}
 }
 
-// A failed read proves nothing by itself, but it takes back nothing a read before it proved. The
-// first delivery's step ends with neither its echo nor its row, which starts a read; the second
-// delivery, sent as the next step, has its row written before that read ends, and its step ends
-// without its echo once that read is under way, so it waits for the next read, which fails. The
-// read under way leaves the first delivery undecided, and found the second's row, so the loaded
-// snapshot records it and it is taken all the same: with no Stop it is answered taken
-// (answerUnechoed), and a Stop that aborted its step neither withdraws it nor names it
-// (takeWritten).
-//
-// The resumed session's transcript exists before the first read, as Claude Code's does. A read
-// lists the project directories once, as it starts (nativeWrites), so a transcript whose
-// directory only the second delivery's row made would be no file of the read under way. The fake
-// reports no lifecycle state, so the reads decide the first delivery. Its line is
-// marked take_receipts, so its undecided answer comes before the second's on the one connection.
 func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -1720,11 +1476,6 @@ func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *te
 	}
 }
 
-// A Stop whose turn ends while the read of the transcript after an earlier step is under way, once
-// a snapshot is loaded, settles at its result: deliver checked the person's delivery with a native
-// UUID it captured against that snapshot, so the read under way decides nothing the Stop withdraws
-// (awaitsTranscript). The Stop withdraws that delivery and names it while the read is still held,
-// Claude Code never reads it, and the read, once it ends, answers the earlier delivery taken.
 func TestAStopWaitsForNoReadAfterAStepOnceASnapshotIsLoaded(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -1768,13 +1519,6 @@ func (r *rig) stoppedStep(w *inboxClient) (string, *inboxClient) {
 	return turn, c
 }
 
-// A step a Stop aborts is a step's end too. A delivery of it that Claude Code wrote to its
-// transcript with no echo was taken: the Stop waits for the read of the transcript after that
-// step, and once the read finds the row the delivery is answered taken, and the Stop neither
-// withdraws it nor names it. Envoy's redelivery of it is then answered taken and never written to
-// Claude Code again. Of a delivery the read does not find, a person's is withdrawn and named; an
-// agent's, which nothing shows Claude Code dropped, stays undecided and owned, unanswered while
-// Claude Code runs and never written again.
 func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) {
 	const pasted = " <bash-stdout>the person pasted this output</bash-stdout>"
 	for _, row := range []struct {
@@ -1823,10 +1567,6 @@ func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) 
 	}
 }
 
-// Envoy's redelivery of a delivery whose step a Stop aborted, coming while the Stop waits for the
-// read of the transcript after that step, is not written to Claude Code: it joins the Stop's wait,
-// and the read's answer answers it with the delivery, taken where the transcript records the row.
-// The Stop settles once that read ends, and names neither.
 func TestARedeliveryDuringAStopsReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
@@ -1856,12 +1596,6 @@ func TestARedeliveryDuringAStopsReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *te
 	}
 }
 
-// A Stop whose bound passes while the read of the transcript after the step it stopped is still
-// under way is answered stopped at its bound, naming nothing: its turn ended interrupted, and a
-// Stop never waits on a read (answerWhileReading). The delivery that step ended without its echo
-// stays the Stop's until a read decides it: Claude Code wrote it, so it is answered taken once a
-// read finds its row, never withdrawn nor not taken, and it is never written to Claude Code
-// again.
 func TestADeliveryOfAStopPastItsBoundIsTakenOnceAReadFindsIt(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -1884,11 +1618,6 @@ func TestADeliveryOfAStopPastItsBoundIsTakenOnceAReadFindsIt(t *testing.T) {
 	}
 }
 
-// Claude Code exiting while a Stop waits for the read of the transcript after the step it stopped
-// leaves no read to settle the delivery that step ended without its echo, though Claude Code may
-// have written it, as here it did. The delivery is answered errClaudeExited, as each delivery
-// still waiting for a read then is (unechoed), and never errNotTaken; the Stop is answered
-// errClaudeExited too.
 func TestADeliveryAStopWaitsToSettleIsAnsweredThatClaudeCodeExitedWhenItExits(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
@@ -1903,11 +1632,6 @@ func TestADeliveryAStopWaitsToSettleIsAnsweredThatClaudeCodeExitedWhenItExits(t 
 	c.deliveryAnswer("stop", errClaudeExited.Error(), "")
 }
 
-// A Stop that aborts the step of a delivery Claude Code wrote to its transcript with no echo waits
-// past a failed read for one that succeeds: the read after the stopped step fails, and neither the
-// delivery nor the Stop is answered. The next read, rereadDelay later on the bridge's clock, finds
-// the row, so the delivery is taken, and the Stop neither withdraws it nor names it. Claude Code
-// is written it once.
 func TestAStopWaitsPastAFailedReadAndTakesTheDeliveryTheNextReadFinds(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -1930,10 +1654,6 @@ func TestAStopWaitsPastAFailedReadAndTakesTheDeliveryTheNextReadFinds(t *testing
 	}
 }
 
-// A Stop that aborts the step of a person's Send Claude Code neither wrote nor echoed waits past a
-// failed read too: whether Claude Code wrote the Send is unknown then, so the Stop neither
-// withdraws it nor answers. The next read succeeds with no row of it, so the Stop withdraws it and
-// names it, and Claude Code is never written it again.
 func TestAStopWaitsPastAFailedReadAndWithdrawsTheSendTheNextReadDoesNotFind(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -1955,16 +1675,6 @@ func TestAStopWaitsPastAFailedReadAndWithdrawsTheSendTheNextReadDoesNotFind(t *t
 	}
 }
 
-// A Stop that captured a person's Send from the queue, and whose step ended a delivery unechoed,
-// withdraws the captured Send at once where the read after its step fails: that Send was never
-// written, whatever Claude Code did with the step's delivery. The Stop's one answer waits for the
-// step's delivery, and names the captured Send. Where the next read succeeds, it finds the step's
-// delivery, which is taken, and the Stop answers stopped. Where the reads keep failing until the
-// Stop's three-second bound passes, the read under way at that bound among them, the Stop answers
-// stopped all the same, naming the captured Send, and the step's delivery waits in unechoed, where
-// the next read finds its row and takes it. Where Claude Code exits first, no read will decide the
-// step's delivery, which is answered errClaudeExited, and the Stop answers stopped, naming the
-// captured Send.
 func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *testing.T) {
 	for _, row := range []struct{ name, then string }{
 		{name: "the next read succeeds", then: "read"},
@@ -2027,16 +1737,6 @@ func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *t
 	}
 }
 
-// A Stop whose bound passes while the read its step waits for never ends is answered stopped: its
-// turn ended interrupted, and a Stop never waits on a read (answerWhileReading). The delivery its
-// step ended unechoed, and a redelivery that joined the Stop's wait, are still answered at the
-// bound that step's end started, refused transcript_unread, which the clock passes counted from
-// the step's end, not from the Stop's bound (expireHeldStep). The Stop keeps the delivery, owed,
-// and the read that then succeeds decides it: taken where it finds the row Claude Code wrote,
-// which sends its settled line, and otherwise withdrawn, late, with its refused line. Claude Code
-// is written the delivery once. The clock runs the initialize bound, the delivery's bound for the
-// first read and the bound its hand-over started, which its step's end ended, first, so that
-// step's bound passes at stopBound + initializeTimeout + 3*unreadBound.
 func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testing.T) {
 	for _, row := range []struct {
 		name, words string
@@ -2177,20 +1877,6 @@ func sendAnswered(t *testing.T, r *rig, id, uuid, script string, unread bool) {
 	}
 }
 
-// A rewrite of the journal settles a take for good by its row only once a sync of the transcript
-// it read that row from, and of each directory from the transcript's up to the Claude
-// configuration directory, has covered the row: a power loss on a disk that survives then keeps
-// the row, though the rewrite dropped the take, and the restart answers the Send's redelivery
-// taken from the row and never hands the Send over again; the rewrite kept the ack of the Send's
-// settled line, so the redelivery gets no second one. The control, which fsyncs the
-// transcript's own directory alone, loses the entries above it, so the restart finds neither take
-// nor row and hands the Send over again. One failed fsync of the file is never tried again: the
-// take whose row lay in the file before it stays, its Send answered transcript_unread, and the
-// restart answers the redelivery from the take; the later Sends, whose rows the file got after the
-// failure, settle once a later fsync covers them, so the journal stays bounded. A failed fsync of
-// the directory leaves every take of that file, the later Sends' among them, though the file's own
-// fsync succeeded, and each of those Sends is answered transcript_unread, as is the redelivery
-// after the power loss, whose row is gone. The journal keeps what its own syncs made durable.
 func TestATakeARewriteSettledSurvivesAPowerLoss(t *testing.T) {
 	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
 	for _, row := range []struct {
@@ -2264,18 +1950,6 @@ func TestATakeARewriteSettledSurvivesAPowerLoss(t *testing.T) {
 	}
 }
 
-// No read, answer, stop or append waits for a transcript fsync, nor does a later line of the
-// connection a Send waits on: with every fsync held, a step that ends without its echo is answered
-// taken from the row the read found, a stop whose step ended so is answered stopped from that
-// read, and a person's Send whose client takes receipts is taken and answered take_unrecorded at
-// once, so the next Send its client writes on the same connection, as claude-envoy writes each line
-// once the one before is answered, is taken and answered so too. While each such Send waits for
-// its row's sync its attempt is reported held awaiting_take, which Dispatch shows as the waiting
-// line alone. Meanwhile no rewrite settles a take by those rows and no settled line goes out, none
-// being synced; once the fsync goes on, the receipts connection gets each Send's settled line, its
-// hold is cleared, and the next rewrite settles the rows' takes. The control, which answers such a
-// Send only once a sync covers its row, answers neither Send while the fsync is held; a bridge that
-// answers them take_unrecorded with no held report leaves Dispatch nothing to show.
 func TestAHeldTranscriptSyncHoldsNoReadAnswerStopOrAppend(t *testing.T) {
 	files, loss, reports := &journalFiles{}, &powerLoss{hold: make(chan struct{})}, &fakeHeld{}
 	release := sync.OnceFunc(func() { close(loss.hold) })
@@ -2345,13 +2019,6 @@ func TestAHeldTranscriptSyncHoldsNoReadAnswerStopOrAppend(t *testing.T) {
 	r.waitFor("a rewrite to settle F's and G's takes by their synced rows", func() bool { return !take(cancelF) && !take(cancelG) })
 }
 
-// A restart decides a take whose row its read of the restored transcript finds taken, and the take
-// settles in a rewrite only once a sync covers that row, as every row a read finds: a power loss
-// on a disk that survives then keeps the row, though the rewrite dropped the take, and the next
-// restart answers the Send's redelivery taken from it. Where the one fsync of that row fails the
-// take stays, though a later Send whose row came after the failure settles, and the next restart
-// answers the redelivery from the take. Neither restart hands the Send over again: its turn had
-// output.
 func TestARestartsDecidedTakeSurvivesAPowerLoss(t *testing.T) {
 	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
 	for _, row := range []struct {
@@ -2412,13 +2079,6 @@ func TestARestartsDecidedTakeSurvivesAPowerLoss(t *testing.T) {
 	}
 }
 
-// A failed fsync of a transcript file is recorded in the journal, and a restarted bridge bars the
-// rows it barred in the same file, known by its device and inode: no row the file held before the
-// failed fsync of the file, and where the directory's fsync failed no row at all, settles a take,
-// and each Send with such a row is answered transcript_unread. So the take of the Send whose row
-// lay there stays, though no redelivery asks for it, while the take of a Send whose row came after
-// a failed fsync of the file settles once a later fsync covers it. The restart's rewrites keep the
-// failure's record.
 func TestARestartBarsTheRowsAFailedTranscriptSyncBarred(t *testing.T) {
 	const (
 		script    = "script queued,started,init,row,echo,assistant,completed,result:self:1"
@@ -2473,12 +2133,6 @@ func TestARestartBarsTheRowsAFailedTranscriptSyncBarred(t *testing.T) {
 	}
 }
 
-// No row of a file whose fsync failed counts before the failure's record is durable: while the
-// record is held back, the bridge fsyncs that file no more, and the later Sends, whose rows came
-// after the failure, are taken, their takes appended and they are answered take_unrecorded, but
-// no settled line of theirs goes out and their takes stay; once the record is durable, a later
-// fsync covers those rows, their settled lines go out and their takes settle. The Send whose row
-// lay before the failure is answered transcript_unread, and its take stays.
 func TestALaterRowWaitsForTheRecordOfAFailedTranscriptSync(t *testing.T) {
 	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
 	files, loss := &journalFiles{}, &powerLoss{failFirst: 1}
@@ -2527,12 +2181,6 @@ func TestALaterRowWaitsForTheRecordOfAFailedTranscriptSync(t *testing.T) {
 	}
 }
 
-// A person's Send whose row no sync covers within unreadBound of its take, every fsync held, is
-// answered take_unrecorded at once. At the bound a receipts connection that reads transcript_unread
-// lines gets one, with which its client posts the not-yet-known reply, while an older one gets
-// none, and the Send's owed mark stays: once the fsync goes on, both get its settled line, with
-// which its client posts its write receipt. The control, which answers the Send only once a sync
-// covers its row, gives it no answer while the fsync is held.
 func TestASendWhoseRowNoSyncCoversWithinTheBoundGetsATranscriptUnreadLine(t *testing.T) {
 	files, loss, clock := &journalFiles{}, &powerLoss{hold: make(chan struct{})}, &stopClock{}
 	release := sync.OnceFunc(func() { close(loss.hold) })
@@ -2560,10 +2208,6 @@ func TestASendWhoseRowNoSyncCoversWithinTheBoundGetsATranscriptUnreadLine(t *tes
 	older.receipt(JournalAckSettled, "send", dispatchUUID, 0)
 }
 
-// A transcript file below a directory that cannot be opened has its rows fail as a failed fsync
-// of that directory does, and the syncs go on: the Send whose row lies there, answered
-// take_unrecorded while its fsync is held, gets a transcript_unread line, and the journal holds the
-// failure. The control stops syncing at the failed open, and the Send waits on with no answer.
 func TestATranscriptDirectoryThatCannotBeOpenedFailsItsRows(t *testing.T) {
 	began, hold := make(chan struct{}, 1), make(chan struct{})
 	release := sync.OnceFunc(func() { close(hold) })
@@ -2597,11 +2241,6 @@ func TestATranscriptDirectoryThatCannotBeOpenedFailsItsRows(t *testing.T) {
 	})
 }
 
-// A failed fsync whose record the journal fails to write once stays unrecorded: no later row of
-// its file counts until the journal records again, when the record is appended again, and a
-// restart on the same file bars the rows below the failure, so a line marked row_seen of the Send
-// whose row lay there is answered transcript_unread. The control marks the failure recorded though
-// its append failed: the later Send settles with the journal holding no record of the failure.
 func TestASyncFailureWhoseRecordFailsIsRecordedOnceTheJournalRecordsAgain(t *testing.T) {
 	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
 	files, loss := &journalFiles{failSyncOf: `"kind":"sync_failed"`}, &powerLoss{failFirst: 1}
@@ -2666,10 +2305,6 @@ func (w *writebackErrors) failSeenElsewhere() {
 	w.errors, w.seen = w.errors+1, true
 }
 
-// The bridge keeps one handle of a transcript file open from its first fsync on, so a writeback
-// error another process's fsync saw first still reaches the bridge's next fsync, and the Send
-// whose row that fsync was for is answered transcript_unread. The control, which opens the file
-// again for each fsync, takes no error on its new handle and settles that Send.
 func TestTheBridgeKeepsOneHandleOfATranscriptFileForEachError(t *testing.T) {
 	errs := &writebackErrors{}
 	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.syncTranscript = errs.sync }, "-p", "--resume", sessionID)

@@ -1,10 +1,5 @@
 //go:build e2e
 
-// The world around the pod-replacement upgrade driver (upgrade_row_kind_live_test.go): the Messages
-// stand-in every pod's Claude Code calls, which counts each Send's model requests and holds the
-// ones the driver names; the Dispatch the daemon and the pods are told, which answers the daemon's
-// own calls from the run's board and hands every other call to the run's real Dispatch; a person's
-// Send through that real Dispatch; and the per-Send table the verdict is read from.
 package daemon
 
 import (

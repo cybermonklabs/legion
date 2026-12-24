@@ -32,9 +32,6 @@ func readContractsFixture(t *testing.T, name string, fixture any) {
 	}
 }
 
-// comparableWords and pictureSyntax copy comparableLines and its picture syntax from
-// packages/contracts/src/dispatch-text-rules.ts by hand, and the contracts test of that rule reads
-// the same rows: a change to the rule that this copy does not follow is red on this side.
 func TestComparableWordsReadsTheContractsFixture(t *testing.T) {
 	var fixture struct {
 		Cases []struct {
@@ -54,9 +51,6 @@ func TestComparableWordsReadsTheContractsFixture(t *testing.T) {
 	}
 }
 
-// midTurnMessage copies claude-envoy's claudeMidTurnMessage (packages/claude-envoy/src/claude-rows.ts)
-// by hand, and claude-envoy's test of that reading reads the same rows: a change to the wrapper
-// either side reads that the other does not follow is red on the side that did not move.
 func TestMidTurnMessageReadsTheContractsFixture(t *testing.T) {
 	var fixture struct {
 		Cases []struct {
@@ -80,10 +74,6 @@ func TestMidTurnMessageReadsTheContractsFixture(t *testing.T) {
 	}
 }
 
-// TestHeldSendRepliesReadTheContractsFixture holds the reply texts and the unreached rule this
-// bridge copies from claude-envoy to fixtures/handled-send-replies.json, which claude-envoy's
-// tests/handled-send-replies.test.ts reads against the TypeScript: the withdrawal reply also as
-// withdrawn reads a failed attempt that carries it.
 func TestHeldSendRepliesReadTheContractsFixture(t *testing.T) {
 	var fixture struct {
 		Replies struct {
@@ -146,12 +136,6 @@ func TestHeldSendRepliesReadTheContractsFixture(t *testing.T) {
 	}
 }
 
-// TestInboxRowIDsReadTheContractsFixture holds heldTag, heldAttemptOf, inboxAttemptMax and
-// familyOf to claude-envoy's row ids (src/inbox-uuid.ts) in fixtures/inbox-row-ids.json, whose
-// tags and rows claude-envoy's tests/inbox-row-ids.test.ts computes: each tag is heldTag's, each
-// row reads back as its attempt and is of its tag's family, each uppercase row reads as its
-// attempt, each refused row reads as no attempt, and a family spans exactly the low bits that
-// attempt_max fills.
 func TestInboxRowIDsReadTheContractsFixture(t *testing.T) {
 	var fixture struct {
 		AttemptMax uint32 `json:"attempt_max"`
@@ -225,11 +209,6 @@ func TestInboxRowIDsReadTheContractsFixture(t *testing.T) {
 	}
 }
 
-// TestFailureNoticesReadTheContractsFixture holds noticeHeader, noticeEvent, noticeSend and
-// toonString to the notices envoy-client's relay writes (envoyNoticeText of failureNoticeFields,
-// packages/envoy-client/src/delivery-ledger.ts), which its src/__tests__/failure-notices.test.ts
-// writes to fixtures/envoy-failure-notices.json: each notice's event id, and the person's Send it
-// names where it names one, quoted or not.
 func TestFailureNoticesReadTheContractsFixture(t *testing.T) {
 	var fixture struct {
 		Cases []struct {
@@ -369,11 +348,6 @@ func (c servedConn) read(t *testing.T) []byte {
 	return line
 }
 
-// TestInboxProtocolReadsTheContractsFixture holds the bridge's copy of claude-envoy's inbox
-// protocol to fixtures/legion-inbox-protocol.json: the variables, each line served as a client
-// writes it, each answer, turn state and receipts line written through the bridge's types on the
-// connection that asked for it, with the codes and words the bridge decides by, and the ack the
-// plugin writes in place of the handoff line's where Dispatch refuses the handoff record for good.
 func TestInboxProtocolReadsTheContractsFixture(t *testing.T) {
 	var protocol inboxProtocol
 	readContractsFixture(t, "legion-inbox-protocol.json", &protocol)

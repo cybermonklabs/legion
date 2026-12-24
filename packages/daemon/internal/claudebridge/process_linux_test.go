@@ -9,9 +9,6 @@ import (
 	"testing"
 )
 
-// Only /proc's positive answer ends the wait for an earlier Claude Code: no process with its pid,
-// one of another identity, or one that exited and that no parent has reaped. A read of /proc that
-// fails otherwise, or a stat this bridge cannot read, says nothing.
 func TestAProcessIsGoneOnlyOnProcsPositiveAnswer(t *testing.T) {
 	const pid = 4242
 	const boot = "11111111-2222-4333-8444-555555555555"
@@ -58,8 +55,6 @@ func TestAProcessIsGoneOnlyOnProcsPositiveAnswer(t *testing.T) {
 	}
 }
 
-// A restart whose read of the earlier Claude Code's identity fails waits, as for a live one, and
-// decides once /proc shows the process gone.
 func TestARestartWaitsWhileTheEarlierProcessIsUnknown(t *testing.T) {
 	const pid = 4242
 	var gone atomic.Bool

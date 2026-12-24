@@ -43,16 +43,6 @@ func earlierHandover(t *testing.T, before, after []JournalRecord, change func(*J
 	return seed, line
 }
 
-// A restart hands a frame an earlier bridge left undecided over once more only on the
-// journal's positive witness that no model response reached Claude Code after the handover: a
-// capture_start of the capture the handover names, before it, that names a Claude Code version
-// the coverage runs read and no listed setting, and no model answer's response, output or
-// failed_write record after it. Without that witness the frame is undecided and owned, never
-// handed over again: the absence of a record proves nothing. An auxiliary answer's response, a
-// token count's or a sign-in's, carries no model output and is no part of that witness. A
-// UserPromptSubmit hook Legion does not own, in the person's own settings, bars nothing: the
-// frame goes over once, and the replay's handover record names the settings
-// source whose hook runs on it a second time.
 func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	attempt := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
@@ -135,13 +125,6 @@ func TestARestartReplaysAFrameOnlyOnTheCapturesWitness(t *testing.T) {
 	}
 }
 
-// A restored transcript that holds the frame decides it taken, never handed over
-// again, even where the capture's witness alone would replay it: its own row, or a later row of
-// a fold that lists it in mergedSendUuids (Claude Code 2.1.310 and 2.1.311: a fold's row
-// is the last frame's uuid, the earlier frames in mergedSendUuids). Native --resume deduplicates
-// such a frame before UserPromptSubmit, so a replay would rerun nothing and prove nothing. The
-// same holds after a Stop left it undecided, and the decision says row_found once a sync covers
-// that row. A read of the transcript that fails keeps the delivery owed.
 func TestARestartDecidesFromTheRestoredTranscript(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	stopped := []JournalRecord{{Kind: JournalUndecided, ID: "send", UUID: dispatchUUID}}
@@ -274,17 +257,6 @@ func rowFoundOnceSynced(t *testing.T, r *rig, found bool) {
 	}
 }
 
-// A take the journal holds keeps its attempt taken, never undecided, and does not bar a replay on
-// complete context loss by itself. Where the turn's rows are lost with every trace
-// of it and the capture shows that no model response followed the handover, the restart hands
-// the exact frame over once more and keeps the take as written, also where a UserPromptSubmit
-// hook Legion does not own runs on it again, which the replay's handover record names. The
-// transcript's row, output, a failed write or a response of the handover's
-// capture after it, a subagent file written after it and before the restart, or no capture's
-// witness each keep it taken and never handed over, its turn incomplete where the transcript
-// holds no row of it. A redelivery is answered taken once a sync covers a row of its own, and
-// transcript_unread where no row of its own survives. A failed read keeps it owed
-// (TestARestartAfterAFailedReadJudgesTheTakeAgain).
 func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	take := JournalRecord{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}
@@ -370,9 +342,6 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 	}
 }
 
-// A failed read, then complete context loss: a read that fails keeps a take whose rows may be
-// lost owed and records nothing a later read could not overturn, so the next restart, whose read
-// succeeds and shows the Send absent under the capture's witness, hands the exact frame over once.
 func TestARestartAfterAFailedReadJudgesTheTakeAgain(t *testing.T) {
 	seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}},
 		[]JournalRecord{{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}}, nil)
@@ -425,15 +394,6 @@ func ownRows(t *testing.T, path, uuid string) int {
 	return n
 }
 
-// Complete context loss on a replay's own handover: each restart judges the newest handover of an
-// attempt by its own capture and the restored transcript, a replay's among them. A crash during
-// the replay before its row and any model request leaves complete context loss holding, so the
-// frame goes to Claude Code once more, and the transcript ends with one row of it. A replay whose
-// row the restore keeps is taken, and one whose turn reached a model, a response of its capture
-// after its handover, is not handed over
-// again. The Send's redelivery is answered taken once a sync covers the replay's row, is at most
-// held while no row of it is written, and is answered transcript_unread where the restart finds
-// none.
 func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -518,29 +478,6 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 	}
 }
 
-// A person's Send a stop targeted meaning to withdraw it (a stop_target that names its message)
-// gets an outcome that ends it and is never handed over again. With no take in the journal, no
-// row in a transcript that reads, and the capture's witness that its turn reached no model (the
-// capture's start before its handover, a version the coverage runs read, no response, output or
-// failed write after it, no subagent row written since and before the restart's capture started),
-// it gets the stop's withdrawal late, with the stop's words: its lines are answered withdrawn, and
-// the current plugin posts the stop's reply itself, so the bridge posts none; for a claude-envoy
-// 7.3.0 line the bridge posts that client's reply. Without that witness, the capture off among
-// such cases, it is undecided and owned. A row with no take is taken. A take is taken with its
-// turn incomplete, its rows kept or lost alike: the bridge does not hand a stopped instruction over
-// again; where its rows are lost and the journal holds the recovery record of its row, the start
-// writes its stopped turn instead (TestAStartWritesTheStoppedTurnOfATakenFrameWhoseRowsWereLost),
-// and a tool_use of its turn before the stop leaves the start nothing to write. A read that fails
-// keeps it owed. A crash after the stop's interrupt and before a take of the Send was durable,
-// started or not, leaves the first row's journal: withdrawn late.
-// A Send an earlier bridge answered undecided gets, with its withdrawal, the refusal a stop's
-// withdrawal records, so its client reads one refused receipts line with the stop's words. A
-// response of the stopped turn before the Send's handover, or the running turn's last line
-// recorded before a Send queued behind it was handed over, proves nothing of the Send; a response
-// after its handover keeps it undecided and owned. An agent's message in the stop's turn, whose
-// target names no message, is never withdrawn and is decided by complete context loss alone where
-// the journal holds no take of it: with no row and the capture's witness it is handed over once
-// more, once. With its take, it is taken with its turn incomplete, as a person's Send is.
 func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn-1"
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
@@ -697,11 +634,6 @@ func TestARestartEndsAFrameAStopTargeted(t *testing.T) {
 	}
 }
 
-// A claude-envoy 7.3.0 line a stop targeted meaning to withdraw it, with no take, no row and
-// nothing after its handover, gets the stop's withdrawal late, and since that client posts no
-// reply of a withdrawal no stop's answer named, the bridge posts its reply with the stop's words,
-// once. This is the journal a bridge leaves when the line waited in Claude Code's queue, the cancel
-// answered true, and the bridge died before the withdrawal record: the line never runs.
 func TestARestartWithdrawsAnOlderClientsStoppedLineAndRepliesForIt(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn-1"
 	handover, _ := legacyHandover(t, releasedCardMessage, sendScript)
@@ -723,13 +655,6 @@ func TestARestartWithdrawsAnOlderClientsStoppedLineAndRepliesForIt(t *testing.T)
 	}
 }
 
-// A later Send an earlier bridge saved behind an input Claude Code had not
-// decided is handed over once, its exact frame, after the restart, both where the input is left
-// undecided and where a failed read leaves it owed, from the current plugin and from claude-envoy
-// 7.3.0 alike. It waits behind no input this Claude Code leaves undecided, so it is reported
-// awaiting_take, never behind_undecided, and out of the session's count, which the restart reports
-// with the input in it and never 0 before that, until its take clears it. The input itself is
-// never handed over by this restart.
 func TestARestartHandsARestoredFrameOverAwaitingItsTake(t *testing.T) {
 	subagentUnreadable := func(config string) {
 		if err := os.MkdirAll(sidechainFile(config), 0o700); err != nil {
@@ -804,16 +729,6 @@ func TestARestartHandsARestoredFrameOverAwaitingItsTake(t *testing.T) {
 	}
 }
 
-// A person's Send a restart's failed read left owed is decided once a later read of the
-// transcript succeeds, on the bridge's own clock, with no other delivery: the Claude Code it went
-// to is gone. Where the read finds its row it is taken, never handed over again, and its client,
-// which the restart answered transcript_unread, reads one settled receipts line. With no row, the
-// capture's witness proves that its turn reached no model: it is handed over once more, once, its
-// exact line, or, where a stop's intent names it, withdrawn late, and its client reads one refused
-// receipts line. Until that read it stays owed. A subagent row a later turn wrote after the
-// restart's capture started is of a Claude Code that never held the frame, so it bars nothing,
-// for an agent's message too; one written before that start, or with no capture start after the
-// handover, leaves it undecided.
 func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn-1"
 	const sidechain = "a sidechain file of the session holds a row written at or after its handover"
@@ -946,18 +861,6 @@ func seedRows(t *testing.T, at time.Time) string {
 	return rows
 }
 
-// After a restart whose read of the restored transcript keeps failing, here on a sibling project
-// it cannot read while the owed Send's own project holds its row, that Send stays owed, undecided
-// and held, and is not handed over. A later Send the journal proves new, its message published
-// after the journal's newest record of a read of the transcript, waits for the read only until the
-// owed Send's bound, unreadBound from the restart's decision: there it goes to Claude Code, past
-// the owed Send. Claude Code's resume by session id searches the other projects too, so the read
-// reads them, and a sibling it cannot read fails it. The first read that succeeds decides the owed
-// Send: taken where its row is, never handed over, and otherwise by its own evidence, here handed
-// over once more on the capture's witness, after the later Send. So it goes too from the journal
-// every fresh session's first start leaves, whose restored_rows record holds the rows Claude Code
-// wrote for the bridge's `/rename` seed: a line published after that record's read can match none
-// of them.
 func TestALaterSendGoesPastARestartsOwedSendAtItsBound(t *testing.T) {
 	capture := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	seeded := time.Now().Add(-time.Minute)
@@ -1120,13 +1023,6 @@ func handedInOrder(t *testing.T, r *rig) {
 	}
 }
 
-// After a restart whose read of the restored transcript fails, a Send the journal does not prove
-// new waits with the owed Send past its bound. The first read that succeeds decides both, here a
-// read of the native transcript while the owed Send's next read is still 30 s off on the bridge's
-// clock: that read starts the owed Send's own read at once, so the owed Send, lost with its whole
-// context, is handed over once more first, and the Send that waited with it after, each once. A
-// build that releases the waiting Send at the native read hands it over then, and leaves the owed
-// Send undecided until its read 30 s later.
 func TestTheFirstGoodReadDecidesARestartsOwedSendBeforeWhatWaitedWithIt(t *testing.T) {
 	r, clock, sibling := owedWithAWaitingSend(t, nil)
 	if err := os.RemoveAll(sibling); err != nil {
@@ -1140,12 +1036,6 @@ func TestTheFirstGoodReadDecidesARestartsOwedSendBeforeWhatWaitedWithIt(t *testi
 	handedInOrder(t, r)
 }
 
-// Where the native transcript can be read again while the read of the restored transcript still
-// fails, here on a subagent file it cannot read, the owed Send stays owed, and a Send that waits
-// with it stays held too: neither reaches Claude Code until a read decides the owed Send. Then the
-// owed Send is handed over once more first, and the Send that waited with it after, each once. A
-// build that releases the waiting Send at the native read hands it over while the owed Send is
-// still undecided.
 func TestASendThatWaitsWithARestartsOwedSendStaysHeldUntilARecoveryReadDecidesIt(t *testing.T) {
 	var subagent string
 	r, clock, sibling := owedWithAWaitingSend(t, func(config string) {
@@ -1173,14 +1063,6 @@ func TestASendThatWaitsWithARestartsOwedSendStaysHeldUntilARecoveryReadDecidesIt
 	handedInOrder(t, r)
 }
 
-// Only the lines that waited with a restart's owed Send wait for its decision. A Send the journal
-// proves new that comes once a read of the native transcript has loaded the restored transcript,
-// while the read that decides the owed Send still fails, goes to Claude Code at once, as any line
-// the journal proves new goes past the owed Send at its bound; the owed Send stays owed, and the
-// line that waited with it stays held, until a read of the restored transcript decides the owed
-// Send. Then the owed Send is handed over once more and the line that waited after it, each once,
-// and the new Send is not handed over again. A build that holds the new Send with the waiting
-// lines hands it over only after that read.
 func TestANewSendGoesPastARestartsOwedSendWhileWhatWaitedWithItStaysHeld(t *testing.T) {
 	var subagent string
 	r, clock, sibling := owedWithAWaitingSend(t, func(config string) {
@@ -1216,11 +1098,6 @@ func TestANewSendGoesPastARestartsOwedSendWhileWhatWaitedWithItStaysHeld(t *test
 	}
 }
 
-// A restart's owed Send lets no later Send past it without the read of the restored transcript
-// where the first-start rule may need that read: the journal holds no earlier start's record of
-// such a read, so a hand-over before this start's read would make this run's rows the rule's at
-// the next start. There the later Send waits for the read within its own bound, and is refused at
-// it, unwritten, as any delivery no read decided.
 func TestARestartsOwedSendHoldsALaterSendWhereTheFirstStartRuleMayNeedTheRead(t *testing.T) {
 	capture := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	for _, row := range []struct {
@@ -1254,14 +1131,6 @@ func TestARestartsOwedSendHoldsALaterSendWhereTheFirstStartRuleMayNeedTheRead(t 
 	}
 }
 
-// Past a restart's owed Send's bound, from a journal whose restored_rows record still holds a row
-// of a bridge that kept no journal, a person's Send of that row's words, published no later than
-// restoredSkew after the row was written, is no Send the journal proves new: it waits with the
-// owed Send, answered undecided and never handed over while reads fail. The first read that
-// succeeds loads the row, and the first-start rule refuses the Send on it, naming the row, with no
-// take, so it is never written. A build that holds every later Send behind such a record refuses
-// this one at its own bound before any read succeeds; one that lets it past at the owed Send's
-// bound hands it to Claude Code, whose row the restored transcript may already hold.
 func TestARestartsOwedSendHoldsASendARestoredRowMayMatchUntilTheFirstStartRuleRefusesIt(t *testing.T) {
 	const words = "Load row: a Send a row of a bridge that kept no journal may hold."
 	const minted = "b57d6e8f-a091-4c2d-8e3f-5a6b7c8d9e0f"
@@ -1337,16 +1206,6 @@ func owedPastBoundAfter(t *testing.T, read JournalRecord, rows string, line map[
 	return r, clock, held, inbox, sibling
 }
 
-// Past a restart's owed Send's bound, a delivery the journal does not prove new waits with that
-// Send: a person's Send published before the journal's newest record of a read of the transcript,
-// whose earlier attempt's records a rewrite may have dropped; another attempt of the owed Send's
-// own message; and an older plugin's card of a Send the bridge holds no attempt of. A failed read
-// proves no absence, so none reaches Claude Code while reads fail: a marked line is answered
-// undecided and a card refused as a held line, each held as undecided input. The first read that
-// succeeds decides it: one whose row it finds never runs, and one whose row it lacks runs once. A
-// marked line its row decides is taken, and its client, which holds it on its undecided answer,
-// reads that take's settled line. A build that lets such a delivery go past at the bound hands it
-// over while reads fail.
 func TestADeliveryTheJournalDoesNotProveNewWaitsWithARestartsOwedSend(t *testing.T) {
 	for _, kind := range []struct {
 		name                string
@@ -1421,13 +1280,6 @@ func TestADeliveryTheJournalDoesNotProveNewWaitsWithARestartsOwedSend(t *testing
 	}
 }
 
-// A stop while a Send waits with a restart's owed Send past its bound records its intent for that
-// Send too, as for the owed Send (owedRecords), and the first read that succeeds decides it by
-// that intent: taken where its row is, and otherwise withdrawn with the stop's words, late, which
-// its client, holding it on its undecided answer, reads as a refused line that says so. Either way
-// it never reaches Claude Code, neither told withdrawn where a Claude Code may have run it nor run
-// after the person stopped it. A build that records no intent for it hands it over once that read
-// finds no row.
 func TestAStopTargetsASendThatWaitsWithARestartsOwedSend(t *testing.T) {
 	for _, found := range []bool{false, true} {
 		t.Run(map[bool]string{false: "no row: withdrawn, late", true: "its row: taken"}[found], func(t *testing.T) {
@@ -1479,15 +1331,6 @@ func storedAgent(id, uuid string, stored time.Time) map[string]any {
 	return line
 }
 
-// Past a restart's owed Send's bound, an agent's message goes past that Send only on a time no
-// sending host set: the time Envoy's stream stored its frame, which the NATS server stamps and the
-// plugin carries as stored_at. Stored later than the journal's newest record of a read of the
-// transcript by more than the clocks may differ, it is new, since any hand-over of it came after
-// that record and no rewrite drops such a hand-over, and it goes to Claude Code at the bound.
-// Stored before that record, or with no stored time, as a notice or a phase reminder has none, it
-// waits with the owed Send, answered undecided, for the first read that succeeds, which hands it
-// over once where it finds no row. A bridge that reads no stored time holds every agent's message
-// so.
 func TestAnAgentsMessageGoesPastARestartsOwedSendOnlyByItsStreamsTime(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -1536,12 +1379,6 @@ func TestAnAgentsMessageGoesPastARestartsOwedSendOnlyByItsStreamsTime(t *testing
 	}
 }
 
-// A marked line that waits with a restart's owed Send past its bound, here another attempt of
-// that Send's own message, and that the first read that succeeds finds superseded, since the
-// restored transcript holds the owed attempt's row, gets the superseded answer a pending line gets:
-// its client, which holds it on its undecided answer, reads it as a refused receipts line with that
-// answer's words, which is no withdrawal. It is never written. A build that answers only a pending
-// line superseded leaves that client holding it with no line.
 func TestASupersededLineThatWaitedWithARestartsOwedSendGetsItsRefusedLine(t *testing.T) {
 	r, clock, _, inbox, sibling := owedPastBound(t, nativeRow(dispatchUUID), publishedSend("send-2", exactUUID, "dispatch-send", time.Now().Add(time.Minute)))
 	within(t, r, "the line to wait with the owed Send", func() bool {
@@ -1564,13 +1401,6 @@ func TestASupersededLineThatWaitedWithARestartsOwedSendGetsItsRefusedLine(t *tes
 	}
 }
 
-// After a rewrite dropped the hand-over of an agent's message, Envoy may store its frame again, a
-// kept lane's copy, under the same event id and with a stored time of the copy's own, later than
-// the journal's newest record of a read of the transcript. That record keeps the event id
-// (JournalDropped), so past a restart's owed Send's bound the copy's stored time proves it no
-// newer than its hand-over: it waits with the owed Send, answered undecided, and the first read
-// that succeeds decides it, taken where its row is and never run again, and handed over once where
-// the row is gone. A build that keeps no such id lets the copy past at the bound while reads fail.
 func TestACopyOfADroppedHandoverStoredAfterTheReadWaitsWithARestartsOwedSend(t *testing.T) {
 	read := JournalRecord{Kind: JournalTranscriptRead, Dropped: []JournalDropped{{ID: "agent", At: time.Now().Add(-time.Hour)}}}
 	for _, found := range []bool{false, true} {
@@ -1610,14 +1440,6 @@ func TestACopyOfADroppedHandoverStoredAfterTheReadWaitsWithARestartsOwedSend(t *
 	}
 }
 
-// Across a journal rewrite, the first capture start after an owed Send's handover
-// ends the subagent rows that count against it, and a rewrite keeps that start, though no
-// unsettled handover names its capture and a later capture has started (keptJournal). Here the
-// bridge whose read failed left the Send owed, handed a later Send over, whose turn started a
-// subagent, and was followed by a third bridge, whose journal, once a read found the later Send's
-// row, rewrote itself. The next restart reads a transcript without the owed Send: the subagent's
-// rows, written after the second bridge's capture started, bar nothing, and the Send is handed
-// over once more, once.
 func TestARewriteKeepsTheCaptureStartThatEndsAnOwedSendsSubagentRows(t *testing.T) {
 	owed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}},
 		[]JournalRecord{{Kind: JournalOwed, ID: "send", UUID: dispatchUUID}}, nil)
@@ -1663,10 +1485,6 @@ func TestARewriteKeepsTheCaptureStartThatEndsAnOwedSendsSubagentRows(t *testing.
 	}
 }
 
-// Complete context loss: only a response of the capture the handover names bars the replay. The
-// restarted Claude Code calls its model through the restarted bridge's own capture, here while the
-// restart still waits for the dead Claude Code's end: that response went to a Claude Code that
-// resumed from a transcript without the frame, and the frame is still handed over once more.
 func TestAStartUpResponseOfTheRestartedCaptureBarsNoReplay(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1723,15 +1541,6 @@ func TestAStartUpResponseOfTheRestartedCaptureBarsNoReplay(t *testing.T) {
 	}
 }
 
-// Complete context loss and a transcript row across the session's sidechain files
-// (<session>/subagents/*.jsonl), for a frame the capture's witness would otherwise hand over once
-// more. A row whose parent chain reaches the
-// frame, in the main file or a subagent's, and a fold attachment naming it in a subagent's,
-// decide it taken. A subagent file Claude Code wrote at or after the handover and before the
-// restart's capture started may be of a turn it began, which nothing in that file names, so it
-// bars the replay and leaves the frame undecided; one written before the handover, or by a Claude
-// Code started after that capture, bars nothing. A subagent file, or the subagents directory, that
-// cannot be read fails the whole read, which keeps the frame owed.
 func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	earlier := time.Now().Add(-time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
@@ -1811,11 +1620,6 @@ func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 	}
 }
 
-// A restart whose read cannot stat a project directory, for any cause but its absence, fails that
-// read: the project may hold the session's transcript, so the read proves no absence, and the
-// delivery stays owed, though the capture's witness would hand it over once more. Once the project
-// can be read again, the read on the clock finds the turn the delivery began and takes it: Claude
-// Code never reads the frame a second time.
 func TestARestartsReadFailsOnAProjectItCannotStat(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	reply := `{"type":"assistant","uuid":"reply","parentUuid":"` + dispatchUUID + `","message":{"role":"assistant"}}` + "\n"
@@ -1883,11 +1687,6 @@ func TestARestartsReadFailsOnAProjectItCannotStat(t *testing.T) {
 	}
 }
 
-// The restart's read of the transcript runs apart from the loop, as the native transcript's does:
-// while it waits on a file that does not answer, here a subagent file that is a pipe with no
-// writer, a stop is answered, and once the read returns its decision applies, here the frame
-// handed over once more on the capture's witness. So does a read for an owed mark a failed read
-// at the restart left.
 func TestARestartsReadOfTheTranscriptHoldsBackNoStop(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	pipe := func(t *testing.T, path string) {
@@ -1948,12 +1747,6 @@ func TestARestartsReadOfTheTranscriptHoldsBackNoStop(t *testing.T) {
 	}
 }
 
-// A sidechain row's time is Claude Code's, cut to the millisecond, so a row written in the
-// handover's millisecond, whose time reads as earlier than the handover's, counts as written at
-// or after it; one a millisecond earlier does not, and one with a uuid and no time counts. The
-// first capture start after the handover ends what counts: a row in that start's millisecond, cut
-// to before it, may have been written before it and counts; one at or after it does not. With no
-// such start, every later row counts.
 func TestASidechainRowCountsFromTheHandoversMillisecond(t *testing.T) {
 	t.Parallel()
 	handover := time.Date(2026, 12, 13, 22, 53, 56, 80_900_000, time.UTC)
@@ -1983,9 +1776,6 @@ func TestASidechainRowCountsFromTheHandoversMillisecond(t *testing.T) {
 	}
 }
 
-// Nothing is decided while the Claude Code process a handover names lives: the same pid with the
-// same boot and start time. A pid another process reuses (another start time), or one of another
-// boot, is not it; and a process that ends while the restart waits lets it decide.
 func TestARestartWaitsWhileTheClaudeCodeThatTookTheFrameLives(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -2044,10 +1834,6 @@ func TestARestartWaitsWhileTheClaudeCodeThatTookTheFrameLives(t *testing.T) {
 	}
 }
 
-// A handover that recorded no start of its Claude Code, as each does where the bridge could not
-// read that start, names no process the restart can tell from a later one of its pid: the restart
-// decides without waiting on it, and the next Send reaches Claude Code. The pid here is the
-// test's own, which runs.
 func TestARestartDecidesAHandoverThatRecordedNoStart(t *testing.T) {
 	seed, _ := earlierHandover(t, nil, nil, func(h *JournalRecord) { h.ClaudePID = os.Getpid() })
 	r := journalRig(t, &journalFiles{}, &stopClock{}, readAhead, seed, "-p", "--resume", sessionID)
@@ -2066,8 +1852,6 @@ func TestARestartDecidesAHandoverThatRecordedNoStart(t *testing.T) {
 	}
 }
 
-// A process is the one a start identity names while it runs with that start, and is gone once it
-// has exited and been reaped, whatever start a handover names.
 func TestAProcessIsKnownByItsPidAndStart(t *testing.T) {
 	t.Parallel()
 	process := exec.Command("sleep", "300")
@@ -2116,8 +1900,6 @@ func writeRestored(t *testing.T, path, rows string) {
 	}
 }
 
-// The restart's take and decided record are one durable decision of the attempt.
-// Resubmission ok and a settled receipt for a prior undecided answer both wait for that batch.
 func TestARestartTakeWaitsForItsDecisionToBeDurable(t *testing.T) {
 	seed, _ := earlierHandover(t, nil, []JournalRecord{{Kind: JournalUndecided, ID: "send", UUID: dispatchUUID}}, nil)
 	files := &journalFiles{}
@@ -2295,9 +2077,6 @@ func releasedSendLine(message, content string) map[string]any {
 	return map[string]any{"id": message, "message": message, "content": content}
 }
 
-// A card of claude-envoy 7.3.0 names its message in its envelope's header alone: each header field
-// in its renderer's place, the envelope's id the line's own, the event message.created, and the
-// message's id the payload's first field. Text anywhere else names nothing, however it is laid out.
 func TestAReleasedCardNamesItsMessageOnlyInItsEnvelopesHeader(t *testing.T) {
 	const stored = "envoy:\n  to: you (1d6eaf7b-09d2-4233-9e1b-a37d723b6995)\n  from: dispatch\n  at: \"2026-12-14T07:47:17Z\"\n  id: 992aa8e4930428f89d6c00eb1a8ecd0d\n  expects_reply: optional\n  reply_with:\n    command: dispatch message --body ... --in-reply-to ce4c0324-f4eb-46d2-a279-539a8c275e4a\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n      proven: true\n    payload:\n      id: ce4c0324-f4eb-46d2-a279-539a8c275e4a\n      body: Answer with I3F_8bccfab85dbd."
 	if got := releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody); got != stored {
@@ -2352,12 +2131,6 @@ func TestAReleasedCardNamesItsMessageOnlyInItsEnvelopesHeader(t *testing.T) {
 	}
 }
 
-// A plugin that restarts while the bridge runs gets Envoy's redelivery of a Send it recorded as
-// handled, and claude-envoy 7.3.0 writes it as the card. The card is answered from the Send's live
-// attempt by its own id and never handed to Claude Code: pending while the frame waits for
-// evidence, and taken once the attempt is taken. While the frame is undecided the card is refused
-// plainly, since an unanswered card holds back every later delivery of that client; the refusal
-// leaves the Send's attempt as it is, for its evidence to decide.
 func TestAReleasedCardOfALiveSendIsAnsweredFromItsAttempt(t *testing.T) {
 	for _, state := range []string{"awaiting evidence", "taken", "undecided"} {
 		t.Run(state, func(t *testing.T) {
@@ -2412,9 +2185,6 @@ func TestAReleasedCardOfALiveSendIsAnsweredFromItsAttempt(t *testing.T) {
 	}
 }
 
-// A card names its message only in its envelope's header. Text that lays out an envelope naming a
-// held Send anywhere else, a header of another event, or an actor whose id is the held Send's
-// links the card to nothing: it is handed to Claude Code as any card is.
 func TestACardThatNamesAHeldSendOutsideItsHeaderIsHandedOverAsAnyCardIs(t *testing.T) {
 	const other = "dd0d3c7b-5b0e-4f1e-9c6a-2a3b4c5d6e7f"
 	laidOut := `"envoy:\n  dispatch:\n    type: message.created\n    payload:\n      id: ` + releasedCardMessage + `"`
@@ -2462,8 +2232,6 @@ func TestACardThatNamesAHeldSendOutsideItsHeaderIsHandedOverAsAnyCardIs(t *testi
 	}
 }
 
-// A card in the exact form that names a message the bridge holds no attempt of is handed to Claude
-// Code as any card is.
 func TestACardOfAMessageTheBridgeHoldsNoAttemptOfIsHandedOver(t *testing.T) {
 	r := journalRig(t, &journalFiles{}, nil, readAhead, nil, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
@@ -2477,9 +2245,6 @@ func TestACardOfAMessageTheBridgeHoldsNoAttemptOfIsHandedOver(t *testing.T) {
 	}
 }
 
-// A card that is queued before the bridge holds its Send's attempt, at startup, before the journal
-// opens and the restart's decisions are made, is answered from that attempt when it would be handed
-// over, whatever the order the two came in: Claude Code reads the Send once and the card never.
 func TestACardQueuedBeforeTheFirstRecoveryIsNeverHandedOver(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -2515,9 +2280,6 @@ func TestACardQueuedBeforeTheFirstRecoveryIsNeverHandedOver(t *testing.T) {
 	r.quiet()
 }
 
-// A card that comes while its Send's handover is being recorded is answered from that attempt from
-// the start, by claude-envoy 7.3.0's own identity of the Send (its message id and tag), and never
-// handed over: no answer until the Send is taken, then taken.
 func TestACardThatComesWhileItsSendIsRecordedWaitsForItsTake(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)
@@ -2546,8 +2308,6 @@ func TestACardThatComesWhileItsSendIsRecordedWaitsForItsTake(t *testing.T) {
 	}
 }
 
-// A stop that withdraws a queued Send answers the card waiting on it withdrawn too, and a later
-// redelivery of the card is answered so again: Claude Code reads neither.
 func TestACardOfASendAStopWithdrewIsAnsweredWithdrawn(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
@@ -2574,9 +2334,6 @@ func TestACardOfASendAStopWithdrewIsAnsweredWithdrawn(t *testing.T) {
 	}
 }
 
-// A Send a stop withdrew while the store records stays withdrawn after a restart: the journal holds
-// its withdrawal, so the restarted bridge answers the Send's line and claude-envoy 7.3.0's card of
-// it withdrawn again, and hands neither to Claude Code.
 func TestASendAStopWithdrewStaysWithdrawnAfterARestart(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	turn := r.beginStopPrompt(toolStop)
@@ -2605,9 +2362,6 @@ func TestASendAStopWithdrewStaysWithdrawnAfterARestart(t *testing.T) {
 	}
 }
 
-// A queued Send refused at its bound, which no read of the transcript decided in time, refuses the
-// card waiting on it the same way, and a later redelivery of the card is refused so again: Claude
-// Code reads neither.
 func TestACardOfASendRefusedAtItsBoundIsRefusedTheSameWay(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
@@ -2631,9 +2385,6 @@ func TestACardOfASendRefusedAtItsBoundIsRefusedTheSameWay(t *testing.T) {
 	}
 }
 
-// Of several attempts of a card's message, the card is answered from the one that holds the most,
-// whatever order the bridge finds them in: a taken attempt answers it taken although another is
-// undecided.
 func TestACardIsAnsweredFromTheAttemptOfItsMessageThatHoldsTheMost(t *testing.T) {
 	b := &bridge{log: log.New(io.Discard, "", 0)}
 	withTestJournal(t, b)
@@ -2663,9 +2414,6 @@ func TestACardIsAnsweredFromTheAttemptOfItsMessageThatHoldsTheMost(t *testing.T)
 	}
 }
 
-// A Send queued for the first read of the transcript, whose card waits on it, is the frame the card
-// waits for: the read that loads the snapshot leaves the Send in the queue rather than joining it to
-// the card's wait, so Claude Code reads it once, and the card is taken with it.
 func TestASendItsCardWaitsOnIsHandedOverOnceTheFirstReadEnds(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
 	held := r.holdTranscriptIn("held")
@@ -2779,9 +2527,6 @@ func legacyHandover(t *testing.T, message, body string) (JournalRecord, []byte) 
 	return JournalRecord{Kind: JournalHandover, ID: message, UUID: heldTag(message), DispatchMessageID: message, Line: line, CaptureID: "capture"}, line
 }
 
-// A relay's notice names the frame it gave up in its fixed header alone: its notice, then the
-// frame's event id on a line of its own, quoted where it reads as a number. A line that names a
-// message or carries blocks is no notice, and nothing after the event id is read.
 func TestANoticeNamesItsFrameInItsHeaderAlone(t *testing.T) {
 	notice := releasedNotice(releasedCardEvent, "say it", "refused")
 	for _, row := range []struct {
@@ -2812,9 +2557,6 @@ func TestANoticeNamesItsFrameInItsHeaderAlone(t *testing.T) {
 	}
 }
 
-// The current plugin's notice of a person's Send's frame names the Send's message and attempt in
-// the two lines after its event id, before any field a sender sets; a notice without them, an
-// older plugin's, or one whose sender-set summary lays them out, names no Send.
 func TestANoticeNamesAPersonsSendInTheFieldsAfterItsEventID(t *testing.T) {
 	const event = "cd302ff0120ad433b48b8c408ebe14b3"
 	notice := pluginSendNotice(event, dispatchUUID, 2, true)
@@ -2845,11 +2587,6 @@ func TestANoticeNamesAPersonsSendInTheFieldsAfterItsEventID(t *testing.T) {
 	}
 }
 
-// A claude-envoy 7.3.0 Send a stop withdrew comes back as its card, answered withdrawn, and the
-// relay sends the card twice more and then its "message not shown" notice, whose summary is the
-// Send's words. The bridge answers the notice withdrawn too, so the relay settles. Across the
-// session hook's 72 hours on the clock Claude Code reads neither the card, the notice nor the
-// Send, and no answer claims a take; a later Send still reaches Claude Code once.
 func TestANoticeOfAWithdrawnSendNeverReachesClaudeCode(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "--resume", sessionID)
@@ -2900,7 +2637,6 @@ type advanceTimer struct {
 	fires chan time.Time
 }
 
-// Now is the clock's start plus how far it has advanced.
 func (c *advanceClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2974,16 +2710,6 @@ const (
 	releasedStuckScript  = "script queued,init,assistant,result:none:1"
 )
 
-// While a claude-envoy 7.3.0 Send F is undecided, the bridge refuses its own line plainly, keeping
-// its obligation, so 7.3.0's one chain of deliveries moves on: a later Send G reaches the bridge,
-// is reported waiting behind the undecided one, and its line is refused plainly once the journal
-// holds G's exact frame durable, so the Send H behind it reaches the bridge in turn and is held the
-// same way. F is one the read after its step left undecided before its bound (quietReleasedSend).
-// 7.3.0 accepted G and H at the start of F's 30 s wait for evidence, and each is reported waiting
-// behind within 30 s of that on the clock. Once evidence decides F, F is taken, never written
-// again, and the bridge hands G and then H over from the frames it saved, each once and exactly;
-// neither refusal counts toward a give-up. Left pending, G would hold H back in 7.3.0, which would
-// show H as delivered.
 func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r, chain := quietReleasedSend(t, held, clock, quietFirstScript)
@@ -3033,15 +2759,6 @@ func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *tes
 	}
 }
 
-// A stop while the bridge holds G, a claude-envoy 7.3.0 Send saved behind an undecided one,
-// withdraws G once the journal holds that durable, naming it, and G never reaches Claude Code: not
-// in that process, and not after a restart, where the journal holds G withdrawn and G's card is
-// answered withdrawn. The read after the undecided Send's step left it undecided before its bound
-// (quietReleasedSend), and Claude Code then runs a turn of its own, so the stop is of that turn. The
-// stop names the undecided Send only on proof that it never ran: Claude Code answers the stop's
-// cancel of it true (cancel:true) and drops it from its queue, and the turn its interrupt aborts
-// ends, where the stop settles, naming both. A Send that started and was interrupted would be
-// decided by its own evidence instead.
 func TestAStopWithdrawsAReleasedSendSavedBehindAnUndecidedOne(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r, chain := quietReleasedSend(t, held, clock, "cancelscript init:self,gate:ends,result:self:0,init,cancel:true,waitinterrupt,aborted")
@@ -3069,11 +2786,6 @@ func TestAStopWithdrawsAReleasedSendSavedBehindAnUndecidedOne(t *testing.T) {
 	}
 }
 
-// A crash once the journal holds G, a claude-envoy 7.3.0 Send saved behind an undecided one: G's
-// line was refused, and so was its card twice, and 7.3.0's relay settled at its notice, so nothing
-// but the bridge's record still holds G. The next bridge hands G over once, its exact frame, with
-// the undecided Send held. The read after the undecided Send's step left it undecided before its
-// bound, and Claude Code never names it (quietReleasedSend, quietLostScript).
 func TestAReleasedSendSavedBehindAnUndecidedOneIsHandedOverOnceAfterACrash(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r, chain := quietReleasedSend(t, held, clock, quietLostScript)
@@ -3100,11 +2812,6 @@ func TestAReleasedSendSavedBehindAnUndecidedOneIsHandedOverOnceAfterACrash(t *te
 	}
 }
 
-// The card of an undecided claude-envoy 7.3.0 Send is refused plainly too, each of the times the
-// relay sends it, and its notice, whose summary is the Send's words, is answered withdrawn and never
-// handed over: the bridge still owes the Send, so handing the notice over would show Claude Code
-// the Send twice. Once evidence decides the Send it is taken, and Claude Code has read its words
-// once. The card's refusals count nothing toward the Send's give-up.
 func TestANoticeOfAnUndecidedReleasedSendIsSettledAndTheSendArrivesOnce(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r, chain := undecidedReleasedSend(t, held, clock, releasedUndecidedScript)
@@ -3133,13 +2840,6 @@ func TestANoticeOfAnUndecidedReleasedSendIsSettledAndTheSendArrivesOnce(t *testi
 	}
 }
 
-// A claude-envoy 7.3.0 card that waits on an attempt of its Send (answeredAsCard) is refused with
-// that attempt's line, whatever the refusal: superseded, not taken on evidence, undecided because a
-// read of the transcript that succeeded holds no row of it, which decides nothing while Claude Code
-// runs (answerUnechoed; the card is refused plainly, holdUndecided), or legacy_unknown because
-// which attempt was written is unknown (answeredNatively). It keeps its id as any refused line
-// does, so the relay's notice of it, which names it by that id alone, is answered withdrawn while
-// another attempt of the Send still holds, never shown to Claude Code.
 func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -3217,13 +2917,6 @@ func (c *inboxClient) withdrawnWithin(id, why string) {
 	}
 }
 
-// The current claude-envoy writes a person's Send's line under the Send's Dispatch message id,
-// never under its frame's Envoy event id, which is all an older plugin's notice names, so its
-// relay's notice of that frame names the Send's message and attempt in fields of their own after
-// the event id. Where the bridge took the Send, that notice, which tells Claude Code the message
-// was not shown and is not coming back, is answered withdrawn and never reaches Claude Code. Such
-// a notice of a Send the bridge holds nothing of, and an older plugin's notice of the taken Send,
-// which names the frame's event id alone, keep their path: each goes to Claude Code once.
 func TestAPluginsNoticeOfASendTheBridgeTookNeverReachesClaudeCode(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -3263,12 +2956,6 @@ func TestAPluginsNoticeOfASendTheBridgeTookNeverReachesClaudeCode(t *testing.T) 
 	}
 }
 
-// After a restart whose read of the restored transcript fails, the bridge keeps the Send it handed
-// over before the restart owed and decides it itself at the first read that succeeds. The plugin,
-// whose own read failed too, gives that Send's frame up, and its relay's notice names the Send's
-// message and attempt: the notice is answered withdrawn at once, and Claude Code reads the Send
-// once, from the bridge's replay, and never the notice. A build that ties a notice to a Send only
-// by its event id leaves it waiting for a read, and hands it over once reads work.
 func TestAPluginsNoticeOfARestartsOwedSendNeverReachesClaudeCode(t *testing.T) {
 	seed, line := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, nil, nil)
 	var unreadable string
@@ -3303,15 +2990,6 @@ func TestAPluginsNoticeOfARestartsOwedSendNeverReachesClaudeCode(t *testing.T) {
 	}
 }
 
-// After a restart, claude-envoy 7.3.0's card of a Send the restart left undecided, kept owed or
-// handed over once more is refused plainly, each of the three times the relay sends it, never
-// pending and never handed over; its notice is answered withdrawn. 7.3.0's chain moves on, so a
-// later Send reaches the bridge, and Claude Code once where the transcript can be read, while the
-// earlier Send stays reported held.
-// The earlier Send is decided as its evidence says: handed over once more it is taken, its exact
-// frame read once; left undecided or owed it is never handed over, and a later restart whose
-// transcript holds it decides it taken and answers the card so. None of the card's refusals counts
-// toward the Send's give-up.
 func TestAReleasedCardOfAnUndecidedOwedOrReplayedSendIsRefused(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	unreadable := func(config string) {
@@ -3426,15 +3104,6 @@ func releasedDispatch(t *testing.T, record *atomic.Pointer[string]) *httptest.Se
 	return server
 }
 
-// A claude-envoy 7.3.0 card of a Send the bridge holds no attempt of, as after a bridge that
-// withdrew the Send died before the journal's store recorded the withdrawal, is answered from
-// Dispatch's own record of that Send before it is handed over: the attempt the card's envelope
-// names. Where a stop's answer named it, or 7.3.0 posted the bridge's withdrawal because none did,
-// the card is answered withdrawn, each time it comes, and so is its notice: Claude Code reads
-// none of them. While Dispatch cannot be read the card is held, unanswered, and read again on the
-// clock; once Dispatch answers, the card is answered withdrawn, or, where nothing withdrew it,
-// handed over once. A card refused while Dispatch could not be read would be lost: the relay
-// writes its notice after the third refusal and never sends the card again.
 func TestAReleasedCardOfASendTheBridgeHoldsNoAttemptOfIsDecidedFromDispatchsRecord(t *testing.T) {
 	const (
 		body          = "say the card's Send"
@@ -3515,11 +3184,6 @@ func TestAReleasedCardOfASendTheBridgeHoldsNoAttemptOfIsDecidedFromDispatchsReco
 	}
 }
 
-// While Dispatch's record of a claude-envoy 7.3.0 card's Send cannot be read, the card stays held,
-// unanswered and unwritten, with no limit, and the record is read again at a rate that backs off
-// on the bridge's clock: 1 s after the first failure, doubling to 30 s, and 30 s from then on;
-// no read comes before its wait has passed. Once a read succeeds the card is answered as any card
-// is: here, no stop withdrew its Send, so it is handed over and taken.
 func TestACardWhoseRecordCannotBeReadIsReadAgainBackingOffTo30s(t *testing.T) {
 	const failures = 8
 	var reads atomic.Int32
@@ -3568,11 +3232,6 @@ func TestACardWhoseRecordCannotBeReadIsReadAgainBackingOffTo30s(t *testing.T) {
 	}
 }
 
-// A claude-envoy 7.3.0 card held while Dispatch's record of its Send cannot be read waits in the
-// bridge's own queue, so a stop of the turn running withdraws it as a saved line: once the card's
-// withdrawn record is durable, the card is answered withdrawn and the stop's answer names its
-// Send. The Send never reaches Claude Code: not the card, not the card offered again in that
-// process, and not the card offered after a restart, which answers it withdrawn from the journal.
 func TestAStopWithdrawsACardHeldWhileDispatchCannotBeRead(t *testing.T) {
 	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
 		return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
@@ -3614,12 +3273,6 @@ func TestAStopWithdrawsACardHeldWhileDispatchCannotBeRead(t *testing.T) {
 	}
 }
 
-// A stop that comes while a Send's handover record is being made durable (stopRecording), with a
-// claude-envoy 7.3.0 card held while Dispatch's record of its Send cannot be read, withdraws that
-// card as a saved line too: the stop is answered at its bound naming nothing, since no withdrawal
-// is durable yet; once the journal records again, the card and the Send are answered withdrawn.
-// Neither reaches Claude Code, in that process or after a restart, which answers each withdrawn
-// from the journal.
 func TestAStopWhileAHandoverIsRecordedWithdrawsAHeldCard(t *testing.T) {
 	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
 		return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
@@ -3668,14 +3321,6 @@ func TestAStopWhileAHandoverIsRecordedWithdrawsAHeldCard(t *testing.T) {
 	}
 }
 
-// A claude-envoy 7.3.0 card that Dispatch's record shows not withdrawn waits in the bridge's queue
-// behind F's step, naming its Send only in its envelope. A stop of the turn running withdraws it
-// all the same, as a saved line: once the card's withdrawn record is durable the card is answered
-// withdrawn and the stop's answer names its Send. The Send never
-// reaches Claude Code: not after the stop, not the card the relay offers twice more in that
-// process, not the relay's notice once it gives the card up, and not the card offered after a
-// restart, which answers it withdrawn from the journal. A head whose stop matches queued lines by
-// Dispatch message alone leaves the card queued, and it runs after the stop.
 func TestAStopWithdrawsACardQueuedAfterDispatchShowedItNotWithdrawn(t *testing.T) {
 	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
 	files := &journalFiles{}
@@ -3726,20 +3371,6 @@ func TestAStopWithdrawsACardQueuedAfterDispatchShowedItNotWithdrawn(t *testing.T
 	}
 }
 
-// A claude-envoy 7.3.0 card that Dispatch's record shows not withdrawn starts a turn, and a stop
-// of that turn comes while the card's own handover record is being made durable (stopRecording).
-// The stop withdraws the card as a saved line, identified by its envelope: the card is never
-// written, and once its withdrawn record, which names the card's Send, is durable, the card is
-// answered withdrawn. Where that record is durable before the stop's bound, the stop's answer names
-// the Send, which the plugin shows as a stop's withdrawal, and the bridge posts no reply of its
-// own. Where the journal holds the record past the bound, the stop is answered there naming
-// nothing, and the withdrawal is late: once the record is durable the bridge posts claude-envoy
-// 7.3.0's withdrawal reply, once, so the card never keeps Delivered. The card the relay offers twice
-// more, the relay's notice once it gives the card up, and the card offered after a restart are
-// each answered withdrawn, and Claude Code reads none of them. A head whose stop knows a Send only
-// by its line's message withdraws no card here and names nothing; one that withdraws the card late
-// without marking it late posts no reply; one that matches a withdrawal to a restored handover by
-// message alone hands the card over again after the restart.
 func TestAStopWhileACardsOwnHandoverIsRecordedWithdrawsTheCard(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the withdrawal is durable before the bound", true: "the journal holds the withdrawal past the bound"}[late], func(t *testing.T) {
@@ -3815,16 +3446,6 @@ func repliedOnce(t *testing.T, held *fakeHeld, reply heldCall) {
 	}
 }
 
-// After a restart, before any read of the transcript has succeeded, a stop of the turn running
-// does not withdraw a claude-envoy 7.3.0 card of a Send the bridge holds no attempt of, held on
-// Dispatch's read or queued once read: Claude Code may have run that Send before the restart. The
-// stop records its intent for the card, naming its Send, and the card waits for a read. A read
-// that finds the Send's row answers the card taken; one that finds none withdraws it with the
-// stop's words, late and unnamed, since the stop has answered, and posts that withdrawal to
-// Dispatch once, so the card shows the bridge's withdrawal, never Delivered. Claude Code never
-// reads the card. A head that withdraws the card at the stop tells the person to send again a Send
-// that ran; one that withdraws it at the read without marking it late posts nothing, and the card
-// reads Delivered until the bridge next starts.
 func TestAStopBeforeTheFirstGoodReadWithdrawsACardOnlyOnceAReadFindsNoRow(t *testing.T) {
 	for _, row := range []struct {
 		name        string
@@ -3890,11 +3511,6 @@ func TestAStopBeforeTheFirstGoodReadWithdrawsACardOnlyOnceAReadFindsNoRow(t *tes
 	}
 }
 
-// A rewrite drops the Sends settled for good and every response record a restart does not read,
-// and a restart after it decides each attempt it keeps as a restart on the whole journal does: the
-// owed Send with responses of its capture after its handover stays undecided, the Send whose
-// context is lost whole under the capture's witness is handed over once more, once, and no Send
-// taken and sealed, whose row the transcript holds, is handed over.
 func TestARestartAfterARewriteDecidesEachAttemptAsBefore(t *testing.T) {
 	handover := func(id, uuid, capture string) JournalRecord {
 		line, err := userLine(sendScript, nil, uuid)
@@ -3966,11 +3582,6 @@ func TestARestartAfterARewriteDecidesEachAttemptAsBefore(t *testing.T) {
 	}
 }
 
-// An agent's message an earlier bridge decided not taken, which its client then offered again
-// while input Claude Code had not decided held the queue, was saved behind that input and answered
-// undecided: its client holds it and writes no line of it again. The restart hands it over once,
-// from its saved frame. A restart that judges the attempt by its earlier handover alone leaves it
-// to an offer that never comes, and the message is lost.
 func TestARestartHandsOverAFrameSavedAfterItsNotTakenDecision(t *testing.T) {
 	line, err := userLine(sendScript, nil, agentUUID)
 	if err != nil {
@@ -3993,13 +3604,6 @@ func TestARestartHandsOverAFrameSavedAfterItsNotTakenDecision(t *testing.T) {
 	}
 }
 
-// A Send that a UserPromptSubmit hook removed from Claude Code's queue, which the restored
-// transcript records as a queue-operation removal (dropped_by_hook) naming its uuid, never ran,
-// though the output of the turn it waited behind follows its handover. With nothing that descends
-// from it, the restart decides it not taken and leaves it to its client's next offer, which goes
-// to Claude Code once. A removal that names another input, whose words may be the Send's, is no
-// evidence of the Send: the output after its handover leaves it undecided, and its next offer is
-// answered undecided and not handed over.
 func TestARestartLeavesASendAHookDroppedToItsNextOffer(t *testing.T) {
 	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
 	output := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "assistant-one"}
@@ -4044,14 +3648,6 @@ func TestARestartLeavesASendAHookDroppedToItsNextOffer(t *testing.T) {
 	}
 }
 
-// A person's Send whose client takes receipts, which a restart takes with its turn incomplete and
-// finds no row of, is answered transcript_unread with the report of that take: turn_incomplete,
-// its history lost, the tool names the output records of its turn carry after its handover, in
-// record order and once each, and whether its turn reached its own result. Where those records
-// name no tool, the report says none only where the handover's capture started before it, no
-// model response of that capture followed it and no append of its turn failed, and unknown
-// otherwise, so a turn that may have started a tool never reads as one that recorded none. A turn
-// sealed by Claude Code's exit, or one a stop targeted, did not reach its own result.
 func TestARestartReportsATakeWithItsTurnIncomplete(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	take := JournalRecord{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho}
@@ -4135,16 +3731,6 @@ func forkedRestore() string {
 		neverShownRow("system", neverShownSystem, repairParent, "2026-12-16T09:00:02.000Z")
 }
 
-// A person's Send whose client holds its line for a receipts line (an owed or an undecided mark),
-// whose take a restart keeps though the restored transcript holds no row of it, gets its
-// transcript_unread line on a receipts connection, and no frame of it goes to Claude Code again:
-// the start's repairs come before the restart's read, so no sync of that start can cover the row
-// its settled line waits for. A turn a kill cut and a turn that reached its own result, whose rows
-// the start owes to write back, both read as taken with their turn incomplete, with the tools their
-// output records name; a take by a result naming it alone that a later row of Claude Code's
-// descends from, whose row no source keeps and no repair owes, reads as a take whose row is not
-// saved; and a take the restart makes from such a later row alone, with no take in the journal,
-// carries no report, since a later row is no evidence the report names.
 func TestARestartSendsTheTranscriptUnreadLineOfATakeWhoseRowItLacks(t *testing.T) {
 	cut := takenReport{Reason: takenTurnIncomplete, Tools: []string{"Bash"}, ToolRecord: takenToolsNamed, HistoryLost: true}
 	ended := cut
@@ -4190,10 +3776,6 @@ func TestARestartSendsTheTranscriptUnreadLineOfATakeWhoseRowItLacks(t *testing.T
 	}
 }
 
-// A later start whose repair writes back the turn of a take that a restart told its client
-// transcript_unread, which that client acknowledged, settles it once: its settled line goes out
-// once the row is synced, and no line tells the client of it again, nor does the later restart
-// record the take unsynced, so its client posts no second report of the take.
 func TestALaterStartsRepairSettlesATakeARestartToldUnsyncedOnce(t *testing.T) {
 	r := lostRig(t, nil, shownTurnSeed(t, owedMarkLine, true), func(config string) { writeRestored(t, restoredTranscript(config), forkedRestore()) })
 	r.logged("the restart takes attempt " + dispatchUUID + ", with its turn incomplete")

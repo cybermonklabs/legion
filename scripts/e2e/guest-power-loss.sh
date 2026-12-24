@@ -149,9 +149,6 @@ INIT
 chmod +x "$r/init"
 
 cat >"$r/cases.sh" <<'CASES'
-# Only an fsync puts a write on the device before the cut: no periodic writeback, and the file
-# system keeps no journal of its own, so a rename reaches the device only through its directory's
-# fsync and never with another file's.
 echo 0 >/proc/sys/vm/dirty_writeback_centisecs
 echo 360000 >/proc/sys/vm/dirty_expire_centisecs
 size=$(cat /sys/block/vda/size)
@@ -163,10 +160,6 @@ $dm mknodes
 fl=/dev/mapper/flakey
 [ -b $fl ] || fl=/dev/dm-0
 load() { $dm suspend --nolockfs flakey && $dm load flakey --table "$1" && $dm resume flakey; }
-# The power loss: the device drops every write from here on, the unmount writes the page cache to
-# nowhere, and the remount reads only what reached the device before. A file system with no journal
-# of its own is checked before that remount, as a machine checks it at boot after a crash: its
-# bitmaps reach the device with no fsync, and the check's own writes would trip on stale ones.
 powerloss() {
   load "$drop" || return 1
   i=0
@@ -221,7 +214,6 @@ run_case() {
   wait $pid
   sed "s/^/GUEST: $c write: /" /evidence/$c-write.log
   powerloss || { echo "GUEST-RESULT $c FAIL: the power loss failed"; return; }
-  # A launcher restore starts in a new pod, whose disk holds nothing of the old one.
   [ $c = launcher-restore ] && rm -rf $d/config
   verdict=PASS
   LEGION_GUEST_POWER_LOSS="$c check" $check >/evidence/$c-check.log 2>&1 || verdict=FAIL

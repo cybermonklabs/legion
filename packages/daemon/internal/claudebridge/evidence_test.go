@@ -309,14 +309,6 @@ func (d InboxDelivery) withContent(content string) InboxDelivery {
 	return d
 }
 
-// The order a soak recorded on real Claude Code 2.1.310 (attempt ec5de65a): E6_SLOW_SOAK_11 is
-// written as the next step of E6_SLOW_SOAK_10's turn while a background task's completion turn is
-// due; Claude Code queues it (42), runs that turn (43-45),
-// whose result names no input and ends the bridge's step, and takes the Send only after that
-// result (46, 48-52). That result decides nothing: the Send is answered once, taken, by its echo,
-// never before. The second row has E6_SLOW_SOAK_12 arrive while the Send waits, as it did in the
-// recording: it is not written into the queue that still holds the Send, and is taken once after
-// it. The control has Claude Code take the Send before the completion turn.
 func TestAnotherTurnsResultBeforeTheTakeDecidesNothing(t *testing.T) {
 	const background = "rec:42,rec:43,rec:44,gate:first,rec:45,gate:second,rec:46,rec:48,rec:49,rec:50,rec:51,rec:52"
 	for _, row := range []struct {
@@ -372,10 +364,6 @@ func TestAnotherTurnsResultBeforeTheTakeDecidesNothing(t *testing.T) {
 	}
 }
 
-// The step ends with no echo, and the delivery is taken by its own row, by a fold
-// attachment whose source_uuid is its attempt, or by a result that names it alone with num_turns 1;
-// a fold attachment whose delivery_id alone equals its UUID, and a result naming it beside another
-// input, take nothing, and the frame is undecided at its bound.
 func TestEachKindOfTakeEvidenceAnswersTaken(t *testing.T) {
 	for _, row := range []struct {
 		name, script string
@@ -408,49 +396,18 @@ func TestEachKindOfTakeEvidenceAnswersTaken(t *testing.T) {
 	}
 }
 
-// A result that names the delivery with num_turns 0 and a prompt_check error is answered not
-// taken at once, with no read of the transcript to wait for. Claude Code never runs such a frame
-// again in the process (0 of 24 repeats), so the line left its queue for good (lastingDrops):
-// Envoy's redelivery goes to Claude Code under a row id of the bridge's own and runs once under
-// it, then N (leftForGood). A bridge that writes the redelivery again under its own uuid writes a
-// line Claude Code skips; one that holds a marked redelivery undecided leaves it unrun; one that
-// holds an older plugin's redelivery until the next start leaves N waiting.
 func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryRunsUnderARowOfItsOwn(t *testing.T) {
 	leftForGood(t, "script queued,started,init,result:self:0:pc,cancelled", droppedAtPromptCheck)
 }
 
-// A UserPromptSubmit hook drops a person's Send from Claude Code's queue, as the transcript records
-// it (queue-operation remove, dropped_by_hook), so the Send is answered not taken. Claude Code
-// never runs a frame dropped so again in the process (0 of 12 repeats), so Envoy's redelivery goes
-// as leftForGood says. A bridge that writes the redelivery again under the Send's own uuid writes a
-// line Claude Code skips; one that holds a redelivery undecided leaves it unrun.
 func TestARedeliveryOfALineAHookDroppedRunsUnderARowOfItsOwn(t *testing.T) {
 	leftForGood(t, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1", droppedByHook)
 }
 
-// A UserPromptSubmit hook that blocks a person's Send at its own turn's start leaves no removal row:
-// Claude Code writes the hook's block notice (prompt_submit_outcome blocked_by_hook, the prompt not
-// kept) and then a success result naming the Send alone with num_turns 0, and never runs the Send
-// later (0 of 18 repeats). That pair answers the Send not taken, and the line left Claude Code's
-// queue for good, so Envoy's redelivery goes as leftForGood says. A bridge that reads nothing from
-// that pair leaves the Send undecided and its line unanswered.
-//
-// Where the hook blocks every redelivery too, each is refused not taken, naming the hook's drop,
-// under a new row id each time, and the relay gives the frame up at its last failed delivery
-// (RELAY_ATTEMPTS_BEFORE_FAILED in packages/contracts/src/dispatch-api-limits.ts, which the
-// relay of packages/envoy-client/src/consumer-delivery.ts counts to): the plugin posts the Send's
-// error reply that names that drop (reportFailed in
-// packages/claude-envoy/src/envoy-channel-server.ts); the transcript holds the hook's block notice
-// of each line.
 func TestASendAHookBlocksAtItsTurnsStartIsNotTakenAndRunsUnderARowOfItsOwn(t *testing.T) {
 	leftForGood(t, "script queued,started,init:self,blocked,result:self:0,completed", droppedByHook)
 }
 
-// A success result that names a person's Send alone with num_turns 0 and comes after no hook's
-// block notice decides nothing of the Send: a turn may run no model call for another reason. Here
-// Claude Code recorded the Send's row and ended the step without its echo, so the read after the
-// step takes the Send by its row, answered taken and written once. A bridge that reads num_turns 0
-// alone as a hook's block answers it not taken.
 func TestASuccessWithNoTurnAndNoHooksBlockDecidesNothing(t *testing.T) {
 	r := cancelRig(t, &stopClock{}, nil)
 	receipts := r.rehandReceipts("receipts")
@@ -516,10 +473,6 @@ func leftForGood(t *testing.T, script, drop string) {
 	}
 }
 
-// A fold Claude Code 2.1.310 wrote to its transcript (testdata/fold-attachment.jsonl): its
-// queued_command attachment names the folded input by source_uuid, which is the attempt UUID the
-// bridge wrote, and that is a take. Its delivery_id is an id of Claude Code's own: an attachment
-// whose delivery_id alone equals a delivery's UUID takes nothing.
 func TestAFoldAttachmentTakesTheAttemptItsSourceUUIDNames(t *testing.T) {
 	recorded, err := os.ReadFile(filepath.Join("testdata", "fold-attachment.jsonl"))
 	if err != nil {
@@ -539,8 +492,6 @@ func TestAFoldAttachmentTakesTheAttemptItsSourceUUIDNames(t *testing.T) {
 	}
 }
 
-// A queue-operation row, a last-prompt row and a hook's drop line that quote a delivery's
-// text, each with that delivery's UUID where the row has one, take nothing.
 func TestNoQueueOperationLastPromptOrDropLineIsATake(t *testing.T) {
 	for _, row := range []string{
 		`{"type":"queue-operation","operation":"enqueue","commandUuid":"` + dispatchUUID + `","content":"the Send's words"}`,
@@ -557,10 +508,6 @@ func TestNoQueueOperationLastPromptOrDropLineIsATake(t *testing.T) {
 	}
 }
 
-// A frame with a final state and a later result that does not name it is undecided at once,
-// in either order, a successful read with no row of it decides nothing, and it is not written
-// again on a redelivery. An unmarked line's request stays pending; a marked one is answered
-// undecided, as each redelivery of it is.
 func TestAFinalStateAndAResultNotNamingTheFrameLeaveItUndecided(t *testing.T) {
 	for _, row := range []struct{ name, script string }{
 		{name: "the final state first", script: "queued,started,init,assistant,completed,result:other:1"},
@@ -586,9 +533,6 @@ func TestAFinalStateAndAResultNotNamingTheFrameLeaveItUndecided(t *testing.T) {
 	}
 }
 
-// An undecided frame's bounds: a final state with no result, a result with no state at all, and a
-// frame left queued after a result with no turn running, are each undecided only at unreadBound; a
-// frame started after the result waits past it.
 func TestUndecidedOnlyAtTheBound(t *testing.T) {
 	for _, row := range []struct {
 		name, script       string
@@ -619,12 +563,6 @@ func TestUndecidedOnlyAtTheBound(t *testing.T) {
 	}
 }
 
-// A frame Claude Code reported started whose result names it alone with no turn, which decides
-// nothing, and which then gets no final state at all, is decided at unreadBound from the evidence
-// the bridge holds: here none, so it is answered undecided and stays owned, written once. Claude
-// Code 2.1.310 writes a turn's result and that input's completed state back to back
-// (testdata/e6-soak-310.jsonl, rows 8 and 9), so no outside act on a real Claude Code leaves the
-// final state missing after the result; the fake does.
 func TestAResultFirstWithoutAFinalStateDecidesAtTheEvidenceBound(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
@@ -655,9 +593,6 @@ func TestAResultFirstWithoutAFinalStateDecidesAtTheEvidenceBound(t *testing.T) {
 	}
 }
 
-// A frame Claude Code still holds queued when another turn's result comes keeps its step open
-// (anotherTurnsResult), so a later delivery is not written while it waits; once its own result ends
-// that step, the later one is written and answered.
 func TestALaterDeliveryWaitsForAFrameStillInClaudeCodesQueue(t *testing.T) {
 	r := newRigWithEnv(t, readAhead, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
@@ -685,8 +620,6 @@ func (r *rig) anotherTurnsResult() {
 	r.logged("another turn's result")
 }
 
-// Late evidence decides an undecided frame: a result naming it alone answers it taken, and one
-// naming it with a prompt_check error not taken.
 func TestLateEvidenceDecidesAnUndecidedFrame(t *testing.T) {
 	for _, row := range []struct {
 		name, late string
@@ -709,10 +642,6 @@ func TestLateEvidenceDecidesAnUndecidedFrame(t *testing.T) {
 	}
 }
 
-// The counterpart of a prompt_check result, under lifecycle states: a delivery Claude Code ended
-// its step without writing or echoing, whose read after the step succeeds and finds no row, is not
-// answered not taken: a write may still be to come. It is undecided at its bound (its final state
-// came, and no result named it), owned, and its redelivery joins it and is never written again.
 func TestAReadWithoutTheRowLeavesAFrameUndecided(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
@@ -736,9 +665,6 @@ func TestAReadWithoutTheRowLeavesAFrameUndecided(t *testing.T) {
 	}
 }
 
-// Under lifecycle states, reads of the transcript that keep failing do not refuse a handed-over
-// frame at its bound: a person's Send is not answered transcript_unread and an agent's message is
-// not kept to be written again. Each is undecided at its bound, owned, and never written again.
 func TestReadsThatKeepFailingLeaveAHandedOverFrameUndecided(t *testing.T) {
 	for _, row := range []struct{ name, message string }{
 		{name: "a person's Send", message: "dispatch-pasted"},
@@ -803,12 +729,6 @@ func readsRecover(t *testing.T, path, rows string) {
 	}
 }
 
-// An agent's message whose reads failed past its bound, in an idle session, is read for again on
-// the bridge's clock, which backs off from 1 s: once the transcript can be read and holds the
-// frame's row, the clock's next read, 2 s after the read again, takes the frame from that row,
-// and no read before it does. One take, by its row; its line is answered taken, and Claude Code
-// was written the frame once. A bridge that reads an undecided frame only at its mark and its
-// step's end reads it no more once those reads fail, so the frame stays undecided.
 func TestAnUndecidedFrameWhoseReadsFailedIsTakenFromItsRowOnceReadsRecover(t *testing.T) {
 	r, clock, inbox, _, held := frozenAgentPastFailedReads(t)
 	readsRecover(t, held, nativeRow(dispatchUUID))
@@ -832,11 +752,6 @@ func TestAnUndecidedFrameWhoseReadsFailedIsTakenFromItsRowOnceReadsRecover(t *te
 	}
 }
 
-// The same frame, where the transcript the reads recover holds no row of it: the clock's next read
-// succeeds and decides nothing, since Claude Code may still write the row, and so does each read
-// after it, each wait twice the one before, up to unreadBound. The frame stays undecided and
-// owned: its line unanswered, its undecided mark standing, a redelivery of it joined to it
-// unwritten, and Claude Code written it once.
 func TestAnUndecidedFrameARecoveredReadFindsNoRowOfStaysUndecidedAndOwned(t *testing.T) {
 	r, clock, inbox, line, held := frozenAgentPastFailedReads(t)
 	readsRecover(t, held, "")
@@ -866,10 +781,6 @@ func TestAnUndecidedFrameARecoveredReadFindsNoRowOfStaysUndecidedAndOwned(t *tes
 	}
 }
 
-// Under lifecycle states, a Stop is no evidence about the frame whose step it ended. With
-// no row, echo, fold or naming result, the frame is neither answered not taken nor withdrawn: it
-// is undecided at its bound, owned, and a later delivery is written once Claude Code's final state
-// of it came.
 func TestAStoppedFrameWithNoEvidenceIsUndecidedNotWithdrawn(t *testing.T) {
 	clock := &stopClock{}
 	r := startRig(t, readAhead, clock, "-p", "--session-id", sessionID)
@@ -900,12 +811,6 @@ func TestAStoppedFrameWithNoEvidenceIsUndecidedNotWithdrawn(t *testing.T) {
 	}
 }
 
-// A fold a UserPromptSubmit hook dropped reports started then completed, with no echo and no
-// result naming it, and its transcript records the removal with reason dropped_by_hook and its
-// UUID: positive evidence that Claude Code did not take it, read as not taken without waiting for
-// a bound. A fold Claude Code absorbed into the running turn is removed too (absorbed_mid_turn), and
-// was taken; any other reason, none, or another input's removal decides nothing. An unmarked line
-// whose frame stays undecided is owed its answer, so it stays pending.
 func TestAHookDroppedFoldIsNotTakenOnlyForItsCommandUUID(t *testing.T) {
 	for _, row := range []struct {
 		name, steps string
@@ -946,12 +851,6 @@ func TestAHookDroppedFoldIsNotTakenOnlyForItsCommandUUID(t *testing.T) {
 	}
 }
 
-// A Send's own line of claude-envoy 7.3.0 to 10.0.6 the bridge refused while it was undecided, or
-// a frame of it a restart handed over once more, is the bridge's own to deliver: that client sends
-// no other line of it. Where evidence decides Claude Code did not take it, the bridge queues it to
-// hand over once more, each such non-take counting toward its give-up, and gives it up at the
-// third. A line its client still waits on, which Claude Code showed no lasting drop of, is
-// answered not taken, and nothing else is queued.
 func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
 	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{}, claimed: map[string]struct{}{}}
 	withTestJournal(t, b)
@@ -980,12 +879,6 @@ func TestAnOwnedSendClaudeCodeDidNotTakeIsHandedOverOnceMore(t *testing.T) {
 	}
 }
 
-// The line of claude-envoy 7.3.0 to 10.0.6 of a person's Send that Claude Code dropped for good
-// while the line waits for its answer is queued to go to Claude Code once more with that answer
-// still owed, and a copy of the line its client sent meanwhile waits for the same offer: the drop
-// answers neither, and the take of the new offer answers both taken. A bridge that answers the
-// line not taken at the drop has its client send the Send again as a card, which runs as an Envoy
-// card rather than as the person's own turn.
 func TestAnOlderSendsLineDroppedWhileItWaitsIsAnsweredByItsNextOffer(t *testing.T) {
 	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{}, claimed: map[string]struct{}{}}
 	withTestJournal(t, b)
@@ -1058,17 +951,6 @@ func writtenInOrder(t *testing.T, r *rig, uuids ...string) {
 	}
 }
 
-// A frame Claude Code reports nothing of after its hand-over, as a Claude Code stopped right then
-// does, is undecided unreadBound after that hand-over, not before: its marked line is answered
-// undecided. The person's Send G that came a second after the hand-over is then reported held
-// behind_undecided on its own attempt, within unreadBound of its own wait's start, the session's
-// count reads the frame and G, and G's marked line is answered undecided. That bound is also the
-// frame's pass bound, so later frames go past it then: G goes to Claude Code as the next step, and
-// the Send H that comes once the frame is undecided waits only for that step, never behind the
-// frame, and is never held behind_undecided. The frame stays owned and undecided, never handed over
-// again, and its person is told that whether it arrived cannot be told. Once Claude Code goes on,
-// the frame's echo, or its row where a read finds that first, takes it, the bridge has written the
-// frame and the two Sends once each, in order, and each take sends one settled line.
 func TestAFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1124,16 +1006,6 @@ func TestAFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 	writtenInOrder(t, r, dispatchUUID, gUUID, hUUID)
 }
 
-// claude-envoy 7.3.0 writes a connection's lines one at a time, each once the one before it is
-// answered. While its line of a Send F waits on a frame Claude Code reports nothing of after its
-// hand-over, the Sends G and H it accepted a second and two seconds after that hand-over wait
-// inside 7.3.0, where only the bridge's answer to F lets them out. Claude Code, of unknown version
-// and reporting no lifecycle state, ends F's step without echoing or writing it, so the read after
-// that step leaves F undecided, before its bound, and F's line is refused plainly (quietScript): G
-// and then H reach the bridge, each waits behind F, not for the next step, and each is saved and
-// reported held behind_undecided within unreadBound of 7.3.0 accepting it. Once Claude Code goes
-// on, F's echo, or its row where a read finds that first, takes it, and the bridge writes G and
-// then H once each, from the frames it saved.
 func TestA730SendBehindAFrameWithNoStateReachesTheBridge(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := quietRig(t, clock, func(cfg *Config) { cfg.Held = held })
@@ -1194,9 +1066,6 @@ func TestA730SendBehindAFrameWithNoStateReachesTheBridge(t *testing.T) {
 	}
 }
 
-// A frame Claude Code reports started is a running turn: it has no bound, however long it runs,
-// and a Send that comes meanwhile waits for the next step, not behind undecided input. Once the
-// frame's echo and result come, it is taken and the Send is written once, after it.
 func TestAStartedFrameIsARunningTurnWithNoBound(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1222,13 +1091,6 @@ func TestAStartedFrameIsARunningTurnWithNoBound(t *testing.T) {
 	writtenInOrder(t, r, dispatchUUID, gLine["uuid"].(string))
 }
 
-// A frame reported queued and nothing more waits for evidence, not on agent work, and its bound
-// starts when that queued-only wait starts, not at its hand-over: with no turn running, at its
-// queued state, so it is undecided unreadBound after that state; behind a turn Claude Code runs by
-// itself (an init while the frame is unstarted), at that turn's result; and behind a slash
-// command's block, such as a person's /compact, at the block's closing state. It is not undecided
-// while that turn or block runs, however long, and is undecided unreadBound after its end. Its
-// late echo, or its row where a read finds that first, still takes it.
 func TestAQueuedFramesBoundStartsWhenItsQueuedOnlyWaitStarts(t *testing.T) {
 	t.Run("no turn running", func(t *testing.T) {
 		clock := &advanceClock{}
@@ -1289,12 +1151,6 @@ func TestAQueuedFramesBoundStartsWhenItsQueuedOnlyWaitStarts(t *testing.T) {
 	})
 }
 
-// A session's first frame, handed over before this Claude Code has reported any lifecycle state,
-// has the bound any frame with no state has: Claude Code reporting nothing of it, it is undecided
-// unreadBound after its hand-over, not before. A person's Send behind it is reported held
-// behind_undecided within unreadBound of its own wait's start, and once Claude Code goes on, the
-// frame's echo, or its row where a read finds that first, takes it once and the Send is written
-// once, after it.
 func TestAFirstFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := startRigWith(t, readAhead, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
@@ -1336,17 +1192,6 @@ func TestAFirstFrameWithNoStateIsUndecidedAtItsHandOverBound(t *testing.T) {
 	writtenInOrder(t, r, dispatchUUID, gUUID)
 }
 
-// A Claude Code that reports no lifecycle state of any input still has each frame's bound from its
-// hand-over. A frame it echoes within the bound is taken once and never marked undecided. A frame
-// it neither echoes nor starts is undecided at the bound, while its step is still open, and the
-// read that mark starts finds no row of it. That bound is also its pass bound: its step ends there,
-// later frames go past it, and its person is told that whether it arrived cannot be told
-// (transcript_unread). Once Claude Code goes on and ends the turn it then runs as its own, the next
-// read of the transcript takes the frame where its row is: one take record and one settled line, no
-// other answer, and Claude Code is written the frame once. Where no row is, that read decides
-// nothing: absence does not retry an undecided frame, so it is not answered not taken, and its
-// redelivery joins it unwritten; a later Send goes past it, as any frame does once the bound has
-// passed, and runs.
 func TestAFrameOfAClaudeCodeWithNoLifecycleStatesHasItsHandOverBound(t *testing.T) {
 	start := func(t *testing.T, clock Clock) *rig {
 		t.Helper()
@@ -1432,13 +1277,6 @@ func TestAFrameOfAClaudeCodeWithNoLifecycleStatesHasItsHandOverBound(t *testing.
 	}
 }
 
-// A Claude Code whose version is unknown (its --version printed none) and that reports no lifecycle
-// state of any input runs a turn of its own and never echoes or names the frame of the open step.
-// At the frame's hand-over bound the frame is undecided and its step ends with it, so the turn
-// ends (endUndecidedStep). A listed version, which writes lifecycle rows, keeps the step open past
-// the frame's becoming undecided, waiting for the frame's own result or final row, only until the
-// frame's pass bound, unreadBound from its hand-over, which is that same bound here: the pass ends
-// the step then (passUndecided), so neither turn stays open past the frame's bound.
 func TestAnUnknownClaudeCodeEndsAStepItNeverStartedAtTheFramesBound(t *testing.T) {
 	for _, row := range []struct {
 		name, version, endedBy string
@@ -1464,22 +1302,6 @@ func TestAnUnknownClaudeCodeEndsAStepItNeverStartedAtTheFramesBound(t *testing.T
 	}
 }
 
-// Claude Code 2.1.310 and 2.1.311 skip a user line whose UUID they already read in the process and
-// answer it with its echo alone: no command_lifecycle row, no turn and no transcript row. Each echo
-// of a line they ran came after its started row. So where Claude Code writes lifecycle rows, an
-// echo with no started row since the frame's hand-over takes nothing: the frame stays untaken and
-// is undecided at its hand-over bound (expireFrame). That holds from the start where the version
-// probe names a release that writes them, and from the first lifecycle row Claude Code reports
-// where the probe named none. An echo after its started row takes the frame, an undecided one
-// among them, and an echo alone still takes it from a release that writes no lifecycle rows and
-// reports none. Where an echo takes the frame, it is the only evidence of the frame the bridge acts
-// on when it comes, so it has taken the frame by the time the bridge reads the line after it: after
-// its started row, the frame's row is lost (echo:lost) and its result held back, and the line is an
-// agent's, which waits for no sync of a row; below the first release that writes lifecycle rows,
-// nothing has the transcript read for the row while the step is open (seekRow). A bridge that takes
-// every echo answers the first row's frame taken, and one that follows the version probe alone
-// answers the second row's so; one whose echo takes nothing takes none of the last three rows'
-// frames, and one whose echo passes over undecided frames does not take the frozen one.
 func TestAnEchoTakesAFrameOnlyAfterItsStartedRowWhereClaudeCodeWritesLifecycleRows(t *testing.T) {
 	for _, row := range []struct {
 		name, script        string
@@ -1551,13 +1373,6 @@ func TestAnEchoTakesAFrameOnlyAfterItsStartedRowWhereClaudeCodeWritesLifecycleRo
 	}
 }
 
-// A Send's line that comes back to the queue after Claude Code ran its frame is never written to
-// that Claude Code again: Claude Code skips a line under the uuid of a write it ran and answers it
-// with its echo alone (a frame that ran to its result and was written again got the echo and
-// nothing else). Nothing shows the first line left Claude Code's queue unrun, so the delivery is
-// held undecided, and an echo of its uuid with no started row since records no take: the first
-// write's echo after its started row stays the frame's one take. A bridge that writes the line
-// again writes a line Claude Code skips; one that takes every echo records a second take.
 func TestALineOfAFrameClaudeCodeRanIsHeldNotWrittenToItAgain(t *testing.T) {
 	b, journal := identityWriter(t)
 	settle := func() {
@@ -1622,17 +1437,6 @@ func linesUnder(b *bridge, uuid string) int {
 	return n
 }
 
-// A stop that ends a step without the echo of a person's Send it does not withdraw, where nothing
-// shows the line the bridge wrote left Claude Code's queue unrun, leaves that Send undecided and
-// owned, answered undecided, and the queue behind it waits, within the Send's pass bound: nothing
-// shows the line left Claude Code's queue, so it may still run in that process, and nothing new is
-// written for it while it stays undecided and owned, with its truthful hold. The queue goes past
-// it at that bound, as TestASendBehindAnInputUndecidedForItsPassBoundGoesPastIt shows. A
-// redelivery of the Send that comes all the same is held undecided and answered so too: no row id
-// of the bridge's own is announced, and a Send N behind it is not written. A bridge that answers the
-// Send not taken has Envoy deliver it again; one that writes the redelivery again writes a line
-// Claude Code skips; one that hands it over under a new row id announces one, and may have the
-// Send run twice.
 func TestARedeliveryOfASendAStopEndedUnechoedIsHeldUndecided(t *testing.T) {
 	b, _ := identityWriter(t)
 	settle := func() {
@@ -1678,15 +1482,6 @@ func TestARedeliveryOfASendAStopEndedUnechoedIsHeldUndecided(t *testing.T) {
 	}
 }
 
-// A line of claude-envoy 7.3.0 to 10.0.6 of a person's Send whose line the bridge refused while its
-// frame was undecided is the bridge's own to deliver (owned), and where evidence decides Claude
-// Code did not take it the bridge queues it to hand over once more (offerAgain). Claude Code skips
-// the uuid of a line it read, nothing shows that line left its queue unrun, and that client knows
-// no row id of the bridge's own: the Send is held undecided, nothing more of it is written, and a
-// Send G behind it is not written either while the Send's pass bound runs (passUndecided; its end
-// is TestAnOlderSendBehindAnInputUndecidedForItsPassBoundGoesPastIt's). A bridge that hands it over
-// once more writes a line Claude Code skips; one that holds it as a line that left the queue makes
-// no frame for its evidence to decide.
 func TestAnOwnedLineClaudeCodeDidNotTakeIsHeldNotWrittenAgain(t *testing.T) {
 	b, _ := identityWriter(t)
 	settle := func() {
@@ -1716,13 +1511,6 @@ func TestAnOwnedLineClaudeCodeDidNotTakeIsHeldNotWrittenAgain(t *testing.T) {
 	}
 }
 
-// A claude-envoy 7.3.0 card of a person's Send that comes again while the line the bridge wrote of
-// it may still run, since nothing showed that line leave Claude Code's queue, is held undecided as
-// that client's own line of a Send is: refused plainly at once, since that client writes none of
-// its later deliveries while one waits, kept by the bridge (owned), and reported held under the
-// message its envelope names (legacyCardMessage), so the person's card reads held, not delivered.
-// A copy the relay brings while it is held is refused plainly too. A bridge that reads no message
-// off the card reports no hold of it and leaves its request, and that client, waiting.
 func TestAnOlderCardHeldWhileItsLineMayRunIsReportedUnderItsMessage(t *testing.T) {
 	b, _ := identityWriter(t)
 	held := &fakeHeld{}
@@ -1765,17 +1553,6 @@ func TestAnOlderCardHeldWhileItsLineMayRunIsReportedUnderItsMessage(t *testing.T
 	}
 }
 
-// A stop pressed while a frame Claude Code reports nothing of is undecided takes out the Send G
-// saved behind that frame: G's withdrawal joins the batch the stop makes durable before its cancel
-// and interrupt. The frame is one a Claude Code of unknown version ended its step on without
-// echoing or writing it, which the read after that step left undecided before its bound, and the
-// stop is of the turn Claude Code then runs of its own (quietScript). The quiet Claude Code answers
-// neither, so no result comes by the stop's bound, and the stop did not take: it is answered
-// not_taken, naming nothing, gives G back, and G's receipts line is never refused. The frame stays
-// owned and undecided, and is taken by its echo, or its row where a read finds that first, once
-// Claude Code goes on, its take sending its settled line; G, its line saved, is handed over after
-// it, once. A bridge that keeps the withdrawal answers the stop stopped naming G, refuses G's
-// receipts line, and never hands G over.
 func TestAStopWhileAFrameWithNoStateIsUndecidedGivesBackTheSendSavedBehindIt(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := quietRig(t, clock, func(cfg *Config) { cfg.Held = held })
@@ -1903,13 +1680,6 @@ func settledOnce(receipts *inboxClient, attempts ...JournalAttempt) {
 	receipts.noAnswer()
 }
 
-// The current claude-envoy, which marks its lines take_receipts, writes the next line of its one
-// connection only once the one before it is answered. A line it wrote behind a frame Claude Code
-// reports nothing of is answered undecided once its exact frame and undecided mark are durable
-// (heldBehindFrozen), so each Send behind it reaches the bridge and is shown waiting within
-// unreadBound. Once Claude Code goes on, the frame's echo, or its row where a read finds that
-// first, takes it, the bridge hands G, A and H over once each, in order, from the frames it saved,
-// and each take sends one settled line.
 func TestAMarkedLineBehindAFrameWithNoStateIsAnsweredUndecidedAndHandedOverOnce(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	c := heldBehindFrozen(t, held, clock, nil)
@@ -1927,17 +1697,6 @@ func TestAMarkedLineBehindAFrameWithNoStateIsAnsweredUndecidedAndHandedOverOnce(
 	writtenInOrder(t, c.r, dispatchUUID, gUUID, agentUUID, hUUID)
 }
 
-// A stop of the frame's turn withdraws the person's Sends G and H, held behind it and answered
-// undecided, as it withdraws any person's Send it captured queued: its answer names both, and
-// neither reaches Claude Code. The journal holds their saved frames, so their withdrawn records
-// join the batch the stop makes durable before its cancel and interrupt. The
-// withdrawals stay provisional until the stop's result, which may yet give them back, so the
-// receipts connection gets no refused line while the frozen Claude Code holds the turn; once the
-// turn's result comes, it gets one refused line of each, its first refusal, with the withdrawal's
-// reason, since their client holds each until a settled or refused line: claude-envoy ends a hold
-// on such a line (legion-inbox.ts, receiptLine), and its next offer of the Send is answered
-// withdrawn. The agent's message A is no Send a stop withdraws, and is handed over once the turn
-// ends. Acknowledged, no line is sent again, by this bridge or the next.
 func TestAStopEndsTheHoldOfMarkedSendsHeldBehindAFrameWithNoState(t *testing.T) {
 	held, clock, files := &fakeHeld{}, &advanceClock{}, &journalFiles{}
 	c := chainBehindFrozen(t, held, clock, files)
@@ -2007,11 +1766,6 @@ func TestAStopEndsTheHoldOfMarkedSendsHeldBehindAFrameWithNoState(t *testing.T) 
 	}
 }
 
-// A restart of the bridge while G, A and H are held behind the frame: the journal holds each one's
-// exact frame and undecided mark, so the next bridge hands each over once, in order, though no
-// client writes its line again, and each take sends one settled line. The frame stays owned and
-// undecided, never handed over: the capture of a Claude Code of unknown version is not known to see
-// every model call, so nothing could bar its replay (coverage.go).
 func TestARestartHandsMarkedLinesHeldBehindAFrameWithNoStateOverOnce(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	c := heldBehindFrozen(t, held, clock, nil)
@@ -2074,16 +1828,6 @@ func untoldLine(t *testing.T, r *rig, receipts *inboxClient, id, uuid string) {
 	}
 }
 
-// A person's Send F that Claude Code reports nothing of is undecided unreadBound after its
-// hand-over, and the person's Send G behind it waits, reported behind_undecided. G waits so only
-// until F's pass bound, unreadBound from F's hand-over, which is that same time, since a frame
-// Claude Code may never decide would otherwise hold the session until its next start: then F's open
-// step ends, G goes to Claude Code once, from its saved frame, and runs; its hold is reported
-// awaiting_take, which ends its behind_undecided line, and its take clears it and sends its settled
-// line. F stays owned and undecided and its hold as the undecided input is never cleared; the
-// receipts connection gets its transcript_unread line, with which claude-envoy posts the
-// cannot-tell reply, and no settled or refused line of it; and a later line of F is answered
-// undecided and never written. A bridge that holds G until the next start never writes it.
 func TestASendBehindAnInputUndecidedForItsPassBoundGoesPastIt(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -2118,15 +1862,6 @@ func TestASendBehindAnInputUndecidedForItsPassBoundGoesPastIt(t *testing.T) {
 	writtenInOrder(t, r, dispatchUUID, c.gUUID)
 }
 
-// After F, undecided, let G go past it at its pass bound and G's turn reached a model through the
-// capture, the bridge is killed and the session restarts. The journal holds F's unsynced record,
-// which owes its client the transcript_unread line, and no take of F: the restart leaves F
-// undecided, barred from a replay by G's model response after F's hand-over, and never hands it
-// over, also when its client offers F's line again, which is answered undecided; F's
-// transcript_unread line, which its client had not acknowledged, comes again on the new receipts
-// connection, with no settled or refused line of F, and F's hold as the undecided input is
-// reported again, never cleared. A bridge whose G waits behind F until the next start never runs G,
-// so no model response bars F's replay.
 func TestARestartNeverHandsOverASendThatWentUndecidedPastItsPassBound(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -2181,20 +1916,6 @@ func TestARestartNeverHandsOverASendThatWentUndecidedPastItsPassBound(t *testing
 	}
 }
 
-// claude-envoy 7.3.0's Send F, which a Claude Code of unknown version reporting no lifecycle state
-// ends its step on without echoing or writing it, is undecided once the read after that step finds
-// no row of it, before its bound, and its line refused plainly; Claude Code then runs a turn of its
-// own until "thaw". The 7.3.0 Send G that client then writes is saved behind F, refused plainly, and
-// reported held behind_undecided under its message. G waits so until F's pass bound, unreadBound
-// from F's hand-over, and no longer: then G goes to Claude Code once, from its saved frame,
-// reported awaiting_take, and runs once Claude Code goes on, its take clearing its
-// hold. F keeps its undecided_input hold, the line that tells its person whether it arrived cannot
-// be told, since that client posts no cannot-tell reply. Neither F's line, which that client offers
-// again, nor Claude Code's later prompt_check drop of F hands F over again: its person may have
-// sent it again. That drop gives F up at once instead: its count is journaled as the third, and the
-// bridge posts the drop's give-up reply once, which settles the attempt and ends its hold at
-// Dispatch. A bridge that holds G until the next start never writes it; one that offers F again at
-// its drop runs F after G; one that only counts the drop leaves F held with no word.
 func TestAnOlderSendBehindAnInputUndecidedForItsPassBoundGoesPastIt(t *testing.T) {
 	held, clock := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}, &advanceClock{}
 	r := quietRig(t, clock, func(cfg *Config) { cfg.Held = held })
@@ -2245,18 +1966,6 @@ func TestAnOlderSendBehindAnInputUndecidedForItsPassBoundGoesPastIt(t *testing.T
 	}
 }
 
-// An agent's message whose reads failed until its bound, and that a read then finds no row of, is
-// held undecided as a frame offered again with no sign that it left Claude Code's queue: the
-// person's Send N its client writes then waits behind it, answered undecided and reported
-// behind_undecided. N waits so for unreadBound from the message's becoming undecided, and no
-// longer: then N goes to Claude Code once and is taken by the read after its step, which sends its
-// settled line. The agent's message stays owed: never written again, its line, offered again, left
-// pending. The message's bounds run as in
-// TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItUntilItsRowDecidesIt, but the clock is
-// raised no further than they need, so the pass bound its being held undecided starts ends only
-// once the test raises the clock past it. While N waits, the bridge's clock starts one read for
-// the held message, which finds no row, and the clock's next read falls past the pass bound
-// (rereadOwed). A bridge that holds N until the next start never writes it.
 func TestASendBehindAnAgentsMessageOfferedAgainWithNoSignGoesPastItAtItsPassBound(t *testing.T) {
 	clock, held := &stopClock{}, &fakeHeld{}
 	r := startRigWith(t, noLifecycle, clock, func(cfg *Config) { cfg.Held = held }, "-p", "--session-id", sessionID)
@@ -2321,14 +2030,6 @@ func (c *stopClock) time() time.Duration {
 	return c.now
 }
 
-// Evidence that decides F within its pass bound decides it as it would with no bound: its echo
-// takes it, or a prompt_check result naming it refuses it, each with its receipts line, and G goes
-// to Claude Code and runs once F is decided. F is a frame a Claude Code of unknown version ended its
-// step on without echoing or writing it, which the read after that step left undecided before its
-// bound, so the person's Send G its client then writes waits behind F, reported behind_undecided
-// and answered undecided; Claude Code then runs a turn of its own until "thaw" (quietScript). The
-// bound that then passes does nothing: no transcript_unread line of F follows. A bridge whose bound
-// outlives F's decision tells F's client that whether F arrived cannot be told after it was decided.
 func TestEvidenceWithinAnUndecidedInputsPassBoundDecidesItAsWithNoBound(t *testing.T) {
 	for _, row := range []struct {
 		name, script, kind string
@@ -2373,13 +2074,6 @@ func TestEvidenceWithinAnUndecidedInputsPassBoundDecidesItAsWithNoBound(t *testi
 	}
 }
 
-// A stop pressed while F is undecided, within its pass bound, takes out the Send G saved behind F,
-// and gives it back where it does not take, as Claude Code, which reports nothing of F, gives no
-// result by the stop's bound: G waits behind F again, and goes past F at F's pass bound, once, and
-// runs. F is a frame a Claude Code of unknown version ended its step on without echoing or writing
-// it, which the read after that step left undecided before its bound, and the stop is of the turn
-// Claude Code then runs of its own (quietLostScript). A bridge that holds G until the next start
-// leaves the session's queue held after the stop.
 func TestASendAStopGaveBackGoesPastAnUndecidedInputAtItsPassBound(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := quietRig(t, clock, func(cfg *Config) { cfg.Held = held })

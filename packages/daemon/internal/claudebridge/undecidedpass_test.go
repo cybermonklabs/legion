@@ -48,8 +48,6 @@ func quietFrame(t *testing.T, r *rig, w, c *inboxClient, id, uuid, script string
 	return w.turnState("watch", true)
 }
 
-// F, a person's Send Claude Code reports nothing of, is undecided at its evidence bound from its
-// hand-over, and G, which waited behind F's open step, goes past F then, at that same time.
 func TestASendBehindAFrameUndecidedAtItsBoundGoesPastItThen(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -62,10 +60,6 @@ func TestASendBehindAFrameUndecidedAtItsBoundGoesPastItThen(t *testing.T) {
 	fNeverWrittenAgain(t, r, c.f, marked("f", dispatchUUID, silentScript), "f", dispatchUUID, c.gUUID)
 }
 
-// F, which a Claude Code of unknown version reporting no lifecycle state ended its step without
-// writing or echoing, is undecided before its evidence bound, once the read after that step finds
-// no row of it. G behind it goes past F at F's evidence bound from its hand-over, not unreadBound
-// after that read.
 func TestASendBehindAFrameAReadLeftUndecidedEarlyGoesPastItAtItsBound(t *testing.T) {
 	const readAt = 10 * time.Second
 	clock := &advanceClock{}
@@ -92,11 +86,6 @@ func TestASendBehindAFrameAReadLeftUndecidedEarlyGoesPastItAtItsBound(t *testing
 	fNeverWrittenAgain(t, r, f, fLine, "f", dispatchUUID, otherUUID)
 }
 
-// F, an agent's message whose reads failed past its bound, is offered again, and a read then finds
-// no row of it: with no sign that its line left the queue of this Claude Code of unknown version,
-// which reports no lifecycle state, the offer is held undecided, never written. G behind it goes
-// past F unreadBound after that offer, not at once from F's first hand-over, long passed, nor
-// later.
 func TestASendBehindAFrameOfferedAgainWithNoSignGoesPastItAtItsBoundFromThatOffer(t *testing.T) {
 	clock := &stopClock{}
 	r := startRigWith(t, noLifecycle, clock, unknownVersion(t), "-p", "--session-id", sessionID)

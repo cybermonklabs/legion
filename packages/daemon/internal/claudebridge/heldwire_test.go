@@ -239,15 +239,6 @@ func TestAnUnrecordedTakeHoldsThePersonsSendUntilTheTakeIsDurable(t *testing.T) 
 	}
 }
 
-// The held state: a person's Send waiting behind a frame Claude Code may still hold queued is
-// reported held, behind_undecided, until its own take is durable: one that arrives behind it, and
-// one queued for the next step before that frame was left undecided. Its marked line is answered
-// undecided while it waits, and its take sends its settled line. The Send that arrives behind it
-// waits behind a frame that a Claude Code of unknown version reporting no lifecycle state ended its
-// step on without echoing or writing it, which the read after that step left undecided before its
-// bound (quietFirstScript): a frame left undecided at its bound passes it then, and holds nothing
-// that arrives later. For the Send queued before, another turn's result leaves the frame's step
-// open, and the frame stays queued with no turn running until its bound leaves it undecided.
 func TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake(t *testing.T) {
 	for _, row := range []struct {
 		name, script string
@@ -297,10 +288,6 @@ func TestAPersonsSendBehindAnUndecidedFrameIsHeldUntilItsTake(t *testing.T) {
 	}
 }
 
-// After a restart's decisions the bridge clears the held state of each person's Send its journal
-// holds a take of, and of each the restart itself decides taken once that decision is durable,
-// and sends the session's count, so a hold an earlier bridge left is not shown for good. The
-// reporter is closed once Run returns.
 func TestARestartClearsHeldStatesAndRunClosesTheReporter(t *testing.T) {
 	line, attempt := guardedSend(t, "send", "dispatch-send", 3, sendScript)
 	uuid, legacy := line["uuid"].(string), line["legacy_uuid"].(string)
@@ -346,11 +333,6 @@ func TestARestartClearsHeldStatesAndRunClosesTheReporter(t *testing.T) {
 	}
 }
 
-// After a restart's decisions the bridge reports again, held, each person's Send an earlier bridge
-// handed over that the journal still leaves unsettled, and the session's count with it, so the
-// count shows every Send whose hold Dispatch still shows: record_unsaved for a frame handed over
-// once more until its take is durable, undecided_input for one the restart leaves undecided or
-// owed, which is itself the input Claude Code has not decided.
 func TestARestartReportsEachUnsettledSendHeld(t *testing.T) {
 	start := []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}
 	unreadable := func(config string) {
@@ -406,10 +388,6 @@ func heldBehindFirst(t *testing.T, held *fakeHeld, script string) (*rig, *inboxC
 	return r, send, attempt
 }
 
-// A final non-take retires the bridge's local hold: an answer, or the refused line of a marked line
-// answered undecided while it was held. Only Dispatch's settlement clears the attempt: clearing it
-// here could make a receipt-less plugin's card falsely say Delivered. The one answer that keeps
-// the local hold is transcript_unread to an attempt holding the undecided input.
 func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 	retired := func(r *rig, held *fakeHeld, report heldCall) {
 		r.t.Helper()
@@ -518,10 +496,6 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 	}
 }
 
-// Once the frame a Send waited behind is taken, durably, nothing holds the queue: the Send waits
-// only behind that frame's running turn in the bridge's own queue. It is re-reported
-// awaiting_take, which replaces its stale behind_undecided and leaves the session's count, and
-// its attempt is not cleared. Until that take it keeps behind_undecided.
 func TestASendBehindAnUndecidedFrameIsReReportedAwaitingTakeAtThatFramesTake(t *testing.T) {
 	held := &fakeHeld{}
 	r, _, attempt := heldBehindFirst(t, held, sendScript)
@@ -542,13 +516,6 @@ func TestASendBehindAnUndecidedFrameIsReReportedAwaitingTakeAtThatFramesTake(t *
 	}
 }
 
-// A stop that does not take a person's Send retires the Send's local hold without clearing its
-// attempt where it withdraws the Send from the queue, or where the step it ended left the Send
-// unechoed and Claude Code dropped its line unrun (gone): Dispatch clears the attempt once it
-// stores the outcome. Where that line left no such sign, Claude Code may still run it, so the Send
-// stays undecided and owned, held as the undecided input, its attempt not cleared, and its answer
-// owed to later evidence. The line carries no take_receipts mark, so its withdrawal waits for its
-// durable record, and its undecided mark answers nothing.
 func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
 	a := HeldAttempt{MessageID: "dispatch-send", Attempt: 6}
 	retired := []heldCall{
@@ -618,8 +585,6 @@ func TestAStopRetiresTheLocalHoldWithoutClearingTheAttempt(t *testing.T) {
 	}
 }
 
-// A journal holding refused records of a receipt-less line never clears that attempt on restart:
-// only durable positive take evidence can clear it.
 func TestARestartRefusedRecordNeverClearsAttempt(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -806,12 +771,6 @@ func TestARestartCountsUnresolvedAgentFramesWithoutAttemptReports(t *testing.T) 
 	}
 }
 
-// A marked person's Send the bridge cannot record before its handover, while the journal or its
-// store refuses, is refused frame_unrecorded and not kept, and its own attempt, the exact one its
-// line names, is reported held record_unsaved at the refusal, beside the session's count: a count
-// alone leaves the attempt's card saying only that it waits for the session. The plugin offers the
-// Send again; once the journal records, the offer is handed over, and the attempt's hold is cleared
-// only once its take is durable.
 func TestAPersonsSendRefusedUnrecordedIsHeldOnItsOwnAttemptUntilItsTake(t *testing.T) {
 	held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
 	files.holdSyncs(t)
@@ -857,19 +816,6 @@ func TestAPersonsSendRefusedUnrecordedIsHeldOnItsOwnAttemptUntilItsTake(t *testi
 	}
 }
 
-// While the journal cannot record, each marked agent frame the bridge keeps, and a marked person's
-// Send it refuses frame_unrecorded, is held record_unsaved, the Send on its own attempt. Once the
-// journal records again, each is held as its frame waits, before any of them is taken: with no
-// frame holding the queue, each kept frame and the refused Send's attempt wait for their own
-// takes, awaiting_take, outside the session's count, which reads 0; with a frame Claude Code may
-// still hold keeping the queue, the kept frames wait behind it, behind_undecided, the count reads
-// them and that frame, and the refused Send's attempt waits for its take as before. That frame is
-// one a Claude Code of unknown version reporting no lifecycle state ended its step on without
-// echoing or writing it, which the read after that step left undecided before its bound
-// (quietFirstScript), and the journal records again well within that bound. Each frame is handed
-// over once, and the Send, offered again, once after them, its take clearing its attempt's hold. A
-// bridge that keeps each hold record_unsaved until its frame's take has the session's line say the
-// record cannot be saved long after the journal records.
 func TestTheJournalsRecoveryHoldsEachUnsavedFrameAsItWaits(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -961,12 +907,6 @@ func TestTheJournalsRecoveryHoldsEachUnsavedFrameAsItWaits(t *testing.T) {
 	}
 }
 
-// A marked person's Send refused frame_unrecorded while the journal could not record holds its own
-// attempt record_unsaved. Once the journal records again (journaled), that attempt is held
-// awaiting_take, out of the session's count, and so is a kept agent frame: the Send's client offers
-// it again, and only that offer's durable take ends the hold (unhold); the take of the agent frame
-// leaves it held. A bridge that keeps it record_unsaved has the session's line say the record
-// cannot be saved until that take.
 func TestARefusedSendsHoldAwaitsItsTakeOnceTheJournalRecordsAgain(t *testing.T) {
 	held := &fakeHeld{}
 	b := &bridge{cfg: Config{Held: held}, log: log.New(io.Discard, "", 0)}
@@ -993,9 +933,6 @@ func TestARefusedSendsHoldAwaitsItsTakeOnceTheJournalRecordsAgain(t *testing.T) 
 	}
 }
 
-// Once Claude Code has ended, the session's held count stays 0: no process of the session holds a
-// Send any more. A hold reported after it, as of a take whose record failed while the bridge
-// waited for the shim, still reaches its attempt, and the count says nothing of it.
 func TestTheSessionsCountStays0OnceClaudeCodeHasEnded(t *testing.T) {
 	held := &fakeHeld{}
 	b := &bridge{cfg: Config{Held: held}, log: log.New(io.Discard, "", 0)}
@@ -1043,16 +980,6 @@ func (s *exitStore) Append(ctx context.Context, data []byte) error {
 	return s.journalStore.Append(ctx, data)
 }
 
-// The bridge sets the session's held count to 0 once Claude Code has ended, beside its inbox's
-// removal and before it closes its journal. It closes its journal before it stops the capture,
-// whose stop waits for each request's journal append. So a store append that hangs as the bridge
-// exits keeps neither the count of 0 from Dispatch nor the bridge from ending. In the first row
-// the store ends the call once its context ends, as the journal's Close ends it. In the second
-// the store ignores that end, and the row releases it only once the count of 0 has reached
-// Dispatch, which a count sent after the journal's Close would never do. The bridge runs on a
-// stopClock raised, as it is told to stop, to just under its stop bound, Grace + drainTimeout +
-// inboxFlushTimeout + flushTimeout: every bound of its exit can pass but that whole one, and a
-// wait of the bridge's on that bound would end only past it.
 func TestAStoreAppendHungAtExitKeepsNeitherTheCountOf0NorTheExit(t *testing.T) {
 	for _, row := range []struct {
 		name         string
@@ -1100,12 +1027,6 @@ func TestAStoreAppendHungAtExitKeepsNeitherTheCountOf0NorTheExit(t *testing.T) {
 	}
 }
 
-// Told to stop, the bridge waits for the session's held count of 0 to reach Dispatch only until
-// its stop bound, Grace + drainTimeout + inboxFlushTimeout + flushTimeout, counted from the stop,
-// has passed on its clock, so a Dispatch that takes the count and never answers keeps the bridge
-// no longer than the shim's kill leaves it, however late Claude Code ended. The bridge runs on a
-// stopClock: once the bridge has taken its stop's bound, the row lets Grace pass, then all of the
-// bound but its end, and the bridge still waits for the count; at the bound's end it returns.
 func TestADispatchThatNeverAnswersTheCountOf0HoldsTheExitOnlyUntilTheStopBound(t *testing.T) {
 	var hang atomic.Bool
 	dispatch, requests := heldDispatch(t, func(w http.ResponseWriter, r *http.Request) {
@@ -1165,13 +1086,6 @@ func counted(calls []heldCall) bool {
 	return slices.ContainsFunc(calls, func(c heldCall) bool { return c.method == "Session" && c.count > 0 })
 }
 
-// A person's Send whose client takes no receipts, as every claude-envoy from 7.3.0 to 10.0.6
-// writes it, is held awaiting_take from its handover on: such a client accepts the Send at
-// Dispatch before it writes the line and posts no written receipt, so only the hold keeps the Send
-// from reading delivered. The hold reaches the reporter before the line reaches Claude Code,
-// outside the session's count, stays while the take's record waits for its sync, and ends once
-// that record is durable and a sync covers the Send's row. A marked Send's client holds it itself:
-// it gets no report before its take.
 func TestAnUnmarkedSendIsHeldFromItsHandoverUntilItsDurableTake(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -1237,10 +1151,6 @@ func TestAnUnmarkedSendIsHeldFromItsHandoverUntilItsDurableTake(t *testing.T) {
 	}
 }
 
-// A person's Send whose client takes no receipts that arrives while another Send's turn runs waits
-// in the bridge's queue for that turn, and is held awaiting_take for its whole wait, before it
-// reaches Claude Code and outside the session's count, so the session shows only its running turn.
-// Nothing clears that hold while it waits: only its own durable take does.
 func TestAnUnmarkedSendQueuedBehindARunningTurnIsHeldForItsWholeWait(t *testing.T) {
 	held := &fakeHeld{}
 	r := heldRig(t, held, &journalFiles{}, nil, nil, nil)
@@ -1272,10 +1182,6 @@ func TestAnUnmarkedSendQueuedBehindARunningTurnIsHeldForItsWholeWait(t *testing.
 	}
 }
 
-// The durable take of a person's Send whose client takes no receipts ends its hold only once a sync
-// covers the Send's row: that client posts no written receipt, so a take whose row Claude Code has
-// not written yet keeps the waiting line rather than delivered. The bridge reads the transcript
-// again on its clock while the row is missing, and the read that finds it ends the hold once synced.
 func TestAnUnmarkedSendsTakeKeepsItsHoldUntilASyncCoversItsRow(t *testing.T) {
 	held, clock := &fakeHeld{}, &stopClock{}
 	r := heldRig(t, held, &journalFiles{}, clock, nil, nil)
@@ -1309,11 +1215,6 @@ func TestAnUnmarkedSendsTakeKeepsItsHoldUntilASyncCoversItsRow(t *testing.T) {
 	}
 }
 
-// A restart keeps the hold of a person's Send whose client takes no receipts, whose take an earlier
-// bridge recorded before a sync covered the Send's row, until a sync covers that row, as the live
-// path does: that client posts no written receipt, so a clear at the restart would show the Send
-// delivered while its row may still be lost. The restart reports no clear while the row's sync is
-// held, and clears the hold once the sync goes on.
 func TestARestartKeepsAnUnmarkedTakesHoldUntilASyncCoversItsRow(t *testing.T) {
 	const message = "dispatch-send"
 	uuid := heldTag(message)
@@ -1345,11 +1246,6 @@ func TestARestartKeepsAnUnmarkedTakesHoldUntilASyncCoversItsRow(t *testing.T) {
 	r.reported(held, cleared)
 }
 
-// A held line of a person's Send whose client takes no receipts, waiting in the bridge's queue,
-// that another attempt of its message supersedes is never written, so its hold ends there. Here a
-// read of the transcript, which the take of the turn ahead of it starts, finds the row of another
-// attempt of the message. The Send's next line, an exact line of a client that takes no receipts,
-// is then held in its place, and keeps its hold until its own take.
 func TestASupersededUnmarkedLineEndsItsHoldAndTheSendsNextLineKeepsItsOwn(t *testing.T) {
 	const message = "dispatch-send"
 	held := &fakeHeld{}
@@ -1438,14 +1334,6 @@ func (c *advanceClock) waiting(at time.Duration) bool {
 	return slices.ContainsFunc(c.timers, func(t advanceTimer) bool { return t.at == at })
 }
 
-// A frame F Claude Code reports nothing of after its hand-over, as a Claude Code stopped right then
-// does, gets no take answer, and the current claude-envoy writes each later line on its connection
-// once the one before it is written, not answered: G, sent a second after F's hand-over, and H, four
-// seconds after it, reach the bridge at once. Each is reported held behind_undecided 20 s after its
-// own wait starts, G at 21 s and H at 24 s, well before F's 30 s bound, and the session's count reads
-// each. G keeps that hold until it goes to Claude Code past F at F's bound, and H, behind G, which
-// Claude Code reports nothing of either, keeps its own until it goes past G at G's: each is then
-// re-reported awaiting_take, and its own evidence governs it. F, then G, then H are written once each.
 func TestSendsBehindAFrozenFrameAreHeldTwentySecondsIntoTheirWaitUntilEachGoes(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1491,11 +1379,6 @@ func TestSendsBehindAFrozenFrameAreHeldTwentySecondsIntoTheirWaitUntilEachGoes(t
 	writtenInOrder(t, r, dispatchUUID, gUUID, hUUID)
 }
 
-// Behind three frames Claude Code reports nothing of, each handed over in turn as the one before it
-// goes past at its 30 s bound, the fourth Send S is reported held behind_undecided 20 s after its own
-// wait starts, within 30 s of it, and keeps that hold, never re-reported, until it goes to Claude
-// Code past the third frame at that frame's bound, 90 s after the first's hand-over: it is then
-// re-reported awaiting_take.
 func TestTheFourthSendBehindThreeFrozenFramesKeepsItsHeldLineUntilItGoes(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1540,10 +1423,6 @@ func TestTheFourthSendBehindThreeFrozenFramesKeepsItsHeldLineUntilItGoes(t *test
 	writtenInOrder(t, r, append(ahead, sUUID)...)
 }
 
-// A Send queued behind a frame Claude Code takes within 20 s, by its echo after its started state
-// or by its row, waits behind that frame's running turn, however long the turn runs, and is never
-// reported held behind_undecided, nor counted in the session's holds: the frame had its take before
-// the Send's 20 s. Once the turn ends, the Send goes to Claude Code and is taken, after the frame.
 func TestASendBehindAFrameTakenWithinTwentySecondsShowsNoHeldLine(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1571,11 +1450,6 @@ func TestASendBehindAFrameTakenWithinTwentySecondsShowsNoHeldLine(t *testing.T) 
 	writtenInOrder(t, r, dispatchUUID, gLine["uuid"].(string))
 }
 
-// A Send whose client held it in its own queue before writing its line, as behind a card whose
-// cut body the client reads whole for 10 s first, gives the start of its person's wait on the line
-// (wait_start). Behind a frame Claude Code reports nothing of, the bridge counts its 20 s from that
-// start, not from the line's arrival, so the Send is reported held behind_undecided within 30 s
-// of being sent, though it reached the bridge 10 s late.
 func TestASendWhoseLineCameLateIsHeldTwentySecondsFromItsWaitStart(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1598,14 +1472,6 @@ func TestASendWhoseLineCameLateIsHeldTwentySecondsFromItsWaitStart(t *testing.T)
 
 const runningScript = "script queued,started,init,echo,gate:run,assistant,result:self:1,completed"
 
-// A Send G waits behind a running turn and behind the frame queued after that turn. G's own 20 s
-// end 3 s after that frame's hand-over, while Claude Code has not started it yet, as Claude Code
-// starts each frame it runs in turn some seconds after its hand-over. G is not reported held
-// behind_undecided nor counted in the session's holds: its wait behind a message whose arrival is
-// not known began only at that hand-over, and Claude Code started the frame 5 s into it. From then
-// on G waits behind that frame's running turn, behind which nothing is held, however long the turn
-// runs: it is still not reported 20 s past the hand-over. Then the frame, and after it G, are taken
-// in turn.
 func TestASendWhoseTwentySecondsEndWhileTheNextFrameWaitsToStartShowsNoHeldLine(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1645,11 +1511,6 @@ func TestASendWhoseTwentySecondsEndWhileTheNextFrameWaitsToStartShowsNoHeldLine(
 	writtenInOrder(t, r, dispatchUUID, otherUUID, gLine["uuid"].(string))
 }
 
-// A Send G reaches its own 20 s behind a running turn. The frame queued after that turn is then
-// handed over, and Claude Code reports nothing of it, as a Claude Code stopped right then does. G
-// is reported held behind_undecided 20 s after that hand-over, not before, which is within 30 s of
-// the wait the held line explains, and the session's count reads it. G keeps that hold until it
-// goes to Claude Code past the frame at the frame's bound, and is then re-reported awaiting_take.
 func TestASendBehindAFrameThatNeverStartsIsHeldTwentySecondsAfterItsHandOver(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1684,12 +1545,6 @@ func TestASendBehindAFrameThatNeverStartsIsHeldTwentySecondsAfterItsHandOver(t *
 	writtenInOrder(t, r, dispatchUUID, otherUUID, gUUID)
 }
 
-// A person's slash command that its client runs by another way than an inbox line waits in the
-// client's own queue behind three lines Claude Code reports nothing of, and the client announces it
-// on a connection of its own (a waiting line). The bridge reports it held behind_undecided 20 s
-// after its wait starts, within 30 s, and counts it in the session's holds beside the two Sends
-// queued behind the first line. Once its client starts it, or withdraws it, the client closes that
-// connection, and the hold ends at once, while the Sends keep theirs.
 func TestAnAnnouncedCommandBehindFrozenLinesIsHeldUntilItsAnnouncementEnds(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1739,13 +1594,6 @@ func waitingLine(line map[string]any, waitStart time.Duration) map[string]any {
 	}
 }
 
-// A person's Send its client keeps unresolved, since that client cannot yet tell whether Claude
-// Code has it, is announced on a connection of its own with the reason undecided_input. With
-// nothing queued ahead of it, the bridge reports it held undecided_input under its attempt at once,
-// with no 20 s wait, and counts it in the session's holds; the hold ends when the client ends the
-// announcement, as it does once it has accepted the Send or posted its cannot-tell reply, and the
-// bridge writes nothing of it. The control, the same waiting line with no reason, announces a frame
-// that waits behind others, which nothing ahead of it holds, so it is held by nothing.
 func TestASendAnnouncedUndecidedIsHeldUntilItsAnnouncementEnds(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -1797,14 +1645,6 @@ func TestASendAnnouncedUndecidedIsHeldUntilItsAnnouncementEnds(t *testing.T) {
 	}
 }
 
-// A person's Send its client keeps in its own queue behind a slash command, which waits there behind
-// a line Claude Code reports nothing of, is announced on a connection of its own as the command is,
-// under the id and row ids its line will carry. The bridge reports both held behind_undecided 20 s
-// after their wait starts, and counts both. Once the command starts, its client ends the command's
-// announcement and writes the Send's line, and ends the Send's announcement only after that: the
-// command's hold ends, and the Send keeps the hold its announcement made, counted once, while its
-// line waits queued behind the frozen line. It then goes as a queued line goes: it is re-reported
-// awaiting_take as it goes to Claude Code past that line at its bound.
 func TestASendAnnouncedBehindAWaitingCommandKeepsItsHoldOnceItsLineComes(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -1894,16 +1734,6 @@ func (g *syncGate) release() {
 	}
 }
 
-// A person's marked Send queued, or announced while its client keeps it in its own queue and then
-// queued once its line comes, behind a frame Claude Code reports nothing of, is held
-// behind_undecided at 20 s and counted. An announced Send's line comes while its announcement is
-// still open, since its client ends a line's announcement only at the bridge's first answer to
-// that line, and the bridge keeps one hold of the attempt: the session's count reads the Send
-// once, never twice. Once the frame ahead is taken the Send is re-reported awaiting_take, which
-// leaves the count. Claude Code then takes the Send before any sync covers its row, so its take is
-// answered take_unrecorded: its hold stays awaiting_take, with no none written between its take
-// and that hold, until its settled line clears it once a sync covers the row. Nothing holds it
-// again while an announcement is still open, nor once that ends.
 func TestASendHeldThenTakenBeforeItsRowsSyncGoesStraightToAwaitingTake(t *testing.T) {
 	for _, announced := range []bool{false, true} {
 		t.Run(map[bool]string{false: "queued", true: "announced"}[announced], func(t *testing.T) {

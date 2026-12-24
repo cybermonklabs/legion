@@ -65,12 +65,6 @@ func plainRefusal(answer wireLine, id string) bool {
 	return answer == (wireLine{ID: id, Error: answer.Error}) && answer.Error != ""
 }
 
-// A person's Send whose line is marked handoff_record goes to Claude Code only once its client
-// acknowledges the bridge's handoff line of it, which the client sends once Dispatch holds the
-// record: until then nothing is written, and a receipts connection opened during the wait gets the
-// line too. A Send queued behind it waits with it, and is asked for its own record only once it is
-// next. A line of a client that records no handoff goes on unasked. A bridge that hands a marked
-// line over unasked lets a gone session's Send read "Not delivered" though Claude Code took it.
 func TestASendMarkedHandoffRecordGoesToClaudeCodeOnlyOnceItsHandoffIsRecorded(t *testing.T) {
 	files := &journalFiles{}
 	r := journalRig(t, files, nil, readAhead, nil, "-p", "--resume", sessionID)
@@ -99,12 +93,6 @@ func TestASendMarkedHandoffRecordGoesToClaudeCodeOnlyOnceItsHandoffIsRecorded(t 
 	writtenInOrder(t, r, dispatchUUID, otherUUID, settledUUID)
 }
 
-// A Send marked handoff_record that its client wrote behind a frame Claude Code reports nothing of
-// is saved behind that undecided input with its mark: the held record the next bridge hands the
-// frame over from (restoreHeld) carries handoff_record beside take_receipts. The frame is one a
-// Claude Code of unknown version ended its step on without echoing or writing it, which the read
-// after that step left undecided before its bound (quietScript). A record without the mark would
-// let that bridge write the Send without asking for its handoff record.
 func TestASendMarkedHandoffRecordSavedBehindUndecidedInputKeepsItsMark(t *testing.T) {
 	r := quietRig(t, &advanceClock{}, func(cfg *Config) { cfg.Held = &fakeHeld{} })
 	w := r.idleWatch()
@@ -118,12 +106,6 @@ func TestASendMarkedHandoffRecordSavedBehindUndecidedInputKeepsItsMark(t *testin
 	}
 }
 
-// The restart hands a Send an earlier bridge saved behind undecided input over from its held
-// record, and where that record carries handoff_record it asks for the Send's handoff record first,
-// as the earlier bridge would have: the receipts connection gets the handoff line, nothing is
-// written until a client acknowledges it, and the saved frame is written once after the ack. A
-// restart that drops the mark writes the Send unasked, so a gone session's Send reads as never
-// handed over though Claude Code took it.
 func TestARestartAsksForTheHandoffRecordOfASavedSendBeforeItHandsItOver(t *testing.T) {
 	line, err := userLine(sendScript, nil, dispatchUUID)
 	if err != nil {
@@ -147,11 +129,6 @@ func TestARestartAsksForTheHandoffRecordOfASavedSendBeforeItHandsItOver(t *testi
 	}
 }
 
-// A Send marked handoff_record whose client reports that Dispatch refused its handoff record for
-// good, with the ack of handoff_refused in place of the handoff line's, never goes to Claude Code:
-// its line is answered with a plain refusal, and the Send queued behind it is asked for its own
-// record and goes on. A bridge that reads that ack as the handoff line's has Claude Code run a Send
-// its person is told was given up.
 func TestASendWhoseHandoffRecordDispatchRefusesIsRefusedAndTheQueueGoesOn(t *testing.T) {
 	r := journalRig(t, &journalFiles{}, nil, readAhead, nil, "-p", "--resume", sessionID)
 	receipts := r.handoffReceipts("receipts")
@@ -177,12 +154,6 @@ func TestASendWhoseHandoffRecordDispatchRefusesIsRefusedAndTheQueueGoesOn(t *tes
 	writtenInOrder(t, r, otherUUID)
 }
 
-// A Send an earlier bridge saved behind undecided input and answered undecided, whose handoff
-// record Dispatch refuses once the restart asks for it, is refused on the receipts connection,
-// where its client holds it, and the journal keeps that refusal: the next restart sends the refused
-// line again until its client acknowledges it, never hands the saved frame over or asks for its
-// handoff record again, and the Send that comes next goes to Claude Code. A refusal the journal
-// does not keep has the next restart hand the saved frame over again.
 func TestARefusedHandoffRecordOfASavedSendHoldsAcrossARestart(t *testing.T) {
 	line, err := userLine(sendScript, nil, dispatchUUID)
 	if err != nil {
@@ -217,12 +188,6 @@ func TestARefusedHandoffRecordOfASavedSendHoldsAcrossARestart(t *testing.T) {
 
 const siblingUUID = "33333333-3333-4333-8333-333333333334"
 
-// An ack of handoff_refused retires only the attempt whose handoff record the bridge asked for,
-// and only in its exact form: one that names another attempt of the Send's message under the same
-// delivery id, one that names a Send queued behind it, one that carries a refusal number and one
-// with no attempt retire nothing, and Claude Code reads nothing of the Send while it waits for its
-// record; the exact ack then refuses it, and the Send behind it goes on. A bridge that retires any
-// attempt of the message gives up a Send whose own record Dispatch may yet take.
 func TestAHandoffRefusedAckOfAnotherAttemptOrNotInItsFormRetiresNothing(t *testing.T) {
 	r := journalRig(t, &journalFiles{}, nil, readAhead, nil, "-p", "--resume", sessionID)
 	receipts := r.handoffReceipts("receipts")
@@ -255,15 +220,6 @@ func TestAHandoffRefusedAckOfAnotherAttemptOrNotInItsFormRetiresNothing(t *testi
 	}
 }
 
-// A person's Send marked handoff_record and rehand_uuid whose line Claude Code dropped for good at
-// a prompt_check result comes again from its client: the bridge announces a row id of its own for
-// it and, once the client acknowledges that row, asks for the Send's handoff record again, which
-// Dispatch now refuses for good. The Send is refused and never written again, and nothing of it
-// holds the queue: the person's Send G that then waits behind the next frame's running turn, past
-// 20 s, is never reported held behind_undecided, and goes to Claude Code once that turn ends. A
-// bridge that keeps the refused Send's row announcement reads it as a frame Claude Code may never
-// take, and reports each later Send that waits 20 s behind a running turn held behind an earlier
-// message whose arrival is not known.
 func TestASendHandedOverAgainWhoseHandoffRecordDispatchRefusesHoldsNoLaterSend(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r := lifecycleShown(t, held, clock)
@@ -315,14 +271,6 @@ func TestASendHandedOverAgainWhoseHandoffRecordDispatchRefusesHoldsNoLaterSend(t
 	writtenInOrder(t, r, dispatchUUID, otherUUID, gLine["uuid"].(string))
 }
 
-// A Send marked handoff_record whose handoff record Dispatch refuses for good while the bridge
-// saves its frame behind input Claude Code has not decided, before that held record is durable,
-// gets one answer on its line: the plain refusal, at once, and no undecided answer once the save
-// lands, since the line has left the queue. The journal keeps the refusal beside the saved frame,
-// so no later bridge hands that frame over (restoreHeld), and owes the refused line it carries.
-// A client holds nothing of a line it got a plain refusal of, so it acknowledges that refused line
-// with nothing more (receiptLine in packages/claude-envoy/src/legion-inbox.ts). A bridge that
-// records no refusal there leaves the saved frame for the next bridge to hand over.
 func TestARefusedHandoffRecordOfALineBeingSavedAnswersItOnceAndKeepsTheRefusal(t *testing.T) {
 	b, j := identityWriter(t)
 	attempt := JournalAttempt{ID: "send", UUID: dispatchUUID}

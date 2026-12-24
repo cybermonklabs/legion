@@ -206,15 +206,6 @@ var (
 	startedOnInterrupt = repairInterrupt + " " + dispatchUUID + " interrupt"
 )
 
-// A stopped take, repaired at the next start: Claude Code took a frame
-// and a stop targeted it, a crash lost its rows with no model response, output or failed write of
-// its turn after its handover, and the journal's recovery record names the row its row followed.
-// Before Claude Code starts, the start writes the frame's row, its exact message after that row,
-// and the interrupt row a stop leaves after it, each labelled as Legion's, so Claude Code starts on
-// the turn stopped; the journal holds the repair once a read of the file holds both rows; and the
-// restart takes the frame on its row and hands nothing over again. A person's Send is answered
-// taken once a sync covers that row. An agent's message alike, where the head handed it over
-// again.
 func TestAStartWritesTheStoppedTurnOfATakenFrameWhoseRowsWereLost(t *testing.T) {
 	for _, person := range []bool{true, false} {
 		t.Run(map[bool]string{true: "a person's Send", false: "an agent's message"}[person], func(t *testing.T) {
@@ -253,10 +244,6 @@ func TestAStartWritesTheStoppedTurnOfATakenFrameWhoseRowsWereLost(t *testing.T) 
 	}
 }
 
-// A crash during the repair leaves the next start to finish it, writing each row once: after the
-// frame's row, the interrupt row alone; after a fragment of the frame's row with no newline, the
-// whole stopped turn on lines of their own; after both rows, the repair's record alone. A repair
-// the journal holds is written no more.
 func TestARepairACrashCutShortIsFinishedAtTheNextStartWritingEachRowOnce(t *testing.T) {
 	_, line := repairSeed(t, true)
 	message := frameMessage(t, line)
@@ -308,12 +295,6 @@ func TestARepairACrashCutShortIsFinishedAtTheNextStartWritingEachRowOnce(t *test
 	}
 }
 
-// The start writes no stopped turn where nothing proves where its rows go or that they are lost:
-// a row after the one its row followed, which the stopped turn would hide from a resume; no row it
-// followed; a row of its turn that survives; or a subagent row written since its handover. Nor
-// where the frame is no stopped take: a model response of its capture after its handover, or
-// output of its turn. Each frame is taken with its turn incomplete, and none is handed over again,
-// an agent's message whose rows' parent the journal does not hold among them.
 func TestAStartWritesNoStoppedTurnWithoutItsEvidence(t *testing.T) {
 	_, line := repairSeed(t, true)
 	native := claudeUserRow(dispatchUUID, repairParent, frameMessage(t, line))
@@ -375,10 +356,6 @@ func TestAStartWritesNoStoppedTurnWithoutItsEvidence(t *testing.T) {
 	}
 }
 
-// No repair writes under a live Claude Code: while the Claude Code the frame was handed to still
-// runs, the start writes no stopped turn and says why. Once it ends, the restart decides the frame,
-// taken with its turn incomplete and not handed over again, and still writes nothing while this
-// start's own Claude Code runs.
 func TestAStartWritesNoStoppedTurnWhileTheClaudeCodeThatTookItLives(t *testing.T) {
 	old := exec.Command("sleep", "300")
 	if err := old.Start(); err != nil {
@@ -429,10 +406,6 @@ func TestAStartWritesNoStoppedTurnWhileTheClaudeCodeThatTookItLives(t *testing.T
 	}
 }
 
-// The record's write at the take, and the repair from it: Claude Code takes a person's Send while
-// a stop of its turn is pending, so the bridge records the parent its transcript row names. A crash
-// loses the turn's rows, and the next start writes the stopped turn after that parent before
-// Claude Code starts; the start after that writes nothing again.
 func TestAFrameTakenDuringAStopIsRepairedFromTheRecordOfItsTake(t *testing.T) {
 	restored := claudeRow(repairParent, "")
 	r := restartRig(t, &journalFiles{}, nil, readAhead, nil, func(config string) {
@@ -502,8 +475,6 @@ func TestAFrameTakenDuringAStopIsRepairedFromTheRecordOfItsTake(t *testing.T) {
 	}
 }
 
-// The recovery record stays through every rewrite of the journal until a read finds, and a sync
-// covers, the frame's row, the one a repair wrote among them, and the repair's record with it.
 func TestTheRecoveryRecordStaysThroughARewriteUntilItsRowIsSynced(t *testing.T) {
 	t.Parallel()
 	j, err := OpenJournal(context.Background(), JournalOptions{Path: filepath.Join(t.TempDir(), "journal.jsonl")})
@@ -542,8 +513,6 @@ func TestTheRecoveryRecordStaysThroughARewriteUntilItsRowIsSynced(t *testing.T) 
 	}
 }
 
-// A recovery record names the frame's row and the parent it followed, and a repair's record both
-// rows it wrote; the journal refuses either without them.
 func TestTheJournalRefusesARecoveryRecordWithoutItsRows(t *testing.T) {
 	t.Parallel()
 	j, err := OpenJournal(context.Background(), JournalOptions{Path: filepath.Join(t.TempDir(), "journal.jsonl")})
@@ -652,17 +621,6 @@ func kindCount(records []JournalRecord, kind JournalKind) int {
 	return n
 }
 
-// A start's repair writes its rows, and the store leaves the repair's own record unanswered: it
-// answers an error, having kept the record or not (ErrJournalUnconfirmed: the record is in the
-// file), or it never answers and the bridge is killed waiting. The store stays down for the rest of
-// that start, so the record is confirmed nowhere but the file. The record the repair writes from,
-// the lost rows Claude Code showed or the stopped turn's recovery record, stays in the store. The
-// next start repeats the repair from what survives: in a fresh workspace, the store's journal with
-// the transcript the repair left, which the launcher's save held, or with the transcript from before
-// the repair, which a save before it held; or in the same workspace. Claude Code starts on each row
-// of the repaired turn once, the start writes the rows again only where the transcript lacks them,
-// the store then holds the repair's record, and the restart takes the Send on its row and hands
-// nothing over again.
 func TestARepairWhoseRecordTheStoreLeavesUnansweredIsRepeatedAtTheNextStartWritingEachRowOnce(t *testing.T) {
 	_, line := repairSeed(t, true)
 	restored := claudeRow(repairParent, "")
