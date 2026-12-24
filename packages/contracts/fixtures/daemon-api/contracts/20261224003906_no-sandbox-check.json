@@ -96,6 +96,12 @@
         "issues.*.podReleaseRecords.observations.*.observedAt",
         "issues.*.podReleaseRecords.observations.*.operation",
         "issues.*.podReleaseRecords.observations.*.podUid",
+        "projectRelease.result.sandboxes.*.asked",
+        "projectRelease.result.sandboxes.*.asked.*",
+        "projectRelease.result.sandboxes.*.asked.*.answeredAt",
+        "projectRelease.result.sandboxes.*.asked.*.bound",
+        "projectRelease.result.sandboxes.*.asked.*.role",
+        "projectRelease.result.sandboxes.*.asked.*.token",
         "projectRelease.result.sandboxes.*.commits",
         "projectRelease.result.sandboxes.*.refusal",
         "projectRelease.result.sandboxes.*.workingCopyChanged"

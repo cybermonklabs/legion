@@ -23,7 +23,7 @@ var ErrProjectReleaseRunsNoPod = errors.New(ProjectReleaseRunsNoPod)
 const projectReleaseNoPod = "PROJECT_RELEASE_NO_POD"
 
 const ProjectReleaseRunsNoWorkflow = "this daemon cannot release its project: it runs no workflow (legion.yaml names no dispatch_url), " +
-	"so it has no outbox to ask a pod's roles to push their work through and no boot step that starts the claims a release stops; nothing changed"
+	"so it has no boot step that starts the claims a release stops; nothing changed"
 
 var ErrProjectReleaseRunsNoWorkflow = errors.New(ProjectReleaseRunsNoWorkflow)
 
@@ -32,8 +32,6 @@ const projectReleaseNoWorkflow = "PROJECT_RELEASE_NO_WORKFLOW"
 type ProjectRelease interface {
 	Start(ctx context.Context, bound time.Duration, dryRun bool) (view ProjectReleaseResponse, started bool, err error)
 	Read(ctx context.Context) (ProjectReleaseResponse, bool, error)
-	AskRound() string
-	Answer(ctx context.Context, token claim.Token, session string, generation uint64, head string) error
 }
 
 type ProjectReleaseRequest struct {
@@ -76,7 +74,6 @@ type ReleasedSandbox struct {
 	Outcome    ReleaseOutcome             `json:"outcome"`
 	Reason     string                     `json:"reason,omitempty"`
 	OtherImage bool                       `json:"otherImage,omitempty"`
-	Asked      []ReleasedAsk              `json:"asked,omitempty"`
 }
 
 func (s ReleasedSandbox) Deleted() bool { return s.Outcome == ReleaseDeleted }
@@ -104,13 +101,6 @@ func legacyReleaseOutcome(outcome ReleaseOutcome) bool {
 	default:
 		return false
 	}
-}
-
-type ReleasedAsk struct {
-	Token      claim.Token `json:"token"`
-	Role       claim.Role  `json:"role"`
-	AnsweredAt *time.Time  `json:"answeredAt,omitempty"`
-	Bound      bool        `json:"bound,omitempty"`
 }
 
 type ReleasedClaimEnd string

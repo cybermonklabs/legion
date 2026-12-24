@@ -27,28 +27,14 @@
         "name": "legion-legion-legion-209",
         "kind": "issue",
         "issue": "LEGION-209",
-        "outcome": "deleted",
-        "asked": [
-          {
-            "token": "legion-legion-legion-209-implementer",
-            "role": "implementer",
-            "answeredAt": "2026-11-15T09:04:00Z"
-          }
-        ]
+        "outcome": "deleted"
       },
       {
         "name": "legion-legion-legion-210",
         "kind": "issue",
         "issue": "LEGION-210",
         "outcome": "deleted",
-        "otherImage": true,
-        "asked": [
-          {
-            "token": "legion-legion-legion-210-tester",
-            "role": "tester",
-            "bound": true
-          }
-        ]
+        "otherImage": true
       },
       {
         "name": "legion-legion-legion-211",
@@ -61,7 +47,7 @@
         "kind": "issue",
         "issue": "LEGION-212",
         "outcome": "left",
-        "reason": "the ask to its running roles could not be written"
+        "reason": "its delete failed: the API server answered 503"
       }
     ],
     "claims": [

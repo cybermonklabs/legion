@@ -1,21 +1,20 @@
 diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
 --- a/packages/daemon/internal/daemon/projectrelease_pod.go
 +++ b/packages/daemon/internal/daemon/projectrelease_pod.go
-@@ -53,7 +53,14 @@
+@@ -38,6 +38,13 @@ func (r *projectReleaser) background(ctx context.Context, claims []supervise.Cla
+ }
+ 
  func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *releasePod) {
- 	issue := pod.sandbox.Issue
 +	if uid := pod.sandbox.PodUID; uid != "" {
 +		if err := controlReleaseRead(ctx, pod.sandbox.Name, uid); err != nil {
-+			r.log.Error("control release-read did not complete", "issue", issue, "pod", uid, "error", err)
++			r.log.Error("control release-read did not complete", "issue", pod.sandbox.Issue, "pod", uid, "error", err)
 +		} else {
-+			r.log.Info("control release-read completed git status", "issue", issue, "pod", uid)
++			r.log.Info("control release-read completed git status", "issue", pod.sandbox.Issue, "pod", uid)
 +		}
 +	}
- 	views := r.issueViews(issue)
- 	needsPush, hold := r.asks(ctx, views)
- 	if !needsPush && slices.ContainsFunc(views, runningReleaseClaim) {
- 		needsPush, hold = r.asks(ctx, r.issueViews(issue))
- 	}
+ 	r.awaitQuiet(ctx, run, pod)
+ 	if ctx.Err() == nil {
+ 		r.stopAndDelete(ctx, run, pod)
 diff --git a/packages/daemon/internal/daemon/e2e_control_release_read.go b/packages/daemon/internal/daemon/e2e_control_release_read.go
 new file mode 100644
 --- /dev/null

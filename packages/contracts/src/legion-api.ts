@@ -880,13 +880,6 @@ const legionConsumerLag = z.object({
   unavailable: nonEmptyString.optional(),
 });
 
-const legionReleasedAsk = z.object({
-  token: nonEmptyString.optional(),
-  role: stepRole.optional(),
-  answeredAt: timestamp.optional(),
-  bound: z.boolean().optional(),
-});
-
 export const LEGION_RELEASE_OUTCOMES = ["waiting", "deleted", "left"] as const;
 
 export const LEGION_PROJECT_RELEASE_ENDERS = ["boot"] as const;
@@ -939,7 +932,6 @@ const legionReleasedSandbox = z.preprocess(
     outcome: z.enum(LEGION_RELEASE_OUTCOMES).optional(),
     reason: nonEmptyString.optional(),
     otherImage: z.boolean().optional(),
-    asked: z.array(legionReleasedAsk).optional(),
   })
 );
 

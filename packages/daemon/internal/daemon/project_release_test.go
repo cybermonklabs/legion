@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -13,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -34,9 +33,6 @@ func TestProjectReleaseRefusesARuntimeThatRunsNoPod(t *testing.T) {
 	}
 	if mark.held() {
 		t.Fatal("the refused release set the mark")
-	}
-	if round := r.AskRound(); round != "" {
-		t.Fatalf("the refused release asks under %q, want no round", round)
 	}
 }
 
@@ -122,7 +118,7 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	}
 }
 
-func TestProjectReleaseAsksAReviewerInATurnButNotAnIdleReviewer(t *testing.T) {
+func TestProjectReleaseDeletesThePodOfAnIdleReviewerAndOfAReviewerInATurnAtTheBound(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"
 	const pod = "legion-legion-legion-209"
@@ -139,27 +135,27 @@ func TestProjectReleaseAsksAReviewerInATurnButNotAnIdleReviewer(t *testing.T) {
 			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: pod, Kind: runtime.ProjectSandboxIssue,
 				Issue: issue, Tree: issue, PodUID: "uid-209", ConfiguredImage: true}}}
 			st := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
-			var want []claim.Role
-			if state == supervise.StateWorking {
-				want = []claim.Role{claim.RoleReviewer}
-			}
 			preview, started, err := testReleaser(t.Context(), &projectRelease{}, st, sup, pods).Start(t.Context(), time.Second, true)
 			if err != nil || started || !preview.DryRun {
 				t.Fatalf("dry run = %+v, started %v, error %v", preview, started, err)
 			}
-			if got := askedRoles(releaseLine(t, preview, pod)); !slices.Equal(got, want) {
-				t.Errorf("preview asks %v, want %v", got, want)
+			if line := releaseLine(t, preview, pod); !line.Deleted() {
+				t.Errorf("preview reported %+v, want deletion", line)
 			}
-			result := runRelease(t, st, sup, pods, answerAtOnce(sup))
-			line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, pod)
-			if !line.Deleted() || !slices.Equal(askedRoles(line), want) {
-				t.Errorf("release reported %+v, want deletion and requests to %v", line, want)
+			began := time.Now()
+			result := runRelease(t, st, sup, pods)
+			took := time.Since(began)
+			if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, pod); !line.Deleted() {
+				t.Errorf("release reported %+v, want deletion", line)
+			}
+			if state == supervise.StateWorking && took < time.Second {
+				t.Errorf("the release finished %s after its start while the reviewer was in a turn, want it to wait for the bound of 1s", took)
 			}
 		})
 	}
 }
 
-func TestProjectReleaseAsksTheReviewerWhoseTurnStartsDuringTheActivityRead(t *testing.T) {
+func TestProjectReleaseWaitsForATurnThatStartsDuringItsActivityReadUntilTheRoleIsQuiet(t *testing.T) {
 	t.Parallel()
 	const issue, pod = "LEGION-209", "legion-legion-legion-209"
 	ctx := t.Context()
@@ -175,12 +171,16 @@ func TestProjectReleaseAsksTheReviewerWhoseTurnStartsDuringTheActivityRead(t *te
 			t.Fatal(err)
 		}
 	}
-	st := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1)}
+	st := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
+		stop: []store.ProjectReleaseClaim{{Token: reviewer, Tree: issue, Issue: issue, Role: claim.RoleReviewer,
+			Session: "ses_" + string(claim.RoleReviewer), State: supervise.StateReady}}}
+	var reviewerReads atomic.Int32
+	turned := make(chan struct{})
 	st.activityRead = func(token claim.Token) {
-		if token != reviewer {
+		if token != reviewer || reviewerReads.Add(1) != 1 {
 			return
 		}
-		st.activityRead = nil
+		defer close(turned)
 		ended, _ := sup.Machine(implementer)
 		if err := ended.Handle(ctx, supervise.RequestExit{Claim: implementer, Generation: 1, Session: "ses_implementer",
 			Reason: "its work is done"}); err != nil || supervise.SaidReady(ended.View().State) {
@@ -193,10 +193,43 @@ func TestProjectReleaseAsksTheReviewerWhoseTurnStartsDuringTheActivityRead(t *te
 	}
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: pod, Kind: runtime.ProjectSandboxIssue,
 		Issue: issue, Tree: issue, PodUID: "uid-209", ConfiguredImage: true}}}
-	result := runRelease(t, st, sup, pods, answerAtOnce(sup))
-	line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, pod)
-	if !line.Deleted() || len(line.Asked) != 1 || line.Asked[0].Token != reviewer || line.Asked[0].AnsweredAt == nil {
-		t.Errorf("release reported %+v, want deletion after the reviewer alone was asked and answered", line)
+	r := testReleaser(ctx, &projectRelease{}, st, sup, pods)
+	r.reread = 10 * time.Millisecond
+	view, started, err := r.Start(ctx, time.Minute, false)
+	if err != nil || !started {
+		t.Fatalf("Start = started %v, %v; want the release started", started, err)
+	}
+	testwait.Receive(t, "the reviewer's turn started during the release's read of its activity", turned)
+	turn, _ := sup.Machine(reviewer)
+	if err := turn.Handle(ctx, supervise.StreamTurnEnd{Claim: reviewer}); err != nil {
+		t.Fatalf("end the reviewer's turn: %v", err)
+	}
+	turn.Wait()
+	testwait.Eventually(t, "the release's next read of the reviewer's activity, or its finish", func() bool {
+		return reviewerReads.Load() > 1 || st.finishWrites() > 0
+	})
+	pods.mu.Lock()
+	deleted := slices.Clone(pods.deleted)
+	pods.mu.Unlock()
+	if finishes := st.finishWrites(); len(deleted) != 0 || finishes != 0 || turn.Claim().ProjectReleased() {
+		t.Fatalf("the release deleted the pods of %v, wrote its finish %d times and stopped the reviewer: %t, over a turn that started during its read of the reviewer's activity; want the pod held until the reviewer reports since that turn",
+			deleted, finishes, turn.Claim().ProjectReleased())
+	}
+
+	reportOf(t, sup, reviewer, time.Now())
+	raw := testwait.Receive(t, "the release's finish", st.finished)
+	if !time.Now().Before(view.BoundAt) {
+		t.Errorf("the release finished at or after its bound %s, want it finished once the reviewer reported", view.BoundAt.Format(time.RFC3339Nano))
+	}
+	var result api.ProjectReleaseResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatalf("decode the finished result: %v", err)
+	}
+	if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, pod); !line.Deleted() {
+		t.Errorf("release reported %+v, want deletion", line)
+	}
+	if len(result.Claims) != 1 || result.Claims[0].Token != reviewer || result.Claims[0].Ended != api.ReleasedClaimStopped {
+		t.Errorf("the claim lines are %+v, want the reviewer's ended project_release", result.Claims)
 	}
 }
 
@@ -216,8 +249,8 @@ func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testin
 			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
 				Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}}}
 			result := runRelease(t, records, sup, pods)
-			if len(result.Sandboxes) != 1 || result.Sandboxes[0].Outcome != api.ReleaseDeleted || len(result.Sandboxes[0].Asked) != 0 {
-				t.Fatalf("the pod's line is %+v, want it deleted without asking a stopped role", result.Sandboxes)
+			if len(result.Sandboxes) != 1 || result.Sandboxes[0].Outcome != api.ReleaseDeleted {
+				t.Fatalf("the pod's line is %+v, want it deleted", result.Sandboxes)
 			}
 			pods.mu.Lock()
 			deleted := slices.Clone(pods.deleted)
@@ -232,13 +265,9 @@ func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testin
 	}
 }
 
-func TestProjectReleaseAsksNothingOnceItFinished(t *testing.T) {
+func TestAFinishedProjectReleaseKeepsItsMarkHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), Project: "legion",
 		Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
@@ -257,28 +286,6 @@ func TestProjectReleaseAsksNothingOnceItFinished(t *testing.T) {
 	}
 	if !mark.held() {
 		t.Fatal("the release's finish cleared the mark, which holds every start until the process ends")
-	}
-	if round := r.AskRound(); round != "" {
-		t.Fatalf("the finished release takes answers under %q, want no round", round)
-	}
-
-	publisher := &outboxPublisher{}
-	logs := &syncBuffer{}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion",
-		log: jsonLogger(logs), now: time.Now, release: mark}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleImplementer, Round: projectReleaseRound(1),
-		Pod: "uid-208", Text: "Push your work and answer the release."}, time.Now()))
-	if ran := runDue(t, runner, time.Now().UTC()); ran != 1 {
-		t.Fatalf("rows run after the release finished = %d, want the ask", ran)
-	}
-	if published := publisher.publishes(); len(published) != 0 {
-		t.Fatalf("the ask of the finished release was published as %#v, want no publish", published)
-	}
-	if _, lastError, present := outboxRowState(t, pool, "LEGION-208"); present {
-		t.Fatalf("the ask of the finished release still waits in the outbox (%q), want it finished", lastError)
-	}
-	if lines := loggedLines(t, logs.String(), `"msg":"`+askLeftLine+`"`); len(lines) != 1 || lines[0]["round"] != projectReleaseRound(1) {
-		t.Fatalf("lines %q = %v in\n%s\nwant one naming the release's round", askLeftLine, lines, logs.String())
 	}
 }
 

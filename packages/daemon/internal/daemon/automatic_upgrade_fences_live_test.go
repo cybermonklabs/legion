@@ -38,7 +38,7 @@ func (x *upgradeAuditRuntime) ReplacePod(ctx context.Context, known runtime.Know
 	if x.run.fixture != "stale" || known.Locator == nil || known.Locator.Sandbox == nil || known.Claim != x.run.implementer {
 		return x.Runtime.ReplacePod(ctx, known, due)
 	}
-	return x.replaceWithStaleTarget(ctx, known.Locator.Sandbox.PodUID, due, func(callback func(context.Context) error) error {
+	return x.replaceWithStaleTarget(ctx, known.Locator.Sandbox.PodUID, due, func(ctx context.Context, callback func(context.Context) error) error {
 		return x.Runtime.ReplacePod(ctx, known, callback)
 	})
 }
@@ -47,7 +47,7 @@ func (x *upgradeAuditRuntime) ReplaceIssuePod(ctx context.Context, issue, uid st
 	if x.run.fixture != "stale" || issue != x.run.issue {
 		return x.Runtime.ReplaceIssuePod(ctx, issue, uid, due)
 	}
-	return x.replaceWithStaleTarget(ctx, uid, due, func(callback func(context.Context) error) error {
+	return x.replaceWithStaleTarget(ctx, uid, due, func(ctx context.Context, callback func(context.Context) error) error {
 		return x.Runtime.ReplaceIssuePod(ctx, issue, uid, callback)
 	})
 }
@@ -59,18 +59,21 @@ type upgradeStaleAttempt struct {
 	err            error
 }
 
-func (x *upgradeAuditRuntime) replaceWithStaleTarget(ctx context.Context, uid string, due func(context.Context) error, replace func(func(context.Context) error) error) error {
+const upgradeStaleAttemptSpan = 5 * time.Minute
+
+func (x *upgradeAuditRuntime) replaceWithStaleTarget(ctx context.Context, uid string, due func(context.Context) error,
+	replace func(context.Context, func(context.Context) error) error) error {
 	if uid != x.run.pod1.UID {
 		return fmt.Errorf("stale fixture received replacement for %s instead of original UID %s", uid, x.run.pod1.UID)
 	}
 	var result error
 	x.stale.Do(func() {
 		attempt := upgradeStaleAttempt{firstOperation: x.run.kubePosition()}
-		wait, cancel := context.WithTimeout(ctx, 45*time.Second)
+		wait, cancel := context.WithTimeout(context.WithoutCancel(ctx), upgradeStaleAttemptSpan)
 		defer cancel()
 		attempt.newPod, attempt.err = x.recreate(wait, uid)
 		if attempt.err == nil {
-			attempt.err = replace(func(ctx context.Context) error {
+			attempt.err = replace(wait, func(ctx context.Context) error {
 				attempt.dueCalled = true
 				return due(ctx)
 			})
@@ -120,7 +123,7 @@ func (x *upgradeAuditRuntime) recreate(ctx context.Context, uid string) (upgrade
 }
 
 func (r *upgradeRun) requireStaleTargetStayed(s *upgradeStep) {
-	ctx, cancel := context.WithTimeout(r.t.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.t.Context(), upgradeStaleAttemptSpan+2*time.Minute)
 	defer cancel()
 	var attempt upgradeStaleAttempt
 	select {

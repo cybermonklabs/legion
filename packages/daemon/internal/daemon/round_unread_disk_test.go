@@ -103,12 +103,12 @@ func TestARoundAtItsBoundWillNotReplaceAPodAfterANewTurnStarts(t *testing.T) {
 	}
 }
 
-func TestARequestedRoundReplacesItsPodOnceWhateverItsDiskHolds(t *testing.T) {
+func TestARequestedRoundReplacesItsPodOnceAndOpensNoSecondRound(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t, readyWorker(roles[0]), readyWorker(roles[1]))
 	rig.answerControllersRound(roles...)
-	rig.awaitReplacement(1, "over a disk that holds the heads of dead incarnations, a merge in progress and scratch clones")
+	rig.awaitReplacement(1, "of the requested round")
 	for _, role := range roles {
 		rig.awaitSwept(role, "its round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}

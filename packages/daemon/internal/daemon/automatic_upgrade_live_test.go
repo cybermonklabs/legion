@@ -1176,9 +1176,6 @@ type upgradeReleaseResult struct {
 		Sandboxes []struct {
 			Issue   string `json:"issue"`
 			Outcome string `json:"outcome"`
-			Asked   []struct {
-				Token string `json:"token"`
-			} `json:"asked"`
 		} `json:"sandboxes"`
 		Claims []struct {
 			Token string `json:"token"`
@@ -1224,19 +1221,13 @@ func (r *upgradeRun) runRelease(s *upgradeStep, dryRun bool) upgradeReleaseResul
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.DryRun != dryRun {
 		s.fail("decode project release response (dry run %t): %v: %.4096s", dryRun, err, stdout.Bytes())
 	}
-	asked := false
-	for _, sandbox := range result.Result.Sandboxes {
-		if sandbox.Issue != r.issue || (!dryRun && sandbox.Outcome != "deleted") {
-			continue
-		}
-		asked = slices.ContainsFunc(sandbox.Asked, func(a struct {
-			Token string `json:"token"`
-		}) bool {
-			return a.Token == string(r.implementer)
-		})
-	}
-	if !asked {
-		s.fail("the release response did not name the live implementer for a push on %s: %.4096s", r.issue, stdout.Bytes())
+	if !slices.ContainsFunc(result.Result.Sandboxes, func(sandbox struct {
+		Issue   string `json:"issue"`
+		Outcome string `json:"outcome"`
+	}) bool {
+		return sandbox.Issue == r.issue && sandbox.Outcome == "deleted"
+	}) {
+		s.fail("the release response does not name the pod of %s deleted: %.4096s", r.issue, stdout.Bytes())
 	}
 	return result
 }
@@ -1310,8 +1301,8 @@ func (r *upgradeRun) releaseProject(s *upgradeStep) {
 	if result.ID == 0 || result.FinishedAt == nil || r.releaseRecords(s) != 1 {
 		s.fail("real project release did not finish and record one release: id %d, finished %v", result.ID, result.FinishedAt)
 	}
-	if r.notifications.count("push-request") <= pushes {
-		s.fail("real project release did not publish a push request")
+	if r.notifications.count("push-request") != pushes {
+		s.fail("real project release published a push request")
 	}
 	if r.wire.count("shutdown")+r.wire.count("launcher_stop") <= stops {
 		s.fail("real project release sent no stop to the running role")
@@ -1326,7 +1317,7 @@ func (r *upgradeRun) releaseProject(s *upgradeStep) {
 				s.fail("the stopped claim did not stand without a process: %+v", role)
 			}
 			r.noInspection(s)
-			s.note("release %d asked the role to push, stopped it and deleted pod %s", result.ID, r.pod2.UID)
+			s.note("release %d asked the role nothing, stopped it at the bound and deleted pod %s", result.ID, r.pod2.UID)
 			return
 		}
 	}

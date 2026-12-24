@@ -29,14 +29,7 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 	run := &releaseRun{bound: startedAt.Add(bound), stop: stop}
 	pods, others := r.inventory(run, sandboxes)
 	for _, pod := range pods {
-		line := &run.result.Sandboxes[pod.line]
-		views := r.issueViews(pod.sandbox.Issue)
-		if asked, _ := r.asks(ctx, views); asked {
-			for _, c := range runningClaims(views) {
-				line.Asked = append(line.Asked, api.ReleasedAsk{Token: c.Token, Role: c.Role})
-			}
-		}
-		line.Outcome = api.ReleaseDeleted
+		run.result.Sandboxes[pod.line].Outcome = api.ReleaseDeleted
 	}
 	for _, i := range others {
 		line := &run.result.Sandboxes[i]

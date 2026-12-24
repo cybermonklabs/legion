@@ -12,13 +12,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-const releaseTestHead = "0123456789abcdef0123456789abcdef01234567"
 
 type releaseRecord struct {
 	stop             []store.ProjectReleaseClaim
@@ -271,30 +268,4 @@ func runRelease(t *testing.T, records *releaseRecord, sup *supervisor, pods *rel
 		t.Fatal("the release did not record its finish")
 	}
 	return result
-}
-
-func answerAtOnce(sup *supervisor) func(*projectReleaser) {
-	return func(r *projectReleaser) {
-		r.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-			for _, payload := range payloads {
-				ask, ok := payload.(record.UpdateAsk)
-				if !ok {
-					return false, fmt.Errorf("the release wrote %T, want only its asks", payload)
-				}
-				token, err := ask.ClaimOf("legion", issue)
-				if err != nil {
-					return false, err
-				}
-				m, ok := sup.Machine(token)
-				if !ok {
-					return false, fmt.Errorf("the release asked %s, which no machine supervises", token)
-				}
-				held := m.View()
-				if err := r.Answer(ctx, token, held.Session, held.Generation, releaseTestHead); err != nil {
-					return false, err
-				}
-			}
-			return true, nil
-		}
-	}
 }

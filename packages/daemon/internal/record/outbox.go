@@ -113,12 +113,12 @@ func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
 }
 
-func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
+func HeldByProjectRelease(payload OutboxPayload) bool {
 	switch value := payload.(type) {
 	case SuperviseRequest:
 		return value.Op == "start"
 	case UpdateAsk:
-		return releaseRound == "" || value.Round != releaseRound
+		return true
 	case ControllerNotice:
 		class, _ := ControllerNoticeClass(value.Kind)
 		return class != ClassAlert

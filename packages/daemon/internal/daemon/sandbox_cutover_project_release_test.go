@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -98,33 +97,15 @@ func TestAProjectReleaseStopsAndDeletesWithNoRead(t *testing.T) {
 		}
 		return nil
 	}
-	answerAtOnce(rig.sup)(release)
-	answer := release.enqueue
-	release.enqueue = func(ctx context.Context, issue string, rows ...record.OutboxPayload) (bool, error) {
-		for _, row := range rows {
-			ask, ok := row.(record.UpdateAsk)
-			if !ok || ask.Pod != podUpdatePod || !strings.Contains(strings.ToLower(ask.Text), "push") {
-				return false, fmt.Errorf("release sent %+v, want a push request for pod %s", row, podUpdatePod)
-			}
-			token, err := ask.ClaimOf(podUpdateProject, issue)
-			if err != nil {
-				return false, err
-			}
-			machine, ok := rig.sup.Machine(token)
-			if !ok {
-				return false, fmt.Errorf("no running claim %s to answer the push request", token)
-			}
-			known, err := rig.st.PutClaimActivity(ctx, token, machine.View().Generation, claim.SessionActivity{At: time.Now().UTC()})
-			if err != nil || !known {
-				return false, fmt.Errorf("clear activity for %s before answering: known=%t, error=%v", token, known, err)
-			}
-		}
-		return answer(ctx, issue, rows...)
-	}
-
 	started, running, err := release.Start(t.Context(), 15*time.Second, false)
 	if err != nil || !running || started.ID == 0 {
 		t.Fatalf("start project release: running=%t, id=%d, error=%v", running, started.ID, err)
+	}
+	for _, role := range cutoverReleaseRoles {
+		token := rig.tokens[role]
+		if known, err := rig.st.PutClaimActivity(t.Context(), token, rig.claimOf(role).Generation, claim.SessionActivity{At: time.Now().UTC()}); err != nil || !known {
+			t.Fatalf("end the background work of the %s: known=%t, error=%v", role, known, err)
+		}
 	}
 	var finished api.ProjectReleaseResponse
 	testwait.Eventually(t, "project release finished", func() bool {
@@ -140,13 +121,8 @@ func TestAProjectReleaseStopsAndDeletesWithNoRead(t *testing.T) {
 	if listed, err := pods.ProjectSandboxesFromAPI(t.Context()); err != nil || len(listed) != 0 {
 		t.Errorf("Sandboxes after release = %+v (%v), want none", listed, err)
 	}
-	if got := askedRoles(line); !sameRoles(got, cutoverReleaseRoles) {
-		t.Errorf("push requests went to %v, want %v", got, cutoverReleaseRoles)
-	}
-	for _, ask := range line.Asked {
-		if ask.AnsweredAt == nil || !ask.AnsweredAt.Before(finished.BoundAt) || ask.Bound {
-			t.Errorf("push request to %s = %+v, want it answered before the bound", ask.Token, ask)
-		}
+	if asks := rig.rows(record.OutboxKindUpdateAsk); len(asks) != 0 {
+		t.Errorf("the release queued %d asks to its roles, want none", len(asks))
 	}
 	for _, role := range cutoverReleaseRoles {
 		c := releaseClaimLine(t, finished, rig.tokens[role])
@@ -156,15 +132,76 @@ func TestAProjectReleaseStopsAndDeletesWithNoRead(t *testing.T) {
 	}
 }
 
+type countedActivityReads struct {
+	projectReleaseStore
+	reads atomic.Int32
+}
+
+func (s *countedActivityReads) ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
+	s.reads.Add(1)
+	return s.projectReleaseStore.ClaimActivity(ctx, token, generation)
+}
+
+func TestAProjectReleaseAsksNoRoleAndDeletesOnceItsRolesAreQuiet(t *testing.T) {
+	t.Parallel()
+	rig, release, pods := newCutoverProjectRelease(t)
+	reads := &countedActivityReads{projectReleaseStore: release.store}
+	release.store, release.reread = reads, 50*time.Millisecond
+	var quiet atomic.Bool
+	pods.beforeDelete = func(context.Context) error {
+		if !quiet.Load() {
+			return fmt.Errorf("the release deleted pod %s while its roles reported background work", podUpdatePod)
+		}
+		return nil
+	}
+	started, running, err := release.Start(t.Context(), time.Minute, false)
+	if err != nil || !running || started.ID == 0 {
+		t.Fatalf("start project release: running=%t, id=%d, error=%v", running, started.ID, err)
+	}
+	finished := func() (api.ProjectReleaseResponse, bool) {
+		view, found, err := release.Read(t.Context())
+		return view, err == nil && found && view.ID == started.ID && view.FinishedAt != nil
+	}
+	testwait.Eventually(t, "the release to read its roles' activity again, or to finish", func() bool {
+		_, done := finished()
+		return done || reads.reads.Load() > int32(2*len(cutoverReleaseRoles))
+	})
+	if listed, err := pods.ProjectSandboxesFromAPI(t.Context()); err != nil || len(listed) != 1 {
+		t.Fatalf("Sandboxes while the roles report background work = %+v (%v), want pod %s still there", listed, err, podUpdatePod)
+	}
+	quiet.Store(true)
+	for _, role := range cutoverReleaseRoles {
+		token := rig.tokens[role]
+		if known, err := rig.st.PutClaimActivity(t.Context(), token, rig.claimOf(role).Generation, claim.SessionActivity{At: time.Now().UTC()}); err != nil || !known {
+			t.Fatalf("end the background work of the %s: known=%t, error=%v", role, known, err)
+		}
+	}
+	var view api.ProjectReleaseResponse
+	testwait.Eventually(t, "project release finished", func() bool {
+		var done bool
+		view, done = finished()
+		return done
+	})
+	if line := releaseLine(t, view, cutoverReleaseSandbox); !line.Deleted() {
+		t.Errorf("the release did not delete pod %s once its roles were quiet: %+v", podUpdatePod, line)
+	}
+	if listed, err := pods.ProjectSandboxesFromAPI(t.Context()); err != nil || len(listed) != 0 {
+		t.Errorf("Sandboxes after release = %+v (%v), want none", listed, err)
+	}
+	for _, role := range cutoverReleaseRoles {
+		if c := releaseClaimLine(t, view, rig.tokens[role]); c.Ended != api.ReleasedClaimStopped || !c.BootStarts {
+			t.Errorf("released %s = %+v, want it stopped and started at the next boot", role, c)
+		}
+	}
+	if asks := rig.rows(record.OutboxKindUpdateAsk); len(asks) != 0 {
+		t.Errorf("the release queued %d asks to its roles, want none", len(asks))
+	}
+}
+
 func TestAProjectReleaseDryRunChangesNothing(t *testing.T) {
 	t.Parallel()
 	rig, release, pods := newCutoverProjectRelease(t)
 	release.store = cutoverReadOnlyStore(t, rig.st)
-	var pushes atomic.Int32
-	release.enqueue = func(_ context.Context, _ string, rows ...record.OutboxPayload) (bool, error) {
-		pushes.Add(int32(len(rows)))
-		return true, nil
-	}
 	original := map[claim.Role]supervise.Claim{}
 	for _, role := range cutoverReleaseRoles {
 		c := rig.claimOf(role)
@@ -183,9 +220,6 @@ func TestAProjectReleaseDryRunChangesNothing(t *testing.T) {
 	line := releaseLine(t, view, cutoverReleaseSandbox)
 	if line.Outcome != api.ReleaseDeleted {
 		t.Errorf("dry run previews %+v, want deletion of pod %s", line, podUpdatePod)
-	}
-	if got := askedRoles(line); !sameRoles(got, cutoverReleaseRoles) {
-		t.Errorf("dry run previews push requests to %v, want %v", got, cutoverReleaseRoles)
 	}
 	for _, role := range cutoverReleaseRoles {
 		token := rig.tokens[role]
@@ -206,8 +240,8 @@ func TestAProjectReleaseDryRunChangesNothing(t *testing.T) {
 	if err != nil || len(listed) != 1 || listed[0].PodUID != podUpdatePod {
 		t.Errorf("Sandboxes after dry run = %+v (%v), want the same pod %s", listed, err, podUpdatePod)
 	}
-	if n := pushes.Load(); n != 0 {
-		t.Errorf("dry run sent %d push requests, want none", n)
+	if asks := rig.rows(record.OutboxKindUpdateAsk); len(asks) != 0 {
+		t.Errorf("dry run queued %d asks to its roles, want none", len(asks))
 	}
 	if n := len(rig.rt.CallsOf("Stop")) + len(rig.rt.CallsOf("Release")); n != 0 {
 		t.Errorf("dry run called the runtime to stop roles %d times, want none", n)

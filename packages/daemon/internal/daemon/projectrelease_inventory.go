@@ -38,24 +38,10 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
 			others = append(others, i)
 			continue
 		}
-		pod := &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue], nudge: make(chan struct{}, 1)}
+		pod := &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue]}
 		pods = append(pods, pod)
 	}
 	return pods, others
-}
-
-func runningReleaseClaim(c supervise.ClaimView) bool {
-	return supervise.SaidReady(c.State) && c.Locator != nil
-}
-
-func runningClaims(claims []supervise.ClaimView) []supervise.ClaimView {
-	var running []supervise.ClaimView
-	for _, c := range claims {
-		if runningReleaseClaim(c) {
-			running = append(running, c)
-		}
-	}
-	return running
 }
 
 func inTurn(claims []supervise.ClaimView) bool {

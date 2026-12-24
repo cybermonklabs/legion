@@ -1,13 +1,13 @@
 # Releasing a project's pods
 
 `legion project release --operator-token-file <file> [--config <legion.yaml>] [--port <port>] [--bound <duration>] [--wait <duration>] [--dry-run] [--json]` empties the daemon's cluster of its project's pods before those pods move to another Kubernetes cluster ([Moving a project's pods to another cluster](moving-a-projects-pods-to-another-cluster.md#moving-a-projects-pods-to-another-cluster)).
-It gives active pods' running roles a chance to push, then stops the roles and deletes their Sandboxes.
+It waits for each pod's running roles to end their turns and their background work, or for its bound, then stops the roles and deletes their Sandboxes.
 The daemon does not inspect or save a workspace, and the daemon itself does not move.
 Run it as the first step of that move.
 It does not serve a move onto tmux: no test of it boots a daemon of the tmux runtime after a release, and a daemon on the tmux runtime refuses it (`409 PROJECT_RELEASE_NO_POD`), since that runtime runs no pod.
 That move has its own steps (docs/deployment.md, "Moving a project onto tmux").
-A daemon that runs no workflow, whose `legion.yaml` names no `dispatch_url`, refuses it too (`409 PROJECT_RELEASE_NO_WORKFLOW`) and deletes nothing, since it has no outbox to ask a pod's roles through and no boot step that starts the claims a release stops.
-A move made without the release, with the daemon stopped and the Sandboxes deleted by hand, charges claims a launch failure or a death at the restart and loses the unpushed work no role was asked to push (`handDeletion`, `packages/daemon/internal/daemon/project_move_test.go`).
+A daemon that runs no workflow, whose `legion.yaml` names no `dispatch_url`, refuses it too (`409 PROJECT_RELEASE_NO_WORKFLOW`) and deletes nothing, since it has no boot step that starts the claims a release stops.
+A move made without the release, with the daemon stopped and the Sandboxes deleted by hand, charges claims a launch failure or a death at the restart (`handDeletion`, `packages/daemon/internal/daemon/project_move_test.go`).
 
 The command finds the daemon as every operator command does (`--config`, `--port`) and starts the release with `POST /legion/v1/operator/project/release`.
 `GET` on the same route answers the newest release of the project, with its progress while it runs and its result once it finished, and `404` when none ran.
@@ -24,7 +24,7 @@ The release does five things, in this order:
 
 1. It sets a mark in the daemon's memory, and then records itself in the daemon's database.
    The mark comes first, before the record and before the release reads which claims it stops, and every role start reads the mark once more just before its role starts, so a start either sees the mark or is among the claims the release stops.
-   Once the mark is set, the release waits for an orphan sweep that began before the mark to end its orphan reconciliation, its stale-plugin refresh and its pod update rounds, before it records itself or reads, asks or deletes anything; every sweep after reads the mark and skips those three (`sweepOnce`, `packages/daemon/internal/daemon/daemon_reconciliation.go`).
+   Once the mark is set, the release waits for an orphan sweep that began before the mark to end its orphan reconciliation, its stale-plugin refresh and its pod update rounds, before it records itself or reads or deletes anything; every sweep after reads the mark and skips those three (`sweepOnce`, `packages/daemon/internal/daemon/daemon_reconciliation.go`).
    So no pod update round writes the record of a replacement after the release has settled the records of the round's pod (step 4), and none ends as a replacement over a pod the release deleted, which would tell the issue's architect of a replacement that never took the pod.
    A command stopped while the release waits for that sweep ends the wait: the daemon clears the mark again and records nothing, and every sweep after runs those three again.
 
@@ -50,31 +50,14 @@ The release does five things, in this order:
 
 2. It lists the project's Sandboxes without inspecting their workspaces.
 
-3. It asks each running role of a pod to push when a role is in a turn or reports background work.
-   A role that has not reported activity since its last turn also makes the pod eligible for a request.
-   A pod with no running role gets no request.
-   Each pod's requests and wait are independent of other pods.
-   The ask reaches each running claim once, on that claim's own Envoy topic, as an update round's ask does, so it can arrive in the middle of a turn (`supervise.ReleaseTask`), and the pod's line keys each asked entry by its claim token (`token`), telling two agents of one role apart.
-   It gives the deadline for push answers and warns that deleting the pod also deletes its disk.
-   It asks the role to push to `legion/<KEY>`, to let its subagents and background jobs finish and push what they made, to answer with the `legion` tool's `ready_for_update` naming the ask's round (`release:<id>`), and to end its turn.
-   Every role of a pod is given the same text, the reviewer's included, as an update round's ask does.
-   Each asked pod waits until each asked role answered and no role of it is in a turn or reports running background work, or until the bound.
-
-   - A role that said it is ready takes its Envoy topic only at its session's first turn, or 30 seconds after it said so, and the release holds every task that would start that turn, so the ask can find no session on the topic.
-     The daemon then publishes the ask again, a second later and then up to 64 seconds apart, until a session takes the topic or the bound comes.
-     A role counts as asked only once the ask reached its session before the bound, or once it answered.
-     Until the bound the pod's line names each role the ask was written to, and at the bound it keeps only the roles the ask reached and those that answered, so a role whose session never took its topic by then is not named as asked.
-     A pod whose ask reached no session of its roles by the bound, and none of whose roles answered, is left, and its line names no asked role and gives the reason `the ask reached no session of its running roles by the bound`.
-     An answer that comes after the bound changes nothing, and the pod's line keeps the bound.
-
-   - When the ask cannot be written to the daemon's database, the release writes it again, a second after the first try and then up to 10 seconds apart, until the bound, each time to the roles running then.
-     A try that finds no role of the pod running asks nobody, and the pod goes on to step 4 with no ask.
-     An ask that still cannot be written at the bound reached no role, so nobody was asked to push the pod's work: the release leaves the pod, and the pod's line names no asked role and gives the reason `the ask to its running roles could not be written: …`.
-     An ask written only at the bound or after it, at any try, left its roles no time to push, so the release leaves that pod too: no session can have had the ask by the bound, so the pod's line names no asked role, and it gives the reason `the ask to its running roles was written only at the bound, which left them no time to answer`.
+3. For each pod with a running role, it waits until no role of the pod is in a turn and each role's last activity report names no subagent and no background job that runs, or until the bound.
+   It asks no role anything: it sends no push request and takes no answer, so a role's `ready_for_update` answers only a pod update round.
+   The release holds every task that would start a turn (step 1), so a role that ends its turn starts no other before the release stops it.
+   Each pod's wait is independent of other pods, and a pod with no running role does not wait.
 
    The bound is `--bound`, or the daemon's `pod_update_grace_minutes` (30 minutes by default), one moment for every pod, counted from the release's start, and at it the release cuts each turn that still runs.
 
-4. When a pod's wait ends, or if the release sent no request, it stops the pod's role processes.
+4. When a pod's wait ends, it stops the pod's role processes.
    It waits until the database holds each of the pod's claims queued, which the release's end leaves with its session kept and the release's mark set (`claims.release_stopped`), or until `worker_stop_timeout_seconds` passed after the later of the stop and the bound.
    A role in a turn is stopped when its turn ends or at the bound, whichever comes first; at the bound the release cuts the turn off and keeps its task for the claim's next start.
    It reads each claim from the database, not from the daemon's memory, so a claim whose end the database did not take keeps the pod from being deleted, and the pod is left.
@@ -108,8 +91,6 @@ Then it prints one line for each Sandbox, `sandbox <name> <kind> <issue> <outcom
 A Sandbox's outcome is `deleted` or `left`.
 A `left` outcome includes the reason the Sandbox stayed.
 While the release has not ended a Sandbox's line yet, its outcome is `waiting`, and a line still `waiting` when the release finishes, stops short, or is ended by a boot counts as a Sandbox left.
-Until the bound, the line of an asked pod names each role the ask was written to, and when it answered.
-At the bound it keeps only the roles the ask reached and those that answered, and for each of them that did not answer it says that the bound passed first.
 The line of a claim the release stopped ends `project_release (the next boot starts it)` when the next boot starts it (below), and `legion claims list` shows such a claim `queued`, its session kept.
 A claim of an issue that left the workflow which the next boot leaves stopped carries `project_release (the next boot does not start it)`, and so does a claim of a tree that lingers or waits in the line, which the next boot leaves to the re-admission or the promotion that starts it (below), or one whose root has no record.
 So does a claim on the step of a stopped task, which the next boot leaves to the task's restart (below).
@@ -124,7 +105,7 @@ When the wait ends before the daemon answered the `POST`, the command says that 
 Run the command again: it starts the release, or reads the one the daemon started.
 A release that stopped short names why (`result.failure`), such as a list of the project's Sandboxes that it could not read, and still has a line for each claim of the project it was to stop.
 `--dry-run` lists each Sandbox, the claims a release would stop and whether the next boot would start them.
-It lists the roles a release would ask to push, based on recorded activity, but does not settle replacement records, so it does not show whether one would prevent deletion.
+It does not settle replacement records, so it does not show whether one would prevent deletion.
 It inspects no workspace, sends no requests, stops no roles, deletes no pods and saves nothing.
 The command exits 0 when the daemon answers with a dry run.
 When `--wait` ends before the daemon answers, it exits 1 and says that a dry run records and starts nothing.
@@ -139,7 +120,7 @@ The boot then starts each claim the release stopped, once, at the daemon's wake 
 
 - a phase owner that stands behind the entry its phases row names is sent that entry's work, as admission's pass sends it;
 
-- a phase owner level with its entry starts with its phase's resume task, unless its session completed that assignment: the release's taking its answer marks the assignment that answer's turn held as interrupted, as an update round's answer does (`ReleaseAnswered`, `packages/daemon/internal/supervise/release_task.go`), so a turn the release's ask ended counts as no completion and the owner is given the task again;
+- a phase owner level with its entry starts with its phase's resume task, unless its session completed that assignment;
 
 - a claim whose turn the bound cut is sent the task of that turn again, which it kept;
 
@@ -162,7 +143,6 @@ At the boot, a task can stand stopped at a step: its architect stopped it with `
 While that stop holds the issue, the boot does not start the claim of the role whose step that task stands at, and that claim gets its work when the task, started again, reaches that step (`LeftToTaskRestart`, `packages/daemon/internal/workflow/resume_release.go`).
 A task stopped at the architect's acceptance stands at no role's step, so the boot starts the architect's claim as it starts any other.
 A claim whose current session records a name it does not hold, which only a daemon from before the session hold can leave, is named by the same boot, and the hold refuses its start, so the boot does not start it ([Operator configuration](operator-configuration.md#operator-configuration) says how to settle it); a name only its abandoned session records holds nothing back, and the boot starts it.
-The release's ask is no task, and no daemon sends it again.
 Each new pod builds its workspace from the issue's pushed branch.
 The daemon keeps no copy of a workspace, so a new pod restores none ([Rolling back the release that keeps no saved workspace](../rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace)).
 A delivery that waited reaches its claim after the start.
@@ -182,7 +162,7 @@ The release changes no claim that was queued or failed before it, except that it
 A restart on the configuration of the release's own cluster also adopts each pod the release did not reach, as after any restart.
 A restart on another cluster's configuration finds none of those pods, so the move changes the configuration only once the release ended with no pod left.
 
-A pod is left when its ask could not be written by the bound, was written only at the bound or reached no session of its roles by the bound, when its claims were not stored stopped in time (`worker_stop_timeout_seconds` after the later of the stop and the bound), when a recorded replacement of it could not be settled before its delete (step 4), or when its delete failed.
+A pod is left when its claims were not stored stopped in time (`worker_stop_timeout_seconds` after the later of the stop and the bound), when a recorded replacement of it could not be settled before its delete (step 4), or when its delete failed.
 The release then gives each claim that ran there the daemon's stop: it ends the claim's session, keeps the task of its phase for the start that brings it back, and clears the release's mark, so no boot starts it, and the pod keeps its disk and the work on it.
 A claim in a turn is stopped when its turn ends or at the bound, which cuts the turn off.
 It also takes each claim of the pod out of any pod update round, so a round opened before the release does not replace the pod once its claims start again.
@@ -199,10 +179,10 @@ Move nothing while such a pod stands, and recover it in this order:
    If the daemon already runs on another cluster's configuration, release the project there first, so that the restart leaves no pod behind in that cluster.
 
 2. For each claim of that pod (its line ends `queued (the next boot does not start it)`), run `legion claims retry --operator-token-file <file> --claim <token>`, which starts its role again in that pod, on its disk and on the session it kept, so it can push.
-   If no role runs there, the next release can delete the pod without sending a push request, and any work left on its disk goes with it.
+   If no role runs there, the next release deletes the pod without waiting, and any work left on its disk goes with it.
 
 3. Run the release again.
-   It asks the pod's roles and deletes the pod, and it exits 0 once no pod is left.
+   It stops the pod's roles and deletes the pod, and it exits 0 once no pod is left.
    Only then restart the daemon on the configuration of the cluster the project moves to.
 
 A release that stopped short, or that a boot ended before it finished, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.

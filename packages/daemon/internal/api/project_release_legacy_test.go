@@ -30,8 +30,8 @@ func TestProjectReleaseReadsOldReportsWithoutCheckoutFacts(t *testing.T) {
 			t.Errorf("%s: outcome=%s, reason=%q; want deleted without a checkout report", line.Name, line.Outcome, line.Reason)
 		}
 	}
-	if line := lines[3]; !line.OtherImage || len(line.Asked) != 1 || line.Asked[0].Role != "tester" || !line.Asked[0].Bound {
-		t.Errorf("normalization lost the image or push request outcome: %+v", line)
+	if line := lines[3]; !line.OtherImage {
+		t.Errorf("normalization lost the image flag: %+v", line)
 	}
 	if lines[4].Outcome != ReleaseLeft || lines[4].Reason != "delete failed" || lines[5].Outcome != ReleaseWaiting {
 		t.Errorf("normalization changed the left or waiting outcomes: %+v", lines[4:])
@@ -40,7 +40,7 @@ func TestProjectReleaseReadsOldReportsWithoutCheckoutFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{`"commits":`, `"workingCopyChanged":`, `"refusal":`} {
+	for _, field := range []string{`"commits":`, `"workingCopyChanged":`, `"refusal":`, `"asked":`} {
 		if strings.Contains(string(encoded), field) {
 			t.Errorf("the normalized report still exposes %s: %s", field, encoded)
 		}

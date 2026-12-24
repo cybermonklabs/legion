@@ -220,24 +220,6 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	}
 	if options.workspaces {
 		rig.work = newIdleRigWorkspaces(t, keys)
-		rig.agents.setWorkspaces(func(pod string) (idleRigWorkspaceAnswer, bool) {
-			for _, seeded := range rig.issues {
-				if seeded.key == pod {
-					pod = seeded.pod
-				}
-			}
-			live, ok := rig.work.running(pod)
-			if !ok {
-				return idleRigWorkspaceAnswer{}, false
-			}
-			issue := ""
-			for _, seeded := range rig.issues {
-				if seeded.pod == pod {
-					issue = seeded.key
-				}
-			}
-			return idleRigWorkspaceAnswer{Dir: live.dir, Issue: issue, Env: rig.work.env()}, true
-		})
 	}
 	rig.kube.prefix = "a-"
 	rig.serveCluster(rig.kube)

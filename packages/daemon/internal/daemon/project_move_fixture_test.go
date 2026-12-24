@@ -93,13 +93,13 @@ func newProjectMove(t *testing.T) *projectMove {
 			cfg.PodUpdateGrace = 30 * time.Minute
 		},
 	},
-		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true, PushOnRelease: true}},
-		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
+		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
+		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
 		idleRigSeed{name: "silent", roles: implementer},
 		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RolePlanner}},
 		idleRigSeed{name: "turn", roles: implementer, plan: &idleRigPlan{StayInTurn: true}},
 		idleRigSeed{name: "stopped", roles: implementer},
-		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true}},
+		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
@@ -309,17 +309,6 @@ func (m *projectMove) issues() []idleRigIssue {
 	return []idleRigIssue{m.push, m.answer, m.silent, m.clean, m.turn, m.stopped, m.old, m.unstarted, m.restarting}
 }
 
-func (m *projectMove) askCounts() map[string]int {
-	counts := map[string]int{}
-	for _, issue := range m.issues() {
-		for _, role := range issue.roles {
-			counts[idleRigKey(issue.key, string(role))] = len(m.rig.releaseAsks(issue.key, role))
-		}
-	}
-	counts[idleRigControllerPod] = len(m.rig.releaseAsks(idleRigControllerPod, claim.RoleController))
-	return counts
-}
-
 type moveClaim struct {
 	issue, state, session, pod, pending, pendingTask string
 	generation                                       uint64
@@ -370,31 +359,6 @@ func agentKey(c api.OperatorClaim) string {
 	return c.Issue
 }
 
-func askedRoles(line api.ReleasedSandbox) []claim.Role {
-	roles := make([]claim.Role, len(line.Asked))
-	for i, asked := range line.Asked {
-		roles[i] = asked.Role
-	}
-	return roles
-}
-
-func sameRoles(got, want []claim.Role) bool {
-	got, want = slices.Clone(got), slices.Clone(want)
-	slices.Sort(got)
-	slices.Sort(want)
-	return slices.Equal(got, want)
-}
-
-func (m *projectMove) runningRoles(issue idleRigIssue, claims map[claim.Token]moveClaim) []claim.Role {
-	var running []claim.Role
-	for _, role := range issue.roles {
-		if c := claims[m.rig.roleToken(issue, role)]; idleRigRunningWord(c.state) {
-			running = append(running, role)
-		}
-	}
-	return running
-}
-
 func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
 	t.Helper()
 	r := m.rig
@@ -420,10 +384,7 @@ type moveRelease struct {
 	command     idleRigCommand
 	release     api.ProjectReleaseResponse
 	before      map[claim.Token]moveClaim
-	running     map[string][]claim.Role
 	stopped     []claim.Token
-	asksBefore  map[string]int
-	asksAfter   map[string]int
 	created     int
 	starts      *startWatcher
 	restarted   time.Time
@@ -436,12 +397,8 @@ func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 	t.Helper()
 	r := m.rig
 	r.awaitReportsSinceLastTurn()
-	rd := &moveRelease{name: name, before: m.claimsNow(), running: map[string][]claim.Role{}, asksBefore: m.askCounts(),
-		created: len(r.aimed().createdNames()), starts: r.watchStarts(), retried: m.retryStarts}
+	rd := &moveRelease{name: name, before: m.claimsNow(), created: len(r.aimed().createdNames()), starts: r.watchStarts(), retried: m.retryStarts}
 	m.retryStarts = map[claim.Token]idleRigStart{}
-	for _, issue := range m.issues() {
-		rd.running[issue.key] = m.runningRoles(issue, rd.before)
-	}
 	for token, c := range rd.before {
 		if idleRigRunningWord(c.state) || moveStarting(c.state) {
 			rd.stopped = append(rd.stopped, token)
@@ -463,12 +420,11 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 		m.awaitLine(t, m.clean.pod, api.ReleaseDeleted)
 		during(rd)
 	}
-	id := m.finishAnsweredBackground(t, previous.ID)
+	id := m.endBackground(t, previous.ID)
 	m.advanceReleaseToBound(t, name, id, atBound)
 	ran := testwait.Receive(t, "the end of the "+name+" run of legion project release", done)
 	rd.command, rd.release = ran.command, ran.release
 	t.Logf("the %s release exited %d; stdout %s; stderr %q", name, rd.command.code, rd.command.stdout, rd.command.stderr)
-	rd.asksAfter = m.askCounts()
 	if got := len(r.aimed().createdNames()); got != rd.created {
 		t.Errorf("the cluster's Sandboxes were made %d times by the end of the %s release, want the %d before it: the released daemon made a pod",
 			got, name, rd.created)
@@ -476,19 +432,40 @@ func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue,
 	return rd
 }
 
-func (m *projectMove) finishAnsweredBackground(t *testing.T, previous int64) int64 {
+func (m *projectMove) endBackground(t *testing.T, previous int64) int64 {
 	t.Helper()
 	r := m.rig
-	var id int64
-	moveEventually(t, "the new release recorded", func() bool {
+	var running api.ProjectReleaseResponse
+	moveEventually(t, "the new release recorded with the quiet pod deleted", func() bool {
 		view, ok := r.releaseNow()
-		id = view.ID
-		return ok && id > previous
+		if !ok || view.ID <= previous {
+			return false
+		}
+		running = view
+		line, listed := releaseLineNow(view, m.clean.pod)
+		return listed && line.Deleted()
 	})
-	for _, issue := range []idleRigIssue{m.push, m.answer, m.old} {
-		r.finishBackgroundAfterReleaseAsk(issue, issue.role, id)
+	background := []idleRigIssue{m.push, m.answer, m.old}
+	for _, issue := range background {
+		if line, listed := releaseLineNow(running, issue.pod); !listed || line.Outcome != api.ReleaseWaiting {
+			t.Errorf("the release's line of %s is %s while its role reports background work, want the pod held", issue.name, lineJSON(line))
+		}
 	}
-	return id
+	m.pushWork(t)
+	for _, issue := range background {
+		r.endBackground(issue, issue.role)
+	}
+	return running.ID
+}
+
+func (m *projectMove) pushWork(t *testing.T) {
+	t.Helper()
+	work, pod, branch := m.rig.work, m.push.pod, "legion/"+m.push.key
+	if changed := work.jj(t, pod, "log", "--no-graph", "-r", "@ & ~empty()", "-T", "commit_id"); changed != "" {
+		work.jj(t, pod, "commit", "-m", "The implementer's work, pushed before its background work ended")
+	}
+	work.jj(t, pod, "bookmark", "set", branch, "-r", "@-")
+	work.jj(t, pod, "git", "push", "--bookmark", branch)
 }
 
 func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, id int64, atBound []idleRigIssue) {
@@ -509,20 +486,13 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, id int64,
 		if running.FinishedAt != nil {
 			t.Fatalf("release %d finished before its bound clock advanced", running.ID)
 		}
-		round := projectReleaseRound(running.ID)
 		seen := 0
 		for _, line := range running.Result.Sandboxes {
 			if line.Kind != runtime.ProjectSandboxIssue {
 				continue
 			}
-			if issue, held := waiting[line.Name]; held {
-				received := slices.ContainsFunc(m.rig.agents.messages(issue.key, string(issue.role)), func(message idleRigMessage) bool {
-					match := idleRigReleaseAsk.FindStringSubmatch(message.Text)
-					return len(match) > 1 && match[1] == round
-				})
-				if !received || line.Outcome != api.ReleaseWaiting || m.rig.logged(askPublishedLine, map[string]string{
-					"round": round, "claim": string(m.rig.token(issue)),
-				}) != 1 {
+			if _, held := waiting[line.Name]; held {
+				if line.Outcome != api.ReleaseWaiting {
 					return false
 				}
 				seen++

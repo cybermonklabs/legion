@@ -298,7 +298,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // None sends work directly to a role. The time of a
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
-	const ownRound = "release:7"
 	type row struct {
 		name    string
 		payload record.OutboxPayload
@@ -320,7 +319,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"the retirement of an ended look's task", record.SuperviseRequest{Op: "retire_look"}, false},
 		},
 		record.OutboxKindUpdateAsk: {
-			{"the release's own ask", record.UpdateAsk{Round: ownRound}, false},
+			{"an ask an older daemon's release queued", record.UpdateAsk{Round: "release:7"}, true},
 			{"a pod update round's ask", record.UpdateAsk{Round: "update:3"}, true},
 			{"the ask of the round the controller's pod update opened", record.UpdateAsk{Round: "pod:0f1e2d3c"}, true},
 		},
@@ -396,7 +395,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 					if tc.payload.OutboxKind() != kind {
 						t.Fatalf("the case's payload is of kind %q, want %q", tc.payload.OutboxKind(), kind)
 					}
-					if got := record.HeldByProjectRelease(tc.payload, ownRound); got != tc.held {
+					if got := record.HeldByProjectRelease(tc.payload); got != tc.held {
 						t.Fatalf("held = %t, want %t", got, tc.held)
 					}
 				})
@@ -414,29 +413,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			t.Errorf("the row %q carries the supervise op %q, which no supervise row may carry", tc.name, op)
 		}
 	}
-	t.Run("every ask while the release's record has not committed", func(t *testing.T) {
-		if !record.HeldByProjectRelease(record.UpdateAsk{Round: ownRound}, "") {
-			t.Fatal("an ask was let through before the release's record named its round")
-		}
-	})
-	t.Run("the mark names the release's own round once its record commits", func(t *testing.T) {
-		release := releasedMark(t)
-		if round := release.askRound(); round != "" {
-			t.Fatalf("the round before the record = %q, want none", round)
-		}
-		release.recorded(releaseAskHook{id: 7})
-		if round := release.askRound(); round != ownRound {
-			t.Fatalf("the round once release 7 is recorded = %q, want %q", round, ownRound)
-		}
-		release.finish()
-		if ask, own := release.askRound(), release.ownRound(); ask != "" || own != ownRound || !release.held() {
-			t.Fatalf("once release 7 finished the ask round is %q and its own %q, held %t; want none, %q and the mark held",
-				ask, own, release.held(), ownRound)
-		}
-		if record.HeldByProjectRelease(record.UpdateAsk{Round: ownRound}, release.ownRound()) {
-			t.Fatal("an ask of the finished release is held, want it run to meet the claim-round read")
-		}
-	})
 }
 
 func outboxRowState(t *testing.T, pool *store.Pool, issue string) (attempts int, lastError string, present bool) {

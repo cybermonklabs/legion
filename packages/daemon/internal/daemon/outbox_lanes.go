@@ -444,7 +444,7 @@ func (r *outbox) releaseHolds(row record.OutboxRow) bool {
 	if err != nil {
 		return false
 	}
-	return record.HeldByProjectRelease(payload, r.release.ownRound())
+	return record.HeldByProjectRelease(payload)
 }
 
 func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {

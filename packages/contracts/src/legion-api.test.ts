@@ -946,7 +946,8 @@ test("one sandbox check contract retires consent and checkout reports, preservin
   }
   expect(previousReport?.domains[`${sandboxes}.outcome`]).toContain("deleted_lost");
   expect(currentReport?.domains[`${sandboxes}.outcome`]).toEqual(["deleted", "left", "waiting"]);
-  expect(currentReport?.keyPaths).toContain(`${sandboxes}.asked.*.role`);
+  expect(previousReport?.keyPaths).toContain(`${sandboxes}.asked.*.role`);
+  expect(currentReport?.keyPaths).not.toContain(`${sandboxes}.asked`);
   expect(
     build.requests.find(
       (request) =>
@@ -2163,7 +2164,7 @@ test("the state reader accepts the project release", () => {
   );
 });
 
-test("the state reader normalizes old release reports without losing push requests", () => {
+test("the state reader normalizes old release reports and drops their push requests", () => {
   const projectRelease = {
     result: {
       sandboxes: [
@@ -2187,19 +2188,14 @@ test("the state reader normalizes old release reports without losing push reques
     { name: "one", outcome: "deleted" },
     { name: "two", outcome: "deleted" },
     { name: "three", outcome: "deleted" },
-    {
-      name: "four",
-      outcome: "deleted",
-      otherImage: true,
-      asked: [{ role: "tester", bound: true }],
-    },
+    { name: "four", outcome: "deleted", otherImage: true },
     { name: "five", outcome: "left", reason: "delete failed" },
     { name: "six", outcome: "waiting" },
   ]);
 });
 
-test("a project release's asked role and stopped claim take any role of the step grammar", () => {
-  const release = (asked: string, stopped: string) => ({
+test("a project release's stopped claim takes any role of the step grammar or the controller", () => {
+  const release = (stopped: string) => ({
     result: {
       sandboxes: [
         {
@@ -2207,60 +2203,15 @@ test("a project release's asked role and stopped claim take any role of the step
           kind: "issue",
           issue: "LEGION-213",
           outcome: "waiting",
-          asked: [{ token: `legion-legion-legion-213-${asked}`, role: asked }],
         },
       ],
       claims: [{ role: stopped, ended: "project_release", bootStarts: true }],
     },
   });
-  for (const [asked, stopped] of [
-    ["checker", "checker"],
-    ["implementer", "controller"],
-  ] as const) {
-    expect(
-      LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
-      `${asked} asked, ${stopped} stopped`
-    ).toBeTrue();
+  for (const stopped of ["checker", "controller"]) {
+    expect(LegionProjectReleaseResponse.safeParse(release(stopped)).success, stopped).toBeTrue();
   }
-  for (const [asked, stopped] of [
-    ["controller", "checker"],
-    ["Checker", "checker"],
-    ["checker", "Checker"],
-  ] as const) {
-    expect(
-      LegionProjectReleaseResponse.safeParse(release(asked, stopped)).success,
-      `${asked} asked, ${stopped} stopped`
-    ).toBeFalse();
-  }
-});
-
-test("a project release's asked entry takes an optional non-empty claim token", () => {
-  const release = (asked: unknown[]) => ({
-    result: {
-      sandboxes: [
-        {
-          name: "legion-legion-legion-214",
-          kind: "issue",
-          issue: "LEGION-214",
-          outcome: "waiting",
-          asked,
-        },
-      ],
-      claims: [],
-    },
-  });
-  expect(
-    LegionProjectReleaseResponse.safeParse(
-      release([
-        { token: "legion-legion-legion-214-implementer-1", role: "implementer" },
-        { token: "legion-legion-legion-214-implementer-2", role: "implementer", bound: true },
-        { role: "implementer" },
-      ])
-    ).success
-  ).toBeTrue();
-  expect(
-    LegionProjectReleaseResponse.safeParse(release([{ token: "", role: "implementer" }])).success
-  ).toBeFalse();
+  expect(LegionProjectReleaseResponse.safeParse(release("Checker")).success).toBeFalse();
 });
 
 test("a replay or a discard names one form of selection, and a discard names its reason", () => {
