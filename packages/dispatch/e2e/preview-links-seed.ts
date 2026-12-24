@@ -349,14 +349,12 @@ async function main(argv: readonly string[]): Promise<number> {
       const standIn =
         options.seeded?.[position] ?? (await createStandIn(preview, position, specBlocks ?? 0));
       const productionCounts = countsUnder(linkCounts(edges), map);
-      if (!Object.values(map).includes(PRIVATE_STAND_IN)) {
-        productionCounts.blocker = { ...productionCounts.blocker, [PRIVATE_STAND_IN]: 1 };
-      }
       const mapped = sources.map((source) => ({
         ...source,
         project: map[source.project] ?? source.project,
       }));
-      if (!Object.values(map).includes(PRIVATE_STAND_IN)) {
+      if (!mapped.some((source) => source.project === PRIVATE_STAND_IN)) {
+        productionCounts.blocker = { ...productionCounts.blocker, [PRIVATE_STAND_IN]: 1 };
         mapped.push({
           document: undefined,
           key: `made:${PRIVATE_STAND_IN}`,

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -22,13 +23,19 @@ const (
 	historyReaderIndexWait = 30 * time.Minute
 	historyReaderTimeout   = "REFERENCES_TIMEOUT"
 	historyReaderCostEnv   = "DISPATCH_HISTORY_READER_COST"
+	historyReaderPrivate   = "RPRIV"
+	historyReaderPrivates  = 20
 )
 
 // TestTheBacklinksReadAnswersTheHistoryReader holds an issue's references read on the shape whose
 // blocks most outnumber its links: GET /api/v1/issues/{key}/references read as the person
 // (costLogin) on the fourth shape of read_cost_test.go (seedReadCostHistory), an issue whose seven
 // documents by mallory hold 50,000 blocks with pointers, beside the person's own document and 200
-// comments, a shape the read answered REFERENCES_TIMEOUT on at every reading at main 049e1bb1.
+// comments, a shape the read answered REFERENCES_TIMEOUT on at every reading at main 049e1bb1. Each
+// arm also holds a project the person may not read, whose issue's 20 comments by mallory name the
+// issue read, so that each reading applies the access rule to its links: the seed writes the
+// project and its links through the arm's API and makes the project private on the arm's database,
+// as no route does, and fails unless the person's read of that issue answers 404.
 //
 // It starts the two arms (startCostArms): this build and the build of the commit BASELINE_SHA
 // names, each on an empty database of its own, seeds the shape through each arm's own API, waits
@@ -70,6 +77,7 @@ func TestTheBacklinksReadAnswersTheHistoryReader(t *testing.T) {
 		arm.server.call(t, http.MethodPost, "/api/v1/projects",
 			`{"key":"`+readCostProject+`","name":"The read-cost corpora"}`, http.StatusCreated)
 		shapes[arm] = seedReadCostHistory(t, arm)
+		seedHistoryReaderPrivateProject(t, arm, shapes[arm].issue)
 	}
 	for _, arm := range arms {
 		costBlockIndexDrained(t, arm, historyReaderIndexWait)
@@ -127,4 +135,40 @@ func statusCounts(counts map[string]int) string {
 		parts = append(parts, fmt.Sprintf("%s x%d", status, counts[status]))
 	}
 	return strings.Join(parts, ", ")
+}
+
+func seedHistoryReaderPrivateProject(t *testing.T, arm *costArm, issue string) {
+	t.Helper()
+	arm.server.call(t, http.MethodPost, "/api/v1/projects",
+		`{"key":"`+historyReaderPrivate+`","name":"A project the person may not read"}`, http.StatusCreated)
+	body, err := json.Marshal(map[string]any{"project": historyReaderPrivate, "title": "Sources the person may not read", "force": true})
+	if err != nil {
+		t.Fatalf("encode the private project's issue: %v", err)
+	}
+	created := arm.server.send(t, http.MethodPost, "/api/v1/issues", string(body), asUser(readCostOther))
+	var private struct {
+		Key string `json:"key"`
+	}
+	if created.status != http.StatusCreated || json.Unmarshal(created.body, &private) != nil || private.Key == "" {
+		t.Fatalf("%s: create an issue of %s as %s: status %d: %s", arm.name, historyReaderPrivate, readCostOther, created.status, created.body)
+	}
+	for index := range historyReaderPrivates {
+		comment, err := json.Marshal(map[string]any{
+			"body": fmt.Sprintf("Comment %d of a project the person may not read names dispatch://%s.", index, issue),
+		})
+		if err != nil {
+			t.Fatalf("encode the private project's comment: %v", err)
+		}
+		if answer := arm.server.send(t, http.MethodPost, "/api/v1/issues/"+private.Key+"/comments", string(comment), asUser(readCostOther)); answer.status != http.StatusCreated {
+			t.Fatalf("%s: comment on %s as %s: status %d: %s", arm.name, private.Key, readCostOther, answer.status, answer.body)
+		}
+	}
+	if _, err := arm.pool.Exec(context.Background(), `update projects set owner = $1, visibility = 'private' where key = $2`,
+		readCostOther, historyReaderPrivate); err != nil {
+		t.Fatalf("%s: make %s private: %v", arm.name, historyReaderPrivate, err)
+	}
+	if answer := arm.server.send(t, http.MethodGet, "/api/v1/issues/"+private.Key, "", asUser(costLogin)); answer.status != http.StatusNotFound {
+		t.Fatalf("%s: the person reads %s of the private project %s: status %d, want 404: %s", arm.name, private.Key, historyReaderPrivate, answer.status, answer.body)
+	}
+	t.Logf("%s: %d comment(s) of %s, of the project %s the person may not read, name %s", arm.name, historyReaderPrivates, private.Key, historyReaderPrivate, issue)
 }
