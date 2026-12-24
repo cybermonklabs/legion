@@ -38,6 +38,7 @@ func (startup *startupState) buildAppContext() bool {
 	if natsClient != nil {
 		if boot.SuspendedRoster {
 			built.SessionSuspension = natsClient.SessionSuspension
+			built.LeaderSuspension = natsClient.SessionSuspensionAtLeader
 		}
 		built.CIRecords = settlerRecords
 		built.CIStamps = ciRecordStamps{records: windowRecords}

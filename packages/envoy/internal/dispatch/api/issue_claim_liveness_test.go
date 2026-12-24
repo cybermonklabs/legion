@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -372,7 +374,9 @@ func TestAnotherAgentCannotTakeOrReleaseAnUnresponsiveHoldersIssue(t *testing.T)
 	}
 }
 
-func TestASuspendedSessionKeepsItsIssueClaimAfterPresenceExpires(t *testing.T) {
+// A replica that is behind can answer a mark read with a 404 or an older end while the mark
+// stands on the leader. Only the display read may take that answer; the claim takes the leader's.
+func TestASuspendedSessionKeepsItsIssueClaimUntilTheLeaderShowsItsMarkEnded(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/sessions" {
@@ -382,6 +386,7 @@ func TestASuspendedSessionKeepsItsIssueClaimAfterPresenceExpires(t *testing.T) {
 		http.NotFound(w, r)
 	}))
 	testcleanup.Add(t, listener.Close)
+	marks := &testSessionMarks{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	claim := func(key, sid string) *httptest.ResponseRecorder {
 		return bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
@@ -396,29 +401,142 @@ func TestASuspendedSessionKeepsItsIssueClaimAfterPresenceExpires(t *testing.T) {
 		currentHolder(t, handler, held) != "session-two" {
 		t.Fatalf("registration-only control did not take the gone holder's claim: %d %s", response.Code, response.Body.String())
 	}
-	standing, unreadable := true, false
-	served.deps.SessionSuspension = func(_ context.Context, id string) (bool, string, error) {
-		if id != "session-two" {
-			t.Errorf("looked up %q, want only the claim holder", id)
-		}
-		if unreadable {
-			return false, "", errors.New("session mark has an unreadable state")
-		}
-		return standing, "", nil
-	}
+	served.deps.SessionSuspension = marks.display()
+	served.deps.LeaderSuspension = marks.leader()
+	marks.set(map[string]bool{}, map[string]bool{"session-two": true}, nil)
 	if response := claim(held, "session-three"); response.Code != http.StatusConflict ||
-		!strings.Contains(response.Body.String(), "is suspended") || currentHolder(t, handler, held) != "session-two" {
-		t.Fatalf("a standing mark did not protect the claim: %d %s", response.Code, response.Body.String())
-	}
-	standing, unreadable = false, true
-	if response := claim(held, "session-three"); response.Code != http.StatusServiceUnavailable ||
 		currentHolder(t, handler, held) != "session-two" {
-		t.Fatalf("an unreadable mark freed the claim: %d %s", response.Code, response.Body.String())
+		t.Fatalf("a replica's stale absence freed a claim whose mark stands on the leader: %d %s", response.Code, response.Body.String())
 	}
-	unreadable = false
+	if reads := marks.leaderReads(); !slices.Equal(reads, []string{"session-two"}) {
+		t.Errorf("leader mark reads = %v, want one of the claim holder", reads)
+	}
+	for _, unreadable := range []error{
+		errors.New("session mark has an unreadable state"),
+		&bus.UnreadableSubjectError{Stream: "KV_envoy_session_marks", Subject: "$KV.envoy_session_marks.mark.session-two"},
+	} {
+		marks.set(map[string]bool{"session-two": true}, map[string]bool{}, unreadable)
+		if response := claim(held, "session-three"); response.Code != http.StatusServiceUnavailable ||
+			currentHolder(t, handler, held) != "session-two" {
+			t.Fatalf("a leader answer the claim cannot trust (%v) freed the claim: %d %s", unreadable, response.Code, response.Body.String())
+		}
+	}
+	marks.set(map[string]bool{"session-two": true}, map[string]bool{}, nil)
 	if response := claim(held, "session-three"); response.Code != http.StatusOK ||
 		currentHolder(t, handler, held) != "session-three" {
-		t.Fatalf("the ended mark still protects the old claim: %d %s", response.Code, response.Body.String())
+		t.Fatalf("the leader's ended mark still protects the old claim: %d %s", response.Code, response.Body.String())
+	}
+}
+
+// The leader's mark read guards every write that would free the claim of a holder that is not
+// live, whatever the listener's list or the display read says of that holder.
+func TestEveryClaimWriteOverAHolderThatIsNotLiveAsksTheLeaderForItsMark(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		state string
+	}{
+		{"a holder the listener does not list", envoy.StateGone},
+		{"a holder the listener lists unresponsive past the grace", envoy.StateUnresponsive},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stalled := &stalledListener{state: envoy.StateLive, lastSeen: time.Now()}
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				holder := stalled.row()
+				listed := holder["state"] != envoy.StateGone
+				switch {
+				case r.URL.Path == "/v1/sessions":
+					rows := []map[string]any{}
+					if listed {
+						rows = append(rows, holder)
+					}
+					_ = json.NewEncoder(w).Encode(rows)
+				case r.URL.Path == "/v1/registry/session-one" && listed:
+					_ = json.NewEncoder(w).Encode(holder)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":"no live session"}`))
+				}
+			}))
+			testcleanup.Add(t, listener.Close)
+			marks := &testSessionMarks{}
+			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, sessionMarks: marks})
+			served.rosters.ttl, served.rosters.silenceTTL = 0, 0
+			key := claimIssueKey(t, handler, "todo")
+			if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+				"actor": claimActorBody("session-one", "Holder"),
+			}); response.Code != http.StatusOK {
+				t.Fatalf("the holder's claim: %d %s", response.Code, response.Body.String())
+			}
+			stalled.set(row.state, time.Now().Add(-(contracts.IssueClaimUnresponsiveGrace + time.Minute)))
+			marks.set(map[string]bool{}, map[string]bool{"session-one": true}, nil)
+			for _, method := range []string{http.MethodPost, http.MethodDelete} {
+				refused := bearerRequest(t, handler, method, "/api/v1/issues/"+key+"/claim", map[string]any{
+					"actor": claimActorBody("session-two", "Contender"),
+				})
+				if refused.Code != http.StatusConflict || currentHolder(t, handler, key) != "session-one" {
+					t.Fatalf("%s over a holder whose mark stands at the leader: %d %s; want 409 and the claim kept", method, refused.Code, refused.Body.String())
+				}
+			}
+			if reads := marks.leaderReads(); !slices.Equal(reads, []string{"session-one", "session-one"}) {
+				t.Errorf("leader mark reads = %v, want one for each write", reads)
+			}
+			marks.set(map[string]bool{}, map[string]bool{}, nil)
+			if taken := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+				"actor": claimActorBody("session-two", "Contender"),
+			}); taken.Code != http.StatusOK || currentHolder(t, handler, key) != "session-two" {
+				t.Fatalf("with no mark at the leader the claim stays held: %d %s", taken.Code, taken.Body.String())
+			}
+		})
+	}
+}
+
+// testSessionMarks answers the two mark reads apart, as a replica behind its leader does.
+type testSessionMarks struct {
+	mu        sync.Mutex
+	replica   map[string]bool
+	atLeader  map[string]bool
+	leaderErr error
+	leaders   []string
+	markedAt  string
+}
+
+func (m *testSessionMarks) set(replica, atLeader map[string]bool, leaderErr error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.replica, m.atLeader, m.leaderErr = replica, atLeader, leaderErr
+}
+
+func (m *testSessionMarks) leaderReads() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.leaders)
+}
+
+func (m *testSessionMarks) display() func(context.Context, string) (bool, string, error) {
+	if m == nil {
+		return nil
+	}
+	return func(_ context.Context, id string) (bool, string, error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.replica[id] {
+			return true, m.markedAt, nil
+		}
+		return false, "", nil
+	}
+}
+
+func (m *testSessionMarks) leader() func(context.Context, string) (bool, error) {
+	if m == nil {
+		return nil
+	}
+	return func(_ context.Context, id string) (bool, error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.leaders = append(m.leaders, id)
+		return m.atLeader[id], m.leaderErr
 	}
 }
 

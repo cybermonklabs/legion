@@ -114,10 +114,13 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 		}
 		return holderLiveness{}, err
 	}
-	if s.deps.SessionSuspension != nil && session.State != envoy.StateLive {
+	if (s.deps.SessionSuspension != nil || s.deps.LeaderSuspension != nil) && session.State != envoy.StateLive {
+		if s.deps.LeaderSuspension == nil {
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch has no leader read of the claim holder's suspension mark")
+		}
 		markCtx, cancel := s.clock().WithTimeout(ctx, routeRosterTimeout)
 		defer cancel()
-		standing, _, markErr := s.deps.SessionSuspension(markCtx, holder.Actor.ID)
+		standing, markErr := s.deps.LeaderSuspension(markCtx, holder.Actor.ID)
 		if markErr != nil {
 			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch could not read whether the claim holder is suspended")
 		}
