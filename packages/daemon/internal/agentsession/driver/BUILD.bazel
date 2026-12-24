@@ -50,6 +50,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "callids_test.go",
+        "compaction_parts_test.go",
         "compaction_property_test.go",
         "compaction_test.go",
         "driver_test.go",
@@ -77,6 +78,7 @@ go_test(
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/filetool",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",

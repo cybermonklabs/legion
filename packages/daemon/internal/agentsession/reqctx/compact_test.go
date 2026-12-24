@@ -248,6 +248,33 @@ func TestASummaryRequestTooLongForTheModelIsSplit(t *testing.T) {
 	}
 }
 
+// Every part of a refused summary request goes out at the halved budget, as Oh My Pi plans the
+// refused window's parts at half (compaction.ts:1026-1033): after one part is accepted, the rest
+// is not packed to the full budget again and refused again. Four entries of about 3,000 tokens,
+// a 20,000-token budget, and a model that refuses a request above 8,000: the first request (all
+// four) is refused, and each part at the halved budget is accepted.
+func TestThePartsOfARefusedSummaryRequestKeepTheHalvedBudget(t *testing.T) {
+	t.Parallel()
+	var conversation []event.Item
+	for i := range 4 {
+		conversation = append(conversation, event.Text(event.RoleUser, fmt.Sprintf("Step %d: %s", i, strings.Repeat("x", 12000))))
+	}
+	var sizes []int
+	refused := 0
+	summary, err := summarize(context.Background(), "", conversation, 20000, func(_ context.Context, req modelcall.Request) (string, error) {
+		n := modelcall.TextTokens(req.System) + modelcall.TextTokens(render(req.Input))
+		sizes = append(sizes, n)
+		if n > 8000 {
+			refused++
+			return "", fmt.Errorf("the summary model: %w", ErrContextOverflow)
+		}
+		return fmt.Sprintf("summary of %d requests", len(sizes)), nil
+	})
+	if err != nil || summary == "" || refused != 1 {
+		t.Fatalf("summarize answered %q, %v, after requests of %v tokens, %d refused; want one refused request and a summary", summary, err, sizes, refused)
+	}
+}
+
 // A soft compaction whose covered conversation fits its KeepRecentTokens has nothing to summarize
 // and fails, so the next method runs, as Oh My Pi's prepareCompaction makes no compaction when
 // nothing is left to summarize: it writes no checkpoint that only copies the window. SoftSummarizes
