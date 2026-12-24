@@ -199,6 +199,26 @@ func TestRequestPrefixKeepsOnlyTheEncodedGroup(t *testing.T) {
 	}
 }
 
+// The call that first learns a long history sends a body that is mostly that history: the body
+// itself becomes the cache, so the call never holds the history twice.
+func TestALongLearnedHistoryIsCachedWithoutACopy(t *testing.T) {
+	t.Parallel()
+	history := `{"role":"user","content":"` + strings.Repeat("a", 800_000) + `"}`
+	body := []byte(`{"system":"short","messages":[` + history + `,{"role":"assistant","content":"answer"}]}`)
+	cache := &RequestPrefix{}
+	prompt := &wirePrompt{cache: cache, field: "messages", groups: []wireGroup{{items: 1}}}
+	if _, err := prompt.apply(body); err != nil {
+		t.Fatal(err)
+	}
+	if len(cache.groups) != 1 || string(cache.groups[0].json) != history {
+		t.Fatal("the cache did not learn the history group")
+	}
+	clear(body)
+	if cache.groups[0].json[0] != 0 {
+		t.Fatal("the cache holds a copy of a history that is most of the sent body")
+	}
+}
+
 func TestWarmWirePrefixDoesNotCopyItsEncodedBytesOnResend(t *testing.T) {
 	prefix := []byte(`{"role":"user","content":"` + strings.Repeat("a", 800_000) + `"}`)
 	suffix := []byte(`{"messages":[{"role":"assistant","content":"answer"}]}`)
