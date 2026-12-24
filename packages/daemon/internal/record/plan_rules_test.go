@@ -2,6 +2,7 @@ package record_test
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
@@ -196,6 +198,41 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 		merges, err := records.PullRequestsOf(ctx, tx, []string{planIssue, noPlan.Key})
 		if err != nil || len(merges) != 1 || merges[noPlan.Key].Number != alone.Number {
 			t.Fatalf("the merge pull requests of %s and %s = %+v, %v, want #%d of %s alone", planIssue, noPlan.Key, merges, err, alone.Number, noPlan.Key)
+		}
+	})
+}
+
+func TestAnExplicitMergeOptOutSurvivesAnImageRollbackAndPlanCarry(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	const version = 20261224173145
+	inTx(t, st, func(tx pgx.Tx) {
+		v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{
+			{Issue: planIssue, Generation: 1, Task: "delivery", PlanVersion: 1, State: TaskWaiting},
+			{Issue: planIssue, Generation: 1, Task: "inspection", PlanVersion: 1, State: TaskWaiting, DoesNotMerge: true},
+		}, nil)
+	})
+	if down, err := migrations.WayBack(version); err == nil {
+		_, err := st.Pool().Exec(ctx, down)
+		must(t, err)
+	} else if !errors.Is(err, migrations.ErrNoWayBack) {
+		t.Fatal(err)
+	}
+	_, err := st.Migrate(ctx)
+	must(t, err)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 3, false))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, generation := range []uint64{1, 2, 3} {
+			p := readPlan(t, tx, planIssue, generation)
+			if !p.TaskMerges("delivery") || p.TaskMerges("inspection") {
+				t.Fatalf("generation %d merges %v, want delivery without inspection", generation, p.MergingTasks())
+			}
 		}
 	})
 }

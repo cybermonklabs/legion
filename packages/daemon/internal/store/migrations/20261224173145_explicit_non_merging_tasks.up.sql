@@ -1,7 +1,4 @@
--- begin;
--- update plan_tasks set merges = false where merges is null;
--- alter table plan_tasks alter column merges set not null;
--- delete from schema_version where version = 20261224173145;
--- commit;
+-- This migration carries no way back. Older releases name the columns they use.
+-- Leave the column in place to preserve the plan's explicit choice on roll-forward.
 
-alter table plan_tasks alter column merges drop not null;
+alter table plan_tasks add column does_not_merge boolean not null default false;
