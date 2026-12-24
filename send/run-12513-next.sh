@@ -15,7 +15,7 @@ for c in "$HEAD" "$PREV"; do
 done
 H=$S/t-${HEAD:0:8}/packages/envoy; P=$S/t-${PREV:0:8}/packages/envoy
 for d in "$H" "$P"; do
-  for f in tester_reaper_flip_attack_test.go tester_known_covers_attack_test.go tester_record_fields_attack_test.go tester_record_paths_attack_test.go; do cp "$S/$f" "$d/cmd/listener/"; done
+  for f in tester_reaper_flip_attack_test.go tester_known_covers_attack_test.go tester_record_fields_attack_test.go tester_record_paths_attack_test.go tester_title_guess_attack_test.go; do cp "$S/$f" "$d/cmd/listener/"; done
   if grep -q 'type ListedSession struct' "$d/internal/session/known.go"; then cp "$S/tester_touch_scope_attack_test.go" "$d/internal/session/"
   else cp "$S/tester_touch_scope_attack_listentry_test.go.txt" "$d/internal/session/tester_touch_scope_attack_test.go"; fi
 done
