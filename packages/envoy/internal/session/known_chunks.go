@@ -83,10 +83,6 @@ func (r knownRow) stored() kvchunk.Layout {
 	return r.extra.layout
 }
 
-// knownScopeKey names a scope by all that a row's copy of it holds, so a row shares a copy only
-// with rows whose scope equals its own. listed tells an empty list, which the scope encodes as [],
-// from none, which it encodes as null (knownScopeWire): a row given the other's copy would encode
-// differently from its own record. Each project is quoted, so no two lists make one key.
 type knownScopeKey struct {
 	principal, projects string
 	listed              bool
