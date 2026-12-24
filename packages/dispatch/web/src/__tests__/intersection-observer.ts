@@ -13,6 +13,7 @@ export interface IntersectionControl {
   readonly show: (element: Element, placement?: Placement) => void;
   readonly cross: (element: Element, placement?: Placement) => void;
   readonly hide: (element: Element) => void;
+  readonly away: (element: Element, screens: number, scroller: Element) => void;
   readonly restore: () => void;
 }
 
@@ -27,10 +28,15 @@ export function installIntersectionObserver(
     readonly callback: IntersectionObserverCallback;
     readonly thresholds: readonly number[];
     readonly levels = new Map<Element, number>();
+    readonly reach: number;
+    readonly root: Element | null;
 
     constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
       this.callback = callback;
       this.thresholds = options?.threshold === undefined ? [0] : [options.threshold].flat();
+      const margin = /^(-?\d+(?:\.\d+)?)%/.exec(options?.rootMargin ?? "");
+      this.reach = margin === null ? 0 : Number(margin[1]) / 100;
+      this.root = options?.root instanceof Element ? options.root : null;
       live.add(this);
     }
 
@@ -69,10 +75,20 @@ export function installIntersectionObserver(
     }
   }
 
-  const report = (element: Element, placement: Placement | undefined, crossing: boolean) => {
+  const report = (
+    element: Element,
+    placement: Placement | undefined,
+    crossing: boolean,
+    inside?: (observer: ObserverStub) => boolean
+  ) => {
     for (const observer of [...live]) {
       if (!observer.targets.has(element)) continue;
-      const entry = entryOf(element, placement);
+      const inRoot = observer.root === null || observer.root.contains(element);
+      const shown = inRoot && (inside?.(observer) ?? true);
+      const entry = entryOf(
+        element,
+        shown ? placement : { ...placement, touching: false, visible: 0 }
+      );
       if (crossing && observer.levels.get(element) === observer.level(entry)) continue;
       observer.deliver(entry);
     }
@@ -101,6 +117,10 @@ export function installIntersectionObserver(
   return {
     cross: (element, placement) => report(element, placement, true),
     hide: (element) => report(element, { visible: 0 }, false),
+    away: (element, screens, scroller) =>
+      report(element, undefined, false, (observer) =>
+        observer.root === scroller ? screens <= observer.reach : screens <= 0
+      ),
     observed: () => [...live].flatMap((observer) => [...observer.targets]),
     restore: () => {
       globalThis.IntersectionObserver = original;

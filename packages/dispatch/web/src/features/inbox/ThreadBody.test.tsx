@@ -88,6 +88,7 @@ import {
 } from "../refs/parse-worker-fixture";
 import {
   MarginReadTogether,
+  OPENING_PAUSE_MS,
   PageReadTogether,
   usePageReadsPending,
 } from "../refs/reference-reads-together";
@@ -3233,13 +3234,15 @@ for (const kind of ["snippet", "pull request"] as const) {
 test("a near Inbox reply reads its snippet without replacing a focused link", async () => {
   const viewport = installIntersectionObserver();
   restores.push({ mockRestore: viewport.restore });
-  const href = "https://github.com/acme/focus/blob/main/guide.ts#L1";
+  const href = "https://github.com/acme/focus/blob/main/guide.txt#L1";
   const snippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
     metadata: { deadline: Date.now() + 60_000, repositoryId: "32" },
     snippet: {
       commit: "0123456789abcdef0123456789abcdef01234567",
       lines: ["const afterFocus = true;"],
-      path: "guide.ts",
+      // The answer's path picks the colouring: a file the highlighter draws plain, so no
+      // worker's colours replace the code the row reads.
+      path: "guide.txt",
     },
   });
   restores.push(snippet);
@@ -3325,21 +3328,41 @@ for (const paused of [false, true]) {
         </QueryClientProvider>
       </MemoryRouter>
     );
-    const view = render(draw(false));
+    const realTimeout = window.setTimeout.bind(window);
+    let held = 0;
+    const timer = spyOn(window, "setTimeout").mockImplementation(((
+      handler: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay !== OPENING_PAUSE_MS) return realTimeout(handler, delay, ...args);
+      held += 1;
+      return -held;
+    }) as typeof window.setTimeout);
+    const view = (() => {
+      try {
+        return render(draw(false));
+      } finally {
+        timer.mockRestore();
+      }
+    })();
+    expect(held).toBe(paused ? 1 : 0);
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
     const text = await screen.findByText("Earlier says #rollout.");
     const [card] = watchedReplies(viewport, text);
     if (card === undefined) throw new Error("the earlier reply is not watched");
-    await act(async () => {
+    act(() => {
       view.rerender(draw(true));
       viewport.show(card);
     });
-    await waitFor(() => expect(batched.mock.calls.length).toBeGreaterThan(0));
     const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
-    const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
-    expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+    await waitFor(() =>
+      expect(batched.mock.calls.map(([reads]) => [...reads].sort())).toEqual([
+        ["/api/v1/comments/margin", reply],
+      ])
+    );
   });
 }
 

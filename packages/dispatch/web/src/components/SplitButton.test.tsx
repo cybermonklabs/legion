@@ -128,6 +128,38 @@ test("an item's key runs it from the open menu, and a refused item runs on neith
   }
 });
 
+test("an item whose key is a shifted letter draws ⇧ and runs on that key, not on the letter", async () => {
+  const user = userEvent.setup();
+  const rewrite = mock(() => {});
+  const withInstructions = mock(() => {});
+  const view = render(
+    <SplitButton
+      groups={[
+        [
+          item("rewrite", "Rewrite", "r", rewrite),
+          item("rewrite-with-instructions", "Rewrite with instructions…", "R", withInstructions),
+        ],
+      ]}
+    />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    expect(menuGroups()).toEqual([
+      [
+        { key: "r", label: "Rewrite" },
+        { key: "Shift+R", label: "Rewrite with instructions…" },
+      ],
+    ]);
+    const entry = screen.getByRole("menuitem", { name: "Rewrite with instructions…" });
+    expect(entry.querySelector("kbd")?.textContent).toBe("⇧R");
+    await user.keyboard("{Shift>}R{/Shift}");
+    expect(withInstructions).toHaveBeenCalledTimes(1);
+    expect(rewrite).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("inside NoTooltips a refused item is described by its reason and has no title", async () => {
   const user = userEvent.setup();
   const reason = "Select words in the question first";

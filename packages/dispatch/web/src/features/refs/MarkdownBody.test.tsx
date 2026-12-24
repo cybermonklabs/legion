@@ -1835,6 +1835,10 @@ function fallbackMark(container: HTMLElement): string | null {
   return markdownElement(container).getAttribute("data-markdown-fallback");
 }
 
+function sourceMark(container: HTMLElement): string | null {
+  return markdownElement(container).getAttribute("data-markdown-source");
+}
+
 function topItems(container: HTMLElement): HTMLElement[] {
   return Array.from(markdownElement(container).querySelectorAll<HTMLElement>(":scope > ul > li"));
 }
@@ -1972,13 +1976,58 @@ describe("A long body parsed in the worker", () => {
       await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
       expect(view.container.textContent).toBe(markdown);
       expect(fallbackMark(view.container)).toBeNull();
+      expect(sourceMark(view.container)).toBe("true");
       expect(topItems(view.container)).toHaveLength(0);
 
       await act(() => worker.answer(0));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
       expect(fallbackMark(view.container)).toBeNull();
+      await waitFor(() => expect(sourceMark(view.container)).toBeNull());
       expect(view.container.textContent).not.toContain("- x");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("marks an inline body's literal text while the worker parses it and where its tree is refused", async () => {
+    const worker = installFakeParseWorker();
+    const markdown = longBody("A one-line reason the worker is parsing");
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} variant="inline" />
+    );
+
+    try {
+      await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
+      expect(view.container.textContent).toBe(markdown);
+      expect(sourceMark(view.container)).toBe("true");
+
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(sourceMark(view.container)).toBeNull();
+
+      const text = "A reason read under a later build's schema.";
+      const refused: DisplayTree = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text, marks: [{ type: "aMarkOfALaterSchema" }] }],
+          },
+        ],
+      };
+      const logged = quietConsoleError();
+      try {
+        view.rerender(
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={text} tree={refused} variant="inline" />
+        );
+        expect(logged).toHaveBeenCalled();
+      } finally {
+        logged.mockRestore();
+      }
+      expect(fallbackMark(view.container)).toBe("true");
+      expect(view.container.textContent).toBe(text);
+      expect(sourceMark(view.container)).toBe("true");
     } finally {
       view.unmount();
     }
@@ -2045,6 +2094,7 @@ describe("A long body parsed in the worker", () => {
       expect(topItems(view.container)).toHaveLength(longItems);
       expect(view.container.textContent).not.toContain("- x");
       expect(fallbackMark(view.container)).toBeNull();
+      expect(sourceMark(view.container)).toBeNull();
 
       await act(() => worker.answer(1));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems + 50));
@@ -2192,7 +2242,10 @@ describe("A long body parsed in the worker", () => {
     );
 
     try {
+      clock.stepUntil(() => sourceMark(view.container) === "true");
       await clock.land("answer 0", worker.answer(0));
+      expect(firstRepaintBatch(clock, view.container, 0)).toBeLessThan(paragraphs + 1);
+      expect(sourceMark(view.container)).toBeNull();
       clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 1);
       const lead = topParagraphs(view.container)[0];
 
@@ -2237,10 +2290,12 @@ describe("A long body parsed in the worker", () => {
       clock.stepUntil(() => pendingMark(view.container) === "true");
       expect(looseText(view.container)).toBe(first);
       expect(topParagraphs(view.container)).toHaveLength(0);
+      expect(sourceMark(view.container)).toBe("true");
 
       await clock.land("answer 0", worker.answer(0));
       const landed = firstRepaintBatch(clock, view.container, 0);
       expect(landed).toBeLessThan(paragraphs + 1);
+      expect(sourceMark(view.container)).toBeNull();
 
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={grown} />);
       expect(looseText(view.container).length).toBe(0);
@@ -2659,6 +2714,46 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
+  test("puts the mark back with the literal text when a paint replacing it is cut short", async () => {
+    const worker = installFakeParseWorker();
+    const first = paragraphBody("A long turn the reader is waiting on");
+    const edited = `A turn edited short\n\n${"y\n\n".repeat(600)}`;
+    expect(edited.length).toBeLessThanOrEqual(markdownWorkerThreshold);
+    const clock = stepPageTasks();
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
+
+    try {
+      clock.stepUntil(() => sourceMark(view.container) === "true");
+      await clock.land("answer 0", worker.answer(0));
+      expect(firstRepaintBatch(clock, view.container, 0)).toBeLessThan(paragraphs + 1);
+      expect(sourceMark(view.container)).toBeNull();
+
+      let now = performance.now();
+      const clockReads = spyOn(performance, "now").mockImplementation(() => {
+        now += 1_000;
+        return now;
+      });
+      try {
+        view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} />);
+      } finally {
+        clockReads.mockRestore();
+      }
+      expect(looseText(view.container)).toBe(first);
+      expect(topParagraphs(view.container)).toHaveLength(0);
+      expect(sourceMark(view.container)).toBe("true");
+
+      expect(firstRepaintBatch(clock, view.container, 0)).toBeLessThan(601);
+      expect(sourceMark(view.container)).toBeNull();
+      clock.stepUntil(() => pendingMark(view.container) === null);
+      expect(topParagraphs(view.container)).toHaveLength(601);
+      expect(looseText(view.container)).toBe("");
+      expect(fallbackMark(view.container)).toBeNull();
+    } finally {
+      view.unmount();
+      clock.restore();
+    }
+  });
+
   test("preserves unchanged paragraphs while the previous paint finishes", async () => {
     const worker = installFakeParseWorker();
     const lead = "A turn a reader is reading";
@@ -2906,6 +3001,101 @@ describe("A long body parsed in the worker", () => {
     } finally {
       staying.unmount();
     }
+  });
+
+  test("formats a long body drawn again after 31 other long bodies were parsed, asking the worker nothing", async () => {
+    const worker = installFakeParseWorker();
+    const bodies = Array.from(
+      { length: 32 },
+      (_, at) => `Part ${at + 1} of the band\n\n${"word ".repeat(450)}`
+    );
+    const first = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={bodies[0]} />);
+    try {
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(topParagraphs(first.container)).toHaveLength(2));
+    } finally {
+      first.unmount();
+    }
+
+    const others = render(
+      bodies
+        .slice(1)
+        .map((markdown) => (
+          <MarkdownBody key={markdown} taskComments={WHOLE_TEXT} markdown={markdown} />
+        ))
+    );
+    try {
+      for (let at = 1; at < bodies.length; at += 1) {
+        await act(() => worker.answer(at));
+      }
+    } finally {
+      others.unmount();
+    }
+    expect(worker.requests.map(({ markdown }) => markdown)).toEqual(bodies);
+
+    const back = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={bodies[0]} />);
+    try {
+      expect(pendingMark(back.container)).toBeNull();
+      expect(sourceMark(back.container)).toBeNull();
+      expect(topParagraphs(back.container)).toHaveLength(2);
+      await flushTasks();
+      expect(worker.requests).toHaveLength(bodies.length);
+    } finally {
+      back.unmount();
+    }
+  });
+
+  test("formats each long part of the band drawn again after a turn among them streamed through 35 worker frames, asking the worker nothing", async () => {
+    const worker = installFakeParseWorker();
+    const band = Array.from(
+      { length: 18 },
+      (_, at) => `Part ${at + 1} of the band\n\n${"word ".repeat(450)}`
+    );
+    const frames = Array.from(
+      { length: 35 },
+      (_, at) => `A turn streaming among the band\n\n${"word ".repeat(450)}${"\n\nmore".repeat(at)}`
+    );
+    const parts = render(
+      band.map((markdown) => (
+        <MarkdownBody key={markdown} taskComments={WHOLE_TEXT} markdown={markdown} />
+      ))
+    );
+    try {
+      for (let at = 0; at < band.length; at += 1) {
+        await act(() => worker.answer(at));
+      }
+    } finally {
+      parts.unmount();
+    }
+
+    const turn = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[0]} />);
+    try {
+      await act(() => worker.answer(band.length));
+      await waitFor(() => expect(pendingMark(turn.container)).toBeNull());
+      for (let frame = 1; frame < frames.length; frame += 2) {
+        turn.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[frame]} />);
+        turn.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={frames[frame + 1]} />);
+        await act(() => worker.answer(band.length + frame));
+        await act(() => worker.answer(band.length + frame + 1));
+        await waitFor(() => expect(pendingMark(turn.container)).toBeNull());
+      }
+    } finally {
+      turn.unmount();
+    }
+    expect(worker.requests.map(({ markdown }) => markdown)).toEqual([...band, ...frames]);
+
+    for (const markdown of band) {
+      const back = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />);
+      try {
+        expect(pendingMark(back.container)).toBeNull();
+        expect(sourceMark(back.container)).toBeNull();
+        expect(topParagraphs(back.container)).toHaveLength(2);
+      } finally {
+        back.unmount();
+      }
+    }
+    await flushTasks();
+    expect(worker.requests).toHaveLength(band.length + frames.length);
   });
 });
 

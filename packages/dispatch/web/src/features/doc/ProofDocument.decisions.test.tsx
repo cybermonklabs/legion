@@ -178,7 +178,7 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     waiting_on: "agent",
   };
   const queryClient = createQueryClient();
-  queryClient.setQueryData(["asks", "CORE-1"], [openAsk]);
+  queryClient.setQueryData(["asks", "CORE-1", "document", "artifact-1", "include-open"], [openAsk]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([handedOver]);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     ask: openAsk,

@@ -72,12 +72,12 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 		t.Fatal(err)
 	}
 	tokens := oauthstore.New(brokerstoretest.Open(t).Pool)
-	secret, err := tokens.Secret(t.Context())
+	_, err = tokens.Secret(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	provider, err := oauth.New(oauth.Config{
-		Secret: secret, DeviceLifetime: time.Minute, RefreshLifetime: time.Hour, AccessLifetime: time.Minute, ProofSkew: time.Minute,
+		DeviceLifetime: time.Minute, RefreshLifetime: time.Hour, AccessLifetime: time.Minute, ProofSkew: time.Minute,
 		Exchange: oauth.ExchangeConfig{Registry: registry},
 	}, tokens)
 	if err != nil {
