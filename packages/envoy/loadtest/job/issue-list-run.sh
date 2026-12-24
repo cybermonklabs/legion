@@ -1139,7 +1139,7 @@ run_check_stream() {
   [ -z "$base_commit" ] || fetch_commit "$base_commit"
   start_test_pg
   mkdir -p -- "$work/bin"
-  block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize = ([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
+  block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
   [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
   build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api test binary did not build at $head_commit (head-api.build.log)"
   run_tests "$work/bin/api-head.test" "$src/$api_rel" head-stream "${stream_tests[@]}"
