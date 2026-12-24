@@ -576,6 +576,7 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 						keyedTask{id: "y", steps: []string{step}, needs: needs, state: record.TaskWaiting},
 						keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 					if wait == record.StepWaitJoin {
+						ranBefore(t, pool, root.Key, root.Generation, "x", "earlier-x")
 						seedTaskBranch(t, pool, root.Key, "y", claim.TaskBranch(root.Key, "y"))
 						seedRecord(t, pool, func(tx pgx.Tx) error {
 							records := record.NewStore()
@@ -618,6 +619,13 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 						t.Fatalf("the fresh selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
 					}
 					taskMovesRaw(t, pool, engine, root.Key, "x", release, "")
+					if wait == record.StepWaitJoin {
+						assertTask(t, tasksOf(t, pool, engine, root.Key), "y", record.TaskStopped, stepPlace(1))
+						if starts := taskStarts(t, pool, root.Key, "y"); len(starts) != 0 {
+							t.Fatalf("y's starts after x passed = %+v, want none: nobody joined x into y's branch, and no step of y before step 1 does", starts)
+						}
+						return
+					}
 
 					run := latestStepOneRun(t, pool, root.Key, "y")
 					if run.Mark != record.RunOpen || run.Ref.Starts() != 1 || run.StartCommit != headY || !run.PullRequest.Names(repo, y) {

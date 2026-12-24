@@ -108,11 +108,10 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 			return records.ReleaseTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "d"))
 		})
 		settleOnce(t, pool, engine, root.Key)
-		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
-		if len(starts) != 1 {
-			t.Fatalf("the tester's starts of %s after the end of d's join of the released task = %+v, want d's one", root.Key, starts)
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
+			t.Fatalf("the tester's starts of %s after the end of d's join of the released task = %+v, want none: nobody joined c into d's branch", root.Key, starts)
 		}
-		assertStartOf(t, starts[0], "d")
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "d", record.TaskStopped, stepPlace(1))
 	})
 	t.Run("a later version that changes y and d", func(t *testing.T) {
 		t.Parallel()

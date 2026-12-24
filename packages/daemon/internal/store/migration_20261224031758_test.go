@@ -1,11 +1,15 @@
 package store
 
 import (
+	"math"
 	"slices"
+	"strconv"
 	"testing"
 )
 
 const taskPreparationRemovedVersion = 20261224031758
+
+const legionV34Newest = 20261223125516
 
 func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testing.T) {
 	t.Parallel()
@@ -77,4 +81,65 @@ func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testin
 	assertRows(kinds, "task_attestation_read", "notice")
 	assertRows(read, beforeRead...)
 	assertRows(wait, beforeWait...)
+}
+
+func TestALegionV34StoreWithAnUnpreparedTaskMigratesAndKeepsItsPlan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, legionV34Newest)
+	const key = "OSSV-1424"
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $1, 'OSSV', 'Cut over to the new prover', 'implementing', 1, 'in_progress', 'A', 1)`, key)
+	exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ($1, 1, 3, 'owner', 'plan-doc', 'legion-ossv-ossv-1424-architect', now())`, key)
+	inputs := []string{"a", "b", "c", "d", "e"}
+	for i, input := range inputs {
+		suffix := ""
+		if i > 0 {
+			suffix = "-" + strconv.Itoa(i+1)
+		}
+		exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state)
+			values ($1, 1, $2, 3, 'Port one part.', '{}', 'waiting')`, key, input)
+		exec(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ($1, 1, $2, 1, 'implementer', 'implementation', '', $3), ($1, 1, $2, 2, 'reviewer', 'review', '', $4)`,
+			key, input, "implementer"+suffix, "reviewer"+suffix)
+	}
+	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state)
+		values ($1, 1, 'cutover', 3, 'Cut over to the ported parts.', $2, 'waiting')`, key, inputs)
+	exec(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+		values ($1, 1, 'cutover', 1, 'tester', 'testing', '', 'tester'), ($1, 1, 'cutover', 2, 'reviewer', 'review', '', 'reviewer-6'),
+			($1, 1, 'cutover', 3, 'acceptance', 'review', 'owner', '')`, key)
+
+	snapshot := func() []string {
+		return slices.Concat(
+			rowsAsText(t, st, `select row(task, position, role, type, agent_key, agent, together)::text from plan_steps where issue = $1 order by task, position`, key),
+			rowsAsText(t, st, `select row(task, plan_version, needs, state, running_kind, position)::text from plan_tasks where issue = $1 order by task`, key),
+			rowsAsText(t, st, `select row(generation, version, source, artifact_id)::text from issue_plans where issue = $1`, key),
+			rowsAsText(t, st, `select payload::text from outbox where issue = $1 order by id`, key))
+	}
+	before := snapshot()
+	if len(before) != 13+6+1 {
+		t.Fatalf("the seeded rows = %q, want the 13 steps, the 6 tasks and the one plan of OSSV-1424's shape", before)
+	}
+
+	newer := len(migrationsThrough(t, math.MaxInt)) - len(migrationsThrough(t, legionV34Newest))
+	if applied, err := st.Migrate(ctx); err != nil || applied != newer {
+		t.Fatalf("the first boot on legion-v34.1.0's store applied %d migrations, error %v; want all %d newer ones", applied, err, newer)
+	}
+	if after := snapshot(); !slices.Equal(after, before) {
+		t.Fatalf("the rows of OSSV-1424 after the first boot = %q, want them as legion-v34.1.0 left them, %q", after, before)
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied != 0 {
+		t.Fatalf("the second boot applied %d migrations, error %v; want none", applied, err)
+	}
+	if after := snapshot(); !slices.Equal(after, before) {
+		t.Fatalf("the rows of OSSV-1424 after the second boot = %q, want them as legion-v34.1.0 left them, %q", after, before)
+	}
 }

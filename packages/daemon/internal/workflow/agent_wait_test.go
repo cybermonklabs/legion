@@ -188,7 +188,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 
 	firstStep(t, pool, engine, root.Key)
 
@@ -223,7 +223,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "y", record.TaskDone, stepPlace(1))
 	assertWaits(t, tasks, "z", stepPlace(1), record.StepWaitNone)
-	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), "z")
+	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "z")
 }
 
 func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {

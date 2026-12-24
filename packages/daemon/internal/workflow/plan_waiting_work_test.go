@@ -152,15 +152,18 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 			seedIssue(t, pool, record.Issue{Key: parked, Tree: parked, Project: root.Project,
 				Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
 				Generation: 1, OwnState: record.IssueDone, Phase: phase.Done, Status: "backlog"})
-			seedTasks(t, pool, child.Key, child.Generation,
-				planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting})
+			tasks := []planTask{{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting}}
+			if tc.lostRole {
+				tasks = append(tasks, planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"b"}, state: record.TaskWaiting})
+			}
+			seedTasks(t, pool, child.Key, child.Generation, tasks...)
 			branch := claim.IssueBranch(child.Key)
 			seedTaskBranch(t, pool, child.Key, "b", branch)
 			seedPR(t, pool, record.PullRequest{Issue: child.Key, Repo: child.Repo, Number: 43, Branch: branch, Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen})
 			execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
 				child.Key, string(treeRoleToken(t, parked, claim.RoleArchitect)))
 			if tc.lostRole {
-				execSQL(t, pool, `update plan_steps set role = 'builder' where issue = $1`, child.Key)
+				execSQL(t, pool, `update plan_steps set role = 'builder' where issue = $1 and task = 'b'`, child.Key)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return record.NewStore().PutPlanRoles(t.Context(), tx, child.Key, child.Generation, 1, []record.PlanRole{
 						{Issue: child.Key, Generation: child.Generation, Role: "builder", PlanVersion: 1, Type: plan.TypeImplementation, Model: "m-b"}})

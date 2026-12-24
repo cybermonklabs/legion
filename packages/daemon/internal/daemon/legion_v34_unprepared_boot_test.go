@@ -1,0 +1,218 @@
+package daemon
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	cut := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == bootFixtureLastMigration })
+	if cut < 0 {
+		t.Fatalf("no embedded migration has version %d, the newest of legion-v34.1.0", bootFixtureLastMigration)
+	}
+	dsn := testdb.Database(t, "legion_v34_unprepared")
+	st, err := testpg.OpenStore(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	applyMigrationsByHand(t, st, all[:cut+1])
+	pool := st.Pool()
+
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	o := fakeRuntime(rt, &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = startedAgainGitHub(t)
+	o.controllerFirstWake = stopTickInterval
+	o.outboxSweep = time.Second
+	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
+		return startedAgainDispatchShowing(t, project, &shownApprovals{})
+	})
+	cfg.PostgresDSN = dsn
+	cfg.ControllerWakeInterval = stopTickInterval
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := cfg.Project + "-1424"
+	agent := func(name claim.Agent) claim.Token {
+		t.Helper()
+		token, err := claim.AgentToken(project, key, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+
+	inputs := []string{"a", "b", "c", "d", "e"}
+	given := &pgx.Batch{}
+	given.Queue(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ($1, 1, 3, 'owner', 'plan-doc', $2, now())`, key, string(agent("architect")))
+	for i, input := range inputs {
+		suffix, state := "", "done"
+		if i > 0 {
+			suffix = "-" + strconv.Itoa(i+1)
+		}
+		if input == "e" {
+			state = "running"
+		}
+		given.Queue(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
+			values ($1, 1, $2, 3, 'Port one part.', '{}', $3, 'step', 2)`, key, input, state)
+		given.Queue(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ($1, 1, $2, 1, 'implementer', 'implementation', '', $3), ($1, 1, $2, 2, 'reviewer', 'review', '', $4)`,
+			key, input, "implementer"+suffix, "reviewer"+suffix)
+	}
+	given.Queue(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state)
+		values ($1, 1, 'cutover', 3, 'Cut over to the ported parts.', $2, 'waiting')`, key, inputs)
+	given.Queue(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+		values ($1, 1, 'cutover', 1, 'tester', 'testing', '', 'tester'), ($1, 1, 'cutover', 2, 'reviewer', 'review', '', 'reviewer-6'),
+			($1, 1, 'cutover', 3, 'acceptance', 'review', 'owner', '')`, key)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.SendBatch(ctx, given).Close()
+	}); err != nil {
+		t.Fatalf("seed the plan of %s as legion-v34.1.0 left it: %v", key, err)
+	}
+	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	recordOutboxWrites(t, pool)
+
+	stepsOf := func(tasks ...string) []string {
+		t.Helper()
+		return textRows(t, pool, `select row(task, position, role, type, agent_key, agent, together)::text from plan_steps
+			where issue = $1 and task = any($2) order by task, position`, key, tasks)
+	}
+	planRows := func() []string {
+		t.Helper()
+		return slices.Concat(stepsOf(append(inputs, "cutover")...),
+			textRows(t, pool, `select row(task, plan_version, needs, state, running_kind, position)::text from plan_tasks where issue = $1 order by task`, key),
+			textRows(t, pool, `select row(generation, version, source, artifact_id)::text from issue_plans where issue = $1 order by generation, version`, key))
+	}
+	seeded, inputSteps := planRows(), stepsOf(inputs...)
+	if len(seeded) != 13+6+1 {
+		t.Fatalf("the seeded plan rows of %s = %q, want the 13 steps, the 6 tasks and the one version of OSSV-1424's shape", key, seeded)
+	}
+
+	for boot := 1; boot <= 2; boot++ {
+		d := startDaemon(t, cfg, o)
+		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
+			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
+		})
+		d.stop()
+		rebindHeldPorts(t, &cfg)
+		if got := planRows(); !slices.Equal(got, seeded) {
+			t.Fatalf("the plan rows of %s after boot %d = %q, want them as legion-v34.1.0 left them, %q", key, boot, got, seeded)
+		}
+		if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 0 {
+			t.Fatalf("boot %d queued the plan-not-taken notices %+v, want none: no step of cutover has started", boot, added)
+		}
+	}
+	var newer []string
+	for _, migration := range all[cut+1:] {
+		newer = append(newer, strconv.Itoa(migration.Version))
+	}
+	if got := textRows(t, pool, `select version::text from schema_version where version > $1 order by version`, bootFixtureLastMigration); !slices.Equal(got, newer) {
+		t.Fatalf("the boots applied the migrations %q, want every one newer than legion-v34.1.0, %q", got, newer)
+	}
+
+	const head = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+	records := record.NewStore()
+	var reviewer claim.Token
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		open, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if run.Ref.Task().String() == "e" && run.Role == claim.RoleReviewer {
+				reviewer = run.Claim
+			}
+		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
+		e, _ := stored.TaskOf("e")
+		branch, err := records.AssignTaskBranch(ctx, tx, e.ID)
+		if err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Task: "e", Generation: 1,
+			Repo: startedAgainRepo, Number: 45, Branch: branch, Base: "main", HeadSHA: head, Failing: []string{}, Cancelled: []string{},
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+	}); err != nil {
+		t.Fatalf("record the pull request of task e of %s: %v", key, err)
+	}
+	if reviewer == "" {
+		t.Fatalf("after the boots %s holds no open run of e's reviewer; its runs are %q", key,
+			textRows(t, pool, `select row(task, kind, place, run, claim)::text from step_starts where issue = $1 order by task, kind, place, starts`, key))
+	}
+	const reviewApp = "legion-review[bot]"
+	engineCfg := engineConfig(cfg, reviewApp, nil)
+	engineCfg.Repositories = testRepositories
+	engine := workflow.New(records, engineCfg, quietLogger(), workflowtest.Core)
+	applyFact(t, pool, "github", "review:"+key+":e", intake.PullRequestReview{Repo: startedAgainRepo, Number: 45, State: "approved",
+		CommitID: head, HeadSHA: head, Author: reviewApp, Body: "Approved.", Submitted: &record.SubmittedReview{Claim: reviewer, Head: head}}, engine)
+	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'e'`, key); !slices.Equal(got, []string{"done"}) {
+		t.Fatalf("task e stands %q after its reviewer's approval, want done: the approval of its pull request passes its last step", got)
+	}
+
+	want := []string{"1 implementer implementer-6", "2 tester tester", "3 reviewer reviewer-6", "4 acceptance "}
+	if got := textRows(t, pool, `select position || ' ' || role || ' ' || agent from plan_steps
+		where issue = $1 and generation = 1 and task = 'cutover' order by position`, key); !slices.Equal(got, want) {
+		t.Fatalf("cutover's steps once e passed = %q, want %q: an implementer named for no agent of the issue before its tester", got, want)
+	}
+	if got := stepsOf(inputs...); !slices.Equal(got, inputSteps) {
+		t.Fatalf("the inputs' steps once e passed = %q, want them as seeded, %q", got, inputSteps)
+	}
+	if got := textRows(t, pool, `select state || ' ' || running_kind || ' ' || position from plan_tasks
+		where issue = $1 and generation = 1 and task = 'cutover'`, key); !slices.Equal(got, []string{"running step 1"}) {
+		t.Fatalf("cutover stands %q once e passed, want running at step 1", got)
+	}
+	if got := textRows(t, pool, `select payload->>'role' from outbox_written where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'planTask' = 'cutover' order by id`, key); !slices.Equal(got, []string{"implementer"}) {
+		t.Fatalf("the starts written for cutover = %q, want the one of its implementer and none of its tester", got)
+	}
+	told := "Legion added the implementer implementer-6 as step 1 of task cutover of " + key + " "
+	if added := writtenNotices(t, pool, key, "plan-not-taken"); len(added) != 1 || added[0].Role != claim.RoleArchitect ||
+		!strings.HasPrefix(added[0].Reason, told) {
+		t.Fatalf("the plan-not-taken notices once e passed = %+v, want one to the architect starting %q", added, told)
+	}
+
+	implementer, tester := agent("implementer-6"), agent("tester")
+	if launched := launchesOf(rt, implementer); len(launched) != 0 {
+		t.Fatalf("%s was launched %d times before the third boot, want none: no daemon ran since cutover started", implementer, len(launched))
+	}
+	startDaemon(t, cfg, o)
+	testwait.Eventually(t, "the third boot to launch "+string(implementer), func() bool { return len(launchesOf(rt, implementer)) > 0 })
+	if launch := launchesOf(rt, implementer)[0].Spec; launch.Role != claim.RoleImplementer || launch.Issue != key {
+		t.Fatalf("the third boot launched %s as the %s of %s, want the implementer of %s", implementer, launch.Role, launch.Issue, key)
+	}
+	if launched := launchesOf(rt, tester); len(launched) != 0 {
+		t.Fatalf("the third boot launched cutover's tester %s %d times, want none before its implementer prepares the branch", tester, len(launched))
+	}
+}
