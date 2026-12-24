@@ -190,7 +190,7 @@ func newIssueReadStandIn(t *testing.T, updated time.Time) *issueReadStandIn {
 			w.Write([]byte(pull(86, "CAPTURE-1")))
 		case "/repos/acme/widgets/pulls/87":
 			w.Write([]byte(pull(87, "CAPTURE-2")))
-		case "/repos/acme/widgets/pulls/86/reviews", "/repos/acme/widgets/pulls/87/reviews":
+		case "/repos/acme/widgets/pulls", "/repos/acme/widgets/pulls/86/reviews", "/repos/acme/widgets/pulls/87/reviews":
 			w.Write([]byte(`[]`))
 		default:
 			http.NotFound(w, r)
@@ -455,6 +455,130 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLegacyPullRequestReadersIgnoreOpenA2Rows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
+	seedOnMain(t, pool, "CAPTURE-2", 87, phase.Testing, "testing", "V")
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		for i, mode := range []string{"a1", "a2"} {
+			if _, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{
+				IssueKey: fmt.Sprintf("CAPTURE-%d", i+1), Project: "CAPTURE", Status: "testing",
+				Mode: mode, ModeEpoch: 1, RunEpoch: 1, Revision: 1, AppliedEventSeq: int64(i + 1),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		read func(t *testing.T, w *workflowRuntime)
+	}{
+		{name: "boot", read: func(t *testing.T, w *workflowRuntime) {
+			reads, err := w.issuesInWorkflow(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(reads) != 1 || reads[0].issue != "CAPTURE-1" || reads[0].pull.number != 86 {
+				t.Errorf("boot selections = %+v, want only A1 pull request #86", reads)
+			}
+			w.readIssuesAtStart(ctx)
+		}},
+		{name: "queued merge-state reads", read: func(t *testing.T, w *workflowRuntime) {
+			for _, number := range []int{86, 87} {
+				if _, _, _, err := w.readMergeState(ctx, pullReadOf("acme/widgets", number)); err != nil {
+					t.Fatalf("read the merge state of #%d: %v", number, err)
+				}
+			}
+		}},
+		{name: "queued handoff reads", read: func(t *testing.T, w *workflowRuntime) {
+			for _, issue := range []string{"CAPTURE-1", "CAPTURE-2"} {
+				if _, err := w.readIssuePullRequest(ctx, issue, ""); err != nil {
+					t.Fatalf("read the pull request of %s: %v", issue, err)
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := newIssueReadStandIn(t, captureHeadUpdated.Add(time.Hour))
+			tc.read(t, readRuntime(pool, github.URL, quietLogger()))
+			if got := github.count("/repos/acme/widgets/pulls/86"); got == 0 {
+				t.Error("the legacy reader did not read the open A1 pull request #86")
+			}
+			if got := github.count("/repos/acme/widgets/pulls/87"); got != 0 {
+				t.Errorf("the legacy reader read open A2 pull request #87 %d times, want none", got)
+			}
+		})
+	}
+
+	t.Run("base push", func(t *testing.T) {
+		w := readRuntime(pool, "", quietLogger())
+		pushOntoMain(t, pool, w, "new-base")
+		for _, tc := range []struct {
+			number int
+			want   string
+		}{{86, "new-base"}, {87, ""}} {
+			var moved string
+			if err := pool.QueryRow(ctx, "select base_moved from pull_requests where number = $1", tc.number).Scan(&moved); err != nil {
+				t.Fatal(err)
+			}
+			if moved != tc.want {
+				t.Errorf("pull request #%d records base push %q, want %q", tc.number, moved, tc.want)
+			}
+		}
+	})
+}
+
+func TestQueuedLegacyPullConfirmationsDoNotPollA2(t *testing.T) {
+	t.Parallel()
+	for _, read := range []string{"conflict confirm", "merge queue", "branch sweep"} {
+		for _, mode := range []string{"a1", "a2"} {
+			t.Run(read+"/"+mode, func(t *testing.T) {
+				const issue, repo = "CAPTURE-1", "acme/widgets"
+				const number = 86
+				ctx := t.Context()
+				rig := newReadRig(t, seedObservationMerge, func(int32) pullAnswer { return cleanPull })
+				var payload record.OutboxPayload
+				reads := func() int { return int(rig.reads.Load()) }
+				switch read {
+				case "conflict confirm":
+					first := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+					rig.firstRead(t, first)
+					payload = record.ConflictConfirm{Repo: repo, Number: number, Head: "code", FirstReadAt: first}
+				case "merge queue":
+					payload = record.MergeQueueRead{Repo: repo, Number: number, Head: "code"}
+				case "branch sweep":
+					payload = record.PullRequestBranchRead{Generation: 1, Repo: repo, Number: number, Branches: []string{claim.IssueBranch(issue)}}
+					github := newIssueReadStandIn(t, captureHeadUpdated)
+					rig.w.githubAPI = github.URL
+					rig.runner.openPullRequestsOn = rig.w.openPullRequestsOn
+					rig.runner.heardSpelling = func(repo string) string { return repo }
+					reads = func() int { return github.count("/repos/acme/widgets/pulls") }
+				}
+				row := leasedOutboxRow(t, rig.pool, rig.runner.records, mustOutboxRow(t, issue, payload, time.Now()))
+				if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "CAPTURE",
+						Status: "in_progress", Mode: mode, ModeEpoch: 1, RunEpoch: 1, Revision: 1, AppliedEventSeq: 1})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := rig.runner.execute(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+				if got := reads(); (got > 0) != (mode == "a1") {
+					t.Fatalf("legacy %s made %d GitHub reads in %s, want reads only in A1", read, got, mode)
+				}
+			})
+		}
 	}
 }
 

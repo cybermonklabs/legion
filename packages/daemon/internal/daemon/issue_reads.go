@@ -285,6 +285,9 @@ func implementerDecides(stored *record.StoredPlan, named string) bool {
 func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, key, named string) (issueRecords, error) {
 	var read issueRecords
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if owns, err := record.EngineOwnsIssue(ctx, tx, key); err != nil || owns {
+			return err
+		}
 		var err error
 		if read.issue, err = records.Issue(ctx, tx, key); err != nil || read.issue == nil {
 			return err
@@ -598,6 +601,13 @@ func (w *workflowRuntime) pullRequestRow(ctx context.Context, pull pullRead) (*r
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		pr, err = w.records.PullRequestRowByNumber(ctx, tx, pull.repo, pull.number)
+		if err != nil || pr == nil {
+			return err
+		}
+		owns, err := record.EngineOwnsIssue(ctx, tx, pr.Issue)
+		if owns {
+			pr = nil
+		}
 		return err
 	}); err != nil {
 		return nil, fmt.Errorf("read the record of pull request %s#%d: %w", pull.repo, pull.number, err)

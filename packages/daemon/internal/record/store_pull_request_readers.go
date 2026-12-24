@@ -523,6 +523,7 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 	}
 	describe := fmt.Sprintf("list the open pull requests of %s", project)
 	rows, err := tx.Query(ctx, "select "+pullRequestColumns+` from pull_requests where state = $1 and issue in (select key from issues where project = $2)
+		and not exists (select 1 from engine_issues where issue_key = pull_requests.issue and mode = 'a2')
 		order by issue, branch, number`, PullRequestOpen, project)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -555,6 +556,7 @@ func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, 
 	}
 	describe := fmt.Sprintf("list the open pull requests of %s on %s", repo, base)
 	rows, err := tx.Query(ctx, "select "+pullRequestColumns+` from pull_requests where lower(repo) = lower($1) and base = $2 and state = $3
+		and not exists (select 1 from engine_issues where issue_key = pull_requests.issue and mode = 'a2')
 		order by issue, branch, number`, repo, base, PullRequestOpen)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
