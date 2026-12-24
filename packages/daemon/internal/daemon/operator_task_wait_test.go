@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The deliver route refuses an operator's task behind a task the claim holds and its agent has not
-// taken (supervise.ErrDeliveryPending), and a claim between turns can hold one: a late agent's own
-// start task stands sent but untaken from its ready until its first turn.
 func freeForAnOperatorTask(c api.OperatorClaim) bool {
 	betweenTurns := c.State == string(supervise.StateIdle) || c.State == string(supervise.StateReady)
 	return betweenTurns && (c.Pending == nil || c.Pending.ConfirmedAt != nil)

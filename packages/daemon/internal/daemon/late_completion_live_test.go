@@ -124,7 +124,6 @@ func lateProofTemplates(t *testing.T) []string {
 	scratchTemplateMade := startScratchDispatchTemplate(t, proofCheckoutRoot(t))
 	daemonTemplate := testpg.PreparedName(t)
 	return []string{
-		// testDSN clones each daemon database of the child from the template this variable names.
 		"LEGION_E2E_PARENT_WAITS_TEMPLATE=" + daemonTemplate,
 		scratchDispatchTemplateEnv + "=" + scratchTemplateMade(),
 	}

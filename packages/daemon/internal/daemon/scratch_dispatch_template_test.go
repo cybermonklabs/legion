@@ -82,7 +82,6 @@ func scratchDispatchTemplateOf(t *testing.T, server, binary, root string) string
 	return name
 }
 
-// A parent test process that names its template in scratchDispatchTemplateEnv drops it itself.
 func (s *scratchDispatchTemplate) ready(t *testing.T, server, binary, root string) (string, error) {
 	if prepared := os.Getenv(scratchDispatchTemplateEnv); prepared != "" {
 		return prepared, nil
