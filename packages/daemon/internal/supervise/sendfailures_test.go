@@ -389,3 +389,52 @@ func TestATaskWhoseSendsKeepFailingWithAnAnswerIsToldOnceAndStopsNothing(t *test
 	h.wantCalls("Suspend", 0)
 	h.wantBudgets(Budgets{})
 }
+
+func TestBusyAnswersAreNotCountedTowardTheTasksAnsweredFailureNotice(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	var mu sync.Mutex
+	var told []string
+	h.deps.PromptAnswersReached = func(_ Claim, reason string) {
+		mu.Lock()
+		defer mu.Unlock()
+		told = append(told, reason)
+	}
+	h.restart()
+	h.reach(StateReady)
+	notices := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(told)
+	}
+	h.conn.FailPrompt(busyRefusal())
+
+	h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
+	for range 3 {
+		h.observe(runtime.Alive)
+	}
+	if sent := len(h.prompts()); sent != 4 {
+		t.Fatalf("the agent was sent the task %d times, want four busy answers before the refusals", sent)
+	}
+	if got := notices(); len(got) != 0 {
+		t.Fatalf("told %d times after four busy answers, want none: %q", len(got), got)
+	}
+	h.wantBudgets(Budgets{})
+
+	h.conn.FailPrompt(promptRefusal(agentRefusal))
+	h.observe(runtime.Alive)
+	h.observe(runtime.Alive)
+	if got := notices(); len(got) != 0 {
+		t.Fatalf("told %d times after four busy answers and two refusals, want none: %q", len(got), got)
+	}
+	h.observe(runtime.Alive)
+	got := notices()
+	if len(got) != 1 {
+		t.Fatalf("told %d times after the third refusal, want once", len(got))
+	}
+	if !strings.Contains(got[0], "3 sends of this task have failed") {
+		t.Errorf("the notice's reason %q counts other than the three refusals", got[0])
+	}
+	h.wantCalls("Suspend", 0)
+	h.wantBudgets(Budgets{})
+}
