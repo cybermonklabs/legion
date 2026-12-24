@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
-	"github.com/go-jose/go-jose/v4"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/jws"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -90,11 +90,18 @@ type Service struct {
 const jtiRetentionMargin = time.Minute
 
 func embeddedJWK(compact string) (json.RawMessage, error) {
-	sig, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(sig.Signatures) != 1 || sig.Signatures[0].Protected.JSONWebKey == nil {
-		return nil, fmt.Errorf("%w: no embedded key", record.ErrRequestInvalid)
+	var c struct {
+		JTI string `json:"jti"`
 	}
-	return sig.Signatures[0].Protected.JSONWebKey.MarshalJSON()
+	key, err := jws.Verify(jws.StripSpaces(compact), record.RequestTyp, &c, &c.JTI)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", record.ErrRequestInvalid, err)
+	}
+	raw, err := key.MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("%w: public key does not encode", record.ErrRequestInvalid)
+	}
+	return raw, nil
 }
 
 func deref(s *string) string {
@@ -419,14 +426,11 @@ func (s *Service) decideDevice(ctx context.Context, tx pgx.Tx, code string, appr
 	if s.OAuth == nil {
 		return nil
 	}
-	extra := map[string]any{"record_id": recordID, "operator": login, "host": host}
+	claims := oauthwire.Claims{RecordID: recordID, Operator: login, Host: host, DispatchScopes: scopes}
 	if credID != nil {
-		extra[oauthwire.ExtraCredentialID] = *credID
+		claims.CredentialID = *credID
 	}
-	if scopes != nil {
-		extra[oauthwire.ExtraDispatchScopes] = *scopes
-	}
-	err := s.OAuth.ApproveDevice(oauthstore.WithTx(ctx, tx), code, approve, extra)
+	err := s.OAuth.ApproveDevice(oauthstore.WithTx(ctx, tx), code, approve, claims)
 	switch {
 	case errors.Is(err, oauth2.ErrNotFound):
 		return nil
@@ -481,17 +485,14 @@ func tokenTx(ctx context.Context) (pgx.Tx, error) {
 func (s *Service) TokenHooks() oauth.TokenHooks {
 	var hooks oauth.TokenHooks
 	hooks.Before = func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) error {
-		id, err := credentialOf(extra)
+		login, err := loginOf(extra)
 		if err != nil {
 			return err
 		}
-		consented, err := oauth.SessionDispatchScopes(extra)
-		if err != nil {
-			return err
-		}
-		if consented != nil && !s.servesDispatchSignIn() {
+		if login.DispatchScopes != nil && !s.servesDispatchSignIn() {
 			return oauth.DispatchSignInOff()
 		}
+		id := login.CredentialID
 		switch grant {
 		case oauth2.GrantTypeRefreshToken:
 			_, err = s.Refreshed(ctx, id)
@@ -503,10 +504,11 @@ func (s *Service) TokenHooks() oauth.TokenHooks {
 		}
 	}
 	hooks.After = func(ctx context.Context, _ oauth2.GrantType, extra map[string]any) (map[string]any, error) {
-		id, err := credentialOf(extra)
+		login, err := loginOf(extra)
 		if err != nil {
 			return nil, err
 		}
+		id := login.CredentialID
 		tx, err := tokenTx(ctx)
 		if err != nil {
 			return nil, err
@@ -525,12 +527,19 @@ func (s *Service) TokenHooks() oauth.TokenHooks {
 	return hooks
 }
 
-func credentialOf(extra map[string]any) (string, error) {
-	id, ok := extra[oauthwire.ExtraCredentialID].(string)
-	if !ok || id == "" {
-		return "", fmt.Errorf("%w: the login's session names no credential", oauth.ErrLoginEnded)
+func loginOf(extra map[string]any) (oauthwire.Claims, error) {
+	login, err := oauthwire.ReadClaims(extra)
+	if err != nil {
+		var malformed *oauthwire.ClaimsError
+		if errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimCredentialID) {
+			return oauthwire.Claims{}, fmt.Errorf("%w: the login's session names no credential: %w", oauth.ErrLoginEnded, err)
+		}
+		return oauthwire.Claims{}, fmt.Errorf("machine: the login's session claims: %w", err)
 	}
-	return id, nil
+	if login.CredentialID == "" {
+		return oauthwire.Claims{}, fmt.Errorf("%w: the login's session names no credential", oauth.ErrLoginEnded)
+	}
+	return login, nil
 }
 
 func (s *Service) recordState(ctx context.Context, recordID string) (state, credentialID string, err error) {

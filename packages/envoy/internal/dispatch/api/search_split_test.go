@@ -29,18 +29,26 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + searchOneProject.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)
-	comment := `
+	commentLeg := func(from, vector, match string) string {
+		return `
   select 'comment' as kind, 'keyword', c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
-         false, ` + rank("c.search") + `
-    from comments c
+         false, ` + rank(vector) + `
+    from ` + from + `
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where c.search @@ q.tsq and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
-		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", searchSince)
+   where ` + match + ` and ` + searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id") +
+			searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", searchSince)
+	}
+	projectStatus := searchStatusProjectFilterSQL(searchViewer) + " and " + searchStatusCommentAuthorSQL("c.author")
+	comment := commentLeg("comments c", "c.search", "c.search @@ q.tsq and not ("+projectStatus+")") +
+		"\n  union all" + commentLeg(`(select c.*, `+
+		searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", searchViewer))+` as visible_search
+                   from comments c where `+projectStatus+` offset 0) c`,
+		"c.visible_search", "c.visible_search @@ q.tsq")
 	ask := `
   select 'ask' as kind, 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,

@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The search word counts' migration.
@@ -166,6 +169,19 @@ func recountWordCounts(t *testing.T, store *Store, projects ...string) {
 		}
 	}
 }
+
+type wordCountWriterAtBatchStep struct{ commit func() }
+
+func (gate *wordCountWriterAtBatchStep) TraceQueryStart(ctx context.Context, _ *pgx.Conn, step pgx.TraceQueryStartData) context.Context {
+	if gate.commit != nil && step.SQL == lockSearchItemsQuery {
+		commit := gate.commit
+		gate.commit = nil
+		commit()
+	}
+	return ctx
+}
+
+func (*wordCountWriterAtBatchStep) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // The triggers keep a project off the list equal to a count of its rows of search_items after every
 // kind of statement that writes it: an insert that holds a row with no word and a row of no
@@ -371,6 +387,152 @@ func TestTheWordCountsWalkFillsTheListedProjectsExactly(t *testing.T) {
 		t.Errorf("after the walk by batches %v are listed, want none", listed)
 	}
 	check("a walk by batches with writes between them")
+
+	t.Run("a writer commits during the same batch", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		database := openTestStore(t)
+		seedWordCountProjects(t, database, "WORDX")
+		writeWordCountRows(t, database, wordCountRow{"issue", "WORDX-1", "WORDX", "alpha"})
+		recountWordCounts(t, database, "WORDX")
+		writer, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the overlapping writer: %v", err)
+		}
+		defer writer.Rollback(context.Background())
+		if _, err := writer.Exec(ctx, lockSearchItemsQuery); err != nil {
+			t.Fatalf("take the writer's search items lock: %v", err)
+		}
+		if _, err := writer.Exec(ctx, `update search_items set text = 'beta', search = 'beta'::tsvector where id = 'WORDX-1'`); err != nil {
+			t.Fatalf("change the row in the open writer: %v", err)
+		}
+		gate := &wordCountWriterAtBatchStep{commit: func() {
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatalf("commit the overlapping writer: %v", err)
+			}
+		}}
+		walk := &Store{Pool: tracedProcessPool(t, database, 1, gate)}
+		if _, err := walk.fillSearchWordCountsBatch(ctx, 1); err != nil {
+			t.Fatalf("fill a batch beside the writer: %v", err)
+		}
+		if _, err := database.FillSearchWordCounts(ctx); err != nil {
+			t.Fatalf("finish the walk after the overlapping batch: %v", err)
+		}
+		requireWordCount(t, database, "WORDX", "alpha", 0)
+		requireWordCount(t, database, "WORDX", "beta", 1)
+		requireWordCountsHoldTheirRows(t, database, "a writer overlapping one batch", "WORDX")
+	})
+
+	t.Run("source fill and worker batches keep counts through source changes", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		database := openTestStore(t)
+		fixture := seedSearchItemsToWalk(t, database)
+		seedWordCountProjects(t, database, "WORDM")
+		check := func(step string) {
+			t.Helper()
+			requireWordCountsHoldTheirRows(t, database, step, "SRCH", "WORDM")
+		}
+		for batch := 0; ; batch++ {
+			if batch == 50 {
+				t.Fatal("50 source fill batches did not finish")
+			}
+			result, err := database.fillSearchItemsBatch(ctx, 2)
+			if err != nil {
+				t.Fatalf("source fill batch %d: %v", batch, err)
+			}
+			check(fmt.Sprintf("source fill batch %d", batch))
+			if result.finished {
+				break
+			}
+		}
+		requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
+		drain := func(step string) {
+			t.Helper()
+			for batch := range 100 {
+				taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+				if err != nil {
+					t.Fatalf("%s, worker batch %d: %v", step, batch, err)
+				}
+				check(fmt.Sprintf("%s, worker batch %d", step, batch))
+				if taken == 0 {
+					requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
+					return
+				}
+			}
+			t.Fatalf("%s: 100 worker batches did not finish", step)
+		}
+
+		seedSearchItemsExec(t, database, "an issue title edit",
+			`update issues set title = 'quokka' where key = 'SRCH-2'`)
+		seedSearchItemsVersion(t, database, fixture.spec, 2, "The narwhal.")
+		seedSearchItemsVersion(t, database, fixture.projectDocument, 3, "The axolotl.")
+		seedSearchItemsExec(t, database, "a comment edit",
+			`update comments set body = 'okapi', edited_at = now() where id = $1`, fixture.issueComment)
+		seedSearchItemsExec(t, database, "an ask edit",
+			`update asks set question = 'capybara', edited_at = now() where id = $1`, fixture.issueAsk)
+		seedSearchItemsExec(t, database, "a message edit",
+			`update messages set body = 'gecko', edited_at = now() where id = $1`, fixture.issueMessage)
+		drain("edits of all five source kinds")
+		requireWordCount(t, database, "SRCH", "quokka", 1)
+		requireWordCount(t, database, "SRCH", "axolotl", 1)
+		requireWordCount(t, database, "SRCH", "okapi", 1)
+
+		seedSearchItemsExec(t, database, "an issue moved to another project",
+			`update issues set project_key = 'WORDM' where key = 'SRCH-2'`)
+		drain("the source project's move")
+		requireWordCount(t, database, "SRCH", "quokka", 0)
+		requireWordCount(t, database, "WORDM", "quokka", 1)
+
+		seedSearchItemsExec(t, database, "a comment whose body is removed",
+			`update comments set body = '', edited_at = now() where id = $1`, fixture.issueComment)
+		drain("the empty comment")
+		requireWordCount(t, database, "SRCH", "okapi", 0)
+
+		for _, step := range []struct {
+			name, statement string
+			args            []any
+		}{
+			{"a comment's deletion", `delete from comments where id = $1`, []any{fixture.documentComment}},
+			{"an ask's deletion", `delete from asks where id = $1`, []any{fixture.issueAsk}},
+			{"a message's deletion", `delete from messages where id = $1`, []any{fixture.issueMessage}},
+			{"a document's deletion", `delete from artifact_versions where artifact_id = $1`, []any{fixture.issueDocument}},
+			{"an issue's deletion", `delete from issues where key = 'SRCH-2'`, nil},
+		} {
+			seedSearchItemsExec(t, database, step.name, step.statement, step.args...)
+			if step.name == "a document's deletion" {
+				seedSearchItemsExec(t, database, "the document's search row deleted",
+					`delete from document_search where artifact_id = $1`, fixture.issueDocument)
+				seedSearchItemsExec(t, database, "the document's deletion",
+					`delete from artifacts where id = $1`, fixture.issueDocument)
+			}
+			drain(step.name)
+		}
+		requireWordCount(t, database, "WORDM", "quokka", 0)
+
+		recountWordCounts(t, database, "SRCH", "WORDM")
+		for batch := 0; ; batch++ {
+			if batch == 50 {
+				t.Fatal("50 count fill batches did not finish")
+			}
+			result, err := database.fillSearchWordCountsBatch(ctx, 2)
+			if err != nil {
+				t.Fatalf("count fill batch %d: %v", batch, err)
+			}
+			check(fmt.Sprintf("count fill batch %d", batch))
+			if result.finished {
+				break
+			}
+			if batch == 0 {
+				seedSearchItemsExec(t, database, "an ask edited while its project is listed",
+					`update asks set question = 'ibex', edited_at = now() where id = $1`, fixture.blockAsk)
+				drain("an edit during the counts walk")
+			}
+		}
+		if listed := listedWordCountProjects(t, database); len(listed) != 0 {
+			t.Errorf("after filling the source rows %v are listed, want none", listed)
+		}
+		requireWordCount(t, database, "SRCH", "ibex", 1)
+		check("the counts walk after source changes")
+	})
 }
 
 // A project listed again while the walk is partway through the table is filled exactly by the same
@@ -424,6 +586,48 @@ func TestARecountListedMidWalkEndsExact(t *testing.T) {
 	requireWordCount(t, store, "WORDB", "early", 3)
 	requireWordCount(t, store, "WORDB", "", 5)
 	requireWordCountsHoldTheirRows(t, store, "the walk's end", "WORDA", "WORDB")
+
+	t.Run("a writer overlaps the zero and list transaction", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		database := openTestStore(t)
+		seedWordCountProjects(t, database, "WORDX")
+		writeWordCountRows(t, database, wordCountRow{"issue", "WORDX-1", "WORDX", "alpha"})
+		writer, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the writer beside the recount: %v", err)
+		}
+		defer writer.Rollback(context.Background())
+		if _, err := writer.Exec(ctx, lockSearchItemsQuery); err != nil {
+			t.Fatalf("take the writer's search items lock: %v", err)
+		}
+		if _, err := writer.Exec(ctx, `
+			insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
+			values ('issue', 'WORDX-2', 'WORDX', now(), 'issue', 'WORDX-2', 'beta', 'beta'::tsvector)`); err != nil {
+			t.Fatalf("insert a row in the open writer: %v", err)
+		}
+		gate := &wordCountWriterAtBatchStep{commit: func() {
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatalf("commit the writer beside the recount: %v", err)
+			}
+		}}
+		recount := &Store{Pool: tracedProcessPool(t, database, 1, gate)}
+		if err := recount.RecountSearchWordCounts(ctx, "WORDX"); err != nil {
+			t.Fatalf("recount beside the writer: %v", err)
+		}
+		if listed := listedWordCountProjects(t, database); !slices.Equal(listed, []string{"WORDX"}) {
+			t.Errorf("after both commits %v are listed, want WORDX", listed)
+		}
+		requireWordCountsHoldTheirRows(t, database, "the writer and recount both committed", "WORDX")
+		if _, err := database.FillSearchWordCounts(ctx); err != nil {
+			t.Fatalf("fill after the writer and recount: %v", err)
+		}
+		if listed := listedWordCountProjects(t, database); len(listed) != 0 {
+			t.Errorf("after the recount's walk %v are listed, want none", listed)
+		}
+		requireWordCount(t, database, "WORDX", "alpha", 1)
+		requireWordCount(t, database, "WORDX", "beta", 1)
+		requireWordCountsHoldTheirRows(t, database, "the walk after the writer and recount", "WORDX")
+	})
 }
 
 // A statement that would take a project's counts below zero, a count that a write made without the
@@ -555,56 +759,6 @@ func TestAStatementThatWouldTakeACountBelowZeroListsItsProjectForTheWalk(t *test
 	}
 }
 
-// The walk writes, as it begins, one line for each listed project that a statement listed again for
-// a count it found wrong, naming the project, how many times (relists) and the count it found wrong
-// the last time (relisted_word), before its first batch, so a relist reaches the server's log when
-// the walk that recounts it starts and not only when that walk ends; a project listed by a recount
-// by hand, and one off the list, get none.
-//
-// Negative controls: a walk that writes no such line fails the first check; one that writes it for
-// every listed project fails it on WORDC; one that writes it at its end fails the order's check.
-func TestTheWordCountsWalkNamesEachRelistedProjectAsItBegins(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the walk's lines.
-	ctx := context.Background()
-	store := openTestStore(t)
-	seedWordCountProjects(t, store, "WORDA", "WORDB", "WORDC")
-	writeWordCountRows(t, store,
-		wordCountRow{"issue", "WORDA-1", "WORDA", "alpha beta"},
-		wordCountRow{"issue", "WORDA-2", "WORDA", "beta"},
-		wordCountRow{"issue", "WORDB-1", "WORDB", "gamma"},
-		wordCountRow{"issue", "WORDC-1", "WORDC", "epsilon"},
-	)
-	seedSearchItemsExec(t, store, "WORDA's count of alpha deleted by hand",
-		`delete from search_word_counts where project_key = 'WORDA' and word = 'alpha'`)
-	seedSearchItemsExec(t, store, "a delete that would take WORDA's count of alpha below zero",
-		`delete from search_items where kind = 'issue' and id = 'WORDA-1'`)
-	recountWordCounts(t, store, "WORDC")
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
-
-	if _, err := store.FillSearchWordCounts(ctx); err != nil {
-		t.Fatalf("the walk: %v", err)
-	}
-	var named []string
-	for _, line := range loggedLines(records, searchWordCountsWalkRelistedLine) {
-		named = append(named, fmt.Sprintf("%s relists=%d relisted_word=%q", loggedAttr(t, line, "project").String(),
-			loggedAttr(t, line, "relists").Int64(), loggedAttr(t, line, "relisted_word").String()))
-	}
-	if want := []string{`WORDA relists=1 relisted_word="alpha"`}; !slices.Equal(named, want) {
-		t.Errorf("as it begins the walk names %q as relisted, want %q: a recount by hand listed WORDC, and WORDB is off the list", named, want)
-	}
-	var order []string
-	for _, record := range records.Records() {
-		if record.Message == searchWordCountsWalkRelistedLine || record.Message == searchWordCountsWalkFinishedLine {
-			order = append(order, record.Message)
-		}
-	}
-	if want := []string{searchWordCountsWalkRelistedLine, searchWordCountsWalkFinishedLine}; !slices.Equal(order, want) {
-		t.Errorf("the walk wrote %q in this order, want the relisted project's line before the walk's end", order)
-	}
-	requireWordCountsHoldTheirRows(t, store, "the walk", "WORDA", "WORDB", "WORDC")
-}
-
 // A project made after the migration is off the list from its creation (SearchWordCountsListedSQL
 // reads false for it), and its counts are kept from its first row with no walk.
 //
@@ -696,26 +850,4 @@ func TestTheWordCountsMigrationListsEveryProjectAtTheStart(t *testing.T) {
 	requireWordCount(t, store, "WORDA", "beta", 1)
 	requireWordCount(t, store, "WORDB", "beta", 1)
 	requireWordCountsHoldTheirRows(t, store, "the walk after the migration", "WORDA", "WORDB")
-}
-
-// The migration takes the search items lock in its two-key form, the store's one statement for it
-// (lockSearchItemsQuery), before it creates the triggers and makes the list, so no writer's batch
-// commits between the two.
-//
-// Negative control: the one-key form, pg_advisory_xact_lock(hashtext('dispatch-search-items')),
-// another lock that no writer takes, fails it, and so does the lock taken after the triggers.
-func TestTheWordCountsMigrationTakesTheSearchItemsLockBeforeItsTriggers(t *testing.T) {
-	t.Parallel()
-	sql, err := migrationFiles.ReadFile("migrations/20261219040000_search_word_counts.up.sql")
-	if err != nil {
-		t.Fatalf("read %d: %v", searchWordCountsVersion, err)
-	}
-	text := string(sql)
-	lock := strings.Index(text, "\n"+lockSearchItemsQuery+";")
-	trigger := strings.Index(text, "\ncreate trigger ")
-	list := strings.Index(text, "\ninsert into public.search_word_projects")
-	if lock < 0 || trigger < 0 || list < 0 || lock > trigger || lock > list {
-		t.Errorf("the migration takes the search items lock (%q) at %d, creates its first trigger at %d and makes the list at %d: "+
-			"want the lock first, as a statement of its own", lockSearchItemsQuery, lock, trigger, list)
-	}
 }

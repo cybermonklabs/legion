@@ -19,6 +19,7 @@ var _ = declareRoute(routeDecl{
 		"attribute names. A kind this build does not emit returns no edges and appears in unknown_kinds. " +
 		"since returns only mentions whose event ID is greater than the supplied ID. The response contains " +
 		"node and edges. Each edge contains the other node and can carry excerpt, created_at and source_seq. " +
+		"view=node gives the same node with an empty edges list, without reading the edges. A repeated or invalid view is 400 INVALID_QUERY. " +
 		"For a document backlink, excerpt comes from the block that contains the mention. The queried node, " +
 		"each edge node and each edge block expose made_by, made_at, changed_by, changed_at, parent and " +
 		"parent_version where available, and always state (live, gone, proposed, settled or overtaken) and " +

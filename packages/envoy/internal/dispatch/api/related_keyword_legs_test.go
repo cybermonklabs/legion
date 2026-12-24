@@ -3,11 +3,14 @@ package api
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestTheRelatedChecksKeywordLegMatchesSearchItemsAndNotTheItemsOwnColumn: the check's keyword
@@ -71,5 +74,81 @@ func TestTheRelatedChecksKeywordLegOffersNoAuthorOnlyItemOfAnotherPerson(t *test
 	reserveForItsAuthor(t, database, graphstore.KindIssue, kept)
 	if got := offered("once " + kept + " is kept to its author"); !slices.Equal(got, []string{shared}) {
 		t.Fatalf("the check offers %v once %s is kept to alice, want %s alone", got, kept, shared)
+	}
+}
+
+// TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt: the check's keyword match
+// matches a status comment by the words of its reader's projection of it, not by its stored words,
+// as search does (relatedKeywordCoordination, searchBM25ReadSQL). The comment, on a BRK issue,
+// names a PRIV issue on a line that alone holds one rare word, and a BRK issue on a line that alone
+// holds another. For a reader of BRK who may not read PRIV, the match offers the comment for the
+// BRK line's word and not for the PRIV line's. The control is the same match with the exclusion
+// of the stored words removed: it offers the comment for the PRIV line's word, so the exclusion is
+// what keeps that word from matching.
+func TestTheRelatedChecksKeywordMatchReadsAStatusCommentAsItsReaderReadsIt(t *testing.T) {
+	t.Parallel()
+	const privateWord, visibleWord = "quillfrond", "zarvex"
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+	hidden := rig.issue(t, privateTestProject, "Child in another project", nil)
+	visible := rig.issue(t, brokerTestProject, "Child in the same project", nil)
+	comment := storeLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
+		"- "+hidden+" moved from `"+privateWord+"` to `done` (`include_children`)\n"+
+		"- "+visible+" moved from `"+visibleWord+"` to `done` (`include_children`)")
+	rig.makePrivate(t)
+	drainSearchItems(t, t.Context(), rig.database)
+	viewer := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}}
+	terms := func(word string) relatedTerms {
+		return relatedTerms{TSQuery: "'" + word + "'", Terms: []relatedTerm{{Lexeme: word, IDF: 1}}}
+	}
+	offered := func(matches relatedMatches) bool {
+		for index, id := range matches.ids {
+			if matches.kinds[index] == "comment" && id == comment {
+				return true
+			}
+		}
+		return false
+	}
+	match := func(word string) relatedMatches {
+		t.Helper()
+		matches, err := relatedMatchKeywords(t.Context(), rig.database.Pool, brokerTestProject, viewer, terms(word))
+		if err != nil {
+			t.Fatalf("match %q: %v", word, err)
+		}
+		return matches
+	}
+	if !offered(match(visibleWord)) {
+		t.Errorf("the match of %q does not offer the status comment %s, whose projection holds it", visibleWord, comment)
+	}
+	if offered(match(privateWord)) {
+		t.Errorf("the match of %q offers the status comment %s by a word of the line that names %s, which the reader may not read", privateWord, comment, hidden)
+	}
+
+	unexcluded := strings.Replace(relatedKeywordMatchesQuery, relatedRawStatusCommentExclusion, "", 1)
+	if unexcluded == relatedKeywordMatchesQuery {
+		t.Fatal("the match holds no exclusion of a status comment's stored words to remove")
+	}
+	rows, err := rig.database.Pool.Query(t.Context(), unexcluded, relatedMatchArguments(brokerTestProject, viewer, terms(privateWord))...)
+	if err != nil {
+		t.Fatalf("match %q with the exclusion removed: %v", privateWord, err)
+	}
+	defer rows.Close()
+	var control relatedMatches
+	for rows.Next() {
+		var (
+			kind, id string
+			written  time.Time
+			rank     float64
+		)
+		if err := rows.Scan(&kind, &id, &written, &rank); err != nil {
+			t.Fatal(err)
+		}
+		control.kinds, control.ids = append(control.kinds, kind), append(control.ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !offered(control) {
+		t.Errorf("with the exclusion removed the match of %q does not offer the status comment %s: the fixture does not reach the exclusion", privateWord, comment)
 	}
 }

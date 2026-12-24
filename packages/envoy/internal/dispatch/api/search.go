@@ -176,7 +176,7 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
     select case r.kind
       when 'issue' then r.issue_title
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
-      when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
+      when 'comment' then (select ` + searchStatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
@@ -1058,6 +1058,13 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 
 func searchOwnWindowLeg(own searchOwnWindowKind, credential, found string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
+	visibleText := ""
+	if own.kind == searchCommentKind {
+		visibleText = ` and not case when ` + searchStatusProjectFilterSQL(searchViewer) + ` then exists (
+       select from comments comment_source where comment_source.id = ` + store.CanonicalUUID("l.id") + `
+         and ` + searchStatusCommentAuthorSQL("comment_source.author") + `
+     ) else false end`
+	}
 	seen := func(alias string) string {
 		return own.blocksSeen(alias, own.blockRow, credential)
 	}
@@ -1071,7 +1078,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, found string) strin
         select count(*) as windows
           from (select from embeddings c
                  where c.kind = '` + windowKind + `' and split_part(c.id, '#', 1) = ` + ownerKey + `
-                   and ` + seen("c") + unwalked + `
+                   and ` + seen("c") + visibleText + unwalked + `
                  limit ` + limit + `) c
       ) n`
 	}
@@ -1107,7 +1114,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, found string) strin
         from embeddings e
        where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
          and e.model = $11
-         and ` + seen("e") + unwalked + `
+         and ` + seen("e") + visibleText + unwalked + `
        order by r desc nulls last, window_id
        limit 1
     ) w
