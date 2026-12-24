@@ -165,7 +165,6 @@ func start(t *testing.T) *Rig {
 		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
 	}
 	cluster := testnats.StartCluster(t, 3)
-	cluster.SetStopAllowance(stopAllowance)
 	return &Rig{Cluster: cluster, Hooks: testnats.Hook(t)}
 }
 
@@ -336,8 +335,6 @@ const (
 	writeWait          = 15 * time.Second
 	everyCopyWriteWait = bus.RequestTimeout + time.Second
 )
-
-const stopAllowance = 10 * time.Second
 
 // errTransient is the error the transient fault puts in place of the load of the block.
 var errTransient = errors.New("lastseqfault: the block could not be loaded this once")

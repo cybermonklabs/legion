@@ -547,15 +547,6 @@ func (c *Cluster) AwaitAgreedStreamLeader(t testing.TB, account, stream string) 
 		}).lastSeq
 }
 
-// SetStopAllowance lets each of c's servers take up to d to stop in its test's cleanup where d is
-// longer than testwait.CleanupShare, still ending its stop no later than a cleanup share before the
-// test binary's deadline.
-func (c *Cluster) SetStopAllowance(d time.Duration) {
-	for _, server := range c.Servers {
-		server.stopAllowance = d
-	}
-}
-
 func (c *Cluster) leaderReader(t testing.TB, account string) *natsgo.Conn {
 	t.Helper()
 	if account != natsserver.DEFAULT_GLOBAL_ACCOUNT {
