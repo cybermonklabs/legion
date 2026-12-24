@@ -31,7 +31,7 @@ func GoneStandingIssueSQL(kindExpr, idExpr string) string {
 
 func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string) string, reader *placementReader) string {
 	address := graphstore.AddressKindSQL(`standing.kind`, `standing.id`)
-	return `(` + standingWalkSQL(`standing`, kindExpr, idExpr, nil) + `
+	return `(` + standingWalkSQL(`standing`, kindExpr, idExpr, nil, reader) + `
 		select ` + issueOfSQL(`standing.kind`, `standing.id`, documentIssue, reader) + `
 		from standing
 		where ` + address + ` not in (` + store.QuoteLiterals(standingKinds) + `)
@@ -40,7 +40,7 @@ func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string
 
 func StandingDocumentSQL(kindExpr, idExpr string) string {
 	address := graphstore.AddressKindSQL(`standing_document.kind`, `standing_document.id`)
-	return `(` + standingWalkSQL(`standing_document`, kindExpr, idExpr, nil) + `
+	return `(` + standingWalkSQL(`standing_document`, kindExpr, idExpr, nil, nil) + `
 		select case ` + address + `
 			when '` + graphstore.KindArtifact + `' then standing_document.id
 			when '` + BlockNodeKind + `' then split_part(standing_document.id, '#', 1)
@@ -52,10 +52,14 @@ func StandingDocumentSQL(kindExpr, idExpr string) string {
 
 type walkColumn struct{ name, start, step string }
 
-func standingWalkSQL(name, kindExpr, idExpr string, carried *walkColumn) string {
+func standingWalkSQL(name, kindExpr, idExpr string, carried *walkColumn, reader *placementReader) string {
 	columns, start, step := `kind, id`, ``, ``
 	if carried != nil {
 		columns, start, step = columns+`, `+carried.name, `, `+carried.start, `, `+carried.step
+	}
+	readable := ``
+	if reader != nil {
+		readable = ` and ` + reader.standingReadable(name+`.kind`, name+`.id`)
 	}
 	return `with recursive ` + name + ` (` + columns + `) as (
 			select (` + kindExpr + `)::text, (` + idExpr + `)::text` + start + `
@@ -65,7 +69,7 @@ func standingWalkSQL(name, kindExpr, idExpr string, carried *walkColumn) string 
 			cross join lateral (
 				` + CurrentFarEndSQL(storedKindSQL(name+`.kind`), name+`.id`, graphstore.TuplePartOf) + `
 			) placed
-			where ` + graphstore.AddressKindSQL(name+`.kind`, name+`.id`) + ` in (` + store.QuoteLiterals(standingKinds) + `)
+			where ` + graphstore.AddressKindSQL(name+`.kind`, name+`.id`) + ` in (` + store.QuoteLiterals(standingKinds) + `)` + readable + `
 		)`
 }
 
@@ -73,7 +77,7 @@ func StaleSQL(kindExpr, idExpr string) string {
 	foot := graphstore.AddressKindSQL(`stale_foot.kind`, `stale_foot.id`)
 	below := walkColumn{name: `below`, start: `null::text`,
 		step: `case when stale_walk.kind = '` + graphstore.KindLens + `' then stale_walk.id end`}
-	return `exists (` + standingWalkSQL(`stale_walk`, kindExpr, idExpr, &below) + `
+	return `exists (` + standingWalkSQL(`stale_walk`, kindExpr, idExpr, &below, nil) + `
 		select 1 from stale_walk stale_foot
 		cross join lateral (
 			select stale_lens.attributes->>'` + graphstore.AttributeArtifactID + `' as recorded
@@ -116,6 +120,9 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 
 func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string, reader *placementReader) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
+	if reader != nil {
+		documentIssue = reader.documentIssue
+	}
 	var items, blocks strings.Builder
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
@@ -152,6 +159,11 @@ type placementReader struct {
 func (r *placementReader) documentIssue(address string) string {
 	return `(select owner_document.issue_key from artifacts owner_document where owner_document.ref_key = ` + address + `
 		and ` + documentReadable("owner_document", r.seen, r.viewer) + `)`
+}
+
+func (r *placementReader) standingReadable(kindExpr, idExpr string) string {
+	return `(` + sourceReadable(graphstore.AddressKindSQL(kindExpr, idExpr), idExpr, r.seen, r.viewer) + ` and ` +
+		VisibleEnd(AnyKind, kindExpr, idExpr, false, r.seen) + `)`
 }
 
 func spelledDocumentIssueSQL(address string) string {
@@ -382,16 +394,14 @@ func placedOnBlock(gone string) string {
 func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, ids []string, placement *placedParents, reader *model.Viewer, nodes map[[2]string]resolvedNode) error {
 	args := []any{StoredKindOf(kind), ids, graphstore.StateGone, VisibilityArg(who)}
 	var placing *placementReader
-	documentIssue := documentIssueSQL
 	if reader != nil {
 		placing = &placementReader{seen: "$4", viewer: readerArgument(binder(&args), *reader)}
-		documentIssue = placing.documentIssue
 	}
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when `+placementKept("$3")+` then placed.to_kind end,
 		       case when `+placementKept("$3")+` then placed.to_id end,
-		       `+standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssue, placing)+`, `+pinnedParentColumns("pinned")+`
+		       `+standingIssueSQL(`placed.to_kind`, `placed.to_id`, documentIssueSQL, placing)+`, `+pinnedParentColumns("pinned")+`
 		from graph_nodes held
 		`+placementJoins("held", placing)+`
 		where `+heldNodesWhere(kind), args...)
@@ -523,9 +533,4 @@ func readPlacedParents(ctx context.Context, q store.Queryer, who model.Actor, vi
 		return nil, fmt.Errorf("read the placements of %s's reasoning nodes for %s: %w", issue, who.ID, err)
 	}
 	return placed, nil
-}
-
-func pinnedBlockReadable(id, seen string, viewer func() string) string {
-	return `exists (select 1 from (` + pinnedParentSQL(`'`+BlockNodeKind+`'`, id, &placementReader{seen: seen, viewer: viewer}) + `) pinned_parent
-		where pinned_parent.id is not null)`
 }

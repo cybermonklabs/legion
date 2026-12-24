@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -314,7 +315,72 @@ func newWrittenLinkSeed(t *testing.T) writtenLinkSeed {
 // 20 rows a page.
 func TestReferencedByPagesAndCountDecideEachBlockLinkByItsWriter(t *testing.T) {
 	t.Parallel()
-	seed := newWrittenLinkSeed(t)
+	requireWrittenLinks(t, newWrittenLinkSeed(t))
+}
+
+func newWriterBlockSeed(t *testing.T) writtenLinkSeed {
+	t.Helper()
+	database := storetest.Open(t)
+	s := beginReferencedBySeed(t, database)
+	createReferenceProject(t, s.tx, "ACME")
+	for _, key := range []string{"ACME-29", "ACME-291", "ACME-292", "ACME-33", "ACME-331", "ACME-332", "ACME-34", "ACME-341", "ACME-342"} {
+		s.issue(key, nil, s.at(0))
+	}
+	var items []referencedByItem
+
+	liveLink, _ := s.indexedDocument("ACME-291", "shared-md", s.at(1), "A note on dispatch://ACME-29.\n")
+	s.moveDocument(liveLink, "ACME-292")
+	s.indexedBlockLinks(liveLink, 2, s.at(2), "A note on dispatch://ACME-29, indexed again.\n")
+	owning, _ := s.document("ACME-291", "shared-md", s.at(3))
+	s.causedBlockLinks(owning, 1, s.at(3), "A reserved note on dispatch://ACME-29.\n")
+	s.causedBlockLinks(owning, 2, s.at(4), "A reserved note.\n")
+	items = append(items, s.reserveBlock(owning, "b1"))
+
+	tie := func(issue string, minute int, readableSeq, reservedSeq any) {
+		readable, _ := s.document(issue+"1", "tied-md", s.at(minute))
+		execFixture(t, s.tx, fmt.Sprintf("cite %s from the readable tied-md under sequence %v", issue, readableSeq), `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq) values ('artifact', $1, 'issue', $2, 'mentions', $3, $4::bigint)`,
+			readable, issue, s.at(minute), readableSeq)
+		s.indexedBlockLinks(readable, 1, s.at(minute), "A tied note on dispatch://"+issue+".\n")
+		s.moveDocument(readable, issue+"2")
+		reserved, _ := s.document(issue+"1", "tied-md", s.at(minute))
+		execFixture(t, s.tx, fmt.Sprintf("cite %s from the reserved tied-md under sequence %v", issue, reservedSeq), `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, source_seq) values ('artifact', $1, 'issue', $2, 'mentions', $3, $4::bigint)`,
+			reserved, issue, s.at(minute), reservedSeq)
+		s.indexedBlockLinks(reserved, 1, s.at(minute+5), "A reserved tied note on dispatch://"+issue+".\n")
+		items = append(items, s.reserveDocument(reserved))
+	}
+	tie("ACME-33", 10, nil, 9)
+	tie("ACME-34", 20, 7, nil)
+	s.commit()
+
+	return writtenLinkSeed{database: database, items: items, cases: []writtenLinkCase{
+		{name: "a retraction, recorded with the event that names its document, by a readable document's block reserved for alice, of its link at an address a readable document's live link also holds", issue: "ACME-29",
+			row: "ACME-291/shared-md#b1", absent: true, bobRow: "ACME-291/shared-md#b1"},
+		{name: "two documents' links of one node at one time, the readable one's sequence null and the reserved one's 9", issue: "ACME-33",
+			row: "ACME-331/tied-md#b1"},
+		{name: "two documents' links of one node at one time, the readable one's sequence 7 and the reserved one's null", issue: "ACME-34",
+			row: "ACME-341/tied-md#b1"},
+	}}
+}
+
+// The pages, the count and the footnote documents of each list of newWriterBlockSeed answer each
+// reader what R3 answers (referencedByR3), as TestReferencedByPagesAndCountDecideEachBlockLinkByItsWriter's
+// lists do. The lists: two documents' links from one address, the older a readable document's,
+// live and indexed again since that document moved, the newer asserted and then retracted by a
+// readable document whose block there is reserved for alice, each version recorded with the event
+// that names the document: a reader who may not read the block gets the live link's row, alice the
+// whole read's no row; and two documents' links of one node at one time, the reserved one indexed
+// later recording no event, one of their sequences null: the readable link's null and the reserved
+// one's 9, and the readable link's 7 and the reserved one's null. A reader who may not read the
+// reserved document is shown the readable link's own sequence.
+func TestReferencedByPagesAndCountDecideALinkByItsWritersBlockAndSequence(t *testing.T) {
+	t.Parallel()
+	requireWrittenLinks(t, newWriterBlockSeed(t))
+}
+
+func requireWrittenLinks(t *testing.T, seed writtenLinkSeed) {
+	t.Helper()
 	ctx := context.Background()
 	for _, written := range seed.cases {
 		whole, err := Edges(ctx, seed.database.Pool, privateAuthor, Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: written.issue})

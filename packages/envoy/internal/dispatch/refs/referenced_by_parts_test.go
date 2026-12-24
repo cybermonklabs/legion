@@ -71,15 +71,18 @@ func unreservedBlockNode(address string) referencedByItem {
 // block left when the block index moved it and a readable document's block reserved for alice
 // holds now, whose parent for bob is the moved block, never tested by the reservation its address
 // names; a risk on a block of a comment reserved for alice, which answers bob neither the block nor
-// the comment's issue key read through it; and a lens placed on that comment itself, which answers
-// bob no issue key read from the comment. Each list is read at 20 rows a page.
+// the comment's issue key read through it; a lens placed on that comment itself, which answers bob
+// no issue key read from the comment; and a finding of a readable lens placed on a risk, reserved
+// for alice, that is placed on an issue, which answers bob no issue key read through the risk. Each
+// list is read at 20 rows a page.
 func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	s := beginReferencedBySeed(t, database)
 	createReferenceProject(t, s.tx, "ACME")
-	for _, key := range []string{"ACME-6", "ACME-61", "ACME-62", "ACME-63", "ACME-64", "ACME-65", "ACME-7", "ACME-71", "ACME-73",
-		"ACME-9", "ACME-91", "ACME-92", "ACME-10", "ACME-101", "ACME-11", "ACME-111", "ACME-112", "ACME-12", "ACME-121", "ACME-13"} {
+	for _, key := range []string{"ACME-1", "ACME-6", "ACME-61", "ACME-62", "ACME-63", "ACME-64", "ACME-65", "ACME-7", "ACME-71",
+		"ACME-73", "ACME-9", "ACME-91", "ACME-92", "ACME-10", "ACME-101", "ACME-11", "ACME-111", "ACME-112", "ACME-12", "ACME-121",
+		"ACME-13", "ACME-14"} {
 		s.issue(key, nil, s.at(0))
 	}
 	var items []referencedByItem
@@ -137,6 +140,17 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 	s.storeNode(graphstore.KindLens, lens, "ACME", s.at(62))
 	s.storeTuple(graphstore.KindLens, lens, graphstore.TuplePartOf, "comment", comment, s.at(62))
 	s.mention(graphstore.KindLens, lens, "ACME-13", s.at(62))
+	const reservedRisk, riskLens = "55555555-5555-4555-8555-555555555614", "55555555-5555-4555-8555-555555555615"
+	s.storeNode(graphstore.KindRisk, reservedRisk, "ACME", s.at(70))
+	reserveForAuthor(t, s.tx, graphstore.KindRisk, reservedRisk)
+	s.storeTuple(graphstore.KindRisk, reservedRisk, graphstore.TuplePartOf, graphstore.KindIssue, "ACME-1", s.at(70))
+	items = append(items, referencedByHiddenNode("the risk "+reservedRisk+" reserved for alice", reservedForAlice, graphstore.KindRisk, reservedRisk))
+	s.storeNode(graphstore.KindLens, riskLens, "ACME", s.at(71))
+	s.storeTuple(graphstore.KindLens, riskLens, graphstore.TuplePartOf, graphstore.KindRisk, reservedRisk, s.at(71))
+	finding, storedFinding := graphstore.FindingID(riskLens, "f1"), StoredKindOf(graphstore.KindLensBlock)
+	s.storeNode(storedFinding, finding, "ACME", s.at(72))
+	s.storeTuple(storedFinding, finding, graphstore.TuplePartOf, graphstore.KindLens, riskLens, s.at(72))
+	s.mention(graphstore.KindLensBlock, finding, "ACME-14", s.at(72))
 	s.commit()
 
 	requirePartsAnswerR3(t, partsSeed{database: database, items: items, cases: []partsCase{
@@ -147,6 +161,7 @@ func TestReferencedByPagesReadEachPartOfARowFromTheItemsTheReaderMayRead(t *test
 		{"a risk on an address a moved readable block left and a block reserved for alice holds", "ACME-11"},
 		{"a risk on a block of a comment reserved for alice", "ACME-12"},
 		{"a lens on a comment reserved for alice", "ACME-13"},
+		{"a finding of a lens on a risk reserved for alice", "ACME-14"},
 	}})
 }
 

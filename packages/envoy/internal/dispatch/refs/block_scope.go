@@ -171,9 +171,13 @@ func blockStoreAddress(block string) string {
 func shownBlockAddress(block, seen string, viewer func() string) string {
 	return `(case when ` + blockStoreAddress(block) + ` = ` + block + `.node_id then ` + block + `.node_id
 			when coalesce((select bool_or(` + documentBlockReadable("holder", seen, viewer) + `) from document_blocks holder
-				where holder.node_kind = '` + BlockNodeKind + `' and holder.node_address = ` + block + `.node_id
-					or holder.node_address is null and holder.node_id = ` + block + `.node_id), true) then ` + block + `.node_id
+				where ` + blockHeldAt("holder", block+`.node_id`) + `), true) then ` + block + `.node_id
 			else ` + blockStoreAddress(block) + ` end)`
+}
+
+func blockHeldAt(block, address string) string {
+	return `(` + block + `.node_kind = '` + BlockNodeKind + `' and ` + block + `.node_address = ` + address + `
+					or ` + block + `.node_address is null and ` + block + `.node_id = ` + address + `)`
 }
 
 func loaderAdmits(block, document, address, alone, documents string) string {
@@ -219,12 +223,16 @@ func rowArmLinks(toKind, toID string) string {
 
 func tupleArmLinks(toKind, toID, seen string, viewer func() string) string {
 	sameLink := `link_writer.kind = t.kind and link_writer.to_kind = t.to_kind and link_writer.to_id = t.to_id`
-	byEvent := `(select not (` + documentReadable("writing_document", seen, viewer) + `) from events writing_event
+	byEvent := `(select bool_or(not ` + writtenBlockReadable(`writing_document.id`, `writing_block.block_id`, seen, viewer) + `) from events writing_event
 						join artifacts writing_document on writing_document.id = ` + store.CastableUUID(`case writing_event.type
 							when 'artifact.version' then writing_event.payload->>'artifact_id' when 'artifact.created' then writing_event.payload->'artifact'->>'id'
 							when 'issue.created' then writing_event.payload->>'primary_artifact_id' end`) + `
+						left join document_blocks writing_block on writing_block.artifact_id = writing_document.id and ` + blockHeldAt("writing_block", "t.from_id") + `
 						where writing_event.id = t.source_event and writing_event.type in ('artifact.version', 'artifact.created', 'issue.created'))`
-	writtenAt := `link_writer.created_at = t.at and (link_writer.source_seq is null or t.legacy_source_seq is null or link_writer.source_seq = t.legacy_source_seq)`
+	exactly := `link_writer.created_at = t.at and link_writer.source_seq is not distinct from t.legacy_source_seq`
+	writtenAt := `(` + exactly + `
+						or link_writer.created_at = t.at and (link_writer.source_seq is null or t.legacy_source_seq is null)
+							and not exists (select 1 from ` + addressWriters(`t.from_id`) + ` where ` + sameLink + ` and ` + exactly + `))`
 	byRows := `t.asserted
 						and exists (select 1 from ` + addressWriters(`t.from_id`) + ` where ` + sameLink + ` and not (` + writtenAt + `))
 						and coalesce((select bool_and(not ` + writtenBlockReadable(`link_writer.artifact_id`, `link_writer.block_id`, seen, viewer) + `)

@@ -75,12 +75,15 @@ func ReferencedByIssue(ctx context.Context, q store.Queryer, who model.Actor, qu
 // names no issue, a negative offset and a limit below one are refused. The issue is read first
 // (ReferencedByIssue), and an issue the list has none of answers a page with no node and no row
 // having read none of its links. A document block's links are the reader's (blockLinkRows): a
-// node's link stands at the newest of its tuples whose writing document the reader may read, or
-// that no event or writer row attributes, and a row is the reader's when the reader may read one
-// of its writers (the block_refs rows behind it). Rows no column tells apart are one row, and the
-// block a row shows is its address's block among those the reader may read (loadBlockNodesIn), so
-// a row whose address holds none of them answers as one whose address names no block. No node of
-// the page names a node the reader may not read (withholdUnreadNames).
+// node's link stands at the newest of its tuples whose writer the reader may read (the block at
+// the tuple's address of the document its event names, else the writer rows its time and
+// sequence match), or that nothing attributes, and a row is the reader's when the reader may read
+// one of its writers (the block_refs rows behind it). Rows no column tells apart are one row, and
+// the block a row shows is its address's block among those the reader may read
+// (loadBlockNodesIn), so a row whose address holds none of them answers as one whose address names
+// no block. No node of the page names a node the reader may not read: a block parent and an issue
+// key read through an item resolve only among the items the reader may read, and
+// withholdUnreadNames withholds every other parent and issue key the reader may not read.
 func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, offset, limit int) (ReferencedByPage, error) {
 	if offset < 0 || limit < 1 {
 		return ReferencedByPage{}, fmt.Errorf("read the referenced by rows of %s: offset %d and limit %d must be at least 0 and 1", query.Issue, offset, limit)
@@ -135,7 +138,8 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 // rows read as the reader's (blockLinkRows) in their place, held to the reader's access rule,
 // counted, each decided from the row's kind and its source's kind and id where a page decides it
 // from the node the row resolves to (resolveEdges, ReferencedByQuery.lists), and a document block's
-// row from its writers and from its address's blocks the reader may read. Every row of that
+// row from its writers and from its address's blocks the reader may read. It reads those rows
+// once, for the count and for the scope of the blocks they name (block_scope). Every row of that
 // statement is a candidate of the walk the pages take
 // (TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates), so the count reads no
 // candidates; TestReferencedByCountIsTheRowsItsPagesHold holds it to the pages joined.
@@ -190,14 +194,14 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 	if err != nil {
 		return "", nil, err
 	}
-	bind := binder(&args)
 	counted := query.counted()
-	statement := `select count(*) from (` + rows + `) as e where ` + counted.condition(bind, seen, viewer)
-	if slices.Contains(counted.sourceKinds, BlockNodeKind) {
-		statement = `with block_scope (blocks, documents) as (` + blockScopeSelect(rows, linkReadable("b", seen, viewer)) + `)
-		` + statement
+	condition := counted.condition(binder(&args), seen, viewer)
+	if !slices.Contains(counted.sourceKinds, BlockNodeKind) {
+		return `select count(*) from (` + rows + `) as e where ` + condition, args, nil
 	}
-	return statement, args, nil
+	return `with e as (` + rows + `),
+		block_scope (blocks, documents) as (` + blockScopeSelect(`select * from e`, linkReadable("b", seen, viewer)) + `)
+		select count(*) from e where ` + condition, args, nil
 }
 
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among

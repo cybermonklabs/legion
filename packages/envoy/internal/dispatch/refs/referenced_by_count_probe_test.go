@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -91,8 +92,8 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 // mention PROBE-1, in the plan Postgres builds for the statement's values and in its generic plan.
 // With the access rule a case of its own beside the test (sourceReadable), each block's row is
 // read twice. No block of the fixture is of a document that moved, so the plan never runs the
-// whole read's block scope (block_scope, referencedByBlockTest), which reads every block row of the
-// statement again.
+// whole read's block scope (block_scope, referencedByBlockTest), which tests the writers of every
+// block row the count reads again.
 func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -129,6 +130,45 @@ func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
 			t.Errorf("under %s the count reads document_blocks %.0f times for %d blocks; want once each:\n  %s",
 				mode, reads, probeIssueCiters, strings.Join(scans, "\n  "))
 		}
+	}
+}
+
+// Where the count reads its block scope (block_scope, referencedByBlockTest), it reads its edge
+// rows once: the scope is of the rows the count counts, so no scan of block_refs or graph_tuples,
+// the block-link read and its writer probes, runs under it, in the plan Postgres builds for the
+// statement's values and in its generic plan. Over seedMovedDocument, counted for alice, who reads
+// MOV, the moved document's blocks name its old ref_key, so the count's test of each reads the
+// scope.
+func TestTheCountReadsItsEdgeRowsOnceWhereItReadsTheBlockScope(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedMovedDocument(t, database.Pool)
+	reader := referencedByReader{"alice, who reads MOV", model.Actor{Kind: "user", ID: "alice"},
+		model.Viewer{Person: "alice", Open: true, Sees: []string{"MOV"}}}
+	sql, args, err := referencedByCountStatement(reader.who, referencedByQueryFor("MOV-1", ReferencedByDetails, reader))
+	if err != nil {
+		t.Fatalf("write the count's statement: %v", err)
+	}
+	statement := explaintest.Statement{SQL: sql, Args: args}
+	for _, mode := range explaintest.PlanCacheModes {
+		t.Run(mode, func(t *testing.T) {
+			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+			nodes := explaintest.Nodes(t, plan)
+			scope := slices.IndexFunc(nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE block_scope" })
+			if scope < 0 || nodes[scope].Loops == 0 {
+				t.Fatalf("the count's plan runs no block_scope, so the test judges none:\n%s", explaintest.Outline(t, plan))
+			}
+			var reread []string
+			for _, at := range explaintest.Subtree(nodes, scope) {
+				if node := nodes[at]; (node.Relation == "block_refs" || node.Relation == "graph_tuples") && node.Loops > 0 {
+					reread = append(reread, fmt.Sprintf("%s (alias %s), %.0f loops", node, node.Alias, node.Loops))
+				}
+			}
+			if len(reread) > 0 {
+				t.Errorf("the count's block_scope reads the edge rows again:\n  %s", strings.Join(reread, "\n  "))
+			}
+		})
 	}
 }
 

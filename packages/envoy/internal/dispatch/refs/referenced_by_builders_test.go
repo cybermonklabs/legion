@@ -146,9 +146,14 @@ func referencedByWrittenTuples(tuples referencedByTuples) referencedByRemoval {
 }
 
 func referencedByAttributed(tuple string) string {
+	writtenAt := func(writer string) string {
+		return writer + `.node_kind = 'block' and ` + writer + `.node_address = ` + tuple + `.from_id and ` + writer + `.kind = ` + tuple + `.kind
+			and ` + writer + `.to_kind = ` + tuple + `.to_kind and ` + writer + `.to_id = ` + tuple + `.to_id and ` + writer + `.created_at = ` + tuple + `.at`
+	}
 	return `(` + tuple + `.from_kind <> 'block' or ` + tuple + `.source_event <> 0 or ` + tuple + `.asserted and exists (select 1 from block_refs writer
-		where writer.node_kind = 'block' and writer.node_address = ` + tuple + `.from_id and writer.kind = ` + tuple + `.kind
-			and writer.to_kind = ` + tuple + `.to_kind and writer.to_id = ` + tuple + `.to_id and writer.created_at = ` + tuple + `.at))`
+		where ` + writtenAt("writer") + ` and (writer.source_seq is not distinct from ` + tuple + `.legacy_source_seq
+			or (writer.source_seq is null or ` + tuple + `.legacy_source_seq is null) and not exists (select 1 from block_refs exact
+				where ` + writtenAt("exact") + ` and exact.source_seq is not distinct from ` + tuple + `.legacy_source_seq))))`
 }
 
 func referencedByHiddenBlock(name string, hidden func(referencedByReader) bool, document, blockID string, written ...referencedByTuples) referencedByItem {

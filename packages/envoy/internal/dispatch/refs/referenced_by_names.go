@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,23 +14,20 @@ import (
 func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, page *ReferencedByPage) error {
 	type name struct {
 		kind, id string
-		pinned   bool
 	}
 	nodes := []*model.GraphNode{&page.Node}
 	for index := range page.Edges {
 		nodes = append(nodes, &page.Edges[index].Node)
 	}
 	parentOf := func(node *model.GraphNode) name {
-		kind := standingAddressKind(node.Parent.Kind, node.Parent.ID)
-		return name{kind, node.Parent.ID, kind == BlockNodeKind && node.ParentVersion != nil}
+		return name{standingAddressKind(node.Parent.Kind, node.Parent.ID), node.Parent.ID}
 	}
 	held := map[name]bool{}
 	var kinds, ids []string
-	var pinned []bool
 	named := func(n name) {
-		if !held[n] {
+		if n.kind != BlockNodeKind && !held[n] {
 			held[n] = true
-			kinds, ids, pinned = append(kinds, n.kind), append(ids, n.id), append(pinned, n.pinned)
+			kinds, ids = append(kinds, n.kind), append(ids, n.id)
 		}
 	}
 	for _, node := range nodes {
@@ -45,18 +41,17 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 	if len(ids) == 0 {
 		return nil
 	}
-	args := []any{kinds, ids, VisibilityArg(who), pinned}
+	args := []any{kinds, ids, VisibilityArg(who)}
 	reader := readerArgument(binder(&args), viewer)
-	readable := `case when n.pinned then ` + pinnedBlockReadable("n.id", "$3", reader) + ` else ` + sourceReadable("n.kind", "n.id", "$3", reader) + `
-		and (n.kind = '` + BlockNodeKind + `' or ` + VisibleEnd(AnyKind, "n.kind", "n.id", false, "$3") + `) end`
-	rows, err := q.Query(ctx, `select n.kind, n.id, n.pinned from unnest($1::text[], $2::text[], $4::boolean[]) as n (kind, id, pinned)
+	readable := sourceReadable("n.kind", "n.id", "$3", reader) + ` and ` + VisibleEnd(AnyKind, "n.kind", "n.id", false, "$3")
+	rows, err := q.Query(ctx, `select n.kind, n.id from unnest($1::text[], $2::text[]) as n (kind, id)
 		where not coalesce(`+readable+`, false)`, args...)
 	if err != nil {
 		return fmt.Errorf("read which nodes a page of %s names %s may not read: %w", page.Node.ID, who.ID, err)
 	}
 	unread := map[name]bool{}
 	var unreadName name
-	if _, err := pgx.ForEachRow(rows, []any{&unreadName.kind, &unreadName.id, &unreadName.pinned}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&unreadName.kind, &unreadName.id}, func() error {
 		unread[unreadName] = true
 		return nil
 	}); err != nil {
@@ -65,9 +60,6 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 	for _, node := range nodes {
 		if node.Parent != nil && unread[parentOf(node)] {
 			node.Parent, node.ParentVersion = nil, nil
-			if slices.Contains(placedReasoningKinds, node.Kind) {
-				node.IssueKey = nil
-			}
 		}
 		if node.IssueKey != nil && unread[name{kind: graphstore.KindIssue, id: *node.IssueKey}] {
 			node.IssueKey = nil
