@@ -52,7 +52,7 @@ LEGION_TEST_PG_DSN='postgres://postgres@127.0.0.1:<port>/postgres?sslmode=disabl
 … bash scripts/e2e/envoy-session-delivery.sh --disruptions a --resume-plugins-from origin/main
 ```
 
-The sessions' model key is read from a file, `/var/run/model-gateway-key/key` by default, where every role pod mounts the model gateway's key (no process of the pod carries it in its environment);
+The sessions' model credential comes from `/var/run/operator/token` by default, the Legion role pod's projected gateway token;
 `SESSION_DELIVERY_MODEL_KEY_FILE` names another.
 The script reads it once, into a shell variable it never exports, and hands it to the Oh My Pi and Claude Code sessions it starts alone, as their `ANTHROPIC_API_KEY`, beside `ANTHROPIC_BASE_URL` when the caller sets it;
 it never prints it, and refuses (exit 2) a file it cannot read or one that is empty.
@@ -270,8 +270,8 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | input | default | meaning |
 | :--- | :--- | :--- |
 | `LEGION_TEST_PG_DSN` | required | a loopback Postgres with pgvector; the run creates and force-drops a database of its own there with `psql`, gives Dispatch the connection string [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url` rebuilds for that database, and refuses the DSN in `setup`, before any build or service, when [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) refuses the host or the rebuild |
-| `SESSION_DELIVERY_MODEL_KEY_FILE` | `/var/run/model-gateway-key/key`; required by name with `--sessions` naming `codex` | the file holding the sessions' model key, read once, handed to Oh My Pi and Claude Code alone as their `ANTHROPIC_API_KEY` and to a Codex session alone as its model provider's key, and never printed; the default is where every role pod mounts its model gateway's key |
-| `ANTHROPIC_BASE_URL` | unset | when set, passed to Oh My Pi and Claude Code only, beside the key: a model gateway whose key the key file holds; an issue pod has no Anthropic key of its own; its `ANTHROPIC_BASE_URL` names its model gateway, and `/var/run/model-gateway-key/key` holds that gateway's key |
+| `SESSION_DELIVERY_MODEL_KEY_FILE` | `/var/run/operator/token`; required by name with `--sessions` naming `codex` | the model credential file. The script reads it once and gives the value only to the sessions it launches. |
+| `ANTHROPIC_BASE_URL` | unset | when set, passed to Oh My Pi and Claude Code only. In an issue pod it names the model gateway. |
 | `SESSION_DELIVERY_CODEX_BASE_URL` | required with `--sessions` naming `codex` | the OpenAI Responses-compatible base URL, its `/v1` included, that the Codex session's model provider calls and the preflight holds to the key |
 | `SESSION_DELIVERY_CODEX_MODEL` | required with `--sessions` naming `codex` | the model the Codex session runs, which `GET <base>/models` must list and the preflight's turn runs |
 | `SESSION_DELIVERY_OMP` | `omp` on `PATH`, else `/opt/omp/bin/omp` | the Oh My Pi executable to run; `host_tool` resolves it to a file without shell functions or builtins and replaces a mise shim, then the script makes the path absolute |

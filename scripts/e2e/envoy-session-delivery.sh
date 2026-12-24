@@ -287,8 +287,8 @@
 #   LEGION_TEST_PG_DSN            required: a loopback Postgres with pgvector, as
 #                                 postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable; the run
 #                                 creates a database of its own there and drops it on exit
-#   SESSION_DELIVERY_MODEL_KEY_FILE  the model key's file (default /var/run/model-gateway-key/key,
-#                                 where every role pod mounts the model gateway's key; named
+#   SESSION_DELIVERY_MODEL_KEY_FILE  the model credential file (default /var/run/operator/token,
+#                                 where a role pod mounts its projected token;
 #                                 explicitly with --sessions naming codex); the run reads it once,
 #                                 into no variable it exports, and never prints it. The Oh My Pi
 #                                 and Claude Code sessions --sessions names get it as their
@@ -384,7 +384,7 @@ for variable in $(compgen -e); do
       [[ "$variable" = LEGION_TEST_PG_DSN || "$variable" = LEGION_TEST_CLAUDE ]] || unset "$variable" ;;
   esac
 done
-model_key_file=${SESSION_DELIVERY_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
+model_key_file=${SESSION_DELIVERY_MODEL_KEY_FILE:-/var/run/operator/token}
 unset ANTHROPIC_API_KEY
 
 readonly me=envoy-session-delivery
