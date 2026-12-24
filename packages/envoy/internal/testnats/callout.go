@@ -82,6 +82,12 @@ func CalloutConfig(keys CalloutKeys, static ...StaticUser) string {
 type CalloutAccounts struct {
 	JetStream, Clients                       string
 	Services, Streamed, Streams, ToJetStream []string
+	// Shared are the Services whose import into Clients carries share: true, so the server writes
+	// the requester's user and name tag into the Nats-Request-Info it appends.
+	Shared []string
+	// Exporters are users of the JetStream account, whom the callout does not decide on, so a test
+	// can serve an export there.
+	Exporters []StaticUser
 }
 
 func CalloutAccountsConfig(keys CalloutKeys, accounts CalloutAccounts, static ...StaticUser) string {
@@ -120,14 +126,22 @@ authorization {
 }
 `, CalloutAuthTimeout, strings.Join(users, "\n    "), callout("$G"))
 	}
-	var exports, imports, toJetStream, fromClients []string
+	var exports, imports, toJetStream, fromClients, exporters []string
 	for _, service := range accounts.Services {
 		export := fmt.Sprintf("{ service: %q }", service)
 		if slices.Contains(accounts.Streamed, service) {
 			export = fmt.Sprintf("{ service: %q, response_type: stream }", service)
 		}
 		exports = append(exports, export)
-		imports = append(imports, fmt.Sprintf("{ service: { account: %q, subject: %q } }", accounts.JetStream, service))
+		share := ""
+		if slices.Contains(accounts.Shared, service) {
+			share = ", share: true"
+		}
+		imports = append(imports, fmt.Sprintf("{ service: { account: %q, subject: %q }%s }", accounts.JetStream, service, share))
+	}
+	for _, user := range accounts.Exporters {
+		exporters = append(exporters, userEntry(user.NKey, user.Publish, user.Subscribe))
+		authUsers = append(authUsers, fmt.Sprintf("%q", user.NKey))
 	}
 	for _, stream := range accounts.Streams {
 		exports = append(exports, fmt.Sprintf("{ stream: %q }", stream))
@@ -143,10 +157,14 @@ authorization {
 		}
 		return fmt.Sprintf("\n    %s: [\n      %s\n    ]", key, strings.Join(entries, "\n      "))
 	}
+	exporterUsers := ""
+	if len(exporters) > 0 {
+		exporterUsers = fmt.Sprintf("\n    users = [\n      %s\n    ]", strings.Join(exporters, "\n      "))
+	}
 	return fmt.Sprintf(`jetstream {}
 accounts {
   %q {
-    jetstream: enabled%s%s
+    jetstream: enabled%s%s%s
   }
   %q {
     users = [
@@ -158,7 +176,7 @@ authorization {
   timeout: %d
 %s
 }
-`, accounts.JetStream, list("exports", exports), list("imports", fromClients), accounts.Clients, strings.Join(users, "\n      "),
+`, accounts.JetStream, exporterUsers, list("exports", exports), list("imports", fromClients), accounts.Clients, strings.Join(users, "\n      "),
 		list("imports", imports), list("exports", toJetStream), CalloutAuthTimeout, callout(accounts.Clients))
 }
 
