@@ -87,11 +87,14 @@ live_rig_cleanup() {
   if [ -n "$work" ] && [ "${LEGION_E2E_RUN:-}" = "$work" ]; then
     stop_marked_processes "$work" || {
       echo "the run's sweep of its own processes failed (stop_marked_processes exited $?), so a process of the run may still be running" >&2
-      [ "$status" -ne 0 ] || { status=1 check=process-sweep; }
+      { [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; } || { status=1 check=process-sweep; }
     }
   fi
   if [ -n "$work" ]; then
     rm -rf -- "$work" || echo "the run could not remove its work directory $work" >&2
+  fi
+  if [ "$status" = 3 ] && [ "${live_rig_verdict:-}" = UNKNOWN ]; then
+    exit 3
   fi
   run_verdict "$status" \
     "$proof_label e2e: ${live_rig_verdict:-PASS} in $((SECONDS - started))s (evidence: $evidence)" \
@@ -100,7 +103,10 @@ live_rig_cleanup() {
 
 live_rig_prepare_driver() {
   local driver=$1 evidence=$2 build_info
-  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+  if [ -n "${e7_test_overlay:-}" ]; then
+    GOFLAGS="${GOFLAGS:-} -overlay=$e7_test_overlay -p=2" build_daemon_driver "$driver" ||
+      fail "the E7 Dispatch driver did not build"
+  elif [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
     cp "$LIVE_RIG_PREBUILT/driver" "$driver" || fail "could not take the prebuilt driver"
     chmod 0755 "$driver" || fail "could not make the prebuilt driver executable"
   else
@@ -111,7 +117,7 @@ live_rig_prepare_driver() {
     build_info=$(<"$evidence/driver-buildinfo.txt")
     [[ $build_info == *'-race=true'* ]] || fail "the requested race detector is absent from the driver's build information"
   fi
-  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+  if [ -n "${LIVE_RIG_PREBUILT:-}" ] && [ -z "${e7_test_overlay:-}" ]; then
     note "took the driver a build Job built with -tags e2e from $LIVE_RIG_PREBUILT"
   elif [ "${LEGION_E2E_RACE:-}" = 1 ]; then
     note "built $(basename "$driver") from $root/packages/daemon with -tags e2e -race"
@@ -153,6 +159,8 @@ live_rig_proof() {
   local base model_id key_from name repo listener_from grants_from changed missing leftovers removed
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
+  local -a driver_flags=()
+  if [ -n "${e7_test_overlay:-}" ]; then driver_flags=(-test.parallel=2); fi
   proof_label=$1
   live_rig_verdict=PASS
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
@@ -235,7 +243,9 @@ live_rig_proof() {
   fi
   ldflags="-X github.com/sjawhar/envoy/internal/buildversion.commit=$revision"
   if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
-    for name in envoy-listener grants.json driver; do
+    local -a kit_inputs=(envoy-listener grants.json)
+    [ -n "${e7_test_overlay:-}" ] || kit_inputs+=(driver)
+    for name in "${kit_inputs[@]}"; do
       [ -s "$LIVE_RIG_PREBUILT/$name" ] || refuse "LIVE_RIG_PREBUILT names $LIVE_RIG_PREBUILT, which holds no $name"
     done
     cp "$LIVE_RIG_PREBUILT/envoy-listener" "$work/envoy-listener" ||
@@ -311,7 +321,7 @@ EOF
   live_rig_prepare_driver "$driver" "$evidence"
   if [ -n "$live_rig_dispatch_case" ]; then
     engine_tap=$work/engine-tap
-    if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+    if [ -n "${LIVE_RIG_PREBUILT:-}" ] && [ -z "${e7_test_overlay:-}" ]; then
       [ -x "$LIVE_RIG_PREBUILT/engine-tap" ] ||
         refuse "LIVE_RIG_PREBUILT must supply an executable engine-tap for a Dispatch case"
       cp "$LIVE_RIG_PREBUILT/engine-tap" "$engine_tap" || fail "could not take the prebuilt engine tap"
@@ -344,7 +354,7 @@ EOF
     LEGION_E2E_RIG_MODEL="$choice" \
     LEGION_E2E_RIG_LEAVE_OUT="${LEGION_E2E_RIG_LEAVE_OUT:-}" \
     TMPDIR="$work" \
-    "$driver" -test.count=1 -test.timeout="${LIVE_RIG_TEST_TIMEOUT:-90m}" -test.v -test.run "$pattern" 2>&1 |
+    "$driver" "${driver_flags[@]}" -test.count=1 -test.timeout="${LIVE_RIG_TEST_TIMEOUT:-90m}" -test.v -test.run "$pattern" 2>&1 |
     tee "$evidence/proof.log" || live_rig_status=${PIPESTATUS[0]}
   note "the driver exited $live_rig_status"
   if ! grep -qxF "=== RUN   $test_name" "$evidence/proof.log"; then
@@ -358,6 +368,12 @@ EOF
   elif [ -n "$live_rig_dispatch_case" ]; then
     if grep -qF "    --- PASS: $test_name/$live_rig_dispatch_case (" "$evidence/proof.log"; then
       :
+    elif [ -n "${e7_test_overlay:-}" ] &&
+        ! grep -qxF "=== RUN   $test_name/$live_rig_dispatch_case" "$evidence/proof.log"; then
+      live_rig_verdict=UNKNOWN
+    elif [ -n "${e7_test_overlay:-}" ] &&
+        grep -qF "    --- SKIP: $test_name/$live_rig_dispatch_case (" "$evidence/proof.log"; then
+      live_rig_verdict=UNKNOWN
     elif [ "$live_rig_allow_case_skip" = yes ] &&
         grep -qF "    --- SKIP: $test_name/$live_rig_dispatch_case (" "$evidence/proof.log"; then
       live_rig_verdict=SKIP
@@ -393,6 +409,10 @@ EOF
   if [ -n "$live_rig_proof_failed" ]; then
     check=proof
     exit 1
+  fi
+  if [ "$live_rig_verdict" = UNKNOWN ]; then
+    printf 'UNKNOWN: the driver did not read the required %s fixture or build; see %s/proof.log\n' "$live_rig_dispatch_case" "$evidence"
+    exit 3
   fi
   run_end
 }

@@ -1,0 +1,382 @@
+package daemon
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const e7DeliveryPolicy = "DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS="
+
+type e7Delivery struct {
+	e7Dispatch
+	github   *doneByChecksGitHub
+	settings []string
+	dbRead   *pgx.Conn
+}
+
+type e7Dependency struct {
+	producer, dependent, name string
+	pulls                     []e7Pull
+}
+
+type e7Pull struct {
+	number int
+	base   string
+}
+
+func newE7Delivery(t *testing.T) e7Delivery {
+	t.Helper()
+	github := newDoneByChecksGitHub(t)
+	settings := []string{"DISPATCH_GITHUB_API_BASE=" + github.url, "DISPATCH_APP_CLIENT_ID=Iv1.scratch", "DISPATCH_APP_PEM_B64=" + scratchAppKey(t)}
+	f := startE7Dispatch(t, append(slices.Clone(settings), e7DeliveryPolicy)...)
+	f.call(http.MethodPatch, "/api/v2/projects/LEGION",
+		map[string]string{"default_repository": github.options.repository, "default_mode": "a2"}, signedInAsThePerson, http.StatusOK)
+	f.call(http.MethodPut, "/api/v2/repositories/"+github.options.repository+"/protected-bases", engineevent.EngineProtectedBasesRequest{
+		RequestID: uuid.NewString(), AuthorityEpoch: json.RawMessage("null"), BaseRefs: []string{"main"},
+	}, f.token("person", "LEGION"), http.StatusOK)
+	return e7Delivery{e7Dispatch: f, github: github, settings: settings, dbRead: f.db()}
+}
+
+func (d e7Delivery) restart() {
+	d.restartDispatch(append(slices.Clone(d.settings), e7DeliveryPolicy+"LEGION")...)
+}
+
+func (d e7Delivery) pair(name string, pulls ...e7Pull) e7Dependency {
+	t := d.t
+	t.Helper()
+	producer := d.issue("Producer " + name)
+	dependent := d.issue("Dependent "+name, "legion")
+	d.patch(producer, map[string]any{"status": "in_progress"})
+	d.patch(dependent, map[string]any{"status": "todo", "blocked_by": []string{producer}})
+	architect := d.token("architect", "LEGION")
+	if len(pulls) == 0 {
+		return e7Dependency{producer, dependent, name, pulls}
+	}
+	d.claimFor(producer, architect)
+	verification := e7Decode[struct {
+		Version struct{ Number int64 }
+	}](t, d.call(http.MethodPost, "/api/v1/issues/"+producer+"/artifacts",
+		map[string]string{"name": "verification.md", "content": ":::check{#files when=\"after_merge\"}\nThe files are present after merge.\n:::\n"},
+		signedInAsThePerson, http.StatusCreated))
+	if verification.Version.Number < 1 {
+		t.Fatalf("no verification revision for %s", producer)
+	}
+	record := d.workRecord(producer, architect)
+	row := d.row(d.snapshot(producer), producer)
+	bindings := make([]engineevent.EngineDeliveryPullRequest, 0, len(pulls))
+	for _, pull := range pulls {
+		d.github.openOn(pull.number, "legion/"+producer, fmt.Sprintf("%040x", pull.number), pull.base)
+		bindings = append(bindings, engineevent.EngineDeliveryPullRequest{
+			Repo: d.github.options.repository, Number: int64(pull.number), TaskID: fmt.Sprintf("deliver-%d", pull.number), CarrierIssue: producer,
+		})
+	}
+	d.call(http.MethodPut, "/api/v2/issues/"+producer+"/work-record/delivery-set", engineevent.EngineDeliverySetRequest{
+		RequestID: uuid.NewString(), RunEpoch: row.RunEpoch, ModeEpoch: row.ModeEpoch, ExpectedRevision: row.Revision,
+		AuthorityEpoch: record.AuthorityEpoch, ExpectedRecordRevision: record.RecordRevision, VerificationVersion: verification.Version.Number,
+		Delivers: "repository", PullRequests: bindings,
+	}, architect, http.StatusOK)
+	pair := e7Dependency{producer, dependent, name, pulls}
+	d.waiting(pair, d.snapshot(producer, dependent))
+	return pair
+}
+
+func (d e7Delivery) merge(pair e7Dependency, index int) {
+	t := d.t
+	t.Helper()
+	before := d.snapshot(pair.producer)
+	pr := pair.pulls[index]
+	commit := fmt.Sprintf("%040x", pr.number+1000)
+	d.github.merge(pr.number, commit)
+	pull, ok := d.github.pullRequest(pr.number)
+	if !ok {
+		t.Fatalf("GitHub stand-in did not return pull request %d", pr.number)
+	}
+	subject, payload := rigPullEvent(t, pull.rigGitHubPull, pair.producer+" delivers its work", "", "closed")
+	fields := e7Decode[map[string]string](t, []byte(payload))
+	fields["state"] = "closed"
+	closed, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uuid.NewString()
+	wire, err := json.Marshal(listenerwire.Envelope{EventID: id, Source: "github", SourceEventID: id,
+		Topic: subject, DedupeKey: "github." + id, IssuedAt: time.Now().UnixMilli(), Payload: string(closed), TraceID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.nats.js.Publish(testwait.Context(t), subject, wire); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "Dispatch to finalize "+subject, func() bool {
+		var protected bool
+		var merged, base string
+		err := d.dbRead.QueryRow(t.Context(), `select protected_base, merged_commit, base_ref from work_pr_finalized
+			where issue_key=$1 and repo=$2 and number=$3 and outcome='merged'`, pair.producer, d.github.options.repository, pr.number).Scan(&protected, &merged, &base)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		if err != nil || protected != (pr.base == "main") || merged != commit || base != pr.base {
+			t.Fatalf("finalization of %s: commit=%q base=%q protected=%t: %v", subject, merged, base, protected, err)
+		}
+		return true
+	})
+	d.observe("pull_request.finalized", pair.producer, before.Watermark, func(json.RawMessage) bool { return true })
+	t.Logf("%s: Dispatch finalized stand-in delivery %s at %s into %s", pair.name, subject, commit, pr.base)
+}
+
+func (d e7Delivery) waiting(pair e7Dependency, before engineevent.EngineSnapshot) {
+	d.t.Helper()
+	after := d.snapshot(pair.dependent, pair.producer)
+	row := d.row(after, pair.dependent)
+	d.assertSavedEligibility(row)
+	if row.Status != "todo" || row.Eligible || row.EligibilityRevision != d.row(before, pair.dependent).EligibilityRevision ||
+		len(d.matching("issue.eligibility_changed", pair.dependent, before.Watermark)) != 0 {
+		d.t.Fatalf("%s: dependency should still wait: %+v", pair.name, row)
+	}
+}
+
+func (d e7Delivery) eligible(pair e7Dependency, before engineevent.EngineSnapshot, assertion string) {
+	d.t.Helper()
+	row := d.row(d.snapshot(pair.dependent), pair.dependent)
+	d.assertSavedEligibility(row)
+	if !row.Eligible || row.EligibilityRevision <= d.row(before, pair.dependent).EligibilityRevision {
+		d.t.Fatalf("%s: %s did not receive a new eligible revision: %+v", assertion, pair.name, row)
+	}
+	d.observe("issue.eligibility_changed", pair.dependent, before.Watermark, func(wire json.RawMessage) bool {
+		e := e7Decode[engineevent.IssueEligibilityChangedEngine](d.t, wire)
+		return e.Payload.Eligible && e.Payload.EligibilityRevision == row.EligibilityRevision
+	})
+}
+
+func (d e7Delivery) checkProtectedDelivery() {
+	intermediate := d.pair("intermediate-only", e7Pull{22, "intermediate"})
+	before := d.snapshot(intermediate.dependent)
+	d.merge(intermediate, 0)
+	d.waiting(intermediate, before)
+	twoMerges := d.pair("all deliveries required", e7Pull{21, "main"}, e7Pull{23, "main"})
+	before = d.snapshot(twoMerges.dependent)
+	d.merge(twoMerges, 0)
+	d.waiting(twoMerges, before)
+	d.merge(twoMerges, 1)
+	d.eligible(twoMerges, before, "qualifying-delivery")
+	after := d.snapshot(twoMerges.dependent, twoMerges.producer)
+	if d.row(after, twoMerges.producer).Status != "in_progress" || d.row(after, twoMerges.dependent).Status != "todo" {
+		d.t.Fatalf("producer or dependent status moved without a grant: %+v", after.Issues)
+	}
+}
+
+func e7ProtectedDelivery(t *testing.T) {
+	e7BlockerCutover(t, "")
+}
+
+func (d e7Delivery) assertSavedEligibility(want engineevent.EngineSnapshotIssue) {
+	d.t.Helper()
+	var eligible bool
+	var rev int64
+	err := d.dbRead.QueryRow(d.t.Context(), `select eligible,eligibility_revision from issue_eligibility where issue_key=$1`,
+		want.IssueKey).Scan(&eligible, &rev)
+	if errors.Is(err, pgx.ErrNoRows) {
+		d.t.Skipf("UNKNOWN: no saved eligibility for %s", want.IssueKey)
+	}
+	if err != nil || eligible != want.Eligible || rev != want.EligibilityRevision {
+		d.t.Fatalf("saved eligibility for %s = %t/%d (%v), authenticated snapshot = %t/%d",
+			want.IssueKey, eligible, rev, err, want.Eligible, want.EligibilityRevision)
+	}
+}
+
+func (d e7Delivery) workRecord(key string, caller func(*http.Request)) engineevent.EngineWorkRecord {
+	d.t.Helper()
+	return e7Decode[engineevent.EngineWorkRecord](d.t,
+		d.call(http.MethodGet, "/api/v2/issues/"+key+"/work-record", nil, caller, http.StatusOK))
+}
+
+func (d e7Delivery) admit(pair e7Dependency) {
+	d.t.Helper()
+	before := d.snapshot(pair.dependent)
+	req := e7Grant(d.row(before, pair.dependent))
+	answer := d.grant(pair.dependent, req, "")
+	result := e7Decode[engineevent.EngineRequestAdmissionGrantResult](d.t, answer.Result)
+	d.observe("issue.status_changed", pair.dependent, before.Watermark, func(wire json.RawMessage) bool {
+		e := e7Decode[engineevent.IssueStatusChangedEngine](d.t, wire)
+		return e.Revision == result.Revision && e.Payload.OldStatus == "todo" && e.Payload.NewStatus == "in_progress" &&
+			e.Payload.Reason == "admission_grant" && e.Payload.RequestID != nil && *e.Payload.RequestID == req.RequestID
+	})
+	if got := d.issueState(pair.dependent); got.Status != "in_progress" {
+		d.t.Fatalf("committed grant %s did not move %s: %+v", req.RequestID, pair.dependent, got)
+	}
+	d.t.Logf("%s: daemon credential committed grant %s at status revision %d", pair.name, req.RequestID, result.Revision)
+}
+
+func (d e7Delivery) refuseAdmission(pair e7Dependency, before engineevent.EngineSnapshot) {
+	d.t.Helper()
+	d.waiting(pair, before)
+	current := d.snapshot(pair.dependent)
+	req := e7Grant(d.row(current, pair.dependent))
+	answer := d.grant(pair.dependent, req, "not_eligible")
+	d.observe("request.answered", pair.dependent, current.Watermark, func(wire json.RawMessage) bool {
+		e := e7Decode[engineevent.RequestAnsweredEngine](d.t, wire)
+		return e.Payload.RequestID == req.RequestID && e.Payload.Answer == "refused"
+	})
+	d.waiting(pair, before)
+	if len(d.matching("issue.status_changed", pair.dependent, before.Watermark)) != 0 {
+		d.t.Fatalf("blocked %s moved through a refused request: %+v", pair.dependent, answer)
+	}
+	d.t.Logf("%s: saved eligibility stayed false and grant %s was refused", pair.name, req.RequestID)
+}
+
+func (d e7Delivery) cancelProducer(pair e7Dependency) {
+	d.t.Helper()
+	architect := d.token("architect", "LEGION")
+	parent := d.issue("Managing parent of cancelled producer")
+	d.patch(parent, map[string]any{"status": "in_progress"})
+	d.patch(pair.producer, map[string]any{"parent": parent})
+	d.claimFor(parent, architect)
+	record := d.workRecord(parent, architect)
+	before := d.snapshot(parent, pair.producer)
+	row := d.row(before, parent)
+	id, reason := uuid.NewString(), "The parent will do the work instead."
+	reply := d.call(http.MethodPost, "/api/v2/issues/"+parent+"/work-record/decisions", map[string]any{
+		"request_id": id, "run_epoch": row.RunEpoch, "mode_epoch": row.ModeEpoch, "expected_revision": row.Revision,
+		"authority_epoch": record.AuthorityEpoch, "expected_record_revision": record.RecordRevision,
+		"obligation_ids": []string{}, "defer": []any{},
+		"actions": []engineevent.EngineCloseAction{{ActionID: uuid.NewString(), Kind: "close", Result: "cancelled", TargetIssue: pair.producer, Reason: &reason}},
+	}, architect, http.StatusOK)
+	if answer := e7Decode[engineevent.EngineHTTPAnswer](d.t, reply); answer.RequestID != id || answer.Answer != "committed" {
+		d.t.Fatalf("parent cancellation did not commit: %s", reply)
+	}
+	d.observe("issue.status_changed", pair.producer, before.Watermark, func(wire json.RawMessage) bool {
+		e := e7Decode[engineevent.IssueStatusChangedEngine](d.t, wire)
+		return e.Payload.NewStatus == "done" && e.Payload.Reason == "cancelled_by_parent" &&
+			e.Payload.RequestID != nil && *e.Payload.RequestID == id
+	})
+	var cancelled bool
+	if err := d.dbRead.QueryRow(d.t.Context(), `select engine_cancelled_close from issues where key=$1`, pair.producer).Scan(&cancelled); err != nil ||
+		!cancelled || d.issueState(pair.producer).Status != "done" {
+		d.t.Fatalf("cancelled producer %s lacks its durable cancellation: %t (%v)", pair.producer, cancelled, err)
+	}
+}
+
+func (d e7Delivery) closeProducer(pair e7Dependency) {
+	d.t.Helper()
+	before := d.snapshot(pair.producer)
+	d.patch(pair.producer, map[string]any{"status": "done"})
+	if got := d.issueState(pair.producer).Status; got != "done" {
+		d.t.Fatalf("%s producer %s is %s after close", pair.name, pair.producer, got)
+	}
+	d.observe("issue.status_changed", pair.producer, before.Watermark, func(wire json.RawMessage) bool {
+		return e7Decode[engineevent.IssueStatusChangedEngine](d.t, wire).Payload.NewStatus == "done"
+	})
+}
+
+type e7IssueState struct {
+	Status    string   `json:"status"`
+	LastSeq   int64    `json:"last_seq"`
+	BlockedBy []string `json:"blocked_by"`
+}
+
+func (f e7Dispatch) issueState(key string) e7IssueState {
+	f.t.Helper()
+	return e7Decode[e7IssueState](f.t, f.call(http.MethodGet, "/api/v1/issues/"+key, nil, signedInAsThePerson, http.StatusOK))
+}
+
+func e7BlockerCutover(t *testing.T, fault string) {
+	d := newE7Delivery(t)
+	deploy := d.pair("D1 deploy-only start hold", e7Pull{1, "main"})
+	d.call(http.MethodPost, "/api/v1/issues/"+deploy.dependent+"/comments",
+		map[string]string{"body": "This start dependency waits only for the deploy; this work does not need the producer's code."},
+		signedInAsThePerson, http.StatusCreated)
+	link := d.pair("D2 plain code link", e7Pull{2, "main"})
+	carry := d.pair("already waiting at activation", e7Pull{4, "main"})
+	start := d.snapshot(deploy.dependent, link.dependent, carry.dependent)
+	for _, pair := range []e7Dependency{deploy, link, carry} {
+		d.waiting(pair, start)
+	}
+	if fault == "premature" {
+		d.restart()
+		if hold := d.issueState(deploy.dependent); !slices.Equal(hold.BlockedBy, []string{deploy.producer}) {
+			t.Fatalf("premature control did not retain the deploy-only hold: %+v", hold)
+		}
+	}
+	d.merge(deploy, 0)
+	if fault == "premature" {
+		d.eligible(deploy, start, "premature activation did not take effect")
+		d.admit(deploy)
+		t.Fatalf("premature-cutover: %s admitted at merge with the deploy-only hold still present", deploy.dependent)
+	}
+	d.merge(link, 0)
+	d.merge(carry, 0)
+	for _, pair := range []e7Dependency{deploy, link, carry} {
+		d.refuseAdmission(pair, start)
+	}
+	for _, pair := range []e7Dependency{deploy, link} {
+		d.closeProducer(pair)
+		d.eligible(pair, start, "legacy close")
+		d.admit(pair)
+	}
+
+	obsolete := d.pair("invalidated protected delivery set", e7Pull{8, "main"})
+	d.merge(obsolete, 0)
+	tag, err := d.dbRead.Exec(t.Context(), `update work_delivery_sets set invalidated_at_revision=record_revision+1
+		where issue_key=$1 and invalidated_at_revision is null`, obsolete.producer)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("could not plant one invalidated delivery set for %s: %s (%v)", obsolete.producer, tag, err)
+	}
+	hold := d.issueState(deploy.dependent)
+	if hold.LastSeq <= 0 || !slices.Equal(hold.BlockedBy, []string{deploy.producer}) {
+		t.Fatalf("deploy-only hold missing before removal: %+v", hold)
+	}
+	d.patch(deploy.dependent, map[string]any{"blocked_by": []string{}, "expected_sequence": hold.LastSeq})
+	if removed := d.issueState(deploy.dependent); len(removed.BlockedBy) != 0 || removed.LastSeq <= hold.LastSeq {
+		t.Fatalf("deploy-only hold not removed by the guarded write: %+v", removed)
+	}
+	beforeRestart := d.snapshot(carry.dependent, obsolete.dependent)
+	d.waiting(carry, beforeRestart)
+	d.restart()
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "restart to recompute the already blocked issue", func() bool {
+		return d.row(d.snapshot(carry.dependent), carry.dependent).Eligible
+	})
+	d.eligible(carry, beforeRestart, "activation-recompute")
+	d.refuseAdmission(obsolete, beforeRestart)
+	d.admit(carry)
+	if d.issueState(carry.producer).Status != "in_progress" {
+		t.Fatal("activation test closed the already-delivered producer")
+	}
+
+	base := "main"
+	if fault == "intermediate" {
+		base = "intermediate"
+	}
+	invalid := d.pair("intermediate delivery control", e7Pull{5, "intermediate"})
+	unknown := d.pair("unknown delivery set")
+	undone := d.pair("one protected delivery still open", e7Pull{6, "main"}, e7Pull{7, "main"})
+	cancelled := d.pair("cancelled child without delivery")
+	shipping := d.pair("D3 code link after cutover", e7Pull{3, base})
+	before := d.snapshot(shipping.dependent, invalid.dependent, unknown.dependent, undone.dependent, cancelled.dependent)
+	d.merge(invalid, 0)
+	d.merge(undone, 0)
+	d.cancelProducer(cancelled)
+	for _, pair := range []e7Dependency{invalid, unknown, undone, cancelled} {
+		d.refuseAdmission(pair, before)
+	}
+	d.merge(shipping, 0)
+	if fault == "intermediate" {
+		d.refuseAdmission(shipping, before)
+	}
+	d.eligible(shipping, before, "qualifying-delivery")
+	d.admit(shipping)
+	if d.issueState(shipping.producer).Status != "in_progress" {
+		t.Fatal("D3 did not admit while B3 was open")
+	}
+	d.closeProducer(shipping)
+}

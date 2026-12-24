@@ -1,0 +1,945 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"debug/buildinfo"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func init() {
+	registerEngineContractCase("eligibility", e7Eligibility)
+	registerEngineContractCase("rank", e7Rank)
+	registerEngineContractCase("admission-grant", e7DispatchAdmission)
+	registerEngineContractCase("issue-machine", e7IssueMachine)
+	registerEngineContractCase("overdue-child-premise", e7OverdueChildPremise)
+	registerEngineContractCase("unplanned-custody", e7UnplannedCustody)
+	registerEngineContractCase("protected-delivery", e7ProtectedDelivery)
+	registerEngineContractCase("blocker-cutover", func(t *testing.T) { e7BlockerCutover(t, "") })
+	registerEngineContractCase("blocker-cutover-premature", func(t *testing.T) { e7BlockerCutover(t, "premature") })
+	registerEngineContractCase("blocker-cutover-intermediate", func(t *testing.T) { e7BlockerCutover(t, "intermediate") })
+}
+
+type e7Dispatch struct {
+	*engineContractRig
+	daemon func(*http.Request)
+	tap    *engineTapProcess
+}
+
+func startE7Dispatch(t *testing.T, settings ...string) e7Dispatch {
+	t.Helper()
+	r := startEngineContract(t)
+	d := r.startDispatch(settings...)
+	info, err := buildinfo.ReadFile(d.binary)
+	if err != nil {
+		t.Skipf("UNKNOWN: read Dispatch build %s: %v", d.binary, err)
+	}
+	got := map[string]string{}
+	for _, setting := range info.Settings {
+		got[setting.Key] = setting.Value
+	}
+	want := os.Getenv("ENGINE_CASE_HEAD")
+	if want == "" || got["vcs.revision"] != want || got["vcs.modified"] != "false" {
+		t.Skipf("UNKNOWN: scratch Dispatch build revision=%q modified=%q; want clean %s", got["vcs.revision"], got["vcs.modified"], want)
+	}
+	t.Logf("Dispatch build %s at %s", d.binary, want)
+	f := e7Dispatch{engineContractRig: r, tap: r.startTap(true)}
+	f.call(http.MethodPost, "/api/v1/projects", map[string]string{"key": "LEGION", "name": "E7 scratch"}, signedInAsThePerson, http.StatusCreated)
+	f.daemon = r.token("daemon", "LEGION")
+	if caller := r.caller(f.daemon); caller.Project != "LEGION" || caller.Session != "legion-daemon:LEGION" {
+		t.Fatalf("daemon proof is not the LEGION project's daemon: %+v", caller)
+	}
+	return f
+}
+
+func e7Decode[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var data T
+	if err := json.Unmarshal(body, &data); err != nil {
+		t.Fatalf("decode %T: %v (%s)", data, err, body)
+	}
+	return data
+}
+
+func (f e7Dispatch) call(method, path string, body any, caller func(*http.Request), want int) []byte {
+	f.t.Helper()
+	code, reply := dispatchAnswerWith(f.t, f.dispatch.base, method, path, body, caller)
+	if code == 404 && strings.Contains(string(reply), `"NO_ROUTE"`) {
+		f.t.Skipf("UNKNOWN: %s %s is not served by the Dispatch build", method, path)
+	}
+	if code != want {
+		f.t.Fatalf("%s %s returned HTTP %d; want %d: %s", method, path, code, want, reply)
+	}
+	return reply
+}
+
+func (f e7Dispatch) issue(title string, labels ...string) string {
+	f.t.Helper()
+	body := map[string]any{"project": "LEGION", "title": title, "labels": labels, "force": true}
+	reply := f.call(http.MethodPost, "/api/v1/issues", body, signedInAsThePerson, http.StatusCreated)
+	key := e7Decode[struct{ Key string }](f.t, reply).Key
+	if !strings.HasPrefix(key, "LEGION-") {
+		f.t.Fatalf("created issue not in scratch project: %s", reply)
+	}
+	return key
+}
+
+func (f e7Dispatch) patch(key string, fields map[string]any) {
+	f.t.Helper()
+	f.call(http.MethodPatch, "/api/v2/issues/"+key, fields, signedInAsThePerson, http.StatusOK)
+}
+
+func (f e7Dispatch) snapshot(keys ...string) engineevent.EngineSnapshot {
+	f.t.Helper()
+	reply := f.call(http.MethodGet, "/api/v2/engine/snapshot?project=LEGION", nil, f.daemon, http.StatusOK)
+	got := e7Decode[engineevent.EngineSnapshot](f.t, reply)
+	if got.Project != "LEGION" || (len(keys) != 0 && got.Watermark <= 0) {
+		f.t.Skipf("UNKNOWN: snapshot did not identify LEGION and its watermark: %s", reply)
+	}
+	for _, key := range keys {
+		if f.row(got, key).IssueKey != key {
+			f.t.Skipf("UNKNOWN: snapshot at %d lacks intended issue %s", got.Watermark, key)
+		}
+	}
+	return got
+}
+
+func (f e7Dispatch) row(snapshot engineevent.EngineSnapshot, key string) engineevent.EngineSnapshotIssue {
+	for _, row := range snapshot.Issues {
+		if row.IssueKey == key {
+			return row
+		}
+	}
+	return engineevent.EngineSnapshotIssue{}
+}
+
+type e7EventHeader struct {
+	Type string `json:"type"`
+	Key  string `json:"issue_key"`
+	ID   string `json:"event_id"`
+	Seq  int64  `json:"event_seq"`
+}
+
+func (f e7Dispatch) events(after int64) []json.RawMessage {
+	f.t.Helper()
+	var events []json.RawMessage
+	for cursor := after; ; {
+		reply := f.call(http.MethodGet, fmt.Sprintf("/api/v2/engine/events?project=LEGION&after=%d", cursor), nil, f.daemon, http.StatusOK)
+		page := e7Decode[engineevent.EngineEventsPage](f.t, reply)
+		if page.Events == nil || page.NextAfter < cursor {
+			f.t.Skipf("UNKNOWN: unreadable replay after %d: %s", cursor, reply)
+		}
+		if len(page.Events) == 0 {
+			return events
+		}
+		for _, wire := range page.Events {
+			h := e7Decode[e7EventHeader](f.t, wire)
+			if h.Seq <= cursor || h.ID == "" {
+				f.t.Fatalf("replay after %d returned an unordered or unidentified event: %s", cursor, wire)
+			}
+			events = append(events, wire)
+			cursor = h.Seq
+		}
+		if cursor != page.NextAfter {
+			f.t.Fatalf("replay cursor %d differs from the last event %d", page.NextAfter, cursor)
+		}
+	}
+}
+
+func (f e7Dispatch) matching(kind, key string, after int64) []json.RawMessage {
+	f.t.Helper()
+	var matches []json.RawMessage
+	for _, wire := range f.events(after) {
+		h := e7Decode[e7EventHeader](f.t, wire)
+		if h.Type == kind && h.Key == key {
+			matches = append(matches, wire)
+		}
+	}
+	return matches
+}
+
+func (f e7Dispatch) observe(kind, key string, after int64, check func(json.RawMessage) bool) {
+	f.t.Helper()
+	matches := f.matching(kind, key, after)
+	if len(matches) != 1 || !check(matches[0]) {
+		f.t.Fatalf("%s %s after %d did not commit exactly one matching effect: %s", kind, key, after, matches)
+	}
+	id := e7Decode[e7EventHeader](f.t, matches[0]).ID
+	subject := "notifications.dispatch.engine.LEGION.project." + kind
+	if key != "" {
+		subject = "notifications.dispatch.engine.LEGION." + key + "." + kind
+	}
+	f.tap.await(subject, id)
+	f.t.Logf("project replay and JetStream both read %s at %s", id, subject)
+}
+
+func e7Send(ctx context.Context, method, url string, body any, caller func(*http.Request)) (int, []byte, error) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(encoded))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	caller(req)
+	res, err := scratchDispatchClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer res.Body.Close()
+	reply, err := io.ReadAll(res.Body)
+	return res.StatusCode, reply, err
+}
+
+func (f e7Dispatch) db() *pgx.Conn {
+	f.t.Helper()
+	db, err := pgx.Connect(f.t.Context(), f.dispatch.database)
+	if err != nil {
+		f.t.Fatalf("connect to scratch Dispatch database: %v", err)
+	}
+	f.t.Cleanup(func() { _ = db.Close(context.Background()) })
+	return db
+}
+
+func e7Eligibility(t *testing.T) {
+	d := newE7Delivery(t)
+	f := d.e7Dispatch
+	blocker := f.issue("Open blocker", "legion")
+	key := f.issue("Dependent", "legion")
+	f.patch(key, map[string]any{"status": "todo", "blocked_by": []string{blocker}})
+	before := f.snapshot(key, blocker)
+	row := f.row(before, key)
+	if row.Status != "todo" || !row.Legion {
+		t.Skipf("UNKNOWN: eligibility fixture not projected: %+v", row)
+	}
+	if row.Eligible {
+		t.Fatal("eligibility control: an open blocker with no delivery was treated as satisfied")
+	}
+	t.Logf("CONTROL: eligible assertion rejects %s while %s is open", key, blocker)
+	for _, edit := range []struct {
+		links []string
+		want  bool
+	}{{[]string{}, true}, {[]string{blocker}, false}} {
+		f.patch(key, map[string]any{"blocked_by": edit.links})
+		after := f.snapshot(key, blocker)
+		got := f.row(after, key)
+		if got.Eligible != edit.want || got.EligibilityRevision <= row.EligibilityRevision || got.Status != row.Status ||
+			f.row(after, blocker).Status != f.row(before, blocker).Status {
+			t.Fatalf("blocker-only edit: before %+v, after %+v; want eligible=%t without status changes", row, got, edit.want)
+		}
+		f.observe("issue.eligibility_changed", key, before.Watermark, func(wire json.RawMessage) bool {
+			e := e7Decode[engineevent.IssueEligibilityChangedEngine](t, wire)
+			return e.Payload.Eligible == edit.want && e.Payload.EligibilityRevision == got.EligibilityRevision
+		})
+		before, row = after, got
+	}
+	d.restart()
+	d.checkProtectedDelivery()
+}
+
+func e7Rank(t *testing.T) {
+	f := startE7Dispatch(t)
+	older := f.issue("Older rank candidate", "legion")
+	newer := f.issue("Newer rank candidate", "legion")
+	for _, key := range []string{older, newer} {
+		f.patch(key, map[string]any{"status": "todo"})
+	}
+	f.patch(older, map[string]any{"rank": map[string]string{"before": newer}})
+	before := f.snapshot(older, newer)
+	if !slices.Equal(before.Rank.OrderedKeys, []string{older, newer}) {
+		t.Fatalf("rank control did not put the older candidate first: %+v", before.Rank)
+	}
+	t.Logf("CONTROL: reverse committed order is not [%s %s]", newer, older)
+	db := f.db()
+	const lock = 725071
+	const setup = `
+		create function e7_hold_rank_commit() returns trigger language plpgsql as $$
+		begin
+			perform pg_advisory_xact_lock(725071);
+			return null;
+		end $$;
+		create constraint trigger e7_hold_rank_commit after insert on events
+		deferrable initially deferred for each row
+		when (new.type = 'rank.committed' and new.engine_project = 'LEGION')
+		execute function e7_hold_rank_commit();`
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, setup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "select pg_advisory_lock($1)", lock); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec(ctx, "select pg_advisory_unlock($1)", lock)
+	type answer struct {
+		code int
+		body []byte
+		err  error
+	}
+	written := make(chan answer, 1)
+	go func() {
+		code, body, err := e7Send(ctx, http.MethodPatch, f.dispatch.base+"/api/v2/issues/"+newer,
+			map[string]any{"rank": map[string]string{"before": older}}, signedInAsThePerson)
+		written <- answer{code, body, err}
+	}()
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "rank write to reach the deferred commit trigger", func() bool {
+		select {
+		case got := <-written:
+			t.Fatalf("rank draft escaped its commit barrier: HTTP %d %s (%v)", got.code, got.body, got.err)
+		default:
+		}
+		var blocked bool
+		err := db.QueryRow(ctx, `select exists (
+			select from pg_locks where locktype='advisory' and not granted
+			and objid=$1 and pg_backend_pid()=any(pg_blocking_pids(pid)))`, lock).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	})
+	draft := f.snapshot(older, newer)
+	if draft.Rank.RankRevision != before.Rank.RankRevision || !slices.Equal(draft.Rank.OrderedKeys, before.Rank.OrderedKeys) {
+		t.Fatalf("uncommitted rank draft leaked into snapshot: %+v to %+v", before.Rank, draft.Rank)
+	}
+	if got := f.matching("rank.committed", "", before.Watermark); len(got) != 0 {
+		t.Fatalf("uncommitted rank draft leaked into replay: %s", got)
+	}
+	f.tap.requireRunning()
+	for _, got := range f.tap.readRows() {
+		if got.Type == "rank.committed" && got.Subject == "notifications.dispatch.engine.LEGION.project.rank.committed" && got.EventSeq > before.Watermark {
+			t.Fatalf("uncommitted rank draft leaked into JetStream: %+v", got)
+		}
+	}
+	t.Logf("CONTROL: a separate Dispatch writer reached commit with the draft; snapshot, replay and tap retained rank revision %d", before.Rank.RankRevision)
+	if _, err := db.Exec(ctx, "select pg_advisory_unlock($1)", lock); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-written:
+		if got.err != nil || got.code != http.StatusOK {
+			t.Fatalf("commit rank draft: HTTP %d %s (%v)", got.code, got.body, got.err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("rank write did not answer after the barrier opened")
+	}
+	after := f.snapshot(older, newer)
+	if !slices.Equal(after.Rank.OrderedKeys, []string{newer, older}) || after.Rank.RankRevision <= before.Rank.RankRevision {
+		t.Fatalf("rank move did not commit [%s %s] at a new revision: %+v to %+v", newer, older, before.Rank, after.Rank)
+	}
+	f.observe("rank.committed", "", before.Watermark, func(wire json.RawMessage) bool {
+		e := e7Decode[engineevent.RankCommittedEngine](t, wire)
+		return e.Payload.RankRevision == after.Rank.RankRevision && slices.Equal(e.Payload.OrderedKeys, after.Rank.OrderedKeys)
+	})
+	f.patch(newer, map[string]any{"title": "Newer candidate renamed"})
+	if got := f.snapshot(older, newer).Rank; got.RankRevision != after.Rank.RankRevision || !slices.Equal(got.OrderedKeys, after.Rank.OrderedKeys) {
+		t.Fatalf("rank-preserving metadata edit changed the rank: %+v to %+v", after.Rank, got)
+	}
+	for _, wire := range f.events(after.Watermark) {
+		if e7Decode[struct{ Type string }](t, wire).Type == "rank.committed" {
+			t.Fatalf("rank-preserving metadata edit published %s", wire)
+		}
+	}
+}
+
+func (f e7Dispatch) foreignDenied(path string, body any, id string) {
+	f.t.Helper()
+	const other = "FOREIGN"
+	f.call(http.MethodPost, "/api/v1/projects", map[string]string{"key": other, "name": "Foreign daemon control"},
+		signedInAsThePerson, http.StatusCreated)
+	foreign := f.token("daemon", other)
+	actor := f.caller(foreign)
+	if actor.Project != other || actor.Session != "legion-daemon:"+other {
+		f.t.Fatalf("foreign control is not the other project's daemon: %+v", actor)
+	}
+	code, reply := dispatchAnswerWith(f.t, f.dispatch.base, http.MethodPost, path, body, foreign)
+	if code == http.StatusNotFound && strings.Contains(string(reply), `"NO_ROUTE"`) {
+		f.t.Skipf("UNKNOWN: this Dispatch build does not serve %s", path)
+	}
+	refusal := e7Decode[struct {
+		Code   string  `json:"code"`
+		Reason *string `json:"reason"`
+	}](f.t, reply)
+	if !(code == http.StatusNotFound && refusal.Code == "ISSUE_NOT_FOUND") &&
+		!(code == http.StatusForbidden && (refusal.Code == "STATUS_WRITE_NOT_PERMITTED" ||
+			(refusal.Reason != nil && *refusal.Reason == "writer_not_permitted"))) {
+		f.t.Fatalf("foreign daemon got HTTP %d for its otherwise valid request %s: %s", code, id, reply)
+	}
+	db, err := pgx.Connect(f.t.Context(), f.dispatch.database)
+	if err != nil {
+		f.t.Skipf("UNKNOWN: could not read the request ledger for %s: %v", id, err)
+	}
+	defer db.Close(f.t.Context())
+	var count int
+	if err := db.QueryRow(f.t.Context(), "select count(*) from engine_requests where request_id = $1", id).Scan(&count); err != nil {
+		f.t.Skipf("UNKNOWN: could not read the request ledger for %s: %v", id, err)
+	}
+	if count != 0 {
+		f.t.Fatalf("foreign daemon recorded %d answers for %s", count, id)
+	}
+	f.t.Logf("CONTROL: foreign project caller had no durable effect for %s", id)
+}
+
+type e7GrantRequest struct {
+	engineevent.EngineAdmissionGrantRequest
+	EligibilityRevision int64 `json:"eligibility_revision"`
+}
+
+func e7Grant(row engineevent.EngineSnapshotIssue) e7GrantRequest {
+	return e7GrantRequest{EngineAdmissionGrantRequest: engineevent.EngineAdmissionGrantRequest{
+		RequestID: uuid.NewString(), RunEpoch: row.RunEpoch, ModeEpoch: row.ModeEpoch,
+		ExpectedRevision: row.Revision, AuthorityEpoch: json.RawMessage("null"), SlotReservationID: uuid.NewString(),
+	}, EligibilityRevision: row.EligibilityRevision}
+}
+
+func (f e7Dispatch) grant(key string, req e7GrantRequest, want string) engineevent.EngineHTTPAnswer {
+	f.t.Helper()
+	status := http.StatusOK
+	if want != "" {
+		status = http.StatusConflict
+	}
+	body := f.call(http.MethodPost, "/api/v2/issues/"+key+"/admission-grants", req, f.daemon, status)
+	got := e7Decode[engineevent.EngineHTTPAnswer](f.t, body)
+	if got.RequestID != req.RequestID || got.RequestKind != "admission_grant" || got.CurrentRevision <= 0 {
+		f.t.Fatalf("grant answer does not identify %s at a durable revision: %s", req.RequestID, body)
+	}
+	if want != "" {
+		if got.Answer != "refused" || got.Reason == nil || *got.Reason != want || string(got.Result) != "null" {
+			f.t.Fatalf("grant %s did not refuse %s: %s", req.RequestID, want, body)
+		}
+	} else {
+		result := e7Decode[engineevent.EngineRequestAdmissionGrantResult](f.t, got.Result)
+		if got.Answer != "committed" || got.Reason != nil || result.Revision <= req.ExpectedRevision || result.Revision > got.CurrentRevision {
+			f.t.Fatalf("grant %s does not identify its committed status revision: %s", req.RequestID, body)
+		}
+	}
+	return got
+}
+
+func e7DispatchAdmission(t *testing.T) {
+	f := startE7Dispatch(t)
+	key := f.issue("Grant candidate", "legion")
+	f.patch(key, map[string]any{"status": "todo"})
+	before := f.snapshot(key)
+	row := f.row(before, key)
+	if row.Status != "todo" || !row.Eligible || row.RunEpoch <= 0 || row.ModeEpoch <= 0 {
+		t.Skipf("UNKNOWN: did not read the eligible candidate's current epochs: %+v", row)
+	}
+	req := e7Grant(row)
+	f.patch(key, map[string]any{"title": "Grant candidate after harmless edit"})
+	stale := f.snapshot(key)
+	fresh := f.row(stale, key)
+	if fresh.Revision <= row.Revision || fresh.EligibilityRevision != row.EligibilityRevision || fresh.Status != "todo" || !fresh.Eligible {
+		t.Fatalf("control did not isolate expected_revision: before %+v, after %+v", row, fresh)
+	}
+	refusal := f.grant(key, req, "revision_moved")
+	refused := f.snapshot(key)
+	fresh = f.row(refused, key)
+	if fresh.Status != "todo" || fresh.Revision != refusal.CurrentRevision || !fresh.Eligible {
+		t.Fatalf("refused grant changed the issue state: %+v, answer %+v", fresh, refusal)
+	}
+	f.observe("request.answered", key, stale.Watermark, func(wire json.RawMessage) bool {
+		e := e7Decode[engineevent.RequestAnsweredEngine](t, wire)
+		return e.Payload.RequestID == req.RequestID && e.Payload.Answer == "refused"
+	})
+	t.Logf("CONTROL moved issue revision: %s refused with %s; %s remains todo", req.RequestID, *refusal.Reason, key)
+
+	blocker := f.issue("Temporary grant blocker")
+	f.patch(key, map[string]any{"blocked_by": []string{blocker}})
+	f.patch(key, map[string]any{"blocked_by": []string{}})
+	restored := f.snapshot(key)
+	current := f.row(restored, key)
+	if !current.Eligible || current.Status != "todo" || current.EligibilityRevision <= fresh.EligibilityRevision {
+		t.Fatalf("eligibility control did not move only the grant premise while restoring todo eligibility: %+v to %+v", fresh, current)
+	}
+	req = e7Grant(current)
+	req.EligibilityRevision = fresh.EligibilityRevision
+	f.grant(key, req, "revision_moved")
+	f.observe("request.answered", key, restored.Watermark, func(wire json.RawMessage) bool {
+		e := e7Decode[engineevent.RequestAnsweredEngine](t, wire)
+		return e.Payload.RequestID == req.RequestID && e.Payload.Answer == "refused"
+	})
+	t.Logf("CONTROL stale eligibility: %s refused despite current issue revision %d", req.RequestID, current.Revision)
+
+	stop := f.issue("Stopped grant control", "legion")
+	f.patch(stop, map[string]any{"status": "todo"})
+	stopReq := e7Grant(f.row(f.snapshot(stop), stop))
+	f.patch(stop, map[string]any{"status": "backlog"})
+	f.patch(stop, map[string]any{"status": "todo"})
+	stopped := f.snapshot(stop)
+	now := f.row(stopped, stop)
+	if now.RunEpoch <= stopReq.RunEpoch || !now.Eligible || now.Status != "todo" {
+		t.Fatalf("stop/resume control did not move the epoch: %+v", now)
+	}
+	stopReq.ExpectedRevision, stopReq.EligibilityRevision = now.Revision, now.EligibilityRevision
+	f.grant(stop, stopReq, "run_epoch_stale")
+	if len(f.matching("issue.status_changed", stop, stopped.Watermark)) != 0 {
+		t.Fatal("the stale stopped epoch changed status")
+	}
+	t.Logf("CONTROL stale run: %s refused at run epoch %d", stopReq.RequestID, now.RunEpoch)
+
+	refused = f.snapshot(key)
+	req = e7Grant(f.row(refused, key))
+	f.foreignDenied("/api/v2/issues/"+key+"/admission-grants", req, req.RequestID)
+	first := f.grant(key, req, "")
+	retry := f.grant(key, req, "")
+	if retry.CurrentRevision != first.CurrentRevision || !bytes.Equal(first.Result, retry.Result) {
+		t.Fatalf("grant replay changed the saved answer: %+v to %+v", first, retry)
+	}
+	f.observe("issue.status_changed", key, refused.Watermark, func(wire json.RawMessage) bool {
+		e := e7Decode[engineevent.IssueStatusChangedEngine](t, wire)
+		result := e7Decode[engineevent.EngineRequestAdmissionGrantResult](t, first.Result)
+		return e.Payload.NewStatus == "in_progress" && e.Payload.Reason == "admission_grant" &&
+			e.Payload.RequestID != nil && *e.Payload.RequestID == req.RequestID && e.Revision == result.Revision
+	})
+	if got := f.row(f.snapshot(key), key); got.Status != "in_progress" || got.RunEpoch != row.RunEpoch {
+		t.Fatalf("current grant failed to move exactly this issue: %+v", got)
+	}
+}
+
+func e7IssueMachine(t *testing.T) {
+	f := startE7Dispatch(t)
+	f.restartDispatch("DISPATCH_PARENT_STATUS_RULE_PROJECTS=LEGION")
+	person := signedInAsThePerson
+	f.call(http.MethodPatch, "/api/v2/projects/LEGION", map[string]string{"default_mode": "a2"}, person, http.StatusOK)
+	worker, architect := f.token("worker", "LEGION"), f.token("architect", "LEGION")
+	controllerID := uuid.NewString()
+	credentials := rankCredentials{t: t}
+	_, controller := credentials.mint(ciphertest.Introspection{
+		Session: controllerID, Person: "smoke@example.test", ProjectScope: "named", Projects: []string{"LEGION"},
+	})
+	if actor := f.caller(controller); actor.Session != controllerID || actor.Project != "LEGION" {
+		t.Fatalf("controller credential not recognized: %+v", actor)
+	}
+	set := func(key, from, to, writer string, caller func(*http.Request), allowed bool) {
+		t.Helper()
+		before := f.snapshot(key)
+		row, state := f.row(before, key), f.issueState(key)
+		if row.Status != from || state.Status != from || state.LastSeq < 1 {
+			t.Fatalf("%s %s → %s: absent initial status or sequence: %+v, %+v", writer, from, to, row, state)
+		}
+		status := http.StatusForbidden
+		if allowed {
+			status = http.StatusOK
+		}
+		writeID := uuid.NewString()
+		raw := f.call(http.MethodPost, "/api/v2/issues/"+key+"/status-writes",
+			map[string]any{"status": to, "expected_sequence": state.LastSeq, "write_id": writeID}, caller, status)
+		after := f.row(f.snapshot(key), key)
+		if !allowed {
+			if !bytes.Contains(raw, []byte(`"STATUS_WRITE_NOT_PERMITTED"`)) || after.Status != from || after.Revision != row.Revision ||
+				len(f.matching("issue.status_changed", key, before.Watermark)) != 0 {
+				t.Fatalf("%s %s → %s refusal did not preserve issue and replay: %s, %+v", writer, from, to, raw, after)
+			}
+			t.Logf("CONTROL %s %s → %s: %s", writer, from, to, raw)
+			return
+		}
+		answer := e7Decode[e7IssueState](t, raw)
+		if answer.Status != to || after.Status != to || after.Revision <= row.Revision {
+			t.Fatalf("%s %s → %s was not persisted and returned: %s, %+v", writer, from, to, raw, after)
+		}
+		f.observe("issue.status_changed", key, before.Watermark, func(wire json.RawMessage) bool {
+			e := e7Decode[engineevent.IssueStatusChangedEngine](t, wire)
+			return e.Payload.OldStatus == from && e.Payload.NewStatus == to && e.Payload.WriterKind == writer &&
+				e.Payload.Reason == "direct" && e.Payload.RequestID == nil
+		})
+		t.Logf("%s %s → %s: issue %s, write %s, revision %d", writer, from, to, key, writeID, after.Revision)
+	}
+
+	root := f.issue("Status writer root", "legion")
+	f.patch(root, map[string]any{"status": "todo"})
+	set(root, "todo", "in_progress", "worker", worker, false)
+	workerCLI := engineArchitectCLI(f.engineContractRig, f.caller(worker).Session)
+	refused := workerCLI(1, "issue-update", "--issue", root, "--status", "in_progress")
+	if !bytes.Contains(refused, []byte("STATUS_WRITE_NOT_PERMITTED")) ||
+		bytes.Contains(refused, []byte("issue-update --issue "+root+" --status in_progress")) {
+		t.Fatalf("CLI did not surface the refusal without advising the refused transition: %s", refused)
+	}
+	set(root, "todo", "in_progress", "daemon", f.daemon, false)
+	set(root, "todo", "backlog", "unbound controller", controller, false)
+	f.call(http.MethodPut, "/api/v2/projects/LEGION/controller",
+		map[string]any{"session": controllerID, "status_session": controllerID}, f.daemon, http.StatusOK)
+	set(root, "todo", "in_progress", "controller", controller, false)
+	set(root, "todo", "backlog", "controller", controller, true)
+	set(root, "backlog", "todo", "controller", controller, false)
+	set(root, "backlog", "todo", "person", person, true)
+	set(root, "todo", "in_progress", "person", person, true)
+
+	f.claimFor(root, architect)
+	set(root, "in_progress", "testing", "worker", worker, false)
+	set(root, "in_progress", "testing", "controller", controller, false)
+	set(root, "in_progress", "testing", "architect", architect, true)
+	set(root, "testing", "needs_review", "architect", architect, true)
+	f.call(http.MethodDelete, "/api/v2/issues/"+root+"/claim", nil, architect, http.StatusOK)
+	f.claimFor(root, worker)
+	set(root, "needs_review", "in_progress", "replaced architect", architect, false)
+	set(root, "needs_review", "in_progress", "architect", worker, true)
+
+	child := f.issue("Child status writer", "legion")
+	f.patch(child, map[string]any{"parent": root, "status": "in_progress"})
+	for _, to := range []string{"triage", "icebox", "done"} {
+		set(child, "in_progress", to, "managing architect", worker, false)
+	}
+	set(child, "in_progress", "backlog", "unrelated architect", architect, false)
+	set(child, "in_progress", "backlog", "architect", worker, true)
+	set(child, "backlog", "todo", "unrelated architect", architect, false)
+	set(child, "backlog", "todo", "architect", worker, true)
+}
+
+func e7OverdueChildPremise(t *testing.T) {
+	for _, change := range []string{"reparent", "admit"} {
+		t.Run("before_post_"+change, func(t *testing.T) { e7RaceOverduePost(t, change) })
+	}
+	for _, change := range []bool{true, false} {
+		t.Run(fmt.Sprintf("before_decision_reparent=%t", change), func(t *testing.T) { e7RaceOverdueDecision(t, change) })
+	}
+	t.Run("holder", e7OverdueHolder)
+}
+
+func e7OverdueHolder(t *testing.T) {
+	f := startE7Dispatch(t)
+	parent := f.issue("Productive parent", "legion")
+	child := f.issue("Eligible child awaiting admission", "legion")
+	f.patch(parent, map[string]any{"status": "in_progress"})
+	f.patch(child, map[string]any{"parent": parent, "status": "todo"})
+	before := f.snapshot(parent, child)
+	row := f.row(before, child)
+	if !row.Eligible || row.Status != "todo" || f.row(before, parent).Status != "in_progress" {
+		t.Skipf("UNKNOWN: did not read the expected overdue child population: %+v", before.Issues)
+	}
+	now := time.Now().UTC()
+	req := engineevent.EngineObligationRequest{RequestID: uuid.NewString(), RunEpoch: row.RunEpoch,
+		ModeEpoch: row.ModeEpoch, ExpectedRevision: row.Revision, AuthorityEpoch: json.RawMessage("null"),
+		Kind: "overdue_child", SourceID: fmt.Sprintf("%s:%d:%d", child, row.RunEpoch, row.EligibilityRevision),
+		OwedSince: now.Add(-time.Hour).Format(time.RFC3339), Deadline: now.Format(time.RFC3339), SubjectIssue: &child}
+	path := "/api/v2/issues/" + child + "/obligations"
+	f.foreignDenied(path, req, req.RequestID)
+	worker := f.token("worker", "LEGION")
+	if actor := f.caller(worker); actor.Project != "LEGION" || actor.Session == "" || actor.Session == "legion-daemon:LEGION" {
+		t.Fatalf("wrong worker fixture: %+v", actor)
+	}
+	denied := e7Decode[engineevent.EngineHTTPAnswer](t, f.call(http.MethodPost, path, req, worker, http.StatusForbidden))
+	if denied.RequestID != req.RequestID || denied.Answer != "refused" || denied.Reason == nil || *denied.Reason != "writer_not_permitted" {
+		t.Fatalf("the worker did not reach the obligation writer fence: %+v", denied)
+	}
+	t.Logf("CONTROL: worker cannot open overdue obligation for %s", child)
+	committed := f.call(http.MethodPost, path, req, f.daemon, http.StatusOK)
+	got := e7Decode[engineevent.EngineHTTPAnswer](t, committed)
+	if got.Answer != "committed" || got.RequestID != req.RequestID {
+		t.Fatalf("the actual project daemon did not commit the overdue obligation: %s", committed)
+	}
+	replayed := f.call(http.MethodPost, path, req, f.daemon, http.StatusOK)
+	if !bytes.Equal(committed, replayed) {
+		t.Fatalf("same-request replay changed its answer: %s to %s", committed, replayed)
+	}
+	after := f.snapshot(parent, child)
+	if len(after.Obligations) != 1 || after.Obligations[0].IssueKey != parent || after.Obligations[0].ObligationID == "" {
+		t.Fatalf("expected one durable obligation addressed to %s for %s: %+v", parent, child, after.Obligations)
+	}
+	f.observe("work.obligation_opened", parent, before.Watermark, func(wire json.RawMessage) bool {
+		e := e7Decode[struct {
+			Payload struct {
+				ID string `json:"obligation_id"`
+			}
+		}](t, wire)
+		return e.Payload.ID == after.Obligations[0].ObligationID
+	})
+}
+
+func (f e7Dispatch) claimFor(key string, caller func(*http.Request)) string {
+	f.t.Helper()
+	actor := f.caller(caller)
+	if actor.Session == "" {
+		f.t.Skipf("UNKNOWN: no proven session for %s", key)
+	}
+	row := f.row(f.snapshot(key), key)
+	fact := engineevent.EngineSessionFactRequest{RequestID: uuid.NewString(), RunEpoch: row.RunEpoch,
+		ModeEpoch: row.ModeEpoch, ExpectedRevision: row.Revision, AuthorityEpoch: json.RawMessage("null"),
+		SessionAttempt: uuid.NewString(), SessionID: &actor.Session, Role: "architect", State: "starting", Cause: "starting"}
+	path := "/api/v2/issues/" + key
+	f.call(http.MethodPost, path+"/session-facts", fact, f.daemon, http.StatusOK)
+	row = f.row(f.snapshot(key), key)
+	fact.RequestID, fact.ExpectedRevision, fact.State, fact.Cause = uuid.NewString(), row.Revision, "running", "running"
+	f.call(http.MethodPost, path+"/session-facts", fact, f.daemon, http.StatusOK)
+	f.call(http.MethodPut, path+"/claim", map[string]any{"actor": map[string]string{"kind": "session", "id": actor.Session}}, caller, http.StatusOK)
+	return actor.Session
+}
+
+type e7Custody struct {
+	Parent *string                              `json:"parent"`
+	Claim  *struct{ Actor struct{ ID string } } `json:"claim"`
+}
+
+func (f e7Dispatch) custody(key string) e7Custody {
+	return e7Decode[e7Custody](f.t, f.call(http.MethodGet, "/api/v1/issues/"+key, nil, signedInAsThePerson, http.StatusOK))
+}
+
+func e7UnplannedCustody(t *testing.T) {
+	f := startE7Dispatch(t)
+	f.call(http.MethodPatch, "/api/v2/projects/LEGION", map[string]string{"default_mode": "a2"}, signedInAsThePerson, http.StatusOK)
+	keys := []string{f.issue("Receiving team one", "legion"), f.issue("Receiving team two", "legion")}
+	takers := []func(*http.Request){f.token("architect", "LEGION"), f.token("worker", "LEGION")}
+	var sessions []string
+	for i, key := range keys {
+		f.patch(key, map[string]any{"status": "in_progress"})
+		sessions = append(sessions, f.claimFor(key, takers[i]))
+	}
+	if sessions[0] == sessions[1] {
+		t.Fatalf("both takers used the same session %s", sessions[0])
+	}
+	silent := f.issue("Unplanned issue with a silent holder", "legion")
+	f.patch(silent, map[string]any{"status": "in_progress"})
+	silentHolder := f.claimFor(silent, takers[0])
+	refusal := f.call(http.MethodPatch, "/api/v2/issues/"+silent, map[string]string{"parent": keys[1]}, takers[1], http.StatusForbidden)
+	if !strings.Contains(string(refusal), "acknowledge this handover") {
+		t.Fatalf("silent holder control hit an unrelated refusal: %s", refusal)
+	}
+	if got := f.custody(silent); got.Parent != nil || got.Claim == nil || got.Claim.Actor.ID != silentHolder {
+		t.Fatalf("silent holder control changed %s: %+v", silent, got)
+	}
+	t.Logf("CONTROL: the other team could not take %s without acknowledgement from %s", silent, silentHolder)
+	child := f.issue("Original work without a plan", "legion")
+	f.patch(child, map[string]any{"status": "todo"})
+	before := f.snapshot(child)
+	if got := f.custody(child); got.Claim != nil || got.Parent != nil || f.row(before, child).Mode != "a2" {
+		t.Skipf("UNKNOWN: %s is not an unclaimed A2 candidate: %+v", child, got)
+	}
+	seq := f.issueState(child).LastSeq
+	if seq <= 0 || !f.row(before, child).Eligible {
+		t.Skipf("UNKNOWN: %s did not have a fenced, eligible todo premise", child)
+	}
+	start := make(chan struct{})
+	type result struct {
+		key  string
+		code int
+		body []byte
+		err  error
+	}
+	results := make(chan result, len(keys))
+	for i, key := range keys {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, f.dispatch.base+"/api/v2/issues/"+child,
+			strings.NewReader(fmt.Sprintf(`{"parent":%q,"expected_sequence":%d}`, key, seq)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		takers[i](req)
+		go func() {
+			<-start
+			res, err := scratchDispatchClient.Do(req)
+			if err != nil {
+				results <- result{key: key, err: err}
+				return
+			}
+			defer res.Body.Close()
+			body, err := io.ReadAll(res.Body)
+			results <- result{key: key, code: res.StatusCode, body: body, err: err}
+		}()
+	}
+	close(start)
+	var winner string
+	for range keys {
+		got := <-results
+		if got.err != nil {
+			t.Skipf("UNKNOWN: competing write by %s did not reach Dispatch: %v", got.key, got.err)
+		}
+		switch got.code {
+		case http.StatusOK:
+			if winner != "" {
+				t.Fatalf("both %s and %s took %s", winner, got.key, child)
+			}
+			winner = got.key
+		case http.StatusConflict:
+			if !bytes.Contains(got.body, []byte(`"ISSUE_CHANGED"`)) {
+				t.Fatalf("competing write for %s did not lose at the same issue revision: %s", child, got.body)
+			}
+			t.Logf("CONTROL same revision: competing take-in by %s refused: %s", got.key, got.body)
+		default:
+			t.Fatalf("take-in by %s hit an unrelated HTTP %d: %s", got.key, got.code, got.body)
+		}
+	}
+	if winner == "" {
+		t.Fatal("neither current holder could take the unclaimed todo")
+	}
+	f.observe("issue.parent_changed", child, before.Watermark, func(wire json.RawMessage) bool {
+		e := e7Decode[engineevent.IssueParentChangedEngine](t, wire)
+		return e.IssueKey == child && e.Revision > seq
+	})
+	if got := f.custody(child); got.Parent == nil || *got.Parent != winner || got.Claim != nil {
+		t.Fatalf("winning reparent should move %s under %s without transferring custody: %+v", child, winner, got)
+	}
+	if len(f.matching("issue.status_changed", child, before.Watermark)) != 0 {
+		t.Fatalf("take-in started %s before admission", child)
+	}
+	t.Logf("%s won the single fenced reparent; %s is still unclaimed before admission", winner, child)
+}
+
+func (f e7Dispatch) heldRequest(path, id string, body any, caller func(*http.Request), intervene func()) (int, []byte) {
+	t := f.t
+	t.Helper()
+	db := f.db()
+	tx, err := db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended('engine_request:' || lower($1),0))`, id); err != nil {
+		t.Fatal(err)
+	}
+	type reply struct {
+		code int
+		raw  []byte
+		err  error
+	}
+	answer := make(chan reply, 1)
+	go func() {
+		code, raw, err := e7Send(t.Context(), http.MethodPost, f.dispatch.base+path, body, caller)
+		answer <- reply{code, raw, err}
+	}()
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "authenticated request to reach its ledger lock", func() bool {
+		select {
+		case got := <-answer:
+			t.Fatalf("request answered before the commit barrier: HTTP %d %s (%v)", got.code, got.raw, got.err)
+		default:
+		}
+		var waiting bool
+		if err := tx.QueryRow(t.Context(), `select exists (select from pg_locks l where l.locktype='advisory'
+			and not l.granted and pg_backend_pid()=any(pg_blocking_pids(l.pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	intervene()
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-answer:
+		if got.err != nil {
+			t.Fatalf("request %s errored after the barrier: %v", id, got.err)
+		}
+		t.Logf("CONTROL real ledger wait: %s answered HTTP %d only after the intervening write: %s", id, got.code, got.raw)
+		return got.code, got.raw
+	case <-time.After(20 * time.Second):
+		t.Fatalf("request %s did not answer after releasing its ledger lock", id)
+		return 0, nil
+	}
+}
+
+func e7OverdueRequest(child string, row engineevent.EngineSnapshotIssue) engineevent.EngineObligationRequest {
+	at := time.Now().UTC()
+	return engineevent.EngineObligationRequest{RequestID: uuid.NewString(), RunEpoch: row.RunEpoch, ModeEpoch: row.ModeEpoch,
+		ExpectedRevision: row.Revision, AuthorityEpoch: json.RawMessage("null"), Kind: "overdue_child",
+		SourceID: fmt.Sprintf("%s:%d:%d", child, row.RunEpoch, row.EligibilityRevision), SubjectIssue: &child,
+		OwedSince: at.Add(-time.Hour).Format(time.RFC3339Nano), Deadline: at.Format(time.RFC3339Nano)}
+}
+
+func e7RaceOverduePost(t *testing.T, change string) {
+	f := startE7Dispatch(t)
+	from, to, child := f.issue("Original parent", "legion"), f.issue("Receiving parent", "legion"), f.issue("Overdue child", "legion")
+	for _, parent := range []string{from, to} {
+		f.patch(parent, map[string]any{"status": "in_progress"})
+	}
+	f.patch(child, map[string]any{"parent": from, "status": "todo"})
+	before := f.snapshot(from, to, child)
+	req := e7OverdueRequest(child, f.row(before, child))
+	path := "/api/v2/issues/" + child + "/obligations"
+	code, raw := f.heldRequest(path, req.RequestID, req, f.daemon, func() {
+		if change == "reparent" {
+			f.patch(child, map[string]any{"parent": to})
+		} else {
+			f.grant(child, e7Grant(f.row(before, child)), "")
+		}
+	})
+	after := f.snapshot(from, to, child)
+	got := e7Decode[engineevent.EngineHTTPAnswer](t, raw)
+	if code != http.StatusOK || got.RequestID != req.RequestID {
+		t.Fatalf("unexpected overdue answer: HTTP %d %s", code, raw)
+	}
+	if change == "reparent" {
+		if got.Answer != "committed" || len(after.Obligations) != 1 || after.Obligations[0].IssueKey != to {
+			t.Fatalf("the still-overdue child did not address only its new parent: %s, %+v", raw, after.Obligations)
+		}
+		f.observe("work.obligation_opened", to, before.Watermark, func(wire json.RawMessage) bool {
+			return e7Decode[engineevent.WorkObligationOpenedEngine](t, wire).Payload.ObligationID == after.Obligations[0].ObligationID
+		})
+	} else if got.Answer != "cancelled" || got.Reason == nil || *got.Reason != "premise_stale" || string(got.Result) != "null" || len(after.Obligations) != 0 {
+		t.Fatalf("admission did not cancel the stale overdue premise: %s, %+v", raw, after.Obligations)
+	}
+	if replay := f.call(http.MethodPost, path, req, f.daemon, http.StatusOK); !bytes.Equal(raw, replay) {
+		t.Fatalf("overdue request replay changed the committed answer: %s to %s", raw, replay)
+	}
+}
+
+func e7RaceOverdueDecision(t *testing.T, moved bool) {
+	f := startE7Dispatch(t)
+	f.call(http.MethodPatch, "/api/v2/projects/LEGION", map[string]string{"default_mode": "a2"}, signedInAsThePerson, http.StatusOK)
+	from, to, child := f.issue("Current managing parent", "legion"), f.issue("Other managing parent", "legion"), f.issue("Child waiting for a slot", "legion")
+	for _, parent := range []string{from, to} {
+		f.patch(parent, map[string]any{"status": "in_progress"})
+	}
+	f.patch(child, map[string]any{"parent": from, "status": "todo"})
+	architect := f.token("architect", "LEGION")
+	f.claimFor(from, architect)
+	start := f.snapshot(from, to, child)
+	req := e7OverdueRequest(child, f.row(start, child))
+	f.call(http.MethodPost, "/api/v2/issues/"+child+"/obligations", req, f.daemon, http.StatusOK)
+	before := f.snapshot(from, to, child)
+	if len(before.Obligations) != 1 || before.Obligations[0].IssueKey != from {
+		t.Fatalf("decision premise did not open one obligation for %s: %+v", from, before.Obligations)
+	}
+	oid := before.Obligations[0].ObligationID
+	row := f.row(before, from)
+	work := e7Decode[engineevent.EngineWorkRecord](t,
+		f.call(http.MethodGet, "/api/v2/issues/"+from+"/work-record", nil, architect, http.StatusOK))
+	id := uuid.NewString()
+	body := map[string]any{"request_id": id, "run_epoch": row.RunEpoch, "mode_epoch": row.ModeEpoch, "expected_revision": row.Revision,
+		"authority_epoch": work.AuthorityEpoch, "expected_record_revision": work.RecordRevision, "defer": []any{},
+		"obligation_ids": []string{oid}, "actions": []map[string]string{{"action_id": uuid.NewString(), "kind": "stop"}}}
+	path := "/api/v2/issues/" + from + "/work-record/decisions"
+	code, raw := f.heldRequest(path, id, body, architect, func() {
+		if moved {
+			f.patch(child, map[string]any{"parent": to})
+		}
+	})
+	got := e7Decode[engineevent.EngineHTTPAnswer](t, raw)
+	if code != http.StatusOK || got.RequestID != id {
+		t.Fatalf("unexpected decision answer: HTTP %d %s", code, raw)
+	}
+	after := f.snapshot(from, to, child)
+	if moved {
+		if got.Answer != "cancelled" || got.Reason == nil || *got.Reason != "premise_stale" || string(got.Result) != "null" ||
+			f.row(after, from).Status != "in_progress" || len(after.Obligations) != 1 || after.Obligations[0].IssueKey != to {
+			t.Fatalf("stale parent stopped or retained the obligation: %s, %+v", raw, after)
+		}
+		f.observe("work.obligation_cancelled", from, before.Watermark, func(wire json.RawMessage) bool {
+			return e7Decode[engineevent.WorkObligationCancelledEngine](t, wire).Payload.ObligationID == oid
+		})
+	} else {
+		if got.Answer != "committed" || f.row(after, from).Status != "backlog" || f.row(after, child).Status != "backlog" {
+			t.Fatalf("current parent did not stop its tree: %s, %+v", raw, after.Issues)
+		}
+		for _, issue := range []string{from, child} {
+			f.observe("issue.status_changed", issue, before.Watermark, func(wire json.RawMessage) bool {
+				return e7Decode[engineevent.IssueStatusChangedEngine](t, wire).Payload.NewStatus == "backlog"
+			})
+		}
+	}
+	if replay := f.call(http.MethodPost, path, body, architect, http.StatusOK); !bytes.Equal(raw, replay) {
+		t.Fatalf("parent decision replay changed the saved answer: %s to %s", raw, replay)
+	}
+}

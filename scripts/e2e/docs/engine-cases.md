@@ -14,8 +14,70 @@ Run it in the rig directory so the binary reads that rig's `legion.yaml`.
 A matching A2 fact prints `PASS`, an observed different mode prints `FAIL`, and an unreadable or missing fact prints `UNKNOWN` and exits 3.
 An old Legion build that lacks `legion engine view` therefore cannot give a passing result.
 
-`legion engine events --project <KEY> --after <sequence>` reads one page of Dispatch's typed events. `--config` selects the file with the Dispatch URL and project settings. The caller's `AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY`, and identity-specific token variables supply the machine identity; Dispatch accepts the broker proof for that project's daemon session, not a bearer token.
+`legion engine events --project <KEY> --after <sequence>` reads one page of Dispatch's typed events.
+`--config` selects the file with the Dispatch URL and project settings.
+The caller's `AGENT_SECRETS_URL`, `AGENT_SECRETS_MACHINE_IDENTITY`, and identity-specific token variables supply the machine identity; Dispatch accepts the broker proof for that project's daemon session, not a bearer token.
 Use the last printed event's `event_seq` to read the next page.
 The command prints one event per line and exits non-zero without printing the page if an event cannot be decoded.
 
-Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and the [single-node rig inputs](single-node-acceptance.md). The command uses the rig daemon's broker identity, not the driver's. The evidence directory retains the command's JSON Lines and the NATS control: the daemon's NATS user and the monitor receive the same event ID, while the equivalent daemon user without the engine subscription grant gets a permission error.
+Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and the [single-node rig inputs](single-node-acceptance.md).
+The command uses the rig daemon's broker identity, not the driver's.
+The event capture shows the daemon's NATS user and the monitor receiving the same event ID, and the daemon user without the engine subscription grant getting a permission error.
+
+## E7 admission and slots
+
+Choose a row with `--row`.
+A row pass does not pass the full Verification check.
+An unreadable build or fixture prints `UNKNOWN` and exits 3.
+An observed contradiction exits 1.
+
+| Case | Row | What the row reads |
+| --- | --- | --- |
+| `v-unplanned-takeover` | `custody-race` | Of two authenticated writes at one issue sequence, one reparent commits and the child stays unclaimed. |
+| `v-unplanned-takeover` | `adopted-admission` | Two real architects compete for one queued issue, and the child's own architect starts once after capacity opens. |
+| `v-start-once` | `retired-routes` | The pre-retirement CLI changes status on its own rig; the current daemon's old writes have no effect, and the direct Dispatch write changes the same issue. |
+| `v-tree-stop` | `local-tree` | The attached root, child and grandchild stop in one Dispatch database transaction while the detached control keeps running. |
+| `v-blocker-cutover` | `blocker-edits`, `protected-delivery` | Link-only eligibility changes, close-only admission, recomputation after a restart, and protected admission before close. |
+| `v-engine-admission-grant` | `one-slot`, `grant-boundary` | The reservation, a real grant held across an edit, a committed answer lost across restart, and the first architect turn. |
+| `v-engine-admission-grant` | `status-only`, `stop-at-receipt`, `boot-repair` | Read the planned experiment arm before the first status-only receipt, observe refusal of each old route's receipt after stop, and restore a deliberately removed committed reservation across boot. |
+| `v-engine-issue-slots` | `committed-rank` | The committed rank revision in Dispatch replay, JetStream and the daemon database, and the first turn on the freed slot. |
+| `v-engine-issue-slots` | `wait-retains-slot` | A real worker declares a wait while an eligible child is queued; the same reservation and admission time survive the matching wake. |
+| `v-engine-capacity-notice` | `dispatch-premise`, `overdue-deadline` | Holder authorization, the daemon's overdue deadline crossing, and one parent obligation after losing the committed answer and restarting. |
+| `v-engine-legacy-replacements` | `committed-rank`, `blocker-gap`, `rank-gap` | Observe which architect actually starts, with a missing eligibility or rank event and a later Dispatch event marking the gap; skipping snapshot recovery is the control. |
+
+`--source` names a clean checkout; `--head` gives its full commit.
+`--kit` has the meaning in the [single-node rig guide](single-node-acceptance.md#inputs).
+The `status-only`, `stop-at-receipt`, `boot-repair`, `overdue-deadline`, `wait-retains-slot`, `blocker-gap` and `rank-gap` rows require a kit whose Legion command was built with `-tags enginefault`.
+For `retired-routes`, add `--control-source` at `385ccfb243df64ff10d3ef5fc01a4f097e5af3e9`; use `--control-kit` to provide that build's binaries.
+The route-retirement change must be in the current build.
+
+Example for the acceptance tester, in the named shell service which will run and tear down the single-node fixture:
+
+```bash
+exec 9>/mnt/nvme/sami/session-tmp/legion-sna.lock
+flock -w 7200 9 || exit
+leftovers=$(docker ps -a --filter name=legion-sna --format '{{.Names}}') || exit
+test -z "$leftovers" || { printf '%s\n' "$leftovers" >&2; exit 1; }
+run=$(mktemp -d -p /mnt/nvme/sami/session-tmp)
+env TMPDIR="$run" GOTMPDIR="$run" SINGLE_NODE_EVIDENCE_DIR="$run/evidence" \
+  GOCACHE=/mnt/scratch/sami/gocache GOMODCACHE=/mnt/scratch/sami/gomodcache \
+  scripts/e2e/engine-cases.sh v-engine-admission-grant --row grant-boundary \
+    --source "$checkout" --head "$commit" --kit "$kit"
+```
+
+Keep the shell and lock alive through the fixture's teardown.
+Check the exact compose project and PostgreSQL container named by the run if teardown fails; do not remove anything belonging to another service.
+Use the same lock and precheck for the A1 baseline: `bash scripts/e2e/single-node-acceptance.sh --scenario two-merges --expect refused --source "$checkout" --kit "$kit"`.
+`refused` is the baseline where A1 refuses a plan with two merging tasks, not an expectation to carry forward once the baseline accepts that plan.
+
+The Dispatch tier uses the scratch PostgreSQL and listener described in the [Dispatch proof guide](engine-contract.md); it does not start the single-node containers.
+Use private temporary directories and loopback PostgreSQL on private memory-backed storage.
+Supply `ENGINE_CASE_HEAD="$commit"` and, if invoking from outside the checkout being tested, `ENGINE_CASE_SOURCE="$checkout"`.
+Select `dispatch/eligibility`, `dispatch/rank`, `dispatch/admission-grant`, or `dispatch/issue-machine`.
+These cases compile the test fixture over the named source and verify the build stamp of the scratch Dispatch.
+Keep `proof.log`, `tap.jsonl`, and the build and listener records together.
+
+Run the Dispatch-only cutover controls first with `v-blocker-cutover --source "$checkout" --head "$commit" --control premature` and with `--control intermediate`.
+The first gives Dispatch the merge setting before removing the hold; the second replaces the qualifying merge with an intermediate merge.
+Read the named failure in each `proof.log` before running the same command without `--control`.
+The Dispatch row proves admission through the authenticated grant route; it does not start an architect on a daemon.
