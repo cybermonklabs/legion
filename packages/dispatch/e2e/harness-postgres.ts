@@ -366,6 +366,7 @@ function binariesProvider(
   bin: string,
   env: NodeJS.ProcessEnv,
   stall: Stall | undefined,
+  templateArchive: string | undefined,
   prepare: ((url: string) => Promise<void>) | undefined
 ): StackPostgres {
   for (const tool of ["initdb", "pg_ctl"]) {
@@ -383,6 +384,11 @@ function binariesProvider(
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
+    if (templateArchive !== undefined) {
+      mkdirSync(data);
+      await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
+      return data;
+    }
     await execFileAsync(
       join(bin, "initdb"),
       ["-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8"],
@@ -594,6 +600,7 @@ export function stackPostgres(options: {
   readonly dir: string;
   readonly run: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly templateArchive?: string;
   readonly prepare?: (url: string) => Promise<void>;
 }): StackPostgres | undefined {
   const env = options.env ?? process.env;
@@ -606,8 +613,12 @@ export function stackPostgres(options: {
         "from its initdb and pg_ctl."
     );
   }
+  if (options.templateArchive && bin === "") {
+    throw new Error("preparing a Postgres template requires the Postgres binaries");
+  }
   const stall = stallOf(env);
   if (image !== "") return imageProvider(image, options.dir, options.run, env, stall);
-  if (bin !== "") return binariesProvider(options.dir, bin, env, stall, options.prepare);
+  if (bin !== "")
+    return binariesProvider(options.dir, bin, env, stall, options.templateArchive, options.prepare);
   return undefined;
 }
