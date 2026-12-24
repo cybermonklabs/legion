@@ -103,6 +103,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("ensure its sandbox", err)
 	}
+	// Selecting virtual must not delete or strand an existing kept checkout. Its claim belongs
+	// to this Sandbox, so keep using checkout mode even when the previous pod is already gone.
+	if l.virtual != nil && keptVolume(l.kind, l.microVM, false) && ownsKeptVolume(s) {
+		l.virtual = nil
+		r.workspaceCache(&l)
+		if err := l.kind.prepare(&l); err != nil {
+			return fail("locate the workspace on its kept volume", err)
+		}
+		if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {
+			return fail("measure its start frame on the kept volume", err)
+		}
+	}
 	if r.takeLostCreate(l.name) {
 		lostCreate = s.UID
 	}
@@ -131,13 +143,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		replacement = volumeReset(s, pod)
 	}
 	covered := roundCovers(l.kind)
-	drifted := len(r.shapeDrift(s, l.shapeKey())) > 0
+	liveVirtual := live && pod.Labels[labelWorkspace] == workspaceVirtual
+	shape := l.shapeKey()
+	if live && shape.sandbox == SandboxMicroVM {
+		shape.virtual = liveVirtual
+	}
+	drifted := len(r.shapeDrift(s, shape)) > 0
 	moved := live && slices.ContainsFunc(l.roles, func(role claim.Role) bool { return len(r.movedInPod(pod, role)) > 0 })
 	var forced string
 	switch {
 	case !live:
 		forced = notLive
-	case replacement != "" && !drifted:
+	case replacement != "" && !drifted && !(liveVirtual && replacement == replacedToKeepVolume):
 		forced = "the issue's Sandbox has a disk shape that this launch does not render (" + string(replacement) + ")"
 	case moved:
 		forced = "a facet of the pod that is fixed for its life moved, so the launching role cannot start in that pod"
@@ -469,7 +486,7 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 		}
 		return taken
 	}
-	if l.keepsVolume() && replacement == "" {
+	if ownsKeptVolume(s) && replacement == "" {
 		return nil
 	}
 	taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Issue: l.spec.Issue, PodUID: string(pod.UID), Why: took,

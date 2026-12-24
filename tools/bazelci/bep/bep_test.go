@@ -207,8 +207,6 @@ func TestResultKeepsAttemptStartAndDuration(t *testing.T) {
 	}
 }
 
-// tools/bazelci/cmd/ci-test-results reads a result's race detector and Go build tags from the
-// canonical command line, where Bazel has already expanded each --config.
 func TestCanonicalOptionsAreTheOptionsTheCommandRan(t *testing.T) {
 	t.Parallel()
 	audit, cold := readShape(t, "audit"), readShape(t, "cold")
@@ -409,10 +407,6 @@ const (
 	capturedKilledTarget = `{"id":{"targetCompleted":{"label":"//:killed","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}},"children":[{"actionCompleted":{"primaryOutput":"bazel-out/k8-fastbuild/bin/killed.out","label":"//:killed","configuration":{"id":"e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}}}],"completed":{"failureDetail":{"message":"bash failed: error executing Genrule command (from target //:killed) /bin/bash -c \u0027source external/bazel_tools/tools/genrule/genrule-setup.sh; echo \u0027\\\u0027\u0027about to be killed\u0027\\\u0027\u0027 \u003e\u00262; kill -9 $$\u0027\n\nUse --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}}`
 )
 
-// A failed target's TargetCompleted carries Bazel's failure detail, its category and code, and the
-// stderr reference of the failing action it announces as its root cause, which may be a
-// dependency's action, in whichever order the two events arrive. A target whose root cause the
-// stream does not hold carries no stderr, and a successful target no failure detail.
 func TestCompletedCarriesTheFailureDetailAndStderr(t *testing.T) {
 	t.Parallel()
 	cause := bep.ActionID{PrimaryOutput: "bazel-out/k8-fastbuild/bin/bad.out", Label: "//:bad", Configuration: "e8494724f8baac23aca058d3505bda14b53b5306128c401b729b89c7aeb7b13c"}

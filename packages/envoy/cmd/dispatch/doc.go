@@ -187,11 +187,6 @@
 // RateLimitError itself omits the response body for every 2xx status. This also keeps the data out
 // if a loop records that error before a client note.
 //
-// A merged pull request search names the page cursor and the first GitHub error if a 200 carries
-// errors.
-// The note includes page after "<cursor>": <message>.
-// It does not include the answer data.
-//
 // The loop can report a failure when it abandons part of the configured read, including a database
 // error that makes it abandon that work. It uses the loop’s own error and includes the repository
 // if known.
@@ -326,6 +321,13 @@
 // envoy_dispatch_question_blocks_cache_entries and envoy_dispatch_question_blocks_cache_bytes,
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
+//
+// envoy_dispatch_broker_token_live_peak and envoy_dispatch_broker_token_cache_capacity, with no
+// label, are the broker token check's: the most distinct tokens whose introspection answers were
+// live at once since the process started, counted whether or not its answer cache had room for
+// them (ciphertoken.Verifier.LivePeak), and the answers that cache holds at most
+// (ciphertoken.CacheCapacity, 44,000). The capacity must stay at least twice the peak. A Dispatch
+// with no DISPATCH_AGENT_SECRETS_URL takes no broker token and writes no sample of either.
 //
 // Three series count the process's calls to GitHub. Every GitHub client counts on the process's
 // one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,

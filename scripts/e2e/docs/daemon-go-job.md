@@ -23,20 +23,22 @@ A mismatched setting or a role that is not a superuser stops the Job before it r
 It stops before any verdict unless each sidecar refuses a wrong password with PostgreSQL error code `28P01`.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
-The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
-The client selects the database or login that each step needs.
-A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` in the tested tree sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
-If all packages in a named step declare the same login and pg_stat test names, the client splits a step that needs both servers into two steps.
-`config.json` marks the second step with `"database": "pg_stat"`.
+The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
+The client uses `go list` in the tested module to resolve each package argument, including Go import paths, to one package in the checkout.
+It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
+A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
+For a step with several packages, the client runs `go test -list` with the Job's race setting to find which test binaries contain each requested name. It refuses a name absent from all the packages. Only the packages that contain a test receive that name.
+If the test binary cannot build or list its tests, the client prints Go's diagnostics and names the failed package before removing its temporary checkout. The commit and input patch still contain the files named in those diagnostics.
+The client groups packages only when they have the same server and test list. It runs ordinary steps first and marks pg_stat steps with `"database": "pg_stat"` in `config.json`.
+The client refuses a package it cannot resolve or for which Bazel returns no test rules. One exception is a Go package added by `--patch` that has neither `BUILD` nor `BUILD.bazel` in its directory: it runs on the ordinary server and the Job records this in the step's error log.
+The client also refuses a pg_stat rule without a readable test list, or a `select()` in an attribute that sets routing or the pg_stat server's options. The Go Job has no Bazel build configuration with which to choose a branch of a `select()`.
+For a pg_stat test rule, it also refuses repeated Go run filters and Go skip filters; either can make the test binary select a different set of tests.
 For a whole-package step, the Job runs the two sets on their respective servers and reports their results under the same step number.
-Both forms read the service declarations from the tested tree, including `--patch`.
-The client refuses a step when such a target names no list it can read.
-If the tested package's Bazel target declares `services = ["postgres_bun"]`, both named and whole-package steps use a separate login for that package's tests on the primary server.
+If Bazel's evaluated test rules declare the `//bazel/postgres:server_bun` service, named and whole-package steps use a separate login for that package's tests on the primary server.
 That login uses 4,096 SCRAM iterations for Bun's SQL client, including Oh My Pi's session store.
-In a named step with several packages, the Job selects the login and server for each package separately.
-Packages without a `postgres_bun` target keep the default login, and each package's `postgres_pg_stat` tests still use port 5433.
-When packages declare different database requirements, `config.json` keeps one step and lists each package's invocations in `runs`.
-The Job combines these invocations under that step number: a test is missing only if no listed package ran it.
+Tests on the `pg_stat` server still use port 5433.
+When packages declare different database requirements, `config.json` keeps one step and lists the invocations in `runs`.
+The Job combines these invocations under that step number.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.
@@ -66,7 +68,7 @@ It refuses a copy there that records another SHA-256 than the row's digest, and 
 The runner reuses an executable on `PATH` only if both its version and SHA-256 match the pin; otherwise it checks and installs the staged copy before the tests.
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
-The client needs `gcc`, `ldd`, `sha256sum` and `python3` for `install.sh --identity`, beside git, jq, kubectl and gcloud.
+The client needs Bazel or Bazelisk, git, jq, gcc, ldd, sha256sum, Python 3, kubectl, and gcloud.
 The optional `namespace` defaults to `builds`.
 The kubeconfig names the MultiKueue manager.
 `bucket` holds what runs share: the snapshots, the Go module archives, the jj and nats-server copies and the prepush strace recorder.
@@ -162,7 +164,6 @@ The run's own inputs (its pack, tools, configuration and patch) and its outputs 
 The runner enables cgo for Go tests.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
 The NATS server is the nats-server that the commit's `packages/envoy/go.mod` names: the module and version its `replace` gives where it has one, or else the version its `require` gives.
-Where `packages/envoy/go.mod` has that `replace`, it names the nats-server fork whose release the nats-hub image (`//bazel/images/nats-hub`) runs.
 A commit without it gets the release its `require` names, or v2.15.4, the daemon's NATS test release, where that release is older, as semantic versioning orders them (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), or where its `go.mod` requires no nats-server: an older `require` can be below the oldest server the daemon's NATS test pool accepts, and with no `require` the build would take whatever release the module proxy calls newest.
 `lib/daemon-go-job-run.sh`'s `daemon_go_nats_build` builds the server with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `CGO_ENABLED=0`, `GOWORK=off` and `GOFLAGS=-mod=mod`; it raises or adds the `require` in the copy with `go mod edit`, the build may add sums the commit's `go.sum` lacks, and the checkout's files do not change.
 The client runs it before it uploads the run's inputs, where the bucket holds no copy of that build, and a node that is not x86_64 runs it before the first step.
@@ -173,7 +174,7 @@ A server that does not build stops the client with exit 2 before it uploads the 
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
+The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER`, `LEGION_TEST_IMAGE_HELPER_ABSENT` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
@@ -228,15 +229,19 @@ The Job records one disposition per skip in `run.json` under `database_skip_chec
 The Envoy subtest skip counts come from those same skip records.
 A failing or missing named test, a nonzero Go exit, or a checker error makes the verdict fail.
 Otherwise a skip verdict names the tests and subtests that skipped: `VERDICT skip tests=<comma-separated names>`.
-If CI-only tests did not run, that verdict also reports their count as `not_run=<count>`, and the client returns 4 even if the other tests passed.
+If tests could not run, that verdict also reports their count as `not_run=<count>`, and the client returns 4 even if the other tests passed.
 
 When the tested tree has no `packages/envoy/scripts/database-skips.sh`, the client names the missing file once and says the Envoy database skip rule is not applied.
 The Job still reports skipped tests and counts skipped subtests, but a skipped subtest does not change its passing parent's verdict.
 
 The runner reads the top-level test events from `go test -json`.
-For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
+For a named step, the runner reports the worst result among packages that emitted a result: fail, then missing, then not run, then skip, then pass.
 A name with no terminal event is missing unless it was CI-only.
 `verdict.tsv` records CI-only names as `NOT_RUN`.
+With `--no-nats`, a daemon test or subtest that needs the missing NATS image helper marks itself as not run.
+A reported test with that mark is `NOT_RUN` only if its parent test finished without a failure.
+A failed test or subtest still makes the verdict fail.
+A mark does not count as a terminal event for an unfinished parent.
 A whole-package step requires one terminal result per inventoried test from Go's own package import path, except tests recorded as CI-only in `run.json`.
 An empty whole-package inventory or an extra, duplicate, or wrong-package result stops the Job without a verdict.
 The client checks the returned step and inventory before writing `verdict.tsv` to the output directory.
