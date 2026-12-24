@@ -28,6 +28,8 @@ const helperBoundEnv = "LEGION_SUBREAPER_TEST_HELPER_BOUND"
 
 const helperDirEnv = "LEGION_SUBREAPER_TEST_HELPER_DIR"
 
+const helperNonChildEnv = "LEGION_SUBREAPER_TEST_HELPER_NON_CHILD"
+
 func TestMain(m *testing.M) {
 	if helper := os.Getenv(helperEnv); helper != "" {
 		os.Exit(runHelper(helper))
@@ -448,6 +450,13 @@ func (h *helperRun) drainWithNoChildrenFile() error {
 	if err := os.Mkdir(proc+"/"+strconv.Itoa(writer.Process.Pid), 0o700); err != nil {
 		return err
 	}
+	nonChild := os.Getenv(helperNonChildEnv)
+	if _, err := strconv.Atoi(nonChild); err != nil {
+		return fmt.Errorf("%s=%q is no pid: the test hands this case a live process that is not the helper's child", helperNonChildEnv, nonChild)
+	}
+	if err := os.Mkdir(proc+"/"+nonChild, 0o700); err != nil {
+		return err
+	}
 	h.guard.proc = proc
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
@@ -574,9 +583,10 @@ func helperCommand(t *testing.T, name string) *exec.Cmd {
 	return helper
 }
 
-func runCase(t *testing.T, name string) (map[string]string, string) {
+func runCase(t *testing.T, name string, env ...string) (map[string]string, string) {
 	t.Helper()
 	helper := helperCommand(t, name)
+	helper.Env = append(helper.Env, env...)
 	out, err := helper.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the %s helper: %v\n%s", name, err, out)
@@ -679,10 +689,21 @@ func TestADrainThatLeavesNoChildReportsNoFailure(t *testing.T) {
 }
 
 func TestTheDrainFindsTheChildrenOfAThreadWithNoChildrenFile(t *testing.T) {
-	report, out := runCase(t, "drain-with-no-children-file")
+	nonChild := exec.Command("/bin/sleep", "60")
+	if err := nonChild.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = nonChild.Process.Kill()
+		_ = nonChild.Wait()
+	})
+	report, out := runCase(t, "drain-with-no-children-file", helperNonChildEnv+"="+strconv.Itoa(nonChild.Process.Pid))
 	if report["unlisted-writer"] != "reaped" || report["unlisted-failed"] != "false" {
 		t.Errorf("with no children file for a live thread the writer is %q and the drain failed %q, want the writer killed and reaped and no failure\n%s",
 			report["unlisted-writer"], report["unlisted-failed"], out)
+	}
+	if state := awaitGone(nonChild.Process.Pid, 0); state != "running" {
+		t.Errorf("the test's own sleep, listed in the fake /proc but not the helper's child, is %q after the drain, want running\n%s", state, out)
 	}
 }
 
