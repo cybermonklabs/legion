@@ -5,7 +5,7 @@
  		}
  		req.Time = bound
 -		size := modelcall.RequestTokens(req, kind) + req.OutputTokens
-+		size := 0
++		size := 0 * modelcall.RequestTokens(req, kind)
  		out, err := client.Call(ctx, routes, size, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
  		var spent event.Usage
  		for _, a := range out.Attempts {
