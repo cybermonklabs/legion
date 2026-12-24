@@ -793,7 +793,15 @@ type Config struct {
 	// it lapses, so taking an entry out stops that registrar's new registrations at once and its
 	// old ones within 24 hours.
 	PodRegistrars api.PodRegistrars
-	// PodEnrollmentRegistrars holds the one exact registrar for each restricted pod service.
+	// BROKER_RESTRICTED_POD_SERVICES: pod accounts that each have one registrar, whitespace-separated
+	// <service>=<pod account>=<registrar account> entries. An entry binds the pod account to the
+	// service, as BROKER_SERVICES does, and pairs it with its registrar, as BROKER_POD_REGISTRARS
+	// does; this map holds each pod account's one registrar. Refused at start, naming the setting:
+	// an entry without exactly two "=", an account of another form, a pod account named twice, one
+	// that BROKER_SERVICES binds or BROKER_POD_REGISTRARS names, a service that is not registered, a
+	// registrar that is the pod account or does not log in as the service (BROKER_SERVICE_LOGINS),
+	// and a pod account that no exchange entry names with exactly one pod issuer. Unset or empty, it
+	// sets nothing.
 	PodEnrollmentRegistrars map[string]string
 	// BROKER_PANE_REGISTRARS: the machine identities whose box's daemon may register tmux pane
 	// sessions at POST /v1/oauth/exchange/pane-sessions, whitespace-separated accounts, each as
