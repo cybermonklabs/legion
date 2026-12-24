@@ -666,6 +666,10 @@ func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesThird(t *
 
 func TestCreatingTheSessionBucketOnAClusterWritesItsSentinelThreeCopiesFourth(t *testing.T) {
 	checkClusterBucketSentinel(t, 3, 45, 60)
+	if deadline, ok := t.Deadline(); ok {
+		t.Logf("forced reserve: the body waits until 4.5s before the deadline %s", deadline.UTC().Format(time.RFC3339Nano))
+		time.Sleep(time.Until(deadline.Add(-4500 * time.Millisecond)))
+	}
 }
 
 func checkClusterBucketSentinel(t *testing.T, replicas, first, end int) {
