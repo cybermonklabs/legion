@@ -55,7 +55,7 @@ $record[0] as $work
     $request.current_attempt != null and $credited[0].payload.session_attempt == $request.current_attempt and
     (for_request($starts; $request) | length) == 1 and
     ([$work.session_facts[] | select(.request_id == $request.request_id and .state == "running") |
-      .session_attempt] == [$request.current_attempt]));
+      .session_attempt] | unique) == [$request.current_attempt]);
     "report identity or running handshake does not match the request")
 | require([$live_state[0].engineAttempts[] | select(.issue == $issue and .requestId == $implementer[0].request_id and .state == "running") |
     .attemptId] == [$implementer[0].current_attempt];

@@ -72,6 +72,21 @@ const stateAttempts = requests.map(({ role, request_id, current_attempt }) => ({
   state: "ended",
 }));
 
+const runningFacts = requests.map(({ request_id, current_attempt }) => ({
+  fact_id: `${request_id}-launch`,
+  request_id,
+  state: "running",
+  session_attempt: current_attempt,
+  session_id: `${request_id}-session`,
+}));
+const mergerWakeFacts = [
+  ...runningFacts,
+  ...["permission", "deadline"].map((wake) => ({
+    ...runningFacts[2],
+    fact_id: `merger-${wake}-wake`,
+  })),
+];
+
 function judge(
   legacy: readonly string[],
   attempts = ["architect", "implementer", "merger", "retro"],
@@ -80,12 +95,16 @@ function judge(
     finalAttempts = stateAttempts,
     engineEvents = engineWorkerEvents,
     issueEvents = workerEvents,
+    sessionFacts = runningFacts,
+    omitTerminal = false,
     taskId = "build",
     terminal = event("work.task_terminal", 14, { task_id: taskId, outcome: "done" }),
   }: {
     finalAttempts?: typeof stateAttempts;
     engineEvents?: typeof workerEvents;
     issueEvents?: typeof workerEvents;
+    sessionFacts?: typeof runningFacts;
+    omitTerminal?: boolean;
     taskId?: string;
     terminal?: (typeof workerEvents)[number];
   } = {}
@@ -95,12 +114,7 @@ function judge(
       {
         mode: "a2",
         session_requests: requests.map((request) => ({ ...request, task_id: taskId })),
-        session_facts: requests.map(({ request_id, current_attempt }) => ({
-          request_id,
-          state: "running",
-          session_attempt: current_attempt,
-          session_id: `${request_id}-session`,
-        })),
+        session_facts: sessionFacts,
         decisions: [{ actions: [{ action_id: "one" }] }],
         reports: [
           { request_id: "implementer", summary: "e1-implementer-base-overlay" },
@@ -137,7 +151,7 @@ function judge(
           actor: { kind: "session", id: "architect" },
         },
         ...issueEvents,
-        terminal,
+        ...(omitTerminal ? [] : [terminal]),
       ],
     ],
     before: [
@@ -293,4 +307,29 @@ test("the A2 judge follows a recorded task ID that differs from the fixture plan
   const result = judge([], undefined, true, { taskId: "00000000-0000-4000-8000-000000000006" });
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
+});
+
+test("the A2 judge accepts several running facts for one attempt", () => {
+  const result = judge([], undefined, true, { sessionFacts: mergerWakeFacts });
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+});
+
+test("the A2 judge rejects running facts for a second attempt of the same request", () => {
+  const result = judge([], undefined, true, {
+    sessionFacts: [
+      ...mergerWakeFacts,
+      { ...runningFacts[2], fact_id: "second-merger-launch", session_attempt: "second-merger" },
+    ],
+  });
+  expect(result.stderr.toString()).toContain("report identity or running handshake");
+  expect(result.exitCode).not.toBe(0);
+});
+
+test("running facts from wakes do not mask the A2 judge's missing terminal receipt control", () => {
+  const result = judge([], undefined, true, { sessionFacts: mergerWakeFacts, omitTerminal: true });
+  expect(result.stderr.toString()).toContain(
+    "the fixture task did not record exactly one done transition"
+  );
+  expect(result.exitCode).not.toBe(0);
 });
