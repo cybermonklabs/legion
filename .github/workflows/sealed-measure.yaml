@@ -1,0 +1,158 @@
+name: INFRA-8350 registry targets, design B
+# Measurement branch only. Each row runs one registry test target twice on one runner, as CI's
+# test legs run it (bazel test --config=ci, no remote cache): a cold pass, the runner's first, and
+# a warm pass, each executed (--nocache_test_results). The format row first builds the disk-cache
+# fill action alone, and each row then runs its planted controls. Every other workflow of this tree
+# starts on a push to main or automation/merge-bot/** alone, so this push starts no other run.
+on:
+  push:
+    branches:
+      - "legion/INFRA-8350-sealed-measure-*"
+permissions:
+  contents: read
+jobs:
+  size:
+    name: size (${{ matrix.name }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: registry
+            target: registry_test
+          - name: fold
+            target: registry_fold_test
+          - name: format
+            target: registry_format_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: "false"
+      - name: Measure
+        env:
+          NAME: ${{ matrix.target }}
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/measure
+          mkdir -p "$out"
+          git checkout -q --detach HEAD^
+          git fetch -q --filter=blob:none origin main
+          export LEGION_BASE_SHA=$(git merge-base HEAD origin/main) REGISTRY_MODE=head REGISTRY_HEAD_SHA=$(git rev-parse HEAD)
+          echo "base $LEGION_BASE_SHA head $REGISTRY_HEAD_SHA" | tee "$out/base.txt"
+          nproc > "$out/nproc.txt"
+          free -m > "$out/free.txt"
+          target=//tools/moves/registry:$NAME
+          bazel query --output=build //tools/moves/registry:all > "$out/query-build.txt" 2>&1 || { tail -20 "$out/query-build.txt"; exit 1; }
+          # The resident memory and CPU time of a set of processes: the tree below the oldest process
+          # whose command line holds $1 (the sandbox), and each process whose command line holds $2
+          # (a nested Bazel server, which leaves the tree when it starts) with its tree, sampled every
+          # 2 s beside the runner's used memory.
+          sample() {
+            local root_pattern=$1 extra_pattern=$2
+            while :; do
+              ps -e -o pid=,ppid=,args= > "$out/ps.tmp" 2>/dev/null || true
+              roots=$(awk -v a="$root_pattern" -v b="$extra_pattern" 'index($0, a) && !index($0, "awk") && !seen_a++ {print $1} b != "" && index($0, b) && !index($0, "awk") {print $1}' "$out/ps.tmp" | sort -u)
+              pids=$(awk -v roots="$roots" 'BEGIN {n = split(roots, r, "\n"); for (i = 1; i <= n; i++) keep[r[i]] = 1} {p[$1] = $2} END {for (k in p) {x = k; while (x != "" && x != 0) {if (x in keep) {print k; break}; x = p[x]}}}' "$out/ps.tmp" | sort -u)
+              rss=0 ticks=0
+              for pid in $pids; do
+                r=$(awk '/^VmRSS:/{print $2}' /proc/$pid/status 2>/dev/null || true)
+                rss=$((rss + ${r:-0}))
+                c=$(sed 's/^.*) //' /proc/$pid/stat 2>/dev/null | awk '{print $12 + $13 + $14 + $15}' || true)
+                ticks=$((ticks + ${c:-0}))
+              done
+              used=$(awk '/^MemTotal:/{m=$2} /^MemAvailable:/{a=$2} END{print int((m-a)/1024)}' /proc/meminfo)
+              printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$((rss / 1024))" "$used" "$ticks"
+              sleep 2
+            done
+          }
+          cpus() {
+            awk -F'\t' -v hz="$(getconf CLK_TCK)" 'p != "" && $4 >= p && $1 > t { c = ($4 - p) / hz / ($1 - t); if (c > peak) peak = c; sum += $4 - p; span += $1 - t }
+              { t = $1; p = $4 } END { printf "peak %.2f cpus, mean %.2f cpus over %d s", peak, (span ? sum / hz / span : 0), span }' "$1"
+          }
+          peak() { sort -t$'\t' -k2 -n "$1" | tail -1 | awk -F'\t' '{printf "peak %s MiB (runner used %s MiB)", $2, $3}'; }
+          if [ "$NAME" = registry_format_test ]; then
+            sample "gazellefill" "gazellefill-" > "$out/fill-mib.tsv" &
+            sampler=$!
+            start=$(date +%s)
+            fill=0
+            bazel build --config=ci --execution_log_json_file="$out/fill-exec.json" //tools/moves/registry:gazelle_cache > "$out/fill.log" 2>&1 || fill=$?
+            end=$(date +%s)
+            kill "$sampler"
+            files=$(bazel cquery --config=ci --output=files //tools/moves/registry:gazelle_cache 2>/dev/null | head -1)
+            dir="$(bazel info --config=ci execution_root 2>/dev/null)/$files"
+            echo "fill: bazel build exit $fill, $((end - start)) s wall; output $(find "$dir" -type f | wc -l) files, $(du -sb "$dir" | cut -f1) bytes; $(peak "$out/fill-mib.tsv"); $(cpus "$out/fill-mib.tsv")" | tee -a "$out/summary.txt"
+            python3 - "$out/fill-exec.json" <<'PY' | tee -a "$out/summary.txt"
+          import json, sys
+          raw = open(sys.argv[1]).read()
+          dec, i = json.JSONDecoder(), 0
+          while i < len(raw):
+              while i < len(raw) and raw[i].isspace():
+                  i += 1
+              if i >= len(raw):
+                  break
+              e, i = dec.raw_decode(raw, i)
+              if e.get("mnemonic") == "RegistryGazelleCache":
+                  print("fill action: %s, %s outputs" % (e.get("metrics", {}).get("totalTime"), len(e.get("actualOutputs", []))))
+          PY
+            [ "$fill" = 0 ] || { tail -60 "$out/fill.log"; exit 1; }
+          fi
+          bazel build --config=ci "$target" > "$out/build.log" 2>&1 || { tail -50 "$out/build.log"; exit 1; }
+          status=0
+          run() {
+            local name=$1; shift
+            local start rc=0
+            start=$(date +%s)
+            bazel test --config=ci --nocache_test_results --test_output=errors --build_event_json_file="$out/$name.bep.json" "$@" "$target" > "$out/$name.log" 2>&1 || rc=$?
+            mkdir -p "$out/$name"
+            cp -RL "$(bazel info --config=ci bazel-testlogs)/tools/moves/registry/$NAME/." "$out/$name/" 2>/dev/null || true
+            echo "$name: bazel test exit $rc, $(($(date +%s) - start)) s wall, $(grep -h -o '"status":"[A-Z_]*"' "$out/$name.bep.json" | sort -u | tr '\n' ' ')$(grep -h -o '"testAttemptDurationMillis":"[0-9]*"' "$out/$name.bep.json")" | tee -a "$out/summary.txt"
+            grep -h -E -- '--- (PASS|FAIL|SKIP)|checked registry maps|downloaded nothing|names //tools|planted_module|not the target' "$out/$name/test.log" 2>/dev/null | cut -c1-400 | head -12 | tee -a "$out/summary.txt"
+            return $rc
+          }
+          sample "tools/moves/registry/$NAME" "legion-carry-bazel-format" > "$out/test-mib.tsv" &
+          sampler=$!
+          run cold || status=1
+          run warm || status=1
+          kill "$sampler"
+          echo "passes: $(peak "$out/test-mib.tsv"); $(cpus "$out/test-mib.tsv")" | tee -a "$out/summary.txt"
+          # Planted controls, each on its own edit of the tree, undone after.
+          plant() {
+            local name=$1 file=$2 old=$3 new=$4; shift 4
+            python3 - "$file" "$old" "$new" <<'PY'
+          import sys
+          p, old, new = sys.argv[1:4]
+          s = open(p).read()
+          assert s.count(old) == 1, (p, old)
+          open(p, "w").write(s.replace(old, new))
+          PY
+            git diff --stat | tee -a "$out/summary.txt"
+            if run "plant-$name" "$@"; then echo "plant-$name: PASSED, which a planted control must not" | tee -a "$out/summary.txt"; status=1; fi
+            git checkout -q -- .
+          }
+          case $NAME in
+            registry_test) other=//tools/moves/registry:registry_fold_test ;;
+            registry_fold_test) other=//tools/moves/registry:registry_format_test ;;
+            registry_format_test) other=//tools/moves/registry:registry_test ;;
+          esac
+          plant label tools/moves/registry/BUILD.bazel "\"LEGION_REGISTRY_TARGET\": \"$target\"" "\"LEGION_REGISTRY_TARGET\": \"$other\"" '--test_arg=-test.run=^TestRegistryMoves$'
+          if [ "$NAME" = registry_format_test ]; then
+            plant no-cache tools/moves/registry/BUILD.bazel '        "LEGION_REGISTRY_GAZELLE_CACHE": "$(rlocationpath :gazelle_cache)",
+          ' '' '--test_arg=-test.run=^TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph$'
+            plant module-graph tools/moves/registry/bazelformat_test.go '	files := headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE"))
+          ' '	files := headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE"))
+          	files["MODULE.bazel"] += "\nbazel_dep(name = \"planted_module\", version = \"1.0.0\")\n"
+          ' '--test_arg=-test.run=^TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph$'
+          fi
+          exit $status
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: design-b-${{ matrix.name }}
+          path: ${{ runner.temp }}/measure
+          if-no-files-found: error
