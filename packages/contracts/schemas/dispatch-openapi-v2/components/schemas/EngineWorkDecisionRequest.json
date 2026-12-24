@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "actions": {
+      "items": {},
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "actor": {
+      "$ref": "#/components/schemas/EngineActor"
+    },
+    "expected_record_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "obligation_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

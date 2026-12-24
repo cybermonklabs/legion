@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Dispatch keeps each issue's run epoch, mode and mode epoch, serves them on every issue read and
+  issue event, and copies a project's `default_mode` (`PATCH /api/v2/projects/{key}`) onto each new
+  issue. An A2 issue has a work record: `GET /api/v2/issues/{key}/work-record`, its architect's
+  decisions (`POST .../work-record/decisions`, session requests and a verified close) and delivery
+  set (`PUT .../work-record/delivery-set`), each fenced by run epoch, mode epoch, custody, mode and
+  record revision, with its answer stored with its effect and kept for retries under its
+  Idempotency-Key. An A2 report is a handoff that names its session request, attempt, outcome and
+  evidence; it is credited to the running attempt the daemon publishes on its role holder and opens
+  the architect's obligation in the same commit. Dispatch publishes `work.session_requested`,
+  `work.obligation_opened`, `pull_request.finalized` (merged, closed unmerged or left the merge
+  queue) and `issue.close_basis` on the issue's subjects, resolves a session request's runtime handle
+  for the Legion daemon (`GET /api/v2/runtime-handles/{handle}`), and takes a repository's protected
+  bases from a person (`PUT /api/v2/repositories/{owner}/{repo}/protected-bases`).
+time: 2026-12-24T08:42:48Z
+custom:
+  Issue: INFRA-3570

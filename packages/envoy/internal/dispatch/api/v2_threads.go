@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -197,10 +198,14 @@ type handoffV2 struct {
 }
 
 type createHandoffV2Input struct {
-	Actor       *model.Actor `json:"actor"`
-	Phase       string       `json:"phase" required:"true"`
-	Body        *string      `json:"body" required:"true"`
-	StepSession *string      `json:"step_session"`
+	Actor            *model.Actor     `json:"actor"`
+	Phase            string           `json:"phase" required:"true"`
+	Body             *string          `json:"body" required:"true"`
+	StepSession      *string          `json:"step_session"`
+	SessionRequestID *string          `json:"session_request_id" format:"uuid"`
+	Attempt          *string          `json:"attempt"`
+	Outcome          *string          `json:"outcome" enum:"pass,fail,done"`
+	Evidence         *json.RawMessage `json:"evidence"`
 }
 
 func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
@@ -903,5 +908,10 @@ func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
 		writeHandoffPhaseError(w, r, input.Phase)
 		return
 	}
-	s.recordHandoffInput(w, r, actor, input.Phase, createHandoffInput{Actor: input.Actor, Body: input.Body, StepSession: input.StepSession})
+	report, err := reportFieldsOf(input)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.recordHandoffInput(w, r, actor, input.Phase, createHandoffInput{Actor: input.Actor, Body: input.Body, StepSession: input.StepSession, report: report})
 }

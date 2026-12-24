@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "basis_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "holds": {
+      "type": "boolean"
+    },
+    "unmet": {
+      "items": {
+        "$ref": "#/components/schemas/EngineCloseCondition"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "verification_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "work_record_revision": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "holds",
+    "basis_revision",
+    "work_record_revision",
+    "verification_version",
+    "unmet"
+  ],
+  "type": "object"
+}

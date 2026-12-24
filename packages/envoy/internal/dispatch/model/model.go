@@ -482,6 +482,7 @@ type Project struct {
 	GatedSteps     []string  `json:"gated_steps"`
 	DefaultRepo    *string   `json:"default_repo,omitempty"`
 	ProvenSessions bool      `json:"proven_sessions"`
+	DefaultMode    string    `json:"default_mode,omitempty" enum:"a1,a2"`
 	RankRevision   *int64    `json:"rank_revision,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 }
@@ -871,6 +872,9 @@ type Issue struct {
 	Number                 int             `json:"number"`
 	Title                  string          `json:"title"`
 	Status                 string          `json:"status"`
+	RunEpoch               int64           `json:"run_epoch,omitempty"`
+	Mode                   string          `json:"mode,omitempty" enum:"a1,a2"`
+	ModeEpoch              int64           `json:"mode_epoch,omitempty"`
 	Priority               *int            `json:"priority"`
 	ResolvedPriority       *int            `json:"resolved_priority"`
 	PriorityFrom           *string         `json:"priority_from"`
@@ -3872,6 +3876,11 @@ type HandoffSummary struct {
 	CreatedAt         time.Time `json:"created_at"`
 	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
 	StepSession       *string   `json:"step_session,omitempty"`
+	SessionRequestID  *string   `json:"session_request_id,omitempty"`
+	Attempt           *string   `json:"attempt,omitempty"`
+	Outcome           *string   `json:"outcome,omitempty" enum:"pass,fail,done"`
+	Credit            *string   `json:"credit,omitempty" enum:"credited,held,late"`
+	ObligationID      *string   `json:"obligation_id,omitempty"`
 }
 
 // Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON
@@ -3887,10 +3896,13 @@ type Handoff struct {
 // the event store can tell a handoff that waits inside its stage visit from one that ends it; it is
 // absent where the body names no wait, and on each event a release before it wrote.
 type HandoffRecordedEventPayload struct {
-	HandoffID string   `json:"handoff_id"`
-	Phase     string   `json:"phase"`
-	Version   int      `json:"version"`
-	WaitsFor  []string `json:"waits_for,omitempty"`
+	HandoffID        string   `json:"handoff_id"`
+	Phase            string   `json:"phase"`
+	Version          int      `json:"version"`
+	WaitsFor         []string `json:"waits_for,omitempty"`
+	SessionRequestID *string  `json:"session_request_id,omitempty"`
+	Attempt          *string  `json:"attempt,omitempty"`
+	Outcome          *string  `json:"outcome,omitempty" enum:"pass,fail,done"`
 }
 
 // HandoffWaitsFor is the body's `waits_for` member where it is a non-empty list of texts, in the

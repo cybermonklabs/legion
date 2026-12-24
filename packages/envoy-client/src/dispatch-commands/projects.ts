@@ -1,10 +1,13 @@
 import type { ArchitectureSource, CreatedProject } from "@legion/contracts";
+import type { DispatchClient } from "../dispatch-http";
+import type { ProjectDefaultMode } from "../dispatch-write-rows";
 import {
   type CommandContext,
   type DispatchToolResult,
   defined,
   optionalString,
   stringArg,
+  type ToolArguments,
 } from "./context";
 import { refusalWithCode } from "./failures";
 import { linkFor } from "./links";
@@ -59,6 +62,28 @@ export async function projectCommand(context: CommandContext): Promise<DispatchT
       },
     },
     project
+  );
+}
+
+export async function projectUpdateCommand(
+  args: ToolArguments,
+  client: DispatchClient
+): Promise<DispatchToolResult> {
+  let updated: ProjectDefaultMode;
+  try {
+    updated = await client.setProjectDefaultMode(
+      stringArg(args, "project"),
+      stringArg(args, "default_mode") as ProjectDefaultMode["default_mode"]
+    );
+  } catch (error) {
+    throw refusalWithCode(error);
+  }
+  return withWriteRecipients(
+    {
+      text: `Project ${updated.key} (${updated.name}): new issues use ${updated.default_mode}.`,
+      details: { project: updated.key, default_mode: updated.default_mode },
+    },
+    updated
   );
 }
 

@@ -15,7 +15,12 @@
           "work_label": "Implement the change",
           "agent_key": null,
           "brief": "Implement the approved change and open its pull request.",
-          "checkout": { "repo": "sjawhar/legion-smoke", "ref": "main", "commit": null, "base": null },
+          "checkout": {
+            "repo": "sjawhar/legion-smoke",
+            "ref": "main",
+            "commit": null,
+            "base": null
+          },
           "inputs": []
         }
       ]

@@ -614,8 +614,15 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
-			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			with created as (
+				insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				returning key, project_key
+			)
+			insert into issue_engine_state (issue_key, mode)
+			select created.key, settings.default_mode
+			from created join project_engine_state settings using (project_key)
+			where settings.default_mode = 'a2'
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {

@@ -44,6 +44,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "github_repository.invalidated": true,
   "handoff.recorded": true,
   "issue.claimed": true,
+  "issue.close_basis": true,
   "issue.closed": true,
   "issue.created": true,
   "issue.deployed": true,
@@ -67,6 +68,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "project.controller_changed": true,
   "project.created": true,
   "project.updated": true,
+  "pull_request.finalized": true,
   "references.published": true,
   "result.recorded": true,
   "result.retracted": true,
@@ -85,4 +87,6 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "user_agent_state.updated": true,
   "user_state.updated": true,
   "user_thread_state.updated": true,
+  "work.obligation_opened": true,
+  "work.session_requested": true,
 };

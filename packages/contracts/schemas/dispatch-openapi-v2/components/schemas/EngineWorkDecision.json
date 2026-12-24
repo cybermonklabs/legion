@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actions": {
+      "items": {},
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "decision_id": {
+      "type": "string"
+    },
+    "obligation_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "record_revision": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "decision_id",
+    "record_revision",
+    "obligation_ids",
+    "actions"
+  ],
+  "type": "object"
+}

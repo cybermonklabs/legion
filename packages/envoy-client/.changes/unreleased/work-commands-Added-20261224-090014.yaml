@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `dispatch work read`, `dispatch work decide`, `dispatch work delivery-set` and `dispatch work close
+  --result verified` read and write an A2 issue's work record. Each write sends its request id as the
+  Idempotency-Key (`--request-id`, or a new one it prints when the answer is lost), prints Dispatch's
+  answer and exits 1 on a refusal; a retry of `dispatch work close` resends the body it kept for that
+  id. `dispatch project-update --project <KEY> --default-mode a1|a2` sets a project's default mode,
+  and `dispatch read --issue <KEY> --json` prints the issue record with its run epoch, mode and mode
+  epoch.
+time: 2026-12-24T09:00:14Z
+custom:
+  Issue: INFRA-3570

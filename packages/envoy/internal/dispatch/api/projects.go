@@ -18,8 +18,9 @@ import (
 
 const projectListQuery = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
-			p.created_at, ` + store.ProjectRankRevisionColumn + ` as rank_revision
-		from projects p` + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
+			p.created_at, ` + store.ProjectRankRevisionColumn + ` as rank_revision, coalesce(state.default_mode, 'a1') as default_mode
+		from projects p
+		left join project_engine_state state on state.project_key = p.key` + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
 		order by p.key
 	`
 
@@ -41,7 +42,7 @@ const projectRowQuery = `select * from (` + projectListQuery + `) listed where l
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project
 	if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps,
-		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankRevision); err != nil {
+		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankRevision, &project.DefaultMode); err != nil {
 		return model.Project{}, err
 	}
 	// kept for one release: check-narrowings

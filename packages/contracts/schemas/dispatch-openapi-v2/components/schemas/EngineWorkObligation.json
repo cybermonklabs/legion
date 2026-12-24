@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "type": "string"
+    },
+    "obligation_id": {
+      "type": "string"
+    },
+    "owed_since": {
+      "type": "string"
+    },
+    "record_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "source_kind": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "obligation_id",
+    "kind",
+    "source_kind",
+    "source_id",
+    "owed_since",
+    "state",
+    "record_revision"
+  ],
+  "type": "object"
+}

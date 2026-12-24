@@ -176,7 +176,14 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
-import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
+import {
+  type EngineRequestAnswer,
+  type IssueNeedsAnswer,
+  type ProjectDefaultMode,
+  rowStores,
+  type WorkReport,
+  WRITE_ROWS,
+} from "./dispatch-write-rows";
 import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
@@ -1128,6 +1135,8 @@ type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, WriteMethod>;
 
 type WriteMethod = "POST" | "PATCH";
 
+type EngineRequestMethod = "POST" | "PUT";
+
 type WriteRow = ZodType;
 
 interface WriteOptions {
@@ -1769,6 +1778,72 @@ export class DispatchClient {
 
   async createProject(input: CreateProjectInput): Promise<WithWriteRecipients<CreatedProject>> {
     return this.#write("POST", ["api", "v1", "projects"], WRITE_ROWS.createProject, input);
+  }
+
+  async setProjectDefaultMode(
+    project: string,
+    mode: ProjectDefaultMode["default_mode"]
+  ): Promise<ProjectDefaultMode> {
+    return this.#write("PATCH", ["api", "v2", "projects", project], WRITE_ROWS.projectDefaultMode, {
+      default_mode: mode,
+    });
+  }
+
+  async workRecord(issue: string): Promise<unknown> {
+    return this.#read(
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "work-record"],
+      undefined,
+      {}
+    );
+  }
+
+  async decideWork(issue: string, body: string, key: string): Promise<EngineRequestAnswer> {
+    return this.#engineRequest("POST", issue, "decisions", body, key);
+  }
+
+  async setDeliverySet(issue: string, body: string, key: string): Promise<EngineRequestAnswer> {
+    return this.#engineRequest("PUT", issue, "delivery-set", body, key);
+  }
+
+  async writeWorkReport(issue: string, body: string, key: string): Promise<WorkReport> {
+    const url = this.#url(["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"]);
+    const write = this.#writeCall("POST", url, WRITE_ROWS.workReport, key);
+    const answer = await this.#sendWrite(
+      "POST",
+      url,
+      { content: body, type: "application/json" },
+      "application/json",
+      undefined,
+      write
+    );
+    return this.#writePayload<WorkReport>("POST", url, answer, write);
+  }
+
+  async #engineRequest(
+    method: EngineRequestMethod,
+    issue: string,
+    request: string,
+    body: string,
+    key: string
+  ): Promise<EngineRequestAnswer> {
+    const url = this.#url([
+      "api",
+      "v2",
+      "issues",
+      await this.#resolveIssue(issue),
+      "work-record",
+      request,
+    ]);
+    const write = this.#writeCall(method, url, WRITE_ROWS.engineAnswer, key);
+    const answer = await this.#sendWrite(
+      method,
+      url,
+      { content: body, type: "application/json" },
+      "application/json",
+      undefined,
+      write
+    );
+    return this.#writePayload<EngineRequestAnswer>(method, url, answer, write);
   }
 
   async listProjects(): Promise<Project[]> {
@@ -2998,7 +3073,12 @@ export class DispatchClient {
     return refuse(`POST /${path.map((segment) => encodeURIComponent(segment)).join("/")}`);
   }
 
-  #writeCall(method: WriteMethod, url: string, row: WriteRow, key: string | undefined): WriteCall {
+  #writeCall(
+    method: WriteMethod | EngineRequestMethod,
+    url: string,
+    row: WriteRow,
+    key: string | undefined
+  ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
       request: `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`,

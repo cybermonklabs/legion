@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "author": {
+      "type": "string"
+    },
+    "credited": {
+      "type": "boolean"
+    },
+    "evidence": {
+      "$ref": "#/components/schemas/EngineReportEvidence"
+    },
+    "handoff_id": {
+      "type": "string"
+    },
+    "obligation_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "phase": {
+      "type": "string"
+    },
+    "recorded_at": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "handoff_id",
+    "phase",
+    "request_id",
+    "attempt",
+    "outcome",
+    "author",
+    "recorded_at",
+    "credited",
+    "obligation_id",
+    "evidence"
+  ],
+  "type": "object"
+}

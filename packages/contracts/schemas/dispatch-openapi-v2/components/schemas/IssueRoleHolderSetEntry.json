@@ -1,6 +1,13 @@
 {
   "properties": {
+    "attempt": {
+      "type": "string"
+    },
     "claim": {
+      "type": "string"
+    },
+    "request_id": {
+      "format": "uuid",
       "type": "string"
     },
     "role": {
@@ -8,6 +15,17 @@
       "type": "string"
     },
     "session": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "wanted",
+        "starting",
+        "running",
+        "waiting",
+        "failed",
+        "exhausted"
+      ],
       "type": "string"
     },
     "works_step": {

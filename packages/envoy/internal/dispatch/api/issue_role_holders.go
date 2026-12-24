@@ -64,10 +64,13 @@ func (in issueRoleHoldersInput) asSetInput() issueRoleHolderSetInput {
 }
 
 type issueRoleHolderSetEntry struct {
-	Role      string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session   string `json:"session" required:"true"`
-	Claim     string `json:"claim,omitempty"`
-	WorksStep bool   `json:"works_step,omitempty"`
+	Role      string  `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
+	Session   string  `json:"session" required:"true"`
+	Claim     string  `json:"claim,omitempty"`
+	WorksStep bool    `json:"works_step,omitempty"`
+	RequestID *string `json:"request_id,omitempty" format:"uuid"`
+	Attempt   *string `json:"attempt,omitempty"`
+	State     *string `json:"state,omitempty" enum:"wanted,starting,running,waiting,failed,exhausted"`
 }
 
 type issueRoleHolderSetRecord struct {
@@ -75,6 +78,9 @@ type issueRoleHolderSetRecord struct {
 	Session      string    `json:"session"`
 	Claim        string    `json:"claim"`
 	WorksStep    bool      `json:"works_step"`
+	RequestID    *string   `json:"request_id,omitempty"`
+	Attempt      *string   `json:"attempt,omitempty"`
+	State        *string   `json:"state,omitempty" enum:"wanted,starting,running,waiting,failed,exhausted"`
 	RecordedAt   time.Time `json:"recorded_at"`
 	daemonProven bool
 }
@@ -103,7 +109,10 @@ func (in issueRoleHolderSetInput) sorted() issueRoleHolderSetInput {
 func (set issueRoleHolderSet) asInput(actor *model.Actor) issueRoleHolderSetInput {
 	holders := make([]issueRoleHolderSetEntry, len(set.Holders))
 	for index, holder := range set.Holders {
-		holders[index] = issueRoleHolderSetEntry{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep}
+		holders[index] = issueRoleHolderSetEntry{
+			Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep,
+			RequestID: holder.RequestID, Attempt: holder.Attempt, State: holder.State,
+		}
 	}
 	return issueRoleHolderSetInput{Holders: &holders, Actor: actor}
 }
@@ -216,7 +225,8 @@ func readLegacyRoleHolders(ctx context.Context, q queryer, issueKey string) ([]i
 }
 
 const issueRoleHolderSetStatement = `
-	select i.key, h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false)
+	select i.key, h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false),
+		h.request_id::text, h.attempt, h.state
 	from issues i
 	left join issue_role_session_holders h on h.issue_key = i.key
 	where i.key = $1
@@ -236,14 +246,15 @@ func readIssueRoleHolderSet(ctx context.Context, q queryer, issueKey string) (is
 		var worksStep *bool
 		var daemonProven bool
 		var recordedAt *time.Time
-		if err := rows.Scan(&read.Issue, &role, &session, &claim, &worksStep, &recordedAt, &daemonProven); err != nil {
+		var requestID, attempt, state *string
+		if err := rows.Scan(&read.Issue, &role, &session, &claim, &worksStep, &recordedAt, &daemonProven, &requestID, &attempt, &state); err != nil {
 			return issueRoleHolderSet{}, false, err
 		}
 		found = true
 		if role != nil {
 			read.Holders = append(read.Holders, issueRoleHolderSetRecord{
 				Role: *role, Session: *session, Claim: *claim, WorksStep: *worksStep, RecordedAt: *recordedAt,
-				daemonProven: daemonProven,
+				RequestID: requestID, Attempt: attempt, State: state, daemonProven: daemonProven,
 			})
 		}
 	}
@@ -391,6 +402,10 @@ func putIssueRoleHoldersFrom[A any](
 				"session %s is named twice. A session holds one role of an issue.", holder.Session))
 			return
 		}
+		if err := validAttemptFields(holder); err != nil {
+			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf("the session of %s names its attempt wrongly: %v", holder.Role, err))
+			return
+		}
 	}
 	if checkUnchanged {
 		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, writer.actor.Proven, shape)
@@ -469,9 +484,13 @@ func putIssueRoleHoldersFrom[A any](
 		sessClaims := make([]string, len(storedSession))
 		sessWorks := make([]bool, len(storedSession))
 		sessAts := make([]time.Time, len(storedSession))
+		sessRequests := make([]*string, len(storedSession))
+		sessAttempts := make([]*string, len(storedSession))
+		sessStates := make([]*string, len(storedSession))
 		for index, record := range storedSession {
 			sessRoles[index], sessSessions[index], sessClaims[index] = record.Role, record.Session, record.Claim
 			sessWorks[index], sessAts[index] = record.WorksStep, record.RecordedAt
+			sessRequests[index], sessAttempts[index], sessStates[index] = record.RequestID, record.Attempt, record.State
 		}
 		foldRoles := make([]string, len(storedV1))
 		foldSessions := make([]string, len(storedV1))
@@ -481,14 +500,16 @@ func putIssueRoleHoldersFrom[A any](
 		}
 		if _, err := tx.Exec(r.Context(), `
 			with published as (
-				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
-				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $10::boolean
-				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
+				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven, request_id, attempt, state)
+				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $10::boolean, u.request_id::uuid, u.attempt, u.state
+				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[], $11::text[], $12::text[], $13::text[])
+					as u(role, session, claim, works_step, recorded_at, request_id, attempt, state)
 			)
 			insert into issue_role_holders (issue_key, role, session, recorded_at)
 			select $1::text, f.role, f.session, f.recorded_at
 			from unnest($7::text[], $8::text[], $9::timestamptz[]) as f(role, session, recorded_at)
-		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, foldRoles, foldSessions, foldAts, writer.actor.Proven); err != nil {
+		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, foldRoles, foldSessions, foldAts, writer.actor.Proven,
+			sessRequests, sessAttempts, sessStates); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -503,6 +524,12 @@ func putIssueRoleHoldersFrom[A any](
 		}
 		changed = append(changed, event)
 	}
+	credited, err := s.creditHeldReports(r.Context(), tx, issue, storedSession)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	changed = append(changed, credited...)
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -522,7 +549,10 @@ func roleHoldersToStore(entries []issueRoleHolderSetEntry, before []issueRoleHol
 		if !ok {
 			at = now
 		}
-		session[index] = issueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: at}
+		session[index] = issueRoleHolderSetRecord{
+			Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: at,
+			RequestID: holder.RequestID, Attempt: holder.Attempt, State: holder.State,
+		}
 	}
 	slices.SortFunc(session, func(a, b issueRoleHolderSetRecord) int {
 		return compareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)

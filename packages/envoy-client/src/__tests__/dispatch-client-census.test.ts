@@ -14,6 +14,10 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
   sendRoute:
     "dispatch api's write of the route its caller names, sent through one #send as written, so the caller decides whether to send it again",
 };
+const KEYED_PUT: Readonly<Partial<Record<ClientMethod, string>>> = {
+  setDeliverySet:
+    "Dispatch takes a delivery set's request id from its Idempotency-Key and keeps the answer under it",
+};
 
 // If this test fails because it is brittle, delete it.
 test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH keyed and answered", async () => {
@@ -23,14 +27,17 @@ test("every DispatchClient method reaches Dispatch through its one request funct
   const unanswered: { readonly name: string; readonly error: string }[] = [];
   try {
     for (const [name, call] of Object.entries(CALLS)) {
+      const keyedWrite = (method: string): boolean =>
+        method === "POST" ||
+        method === "PATCH" ||
+        (method === "PUT" && KEYED_PUT[name as ClientMethod] !== undefined);
       const requests: { readonly method: string; readonly key: string | null }[] = [];
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
         requests.push({ method, key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) });
-        const written =
-          method === "POST" || method === "PATCH"
-            ? leastAnswerFor(method, new URL(String(url)).pathname)
-            : undefined;
+        const written = keyedWrite(method)
+          ? leastAnswerFor(method, new URL(String(url)).pathname)
+          : undefined;
         return written === undefined
           ? Response.json({})
           : Response.json(written.body, { status: written.status });
@@ -46,15 +53,12 @@ test("every DispatchClient method reaches Dispatch through its one request funct
         () => undefined,
         (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown))
       );
-      const wrote = requests.some(({ method }) => method === "POST" || method === "PATCH");
+      const wrote = requests.some(({ method }) => keyedWrite(method));
       if (wrote && error !== undefined) unanswered.push({ name, error });
 
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });
       for (const { method, key } of requests) {
-        if (
-          (method === "POST" || method === "PATCH") &&
-          UNKEYED[name as ClientMethod] === undefined
-        ) {
+        if (keyedWrite(method) && UNKEYED[name as ClientMethod] === undefined) {
           expect({ name, method, key }).toEqual({
             name,
             method,

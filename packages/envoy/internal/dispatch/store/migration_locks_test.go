@@ -226,6 +226,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261224024627_artifact_versions_file_text_trigger": {
 			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
+		"20261224081404_engine_work_records": {
+			"handoffs":                   {"AccessExclusiveLock"},
+			"issue_role_session_holders": {"AccessExclusiveLock"},
+			"issues":                     {"ShareRowExclusiveLock"},
+			"projects":                   {"ShareRowExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

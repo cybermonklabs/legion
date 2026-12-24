@@ -69,6 +69,7 @@ import type {
   UserStateUpdatedEventPayload,
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
+import type { EngineEvent } from "./dispatch-engine-events.generated";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
 
 export const HandoffRecordedPayloadSchema = z.strictObject({
@@ -76,6 +77,9 @@ export const HandoffRecordedPayloadSchema = z.strictObject({
   phase: z.string(),
   version: z.number().int().positive(),
   waits_for: z.array(z.string()).min(1).optional(),
+  session_request_id: z.uuid().optional(),
+  attempt: z.string().optional(),
+  outcome: z.enum(["pass", "fail", "done"]).optional(),
 });
 
 export type HandoffRecordedPayload = z.output<typeof HandoffRecordedPayloadSchema>;
@@ -182,6 +186,7 @@ interface DispatchEventBase {
 }
 
 export type DispatchEvent =
+  | (DispatchEventBase & EngineEvent)
   | (DispatchEventBase & {
       readonly type: "project.created";
       readonly payload: Project & Pick<ProjectCreatedEventPayload, "visibility">;

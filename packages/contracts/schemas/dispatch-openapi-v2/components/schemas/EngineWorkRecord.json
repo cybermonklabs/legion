@@ -1,0 +1,115 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "close_basis": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineCloseBasis"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "custodian": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "decisions": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkDecision"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "delivery_set": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineWorkDeliverySet"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "finalized": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkFinalized"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "obligations": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkObligation"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "record_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "reports": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkReport"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "session_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkSessionRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "issue_key",
+    "revision",
+    "run_epoch",
+    "mode",
+    "mode_epoch",
+    "record_revision",
+    "custodian",
+    "decisions",
+    "session_requests",
+    "reports",
+    "obligations",
+    "delivery_set",
+    "finalized",
+    "close_basis"
+  ],
+  "type": "object"
+}

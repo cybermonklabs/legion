@@ -2,8 +2,10 @@ import {
   type DispatchToolSpec,
   dispatchToolSchema,
   dispatchToolSpecs,
+  PROJECT_KEY_RULE,
   zodSchemaApi,
 } from "@legion/contracts";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import {
@@ -38,6 +40,21 @@ export interface CommandOutsideTheSpecs {
   readonly help: () => string;
 }
 
+export const PROJECT_UPDATE_COMMAND = "dispatch_project_update";
+const PROJECT_UPDATE_SENTENCE = "Set the workflow mode a project's new issues take.";
+const projectUpdateSpec: DispatchToolSpec = {
+  name: PROJECT_UPDATE_COMMAND,
+  description:
+    `${PROJECT_UPDATE_SENTENCE} An issue that exists keeps its mode. ` +
+    "Only the operator may change it.",
+  arguments: (schema) => ({
+    project: schema.string().describe("Project key, such as CORE."),
+    default_mode: schema.enum(["a1", "a2"]).describe("The workflow mode of new issues."),
+  }),
+  example: { project: "CORE", default_mode: "a2" },
+  strict: true,
+};
+
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   { name: PROXY_COMMAND, sentence: PROXY_SENTENCE, help: proxyHelp },
   { name: LOGIN_COMMAND, sentence: LOGIN_SENTENCE, help: loginHelp },
@@ -46,7 +63,18 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     sentence: ENVOY_CREDENTIAL_SENTENCE,
     help: envoyCredentialHelp,
   },
+  {
+    name: "project-update",
+    sentence: PROJECT_UPDATE_SENTENCE,
+    help: () => commandHelp(PROJECT_UPDATE_COMMAND),
+  },
 ];
+
+export const BODY_FILE_TOOLS: Readonly<Record<string, true>> = {
+  dispatch_work_decide: true,
+  dispatch_work_delivery_set: true,
+};
+const BODY_FILE_FIELD = "file";
 
 const PREFIXED_FLAGS = [
   {
@@ -131,6 +159,10 @@ const LOCAL_PICTURES_FIELD = "images";
 export const MULTI_WORD_COMMANDS: Readonly<Record<string, string>> = {
   dispatch_issue_blocker_add: "issue blocker add",
   dispatch_issue_blocker_remove: "issue blocker remove",
+  dispatch_work_read: "work read",
+  dispatch_work_decide: "work decide",
+  dispatch_work_delivery_set: "work delivery-set",
+  dispatch_work_close: "work close",
 };
 
 export function commandName(tool: string): string {
@@ -181,7 +213,7 @@ export function commandAt(argv: readonly (string | undefined)[]): CommandAt | un
   }
   const [first] = argv;
   if (first === undefined || first.includes(" ")) return undefined;
-  const tool = toolForCommand(first);
+  const tool = first === "project-update" ? PROJECT_UPDATE_COMMAND : toolForCommand(first);
   return tool === undefined ? undefined : { tool, command: first, words: 1 };
 }
 
@@ -206,12 +238,16 @@ export function fieldFlag(tool: string, field: string): string {
 
 const surfaces = new Map<string, CommandSurface>();
 
+export function commandSpec(tool: string): DispatchToolSpec | undefined {
+  return tool === PROJECT_UPDATE_COMMAND
+    ? projectUpdateSpec
+    : dispatchToolSpecs.find((candidate) => candidate.name === tool);
+}
+
 function surfaceFor(tool: string): CommandSurface {
   const cached = surfaces.get(tool);
   if (cached !== undefined) return cached;
-  const spec: DispatchToolSpec | undefined = dispatchToolSpecs.find(
-    (candidate) => candidate.name === tool
-  );
+  const spec = commandSpec(tool);
   if (spec === undefined) throw new Error(`Unknown Dispatch tool: ${tool}`);
   const fields = fieldKinds(spec);
   const positional = POSITIONAL_SURFACES[tool];
@@ -658,13 +694,21 @@ export function parseCommand(
       index++;
     }
     const isLocalFile = tool === LOCAL_FILE_FIELD.tool && field === LOCAL_FILE_FIELD.field;
+    const readsBody = Object.hasOwn(BODY_FILE_TOOLS, tool) && field === BODY_FILE_FIELD;
     switch (action) {
       case "set": {
         const claimed = claim(field, flag, false);
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
         if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
-        if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
+        if (claimed && readsBody && STDIN_PATHS.has(value)) takesStdin(`${flag} ${value}`);
+        if (
+          info.kind === "string" &&
+          value === STDIN &&
+          !isLocalFile &&
+          !readsBody &&
+          !bareDashes.has(flag)
+        ) {
           bareDashes.add(flag);
           problems.push(
             surface.positional?.literalFlags.includes(field)
@@ -736,6 +780,7 @@ export function parseCommand(
     }
   }
   if (help) return { kind: "help", tool };
+  if (tool === PROJECT_UPDATE_COMMAND) problems.push(...projectUpdateProblems(args));
   if (problems.length > 0) {
     return problems.length === bareDashes.size
       ? { kind: "refused", tool, problems, aboutAFlag: false }
@@ -743,6 +788,18 @@ export function parseCommand(
   }
   if (unstorable !== undefined) return { kind: "unstorable", tool, ...unstorable };
   return { kind: "call", tool, args, dryRun };
+}
+
+function projectUpdateProblems(args: Readonly<Record<string, unknown>>): string[] {
+  const problems: string[] = [];
+  const project = args["project"];
+  if (typeof project !== "string" || !PROJECT_KEY_PATTERN.test(project)) {
+    problems.push(`--project must name a project key: ${PROJECT_KEY_RULE}`);
+  }
+  if (args["default_mode"] !== "a1" && args["default_mode"] !== "a2") {
+    problems.push("--default-mode must be a1 or a2");
+  }
+  return problems;
 }
 
 function appendedItem(
@@ -875,5 +932,8 @@ export function commandHelp(tool: string): string {
 }
 
 export function commandsHelp(hostless: readonly string[]): string {
-  return renderCommandsHelp(COMMANDS_OUTSIDE_THE_SPECS, commandName, hostless);
+  return renderCommandsHelp(COMMANDS_OUTSIDE_THE_SPECS, commandName, [
+    ...hostless,
+    PROJECT_UPDATE_COMMAND,
+  ]);
 }

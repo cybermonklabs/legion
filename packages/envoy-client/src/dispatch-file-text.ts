@@ -87,6 +87,6 @@ export function readFileText(
   return utf8Text(path === "-" ? readStdin() : readFileSync(path));
 }
 
-export function fileTextBytes(text: string): Uint8Array {
+export function fileTextBytes(text: string): Uint8Array<ArrayBuffer> {
   return encoder.encode(text);
 }

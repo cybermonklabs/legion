@@ -16,7 +16,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
-import { commandName } from "../dispatch-command";
+import { COMMANDS_OUTSIDE_THE_SPECS, commandName } from "../dispatch-command";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
@@ -59,7 +59,10 @@ const DEAD = {
 
 const BROKER_REFUSAL = "no entry lists the account this token names";
 
-const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
+const COMMANDS = new Set([
+  ...dispatchToolSpecs.map((spec) => commandName(spec.name)),
+  ...COMMANDS_OUTSIDE_THE_SPECS.map((command) => command.name),
+]);
 
 const COMMENTS = "/api/v1/issues/DSP-1/comments";
 const BLOB_PATH = "/api/v1/artifacts/a-1/versions/1";
@@ -425,9 +428,14 @@ function refusalOf(answer: Answer): { readonly code: string; readonly error: str
 }
 
 function namedCommands(text: string): string[] {
-  return [...text.matchAll(/\bdispatch ([a-z][a-z-]*)/g)]
-    .map((match) => match[1] ?? "")
-    .filter((word) => COMMANDS.has(word));
+  return [...text.matchAll(/\bdispatch ([a-z][a-z-]*(?: [a-z][a-z-]*)*)/g)].flatMap((match) => {
+    const words = (match[1] ?? "").split(" ");
+    for (let count = words.length; count > 0; count--) {
+      const name = words.slice(0, count).join(" ");
+      if (COMMANDS.has(name)) return [name];
+    }
+    return [];
+  });
 }
 
 function jwtPart(compact: string, index: number): Record<string, unknown> {
@@ -2250,6 +2258,10 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   artifact: "artifact",
   projectArtifact: "artifact",
   deleteArtifact: "artifact-delete",
+  decideWork: "work decide",
+  setDeliverySet: "work delivery-set",
+  setProjectDefaultMode: "project-update",
+  writeWorkReport: "handoff-write",
   restoreArtifact: "artifact-restore",
   markdownRoundTrip: "artifact",
   fileRoundTrip: "artifact",

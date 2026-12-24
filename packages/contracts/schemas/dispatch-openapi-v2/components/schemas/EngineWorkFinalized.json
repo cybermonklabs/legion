@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_ref": {
+      "type": "string"
+    },
+    "finalized_at": {
+      "type": "string"
+    },
+    "in_delivery_set": {
+      "type": "boolean"
+    },
+    "merged_commit": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "obligation_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "protected_base": {
+      "type": "boolean"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "outcome",
+    "merged_commit",
+    "base_ref",
+    "protected_base",
+    "in_delivery_set",
+    "obligation_id",
+    "finalized_at"
+  ],
+  "type": "object"
+}

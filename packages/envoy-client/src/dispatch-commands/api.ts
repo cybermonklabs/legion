@@ -82,6 +82,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v1/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/handoffs/{phase}", commands: ["handoff-write"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/lenses", commands: ["lens"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
@@ -119,6 +120,17 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
   },
+  {
+    method: "POST",
+    pattern: "/api/v2/issues/{key}/work-record/decisions",
+    commands: ["work decide", "work close"],
+  },
+  {
+    method: "PUT",
+    pattern: "/api/v2/issues/{key}/work-record/delivery-set",
+    commands: ["work delivery-set"],
+  },
+  { method: "PATCH", pattern: "/api/v2/projects/{key}", commands: ["project-update"] },
 ];
 
 const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(

@@ -772,6 +772,122 @@ function ledger(sessionId: string): { tool: string; error?: string }[] {
 
 const omp = { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "ses-1" };
 
+describe("dispatch work requests", () => {
+  const work = "/api/v2/issues/CORE-1/work-record";
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const requestId = "6f1d3c1e-58a4-4a39-9c55-2a4f8d0e7b11";
+
+  function engine(reason: string | null) {
+    const sent: { method: string; path: string; key: string | null; body: string }[] = [];
+    const fetchImpl = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const body = await request.text();
+      const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
+      sent.push({ method: request.method, path: new URL(request.url).pathname, key, body });
+      return Response.json({
+        request_id: key,
+        request_kind: request.method === "PUT" ? "delivery_set" : "work_decision",
+        answer: reason === null ? "committed" : "refused",
+        reason,
+        current_revision: 8,
+        record_revision: 5,
+        result: reason === null ? { decision_id: key, actions: [] } : null,
+      });
+    }) as typeof fetch;
+    return { sent, fetchImpl };
+  }
+
+  test("decide sends the file's JSON unchanged under a new request id and prints the answer", async () => {
+    const text =
+      '{"run_epoch": 1,\n "mode_epoch": 1, "expected_record_revision": 4, "obligation_ids": [], "actions": []}\n';
+    writeFileSync(join(stateDir, "decision.json"), text);
+    const { sent, fetchImpl } = engine(null);
+    const result = await run(
+      ["work", "decide", "--issue", "CORE-1", "--file", "decision.json"],
+      omp,
+      "",
+      { fetchImpl }
+    );
+    expect(result.code, result.stdout).toBe(0);
+    expect(sent).toEqual([
+      { method: "POST", path: `${work}/decisions`, key: expect.stringMatching(uuid), body: text },
+    ]);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      request_id: sent[0]?.key,
+      answer: "committed",
+    });
+  });
+
+  test("a refused delivery set read from stdin exits 1 and names the reason", async () => {
+    const text =
+      '{"run_epoch":1,"mode_epoch":1,"expected_record_revision":3,"verification_version":2,"delivers":"no_repository_change","pull_requests":[]}';
+    const { sent, fetchImpl } = engine("record_revision_stale");
+    const result = await run(
+      ["work", "delivery-set", "--issue", "CORE-1", "--file", "-", "--request-id", requestId],
+      omp,
+      text,
+      { fetchImpl }
+    );
+    expect(result.code, result.stdout).toBe(1);
+    expect(sent).toEqual([
+      { method: "PUT", path: `${work}/delivery-set`, key: requestId, body: text },
+    ]);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      request_id: requestId,
+      answer: "refused",
+      reason: "record_revision_stale",
+    });
+  });
+});
+
+describe("operator project-update", () => {
+  const args = ["project-update", "--project", "CORE", "--default-mode", "a2"];
+
+  test("patches only the default mode and reports the stored value", async () => {
+    const writes: { method: string; path: string; body: unknown }[] = [];
+    const fetchImpl = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      writes.push({
+        method: request.method,
+        path: new URL(request.url).pathname,
+        body: await request.json(),
+      });
+      return Response.json({
+        key: "CORE",
+        name: "Core",
+        open_asks: 0,
+        proven_sessions: true,
+        created_at: "2026-12-20T12:00:00Z",
+        default_mode: "a2",
+      });
+    }) as typeof fetch;
+    const result = await run(args, omp, "", { fetchImpl });
+    expect(result.code, result.stdout).toBe(0);
+    expect(writes).toEqual([
+      { method: "PATCH", path: "/api/v2/projects/CORE", body: { default_mode: "a2" } },
+    ]);
+    expect(result.stdout).toContain("Project CORE (Core): new issues use a2.");
+  });
+
+  test("refuses a mode that is neither a1 nor a2 without contacting Dispatch", async () => {
+    const fetchImpl = Object.assign(
+      async () => {
+        throw new Error("a refused command must not contact Dispatch");
+      },
+      { preconnect: fetch.preconnect }
+    ) satisfies typeof fetch;
+    const result = await run(
+      ["project-update", "--project", "CORE", "--default-mode", "a3"],
+      omp,
+      "",
+      { fetchImpl }
+    );
+    expect(result.code).toBe(2);
+    expect(result.stdout).toStartWith("dispatch project-update was not called:");
+    expect(result.stdout).toContain("--default-mode");
+  });
+});
+
 async function refusedAlike(
   argv: readonly string[],
   stdin: Uint8Array,

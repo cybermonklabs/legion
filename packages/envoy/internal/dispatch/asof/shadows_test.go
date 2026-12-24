@@ -20,6 +20,7 @@ var shadowedTables = []string{
 	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
+	"issue_engine_state", "project_engine_state",
 	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 }
 
@@ -174,6 +175,8 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	ctx := context.Background()
 	made := when(t, "2026-11-10T08:00:00Z")
 	w.project("ASOF", "carol", made.Add(-time.Hour))
+	w.exec(`insert into project_engine_state (project_key, default_mode) values ('ASOF', 'a2')`)
+	w.event(projectOwned("ASOF"), "project.updated", alice, map[string]any{"default_mode": "a2"}, made)
 
 	blocker := newIssue("ASOF-2", "ASOF", 2, "The blocker", made)
 	w.insertIssue(blocker)
@@ -181,11 +184,13 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 
 	reason := "a spike"
 	issue := newIssue("ASOF-1", "ASOF", 1, "Every table", made)
+	issue.Mode = "a2"
 	issue.BlockedBy = []string{blocker.Key}
 	issue.ExternalLinks = []model.ExternalLink{{URL: "https://example.com/asof/1", Kind: "url"}}
 	issue.Components = model.IssueComponents{Mode: "none", IDs: []string{}, Unknown: []string{}, Reason: &reason}
 	issue.Claim = &model.IssueClaim{Actor: sessionActor("s-1"), At: made.Add(time.Minute)}
 	w.insertIssue(issue)
+	w.exec(`insert into issue_engine_state (issue_key, mode) values ($1, 'a2')`, issue.Key)
 	w.exec(`insert into issue_links (issue_key, kind, target_key, created_at) values ('ASOF-1', 'blocked_by', 'ASOF-2', $1)`, made)
 	w.exec(`insert into issue_external_links (issue_key, url, kind) values ('ASOF-1', 'https://example.com/asof/1', 'url')`)
 	w.exec(`insert into issue_components (issue_key, mode, reason, created_at, updated_at) values ('ASOF-1', 'none', $1, $2, $2)`, reason, made)
@@ -877,6 +882,51 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 				t.Errorf("default_repo = %v at the cut, want %v (%s)", deref(got), deref(row.want), row.why)
 			}
 		})
+	}
+}
+
+func TestEngineStateAtCutUsesRecordedModeAndEpochs(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T08:00:00Z")
+	modeSet := made.Add(time.Hour)
+	modeReset := modeSet.Add(time.Hour)
+	w.project("MODES", "carol", made)
+	issue := newIssue("MODES-1", "MODES", 1, "State at a cut", made)
+	w.insertIssue(issue)
+	w.event(issueOwned(issue.Key), "issue.created", alice, map[string]any{"title": issue.Title}, made)
+	w.event(projectOwned("MODES"), "project.updated", alice, map[string]any{"default_mode": "a2"}, modeSet)
+	w.event(projectOwned("MODES"), "project.updated", alice, map[string]any{"name": "Renamed"}, modeSet.Add(time.Minute))
+	issue.RunEpoch, issue.Mode, issue.ModeEpoch = 2, "a2", 3
+	w.issueEvent("issue.updated", issue, modeSet)
+	w.event(projectOwned("MODES"), "project.updated", alice, map[string]any{"default_mode": "a1"}, modeReset)
+	w.exec(`insert into project_engine_state (project_key, default_mode) values ('MODES', 'a1')`)
+	issue.RunEpoch, issue.ModeEpoch = 4, 5
+	w.issueEvent("issue.updated", issue, modeReset)
+	w.exec(`insert into issue_engine_state (issue_key, run_epoch, mode, mode_epoch) values ($1, 4, 'a2', 5)`, issue.Key)
+
+	for _, tc := range []struct {
+		cut            time.Time
+		project, issue string
+		run, modeEpoch int64
+	}{
+		{modeSet.Add(-time.Microsecond), "a1", "a1", 1, 1},
+		{modeSet, "a2", "a2", 2, 3},
+		{modeReset.Add(-time.Microsecond), "a2", "a2", 2, 3},
+		{modeReset, "a1", "a2", 4, 5},
+	} {
+		ctx := asof.WithCut(t.Context(), asof.CutAt(tc.cut))
+		var projectMode, issueMode string
+		var runEpoch, modeEpoch int64
+		err := w.database.Pool.QueryRow(ctx, `select coalesce(ps.default_mode, 'a1'), coalesce(s.mode, 'a1'),
+			coalesce(s.run_epoch, 1), coalesce(s.mode_epoch, 1)
+			from issues i join projects p on p.key=i.project_key
+			left join project_engine_state ps on ps.project_key=p.key
+			left join issue_engine_state s on s.issue_key=i.key where i.key=$1`, issue.Key).
+			Scan(&projectMode, &issueMode, &runEpoch, &modeEpoch)
+		if err != nil || projectMode != tc.project || issueMode != tc.issue || runEpoch != tc.run || modeEpoch != tc.modeEpoch {
+			t.Errorf("cut %s: got project mode %s, issue mode %s, epochs %d/%d (%v); want %s, %s, %d/%d",
+				tc.cut, projectMode, issueMode, runEpoch, modeEpoch, err, tc.project, tc.issue, tc.run, tc.modeEpoch)
+		}
 	}
 }
 

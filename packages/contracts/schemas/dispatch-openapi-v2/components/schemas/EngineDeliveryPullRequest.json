@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number",
+    "task_id"
+  ],
+  "type": "object"
+}

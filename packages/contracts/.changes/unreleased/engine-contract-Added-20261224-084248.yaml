@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The A2 engine contract: JSON Schemas of the engine event payloads, the work decision, delivery
+  set and protected-bases requests with their stored answer, the A2 report fields of a handoff, the
+  A2 attempt fields of a role holder, the work record and the runtime handle
+  (`schemas/engine-*.schema.json`), generated into the Go package `engineevent` and the
+  `EngineEvent` TypeScript union. Issues carry `run_epoch`, `mode` and `mode_epoch`, and a project
+  carries `default_mode`.
+time: 2026-12-24T08:42:48Z
+custom:
+  Issue: INFRA-3570

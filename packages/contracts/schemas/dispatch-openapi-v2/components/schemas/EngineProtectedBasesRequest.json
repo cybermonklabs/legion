@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "base_refs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "type": "object"
+}

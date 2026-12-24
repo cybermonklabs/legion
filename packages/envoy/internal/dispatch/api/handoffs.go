@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,6 +37,7 @@ type createHandoffInput struct {
 	Actor       *model.Actor `json:"actor"`
 	Body        *string      `json:"body" required:"true"`
 	StepSession *string      `json:"step_session"`
+	report      *engineevent.EngineReportFields
 }
 
 func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +89,7 @@ func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, acto
 		writeError(w, r, apicode.HandoffInput, "body is not one JSON object: a handoff body is a JSON object")
 		return
 	}
-	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor, stepSession)
+	handoff, err := s.recordHandoff(r.Context(), r.PathValue("key"), phase, text, actor, stepSession, input.report)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -113,7 +115,7 @@ func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplie
 	return supplied, nil
 }
 
-func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
+func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string, report *engineevent.EngineReportFields) (model.HandoffSummary, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
 		return model.HandoffSummary{}, err
@@ -126,24 +128,40 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err := s.requireOpenOwner(ctx, tx, issueOwner(issueKey)); err != nil {
 		return model.HandoffSummary{}, err
 	}
+	var requestID, attempt, outcome *string
+	var evidence *engineevent.EngineReportEvidence
+	if report != nil {
+		requestID, attempt, outcome, evidence = &report.SessionRequestID, &report.Attempt, &report.Outcome, &report.Evidence
+	}
 	handoff, err := scanHandoff(tx.QueryRow(ctx, `
-		insert into handoffs (issue_key, phase, version, body, author, step_session)
-		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text
+		insert into handoffs (issue_key, phase, version, body, author, step_session, session_request_id, attempt, outcome, evidence)
+		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text, $6::uuid, $7::text, $8::text, $9::jsonb
 		from handoffs where issue_key = $1::text and phase = $2::text
-		returning `+handoffColumns, issueKey, phase, body, author, stepSession))
+		returning `+handoffColumns, issueKey, phase, body, author, stepSession, requestID, attempt, outcome, evidence))
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(issueKey).event("handoff.recorded", actor, model.HandoffRecordedEventPayload{
 		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version, WaitsFor: model.HandoffWaitsFor(body),
+		SessionRequestID: requestID, Attempt: attempt, Outcome: outcome,
 	}))
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
+	published := []model.Event{event}
+	if report != nil {
+		handoff.SessionRequestID, handoff.Attempt, handoff.Outcome = requestID, attempt, outcome
+		credit, obligation, credited, err := s.creditReport(ctx, tx, issueKey, handoff.ID, actor.ID, *report)
+		if err != nil {
+			return model.HandoffSummary{}, err
+		}
+		handoff.Credit, handoff.ObligationID = &credit, obligation
+		published = append(published, credited...)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.HandoffSummary{}, err
 	}
-	s.publish(ctx, event)
+	s.publish(ctx, published...)
 	return handoff, nil
 }
 

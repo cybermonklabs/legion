@@ -370,6 +370,10 @@ export async function readCommand(
     };
   }
   const issueKey = issue();
+  if (optionalBoolean(args, "json") === true) {
+    const record = await client.getIssue(issueKey, cut);
+    return { text: JSON.stringify(record, null, 2), details: { issue: record.key } };
+  }
   const readEvents: IssueReadOptions = {
     events: optionalBoolean(args, "all_events") === true ? "all" : optionalNumber(args, "events"),
   };
