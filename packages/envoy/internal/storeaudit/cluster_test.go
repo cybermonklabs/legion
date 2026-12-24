@@ -390,8 +390,10 @@ func (c *cluster) outputMarks() []int {
 
 // listening is the admin's subscriptions of a run: the account's audit events and its stream
 // requests, each message as it came, the messages of Dispatch's outbox subjects, each with the time
-// it came, and the sentinels of the run's drain (cluster.drained).
+// it came, and the sentinels of the run's drain (cluster.drained). since is when the subscriptions
+// began, after the run's fill and its makers had ended.
 type listening struct {
+	since    time.Time
 	conn     *nats.Conn
 	events   *capture
 	requests *capture
@@ -505,7 +507,7 @@ func (o *outboxCapture) all() []watchedEvent {
 func (c *cluster) listen(t *testing.T, acc *runAccount) *listening {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
-	l := &listening{conn: conn, events: &capture{messages: make(chan *nats.Msg, 1<<16)}, requests: &capture{messages: make(chan *nats.Msg, 1<<16)},
+	l := &listening{since: time.Now(), conn: conn, events: &capture{messages: make(chan *nats.Msg, 1<<16)}, requests: &capture{messages: make(chan *nats.Msg, 1<<16)},
 		outbox: &outboxCapture{}, drains: make(chan *nats.Msg, len(c.Members))}
 	drains := drainSubject(acc) + ".*"
 	for subject, into := range map[string]chan *nats.Msg{"$JS.EVENT.ADVISORY.API": l.events.messages, "$JS.API.STREAM.>": l.requests.messages, drains: l.drains} {

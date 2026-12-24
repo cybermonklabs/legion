@@ -12,11 +12,11 @@ import (
 )
 
 // reconnect drives the reconnect event: it drops each connection of l's process, as a broken link
-// drops it (cluster.kick), and fails t unless each comes back within kickSettle, as one line of
-// the process's output for each shows. In the storeaudit pass the kick waits behind the recorder's
-// gate until every candidate has ended (gatedKick), so that it cuts off no store request. The
-// watches the process makes again on the new connections fall in the start's window, which follows
-// its events. It answers what it did, for the report.
+// drops it (cluster.kick), and fails t unless it dropped at least one and each comes back within
+// kickSettle, as one line of the process's output for each shows. In the storeaudit pass the kick
+// waits behind the recorder's gate until every candidate has ended (gatedKick), so that it cuts off
+// no store request. The watches the process makes again on the new connections fall in the start's
+// window, which follows its events. It answers what it did, for the report.
 func (c *cluster) reconnect(t *testing.T, acc *runAccount, r run, l *launch, s *started, recordPath string) string {
 	t.Helper()
 	var n int
@@ -37,7 +37,10 @@ func (c *cluster) reconnect(t *testing.T, acc *runAccount, r run, l *launch, s *
 	} else {
 		kick()
 	}
-	if !reconnected {
+	switch {
+	case n == 0:
+		t.Errorf("%s %s on %s: the kick dropped no connection of the process, so the reconnect event was not driven", r.process.Name, r.build, acc.name)
+	case !reconnected:
 		t.Errorf("%s %s on %s: the kick dropped %d connections, and the output logged no reconnect of each within %s", r.process.Name, r.build, acc.name, n, kickSettle)
 	}
 	return fmt.Sprintf("%d connections dropped%s; each reconnected within %s: %t", n, gated, kickSettle, reconnected)

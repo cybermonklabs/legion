@@ -237,6 +237,10 @@ type candidate struct {
 	goroutine  uint64
 	subject    string
 	scope      *scope
+	// sent and wait are the moment RequestSent fired and the handle's wait, which with the
+	// scope's context give the call's end (scope.ended).
+	sent time.Time
+	wait time.Duration
 	// published: the request is in nats.go's write buffer, so a later fence's PONG can answer it.
 	published bool
 	terminal  bool
@@ -339,7 +343,7 @@ func openRequest(c *connection, s *scope, subject string, wait time.Duration) *c
 		source := c.source()
 		verb, store := streamSubject(subject)
 		r = &candidate{id: nextCandidate.Add(1), path: path, connection: c, socket: source.Socket, localAddr: source.LocalAddr,
-			remoteAddr: source.RemoteAddr, goroutine: id, subject: subject, scope: s}
+			remoteAddr: source.RemoteAddr, goroutine: id, subject: subject, scope: s, sent: sent, wait: wait}
 		requests.Lock()
 		defer requests.Unlock()
 		requests.open[r.id] = r
@@ -513,14 +517,37 @@ func Denied(conn *nats.Conn) {
 
 // Closing fences, on conn's newest socket, each request of conn that nats.go has sent and that
 // still waits for its reply, and returns once the fence ends: a close or an exit that then cuts the
-// wait off leaves the request confirmed by the PONG. A request it cannot prove sent stays open, and
-// the close drops it.
+// wait off leaves the request confirmed by the PONG. A call whose context ended or whose deadline
+// passed before the close, as a stop cancels its process's calls, has left nats.go's wait without
+// having returned yet, so the fence first waits, up to its own timeout, for each such call to
+// return (awaitEndedCalls). A request it cannot prove sent stays open, and the close drops it.
 func Closing(conn *nats.Conn) {
 	if conn == nil || os.Getenv(sitesVariable) == "" {
 		return
 	}
 	c := connectionFor(conn)
+	awaitEndedCalls(c, c.transport.Timeout)
 	fence(c, c.source().Socket, true)
+}
+
+// awaitEndedCalls waits up to bound until no open candidate of c is unreturned whose call has
+// ended (scope.ended).
+func awaitEndedCalls(c *connection, bound time.Duration) {
+	end := time.Now().Add(bound)
+	for time.Now().Before(end) && endedUnreturned(c) {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func endedUnreturned(c *connection) bool {
+	requests.Lock()
+	defer requests.Unlock()
+	for _, r := range requests.open {
+		if r.connection == c && !r.published && r.scope.ended(r.sent, r.wait) {
+			return true
+		}
+	}
+	return false
 }
 
 func eligibleCandidates(c *connection, socket any, parked map[uint64]bool) []*candidate {

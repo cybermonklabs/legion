@@ -540,14 +540,18 @@ func (c *cluster) readAccount(t *testing.T, res *result, acc *runAccount, id ide
 // as the admin's subscriptions took them, and the members' permissions violation lines of its
 // account since marks. Each records the store requests it shows and each write, and names a
 // $JS.API.STREAM. subject it cannot read. Each leaves out the target's own requests: an audit event
-// or a violation line by the admin's user, and a request whose reply has targetInbox. None credits a
-// record: the client-ingress trace (streamIngress) gives the requests the records answer for.
+// or a violation line by the admin's user, and a request whose reply has targetInbox. It leaves out
+// an audit event the server stamped before l began, which answered a maker of the run's fill: a
+// server sends its audit events through a queue that a loaded host can hold for seconds. None
+// credits a record: the client-ingress trace (streamIngress) gives the requests the records answer
+// for.
 func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []int, acc *runAccount) {
 	t.Helper()
 	for _, msg := range l.events.all() {
 		var event struct {
-			Subject string `json:"subject"`
-			Server  string `json:"server"`
+			Time    time.Time `json:"timestamp"`
+			Subject string    `json:"subject"`
+			Server  string    `json:"server"`
 			Client  struct {
 				Name    string `json:"name"`
 				User    string `json:"user"`
@@ -558,7 +562,7 @@ func (c *cluster) readWrites(t *testing.T, res *result, l *listening, marks []in
 			t.Errorf("read an audit event: %v: %s", err, msg.Data)
 			continue
 		}
-		if event.Client.User == acc.public {
+		if event.Client.User == acc.public || event.Time.Before(l.since) {
 			continue
 		}
 		if request, ok := res.observeSubject(event.Subject, sourceAuditEvents); ok {

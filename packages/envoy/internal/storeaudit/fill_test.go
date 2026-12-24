@@ -194,8 +194,9 @@ const applyWidth = 4
 // apply runs the table's Apply of the rows named (all of topology.Declared() where none is named)
 // on acc as its admin, applyWidth rows at a time: Apply reads and makes each row's stream and its
 // consumers alone, so its changes are those of the rows' Applies in the table's order. A row whose
-// request went unanswered, which may have been applied, is read and applied again: a lost answer is
-// no refusal, and the first hub judges the configurations Apply leaves (fillFirst), not its changes.
+// request went unanswered, which may have been applied, or that the hub answered as momentarily
+// unavailable (reconcile.IsMomentary), is read and applied again after namesPoll: neither is a
+// refusal, and the first hub judges the configurations Apply leaves (fillFirst), not its changes.
 func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconcile.Change, error) {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
@@ -219,9 +220,10 @@ func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconc
 			for {
 				made, err := reconcile.Apply(ctx, conn, []topology.Store{store})
 				changes[i], errs[i] = append(changes[i], made...), err
-				if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+				if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) && !reconcile.IsMomentary(err) {
 					return
 				}
+				testwait.Pause(namesPoll)
 			}
 		})
 	}

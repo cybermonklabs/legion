@@ -22,20 +22,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// socketDialer keeps the newest socket it dialed, as internal/bus's severable dialer does.
+// socketDialer keeps the newest socket it dialed, as internal/bus's severable dialer does, and can
+// hold what each of its sockets reads (pauseReads) until resumeReads.
 type socketDialer struct {
 	mu     sync.Mutex
 	newest net.Conn
+	paused chan struct{}
 }
 
 func (d *socketDialer) Dial(network, address string) (net.Conn, error) {
 	conn, err := net.DialTimeout(network, address, time.Second)
-	if err == nil {
-		d.mu.Lock()
-		d.newest = conn
-		d.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
-	return conn, err
+	held := &pausableConn{Conn: conn, dialer: d}
+	d.mu.Lock()
+	d.newest = held
+	d.mu.Unlock()
+	return held, nil
 }
 
 func (d *socketDialer) source() Source {
@@ -51,6 +55,37 @@ func (d *socketDialer) kick() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_ = d.newest.Close()
+}
+
+func (d *socketDialer) pauseReads() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.paused = make(chan struct{})
+}
+
+func (d *socketDialer) resumeReads() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	close(d.paused)
+	d.paused = nil
+}
+
+// pausableConn hands nats.go what it read only once its dialer holds no pause, so a read already
+// waiting when the pause begins holds its bytes too.
+type pausableConn struct {
+	net.Conn
+	dialer *socketDialer
+}
+
+func (c *pausableConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.dialer.mu.Lock()
+	paused := c.dialer.paused
+	c.dialer.mu.Unlock()
+	if paused != nil {
+		<-paused
+	}
+	return n, err
 }
 
 func recorderFile(t *testing.T) string {
@@ -675,6 +710,107 @@ func TestALegacyCallHeldAtTheGatePastItsWaitConfirmsNothing(t *testing.T) {
 	}
 }
 
+// TestATypedCallHeldAtTheGatePastItsTimeoutConfirmsNothing: a typed call whose context has no
+// deadline takes its handle's DefaultTimeout, here 1 ms, when it begins. The gate holds its request
+// for at least one of its 10 ms polls, so jetstream returns the deadline's error without sending:
+// the call's candidate must end dropped, not fenced and confirmed by the next PONG, and must not
+// stand for the same request sent after it, which alone is confirmed. It fails where the recorder
+// leaves a typed call's timeout out of its deadline.
+func TestATypedCallHeldAtTheGatePastItsTimeoutConfirmsNothing(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	plain, err := admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plain.AddStream(&nats.StreamConfig{Name: "S", Subjects: []string{"s.>"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := tracedConnection(t, uri)
+	typed := func(opts ...jetstream.JetStreamOpt) jetstream.JetStream {
+		inner, err := jetstream.New(conn, append(opts, TypedTrace(conn, opts)...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return JetStreamNew(inner)
+	}
+	short := typed(jetstream.WithDefaultTimeout(time.Millisecond))
+	if err := os.WriteFile(path+".gate", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan error, 1)
+	go func() {
+		_, err := short.Stream(context.WithoutCancel(testwait.Context(t)), "S")
+		held <- err
+	}()
+	awaitHeld(t, path)
+	if err := os.Remove(path + ".gate"); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the held call to return", held); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the call held past its timeout returned %v, want its deadline's error", err)
+	}
+	if _, err := typed().Stream(testwait.Context(t), "S"); err != nil {
+		t.Fatal(err)
+	}
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 2 || !candidates[0].Gated || ends[candidates[0].ID] != "dropped" || candidates[1].Gated || ends[candidates[1].ID] != "confirmed" {
+		t.Fatalf("candidates %+v ending %v, want the held call's dropped and the next call's alone confirmed", candidates, ends)
+	}
+}
+
+// TestAnAnsweredRequestStaysOpenWhileItsConnectionDrains: a drain refuses new requests once it
+// turns to its publishes, but a request whose answer came before the drain is still its call's to
+// take. The PONG of the drain's flush is held, so the connection stays draining while the recorder
+// takes the turn and the call then takes its answer, and the request ends confirmed. It fails where
+// the drain's turn to its publishes drops the connection's open requests.
+func TestAnAnsweredRequestStaysOpenWhileItsConnectionDrains(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	responder := testnats.Connect(t, uri)
+	if _, err := responder.Subscribe("$JS.API.STREAM.INFO.S", func(m *nats.Msg) { _ = m.Respond([]byte("{}")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	conn, dialer := tracedConnection(t, uri)
+	answers := make(chan *nats.Msg, 1)
+	inbox := nats.NewInbox()
+	sub, err := conn.ChanSubscribe(inbox, answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := Raw(testwait.Context(t), conn, "$JS.API.STREAM.INFO.S")
+	if err := conn.PublishRequest("$JS.API.STREAM.INFO.S", inbox, nil); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the request's answer", answers)
+	if err := sub.Unsubscribe(); err != nil {
+		t.Fatal(err)
+	}
+	dialer.pauseReads()
+	if err := conn.Drain(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the recorder to take the drain's turn to its publishes", func() (bool, bool) {
+		refusing := connectionFor(conn).refusing.Load()
+		return refusing, refusing
+	})
+	testwait.Holds(200*time.Millisecond, 10*time.Millisecond, func() bool {
+		_, ends := resolved(t, path)
+		return ends[answered.candidate.id] != ""
+	})
+	answered.Answered()
+	dialer.resumeReads()
+	testwait.Until(t, "the drained connection to close", func() (bool, bool) { return conn.IsClosed(), conn.IsClosed() })
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 1 || ends[candidates[0].ID] != "confirmed" {
+		t.Fatalf("candidates %+v ending %v, want the answered STREAM.INFO confirmed", candidates, ends)
+	}
+}
+
 // TestAClosingFenceConfirmsTheRequestTheCloseCutsOff: the server refuses a traced STREAM.NAMES and
 // answers nothing, so the call waits parked after its publish when the connection closes, as a
 // process's own wait does when it stops or exits. Closing fences it on its socket before the
@@ -706,6 +842,42 @@ func TestAClosingFenceConfirmsTheRequestTheCloseCutsOff(t *testing.T) {
 	if len(candidates) != 2 || candidates[0].Subject != "$JS.API.STREAM.NAMES" || ends[candidates[0].ID] != "confirmed" ||
 		candidates[1].ID != unsent.candidate.id || ends[candidates[1].ID] != "dropped" {
 		t.Fatalf("candidates %+v ending %v, want the parked STREAM.NAMES confirmed and the unsent STREAM.INFO dropped", candidates, ends)
+	}
+}
+
+// TestAClosingFenceWaitsForACallWhoseContextEndedBeforeTheClose: a stop cancels a call's context
+// after its request is on the wire and closes the connection before the call has returned, so the
+// call is neither parked in nats.go's wait nor returned when Closing runs. Closing waits for it to
+// return and then confirms it by its PONG, before the close. It fails where Closing fences at once,
+// so the close drops a request the server received.
+func TestAClosingFenceWaitsForACallWhoseContextEndedBeforeTheClose(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	conn, _ := tracedConnection(t, uri)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	cut := Raw(ctx, conn, "$JS.API.STREAM.INFO.S")
+	if err := conn.PublishRequest("$JS.API.STREAM.INFO.S", conn.NewRespInbox(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	closed := make(chan struct{})
+	go func() {
+		Closing(conn)
+		conn.Close()
+		close(closed)
+	}()
+	testwait.Until(t, "Closing to wait for the call that has not returned", func() (bool, bool) {
+		waiting := strings.Contains(string(allStacks()), "siterecord.Closing(")
+		return waiting, waiting
+	})
+	cut.Returned(ctx.Err())
+	testwait.Receive(t, "the close", closed)
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 1 || ends[candidates[0].ID] != "confirmed" {
+		t.Fatalf("candidates %+v ending %v, want the cut-off STREAM.INFO confirmed", candidates, ends)
 	}
 }
 

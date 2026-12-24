@@ -182,9 +182,6 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		const store = "KV_envoy_sessions"
 		only := map[string]missingMessage{store: missingMessages(t, list, p.Name, settings)[store]}
 		names := func(line string) bool { return namesMissing(line, only) }
-		// One attempt of the driven event as Dispatch writes it on a hub that lacks
-		// KV_envoy_sessions: the read of the role's holder names the store, and the publish then fails
-		// on the relay, which is the failure the outbox stores.
 		const failure = "read role holder session: KV_envoy_sessions: bucket is missing; only `envoy-infra buckets create` creates it, with `--break-glass` until the auth service's cutover, and needs no writer stopped: nats: bucket not found"
 		attemptLines := func(at string, published string) string {
 			return `time=` + at + ` level=ERROR msg="dispatch outbox: a role's holder cannot be read while a store it needs is missing" role=reviewer error="` + failure + `"` + "\n" +
