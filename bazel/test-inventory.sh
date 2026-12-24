@@ -229,7 +229,13 @@ base = check_test_sizes(graph, scratch, check_cases=check_test_cases)
 if any("--junit" in graph.values(name, "args") for name in tests):
     from casecap.bun_timeouts import check as check_bun_timeouts
 
-    check_bun_timeouts(graph, scratch, base)
+    try:
+        check_bun_timeouts(graph, scratch, base)
+    except SystemExit:
+        (scratch / "bun-timeouts-failed").touch()
+else:
+    with open(scratch / "test-case-problems", "a") as case_problems:
+        case_problems.write("Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout\n")
 PY
 
 BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
@@ -348,10 +354,15 @@ if [ -s "$scratch/test-size-problems" ]; then
   done < "$scratch/test-size-problems"
   failed=1
 fi
+while IFS= read -r finding; do
+  echo "::warning::test size ratchet: the change base has this already: $finding"
+done < "$scratch/test-size-inherited"
 if [ -s "$scratch/test-case-problems" ]; then
   while IFS= read -r problem; do
     echo "::error::test case ratchet: $problem"
   done < "$scratch/test-case-problems"
   failed=1
 fi
+[ ! -e "$scratch/bun-timeouts-failed" ] || failed=1
+echo "test inventory: complete"
 exit "$failed"

@@ -39,14 +39,6 @@ func marked(t *testing.T, r recorded) []int {
 	return out
 }
 
-// Across a three-call Anthropic run of a request that sets no cache field every request carries
-// two cache marks, never above four: one on the end of the replayed history, kept on every
-// call, and one on the newest message, moved there from the one before; the last call offers no
-// tool; the model's effort and adaptive, summarized thinking reach every call; the history's
-// signed thinking goes as the caller handed it over, the first call's thinking goes back with
-// its signature in the second, and the tool is given both calls in the order the model asked
-// for them. A request that sets no System prompt is marked the same way: the SDK then puts no
-// system message before a step's own messages, which is what afterHistory counts.
 func TestAnthropicMarksTheCacheMovesTheNewestMarkAndForcesTheReplyOnTheLastCall(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -120,12 +112,6 @@ func anthropicCarriedOn() []Message {
 	return append(anthropicHistory(), Message{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "What does note.txt say?"}}})
 }
 
-// A run whose Input is empty keeps the history's cache mark on every call: the newest message
-// of the first call is the history's own last message, which carries the mark the run put at
-// the history's end, and the moved newest-message mark lands on the turns the run itself adds.
-// A later call takes no mark off a message of the history. A request that sets no System prompt
-// is marked the same way: the SDK then puts no system message before a step's own messages,
-// which is what afterHistory counts.
 func TestAnthropicKeepsTheHistorysMarkWhenTheInputIsEmpty(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -176,9 +162,6 @@ func anthropicCutOffHistory() []Message {
 	}
 }
 
-// A history whose last turn ends in thinking still has its end marked for the cache: Anthropic
-// puts a message's mark on that message's last block alone and drops it on a thinking block, so
-// the mark goes on the last message of the history that can carry one.
 func TestAHistoryEndingInThinkingIsStillMarked(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicText("The note says plum.")))
@@ -287,12 +270,6 @@ func beforeTheMessages(t *testing.T, r recorded) string {
 	return string(prefix)
 }
 
-// A run that sets CacheSystem marks the end of its system prompt, so the tools and the prompt are
-// a cached prefix of their own that a run of any other conversation sends byte for byte: what a
-// caller with one prompt and a different record each time reads back. The mark takes one of the
-// four Anthropic allows, so the history takes one boundary fewer than it would without it: the
-// request carries four marks, the system prompt's, the history's last question and its end, and
-// the newest message's, and not the deepest boundary a run that marks no system prompt reaches.
 func TestAMarkedSystemPromptIsTheSamePrefixOfEveryRun(t *testing.T) {
 	t.Parallel()
 	const answer = "The migration is still left."
@@ -337,11 +314,6 @@ func TestAMarkedSystemPromptIsTheSamePrefixOfEveryRun(t *testing.T) {
 	}
 }
 
-// A second run of a conversation the caller grew by an exchange reads what the run before it
-// wrote: its request carries a breakpoint on the message the first run's history ended at and
-// on the question that run was given, the two positions the first run wrote entries at, so the
-// second reads one back where it marks it and not only where a lookback finds it. Neither
-// request carries more than the four breakpoints Anthropic allows.
 func TestASecondRunMarksTheBoundariesTheRunBeforeItWrote(t *testing.T) {
 	t.Parallel()
 	const answer = "The migration is still left."
@@ -378,10 +350,6 @@ func TestASecondRunMarksTheBoundariesTheRunBeforeItWrote(t *testing.T) {
 	}
 }
 
-// A history whose last tool result holds an image still carries the explicit breakpoint: the
-// openai provider reads a content output's breakpoint from each content value's own options and
-// never from the tool result part's, so the mark goes on the last of the result's content
-// values, which is where the provider reads it.
 func TestABreakpointOnAToolResultHoldingAnImageReachesTheWire(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, openaiStream(openaiUsage{Input: 1000, Cached: 900, Output: 20}, "", openaiMessage("msg_1", "The diagram says plum.")))
@@ -454,10 +422,6 @@ func cacheCall(t *testing.T, kind Kind) recorded {
 	return got[0]
 }
 
-// A request that sets NoCache carries none of the marks this package places: on the kinds
-// Anthropic serves no cache_control, at the history's end or on the newest message, and on
-// openai-responses no explicit prompt cache breakpoint. Each kind is asked for its own
-// protocol's mark, the only one the package would ever put on it.
 func TestOptingOutOfTheCacheSendsNoMark(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic, OpenAIResponses} {
