@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The topology table's fan-out terms take INFRA-8286's results for 2026-12-23 in place of the
+  numbers they owed to it. A partition's nonce keys are 256 × 36 × 8 = 73,728 and its purge
+  markers 7 × 73,728 = 516,096, from 36, the largest session-recipient count of one message; a
+  session copy's stored size comes from κ_f and β_f; and A = 7,939 stands beside the counts that
+  still wait for c and the live sessions, which are now owed to INFRA-7049. No byte limit and no
+  row's resolved state changes: `KV_envoy_fanout` keeps its 64 MiB floor, and `ENVOY_MAILBOXES`'
+  byte limit waits for INFRA-7049, INFRA-8538 and INFRA-8633 in place of INFRA-8286, INFRA-8538
+  and INFRA-8633.
+time: 2026-12-24T17:47:13Z
+custom:
+  Issue: INFRA-7052

@@ -1,8 +1,10 @@
 package topology_test
 
 import (
+	"fmt"
 	"math/big"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -188,46 +190,150 @@ func TestTheFanoutTermsAtEachSearchedPartitionCountAreTheRowsOwn(t *testing.T) {
 	}
 }
 
-// The counts of fan-out's markers carry their sourced bounds beside the counts still owed, and stay
-// owed through those: a partition's purge markers M ≤ 7 commits a second, and the mailbox markers
-// R_ctx, R_rebuild and R_gap's restore part under at most 3 restores in 72 hours, and R_term
-// under T ≤ 2 × 2 × n + 1, with mailboxes, R_reg, R_gap's other parts and n owed. The breaks it
-// catches are a bound left out or unsourced, and a count read as resolved while a part is owed.
-func TestTheFanoutMarkerCountsStateTheirSourcedBoundsAndStayOwed(t *testing.T) {
+const (
+	fanoutBounds = "INFRA-8633's architect, Envoy 2026-12-24: 513d39db; fan-out's code at 1c65ef18, internal/fanout/"
+	pastDay      = "dispatch://INFRA-8633/artifact/pastday-results-2026-12-23-md@v1"
+)
+
+// The count of the mailbox markers carries its sourced bounds beside the counts still owed, and
+// stays owed through those: R_ctx, R_rebuild and R_gap's restore part under at most 3 restores in
+// 72 hours, R_term under T ≤ 2 × 2 × n + 1, and mailboxes with A = 7,939, with c, the live
+// sessions, R_reg, R_gap's other parts and n owed. The breaks it catches are a bound left out or
+// unsourced, and a count read as resolved while a part is owed.
+func TestTheMailboxMarkerCountStatesItsSourcedBoundsAndStaysOwed(t *testing.T) {
 	t.Parallel()
-	const bounds = "INFRA-8633's architect, Envoy 2026-12-24: 513d39db; fan-out's code at 1c65ef18, internal/fanout/"
 	const restores = "dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9"
-	for _, row := range []struct {
-		stream, term string
-		want         []string
-	}{
-		{"KV_envoy_fanout", "purge markers of settled nonce keys", []string{
-			"M ≤ 7 checkpoint commits a partition makes in one second, while S ≤ 1,024 a second with no batch split (" + bounds + ")",
-			"INFRA-8286: the largest session-recipient count of a source",
-		}},
-		{"ENVOY_MAILBOXES", "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`", []string{
-			"at most 3 recovery events in 72 hours across ENVOY_NOTIFICATIONS and the context-record bucket together, storage's assumption (" + restores + ")",
-			"R_ctx ≤ 3 × 8 × mailboxes, R_rebuild ≤ 3 × mailboxes and R_gap's restore part ≤ 3 × mailboxes",
-			"R_term ≤ (T + 3) × mailboxes, with T ≤ 2 × 2 × n + 1 (" + bounds + ")",
-			"mailboxes, c × (the live sessions + A), waiting for A: INFRA-8286: A, the absent population",
-			"R_reg, and R_gap's retention and repository_withheld parts",
-			"n, the envoy-listener Deployment's pod starts",
-		}},
-	} {
-		var count *topology.Number
-		for _, term := range rowNamed(t, row.stream).Sizing.Terms {
-			if term.What == row.term {
-				count = term.Count
-			}
+	const markers = "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`"
+	var count *topology.Number
+	for _, term := range rowNamed(t, topology.MailboxStream).Sizing.Terms {
+		if term.What == markers {
+			count = term.Count
 		}
-		if count == nil || count.Value != "" {
-			t.Errorf("%s's %s count is %+v, want it owed", row.stream, row.term, count)
+	}
+	if count == nil || count.Value != "" {
+		t.Fatalf("the %s count is %+v, want it owed", markers, count)
+	}
+	for _, part := range []string{
+		"at most 3 recovery events in 72 hours across ENVOY_NOTIFICATIONS and the context-record bucket together, storage's assumption (" + restores + ")",
+		"R_ctx ≤ 3 × 8 × mailboxes, R_rebuild ≤ 3 × mailboxes and R_gap's restore part ≤ 3 × mailboxes",
+		"R_term ≤ (T + 3) × mailboxes, with T ≤ 2 × 2 × n + 1 (" + fanoutBounds + ")",
+		"mailboxes, c × (the live sessions + A), with A = 7,939",
+		"waiting for c and the live sessions: INFRA-7049: c, the contexts of each session",
+		"R_reg, and R_gap's retention and repository_withheld parts",
+		"n, the envoy-listener Deployment's pod starts",
+	} {
+		if !strings.Contains(count.Owed, part) {
+			t.Errorf("the %s count owes %q, which lacks %q", markers, count.Owed, part)
+		}
+	}
+}
+
+func fanoutTermOf(stores []topology.Store, stream, what string) *topology.Term {
+	for _, store := range stores {
+		if store.Name() != stream || store.Sizing == nil {
 			continue
 		}
-		for _, part := range row.want {
-			if !strings.Contains(count.Owed, part) {
-				t.Errorf("%s's %s count owes %q, which lacks %q", row.stream, row.term, count.Owed, part)
+		for i := range store.Sizing.Terms {
+			if store.Sizing.Terms[i].What == what {
+				return &store.Sizing.Terms[i]
 			}
+		}
+	}
+	return nil
+}
+
+const (
+	fanoutStateRow = "KV_" + topology.FanoutStateBucket
+	nonceKeys      = "nonce keys `nonce.<partition>.<copy id>`"
+	retirements    = "owners' retirement requests `notifications.envoy.retire.<partition>`"
+	sessionCopies  = "session copies `notifications.envoy.mailbox.session.<sid>.<ctx>`"
+)
+
+func measuredDayFaults(stores []topology.Store) []string {
+	copies := int64(142_682 + 574_786 + 650_662 + 16_236)
+	bodies := int64(270_349_463 + 1_252_156_273 + 2_548_095_734 + 17_184_700)
+	copySize := big.NewRat(bodies+copies*(6_843+65*8), copies).RatString()
+	count := func(term *topology.Term) *topology.Number { return term.Count }
+	size := func(term *topology.Term) *topology.Number { return &term.Size }
+	const absent = "A = 7,939"
+	const c = "C = 36 × 8 = 288"
+	var found []string
+	for _, row := range []struct {
+		stream, term string
+		number       func(*topology.Term) *topology.Number
+		value, lead  string
+		want         []string
+	}{
+		{fanoutStateRow, nonceKeys, count, strconv.Itoa(256 * 256 * 36 * 8), "", []string{"Batch = 256", c, pastDay}},
+		{fanoutStateRow, "purge markers of settled nonce keys", count, strconv.Itoa(256 * 7 * 256 * 36 * 8), "", []string{
+			"M ≤ 7 checkpoint commits a partition makes in one second, while S ≤ 1,024 a second with no batch split (" + fanoutBounds + ")", c, pastDay,
+		}},
+		{topology.MailboxStream, sessionCopies, size, copySize, "", []string{"sender_notice, taken out", pastDay}},
+		{topology.MailboxStream, sessionCopies, count, "", "INFRA-7049", []string{fmt.Sprintf("Σ_f κ_f = %d ÷ 86400", copies), pastDay}},
+		{fanoutStateRow, "context states `context.<partition>.<sid>.<ctx>`", count, "", "INFRA-7049", []string{absent, pastDay}},
+		{fanoutStateRow, "the router's context views `routing.router.<sid>.<ctx>`", count, "", "INFRA-8633", []string{absent, pastDay}},
+		{topology.Stream, retirements, count, "", "INFRA-7049", []string{absent, pastDay}},
+		{topology.MailboxStream, "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`", count, "", "INFRA-8633", []string{absent, pastDay}},
+	} {
+		term := fanoutTermOf(stores, row.stream, row.term)
+		if term == nil || row.number(term) == nil {
+			found = append(found, fmt.Sprintf("%s states no %s", row.stream, row.term))
+			continue
+		}
+		n := row.number(term)
+		text := n.Source
+		switch {
+		case row.value != "" && n.Value != row.value:
+			found = append(found, fmt.Sprintf("%s's %s states %q owed %q, want %s", row.stream, row.term, n.Value, n.Owed, row.value))
+			continue
+		case row.value == "" && (n.Value != "" || !strings.HasPrefix(n.Owed, row.lead+": ")):
+			found = append(found, fmt.Sprintf("%s's %s states %q owed %q, want it owed to %s", row.stream, row.term, n.Value, n.Owed, row.lead))
+			continue
+		case row.value == "":
+			text = n.Owed
+		}
+		for _, part := range row.want {
+			if !strings.Contains(text, part) {
+				found = append(found, fmt.Sprintf("%s's %s states %q, which lacks %q", row.stream, row.term, text, part))
+			}
+		}
+	}
+	for _, store := range stores {
+		if slices.Contains(store.OwedBy(), "INFRA-8286") {
+			found = append(found, store.Name()+" still owes an input to INFRA-8286")
+		}
+	}
+	return found
+}
+
+// The fan-out counts that the measured day's results resolve state them, sourced to the results: a
+// partition's nonce keys, Batch × C = 256 × 36 × 8, and its purge markers, M × Batch × C with M ≤
+// 7, at P = 256; and a session copy's stored size, the mean (Σ_f β_f + Σ_f κ_f × (6,843 + 65 ×
+// 8)) ÷ Σ_f κ_f over the day's agent, dispatch, github and slack copies. The counts that still wait
+// for c or the layout state A = 7,939 or Σ_f κ_f, and no row owes INFRA-8286 an input. The breaks
+// it catches are a result left owed or unsourced, and a count still owed to INFRA-8286.
+func TestTheFanoutCountsStateTheMeasuredDaysResults(t *testing.T) {
+	t.Parallel()
+	if found := measuredDayFaults(topology.Declared()); len(found) > 0 {
+		t.Errorf("the fan-out counts state the measured day's results otherwise:\n%s", strings.Join(found, "\n"))
+	}
+	for _, control := range []struct {
+		name, stream, term string
+		owed               topology.Number
+	}{
+		{"the nonce keys' count owed again", fanoutStateRow, nonceKeys, topology.Number{Owed: "INFRA-8286: the largest session-recipient count of a source"}},
+		{"the retirement requests' count owed to INFRA-8286 again", topology.Stream, retirements, topology.Number{Owed: "INFRA-8286: A, the absent population"}},
+		{"a session copy's size owed again", topology.MailboxStream, sessionCopies, topology.Number{Owed: "INFRA-8286: β_f, each subject family's body bytes copied to session recipients a second"}},
+	} {
+		stores := topology.Declared()
+		term := fanoutTermOf(stores, control.stream, control.term)
+		if control.term == sessionCopies {
+			term.Size = control.owed
+		} else {
+			term.Count = &control.owed
+		}
+		if found := measuredDayFaults(stores); !slices.ContainsFunc(found, func(fault string) bool { return strings.Contains(fault, control.term) }) {
+			t.Errorf("control: with %s the check finds %q, nothing of the %s", control.name, found, control.term)
 		}
 	}
 }
