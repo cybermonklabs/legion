@@ -1,10 +1,10 @@
 kind: Fixed
 body: |-
-  After the controller parks a verifying issue in `backlog` or `icebox`, nothing new starts or is
-  queued for its production check. The check's bound queues no further bound while a look is open,
-  and a checker start queued before the park finishes without acting. A result that comes while
-  the issue is parked opens the check without a look; the resume starts that look, and a resume
-  with a look open past the check's bound makes the bound due at once.
+  After the controller parks a verifying issue in `backlog` or `icebox`, no checker starts for its
+  production check. The check's bound queues no further bound while a look is open, and a checker
+  start queued before the park finishes without acting. A result that comes while the issue is
+  parked opens the check without a look; the resume starts that look, woken by the result, and a
+  resume with a look open past the check's bound makes the bound due at once.
 time: 2026-12-24T17:46:59Z
 custom:
   Issue: INFRA-3570

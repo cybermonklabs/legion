@@ -975,6 +975,11 @@ func (e *Engine) resumeChecks(ctx context.Context, tx pgx.Tx, issue record.Issue
 			}
 			e.logOnCommit(ctx, "workflow: the issue resumed with a look open past the check's bound; the bound its park dropped is due now",
 				"issue", issue.Key, "mergeCommit", check.MergeSHA, "look", check.Looks)
+		case check.Last:
+			if err := e.startLook(ctx, tx, issue, check, wakeResult,
+				fmt.Sprintf("recorded at sequence %d while the issue was parked, after the check closed as not run", check.RelookSeq), true); err != nil {
+				return err
+			}
 		case !now.Before(check.BoundAt):
 			if err := e.startBoundLook(ctx, tx, issue, check); err != nil {
 				return err
