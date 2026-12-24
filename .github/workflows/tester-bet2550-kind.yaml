@@ -1,0 +1,110 @@
+name: BET-2550 tester kind proofs
+# A scratch branch's own workflow: it runs on a push to this one branch only, runs only the
+# first-message kind proof of #8632's Verification checks c-live and c-drain, and checks out the tested head by
+# its full SHA. main's #11787 deleted the hosted e2e workflow; a GitHub-hosted runner is the Linux
+# VM with a privileged Docker daemon that scripts/e2e/docs/running-proofs.md asks for. The steps are
+# the deleted e2e.yaml proof job's for these two rows of the deleted .github/e2e-scripts.json.
+# The head's worker image is ghcr.io/cybermonklabs/legion-worker:sha-<the head's first 12 hex>,
+# which a dispatch of worker-image.yaml on the head published; each script reads it by digest.
+on:
+  push:
+    branches: ['legion/BET-2550.tester-kind-144e83d0']
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: ${{ matrix.script }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - script: first-message-pod-kind.sh
+            evidence_variable: FIRST_MESSAGE_POD_EVIDENCE_DIR
+            timeout_minutes: 180
+    services:
+      postgres:
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TESTED_HEAD: '144e83d0c707eecb89bc8ac7dae02dabdf861715'
+      LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      EVIDENCE_DIR: ${{ github.workspace }}/e2e-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: '144e83d0c707eecb89bc8ac7dae02dabdf861715'
+          persist-credentials: false
+
+      - name: Assert the checkout is the tested head
+        run: |
+          got=$(git rev-parse HEAD)
+          echo "checked out $got; this workflow's commit is $GITHUB_SHA"
+          [ "$got" = "$TESTED_HEAD" ] || { echo "::error::checked out $got, not $TESTED_HEAD"; exit 1; }
+
+      - name: Wait for the head's worker image
+        timeout-minutes: 65
+        run: |
+          tag="sha-${TESTED_HEAD:0:12}"
+          for i in $(seq 1 120); do
+            token=$(curl -fsS "https://ghcr.io/token?scope=repository:cybermonklabs/legion-worker:pull" | jq -r .token) || token=""
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/$tag")
+            if [ "$code" = 200 ]; then echo "ghcr.io/cybermonklabs/legion-worker:$tag is published"; exit 0; fi
+            echo "attempt $i: $tag answered $code; waiting 30 s"
+            sleep 30
+          done
+          echo "::error::ghcr.io/cybermonklabs/legion-worker:$tag was not published within 60 minutes"
+          exit 1
+
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+
+      - name: Run the proof
+        env:
+          SCRIPT: ${{ matrix.script }}
+          EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
+        run: |
+          set -o pipefail
+          mkdir -p "$EVIDENCE_DIR"
+          export "$EVIDENCE_VARIABLE=$EVIDENCE_DIR"
+          bash "scripts/e2e/$SCRIPT" 2>&1 | tee "$EVIDENCE_DIR/output.log"
+
+      - name: Upload this proof's evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-${{ matrix.script }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: e2e-evidence
