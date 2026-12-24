@@ -22,11 +22,14 @@ export function issueDocuments(
         IssueDetails,
         "artifacts" | "primary_artifact_id" | "verification_artifact_id" | "plan_artifact_id"
       >
-    | undefined
+    | undefined,
+  artifactAtRoute?: Artifact
 ): IssueDocuments {
   const primaryArtifact = primarySpec(issue);
   const selectedArtifact =
-    route.kind === "artifact" ? artifactAtAddress(issue?.artifacts, route.slug) : primaryArtifact;
+    route.kind === "artifact"
+      ? (artifactAtRoute ?? artifactAtAddress(issue?.artifacts, route.slug))
+      : primaryArtifact;
   const isPrimaryArtifactRoute = isPrimaryDocumentArtifactRoute(route, selectedArtifact);
   return {
     activeTab: issueTabForRoute(route, selectedArtifact),

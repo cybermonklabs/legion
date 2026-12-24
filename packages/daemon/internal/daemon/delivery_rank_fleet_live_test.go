@@ -39,7 +39,6 @@ type rankBuilds struct {
 	held       string
 	stamp      string
 	branch     string
-	hooked     string
 }
 
 func (b *rankBuilds) earlierCommit(t *testing.T) string {
@@ -218,49 +217,6 @@ func (p *deliveryRankProof) branchStamped() string {
 		p.note("built the branch's Dispatch stamped %s in %s", b.stamp, time.Since(started).Round(time.Millisecond))
 	}
 	return b.branch
-}
-
-const (
-	rankCutoverHoldTimeout = "const statementTimeout = 3 * time.Second\n"
-	rankCutoverHoldAnchor  = "\t\t\t\tif committed, err = a.deps.Agreed(ctx, tx); err != nil {\n\t\t\t\t\treturn false, fmt.Errorf(\"act on every live server process serving %s: %w\", commit, err)\n\t\t\t\t}\n"
-	rankCutoverHoldFunc    = `
-// deliveryRankCutoverHold is the delivery-rank proof's hold of the cutover's transaction
-// (delivery_rank_fleet_live_test.go).
-func deliveryRankCutoverHold() {
-	dir := os.Getenv("DELIVERY_RANK_CUTOVER_HOLD")
-	if dir == "" || os.WriteFile(filepath.Join(dir, "arrived"), nil, 0o600) != nil {
-		return
-	}
-	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
-			return
-		}
-	}
-}
-`
-)
-
-func (p *deliveryRankProof) branchHooked() string {
-	b, t := p.builds, p.t
-	t.Helper()
-	if b.hooked == "" {
-		started := time.Now()
-		original := filepath.Join(b.root, "packages/envoy/internal/dispatch/startup/started.go")
-		copied := filepath.Join(b.work, "started.go")
-		rankPatch(t, original, copied, rankCutoverHoldFunc,
-			"import (\n", "import (\n\t\"os\"\n\t\"path/filepath\"\n",
-			rankCutoverHoldTimeout, "const statementTimeout = 2 * time.Minute\n",
-			rankCutoverHoldAnchor, rankCutoverHoldAnchor+"\t\t\t\tif committed != nil {\n\t\t\t\t\tdeliveryRankCutoverHold()\n\t\t\t\t}\n")
-		overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: copied}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := rankWriteFile(t, "overlay.json", string(overlay))
-		b.hooked = filepath.Join(b.work, "dispatch-branch-hooked")
-		rankGo(t, filepath.Join(b.root, "packages/envoy"), nil, "build", "-tags", "testhooks", "-overlay", path, "-ldflags", "-X main.buildCommit="+p.branchStamp(), "-o", b.hooked, "./cmd/dispatch")
-		p.note("built the branch's Dispatch stamped %s with the proof's cutover hold in %s", b.stamp, time.Since(started).Round(time.Millisecond))
-	}
-	return b.hooked
 }
 
 func (p *deliveryRankProof) stampedBoard(binary string, env ...string) *rankBoardRig {

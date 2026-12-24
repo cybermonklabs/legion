@@ -13,7 +13,7 @@ for name in $(compgen -e); do
 done
 export -n LEGION_TEST_PG_DSN
 claude_gateway=${LIVE_STOP_CLAUDE_GATEWAY:-${ANTHROPIC_BASE_URL:-}}
-claude_key_file=${LIVE_STOP_CLAUDE_KEY_FILE:-/var/run/model-gateway-key/key}
+claude_key_file=${LIVE_STOP_CLAUDE_KEY_FILE:-/var/run/operator/token}
 unset ANTHROPIC_BASE_URL LIVE_STOP_CLAUDE_GATEWAY LIVE_STOP_CLAUDE_KEY_FILE
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 started=$SECONDS

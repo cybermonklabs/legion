@@ -114,20 +114,13 @@ func TestRigDaemon(t *testing.T) {
 		recordOutboxWrites(t, r.st.Pool())
 
 		commit := r.merge()
-		r.wantPhaseAfter("the stacked merge", phase.Merging)
-		if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 0 {
-			t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want none", got, r.key)
-		}
-		r.wantStackedMerge(commit)
-		r.wantStackedMergeNotice()
+		r.wantOwnMergeRecorded(commit)
 
 		r.awaitProcessed("github", r.publishPullAs(r.number, "closed", fmt.Sprintf("pr-%d-closed-redelivery", r.number)))
-		r.wantStackedMergeNotice()
+		r.wantOwnMergeRecorded(commit)
 
 		r.restart()
-		r.wantPhaseAfter("the boot sweep", phase.Merging)
-		r.wantStackedMerge(commit)
-		r.wantStackedMergeNotice()
+		r.wantOwnMergeRecorded(commit)
 	})
 
 	run("the stacked merge before merging", func(t *testing.T) {
@@ -139,9 +132,9 @@ func TestRigDaemon(t *testing.T) {
 		r.mergeFact(r.number)
 		r.wantPhaseAfter("the stacked merge", phase.Reviewing)
 		r.passSteps(1, len(rigDaemonSteps))
-		r.retro()
-		r.wantStackedMerge(doneByChecksMergeCommit)
-		r.wantStackedMergeNotice()
+		rating := stepRecordsRating
+		r.work(claim.RoleImplementer, "", r.retroCompletion(&rating), phase.Verifying)
+		r.wantOwnMergeRecorded(doneByChecksMergeCommit)
 	})
 
 	run("the moments", testRigMoments)
@@ -336,24 +329,17 @@ func (r *rigDaemon) wantPhaseAfter(action string, want phase.Phase) {
 	}
 }
 
-func (r *rigDaemon) wantStackedMergeNotice() {
-	r.t.Helper()
-	got := writtenNotices(r.t, r.st.Pool(), r.key, record.PRMergedIntoBaseNotice)
-	if len(got) != 1 || got[0].Role != claim.RoleArchitect ||
-		!strings.Contains(got[0].Reason, fmt.Sprintf("#%d", r.number)) || !strings.Contains(got[0].Reason, r.world.base) {
-		r.t.Fatalf("%s notices for %s = %+v, want one for its architect naming #%d and %s", record.PRMergedIntoBaseNotice, r.key, got, r.number, r.world.base)
-	}
-}
-
-func (r *rigDaemon) wantStackedMerge(commit string) {
+func (r *rigDaemon) wantOwnMergeRecorded(commit string) {
 	r.t.Helper()
 	pr := recordedPull(r.t, r.st.Pool(), r.key)
-	if pr.Number != r.number || pr.State != record.PullRequestMerged || pr.MergeSHA != commit || pr.Base != r.world.base || !pr.MergedIntoIssueBase {
-		r.t.Fatalf("%s's pull request is #%d %s at %q into %q, merged into another issue's branch %t; want #%d merged at %s into %s, merged into another issue's branch",
-			r.key, pr.Number, pr.State, pr.MergeSHA, pr.Base, pr.MergedIntoIssueBase, r.number, commit, r.world.base)
+	if pr.Number != r.number || pr.State != record.PullRequestMerged || pr.MergeSHA != commit || !pr.MergedAsOwn {
+		r.t.Fatalf("%s's pull request = %+v, want #%d merged as its own at %s", r.key, pr, r.number, commit)
 	}
-	if got := r.issueRow(r.key).Merge; got.Merged() {
-		r.t.Fatalf("%s's merge snapshot = %+v, want none: a merge into another issue's branch is no merge of the issue", r.key, got)
+	if got := r.issueRow(r.key).Merge; got.Number != r.number || got.Head != pr.HeadSHA || got.SHA != commit {
+		r.t.Fatalf("%s's merge snapshot = %+v, want #%d at head %s merged as %s", r.key, got, r.number, pr.HeadSHA, commit)
+	}
+	if got := writtenNotices(r.t, r.st.Pool(), r.key, "pr-merged-into-base"); len(got) != 0 {
+		r.t.Fatalf("%s's merge wrote branch notices %+v, want none", r.key, got)
 	}
 }
 

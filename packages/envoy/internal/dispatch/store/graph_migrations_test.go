@@ -24,9 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const graphProtocolFoundation = 20261223031940
-const graphProtocolFoundationFile = "20261223031940_graph_transaction_protocol.up.sql"
-const graphProtocolArrivalsFile = "20261223032022_graph_transaction_arrivals.up.sql"
+const graphProtocolFoundation = 20261224201607
+const graphProtocolFoundationFile = "20261224201607_graph_transaction_protocol.up.sql"
+const graphProtocolArrivalsFile = "20261224201635_graph_transaction_arrivals.up.sql"
 
 // These test-only versions sort after both protocol migrations on a fresh database.
 const (
@@ -120,6 +120,11 @@ var landedBeforeProtocolGraphMigrations = map[string]struct{ sha256, reason, pul
 		reason:      "landed empty-database baseline restores pre-protocol seed rows",
 		pullRequest: "cybermonklabs/legion#11002",
 	},
+	"20261224021908_graph_supertags_change_request.up.sql": {
+		sha256:      "61cdbbad0dcc01b392cb985273af54c1f8b175bbcf6fae51067b458d3ef2d47b",
+		reason:      "landed change-request block schema writes graph nodes and tuples",
+		pullRequest: "cybermonklabs/legion#6399",
+	},
 }
 
 // These two landed files add rowless triggers whose functions are in an earlier file.
@@ -145,6 +150,9 @@ var graphMigrationFixtures embed.FS
 
 //go:embed testdata/graph_migration_history.json
 var graphMigrationHistoryJSON []byte
+
+//go:embed testdata/graph_migration_main_cut.json
+var graphMigrationMainCutJSON []byte
 
 func graphMigrationHistory(t *testing.T) map[string]string {
 	t.Helper()
@@ -182,10 +190,7 @@ func graphMigrationHistoryRefusals(migrations []pgmigrate.Migration, historical 
 	return refusals
 }
 
-// The 637 committed receipts each admit their embedded file below the foundation, byte for byte
-// or through the file's own replaces line, and each names a file that is embedded. A file below
-// the foundation with no receipt is not refused here: the reader reads it as a file above the
-// foundation.
+// A later file can sort below the foundation without taking on a historical receipt.
 func TestEveryGraphMigrationReceiptMatchesItsEmbeddedFile(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
@@ -195,6 +200,22 @@ func TestEveryGraphMigrationReceiptMatchesItsEmbeddedFile(t *testing.T) {
 	historical := graphMigrationHistory(t)
 	if len(historical) != 637 {
 		t.Fatalf("historical receipts=%d; want the 637 files at main a12aec53bb4b069c4eba36f6db7f8276fd34a2ca", len(historical))
+	}
+	var cut struct {
+		Commit     string            `json:"commit"`
+		Migrations map[string]string `json:"migrations"`
+	}
+	if err := json.Unmarshal(graphMigrationMainCutJSON, &cut); err != nil {
+		t.Fatal(err)
+	}
+	if cut.Commit != "5382fe412991f4feea88e2160d2e35b46640fd0f" || len(cut.Migrations) != 178 {
+		t.Fatalf("main cut %s has %d supplemental receipts; want 178 at 5382fe412991f4feea88e2160d2e35b46640fd0f", cut.Commit, len(cut.Migrations))
+	}
+	for name, checksum := range cut.Migrations {
+		if _, exists := historical[name]; exists {
+			t.Fatalf("supplemental receipt %s overlaps the frozen inventory", name)
+		}
+		historical[name] = checksum
 	}
 	if refusals := graphMigrationHistoryRefusals(migrations, historical); len(refusals) != 0 {
 		t.Fatal(strings.Join(refusals, "; "))
@@ -354,6 +375,9 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	// protocol, and the pinned file below the foundation must still match its receipt.
 	for name, pin := range landedBeforeProtocolGraphMigrations {
 		landed := byName[name]
+		if got := graphmigrationtest.GraphMigrationRefusals(landed, graphProtocolFoundation, false, historical); !slices.Contains(got, "historical graph-writing migration is not one of the pinned legacy graph writers") {
+			t.Errorf("%s without writer approval: refusals=%q; want the historical write refused", name, got)
+		}
 		const newVersion = graphProtocolFoundation + 2
 		same := pgmigrate.Migration{Version: newVersion, Name: fmt.Sprintf("%d_same_shape.up.sql", newVersion), SQL: landed.SQL}
 		if got := graphmigrationtest.GraphMigrationRefusals(same, graphProtocolFoundation, pinnedGraphWriter(same), historical); !slices.ContainsFunc(got, func(refusal string) bool {

@@ -14,7 +14,7 @@ import (
 )
 
 // The graph transaction protocol's SQL surface, as Dispatch's migrations
-// 20261223031940_graph_transaction_protocol and 20261223032022_graph_transaction_arrivals create it
+// 20261224201607_graph_transaction_protocol and 20261224201635_graph_transaction_arrivals create it
 // and as the graph migration reader (GraphMigrationRefusals) reads it. A graph-writing migration
 // above them opens a graph transaction with graph_tx_open, may lock the nodes of a document it
 // opened exclusively with graph_tx_lock_nodes, appends tuples only with graph_tx_append_tuples,

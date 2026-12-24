@@ -32,13 +32,22 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 	return cievidence.Status{
 		ID: id, Context: context, State: state, CreatedAt: observedAt.Add(time.Duration(id) * time.Second),
 		TargetURL: "https://example.test/" + context, Description: "the " + string(state) + " of " + context,
-		CreatorLogin: "legion-tester[bot]", CreatorID: 271000,
 	}
 }
 
-// TestTheOutputIsCutAt2000Characters holds the output title and summary of a check run to 2,000
-// characters together, the title's first: characters and not bytes, so a title of two-byte or
-// four-byte characters keeps 2,000 of them.
+func throughJSON[T any](t *testing.T, value T) T {
+	t.Helper()
+	text, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded T
+	if err := json.Unmarshal(text, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	return decoded
+}
+
 func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
@@ -68,8 +77,8 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 			}
 			run := everyFieldRun(9102)
 			run.Output = got
-			if decoded := roundTrip(t, revisionOf(run)).Record.CheckRuns[0].Output; decoded != got {
-				t.Fatalf("the output read back from a revision is %d and %d characters, want %d and %d",
+			if decoded := throughJSON(t, run).Output; decoded != got {
+				t.Fatalf("the output read back from its JSON text is %d and %d characters, want %d and %d",
 					utf8.RuneCountInString(decoded.Title), utf8.RuneCountInString(decoded.Summary),
 					utf8.RuneCountInString(got.Title), utf8.RuneCountInString(got.Summary))
 			}
@@ -80,46 +89,36 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 	}
 }
 
-// TestEachCommitStatusKeepsItsStateCreatedAtAndCreator holds a commit status of each state GitHub
-// gives, pending among them, to every field the contract names for it, each kept through a
-// revision under the names a reader reads.
-func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
-	statusMembers := []string{"context", "state", "created_at", "target_url", "description", "creator_login", "creator_id", "id"}
+func TestEachCommitStatusKeepsItsStateCreatedAtAndTexts(t *testing.T) {
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
 		t.Run(string(state), func(t *testing.T) {
 			status := everyFieldStatus("ci/"+string(state), 7001, state)
-			revision := revisionOf(everyFieldRun(9103))
-			revision.Record.Statuses = []cievidence.Status{status}
-			text, err := cievidence.EncodeRevision(revision)
+			text, err := json.Marshal(status)
 			if err != nil {
 				t.Fatal(err)
 			}
-			decoded := decode(t, revision, text).Record.Statuses[0]
-			if decoded != status {
+			if decoded := throughJSON(t, status); decoded != status {
 				t.Fatalf("the status read back is %+v, want %+v", decoded, status)
 			}
-			var members struct {
-				Record struct {
-					Statuses []map[string]json.RawMessage `json:"statuses"`
-				} `json:"record"`
-			}
-			plain := inflate(t, text)
-			if err := json.Unmarshal(plain, &members); err != nil {
+			var members map[string]any
+			if err := json.Unmarshal(text, &members); err != nil {
 				t.Fatal(err)
 			}
-			for _, member := range statusMembers {
-				if _, ok := members.Record.Statuses[0][member]; !ok {
-					t.Errorf("the revision's status has no %q: %s", member, plain)
-				}
+			want := map[string]any{
+				"context": status.Context, "state": string(state), "created_at": status.CreatedAt.Format(time.RFC3339Nano),
+				"target_url": status.TargetURL, "description": status.Description, "id": float64(status.ID),
+			}
+			if !reflect.DeepEqual(members, want) {
+				t.Errorf("wire status = %+v, want %+v", members, want)
+			}
+			status.CreatorLogin, status.CreatorID = "ci-bot", 17
+			if decoded := throughJSON(t, status); decoded != status {
+				t.Fatalf("the status with a creator read back as %+v, want %+v", decoded, status)
 			}
 		})
 	}
 }
 
-// TestAReadAnswerCarriesItsBoundaryAndReadTime holds a read answer to GitHub's state of each run
-// and status at its read, of any status, with its snapshot boundary and read time, through its
-// text, and each run the record takes from it to the answer's read point, which orders it against
-// what the record holds.
 func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 	queued := everyFieldRun(9201)
 	queued.Status, queued.Conclusion, queued.CompletedAt, queued.Unresolved, queued.Read, queued.Seq = cievidence.RunQueued, "", time.Time{}, false, nil, 0
@@ -142,23 +141,26 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 	if !reflect.DeepEqual(decoded, answer) {
 		t.Fatalf("the answer read back is %+v, want %+v", decoded, answer)
 	}
-	runs := answer.Runs()
-	if len(runs) != len(answer.CheckRuns) {
-		t.Fatalf("Runs gives %d runs of the answer's %d", len(runs), len(answer.CheckRuns))
+	runs := decoded.Runs()
+	if len(runs) != len(decoded.CheckRuns) {
+		t.Fatalf("Runs gives %d runs of the answer's %d", len(runs), len(decoded.CheckRuns))
 	}
 	for i, run := range runs {
 		if run.Read == nil || *run.Read != answer.Read {
-			t.Errorf("run %d of the answer carries the read point %v, want %+v", run.ID, run.Read, answer.Read)
+			t.Fatalf("run %d of the answer carries the read point %v, want %+v", run.ID, run.Read, answer.Read)
 		}
-		if answer.CheckRuns[i].Read != nil {
+		if decoded.CheckRuns[i].Read != nil {
 			t.Errorf("Runs changed the answer's own run %d", run.ID)
 		}
 	}
 	runs[0].Read.Boundary++
-	if runs[1].Read.Boundary != answer.Read.Boundary {
-		t.Error("changing the first run's read boundary changed the second run")
+	if got := runs[1].Read.Boundary; got != answer.Read.Boundary {
+		t.Errorf("changing the first run's read boundary changed the second run to %d", got)
 	}
-	if got := answer.Runs()[0].Read.Boundary; got != answer.Read.Boundary {
+	if got := decoded.Read.Boundary; got != answer.Read.Boundary {
+		t.Errorf("changing a returned boundary changed the decoded answer's boundary to %d", got)
+	}
+	if got := decoded.Runs()[0].Read.Boundary; got != answer.Read.Boundary {
 		t.Errorf("changing a returned boundary changed a subsequent Runs result to %d", got)
 	}
 }

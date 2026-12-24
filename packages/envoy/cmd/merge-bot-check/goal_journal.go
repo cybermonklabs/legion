@@ -135,17 +135,17 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 	return landings, others, problems
 }
 
-func goalStagingRun(s stagingRead) (int64, error) {
-	n, run := 0, int64(0)
+func goalStagingPush(s stagingRead) (stagingPushRead, error) {
+	var latest stagingPushRead
 	for _, push := range s.Pushes {
-		if push.N > n {
-			n, run = push.N, push.Run
+		if push.N > latest.N {
+			latest = push
 		}
 	}
-	if run <= 0 {
-		return 0, fmt.Errorf("staging %s has no exact-tree evidence run", s.ID)
+	if latest.Run <= 0 {
+		return stagingPushRead{}, fmt.Errorf("staging %s has no exact-tree evidence run", s.ID)
 	}
-	return run, nil
+	return latest, nil
 }
 
 func goalCheckLandings(r *goalRecord, out *result) {
@@ -168,7 +168,8 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		s, names := landing.staging, listed(landing.numbers)
 		linked[s.ID] = true
 		land, ok := recorded[s.ID]
-		run, runErr := goalStagingRun(s)
+		push, runErr := goalStagingPush(s)
+		run := push.Run
 		weekUnknown := func(format string, args ...any) {
 			out.unread("the week's failed-test rule is UNKNOWN: staging %s's merges %s have no readable evidence: %s", s.ID, names, fmt.Sprintf(format, args...))
 		}
@@ -198,6 +199,9 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		case s.SHA != land.Evidence.Run.HeadSHA:
 			weekUnknown("its staging run %d ran at %s, not at the staging's commit %s", run, land.Evidence.Run.HeadSHA, s.SHA)
 			continue
+		case land.Evidence.Run.Event != stagingEvent:
+			weekUnknown("its staging run %d has event %q, not %s", run, land.Evidence.Run.Event, stagingEvent)
+			continue
 		}
 		if !landing.partial {
 			switch {
@@ -213,7 +217,7 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		if landing.partial {
 			who = fmt.Sprintf("staging %s's run %d, whose tree held its merges %s,", s.ID, run, names)
 		}
-		goalCheckEvidence(r, land, who, out)
+		goalCheckEvidence(r, land, who, push.BaseRuns, out)
 	}
 	for _, land := range r.Landed {
 		if !linked[land.Staging] {
@@ -222,7 +226,7 @@ func goalCheckLandings(r *goalRecord, out *result) {
 	}
 }
 
-func goalCheckEvidence(r *goalRecord, land landedRecord, who string, out *result) {
+func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mergebot.BaseRun, out *result) {
 	e := land.Evidence
 	verdict := runVerdictJob(e.Jobs)
 	switch {
@@ -268,6 +272,10 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, out *result
 		}
 		return
 	}
+	if len(bases) != 0 {
+		goalCheckBaseEvidence(r, land, who, bases, out)
+		return
+	}
 	record, err := selectRecordedMain(context.Background(), r.Repo, land.MergedAt, land.Publications, nil)
 	if err != nil {
 		out.unread("landed commit %s record: %v", land.Commit, err)
@@ -292,22 +300,62 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, out *result
 				out.unread("landed commit %s evidence target %s failed to build %s", land.Commit, target.Label, why)
 				continue
 			}
-			if len(target.FailedInputKeys) == 0 {
-				out.unread("landed commit %s evidence target %s has no failed input key", land.Commit, target.Label)
-				continue
+			goalCheckFailureKeys(record, land.Commit, who, j.Name, target.Label, target.FailedInputKeys, out)
+		}
+	}
+}
+
+func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []mergebot.BaseRun, out *result) {
+	legs, err := goalReplayedBase(land.Evidence, refs, land.BaseEvidence)
+	if err != nil {
+		out.unread("landed commit %s: %v", land.Commit, err)
+		return
+	}
+	var record mergebotgithub.MainRecord
+	if goalNeedsMainRecord(legs) {
+		record, err = selectRecordedMain(context.Background(), r.Repo, land.MergedAt, land.Publications, nil)
+		if err != nil {
+			out.unread("landed commit %s record: %v", land.Commit, err)
+		}
+	}
+	for _, job := range land.Evidence.Jobs {
+		class := cievidence.Conclusion(job.Conclusion).Class()
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || job.Name == mergebot.CIOKCheck {
+			continue
+		}
+		leg, ok := legs[job.ID]
+		if !ok || leg.cause.Unknown != "" || !leg.cause.Complete && len(leg.cause.Targets) == 0 {
+			out.unread("landed commit %s evidence job %s has no complete failed-target file after comparison with the base", land.Commit, job.Name)
+			continue
+		}
+		for _, target := range leg.cause.Targets {
+			switch {
+			case leg.mismatch[target.Label] && !leg.cause.Complete:
+				out.fail("%s added failed target %s: its failure records differ from the recorded base", who, target.Label)
+			case !leg.cause.Complete:
+				out.unread("landed commit %s evidence job %s has no complete failed-target file after comparison with the base", land.Commit, job.Name)
+			case err == nil:
+				goalCheckFailureKeys(record, land.Commit, who, job.Name, target.Label, target.Keys, out)
 			}
-			for _, key := range target.FailedInputKeys {
-				if key == "" {
-					out.unread("landed commit %s evidence target %s has an empty failed input key", land.Commit, target.Label)
-					continue
-				}
-				known := slices.ContainsFunc(record.FailingOnMain, func(row mergebotgithub.MainFailure) bool {
-					return row.Target == target.Label && row.InputKey == key
-				})
-				if !known {
-					out.fail("%s added failed target %s at input key %s", who, target.Label, key)
-				}
-			}
+		}
+	}
+}
+
+func goalCheckFailureKeys(record mergebotgithub.MainRecord, commit, who, job, label string, keys []string, out *result) {
+	if len(keys) == 0 {
+		out.unread("landed commit %s evidence job %s failed target %s has no failed input key", commit, job, label)
+		return
+	}
+	for _, key := range keys {
+		if key == "" {
+			out.unread("landed commit %s evidence job %s failed target %s has an empty failed input key", commit, job, label)
+			continue
+		}
+		known := slices.ContainsFunc(record.FailingOnMain, func(row mergebotgithub.MainFailure) bool {
+			return row.Target == label && row.InputKey == key
+		})
+		if !known {
+			out.fail("%s added failed target %s at input key %s", who, label, key)
 		}
 	}
 }

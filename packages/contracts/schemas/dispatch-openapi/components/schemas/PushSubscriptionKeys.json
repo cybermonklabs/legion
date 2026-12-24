@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "auth": {
+      "type": "string"
+    },
+    "p256dh": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "p256dh",
+    "auth"
+  ],
+  "type": "object"
+}

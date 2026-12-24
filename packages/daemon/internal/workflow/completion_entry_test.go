@@ -181,7 +181,7 @@ func TestTheWorkflowsStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *tes
 	}
 }
 
-func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
+func TestAPlanRoleStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string

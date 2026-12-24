@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -45,9 +44,12 @@ func (b *recordingBus) PublishEachWithin(_ context.Context, item contracts.Envel
 
 func (b *recordingBus) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
 
-func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
-	if err := b.PublishEachWithin(ctx, item, published); err != nil {
+func (b *recordingBus) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
+	if err := b.PublishEachWithin(ctx, item, nil); err != nil {
 		return 0, err
+	}
+	if published != nil {
+		published(item.Topic, false, false, 0)
 	}
 	return uint64(b.calls), nil
 }

@@ -15,9 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -29,6 +29,7 @@ const (
 
 var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
+	{"dispatch_parent_approve", "a parent approval records the parent architect's own decision"},
 	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
 	{"dispatch_settle", "dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call"},
 	{"dispatch_state", "dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final"},
@@ -361,7 +362,7 @@ func mutatingRoutes(routes []apiRoute, version apiVersion) map[string]bool {
 }
 
 func edgeFamilies() []string {
-	return append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...)
+	return append(slices.Clone(blockwire.GraphEdgeKinds), pmdoc.LinkKinds()...)
 }
 
 func goingPlaceholders(pattern string) []string {
@@ -464,7 +465,7 @@ func buildGoingCatalogueFrom(routes []apiRoute, version apiVersion, table map[st
 			for _, relation := range row.Relations {
 				if !slices.Contains(families, relation) {
 					refusals = append(refusals, fmt.Sprintf("%s: relation %q is neither a structural edge kind (%s) nor a block[] attribute (%s)",
-						tool.Name, relation, strings.Join(model.GraphEdgeKinds, ", "), strings.Join(pmdoc.LinkKinds(), ", ")))
+						tool.Name, relation, strings.Join(blockwire.GraphEdgeKinds, ", "), strings.Join(pmdoc.LinkKinds(), ", ")))
 				}
 				if !slices.Contains(entry.Relations, relation) {
 					entry.Relations = append(entry.Relations, relation)

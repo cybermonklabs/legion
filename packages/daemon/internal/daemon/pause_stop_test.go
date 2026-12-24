@@ -939,7 +939,7 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 func TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume(t *testing.T) {
 	t.Parallel()
 	const stuck = `"msg":"wake: a released pod's resume stands open with no process behind it; this wake resumes it"`
-	const heldWake = `"msg":"wake: a released role's open resume is its pause's held wake; this wake resumes the role through the wake pacing"`
+	const heldWake = `"msg":"wake: a released role's open resume is its pause's held wake; this wake resumes the role"`
 	r := newPauseRig(t, claim.RoleArchitect)
 	sup, rt := r.supervisor()
 	machine := releasedClaim(t, sup, claim.RoleArchitect)
@@ -1138,7 +1138,6 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 			news                   *supervise.Delivery
 			role                   claim.Role
 			at                     phase.Phase
-			ask                    *record.MergeForward
 			backstop               bool
 			why                    string
 		}{
@@ -1171,12 +1170,8 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 				served: 1, rowEntry: 1, completed: true, news: newsTask(phase.Testing, 1, false),
 				why: "a task of news alone of another phase gets none"},
 			{name: "the control: its role owes its phase", served: 1, rowEntry: 1, backstop: true, why: "it owes its phase"},
-			{name: "the seventh control: the merger the daemon asked to merge forward in merging, its merge not landed",
-				role: claim.RoleMerger, at: phase.Merging, served: 1, rowEntry: 1, ask: mergeForwardAskOf(claim.RoleMerger, phase.Merging),
-				backstop: true, why: "the merge forward is its own open work, so it owes the merge"},
-			{name: "a merger held in merging by the implementer's ask made in reviewing, which has not landed",
-				role: claim.RoleMerger, at: phase.Merging, served: 1, rowEntry: 1, ask: mergeForwardAskOf(claim.RoleImplementer, phase.Reviewing),
-				why: "the ask holds it to wait for the landed message, which wakes its pod"},
+			{name: "the merger still owes the merge", role: claim.RoleMerger, at: phase.Merging,
+				served: 1, rowEntry: 1, backstop: true, why: "the pull request is still open"},
 		} {
 			t.Run(writer.name+"/"+c.name, func(t *testing.T) {
 				role, at := claim.RoleImplementer, phase.Implementing
@@ -1197,8 +1192,8 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 					worker.Pending = &task
 				}
 				r.putPhaseRow(role, c.rowEntry, c.completed)
-				if c.ask != nil {
-					r.putPullRequest(record.PullRequestOpen, c.ask)
+				if role == claim.RoleMerger {
+					r.putPullRequest(record.PullRequestOpen)
 				}
 				if writer.released {
 					r.markReleased(worker)
@@ -1320,10 +1315,10 @@ func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *tes
 	if err != nil {
 		t.Fatalf("build the project's pause: %v", err)
 	}
-	if id, paused := flag.paused(); paused {
-		t.Fatalf("the runtime's pause flag reads pause %d while the store holds none, want the project running", id)
+	if flag.paused() {
+		t.Fatal("the runtime reads the project as paused while the store holds no pause")
 	}
-	held, _, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
+	_, _, err = st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
 		At: time.Now(), StopRow: pause.StopRow})
 	if err != nil {
 		t.Fatalf("pause LEGION: %v", err)
@@ -1331,7 +1326,7 @@ func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *tes
 	if _, _, err := pauses.service.Load(ctx); err != nil {
 		t.Fatalf("load the pause's flag as the boot does: %v", err)
 	}
-	if id, paused := flag.paused(); !paused || id != held.ID {
-		t.Fatalf("the runtime's pause flag reads (%d, %t) once the store holds pause %d and the boot loaded it, want (%d, true)", id, paused, held.ID, held.ID)
+	if !flag.paused() {
+		t.Fatal("the runtime reads the project as running after the boot loaded the store's pause")
 	}
 }

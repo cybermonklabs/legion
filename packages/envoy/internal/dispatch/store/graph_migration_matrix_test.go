@@ -57,8 +57,8 @@ var graphFixtureExpectations = map[string]struct {
 	allowed           []string
 	declaredDocuments int
 }{
-	graphDirectFixture:       {operations: []string{"open", "gates", "lock", "nodes", "append", "seal", "close"}, declaredDocuments: 1},
-	graphZeroFixture:         {operations: []string{"open", "gates", "nodes", "seal", "close"}, declaredDocuments: 1},
+	graphDirectFixture: {operations: []string{"open", "gates", "lock", "nodes", "append", "seal", "close"}, declaredDocuments: 1},
+	graphZeroFixture:   {operations: []string{"open", "gates", "nodes", "seal", "close"}, declaredDocuments: 1},
 	graphDocumentFreeFixture: {
 		// The attribute insert fires backlink_mark_graph_nodes_insert, which enqueues a recount.
 		operations:        []string{"open", "nodes", "append", "seal", "close"},

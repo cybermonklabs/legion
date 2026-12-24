@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+const standInExecutable = "ghtool-test-stand-in"
+
 func TestMain(m *testing.M) {
 	if startedAsTheStandIn() {
 		os.Exit(standIn())
@@ -30,12 +32,12 @@ func TestMain(m *testing.M) {
 }
 
 func startedAsTheStandIn() bool {
-	return filepath.Base(os.Args[0]) == "gh"
+	return filepath.Base(os.Args[0]) == standInExecutable
 }
 
 func standInCopyRefusal() error {
 	if startedAsTheStandIn() {
-		return fmt.Errorf("this process was started under the name gh (%s), so a test started it as the stand-in gh, but it runs the tests: this build of the tests has no TestMain that runs the stand-in, and a copy started here would run the tests again", os.Args[0])
+		return fmt.Errorf("the stand-in gh (%s) is running the tests instead of handling the invocation in TestMain", os.Args[0])
 	}
 	return nil
 }
@@ -67,7 +69,11 @@ func (i invocation) guardRead() bool {
 }
 
 func standIn() int {
-	dir := filepath.Dir(os.Args[0])
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "stand-in gh: missing shim path")
+		return 101
+	}
+	dir := filepath.Dir(os.Args[1])
 	data, err := os.ReadFile(filepath.Join(dir, "behaviour.json"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "stand-in gh:", err)
@@ -78,7 +84,7 @@ func standIn() int {
 		fmt.Fprintln(os.Stderr, "stand-in gh:", err)
 		return 101
 	}
-	args := os.Args[1:]
+	args := os.Args[2:]
 	if n := len(args); n > 0 && args[n-1] == "--help" {
 		recordInvocation(dir, invocation{Help: true, Argv: args})
 		text, err := standInHelp(b.HelpDir, args[:n-1])

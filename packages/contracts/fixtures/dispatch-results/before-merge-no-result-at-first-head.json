@@ -16,6 +16,7 @@
         "reason": "no_result"
       },
       "ref": "dispatch://ACME-1/artifact/verification-md#b-k1",
+      "repo": "acme/widgets",
       "results": [],
       "run": "",
       "sha256": "c8e1bdbeae7c94ba021e36f3a10a3b6412ab2d51f033b9061d4baf7027ff1bad",

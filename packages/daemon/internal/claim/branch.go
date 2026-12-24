@@ -18,19 +18,6 @@ func BranchIssue(branch string) (string, bool) {
 	return issue, ok
 }
 
-func MadeBranchIssue(branch string) (string, bool) {
-	return BranchIssue(JoinedBranch(branch))
-}
-
-func JoinedBranch(branch string) string {
-	if joined, ok := strings.CutSuffix(branch, JoinBranchSuffix); ok {
-		if _, named := BranchIssue(joined); named {
-			return joined
-		}
-	}
-	return branch
-}
-
 var taskSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
 var notSlugs = []string{

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,11 +47,12 @@ const (
 
 var errOverLimit = errors.New("over the read limit")
 
-func PackTarballManifest(r io.Reader) ([]byte, string, error) {
+func PackTarballManifest(tag string, r io.Reader) ([]byte, string, error) {
 	in := &io.LimitedReader{R: r, N: maxTarballBytes + 1}
 	out := &cappedBuffer{left: maxPackedBytes}
-	sums := make(map[string][sha256.Size]byte, len(ManifestFiles))
-	files, found, err := pack(in, out, sums)
+	manifest := ManifestFiles(tag)
+	sums := make(map[string][sha256.Size]byte, len(manifest))
+	files, found, err := pack(in, out, manifest, sums)
 	switch {
 	case in.N <= 0:
 		return nil, "", fmt.Errorf("is over the %d MiB this daemon reads of one", maxTarballBytes>>20)
@@ -63,7 +65,7 @@ func PackTarballManifest(r io.Reader) ([]byte, string, error) {
 	case files == 0:
 		return nil, "", fmt.Errorf("holds a %s directory with no file", checkDirectory)
 	}
-	digest, err := manifestFromSHA256(func(name string) ([sha256.Size]byte, error) {
+	digest, err := manifestFromSHA256(manifest, func(name string) ([sha256.Size]byte, error) {
 		sum, held := sums[name]
 		if !held {
 			return sum, fs.ErrNotExist
@@ -76,16 +78,7 @@ func PackTarballManifest(r io.Reader) ([]byte, string, error) {
 	return out.buf.Bytes(), digest, nil
 }
 
-func isManifestFile(name string) bool {
-	for _, manifest := range ManifestFiles {
-		if name == manifest {
-			return true
-		}
-	}
-	return false
-}
-
-func pack(r io.Reader, w io.Writer, sums map[string][sha256.Size]byte) (files int, found bool, err error) {
+func pack(r io.Reader, w io.Writer, manifest []string, sums map[string][sha256.Size]byte) (files int, found bool, err error) {
 	zipped, err := gzip.NewReader(r)
 	if err != nil {
 		return 0, false, fmt.Errorf("could not be read: %w", err)
@@ -117,8 +110,8 @@ func pack(r io.Reader, w io.Writer, sums map[string][sha256.Size]byte) (files in
 		case tar.TypeDir:
 			err = packed.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: strings.TrimSuffix(rel, "/") + "/", Mode: mode, ModTime: header.ModTime})
 		case tar.TypeReg:
-			manifest := isManifestFile(rel)
-			if manifest {
+			covered := slices.Contains(manifest, rel)
+			if covered {
 				if header.Size > manifestFileLimit {
 					return 0, false, fmt.Errorf("holds the manifest file %q, which is over the %d MiB read limit", rel, manifestFileLimit>>20)
 				}
@@ -128,7 +121,7 @@ func pack(r io.Reader, w io.Writer, sums map[string][sha256.Size]byte) (files in
 			}
 			err = packed.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: rel, Mode: mode, Size: header.Size, ModTime: header.ModTime})
 			if err == nil {
-				if !manifest {
+				if !covered {
 					_, err = io.Copy(packed, archive)
 				} else {
 					sum := sha256.New()
@@ -490,7 +483,7 @@ func Installed(env []string, dir string) (string, error) {
 			Why: fmt.Sprintf("%s=%s, and the install at %s is of %s", TagVariable, shownText(pin), shownText(dir), shownText(tag))}
 	}
 	checker := value(env, CheckerVar)
-	held, err := readHeldCheck(check)
+	held, err := readHeldCheck(check, pin)
 	switch {
 	case err != nil:
 		return "", &SetupFailure{What: installWhat,

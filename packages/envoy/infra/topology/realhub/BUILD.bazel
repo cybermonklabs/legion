@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# gazelle:exclude commands_test.go
+# gazelle:exclude fixture_test.go
+# gazelle:exclude intake_test.go
+# gazelle:exclude route_settle_test.go
+
+exports_files(
+    [
+        "commands_test.go",
+        "fixture_test.go",
+        "intake_test.go",
+        "route_settle_test.go",
+    ],
+    visibility = ["//packages/envoy/internal/topology/realhub:__pkg__"],
+)
+
+all_files()

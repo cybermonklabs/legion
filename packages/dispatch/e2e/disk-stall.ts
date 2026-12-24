@@ -54,7 +54,7 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   rmSync(stallEnvironment(dir).PG_STALL_FILE, { force: true });
   const built = join(dir, library);
   try {
-    await execFileAsync("cc", ["-shared", "-fPIC", "-O2", "-o", built, source]);
+    await execFileAsync(process.env.CC || "cc", ["-shared", "-fPIC", "-O2", "-o", built, source]);
   } catch (error) {
     throw new Error(
       `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and building ${source} ` +
@@ -91,7 +91,7 @@ export async function stallServer(dir: string): Promise<string[]> {
   if (before === "124") {
     missing.push(`an ${call} made in its environment was still waiting after 1 s before the stall`);
   }
-  stallDisk(dir);
+  writeFileSync(stallEnvironment(dir).PG_STALL_FILE, "");
   const during = await serverFlushProbe(call);
   if (during !== "124") {
     missing.push(
@@ -108,10 +108,6 @@ export async function stallServer(dir: string): Promise<string[]> {
     );
   }
   return missing;
-}
-
-function stallDisk(dir: string): void {
-  writeFileSync(stallEnvironment(dir).PG_STALL_FILE, "");
 }
 
 export function endStall(dir: string): void {

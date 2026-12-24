@@ -139,6 +139,7 @@ export function createInboxNotifier(socketPath: string): {
           content: notification.content,
           blocks: notification.blocks,
           message: notification.messageId,
+          carried: notification.carried,
         })}\n`,
       )
       return settle.promise

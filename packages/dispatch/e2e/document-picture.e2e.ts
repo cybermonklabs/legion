@@ -1,7 +1,4 @@
-/** These rows read the files and numbered document versions Dispatch stores, the pending picture
- *  it relays to another reader, and its answer to the retry of an upload whose answer was lost.
- *
- *  @stack real uploads, numbered versions and the pending picture's relay to another reader are
+/** @stack real uploads, numbered versions and the pending picture's relay to another reader are
  *  the server's, which no recording answers */
 import type { Artifact } from "../web/src/api/types";
 import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";

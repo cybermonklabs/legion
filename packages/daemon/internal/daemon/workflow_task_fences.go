@@ -30,7 +30,7 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			stands = false
 			return nil
 		}
-		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil {
+		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask); err != nil {
 			return err
 		}
 		if !stands && d.ID == "" {
@@ -38,6 +38,11 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		}
 		if err != nil || !stands {
 			return err
+		}
+		if d.OwnerStep != nil {
+			if stands, err = ownerStepRunsIn(ctx, tx, w.records, *issue, record.NoticeStep(*d.OwnerStep)); err != nil || !stands {
+				return err
+			}
 		}
 		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
 			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
@@ -110,17 +115,21 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 	return ok && at == d.Phase, nil
 }
 
-func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	if at == phase.Retro {
 		retro, err := records.RunRetro(ctx, tx, issue, generation)
 		if err != nil {
 			return false, err
 		}
 		if retro != nil && retro.Open() {
-			return retro.Entry > 0, nil
+			return retro.Entry > 0 && retro.Agent == token, nil
 		}
 	}
-	return records.StepStands(ctx, tx, issue, generation, token, at)
+	return records.StepStands(ctx, tx, issue, generation, token, at, task)
+}
+
+func retroStartTaskHolds(payload record.SuperviseRequest, run record.Run) bool {
+	return payload.Phase != phase.Retro || payload.PlanTask == "" || run.Ref.Task().String() == payload.PlanTask
 }
 
 func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, entry int64) (bool, error) {

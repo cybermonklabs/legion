@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,7 +43,37 @@ func mentionedPeople(out *[]string) func([]string, *string) error {
 	}
 }
 
-func queuePersonMentions(ledger *docs.Ledger, write inbox.MentionWrite, people, explicit []string, out *[]string) error {
+func visiblePersonMentions(ctx context.Context, q queryer, write inbox.MentionWrite, people, explicit []string) ([]string, error) {
+	viewer, restricted := restrictedPersonViewer(ctx)
+	if !restricted || len(people) == 0 {
+		return people, nil
+	}
+	project, _, err := graphstore.ScopeOf(ctx, q, write.IssueKey, write.ArtifactID)
+	if err != nil {
+		return nil, err
+	}
+	visible, err := projectNamedPeople(ctx, q, viewer, project, people)
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(visible)
+	isVisible := func(login string) bool {
+		_, ok := slices.BinarySearch(visible, login)
+		return ok
+	}
+	for _, login := range explicit {
+		if !isVisible(login) {
+			return nil, errorf(apicode.MentionInput, "person %q is not available to mention on this project", login)
+		}
+	}
+	return slices.DeleteFunc(people, func(login string) bool { return !isVisible(login) }), nil
+}
+
+func queuePersonMentions(ctx context.Context, q queryer, ledger *docs.Ledger, write inbox.MentionWrite, people, explicit []string, out *[]string) error {
+	people, err := visiblePersonMentions(ctx, q, write, people, explicit)
+	if err != nil {
+		return err
+	}
 	if len(people) == 0 {
 		return nil
 	}
