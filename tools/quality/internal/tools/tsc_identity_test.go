@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
@@ -15,6 +16,7 @@ import (
 )
 
 func TestIntegrationTscIdentityPreservesRootContainingValues(t *testing.T) {
+	step := time.Now()
 	requireTools(t, "bun", "git", "cp", "rm")
 	repo := prepareJSFixture(t, map[string]string{
 		"tsconfig.json": `{"compilerOptions":{"lib":["ES5"],"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
@@ -27,6 +29,7 @@ func TestIntegrationTscIdentityPreservesRootContainingValues(t *testing.T) {
 	})
 	env := prepareJSEnv(t, repo, testgit.Git(t, repo, "rev-parse", "HEAD"))
 	var results []run.Result
+	identityStep(t, &step, "preserves fixture+env")
 	for _, side := range []run.Side{{Name: "base", Root: env.BaseRoot}, {Name: "head", Root: env.HeadRoot}} {
 		root := filepath.ToSlash(side.Root)
 		keys := []string{root + "/value", `import("` + root + `/fake").Value`, root + `/generated\value`}
@@ -35,6 +38,7 @@ func TestIntegrationTscIdentityPreservesRootContainingValues(t *testing.T) {
 			"generated.ts": fmt.Sprintf("export const generatedKey = %q as const;\n", keys[2]),
 		})
 		result, err := NewTsc().Run(context.Background(), env, side, run.Plan{Pin: "5.9.3", Units: []string{"tsconfig.json"}})
+		identityStep(t, &step, "preserves run "+side.Name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,6 +64,7 @@ func TestIntegrationTscIdentityPreservesRootContainingValues(t *testing.T) {
 }
 
 func TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries(t *testing.T) {
+	step := time.Now()
 	requireTools(t, "bun", "git", "cp", "rm")
 	repo := prepareJSFixture(t, map[string]string{
 		"tsconfig.json": `{"compilerOptions":{"lib":["ES5"],"strict":true,"noEmit":true,"types":[],"module":"ESNext","moduleResolution":"bundler"},"files":["use.ts"]}` + "\n",
@@ -79,6 +84,7 @@ func TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries(t *testing.T) {
 		"use.ts": fmt.Sprintf("import type { Values as Mine } from './mine';\nimport type { Values as Other } from './other';\nimport { absent } from %q;\ndeclare const mine: Mine;\nexport const other: Other = mine;\nexport { absent };\n", filepath.ToSlash(filepath.Join(external, "local"))),
 	}, nil, "add module and external-file errors")
 	env := prepareJSEnv(t, resolved, testgit.Git(t, resolved, "rev-parse", "HEAD"))
+	identityStep(t, &step, "escaped fixture+env")
 	logical := filepath.Join(t.TempDir(), "logical-root")
 	if err := os.Symlink(resolved, logical); err != nil {
 		t.Fatal(err)
@@ -88,14 +94,17 @@ func TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries(t *testing.T) {
 	tool := NewTsc()
 	files := []string{"use.ts"}
 	plan, err := tool.Plan(ctx, env, files, files, false)
+	identityStep(t, &step, "escaped plan")
 	if err != nil {
 		t.Fatal(err)
 	}
 	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot}, plan)
+	identityStep(t, &step, "escaped run base")
 	if err != nil {
 		t.Fatal(err)
 	}
 	after, err := tool.Run(ctx, env, run.Side{Name: "head", Root: logical}, plan)
+	identityStep(t, &step, "escaped run head")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +133,7 @@ func TestIntegrationTscIdentityEscapedRootsAndSymlinkBoundaries(t *testing.T) {
 }
 
 func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.T) {
+	step := time.Now()
 	requireTools(t, "bun", "git", "cp", "rm")
 	repo := prepareJSFixture(t, map[string]string{
 		"tsconfig.json": `{"compilerOptions":{"lib":["ES5"],"strict":true,"noEmit":true,"types":[]},"include":["*.ts"]}` + "\n",
@@ -133,9 +143,11 @@ func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.
 	if err := PrepareJS(ctx, repo); err != nil {
 		t.Fatal(err)
 	}
+	identityStep(t, &step, "counterfactual fixture+prepare")
 	compiler := tscCompiler(run.Env{HeadRoot: repo})
 	steps := tscStepsFor([]string{"tsconfig.json"}, map[string]tscConfig{"tsconfig.json": {}})
 	original, err := tscRunAt(ctx, compiler, repo, steps)
+	identityStep(t, &step, "counterfactual original run")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +159,7 @@ func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			twin, err := tscSnapshot(ctx, repo)
+			identityStep(t, &step, change.name+" snapshot")
 			if twin != "" {
 				t.Cleanup(func() {
 					if err := os.RemoveAll(twin); err != nil {
@@ -158,10 +171,12 @@ func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.
 				t.Fatal(err)
 			}
 			identity, err := tscIdentity(ctx, compiler, repo, twin)
+			identityStep(t, &step, change.name+" identity")
 			if err != nil {
 				t.Fatal(err)
 			}
 			identical, err := tscRunAt(ctx, compiler, twin, steps)
+			identityStep(t, &step, change.name+" identical run")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -170,6 +185,7 @@ func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.
 			}
 			testgit.Write(t, twin, map[string]string{change.path: change.contents})
 			changed, err := tscRunAt(ctx, compiler, twin, steps)
+			identityStep(t, &step, change.name+" changed run")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -180,4 +196,10 @@ func TestIntegrationTscIdentityRefusesCounterfactualInputDifferences(t *testing.
 			}
 		})
 	}
+}
+
+func identityStep(t *testing.T, start *time.Time, name string) {
+	t.Helper()
+	fmt.Fprintf(os.Stderr, "STEP %s %.2fs\n", name, time.Since(*start).Seconds())
+	*start = time.Now()
 }
