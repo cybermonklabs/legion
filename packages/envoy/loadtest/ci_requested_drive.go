@@ -48,7 +48,7 @@ func (in crInputs) seededKind(i int) crHeadKind {
 	switch {
 	case i < in.EmptySeededHeads:
 		return crKindEmpty
-	case i < in.EmptySeededHeads+in.FailingSeededHeads:
+	case i-in.EmptySeededHeads < in.FailingSeededHeads:
 		return crKindFailing
 	case i < in.UnreadHeads:
 		return crKindUnread
@@ -177,7 +177,7 @@ func crArrivalPlan(start, end time.Time, in crInputs, base int) []crPlannedHead 
 		if row.rate <= 0 {
 			continue
 		}
-		interval := time.Duration(float64(time.Hour) / row.rate)
+		interval := crArrivalInterval(row.rate, end.Sub(start))
 		for at := start; at.Before(end); at = at.Add(interval) {
 			plan = append(plan, crPlannedHead{at: at, kind: row.kind})
 		}
@@ -187,6 +187,13 @@ func crArrivalPlan(start, end time.Time, in crInputs, base int) []crPlannedHead 
 		plan[i].number = base + i
 	}
 	return plan
+}
+
+func crArrivalInterval(rate float64, length time.Duration) time.Duration {
+	if interval := float64(time.Hour) / rate; interval < float64(length) {
+		return time.Duration(interval)
+	}
+	return length
 }
 
 func crPlanRange(plan []crPlannedHead) [2]int {

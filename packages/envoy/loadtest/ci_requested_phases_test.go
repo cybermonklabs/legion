@@ -1126,15 +1126,8 @@ func TestCIRequestedOriginalSamplesComeFromTheirProcessesRecordedLifetimes(t *te
 			unheld(e, crDispatchB, kill, kill.Add(10*time.Minute))
 			e.passes = append(e.passes, positive(crDispatchA, kill.Add(9*time.Minute), 8*time.Minute))
 		}, "retry-state sample missing: the post-kill reconcile pass"},
-		{"a last pre-cold pass of the survivor that started before the survivor", func(e *crEvidence) {
+		{"a last pre-cold pass outside the survivor's lifetime, with an older positive pass before it", func(e *crEvidence) {
 			k := e.run.Cold.SignalAt
-			last := -1
-			for i, p := range e.passes {
-				if p.Process == crDispatchB && p.T.Before(k) {
-					last = i
-				}
-			}
-			e.passes[last].HeadsHeld = 0
 			e.passes = append(e.passes, positive(crDispatchB, k.Add(-time.Second), k.Add(-time.Second).Sub(e.run.T0)))
 		}, "retry-state sample missing: the survivor's last completed reconcile pass before the cold signal"},
 	} {
@@ -1479,7 +1472,7 @@ func TestCIRequestedUndecodableAppendedEvidenceLeavesTheWarmVerdictToTheArchive(
 			late := e.run.T0.Add(30 * time.Minute)
 			e.answer(1_000_048, e.request(1_000_048, late), late.Add(11*time.Minute))
 			dir := e.sealed(t)
-			crAppendCutLine(t, filepath.Join(dir, file))
+			crCutLastLine(t, filepath.Join(dir, file))
 			j, err := crJudgeRun(dir)
 			if err != nil {
 				t.Fatalf("judge: %v; a Job killed mid-write still gets the warm verdict of its archive", err)
@@ -1508,7 +1501,7 @@ func TestCIRequestedADamagedAppendedFileKeepsEachColdFailureWhoseOwnEvidenceIsIn
 			at := e.run.Cold.SignalAt.Add(3 * time.Minute)
 			e.answer(n, e.request(n, at), at.Add(11*time.Minute))
 			dir := e.sealed(t)
-			crAppendCutLine(t, filepath.Join(dir, row.file))
+			crCutLastLine(t, filepath.Join(dir, row.file))
 			j, err := crJudgeRun(dir)
 			if err != nil {
 				t.Fatal(err)
@@ -1529,22 +1522,34 @@ func TestCIRequestedDamageBeyondTheColdCutLeavesTheColdCensusWhole(t *testing.T)
 	t.Parallel()
 	const n = crColdArrivalBase + 23
 	for _, row := range []struct {
-		file  string
-		plant func(e *crEvidence)
+		name, file string
+		plant      func(e *crEvidence)
 	}{
-		{"kv.jsonl", func(e *crEvidence) { e.record(n, e.run.ObservationEnd.Add(time.Minute)) }},
-		{"github-requests.jsonl", func(e *crEvidence) {
+		{"a complete row past O's cut, then a damaged row", "kv.jsonl", func(e *crEvidence) { e.record(n, e.run.ObservationEnd.Add(time.Minute)) }},
+		{"a complete row past O's cut, then a damaged row", "github-requests.jsonl", func(e *crEvidence) {
 			at := e.run.ObservationEnd.Add(time.Minute)
 			e.calls = append(e.calls, crGitHubRequest{T: at, Done: at.Add(700 * time.Millisecond), Method: "GET", Route: crRouteCheckRuns, Status: 200,
 				Auth: "token", SHA: crHeadSHA(n), Number: n, Page: 1, PerPage: 100, Objects: 1, Total: 1})
 		}},
+		{"the cut's own target, then a damaged first row after it", "kv.jsonl", nil},
+		{"the cut's own target, then a damaged first row after it", "notifications.jsonl", nil},
 	} {
-		t.Run("a complete row past O's cut, then a truncated last line in "+row.file, func(t *testing.T) {
+		t.Run(row.name+" in "+row.file, func(t *testing.T) {
 			t.Parallel()
 			e := crSmallEvidence("fixed")
 			at := e.run.Cold.SignalAt.Add(3 * time.Minute)
 			e.answer(n, e.request(n, at), at.Add(11*time.Minute))
-			row.plant(e)
+			if row.plant != nil {
+				row.plant(e)
+			} else {
+				stream := crKVStream
+				if row.file == "notifications.jsonl" {
+					stream = "notifications"
+				}
+				if last := e.lastWritten(stream, time.Time{}); e.lastWritten(stream, e.run.ObservationEnd) != last {
+					t.Fatalf("%s holds rows after O; the row needs its last complete row, %d, to be O's target", row.file, last)
+				}
+			}
 			dir := e.sealed(t)
 			crAppendCutLine(t, filepath.Join(dir, row.file))
 			j, err := crJudgeRun(dir)
@@ -1553,12 +1558,118 @@ func TestCIRequestedDamageBeyondTheColdCutLeavesTheColdCensusWhole(t *testing.T)
 			}
 			crRequireVerdict(t, j, "FIXED_FAIL")
 			if slices.ContainsFunc(j.Reasons, func(r string) bool { return strings.Contains(r, "the appended evidence cannot be decoded") }) {
-				t.Errorf("reasons %q; a line damaged after the file's complete rows reach past O's cut is no appended evidence, so it makes nothing INVALID", j.Reasons)
+				t.Errorf("reasons %q; a line damaged after the file's complete rows reach O's cut is no appended evidence, so it makes nothing INVALID", j.Reasons)
 			}
 			if entry := crEntryOf(t, j.Cold, crKeyVerify, n); !entry.Stands || !entry.Final || len(entry.Excluded) != 0 {
 				t.Errorf("appended entry %+v; damage beyond O's cut leaves the failure judged, standing and final", entry)
 			}
 		})
+	}
+}
+
+func TestCIRequestedARequestDependsOnlyOnTheFilesItsOutcomeIsReadFrom(t *testing.T) {
+	t.Parallel()
+	const n = crColdArrivalBase + 24
+	unanswered := func(e *crEvidence) {
+		k := e.run.Cold.SignalAt
+		e.sent(n, crKindWithheld, k.Add(time.Minute), &e.coldArrivals)
+		e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: k.Add(12 * time.Minute), Op: "put", Kind: crKeyRead, Key: "read." + crFixtureKey(n)})
+	}
+	late := func(e *crEvidence) {
+		k := e.run.Cold.SignalAt
+		e.sent(n, crKindWithheld, k.Add(time.Minute), &e.coldArrivals)
+		e.readAnswered(n, k.Add(12*time.Minute), k.Add(23*time.Minute), crDispatchC)
+	}
+	for _, row := range []struct {
+		name   string
+		plant  func(e *crEvidence)
+		file   string
+		judged bool
+	}{
+		{"an unanswered read beside a damaged log of the live Dispatch", unanswered, "logs/" + crDispatchC + ".log", true},
+		{"an unanswered read beside a damaged github-heads.jsonl", unanswered, "github-heads.jsonl", true},
+		{"a read the replacement answered late beside a damaged log of the process killed at minute 60", late, "logs/" + crDispatchA + ".log", true},
+		{"a read the replacement answered late beside its own damaged log", late, "logs/" + crDispatchC + ".log", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crSmallEvidence("fixed")
+			row.plant(e)
+			dir := e.sealed(t)
+			crAppendCutLine(t, filepath.Join(dir, row.file))
+			j, err := crJudgeRun(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verdict, cold := "INVALID", "INVALID"
+			if row.judged {
+				verdict, cold = "FIXED_FAIL", "FAIL"
+			}
+			crRequireVerdict(t, j, verdict, "cold phase "+cold+": the appended evidence cannot be decoded")
+			entry := crEntryOf(t, j.Cold, crKeyRead, n)
+			switch {
+			case row.judged && (!entry.Stands || !entry.Final || len(entry.Excluded) != 0):
+				t.Errorf("appended read %+v; %s decides nothing of its outcome, so its failure stands", entry, row.file)
+			case !row.judged && (entry.Final || len(entry.Excluded) == 0):
+				t.Errorf("appended read %+v; its outcome is read from %s, so it is not judged", entry, row.file)
+			}
+		})
+	}
+}
+
+func TestCIRequestedTheWarmFallbackJudgesEachFileAgainstWsCut(t *testing.T) {
+	t.Parallel()
+	const n = 1_000_054
+	for _, row := range []struct {
+		name    string
+		afterW  bool
+		verdict string
+	}{
+		{"a kv.jsonl whose rows reach W before a damaged row", true, "FIXED_FAIL"},
+		{"a kv.jsonl damaged before W's cut", false, "INVALID"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crSmallEvidence("fixed")
+			late := e.run.T0.Add(30 * time.Minute)
+			e.answer(n, e.request(n, late), late.Add(11*time.Minute))
+			if row.afterW {
+				const cold = crColdArrivalBase + 25
+				at := e.run.Cold.SignalAt.Add(3 * time.Minute)
+				e.answer(cold, e.request(cold, at), at.Add(2*time.Second))
+			}
+			dir := e.sealed(t)
+			if err := os.Remove(filepath.Join(dir, crWarmArchive)); err != nil {
+				t.Fatal(err)
+			}
+			crCutLastLine(t, filepath.Join(dir, "kv.jsonl"))
+			j, err := crJudgeRun(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			crRequireVerdict(t, j, row.verdict)
+			damaged := slices.ContainsFunc(j.Warm.Invalid, func(r string) bool { return strings.Contains(r, "the warm evidence cannot be decoded") })
+			entry := crEntryOf(t, j.Warm, crKeyVerify, n)
+			switch {
+			case row.afterW && (damaged || !entry.Stands || !entry.Final):
+				t.Errorf("warm entry %+v, warm reasons %q; damage past W's cut leaves the in-memory warm failure standing and adds no warm reason", entry, j.Warm.Invalid)
+			case !row.afterW && (!damaged || entry.Final || len(entry.Excluded) == 0):
+				t.Errorf("warm entry %+v, warm reasons %q; damage within W's cut makes the warm phase INVALID and leaves the request read from it unjudged", entry, j.Warm.Invalid)
+			}
+		})
+	}
+}
+
+func crCutLastLine(t *testing.T, path string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := bytes.TrimSuffix(b, []byte("\n"))
+	start := bytes.LastIndexByte(body, '\n') + 1
+	if err := os.WriteFile(path, body[:start+(len(body)-start)/2], 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

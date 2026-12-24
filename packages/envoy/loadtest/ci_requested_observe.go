@@ -303,7 +303,7 @@ type crStreamObserver struct {
 	sub      *nats.Subscription
 	subDone  chan struct{}
 	done     chan struct{}
-	failed   chan error
+	failed   chan crFault
 	sendMu   sync.RWMutex
 	stopped  bool
 	stopping atomic.Bool
@@ -322,7 +322,7 @@ func newCrStreamObserver(name string, stream jetstream.Stream, contiguous bool, 
 	decode func(seq uint64, stored time.Time, subject string, header nats.Header, data []byte) any) *crStreamObserver {
 	o := &crStreamObserver{
 		name: name, stream: stream, out: out, contiguous: contiguous, decode: decode,
-		ch: make(chan crObserved, 1<<16), done: make(chan struct{}), failed: make(chan error, 1),
+		ch: make(chan crObserved, 1<<16), done: make(chan struct{}), failed: make(chan crFault, 1),
 	}
 	go o.writeLoop()
 	return o
@@ -430,7 +430,7 @@ func (o *crStreamObserver) note(message string) {
 
 func (o *crStreamObserver) fail(err error) {
 	select {
-	case o.failed <- err:
+	case o.failed <- crFault{Err: err}:
 	default:
 	}
 }
@@ -745,6 +745,27 @@ func crCatchUp(at time.Time, observers []*crStreamObserver, wait time.Duration) 
 	return out
 }
 
+type crCheckpoint struct {
+	At        time.Time            `json:"at"`
+	Observers []crBoundaryObserver `json:"observers"`
+}
+
+func (o *crStreamObserver) checkpoint(at time.Time) crBoundaryObserver {
+	r := o.record(o.filter)
+	s := crBoundaryObserver{Stream: o.name, Filter: o.filter, TargetSeq: r.LastSeq, WrittenSeq: r.LastSeq, CaughtUp: true, CaughtUpAt: at}
+	s.Gaps, s.Errors = crObserverCut(r, at, r.LastSeq)
+	return s
+}
+
+func crColdCheckpoint(record *crRunRecord, at time.Time, observers []*crStreamObserver, save func() error) error {
+	c := crCheckpoint{At: at}
+	for _, o := range observers {
+		c.Observers = append(c.Observers, o.checkpoint(at))
+	}
+	record.ColdCheckpoint = c
+	return save()
+}
+
 func (o *crStreamObserver) stop() {
 	o.stopping.Store(true)
 	if o.sub != nil {
@@ -806,7 +827,7 @@ type crLeasePoller struct {
 	connMu sync.Mutex
 	conn   *pgx.Conn
 	out    *crJSONL
-	failed chan error
+	failed chan crFault
 	done   chan struct{}
 }
 
@@ -815,7 +836,7 @@ func startCrLeasePoller(ctx context.Context, dsn string, out *crJSONL) (*crLease
 	if err != nil {
 		return nil, fmt.Errorf("lease poller: %w", err)
 	}
-	p := &crLeasePoller{conn: conn, out: out, failed: make(chan error, 1), done: make(chan struct{})}
+	p := &crLeasePoller{conn: conn, out: out, failed: make(chan crFault, 1), done: make(chan struct{})}
 	if _, err := p.query(ctx); err != nil {
 		_ = conn.Close(context.Background())
 		return nil, fmt.Errorf("lease poller: the holder query fails: %w", err)
@@ -877,7 +898,7 @@ func (p *crLeasePoller) loop(ctx context.Context) {
 			}
 			if failures >= 40 {
 				select {
-				case p.failed <- fmt.Errorf("lease poller: %d reads in a row failed, the last: %w", failures, err):
+				case p.failed <- crFault{Err: fmt.Errorf("lease poller: %d reads in a row failed, the last: %w", failures, err)}:
 				default:
 				}
 				return

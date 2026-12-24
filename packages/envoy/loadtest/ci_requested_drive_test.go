@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"flag"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -81,5 +83,57 @@ func TestCIRequestedTheFakesPagingRefusalNamesItsHead(t *testing.T) {
 	}
 	if why := crFaults(nil, nil, true, nil, calls, now.Add(time.Hour)).exclusions(crFixtureKey(n), time.Time{}); len(why) == 0 {
 		t.Errorf("the paging 422 of head %s excludes none of its requests from the census", sha)
+	}
+}
+
+func TestCIRequestedCohortSizesNearTheIntLimitAreRefusedNotWrapped(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name           string
+		empty, failing int
+		refused        bool
+	}{
+		{"v28's cohorts", 32, 32, false},
+		{"an empty cohort at the int limit", math.MaxInt, 1, true},
+		{"a failing cohort at the int limit", 1, math.MaxInt, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var in crInputs
+			fs := flag.NewFlagSet("ci-requested", flag.ContinueOnError)
+			in.register(fs)
+			if err := fs.Parse(nil); err != nil {
+				t.Fatal(err)
+			}
+			in.EmptySeededHeads, in.FailingSeededHeads = row.empty, row.failing
+			if err := in.check(); (err != nil) != row.refused {
+				t.Errorf("check() with %d empty and %d failing seeded heads of %d unread = %v; refused %t", row.empty, row.failing, in.UnreadHeads, err, row.refused)
+			}
+		})
+	}
+	in := crInputs{UnreadHeads: 10, StampedHeads: 5, PreparedHeads: 1, EmptySeededHeads: 1, FailingSeededHeads: math.MaxInt}
+	if got := in.seededKind(5); got != crKindFailing {
+		t.Errorf("seeded row 5 with 1 empty and %d failing seeded heads is %s, want %s", in.FailingSeededHeads, got, crKindFailing)
+	}
+}
+
+func TestCIRequestedATinyPushedRateArrivesOnceInItsWorkload(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		rate   float64
+		length time.Duration
+		want   time.Duration
+	}{
+		{"v28's verify rate", 3780, 2 * time.Hour, 952_380_952 * time.Nanosecond},
+		{"a rate whose interval is past time.Duration's range", 1e-7, 30 * time.Minute, 30 * time.Minute},
+		{"a rate whose interval is longer than the workload", 1, 30 * time.Minute, 30 * time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got := crArrivalInterval(row.rate, row.length); got != row.want {
+				t.Errorf("crArrivalInterval(%v an hour, %s workload) = %s, want %s", row.rate, row.length, got, row.want)
+			}
+		})
 	}
 }

@@ -349,6 +349,7 @@ type crRunRecord struct {
 	ColdTrafficEnd       time.Time            `json:"cold_traffic_end"`
 	ObservationEnd       time.Time            `json:"observation_end"`
 	ColdObservers        []crBoundaryObserver `json:"cold_observers"`
+	ColdCheckpoint       crCheckpoint         `json:"cold_checkpoint"`
 	Identities           crIdentities         `json:"identities"`
 	RealElapsedSeconds   float64              `json:"real_elapsed_seconds_from_t0"`
 	Kill                 crKillRecord         `json:"kill"`
@@ -371,6 +372,15 @@ func crRecordFault(record *crRunRecord, f crFault) {
 		return
 	}
 	record.Errors = append(record.Errors, f.Err.Error())
+}
+
+func crForward(ctx context.Context, faults <-chan crFault, fail func(crFault)) {
+	select {
+	case f := <-faults:
+		f.At = time.Now().UTC()
+		fail(f)
+	case <-ctx.Done():
+	}
 }
 
 func crCloseLogs(record *crRunRecord, files []*crJSONL) {
@@ -499,13 +509,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		}
 		cancel()
 	}
-	go func() {
-		select {
-		case f := <-supervisor.failed:
-			fail(f)
-		case <-ctx.Done():
-		}
-	}()
+	go crForward(ctx, supervisor.failed, fail)
 	for _, line := range record.InputLines {
 		fmt.Fprintf(os.Stderr, "ci-requested input %s=%s (%s)\n", line.Flag, line.Value, line.Source)
 	}
@@ -656,25 +660,13 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	}
 	record.ObserverAttached = time.Now().UTC()
 	for _, obs := range []*crStreamObserver{kv, notifications} {
-		go func(obs *crStreamObserver) {
-			select {
-			case e := <-obs.failed:
-				fail(crFault{At: time.Now().UTC(), Err: e})
-			case <-ctx.Done():
-			}
-		}(obs)
+		go crForward(ctx, obs.failed, fail)
 	}
 	lease, err = startCrLeasePoller(ctx, crDSN(p.Postgres, "ci-requested-lease-observer"), leaseLog)
 	if err != nil {
 		return err
 	}
-	go func() {
-		select {
-		case e := <-lease.failed:
-			fail(crFault{At: time.Now().UTC(), Err: e})
-		case <-ctx.Done():
-		}
-	}()
+	go crForward(ctx, lease.failed, fail)
 	faulted := func() error {
 		select {
 		case f := <-faults:
@@ -783,6 +775,11 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 				}
 				for _, f := range files {
 					if err := f.failure(); err != nil {
+						return err
+					}
+				}
+				if !record.Retained.IsZero() {
+					if err := crColdCheckpoint(record, time.Now().UTC(), []*crStreamObserver{kv, notifications}, save); err != nil {
 						return err
 					}
 				}

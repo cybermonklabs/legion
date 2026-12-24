@@ -178,7 +178,7 @@ func (in *crInputs) check() error {
 		return errors.New("-withheld-complete-after must be above 0 and under 10m: GitHub must finish the run before the listener's first read request")
 	case in.PreparedHeads < 1 || in.PreparedHeads > in.StampedHeads:
 		return fmt.Errorf("-prepared-heads must be 1 to -stamped-heads (%d), not %d: the first measured 10 minutes need a read request", in.StampedHeads, in.PreparedHeads)
-	case in.EmptySeededHeads < 0 || in.FailingSeededHeads < 0 || in.EmptySeededHeads+in.FailingSeededHeads > in.UnreadHeads:
+	case in.EmptySeededHeads < 0 || in.FailingSeededHeads < 0 || in.EmptySeededHeads > in.UnreadHeads-in.FailingSeededHeads:
 		return fmt.Errorf("-empty-seeded-heads (%d) and -failing-seeded-heads (%d) must be 0 or more and together at most -unread-heads (%d)", in.EmptySeededHeads, in.FailingSeededHeads, in.UnreadHeads)
 	case !finite(in.EmptyPushedPerHour) || in.EmptyPushedPerHour < 0 || in.EmptyPushedPerHour > 36_000:
 		return fmt.Errorf("-empty-pushed-heads-per-hour must be 0 to 36000, not %v", in.EmptyPushedPerHour)

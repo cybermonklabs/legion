@@ -220,7 +220,7 @@ func TestCIRequestedAnOutputThatFailsAfterOLeavesTheRunErrorsUnchanged(t *testin
 			}
 			release := make(chan struct{})
 			close(release)
-			out := &crJSONL{path: file.Name(), f: file, w: bufio.NewWriter(crFailingRow{w: file, row: []byte("lost"), release: release})}
+			out := &crJSONL{path: file.Name(), f: file, w: bufio.NewWriter(crHeldRow{w: file, row: []byte("lost"), release: release, err: crNoSpace})}
 			record := crRunRecord{ObservationEnd: row.end(t, out, file), Errors: []string{"a fault before O"}}
 			crCloseLogs(&record, []*crJSONL{out})
 			if len(record.Errors) != row.errors || record.Errors[0] != "a fault before O" || len(record.ErrorsAfterEnd) != row.after {

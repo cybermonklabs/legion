@@ -185,29 +185,33 @@ func TestAWarmCatchUpDoesNotHoldOneObserverBehindAnother(t *testing.T) {
 	}
 }
 
-type crFailingRow struct {
+type crHeldRow struct {
 	w       io.Writer
 	row     []byte
 	release <-chan struct{}
+	err     error
 }
 
-func (f crFailingRow) Write(p []byte) (int, error) {
-	if bytes.Contains(p, f.row) {
-		<-f.release
-		return 0, errors.New("no space left on device")
+func (h crHeldRow) Write(p []byte) (int, error) {
+	if bytes.Contains(p, h.row) {
+		<-h.release
+		if h.err != nil {
+			return 0, h.err
+		}
 	}
-	return f.w.Write(p)
+	return h.w.Write(p)
 }
 
-func TestAWarmCatchUpDuringWhichAWriteFailsIsUncoveredAtTheLastWrittenRow(t *testing.T) {
-	t.Parallel()
-	js, ctx := crNotificationStream(t)
+var crNoSpace = errors.New("no space left on device")
+
+func crObserveHeldRow(t *testing.T, ctx context.Context, js jetstream.JetStream, row string, failure error) (*crStreamObserver, func()) {
+	t.Helper()
 	file, err := os.Create(filepath.Join(t.TempDir(), "notifications.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	release := make(chan struct{})
-	out := &crJSONL{path: file.Name(), f: file, w: bufio.NewWriter(crFailingRow{w: file, row: []byte("notes.fixture.pr2.checks"), release: release})}
+	out := &crJSONL{path: file.Name(), f: file, w: bufio.NewWriter(crHeldRow{w: file, row: []byte(row), release: release, err: failure})}
 	t.Cleanup(func() { _ = out.close() })
 	o, err := startCrStreamObserver(ctx, js, crTestNotes, crTestNotes, "notes.fixture.*.checks", out,
 		func(seq uint64, at time.Time, subject string, header nats.Header, b []byte) any {
@@ -217,8 +221,15 @@ func TestAWarmCatchUpDuringWhichAWriteFailsIsUncoveredAtTheLastWrittenRow(t *tes
 		t.Fatalf("attach the observer: %v", err)
 	}
 	t.Cleanup(o.stop)
-	fail := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(fail)
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	return o, free
+}
+
+func TestAWarmCatchUpDuringWhichAWriteFailsIsUncoveredAtTheLastWrittenRow(t *testing.T) {
+	t.Parallel()
+	js, ctx := crNotificationStream(t)
+	o, fail := crObserveHeldRow(t, ctx, js, "notes.fixture.pr2.checks", crNoSpace)
 	written := crPublish(t, ctx, js, "notes.fixture.pr1.checks")
 	crWritten(t, o, written)
 	failed := crPublish(t, ctx, js, "notes.fixture.pr2.checks")
@@ -254,6 +265,81 @@ func TestAWarmCatchUpIsUncoveredByAFailedWriteOnlyUpToItsTarget(t *testing.T) {
 			o.Stream, o.Filter = crKVStream, crKVSubjectPrefix+">"
 			if o.covered() != row.covered || o.cut() != row.cut || (len(o.problems(at)) == 0) != row.covered {
 				t.Errorf("observer %+v: covered %t, cut %d, problems %q; want covered %t, cut %d", o, o.covered(), o.cut(), o.problems(at), row.covered, row.cut)
+			}
+		})
+	}
+}
+
+func TestCIRequestedAColdCheckpointHoldsTheWrittenPositionAtItsTick(t *testing.T) {
+	t.Parallel()
+	js, ctx := crNotificationStream(t)
+	o, free := crObserveHeldRow(t, ctx, js, "notes.fixture.pr3.checks", nil)
+	crPublish(t, ctx, js, "notes.fixture.pr1.checks")
+	written := crPublish(t, ctx, js, "notes.fixture.pr2.checks")
+	crWritten(t, o, written)
+	later := crPublish(t, ctx, js, "notes.fixture.pr3.checks")
+	path := filepath.Join(t.TempDir(), "run.json")
+	record := crRunRecord{Version: crEvidenceVersion}
+	save := func() error { return crWriteJSON(path, &record) }
+	onDisk := func(t *testing.T, tick time.Time, want uint64) {
+		t.Helper()
+		var saved crRunRecord
+		if err := readJSONFile(path, &saved); err != nil {
+			t.Fatal(err)
+		}
+		c := saved.ColdCheckpoint
+		if !c.At.Equal(tick) || len(c.Observers) != 1 {
+			t.Fatalf("run.json holds checkpoint %+v; want one observer at the tick %s", c, tick)
+		}
+		if got := c.Observers[0]; got.Stream != crTestNotes || got.TargetSeq != want || got.WrittenSeq != want || !got.CaughtUp || !got.CaughtUpAt.Equal(tick) || !got.covered() {
+			t.Fatalf("checkpoint observer %+v; want sequence %d, the position written at the tick %s, as target and written position", got, want, tick)
+		}
+	}
+	tick := time.Now().UTC()
+	if err := crColdCheckpoint(&record, tick, []*crStreamObserver{o}, save); err != nil {
+		t.Fatal(err)
+	}
+	onDisk(t, tick, written)
+	free()
+	crWritten(t, o, later)
+	next := time.Now().UTC()
+	if err := crColdCheckpoint(&record, next, []*crStreamObserver{o}, save); err != nil {
+		t.Fatal(err)
+	}
+	onDisk(t, next, later)
+}
+
+func TestCIRequestedAnObserverFaultCountsAtTheTimeTheObserverDetectedIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name           string
+		detectedAfterO bool
+		errors, after  int
+	}{
+		{"a fault detected before O and received after it", false, 2, 0},
+		{"a fault detected after O", true, 1, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			js, ctx := crNotificationStream(t)
+			o := crStartNoteObserver(t, ctx, js, "notes.fixture.*.checks")
+			t.Cleanup(o.stop)
+			var end time.Time
+			if row.detectedAfterO {
+				end = time.Now().UTC()
+			}
+			o.cc.Stop()
+			testwait.Until(t, "the observer to detect that its consumer stopped", func() (int, bool) {
+				n := len(o.failed)
+				return n, n == 1
+			})
+			if !row.detectedAfterO {
+				end = time.Now().UTC()
+			}
+			record := crRunRecord{ObservationEnd: end, Errors: []string{"a fault before O"}}
+			crForward(context.Background(), o.failed, func(f crFault) { crRecordFault(&record, f) })
+			if len(record.Errors) != row.errors || record.Errors[0] != "a fault before O" || len(record.ErrorsAfterEnd) != row.after {
+				t.Errorf("O %s: errors %q, after O %q; want %d errors, the first unchanged, and %d after O", end, record.Errors, record.ErrorsAfterEnd, row.errors, row.after)
 			}
 		})
 	}
