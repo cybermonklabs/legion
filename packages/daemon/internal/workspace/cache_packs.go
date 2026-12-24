@@ -115,14 +115,14 @@ var bucketClient = func() *http.Client {
 	}
 }()
 
-func bucketFillClient(stream CacheStream) *http.Client {
+func bucketFillClient(base *http.Client, stream CacheStream) *http.Client {
 	record := stream.tlsTimeouts
 	record.Client, record.Start = "legion", stream.Start
 	if record.Stderr == nil {
 		record.Stderr = os.Stderr
 	}
-	fill := *bucketClient
-	fill.Transport = tlstimeout.Transport(bucketClient.Transport, &record)
+	fill := *base
+	fill.Transport = tlstimeout.Transport(base.Transport, &record)
 	return &fill
 }
 
@@ -143,7 +143,7 @@ func (r *StreamReport) fromBucket(ctx context.Context, run Runner, stream CacheS
 	if err := manifest.check(stream); err != nil {
 		return &bucketFailure{reasonInvalid, err}
 	}
-	objects, size, err := downloadObjects(bounded, bucketFillClient(stream), manifest, gitDir)
+	objects, size, err := downloadObjects(bounded, bucketFillClient(bucketClient, stream), manifest, gitDir)
 	if err != nil {
 		if bounded.Err() != nil && ctx.Err() == nil {
 			return &bucketFailure{reasonDownload, fmt.Errorf("the bucket attempt's %s bound ran out", BucketFetchTimeout)}
