@@ -18,12 +18,12 @@ const stale: FleetRow = {
   node: "worker-2", cpu: "4", memory: "16 GiB", issueKeys: ["TEST-1"], state: "unknown",
   activity: { at: old, kind: "tool_result" },
   call: { at: old, tool: "get-job", firstAt: from, repeats: 4, arguments: null },
-  fileThrough: old, starter: null, parent: { host, id, title }, importHost: host, tree: true,
+  fileThrough: old, firstEvent: { at: from, kind: "assistant" }, starter: null, parent: { host, id, title }, importHost: host, tree: true,
 };
 const quiet: FleetRow = {
   host: "build-box", id: "session-902", title: "Check the idle worker", kind: "box",
   node: null, cpu: null, memory: null, issueKeys: ["TEST-2"], state: "quiet",
-  activity: { at: old, kind: "model" }, call: null, fileThrough: to, starter: null,
+  activity: { at: old, kind: "model" }, call: null, fileThrough: to, firstEvent: null, starter: null,
   parent: null, importHost: "build-box", tree: false,
 };
 const missing: FleetRow = {
@@ -91,7 +91,10 @@ function respond(url: URL): { status: number; body: unknown } {
     return invalid("Use both parts of the branch key.");
   if (cursor && (!branchId || cursor !== "branch-page-2")) return invalid("Unknown child cursor.");
   const body: FleetTree = {
-    receipt, root, spend: project ? { usd: null, pricedMembers: 0, members: 4 } : { usd: 0, pricedMembers: 1, members: 4 },
+    receipt, root,
+    spend: project
+      ? { usd: null, pricedMembers: 0, members: 4, unread: 1, responses: 0, window: { from, to } }
+      : { usd: 0, pricedMembers: 1, members: 4, unread: 0, responses: 3, window: { from, to } },
     children: branchId ? {
       rows: cursor ? [{ ...leaf, id: "leaf-902", title: "Fleet fixture last helper" }] : [leaf],
       next: cursor ? null : "branch-page-2",
@@ -148,7 +151,7 @@ try {
   const table = 'document.querySelector(\'[role="table"][aria-label="Live sessions"]\')';
   const row = (title: string) => `[...${table}.querySelectorAll('[role="row"]')].find(row => row.textContent.includes(${JSON.stringify(title)}))`;
   const roster = (title: string) => evaluate(`${row(title)}.textContent`);
-  assert.match(String(await roster(stale.title)), /Unknown.*Stale.*Host import partial through.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Fleet fixture ancestor.*Started by.*Unknown/s);
+  assert.match(String(await roster(stale.title)), /Unknown.*Stale.*Host import partial through.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Fleet fixture ancestor.*Started by.*Unknown.*First recorded event: Assistant output/s);
   assert.match(String(await roster(quiet.title)), /Quiet.*Checked through/s);
   assert.match(String(await roster(missing.title)), /Unknown.*No file receipt.*Host import time unknown.*old-check.*Repeat count unknown/s);
   assert.equal(await evaluate(`(() => { const p = document.querySelector('main'); return p.textContent.indexOf('Host import freshness') < p.textContent.indexOf('${stale.title}'); })()`), true);
@@ -156,7 +159,7 @@ try {
   const close = `Close launch tree for ${stale.title}`;
   await click(open);
   await text(branch.title);
-  await text("1 of 4 members priced");
+  await text("1 of 4 sessions priced · 3 priced responses");
   await text("$0.00");
   assert.equal(treeRequests().length, 1, "Opening a row loads only the initial level");
   await click(`Expand ${branch.title}`);
@@ -196,8 +199,9 @@ try {
   assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true, "No phone horizontal scroll");
   await click(open);
   await text(branch.title);
-  await text("Price unknown");
-  await text("0 of 4 members priced");
+  await text("No price recorded");
+  await text("0 of 4 sessions priced");
+  await text("1 session not read yet");
   assert.equal(await evaluate('document.documentElement.scrollWidth === innerWidth'), true, "The launch tree also fits the phone");
   if (evidence) await browser("screenshot", join(evidence, "fleet-phone.png"));
   await click("All fleet");

@@ -91,14 +91,17 @@ function TreeLevel({ tree, depth, branch }: {
             <>
               <header className="fleet-tree-summary">
                 <div>
-                  <h3>Launch tree estimate</h3>
-                  <strong className="fleet-price">{first.spend.usd === null ? "Price unknown" : dollars.format(first.spend.usd)}</strong>
-                  <p>{first.spend.pricedMembers} of {first.spend.members} members priced</p>
-                  <p className="fleet-muted"><WindowBounds window={first.receipt.window} /></p>
+                  <h3>Recorded price estimate</h3>
+                  <strong className="fleet-price">{first.spend.usd === null ? "No price recorded" : dollars.format(first.spend.usd)}</strong>
+                  <p>{first.spend.pricedMembers} of {first.spend.members} sessions priced · {first.spend.responses} priced responses</p>
+                  {first.spend.unread > 0 && (
+                    <p className="fleet-evidence" data-stale>{first.spend.unread} {first.spend.unread === 1 ? "session" : "sessions"} not read yet</p>
+                  )}
+                  <p className="fleet-muted">Responses from <WindowBounds window={first.spend.window} /></p>
                 </div>
                 <CoverageNotice receipt={first.receipt} />
               </header>
-              <p className="fleet-evidence">The tree starts at the earliest recorded ancestor. The estimate covers recorded model usage, not charges.</p>
+              <p className="fleet-evidence">The tree starts at the earliest recorded ancestor. The estimate adds recorded model prices. It is not an invoice.</p>
               <ul className="fleet-nodes" aria-label="Recorded ancestor">
                 <TreeMember node={first.root} tree={tree} depth={0} root />
               </ul>

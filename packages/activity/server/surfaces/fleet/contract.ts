@@ -26,6 +26,7 @@ export const fleetRowSchema = z.strictObject({
   activity: activitySchema,
   call: callSchema,
   fileThrough: timestampSchema.nullable(),
+  firstEvent: activitySchema,
   starter: starterSchema,
   parent: referenceSchema.nullable(),
   importHost: key.nullable(),
@@ -62,6 +63,9 @@ export const treeSchema = z.strictObject({
     usd: z.number().nonnegative().nullable(),
     pricedMembers: z.int().nonnegative(),
     members: z.int().nonnegative(),
+    unread: z.int().nonnegative(),
+    responses: z.int().nonnegative(),
+    window: windowSchema,
   }),
   children: pageSchema(treeRowSchema),
 });
