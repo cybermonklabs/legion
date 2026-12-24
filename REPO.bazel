@@ -4,4 +4,7 @@ ignore_directories([
     ".worktrees",
     "**/node_modules",
     "packages/envoy/internal/cipher/proxyrules/lean/.lake",
+    # Go modules replaced by local directories (third_party/go/README.md); go_deps reads them
+    # through the replaces, not as packages of this repository.
+    "third_party",
 ])

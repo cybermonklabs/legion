@@ -291,3 +291,8 @@ replace github.com/cybermonklabs/legion/packages/daemon/stockgit => ./stockgit
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+
+// The root go.work holds these two replaces for workspace builds (third_party/go/README.md).
+replace github.com/anthropics/anthropic-sdk-go => ../../third_party/go/github.com/anthropics/anthropic-sdk-go
+
+replace github.com/grafana/ai-sdk/providers/anthropic => ../../third_party/go/github.com/grafana/ai-sdk/providers/anthropic
