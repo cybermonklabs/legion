@@ -16,5 +16,3 @@ It keeps the run's logs and prints their directory on failure.
 
 `bazel test //scripts:epoch_gate_two_daemons_test` runs the post-merge case with the checkout's binary pair and its own PostgreSQL server.
 On main, the checkout is also its own merge base.
-
-The hosted workflow runs it with `gh workflow run e2e.yaml -f script=epoch-gate-two-daemons --ref <branch>`.
