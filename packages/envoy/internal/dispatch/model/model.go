@@ -123,113 +123,26 @@ func (a *ActorAct) Holds(scope string) bool {
 // only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
 // tests rely on.
 type Credential struct {
-	// Scopes are the OAuth scopes the credential holds, any of Scopes: a browser holds them all,
-	// and a personal token the set its row names, which may be none.
-	// A broker-issued token acting for its person holds ScopePerson alone
-	// (brokerPersonScopes), except a confirmed box sign-in or an approve-only token, which hold
-	// ScopePerson and ScopeApprove, and a Dispatch sign-in's token, which holds the ones of
-	// ScopePerson, ScopeP0, ScopeSettings and ScopeIssueCreate its person approved, possibly none
-	// (ciphertoken.Caller.Consented);
-	// no other broker-issued token holds ScopeP0. A named broker token (one the secrets broker
-	// scoped to a project) holds ScopeLegionStatus alone where the broker granted it, which the
-	// broker does for a Legion daemon's own token only (brokerTokenActor). No credential holds
-	// ScopeLegionStatus beside ScopePerson.
-	Scopes []string
-	// Session is the session a broker-issued token proved, and is empty for every other
-	// credential, none of which proves one.
-	Session string
-	// TokenID and TokenName name a personal token, and are empty for every other credential.
-	TokenID   string
-	TokenName string
-	// TokenExpiresAt is a personal token's expires_at, in UTC, and the zero time for every other
-	// credential. Each answer to a request the token makes names it (api's tokenExpiresHeader),
-	// so its holder reads when it stops working from any answer.
-	TokenExpiresAt time.Time
-	// ReadOnly is a credential that may only read. Two credentials set it: a broker-issued token
-	// its verifier decided is read-only (ciphertoken.Caller.ReadOnly), which the secrets broker
-	// minted from a read entry or narrowed to reading because its trade asked for read; and a
-	// read-only personal token, a row of agent_read_tokens, which a person made holding read
-	// alone or beside person (personalTokenActor in internal/dispatch/api). Dispatch answers it
-	// 403 READ_ONLY_TOKEN outside the read class and caller-introspection routes
-	// (refuseLimitedToken), before anything else the route does. The scope itself is not among
-	// Scopes: those are what a route can require of a credential, and read meets no route's
-	// requirement; it narrows what this credential may call. Whoami lists it as ScopeRead after
-	// Scopes. False for every other credential: a cookie, the deployment's shared token, a
-	// service-account token, and a broker-issued or personal token that may write.
-	ReadOnly bool
-	// ApproveOnly is a broker-issued token that holds only the scope approve
-	// (ciphertoken.ScopeApprove) beside the project scope person: the token the secrets broker
-	// mints for a person's approve grant, binds to its own pod's key and spends through its proxy,
-	// never released. It acts as its person with ScopePerson and ScopeApprove, never ScopeP0
-	// (brokerApproveOnlyScopes), and Dispatch serves it on the routes whose declaration states
-	// ApproveOnly (api's routeDecl.ApproveOnly), their /api/v2 successors and caller-introspection
-	// routes, answering it 403 APPROVE_ONLY_TOKEN on every other route (refuseLimitedToken),
-	// before anything else the route does. False for every other credential.
-	ApproveOnly bool
-	// Delegated narrows a registered subject's credential to reads and its project's text
-	// answer writes. ActingSession is the daemon the broker proved beside that subject.
-	Delegated     bool
-	ActingSession string
-	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
-	// approve-only proxy token. It cannot create or approve credentials.
-	SignInApprove bool
-	// Cut is the past time a read-only credential reads at (ciphertoken.Caller.Cut), in UTC, and
-	// the zero time for a credential that names no cut. Only a read-only credential carries one.
-	Cut time.Time
-	// ProjectScope is a broker-issued token's `project_scope` as the broker answered it, read as
-	// its base word (ciphertoken.Caller.ProjectScope): `named`, a token an operator's entry
-	// mapped to its one project, or to none for an account entry that names a person and no
-	// project or neither; `person`, a token held to no one project, a person's own or a
-	// machine's nobody signed in on; `none`, the read entry's token's; `public`, a job's token
-	// that names no one project, which writes wherever a token naming no project may, since no
-	// write check reads its list (Projects) at this release; or `results`, a results token's,
-	// which carries ResultsOnly and CI. A token narrowed to reading carries the word it narrows,
-	// with ReadOnly beside it. Empty for every other credential. A broker-issued token that names
-	// a service and no person writes only under `named` or `public` — a job's two shapes, and
-	// under `named` an account entry's naming no person, whose writes are recorded under its
-	// account — and is refused every write under any other (writeNeedsASignedInPerson).
-	ProjectScope string
-	// Principal is who a broker-issued token acts for, in the form that names its kind and scope
-	// (ciphertoken.Caller.Principal): the one the Envoy listener records a registration on that
-	// token as, which a successor's reply is held to (api's callerPrincipal and
-	// actsForSuccessorPrincipal). Empty for every other credential.
-	Principal string
-	// PersonPod is a broker-issued token the secrets broker minted for a person's pod
-	// (ciphertoken.Caller.PersonPod): an agent in that person's pod, acting for them. It writes
-	// what any of the person's agents writes, and is refused where a route records a person's own
-	// decision rather than a write made for them: the answer, the approval, the decline and the
-	// hand-on of that person's ask, and the close of another session's approval request
-	// (recordAnswer, recordDecline, handAskOn, recordResolution). False for every other credential.
-	PersonPod     bool
-	BoxMachine    string `json:"-"`
-	KeyThumbprint string `json:"-"`
-	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, a
-	// personal token's agent_tokens.projects, and nil for every other credential. Empty is a
-	// credential that names none. What a list decides is access.CredentialCovers': for a full
-	// member's credential, and one that names no person, only which private projects it reaches;
-	// for a restricted member's, every project it reaches.
-	Projects []string
-	// ResultsOnly is a broker-issued token that writes only the results of its project's spec
-	// checks (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one
-	// CI run, naming a person, one project and the run. The person stays inside the server: a
-	// result, an answer and the access log name the run (SpecCheckRecorder). Dispatch serves it on
-	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) and on
-	// caller-introspection routes. Every other route answers it 403 RESULTS_ONLY_TOKEN
-	// (refuseLimitedToken) before anything else the route does. False for every other credential.
-	ResultsOnly bool
-	// CI is the run a ResultsOnly credential was minted for, read whole by the verifier
-	// (ciphertoken.Caller.CI, oauthwire.ParseCIRun): what that credential writes is held to the
-	// run's commit, repository and check run, and its stored columns come from this one reading.
-	// Nil for every other credential.
-	CI *oauthwire.Run
-	// ServiceAccount is a Kubernetes projected service-account token verified by
-	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
-	// other credential, the deployment's shared agent token included.
-	ServiceAccount bool
-	// ServiceAccountIssuer is the name DISPATCH_OIDC_ISSUER gives the issuer that signed a
-	// ServiceAccount credential's token, and empty for its one bare issuer URL and for every other
-	// credential. A subject (Actor.Service) is one service account only beside its issuer: two
-	// trusted clusters can each run a service account of one name.
+	Scopes               []string
+	Session              string
+	TokenID              string
+	TokenName            string
+	TokenExpiresAt       time.Time
+	ReadOnly             bool
+	ApproveOnly          bool
+	Delegated            bool
+	ActingSession        string
+	SignInApprove        bool
+	Cut                  time.Time
+	ProjectScope         string
+	Principal            string
+	PersonPod            bool
+	BoxMachine           string `json:"-"`
+	KeyThumbprint        string `json:"-"`
+	Projects             []string
+	ResultsOnly          bool
+	CI                   *oauthwire.Run
+	ServiceAccount       bool
 	ServiceAccountIssuer string
 }
 
@@ -262,37 +175,16 @@ func (c *Credential) IsPerson() bool {
 // may write, a private project it does not name excepted. A target that
 // resolves to no project or to nothing is refused it (api/project_scope.go).
 type Actor struct {
-	Kind    string       `json:"kind"`
-	ID      string       `json:"id"`
-	Origin  *ActorOrigin `json:"origin,omitempty"`
-	Owner   *string      `json:"owner,omitempty"`
-	Service *string      `json:"service,omitempty"`
-	Project *string      `json:"project,omitempty"`
-	// Act names the credential or session that acted beside the recorded author: a person's
-	// agent, an owned session's own broker credential, or a delegated write's checked daemon.
-	Act *ActorAct `json:"act,omitempty"`
-	// Proven says a credential itself proved Kind and ID: a browser's cookie its person, a
-	// broker-issued token its session, and actingPerson's person. It is set by the server and
-	// never read from a request body. An actor whose ID the body named - under the shared agent
-	// token, a personal token or a service-account token, none of which proves a session -
-	// carries none, and neither does any row recorded before the mark existed, so a reader that
-	// counts only proven writers counts no claimed one. A row Dispatch derives from an earlier
-	// write carries that write's actor, and so its mark, whatever credential the request that
-	// derives it presented: an approval a new version carries (docs.writeCarriedReview) and the
-	// answer it gives the open approval request name the person whose review it carries, proven
-	// when that review's credential proved them, even when the request that wrote the version
-	// proved nobody. The author rule reads it (graphstore's provedAuthor and AuthorIsSQL): a
-	// session that names no person is its own author only where its actor is Proven.
-	Proven bool `json:"proven,omitempty"`
-	// Credential is what authenticated the request: the OAuth scopes it holds and how it names
-	// the agent behind it. It is a fact of the request and never of the record, so it is not
-	// serialised; the scope gate and actingPerson read it, actingPerson copies what it needs
-	// onto Act, and Recorded drops it from the actor a handler writes and compares.
-	Credential *Credential `json:"-"`
-	// Viewer is what the caller may see, as access.Resolve answered it for this request: a
-	// fact of the request, like Credential, so it is never serialised. Recorded drops it and
-	// Reader keeps it.
-	Viewer *Viewer `json:"-"`
+	Kind       string       `json:"kind"`
+	ID         string       `json:"id"`
+	Origin     *ActorOrigin `json:"origin,omitempty"`
+	Owner      *string      `json:"owner,omitempty"`
+	Service    *string      `json:"service,omitempty"`
+	Project    *string      `json:"project,omitempty"`
+	Act        *ActorAct    `json:"act,omitempty"`
+	Proven     bool         `json:"proven,omitempty"`
+	Credential *Credential  `json:"-"`
+	Viewer     *Viewer      `json:"-"`
 }
 
 // Recorded is the actor as a write records it: the request's credential and viewer dropped. A
@@ -409,8 +301,6 @@ func (a Actor) SameCredential(other Actor) bool {
 	return a.SameAs(other) && sameActorName(a.Owner, other.Owner, sameLogin) && sameActorName(a.Service, other.Service, sameName)
 }
 
-// sameActorName compares one optional name of two actors: both unset, or both set and the same
-// name as same compares them.
 func sameActorName(left, right *string, same func(left, right string) bool) bool {
 	if left == nil || right == nil {
 		return left == right
@@ -418,14 +308,10 @@ func sameActorName(left, right *string, same func(left, right string) bool) bool
 	return same(*left, *right)
 }
 
-// sameLogin reports whether two logins name one person: each is read in its canonical form
-// (CanonicalLogin), so two spellings that differ only in the case of their ASCII letters or in
-// the white space around them are one login.
 func sameLogin(left, right string) bool {
 	return CanonicalLogin(left) == CanonicalLogin(right)
 }
 
-// sameName reports whether two names are the one name, byte for byte.
 func sameName(left, right string) bool {
 	return left == right
 }
@@ -483,8 +369,6 @@ func DecodeAnchor(data []byte, anchor *Anchor) error {
 	if !errors.As(err, &wrongType) || wrongType.Field != "artifact_id" {
 		return err
 	}
-	// The embedded anchorFields decodes every field but artifact_id as before; the field beside
-	// it shadows artifact_id and reads it as raw JSON.
 	type anchorFields Anchor
 	decoded := struct {
 		*anchorFields
@@ -534,9 +418,6 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 
 // AnchorInput selects document text by quote or identifies a browser-owned mark.
 type AnchorInput struct {
-	// Artifact is required: an anchor naming no document is refused (400 INVALID_ANCHOR,
-	// api.resolveAnchor). The tag is read by the OpenAPI emitter, which requires a field of a
-	// request body only where the handler refuses a body without it (api/openapi.go).
 	Artifact   string  `json:"artifact" required:"true"`
 	Quote      *string `json:"quote,omitempty"`
 	Occurrence *int    `json:"occurrence,omitempty"`
@@ -549,8 +430,7 @@ type AnchorInput struct {
 // written, or was deleted. A group belongs to no project, so it names no owner: the outbox
 // publishes it nowhere and it never notifies (events.Quiet), as a priority's write.
 type AccessGroupEventPayload struct {
-	Name string `json:"name"`
-	// Change is AccessGroupCreated, AccessGroupUpdated or AccessGroupDeleted.
+	Name   string `json:"name"`
 	Change string `json:"change"`
 }
 
@@ -623,66 +503,40 @@ type IssueClaim struct {
 
 // Issue is the complete native issue record.
 type Issue struct {
-	Key      string `json:"key"`
-	Project  string `json:"project"`
-	Number   int    `json:"number"`
-	Title    string `json:"title"`
-	Status   string `json:"status"`
-	Priority *int   `json:"priority"`
-	// ResolvedPriority is the priority the issue works at, resolved on read: its own Priority,
-	// else the priority of the nearest issue above it on its parent chain that has one, in any
-	// project, within 32 links (refs.IssueDepthCap), else nil. PriorityFrom is the key of the
-	// issue it comes from, nil where it is the issue's own or there is none. Both are always
-	// written, null included, and never left out: the Legion daemon reads an absent
-	// resolved_priority as a Dispatch that resolves none.
-	ResolvedPriority *int     `json:"resolved_priority"`
-	PriorityFrom     *string  `json:"priority_from"`
-	Rank             string   `json:"rank"`
-	Labels           []string `json:"labels"`
-	Parent           *string  `json:"parent"`
-	BlockedBy        []string `json:"blocked_by"`
-	Needs            []string `json:"needs"`
-	// Advances is the priorities this issue advances, its own relations and the ones it
-	// inherits, and AdvancesRevision the seq of the newest tuple the store holds for its own
-	// `advances` relations, 0 when it holds none. A whole-set write carries the revision the
-	// read it is answering returned.
-	Advances         []IssueAdvance  `json:"advances"`
-	AdvancesRevision int64           `json:"advances_revision"`
-	Assignee         *string         `json:"assignee"`
-	Claim            *IssueClaim     `json:"claim"`
-	Components       IssueComponents `json:"components"`
-	ExternalLinks    []ExternalLink  `json:"external_links"`
-	Route            *string         `json:"route"`
-	// Repo is the issue's own repository, owner/name: any repository GitHub could hold, whether
-	// or not it is any project's default; nil when it inherits.
-	Repo *string `json:"repo"`
-	// ResolvedRepo is the repository the issue targets, resolved on read: its own Repo, else its
-	// nearest ancestor's in its own project, else its project's default repository
-	// (Project.DefaultRepo), else nil.
-	ResolvedRepo *string `json:"resolved_repo"`
-	// DueDate is the optional calendar day the issue is due, formatted as YYYY-MM-DD, or nil when
-	// no day is set. It is always written, null included, so a client can tell a Dispatch server
-	// that predates due dates by the member's absence.
-	DueDate           *string    `json:"due_date"`
-	CreatedBy         *Actor     `json:"created_by"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-	ClosedAt          *time.Time `json:"closed_at"`
-	PrimaryArtifactID string     `json:"primary_artifact_id"`
-	// VerificationArtifactID and PlanArtifactID are the issue's documents by role
-	// (Artifact.Role): the one created as verification.md and the one created as plan.md, each ""
-	// when the issue holds none. They are resolved on read, as PrimaryArtifactID is.
-	VerificationArtifactID string `json:"verification_artifact_id"`
-	PlanArtifactID         string `json:"plan_artifact_id"`
-	// DecisionsArtifactID is the id of the issue's decisions document while it stands
-	// (decisions_documents()), "" where none stands. A retired document needs a newer version or,
-	// on a present read, stored changes above its retirement mark. A page of the release before reads it.
+	Key                    string          `json:"key"`
+	Project                string          `json:"project"`
+	Number                 int             `json:"number"`
+	Title                  string          `json:"title"`
+	Status                 string          `json:"status"`
+	Priority               *int            `json:"priority"`
+	ResolvedPriority       *int            `json:"resolved_priority"`
+	PriorityFrom           *string         `json:"priority_from"`
+	Rank                   string          `json:"rank"`
+	Labels                 []string        `json:"labels"`
+	Parent                 *string         `json:"parent"`
+	BlockedBy              []string        `json:"blocked_by"`
+	Needs                  []string        `json:"needs"`
+	Advances               []IssueAdvance  `json:"advances"`
+	AdvancesRevision       int64           `json:"advances_revision"`
+	Assignee               *string         `json:"assignee"`
+	Claim                  *IssueClaim     `json:"claim"`
+	Components             IssueComponents `json:"components"`
+	ExternalLinks          []ExternalLink  `json:"external_links"`
+	Route                  *string         `json:"route"`
+	Repo                   *string         `json:"repo"`
+	ResolvedRepo           *string         `json:"resolved_repo"`
+	DueDate                *string         `json:"due_date"`
+	CreatedBy              *Actor          `json:"created_by"`
+	CreatedAt              time.Time       `json:"created_at"`
+	UpdatedAt              time.Time       `json:"updated_at"`
+	ClosedAt               *time.Time      `json:"closed_at"`
+	PrimaryArtifactID      string          `json:"primary_artifact_id"`
+	VerificationArtifactID string          `json:"verification_artifact_id"`
+	PlanArtifactID         string          `json:"plan_artifact_id"`
 	// kept for one release: compat-objects
 	DecisionsArtifactID string `json:"decisions_artifact_id"`
 	LastSeq             int    `json:"last_seq"`
-	// RankRevision advances only when a delivery-rank input of this issue changes. A read that
-	// does not load it leaves it out, so a reader compares sequences instead.
-	RankRevision *int64 `json:"rank_revision,omitempty"`
+	RankRevision        *int64 `json:"rank_revision,omitempty"`
 }
 
 //carry:part issues_model.go
@@ -784,42 +638,23 @@ type ArchitectureTreeRetired struct {
 // file an agent's conversation owns (SessionID set; IssueKey nil and Project empty, its RefKey
 // `agent/<session id>/<slug>`).
 type Artifact struct {
-	ID        string  `json:"id"`
-	IssueKey  *string `json:"issue_key"`
-	Project   string  `json:"project"`
-	SessionID *string `json:"session_id"`
-	RefKey    string  `json:"ref_key"`
-	Slug      string  `json:"slug"`
-	Name      string  `json:"name"`
-	Kind      string  `json:"kind"`
-	Primary   bool    `json:"primary"`
-	// Role is the part an issue's document plays beside its spec: ArtifactRoleVerification for
-	// the document created as verification.md, ArtifactRolePlan for the one created as plan.md,
-	// "" for every other document. It is set from the document's slug when the row is created, as
-	// Primary is, and no request field sets it; the one write that clears it is the document's
-	// retirement. A decisions document an earlier release stored answers its stored role,
-	// `decisions`, until the decisions step retires it.
-	Role      string    `json:"role,omitempty"`
-	CreatedBy Actor     `json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
-	// DeletedAt and DeletedBy are the mark of a document a build of the marked delete deleted
-	// (artifact_deletions): when, and the actor that deleted it. Both are set together and were
-	// cleared together by that build's restore (artifact_deletions_deleted_together); no route of
-	// this build writes either. A live document carries neither, so its JSON is what it was before
-	// documents were deleted.
-	DeletedAt *time.Time `json:"deleted_at,omitempty"`
-	DeletedBy *Actor     `json:"deleted_by,omitempty"`
-	// Retired is whether the document was retired (artifact_retirements, docs.RetireDocument): it
-	// is in no list of its issue's or its project's documents, plays no role, and its approval no
-	// longer stands, while its row, its versions and its address stay readable. No JSON body
-	// carries it, since a client of a release before reads an artifact strictly: a read of the one
-	// document answers it in the Dispatch-Document-Retired header
-	// (contracts.DispatchDocumentRetiredHeader).
-	Retired  bool      `json:"-"`
-	Versions []Version `json:"versions"`
-	// Approval is the document's approval as of its latest version, derived from
-	// version-pinned reviews and any open approval ask; nil for non-documents.
-	Approval *ArtifactApproval `json:"approval,omitempty"`
+	ID        string            `json:"id"`
+	IssueKey  *string           `json:"issue_key"`
+	Project   string            `json:"project"`
+	SessionID *string           `json:"session_id"`
+	RefKey    string            `json:"ref_key"`
+	Slug      string            `json:"slug"`
+	Name      string            `json:"name"`
+	Kind      string            `json:"kind"`
+	Primary   bool              `json:"primary"`
+	Role      string            `json:"role,omitempty"`
+	CreatedBy Actor             `json:"created_by"`
+	CreatedAt time.Time         `json:"created_at"`
+	DeletedAt *time.Time        `json:"deleted_at,omitempty"`
+	DeletedBy *Actor            `json:"deleted_by,omitempty"`
+	Retired   bool              `json:"-"`
+	Versions  []Version         `json:"versions"`
+	Approval  *ArtifactApproval `json:"approval,omitempty"`
 }
 
 //carry:part documents_model.go
@@ -833,11 +668,6 @@ func ArtifactSlug(name string) string {
 	var slug strings.Builder
 	previousDash := false
 	for _, r := range strings.ToLower(name) {
-		// ASCII only: every grammar that reads a slug back - text.artifactSlugPattern, the
-		// dashboard's own artifactSlugPattern, 0009's cleanup of malformed references - spells it
-		// [a-z0-9]+(-[a-z0-9]+)*, so a slug holding another letter would be stored and then name
-		// nothing, and the picture a `![name](dispatch://.../artifact/<slug>@vN)` line shows would
-		// never load (LEGION-541).
 		if ('a' <= r && r <= 'z') || ('0' <= r && r <= '9') {
 			slug.WriteRune(r)
 			previousDash = false
@@ -863,22 +693,11 @@ func ArtifactSlug(name string) string {
 // for a review recorded before Dispatch kept it; the approval read returns it as
 // ArtifactApproval.Seq, and the review list does not carry it.
 type ArtifactReview struct {
-	ID         string `json:"id"`
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-	State      string `json:"state"`
-	// Kind is who gave the review: "person" for one a person gave, "plan_review" for a plan
-	// review's approval of a plan version. A review Dispatch carried forward to a later version
-	// keeps the kind of the review it carried.
-	Kind string `json:"kind"`
-	// CarriesVersion is the version of the person's approval that Dispatch carried to this one:
-	// the version the person approved, however many carries stand between, so a carry of a
-	// carried approval records the version first approved. Its carry alone sets it
-	// (docs.writeCarriedReview), and that carry's reason names the same version
-	// (docs.approvalOrigin); a carry stored before the column can name a later version of its
-	// chain. It is nil on every other review, whatever its Reason says.
-	// The key is on every review, null included, so a reader tells a Dispatch that records the
-	// carry from one released before it.
+	ID                  string    `json:"id"`
+	ArtifactID          string    `json:"artifact_id"`
+	Version             int       `json:"version"`
+	State               string    `json:"state"`
+	Kind                string    `json:"kind"`
 	CarriesVersion      *int      `json:"carries_version"`
 	Actor               Actor     `json:"actor"`
 	Reason              *string   `json:"reason"`
@@ -977,31 +796,9 @@ type CheckStateChangedEventPayload struct {
 	Reason          string   `json:"reason" enum:",fail,no_result,pass_and_fail,read_failed"`
 	Roles           []string `json:"roles"`
 	Results         []string `json:"results"`
-	// CICase is the `ci.case` of a check CI proves at this head ("not_completed" while its run
-	// goes on), "" for every other check: a case where the job ended
-	// (contracts.CheckCICaseJobRecorded, or a conclusion cievidence.Conclusion.Ended takes) or one
-	// of contracts.CheckCICasesNotEnded, the list @legion/contracts' schema closes `ci_case` to. A
-	// struct tag cannot name a constant, so the tag spells the list out, and
-	// TestTheCICaseTagIsContractsList holds it to CHECK_CI_CASES_ENDED of packages/contracts and
-	// contracts.CheckCICasesNotEnded, in their order.
-	CICase string `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started"`
-	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
-	// issue across all its heads.
-	Serial int64 `json:"serial"`
-	// Quiet marks an event that tells a follower of no change it can act on: a state a release
-	// that withheld check.state_changed stored before this process's settler started, unchanged
-	// since, the backlog the first start of a release that appends the event publishes (api's
-	// checkStatesBacklog); a state of no result before any CI run of its check ended, where the
-	// check held no state at the head, such as each check of a push's new head or a check a version
-	// of the Verification document adds, or after a state of no result there (api's noResultYet);
-	// the yes of a check new at a head that already holds states, as a check a version adds is,
-	// since a check added alone makes no head ready; or the set form of a head whose set lost
-	// checks, unless the loss made the head ready, every state it still holds yes and a check it
-	// lost not yes there (api's readyByRemoval); at a head a removal made ready no event is quiet,
-	// an added check's yes included. events.Quiet reads it, so the event wakes nobody and no
-	// follower of the issue is shown it as a card; the stream, the event log and the Legion daemon
-	// read it as every other. Any other change never sets it.
-	Quiet bool `json:"quiet,omitempty"`
+	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
+	Serial          int64    `json:"serial"`
+	Quiet           bool     `json:"quiet,omitempty"`
 }
 
 // MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
@@ -1091,18 +888,12 @@ type TextAsk struct {
 // number holds (MarshalJSON), and reads every other kind as text, rather than taking a value for a
 // pointer because it reads like one: a check's run may quote a dispatch:// URL.
 type BlockAttributeValue struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
-	Kind  string `json:"kind"`
-	// Minutes is a minutes attribute's whole number of minutes as plain base-10 digits, the count
-	// pmdoc read from the value (pmdoc.TypedBlockAttributes, pmdoc.VersionSource), which MarshalJSON
-	// writes as the JSON number in Value's place. It is "" for every other kind, and for a value
-	// UnmarshalJSON read, which holds the number as Value's text.
+	Name    string `json:"name"`
+	Value   string `json:"value"`
+	Kind    string `json:"kind"`
 	Minutes string `json:"-"`
 }
 
-// blockAttributeWire is the JSON of a BlockAttributeValue, its value held raw: a JSON number for a
-// minutes attribute and a JSON string for every other kind.
 type blockAttributeWire struct {
 	Name  string          `json:"name"`
 	Value json.RawMessage `json:"value"`
@@ -1172,26 +963,10 @@ type Version struct {
 	Summary   *string   `json:"summary"`
 	Authors   []Actor   `json:"authors"`
 	CreatedAt time.Time `json:"created_at"`
-	// Size is how many bytes the version stores: a file's or an image's bytes, or a document's
-	// markdown, the rendering the version recorded.
-	Size *int    `json:"size,omitempty"`
-	MIME *string `json:"mime,omitempty"`
-	// SHA256 is the sha256 (hex) of the bytes of a version stored as bytes: a file's or an
-	// image's version, or a document's version that an upload of a file made, which the insert
-	// of such a version writes (queueFileVersion) and artifact_versions.sha256 holds. A document
-	// version, stored as its markdown, never carries it in an artifact's list of versions. `dispatch
-	// doc-read --version` (packages/envoy-client/src/dispatch-commands/documents.ts,
-	// docReadCommand) reads a document's version that carries it as bytes, as a file is read, so a
-	// change that hashes a document's markdown into this field must change that reader too. The
-	// JSON answer of one document version (serveArtifactVersion) sets it to the sha256 of
-	// the markdown it answers.
-	SHA256 *string `json:"sha256,omitempty"`
-	// Token is a file's or an image's version token (FileVersionToken): what an upload replacing
-	// that version names as its precondition's document token, and what `dispatch doc-read`
-	// prints for it. Every read of a version row states it (StateFileTokens). A document's version
-	// carries none here, since a document's token is its live tree's (GET
-	// /api/v1/artifacts/{id}/text, GET /api/v2/artifacts/{id}?include=text).
-	Token *string `json:"token,omitempty"`
+	Size      *int      `json:"size,omitempty"`
+	MIME      *string   `json:"mime,omitempty"`
+	SHA256    *string   `json:"sha256,omitempty"`
+	Token     *string   `json:"token,omitempty"`
 }
 
 //carry:part documents_model.go
@@ -1217,73 +992,37 @@ func StateFileTokens(kind string, versions []Version) {
 
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {
-	ID         string  `json:"id"`
-	IssueKey   *string `json:"issue_key"`
-	ArtifactID *string `json:"artifact_id"`
-	// BlockID is the typed block this indexed ask represents; nil is a row-only ask.
-	BlockID *string `json:"block_id"`
-	// BlockArtifactID identifies the document holding BlockID. It is internal to
-	// Dispatch's answer write-back; row ownership remains issue or unlinked document.
+	ID              string             `json:"id"`
+	IssueKey        *string            `json:"issue_key"`
+	ArtifactID      *string            `json:"artifact_id"`
+	BlockID         *string            `json:"block_id"`
 	BlockArtifactID *string            `json:"-"`
 	AnchorArtifact  *AskAnchorArtifact `json:"anchor_artifact,omitempty"`
 	BlockArtifact   *AskBlockArtifact  `json:"block_artifact,omitempty"`
 	Author          Actor              `json:"author"`
-	// Kind is "question" for ordinary asks, whose asker chooses the options, and
-	// "approval" for server-created document reviews.
-	Kind     string      `json:"kind"`
-	Question string      `json:"question"`
-	Options  []AskOption `json:"options"`
-	Multiple bool        `json:"multiple"`
-	Urgency  string      `json:"urgency"`
-	Anchor   *Anchor     `json:"anchor"`
+	Kind            string             `json:"kind"`
+	Question        string             `json:"question"`
+	Options         []AskOption        `json:"options"`
+	Multiple        bool               `json:"multiple"`
+	Urgency         string             `json:"urgency"`
+	Anchor          *Anchor            `json:"anchor"`
 	AnchorPosition
-	State         string         `json:"state"`
-	Answer        *AskAnswer     `json:"answer"`
-	Resolution    *AskResolution `json:"resolution,omitempty"`
-	OpenedEventID *int64         `json:"opened_event_id,omitempty"`
-	CreatedAt     time.Time      `json:"created_at"`
-	// ReferencedByCount is batched with ask-list reads so a card can suppress an empty backlink
-	// disclosure without issuing one graph request per ask. It is absent from /api/v1's ask write
-	// answers and present in /api/v2's, whose write and no-op alike count the backlinks as the
-	// caller (api.writtenAskV2's readBack).
-	ReferencedByCount *int `json:"referenced_by_count,omitempty"`
-	// Revision is the current revision of the ask's parts, the number a reference to one of them
-	// pins (`dispatch://<key>/ask/<id>#b-<part>@v<N>`). Batched with the part ids of the options
-	// and the answer (api.applyAskPartIDs), so it is absent from /api/v1's ask write answers,
-	// present in /api/v2's (api.writtenAskV2's readBack), and zero while the ask's parts are not
-	// indexed yet, where no revision can be pinned.
-	Revision int     `json:"revision,omitempty"`
-	EditedAt *string `json:"edited_at"`
-	// Approval names the document an approval ask is about; nil for questions.
-	Approval *AskApproval `json:"approval,omitempty"`
-	// ApprovalArtifact is the document Approval.ArtifactID names, hydrated the same way
-	// AnchorArtifact and BlockArtifact are: live, by its current slug and primary flag, not a
-	// snapshot from when the request opened. nil for questions, and for an approval ask whose
-	// document has since been deleted.
-	ApprovalArtifact *AskAnchorArtifact `json:"approval_artifact,omitempty"`
-	// AskedOf is the signed-in person explicitly chosen at creation or by a later hand-on.
-	// When empty, the ask follows its issue's assignee or its project's default assignee.
-	AskedOf *string `json:"asked_of"`
-	// AskedOfBy is the person who last handed the ask on and AskedOfAt when they did; both are
-	// empty until somebody first hands the ask on. A hand-on to the assignee of the ask's own
-	// issue empties AskedOf and still writes both, so the ask card can say who gave it back.
-	AskedOfBy *string    `json:"asked_of_by"`
-	AskedOfAt *time.Time `json:"asked_of_at"`
-	// WaitingOn is whose reply an open ask needs next: a moved approval request stays with its
-	// agent while RequestedVersion is below Version, and a hand-back returns it to the human until
-	// a reply newer than the one it answered decides it. Set on ask reads only (inbox rows, ask lists,
-	// the ask detail), never on the ask.* event payloads; empty for answered and resolved asks.
-	WaitingOn string `json:"waiting_on,omitempty"`
-	// WaitingOnPerson is the person an ask waits on, in three steps: AskedOf when set,
-	// then its issue's assignee, then its project's default assignee
-	// (api.askedOfPersonExpression), which every project names, so every ask names a
-	// person. Set on ask reads only (inbox rows, ask lists, the ask detail), never on the ask.*
-	// event payloads.
-	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
-	// Rewrite is the ask's rewrite where one runs, was written or failed (TextRewrite). Set on
-	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the ask.* event
-	// payloads.
-	Rewrite *TextRewrite `json:"rewrite,omitempty"`
+	State             string             `json:"state"`
+	Answer            *AskAnswer         `json:"answer"`
+	Resolution        *AskResolution     `json:"resolution,omitempty"`
+	OpenedEventID     *int64             `json:"opened_event_id,omitempty"`
+	CreatedAt         time.Time          `json:"created_at"`
+	ReferencedByCount *int               `json:"referenced_by_count,omitempty"`
+	Revision          int                `json:"revision,omitempty"`
+	EditedAt          *string            `json:"edited_at"`
+	Approval          *AskApproval       `json:"approval,omitempty"`
+	ApprovalArtifact  *AskAnchorArtifact `json:"approval_artifact,omitempty"`
+	AskedOf           *string            `json:"asked_of"`
+	AskedOfBy         *string            `json:"asked_of_by"`
+	AskedOfAt         *time.Time         `json:"asked_of_at"`
+	WaitingOn         string             `json:"waiting_on,omitempty"`
+	WaitingOnPerson   string             `json:"waiting_on_person,omitempty"`
+	Rewrite           *TextRewrite       `json:"rewrite,omitempty"`
 }
 
 // AskAnchorArtifact is the document containing an ask's quoted anchor.
@@ -1397,10 +1136,9 @@ type AskFollower struct {
 // ask.follower_removed: which session joined or left which ask, and who did it, and the ask's
 // question map document (AskEventPayload.ScopeArtifactID).
 type AskFollowerEventPayload struct {
-	AskID     string `json:"ask_id"`
-	SessionID string `json:"session_id"`
-	By        Actor  `json:"by"`
-	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
+	AskID           string `json:"ask_id"`
+	SessionID       string `json:"session_id"`
+	By              Actor  `json:"by"`
 	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
 
@@ -1424,31 +1162,10 @@ type AskLastReply struct {
 type AskEventPayload struct {
 	Ask
 	ReferenceChangesPayload
-	Restored bool `json:"restored,omitempty"`
-	// Quiet marks an `ask.resolved` that records a change of an already closed ask's resolution
-	// that no one is told of: on a closed issue, an earlier build's delete of a document rewrote
-	// each ask the close withdrew to document_deleted, and its restore rewrote each such ask back
-	// to withdrawn; no route of this build writes one. The ask was closed before the event and
-	// stays closed after it; the event is appended so that the read at a past time (asof's ask
-	// shadow) reads the resolution the live read does. Such an event wakes no route, claimant or
-	// author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's follower
-	// routes), and the Legion daemon reads no close from it, while the event log and the event
-	// feed carry it as they carry every event. No other event sets it.
-	Quiet bool `json:"quiet,omitempty"`
-	// ThreadLogins is carried by ask.opened, ask.answered and ask.resolved: every login with a
-	// Replies row (user_threads) on the ask's thread once the write is in, read in its own
-	// transaction (events.ThreadLogins), so a viewer knows whether their Inbox can have moved;
-	// [] when nobody has a row. ask.asked_of carries the two people the hand-on moved the ask
-	// between instead (api/ask_asked_of.go, movedLogins). Absent on every other ask event.
-	ThreadLogins []string `json:"thread_logins,omitzero"`
-	// ScopeArtifactID is the document whose question map the event changes: the ask's scope at
-	// the write, as the index reads it for no reader (refs.AskScopeColumn, refs.AskScopeOf) - the
-	// document its block is on, else the one its anchor names, else the one that owns it, else its
-	// issue's spec. It is one id, the ask's own document, not every map that holds a copy of the
-	// ask. Absent for an ask on no document (an issue's ask whose issue holds no spec, which only
-	// raw SQL makes) and on every event written before the field. It is never on Ask itself,
-	// which is /api/v1's ask answer, whose bytes do not change.
-	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
+	Restored        bool     `json:"restored,omitempty"`
+	Quiet           bool     `json:"quiet,omitempty"`
+	ThreadLogins    []string `json:"thread_logins,omitzero"`
+	ScopeArtifactID string   `json:"scope_artifact_id,omitempty"`
 }
 
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
@@ -1520,35 +1237,17 @@ type AskAnsweredEventPayload struct {
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
-	Changed      []string      `json:"changed,omitzero"`
-	Ancestors    []string      `json:"ancestors,omitzero"`
-	ThreadLogins []string      `json:"thread_logins,omitzero"`
-	Forced       *ForcedCreate `json:"forced,omitempty"`
-	// P0Role is present only on the main event of a write that needed the controller's authority.
-	P0Role string `json:"p0_role,omitempty"`
-	// StatusRights marks a protected status move Dispatch authorized: a Legion child's, or a Legion root's move to backlog.
-	StatusRights bool `json:"status_rights,omitempty"`
-	// StatusRole marks a transition by the project's proven status controller, not its P0 holder.
-	StatusRole string `json:"status_role,omitempty"`
-	// WriteID is present only on the issue event of a marked status write (POST
-	// /api/v2/issues/{key}/status-writes): the UUID its caller sent, which names the one write
-	// that made the event. No other event of that write carries it, and no event of any other
-	// write does.
-	WriteID string `json:"write_id,omitempty"`
-	// AcceptancePreviousStatus is set only on the close a project's proven Legion daemon makes
-	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
-	AcceptancePreviousStatus string `json:"acceptance_previous_status,omitempty"`
-	// ClosedByPerson is set only on a close whose writer's credential holds the person scope and is
-	// no person's pod's token, whose agent acts for its person and is not that person (PersonPod). A
-	// bearer records its actor as a session even when a person writes with it, so the actor's kind
-	// alone cannot tell the proven daemon's acceptance undo that a person closed this issue.
-	ClosedByPerson bool `json:"closed_by_person,omitempty"`
-	// Cause is present only on an issue.updated that another issue's write appended on this one: a
-	// board move between equal neighbours rewrites the rank of each issue of their run, in any
-	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the
-	// move's writer and whose Cause is {kind: "rank", issue: the moved issue}. The rewrite keeps the
-	// issue's place, so such an event asks nobody anything (events.Quiet).
-	Cause *IssueEventCause `json:"cause,omitempty"`
+	Changed                  []string         `json:"changed,omitzero"`
+	Ancestors                []string         `json:"ancestors,omitzero"`
+	ThreadLogins             []string         `json:"thread_logins,omitzero"`
+	Forced                   *ForcedCreate    `json:"forced,omitempty"`
+	P0Role                   string           `json:"p0_role,omitempty"`
+	StatusRights             bool             `json:"status_rights,omitempty"`
+	StatusRole               string           `json:"status_role,omitempty"`
+	WriteID                  string           `json:"write_id,omitempty"`
+	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`
+	ClosedByPerson           bool             `json:"closed_by_person,omitempty"`
+	Cause                    *IssueEventCause `json:"cause,omitempty"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -1598,32 +1297,11 @@ func (p IssueEventPayload) WithOwnerClosedAt(closedAt *time.Time) any {
 type AskEditEventPayload struct {
 	Ask
 	ReferenceChangesPayload
-	Previous AskEditPrevious `json:"previous"`
-	EditedBy Actor           `json:"edited_by"`
-	// Quiet marks either of two version moves of an approval request: a move of a request
-	// that an earlier version already moved since it was opened or last handed back
-	// (requested_version below the version it named), which changes only the version the request
-	// names, and a settlement's move that keeps the request waiting on the human because the new
-	// version, which a settlement wrote, holds the text of the version the request names - byte
-	// for byte, or, for a version another renderer version stored or none stamped, as this build
-	// renders it - or differs from it only in the server-owned attributes of its ask blocks, each
-	// block agreeing with its ask, as the version a person's answer, resolve or decline writes when
-	// it is that version's whole change (docs.MoveApprovalAsk), which changes no text the person
-	// was asked about; a version a route writes moves the request to its agent whatever text it
-	// holds. Like a human's unnamed artifact.version, such a move wakes nobody
-	// (events.Broker.Notify) and reaches no follower (the outbox's follower routes), while the
-	// event log and the event feed carry it as they carry every event. The first move after an
-	// opening or a hand-back is not quiet, even when a thread reply left the request waiting on its
-	// agent, unless it keeps the request waiting on the human. Every rewrite's edit (Rewrite set)
-	// is quiet too, so a rewrite starts no turn of any agent.
-	Quiet bool `json:"quiet,omitempty"`
-	// Rewrite is set on the ask.edited of a rewrite: whose rewrite it
-	// is, who asked for it and why, and whether it read the asking session's answer. Previous
-	// holds the original wording. Its actor and EditedBy are Dispatch itself.
-	// The key `rewrite` shadows the read-only Ask.Rewrite, which no payload carries.
-	Rewrite *AskRewriteEdit `json:"rewrite,omitempty"`
-	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
-	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
+	Previous        AskEditPrevious `json:"previous"`
+	EditedBy        Actor           `json:"edited_by"`
+	Quiet           bool            `json:"quiet,omitempty"`
+	Rewrite         *AskRewriteEdit `json:"rewrite,omitempty"`
+	ScopeArtifactID string          `json:"scope_artifact_id,omitempty"`
 }
 
 //carry:part asks_model.go
@@ -1763,37 +1441,24 @@ type OpenAskDocument struct {
 // ask's thread. Owner and Ref are nil for a direct message, which is on no issue and has no
 // dispatch:// address; Href is then /agents/<session>/live.
 type SessionAnswer struct {
-	Kind     string     `json:"kind"`
-	Relation string     `json:"relation"`
-	ID       string     `json:"id"`
-	At       time.Time  `json:"at"`
-	EditedAt *time.Time `json:"edited_at,omitempty"`
-	// DeletedAt and DeletedBy are the mark of a deleted comment or message: Text is then empty,
-	// and a reader meets the post as deleted rather than as an empty line.
-	DeletedAt     *time.Time        `json:"deleted_at,omitempty"`
-	DeletedBy     *Actor            `json:"deleted_by,omitempty"`
-	Author        Actor             `json:"author"`
-	Text          string            `json:"text"`
-	DispatchWords string            `json:"dispatch_words,omitempty"`
-	Selected      []string          `json:"selected,omitempty"`
-	Replaced      bool              `json:"replaced,omitempty"`
-	Ask           *SessionAnswerAsk `json:"ask,omitempty"`
-	Owner         *OpenAskOwner     `json:"owner"`
-	Ref           *string           `json:"ref"`
-	Href          string            `json:"href"`
-	// CommandOutcome marks a person's direct / or ! Send or Aside as command history.
+	Kind           string                      `json:"kind"`
+	Relation       string                      `json:"relation"`
+	ID             string                      `json:"id"`
+	At             time.Time                   `json:"at"`
+	EditedAt       *time.Time                  `json:"edited_at,omitempty"`
+	DeletedAt      *time.Time                  `json:"deleted_at,omitempty"`
+	DeletedBy      *Actor                      `json:"deleted_by,omitempty"`
+	Author         Actor                       `json:"author"`
+	Text           string                      `json:"text"`
+	DispatchWords  string                      `json:"dispatch_words,omitempty"`
+	Selected       []string                    `json:"selected,omitempty"`
+	Replaced       bool                        `json:"replaced,omitempty"`
+	Ask            *SessionAnswerAsk           `json:"ask,omitempty"`
+	Owner          *OpenAskOwner               `json:"owner"`
+	Ref            *string                     `json:"ref"`
+	Href           string                      `json:"href"`
 	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	// Targeted marks a message the session's own delivery reached: a message that has a target
-	// (its row's target is set), whatever that target names. The outbox gives such a message no
-	// route, claim or author copy (outbox.eventDestinations), so it reaches a session only through
-	// a delivery attempt to it: a person's direct message, a message on an issue sent to the
-	// session or to a role the session holds (role:<name>), a person's reply that continues such a
-	// thread, which takes its root's target, and a broadcast copy, whose target is its recipient.
-	// A host can so keep it out of what it shows the model until it has taken that delivery. It is
-	// omitted on every other item: a message with no target, which reached the session only
-	// through its issue's route, its claim or its author route, and every answer, comment and
-	// decline.
-	Targeted bool `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
+	Targeted       bool                        `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
 }
 
 //carry:part agents_model.go
@@ -1981,25 +1646,13 @@ const MentionCopyHeldWarnAfter = DeliveryClaimLapse
 
 // CommentDelivery records one attempt to deliver a mention to its resolved session.
 type CommentDelivery struct {
-	CommentID  string  `json:"comment_id"`
-	Target     string  `json:"target"`
-	Attempt    int     `json:"attempt"`
-	Delivery   string  `json:"delivery"`
-	SessionID  *string `json:"session_id"`
-	EnvelopeID *string `json:"envelope_id"`
-	// Duplicate reports that the stream already held this message when the attempt was sent: an
-	// earlier attempt landed, so this one is a repeat the recipient is not handed again
-	// (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). EnvelopeID is then nil.
-	Duplicate bool `json:"duplicate"`
-	// State is "pending" before the send, then "sent" for a mention the listener handed to a
-	// running session or to a stopped Legion agent's daemon, "queued" for one it stored for a
-	// session it knows that is not running and hands over when that session runs again, or kept
-	// for a role's first holder - a role no live session holds whose project answers, with no
-	// stopped agent the listener hands it to (api/comment_delivery.go publishForRole) - or
-	// "failed". A queued attempt kept for a role names no session; its reply is taken from the
-	// session the listener names as the role's holder when the reply comes, which the reply pins
-	// as SessionID (keptRoleReplier). A reader that asks whether the listener took the message
-	// counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
+	CommentID    string    `json:"comment_id"`
+	Target       string    `json:"target"`
+	Attempt      int       `json:"attempt"`
+	Delivery     string    `json:"delivery"`
+	SessionID    *string   `json:"session_id"`
+	EnvelopeID   *string   `json:"envelope_id"`
+	Duplicate    bool      `json:"duplicate"`
 	State        string    `json:"state"`
 	Error        *string   `json:"error"`
 	ResolveError *string   `json:"resolve_error"`
@@ -2009,22 +1662,13 @@ type CommentDelivery struct {
 
 // CommentDeliveryEventPayload is the durable outcome of one mention delivery attempt.
 type CommentDeliveryEventPayload struct {
-	CommentID string `json:"comment_id"`
-	// AskID is the ask whose thread holds the comment, so a consumer keyed on the ask
-	// (the Inbox row, the ask card) sees a receipt that changes the thread it renders.
-	// Nil when the comment belongs to no ask.
+	CommentID string  `json:"comment_id"`
 	AskID     *string `json:"ask_id"`
 	Target    string  `json:"target"`
 	Attempt   int     `json:"attempt"`
 	Delivery  string  `json:"delivery"`
 	SessionID *string `json:"session_id"`
-	// State is how the attempt settled, which the dashboard renders verbatim: "sent", "queued"
-	// or "failed" (CommentDelivery.State). A receipt carries no "pending": the sender that
-	// appends it settles the row in the statement that appends it (contracts'
-	// SettledDeliveryState, and deliveryOutcome, which never answers pending).
-	State string `json:"state"`
-	// Duplicate reports that the stream already held this message: an earlier attempt landed, so
-	// this one is a repeat the mentioned session is not handed again.
+	State     string  `json:"state"`
 	Duplicate bool    `json:"duplicate,omitempty"`
 	Error     string  `json:"error,omitempty"`
 	ReplyID   *string `json:"reply_id"`
@@ -2038,39 +1682,22 @@ type Comment struct {
 	Body       string  `json:"body"`
 	Anchor     *Anchor `json:"anchor"`
 	AnchorPosition
-	ReplyTo *string `json:"reply_to"`
-	// Answers is the comment this reply answers, the one its request named, where ReplyTo is the
-	// head of the thread the write climbed to (comments.answers, api.threadHeadOf). The two are
-	// the same on a reply to a thread's root; a reply that names an ask alone carries neither,
-	// as no comment that is not a reply does. A conversation nests a reply under it.
-	Answers *string `json:"answers"`
-	AskID   *string `json:"ask_id"`
-	// Turn is set on a reply to an open ask (AskID non-nil) and names whose turn the reply hands
-	// over: "human" when the human needs to act, "agent" when the comment is a progress note and
-	// the asking agent still owes the next move. A human's reply always hands the turn to the
-	// agent. The ask's WaitingOn follows its newest reply's Turn except where an approval request
-	// overrides it (moved, or handed back after this reply). Nil on replies under a closed ask
-	// (nothing is waiting) and on every other comment.
-	Turn       *string `json:"turn"`
-	Resolved   bool    `json:"resolved"`
-	ResolvedBy *Actor  `json:"resolved_by"`
-	ResolvedAt *string `json:"resolved_at"`
-	EditedAt   *string `json:"edited_at"`
-	// DeletedAt and DeletedBy mark a comment its author deleted: the body is cleared, the body
-	// it held is kept in post_body_history, and every read of the comment gives the mark and no
-	// body. Nil on every comment that stands.
-	DeletedAt  *time.Time        `json:"deleted_at"`
-	DeletedBy  *Actor            `json:"deleted_by"`
-	Suggestion *Suggestion       `json:"suggestion"`
-	CreatedAt  time.Time         `json:"created_at"`
-	Mentions   []Mention         `json:"mentions"`
-	Deliveries []CommentDelivery `json:"deliveries"`
-	// ReplyBlock is the block of the comment this reply answers, when it names one
-	// (reply_to_block); null on every other comment.
-	ReplyBlock *ReplyBlock `json:"reply_block"`
-	// RepliesToBlock is the node id comments.replies_to_block stores, null for a comment that
-	// names no block; ReplyBlock is read from it, and only for a comment that names one.
-	RepliesToBlock *string `json:"-"`
+	ReplyTo        *string           `json:"reply_to"`
+	Answers        *string           `json:"answers"`
+	AskID          *string           `json:"ask_id"`
+	Turn           *string           `json:"turn"`
+	Resolved       bool              `json:"resolved"`
+	ResolvedBy     *Actor            `json:"resolved_by"`
+	ResolvedAt     *string           `json:"resolved_at"`
+	EditedAt       *string           `json:"edited_at"`
+	DeletedAt      *time.Time        `json:"deleted_at"`
+	DeletedBy      *Actor            `json:"deleted_by"`
+	Suggestion     *Suggestion       `json:"suggestion"`
+	CreatedAt      time.Time         `json:"created_at"`
+	Mentions       []Mention         `json:"mentions"`
+	Deliveries     []CommentDelivery `json:"deliveries"`
+	ReplyBlock     *ReplyBlock       `json:"reply_block"`
+	RepliesToBlock *string           `json:"-"`
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and
@@ -2231,98 +1858,21 @@ func EventBody(body string) (string, bool) {
 // embedded so the JSON stays flat, which is the shape every consumer reads.
 type CommentEventPayload struct {
 	Comment
-	// BodyTruncated is that Body is the first part of the comment's body and not all of it
-	// (EventBody). A reader that needs the rest reads GET /api/v1/comments/{id} or GET
-	// /api/v2/comments/{id}.
-	BodyTruncated bool   `json:"body_truncated,omitempty"`
-	ArtifactName  string `json:"artifact_name"`
-	// ProjectKey and ArtifactSlug identify the document owning an artifact comment,
-	// including direct author routes whose topic no longer carries document details.
-	ProjectKey   string `json:"project_key,omitempty"`
-	ArtifactSlug string `json:"artifact_slug,omitempty"`
-	// AskQuestion is the question text of the ask this comment replies to
-	// (Comment.AskID), carried alongside the id-shaped in_reply_to so a
-	// notification renderer can show "re: <question>" instead of a bare UUID.
-	// Empty when the comment does not reply to an ask.
-	AskQuestion string `json:"ask_question,omitempty"`
-	// AskState is that ask's state when the comment was posted. A human reply
-	// while the ask is still "open" is a request for clarification: the asker
-	// answers in the thread or rewords the question. Empty when the comment does
-	// not reply to an ask.
-	AskState string `json:"ask_state,omitempty"`
-	// AskWaitingOn is the open ask's Ask.WaitingOn once this comment is its newest
-	// reply, so a stream consumer can move the ask between "waiting on you" and
-	// "waiting on the agent" without re-reading it. Empty when the comment does not
-	// reply to an open ask.
-	AskWaitingOn string `json:"ask_waiting_on,omitempty"`
-	// AskSessions is carried by comment.created alone, on a comment in an ask's thread: the
-	// sessions that own the ask as the comment's write leaves them, read in the comment's own
-	// transaction (api's askSessions). They are the ask's author when a session wrote it, then
-	// each other session that follows it (ask_followers), ordered by its follow time (since) and
-	// then session id, then the comment's own author when a session wrote the comment and neither
-	// of those names it, each once. Every copy of the event carries the same list, the outbox's
-	// stand-in for an event the bus refused among them (it keeps this list whole, whatever its
-	// size: outbox's standInWholeFields), so a reader that knows its own session tells from this
-	// list whether the reply is on that session's own ask, as the comment's write left the owners.
-	// [] when no session owns the ask (a person wrote it and no session follows it). Absent on
-	// every other comment event, on a comment outside an ask's thread, and on an event a server
-	// older than the field wrote.
-	AskSessions []string `json:"ask_sessions,omitzero"`
-	// ThreadRootID is the id of the head of the thread the comment joined, which is also
-	// what Comment.ReplyTo stores for it. Carried by comment.created, by the
-	// comment.answered a delivery callback appends, and by comment.edited and comment.deleted;
-	// empty when the comment replies to an ask or is a root comment.
-	ThreadRootID string `json:"thread_root_id,omitempty"`
-	// SuppressRoute is resolved before the comment event commits, so the outbox can deduplicate
-	// without consulting the live session registry. It names a candidate only: a session the
-	// comment's mentions deliver it to as far as its creation knows - the session the mention's
-	// lookup pinned, or the <id> of a session:<id> mention whose lookup went unanswered within its
-	// bound (that mention itself stays unpinned; MentionSession). The outbox's other session routes
-	// (an author, the thread's sessions, the primary document's, the claimant, a follower) read the
-	// comment's own mentions as their candidates the same way. The mention's send runs after the
-	// commit and can fail, so the outbox decides each candidate's copy when it publishes by what
-	// that mention's attempts came to - the copy skipped once it was sent, held back while it is
-	// live, published, under the failed send's dedupe key, once it failed or was abandoned, and
-	// held for the fallback pass while the delivery sweep resends it - as publishFallbackCopies in
-	// internal/dispatch/outbox describes; this payload is never touched again.
-	// SuppressRoute marks the issue route's copy as left to a mention: either the route names a
-	// candidate, because its lookup pinned it or because its own lookup went unanswered and it is
-	// session:<id> (SuppressedRoute is the route string, SuppressedRouteSessionID that candidate),
-	// or the route string equals a mention's target whose lookup went unanswered (SuppressedRoute
-	// alone, no session known), and the outbox then applies the rule to the mention of that
-	// target, while the route is still that string.
-	// The route copy still duplicates the mention for an unanswered role:X mention whose holder
-	// the route names under another string, and for a role:X route whose own lookup went
-	// unanswered while a mention of another string reaches its holder; that session then receives
-	// two copies. Every other session route duplicates an unanswered role:X mention whose holder it
-	// reaches the same way: only the listener knows that holder.
-	SuppressRoute            bool    `json:"suppress_route"`
-	SuppressedRoute          string  `json:"suppressed_route,omitempty"`
-	SuppressedRouteSessionID *string `json:"suppressed_route_session_id,omitempty"`
-	// MentionsDecideRoutes records that the comment reaches sessions beyond its mentions - the
-	// issue had a route or a session claimant, the comment replies to a thread or joins an ask's
-	// thread that has followers, it is on a document, or it is on an issue whose primary document
-	// credits a session - so its mentions were resolved, through a listener take-over, before it
-	// committed, and the route above and the outbox's session routes were decided on those
-	// resolutions. Each mention's first attempt keeps its resolution for whichever sender finishes
-	// it: a mention resolved again after the commit could reach a session one of those routes
-	// reaches too. Omitted when false.
-	MentionsDecideRoutes bool `json:"mentions_decide_routes,omitempty"`
-	// ReferenceChangesPayload names the nodes whose inbound reference edges this write moved,
-	// so a reader carrying their batched backlink counts refreshes exactly those rows.
+	BodyTruncated            bool     `json:"body_truncated,omitempty"`
+	ArtifactName             string   `json:"artifact_name"`
+	ProjectKey               string   `json:"project_key,omitempty"`
+	ArtifactSlug             string   `json:"artifact_slug,omitempty"`
+	AskQuestion              string   `json:"ask_question,omitempty"`
+	AskState                 string   `json:"ask_state,omitempty"`
+	AskWaitingOn             string   `json:"ask_waiting_on,omitempty"`
+	AskSessions              []string `json:"ask_sessions,omitzero"`
+	ThreadRootID             string   `json:"thread_root_id,omitempty"`
+	SuppressRoute            bool     `json:"suppress_route"`
+	SuppressedRoute          string   `json:"suppressed_route,omitempty"`
+	SuppressedRouteSessionID *string  `json:"suppressed_route_session_id,omitempty"`
+	MentionsDecideRoutes     bool     `json:"mentions_decide_routes,omitempty"`
 	ReferenceChangesPayload
-	// ThreadLogins is carried by comment.created, comment.answered, comment.edited and
-	// comment.deleted: every login with a Replies row on the comment's thread (its ask, else its
-	// root), read in the write's own transaction (events.ThreadLogins). Absent on every other
-	// comment event.
-	ThreadLogins []string `json:"thread_logins,omitzero"`
-	// RenamedVersion is carried by comment.deleted alone, of a comment whose accepted suggestion
-	// named a document version after the comment's body: that version as the delete renamed it
-	// (api's renameAcceptedVersion), so a reader holding the document's versions gives it the name
-	// every read of them now gives. Its name quotes the suggestion's quote and replacement, the
-	// document's own text since the accept, and none of the comment's body. Absent on every other
-	// comment event, on a delete that renamed no version, and on an event a server older than the
-	// field wrote.
+	ThreadLogins   []string        `json:"thread_logins,omitzero"`
 	RenamedVersion *RenamedVersion `json:"renamed_version,omitempty"`
 }
 
@@ -2330,31 +1880,20 @@ type CommentEventPayload struct {
 
 // Message is a short update, optionally linked to an issue and threaded under another message.
 type Message struct {
-	ID        string  `json:"id"`
-	IssueKey  *string `json:"issue_key"`
-	Author    Actor   `json:"author"`
-	Body      string  `json:"body"`
-	Target    *string `json:"target"`
-	InReplyTo *string `json:"in_reply_to"`
-	// BroadcastID names the broadcast this message is one recipient's copy of, and is null for
-	// every other message.
-	BroadcastID *string   `json:"broadcast_id"`
-	CreatedAt   time.Time `json:"created_at"`
-	// EditedAt is when the author last replaced the body, nil on a message nobody edited. Only
-	// an issue message can be edited; a message with no issue is refused (NOT_AN_ISSUE_MESSAGE).
-	EditedAt *time.Time `json:"edited_at"`
-	// DeletedAt and DeletedBy mark a message its author deleted: the body is cleared, the body
-	// it held is kept in post_body_history, and every read of the message gives the mark and no
-	// body. Nil on every message that stands.
-	DeletedAt  *time.Time        `json:"deleted_at"`
-	DeletedBy  *Actor            `json:"deleted_by"`
-	Deliveries []MessageDelivery `json:"deliveries"`
-	// ReplyBlock is the block of the message this reply answers, when it names one
-	// (in_reply_to_block); null on every other message.
-	ReplyBlock *ReplyBlock `json:"reply_block"`
-	// RepliesToBlock is the node id messages.replies_to_block stores, null for a message that
-	// names no block; ReplyBlock is read from it, and only for a message that names one.
-	RepliesToBlock *string `json:"-"`
+	ID             string            `json:"id"`
+	IssueKey       *string           `json:"issue_key"`
+	Author         Actor             `json:"author"`
+	Body           string            `json:"body"`
+	Target         *string           `json:"target"`
+	InReplyTo      *string           `json:"in_reply_to"`
+	BroadcastID    *string           `json:"broadcast_id"`
+	CreatedAt      time.Time         `json:"created_at"`
+	EditedAt       *time.Time        `json:"edited_at"`
+	DeletedAt      *time.Time        `json:"deleted_at"`
+	DeletedBy      *Actor            `json:"deleted_by"`
+	Deliveries     []MessageDelivery `json:"deliveries"`
+	ReplyBlock     *ReplyBlock       `json:"reply_block"`
+	RepliesToBlock *string           `json:"-"`
 }
 
 //carry:part posts_model.go
@@ -2366,28 +1905,10 @@ type Message struct {
 // event carries no text of another post.
 type MessageEventPayload struct {
 	Message
-	// BodyTruncated is that Body is the first part of the message's body and not all of it
-	// (EventBody). A reader that needs the rest reads GET /api/v1/messages/{id} or GET
-	// /api/v2/messages/{id}.
 	BodyTruncated bool   `json:"body_truncated,omitempty"`
 	ReplyBody     string `json:"reply_body,omitempty"`
-	// ThreadTarget is the target of the reply's thread root: the conversation the reply
-	// lands in, for a consumer that groups a thread under its root. A session replying to a
-	// message aimed at that session inherits no target of its own (the target would be
-	// itself), so its own Target names no conversation. Empty on a root message, whose
-	// Target already names one, and on a reply under an untargeted thread. It is the root's
-	// target column verbatim, so it is whatever a target may be - "session:<id>" or the
-	// "role:<role>" route the thread was aimed at - and never resolved to a session.
-	ThreadTarget string `json:"thread_target,omitempty"`
-	// ReferenceChangesPayload carries the same signal comment events do.
+	ThreadTarget  string `json:"thread_target,omitempty"`
 	ReferenceChangesPayload
-	// ThreadLogins is every login whose Inbox the message can have moved, read in its own
-	// transaction. On an issue message it is every login with a Replies row on the message's
-	// thread (its root, up in_reply_to, events.ThreadLogins); on a direct (issue-less)
-	// conversation's, which keeps no Replies row, it is the thread root author's login, the one
-	// Inbox an Agent row of that thread sits in, and [] when no person opened the thread. Carried
-	// by message.created, message.answered, message.edited and message.deleted; absent on a
-	// delivery frame.
 	ThreadLogins []string `json:"thread_logins,omitzero"`
 }
 
@@ -2401,8 +1922,7 @@ type MessageEventPayload struct {
 // advance it (packages/dispatch/web/src/api/event-refresh.ts). It names no owner, since a priority
 // belongs to no project, so the outbox publishes it nowhere and it never notifies (events.Quiet).
 type PriorityEventPayload struct {
-	ID string `json:"id"`
-	// Change is PriorityCreated, PriorityChanged or PriorityDeleted.
+	ID     string `json:"id"`
 	Change string `json:"change"`
 }
 
@@ -2429,13 +1949,7 @@ type MessageDeliveryEventPayload struct {
 	SessionID string `json:"session_id"`
 	Target    string `json:"target"`
 	Title     string `json:"title"`
-	// State is how the attempt settled, which the dashboard renders verbatim: "sent", "queued"
-	// or "failed" (MessageDelivery.State). A receipt carries no "pending": the sender that
-	// appends it settles the row in the statement that appends it (contracts'
-	// SettledDeliveryState, and deliveryOutcome, which never answers pending).
-	State string `json:"state"`
-	// Duplicate reports that the stream already held this message, so the recipient gained
-	// nothing from this attempt. Absent means false.
+	State     string `json:"state"`
 	Duplicate bool   `json:"duplicate,omitempty"`
 	Error     string `json:"error,omitempty"`
 }
@@ -2654,14 +2168,10 @@ type ReferenceMember struct {
 // with Members, the documents of Links, and Truncated, always false, kept for the clients that
 // read them.
 type IssueReferences struct {
-	Members   []ReferenceMember `json:"members"`
-	Truncated bool              `json:"truncated"`
-	// Links is every node the issue's own content links to, one hop out. This build writes []
-	// when there is none, never null.
-	Links []ReferenceLink `json:"links"`
-	// LinkedFrom is every node that links to the issue or to its own content, one hop in. This
-	// build writes [] when there is none, never null.
-	LinkedFrom []ReferenceLink `json:"linked_from"`
+	Members    []ReferenceMember `json:"members"`
+	Truncated  bool              `json:"truncated"`
+	Links      []ReferenceLink   `json:"links"`
+	LinkedFrom []ReferenceLink   `json:"linked_from"`
 }
 
 // ReferenceLink is one node at the other end of a link of an issue's references read: the node as
@@ -2733,35 +2243,28 @@ type ReferenceLink struct {
 // own (api's graphNodeRead), never here: this row is the one the whole deployment shares, and an
 // event payload carries it.
 type GraphNode struct {
-	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
-	ID             string      `json:"id"`
-	BlockID        string      `json:"block_id,omitempty"`
-	IssueKey       *string     `json:"issue_key,omitempty"`
-	Project        string      `json:"project,omitempty"`
-	Ref            string      `json:"ref,omitempty"`
-	Document       string      `json:"document,omitempty"`
-	ChangedVersion int         `json:"changed_version,omitempty"`
-	MadeBy         []Actor     `json:"made_by"`
-	MadeAt         *time.Time  `json:"made_at"`
-	ChangedBy      []Actor     `json:"changed_by"`
-	ChangedAt      *time.Time  `json:"changed_at"`
-	EditedAt       *time.Time  `json:"edited_at,omitempty"`
-	DeletedAt      *time.Time  `json:"deleted_at,omitempty"`
-	DeletedBy      *Actor      `json:"deleted_by,omitempty"`
-	Parent         *NodeParent `json:"parent"`
-	ParentVersion  *int        `json:"parent_version"`
-	State          string      `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility     string      `json:"visibility,omitempty" enum:"project,author"`
-	Text           string      `json:"text,omitempty"`
-	Pin            *BlockPin   `json:"pin,omitempty"`
-	// Frames is an interaction's frames, each one `frame` value of its node, in sequence, on the
-	// read of the run's own address (refs.Node), and absent for a run that holds none, for a run
-	// at an edge's far end and for every other kind. A run whose answer is withdrawn - a comment
-	// or an issue message it gave its model has since been deleted - answers the one frame its
-	// stream then writes, the withdrawal at the sequence of its ending, and none of its own (api's
-	// goingWithdrawal). A server of the release before never sends it, and `omitempty` keeps every
-	// other node's answer byte for byte as it was.
-	Frames []GraphFrame `json:"frames,omitempty"`
+	Kind           string       `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
+	ID             string       `json:"id"`
+	BlockID        string       `json:"block_id,omitempty"`
+	IssueKey       *string      `json:"issue_key,omitempty"`
+	Project        string       `json:"project,omitempty"`
+	Ref            string       `json:"ref,omitempty"`
+	Document       string       `json:"document,omitempty"`
+	ChangedVersion int          `json:"changed_version,omitempty"`
+	MadeBy         []Actor      `json:"made_by"`
+	MadeAt         *time.Time   `json:"made_at"`
+	ChangedBy      []Actor      `json:"changed_by"`
+	ChangedAt      *time.Time   `json:"changed_at"`
+	EditedAt       *time.Time   `json:"edited_at,omitempty"`
+	DeletedAt      *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy      *Actor       `json:"deleted_by,omitempty"`
+	Parent         *NodeParent  `json:"parent"`
+	ParentVersion  *int         `json:"parent_version"`
+	State          string       `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility     string       `json:"visibility,omitempty" enum:"project,author"`
+	Text           string       `json:"text,omitempty"`
+	Pin            *BlockPin    `json:"pin,omitempty"`
+	Frames         []GraphFrame `json:"frames,omitempty"`
 }
 
 //carry:part graph_model.go
@@ -2822,9 +2325,7 @@ type DecisionKeep struct {
 	ChangedVersion int       `json:"changed_version"`
 	KeptBy         string    `json:"kept_by"`
 	KeptAt         time.Time `json:"kept_at"`
-	// TextSHA256 is the sum the view compares; a reader is served the decision's Text and
-	// WaitingReview, so it is no part of the wire shape.
-	TextSHA256 string `json:"-"`
+	TextSHA256     string    `json:"-"`
 }
 
 //carry:part graph_model.go
@@ -2838,23 +2339,18 @@ type DocumentRead struct {
 
 // Event is the immutable event-log record for a Dispatch mutation.
 type Event struct {
-	ID         int64     `json:"id"`
-	IssueKey   *string   `json:"issue_key"`
-	ArtifactID *string   `json:"artifact_id"`
-	ProjectKey *string   `json:"-"`
-	Project    string    `json:"project"`
-	Seq        int       `json:"seq"`
-	Type       string    `json:"type"`
-	Actor      Actor     `json:"actor"`
-	Notify     bool      `json:"notify"`
-	CreatedAt  time.Time `json:"created_at"`
-	Payload    any       `json:"payload"`
-	// Trees is the ProseMirror tree of every stored text the payload carries, keyed by that
-	// text's path in the envelope ("payload.body", "payload.options.0.label"). It rides beside
-	// the payload rather than in it so each payload keeps the type its readers know, and it is
-	// filled only for a caller that sent `Dispatch-Trees: 1` and on every /ws/live event frame,
-	// where a browser can set no header.
-	Trees map[string]json.RawMessage `json:"trees,omitempty"`
+	ID         int64                      `json:"id"`
+	IssueKey   *string                    `json:"issue_key"`
+	ArtifactID *string                    `json:"artifact_id"`
+	ProjectKey *string                    `json:"-"`
+	Project    string                     `json:"project"`
+	Seq        int                        `json:"seq"`
+	Type       string                     `json:"type"`
+	Actor      Actor                      `json:"actor"`
+	Notify     bool                       `json:"notify"`
+	CreatedAt  time.Time                  `json:"created_at"`
+	Payload    any                        `json:"payload"`
+	Trees      map[string]json.RawMessage `json:"trees,omitempty"`
 }
 
 //carry:part documents_model.go

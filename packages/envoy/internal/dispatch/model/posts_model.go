@@ -54,28 +54,6 @@ var DeliveryClaimLapseInterval = fmt.Sprintf(
 	"(coalesce(nullif(current_setting('%s', true), '')::interval, interval '%d seconds'))",
 	DeliveryClaimLapseSetting, int64(DeliveryClaimLapse/time.Second))
 
-// The delivery predicates are SQL over one delivery row. DeliveryClaimFreeSQL names its columns
-// unqualified, so a statement applies it to that table alone or to a subquery over it; the mention
-// predicates take the row's name in the statement - its alias, or the table's own name - because
-// each reads the attempts of the same target beside it. Postgres judges each against the
-// timestamps it wrote itself, so no process's clock moves them: a task whose clock ran ahead would
-// otherwise read every live claim as lapsed, and one that ran behind would never resume an owed
-// attempt.
-//
-// MentionLiveSQL, MentionResumedSQL and MentionAbandonedSQL split the pending attempts of
-// comment_deliveries three ways, each attempt into exactly one; a caller pairs each with
-// state = 'pending'. All three turn on DeliveryClaimLapse, the lease the delivery sweep waits an
-// attempt out for before it sends it (OwedMentionAttemptSQL): resumed on the attempt's own age,
-// abandoned on the age of the claim on it (DeliveryClaimFreeSQL, the same lease the sweep takes
-// an attempt by), and live on neither holding. So the outbox cannot come to a different answer
-// from the sweep about who owes an attempt, and every pending attempt past that lease is resumed
-// or abandoned, with none of them live, whoever holds it and whether or not a later attempt
-// overtook it. A mentioned session's own copy is held back for no longer than that lease; the one
-// copy held past it is a role route's forward that carries no key for an attempt naming no
-// session yet, whose own bound is unnamedForwardBound in internal/dispatch/outbox, two of these
-// leases, past which that copy is a comment_fallback_copies row rather than a wait. Which process
-// acts on an attempt in each state, and what becomes of the mentioned session's copy of the comment
-// meanwhile, is described once, on publishFallbackCopies in internal/dispatch/outbox.
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.
@@ -93,8 +71,6 @@ func DeliveryClaimSinceSQL(param string) string {
 	return `(claimed_at >= ` + param + ` and claimed_at < ` + param + ` + ` + DeliveryClaimLapseInterval + `)`
 }
 
-// mentionLaterAttemptSQL is true of the comment_deliveries row named row when a later attempt of
-// its (comment, target) satisfies condition, which names that attempt's row later.
 func mentionLaterAttemptSQL(row, condition string) string {
 	return `(exists (select 1 from comment_deliveries later
 		where later.comment_id = ` + row + `.comment_id and later.target = ` + row + `.target
@@ -130,10 +106,6 @@ func MentionAttemptDeliveredLaterSQL(row string) string {
 	return mentionLaterAttemptSQL(row, `later.state in `+DeliveryTakenStatesSQL)
 }
 
-// mentionAttemptPastClaimLapseSQL is true of a pending attempt that is the mention's
-// (MentionAttemptIsTheMentionsSQL) and was created more than DeliveryClaimLapse ago: the lease an
-// attempt is left to the process that opened it for. Past it the attempt is the delivery sweep's
-// as soon as no sender holds it (OwedMentionAttemptSQL).
 func mentionAttemptPastClaimLapseSQL(row string) string {
 	return `(` + MentionAttemptIsTheMentionsSQL(row) +
 		` and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `)`
@@ -292,50 +264,22 @@ type RenamedVersion struct {
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
 type MessageDelivery struct {
-	MessageID  string  `json:"message_id"`
-	Attempt    int     `json:"attempt"`
-	Delivery   string  `json:"delivery"`
-	SessionID  string  `json:"session_id"`
-	EnvelopeID *string `json:"envelope_id"`
-	// Duplicate reports that the stream already held a message under this attempt's key when the
-	// attempt was sent: an earlier attempt landed, or another sender's message holds the key, so
-	// the stream stored nothing new for this one (DELIVERY_DUPLICATE_WINDOW_MS in
-	// packages/contracts). EnvelopeID is then nil: the copy the stream holds may be an earlier
-	// attempt's or another sender's under the same key, and an older listener answers the envelope
-	// this send minted, which JetStream discarded, so a duplicate's answer is no envelope id to
-	// record.
-	Duplicate bool `json:"duplicate"`
-	// State is "pending" before the send, then "sent" for a message the listener handed to a
-	// running session or to a stopped Legion agent's daemon, "queued" for one it stored for a
-	// session it knows that is not running and hands over when that session runs again, or kept
-	// for a role's first holder - a role no live session holds whose project answers, with no
-	// stopped agent the listener hands it to (api/comment_delivery.go publishForRole) - or
-	// "failed". A queued attempt kept for a role names no session; its reply is taken from the
-	// session the listener names as the role's holder when the reply comes, which the reply pins
-	// as SessionID (keptRoleReplier). A reader that asks whether the listener took the message
-	// counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
-	State     string    `json:"state"`
-	Error     *string   `json:"error"`
-	ReplyID   *string   `json:"reply_id"`
-	CreatedAt time.Time `json:"created_at"`
-	// RequestedBy is the actor whose send opened the attempt: the person who wrote or retried
-	// the message, or the session a bearer's retry named. A resume keeps it. Nil on an attempt
-	// written before Dispatch recorded it, which is never read as a person's.
-	RequestedBy *Actor `json:"requested_by"`
-	// AcceptedAt and AcceptedAs record that the attempt's session took the message
-	// (POST /api/v1/messages/{id}/deliveries/{attempt}/accept, or PUT
-	// /api/v2/messages/{id}/deliveries/{attempt}/state with state accepted), and as what:
-	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
-	AcceptedAt *time.Time `json:"accepted_at"`
-	AcceptedAs *string    `json:"accepted_as"`
-	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
+	MessageID   string     `json:"message_id"`
+	Attempt     int        `json:"attempt"`
+	Delivery    string     `json:"delivery"`
+	SessionID   string     `json:"session_id"`
+	EnvelopeID  *string    `json:"envelope_id"`
+	Duplicate   bool       `json:"duplicate"`
+	State       string     `json:"state"`
+	Error       *string    `json:"error"`
+	ReplyID     *string    `json:"reply_id"`
+	CreatedAt   time.Time  `json:"created_at"`
+	RequestedBy *Actor     `json:"requested_by"`
+	AcceptedAt  *time.Time `json:"accepted_at"`
+	AcceptedAs  *string    `json:"accepted_as"`
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
 
-// connectedOnlyMark is the one value message_deliveries.connected_only holds beside null
-// (migration 20261114081434): the attempt's sends ask the listener for a session that is
-// running now. Null is every other attempt, and every attempt a release older than the column
-// wrote.
 const connectedOnlyMark = "connected_only"
 
 // ConnectedOnlyMarks are the non-null markers for connected-only message delivery.

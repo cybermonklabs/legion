@@ -8,8 +8,6 @@ import (
 // An issue owner carries Key, Title and Status; a document owner carries Project, Slug,
 // ArtifactID and Name.
 type SearchOwner struct {
-	// Kind is "issue" or "document": scanSearchRows reads the column the search query writes as
-	// `case when r.owner_artifact_id is null then 'issue' else 'document' end` (search.go).
 	Kind       string `json:"kind" enum:"issue,document"`
 	Key        string `json:"key,omitempty"`
 	Title      string `json:"title,omitempty"`

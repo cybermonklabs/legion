@@ -26,11 +26,8 @@ type ArchitectureSource struct {
 	LastSyncAt     *time.Time `json:"last_sync_at"`
 	LastCommit     *string    `json:"last_commit"`
 	LastError      *string    `json:"last_error"`
-	// LastTreeSha is the architecture directory's tree object id at the last
-	// successful import: importer bookkeeping for the unchanged-model
-	// short-circuit, kept out of the JSON shape.
-	LastTreeSha *string `json:"-"`
-	Components  int     `json:"components"`
+	LastTreeSha    *string    `json:"-"`
+	Components     int        `json:"components"`
 }
 
 // ArchitectureTreeSource is one source row's sync bookkeeping; the tree lists
@@ -61,11 +58,10 @@ type ArchitectureTreeTotals struct {
 // a component this one contains; Via is that component). When several apply
 // the strongest wins.
 type ArchitectureTreeIssue struct {
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	Status   string `json:"status"`
-	Priority *int   `json:"priority"`
-	// ResolvedPriority and PriorityFrom are Issue's.
+	Key              string         `json:"key"`
+	Title            string         `json:"title"`
+	Status           string         `json:"status"`
+	Priority         *int           `json:"priority"`
 	ResolvedPriority *int           `json:"resolved_priority"`
 	PriorityFrom     *string        `json:"priority_from"`
 	Parent           *string        `json:"parent"`

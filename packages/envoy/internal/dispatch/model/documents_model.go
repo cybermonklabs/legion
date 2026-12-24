@@ -4,9 +4,6 @@ import (
 	"encoding/json"
 )
 
-// browserCredential is a person's own cookie: it holds every scope and names no agent that acted
-// for them. Every browser caller shares this one value, on the dashboard's hottest path, so nothing
-// writes it or appends to its Scopes.
 var browserCredential = &Credential{Scopes: Scopes}
 
 // BrowserActor is the caller a person's signed-in browser is: the person, with the cookie's
@@ -63,34 +60,22 @@ func RoleOfDocumentSlug(slug string) string {
 // among them where At, its transaction's start, cannot. Seq orders; Version, not
 // Seq, says which version the review covers.
 type ArtifactApproval struct {
-	State               string  `json:"state"`
-	LatestVersion       int     `json:"latest_version"`
-	Version             *int    `json:"version,omitempty"`
-	By                  *Actor  `json:"by,omitempty"`
-	At                  *string `json:"at,omitempty"`
-	Seq                 *int64  `json:"seq,omitempty"`
-	Reason              *string `json:"reason,omitempty"`
-	AskID               *string `json:"ask_id,omitempty"`
-	ContentSHA256       *string `json:"content_sha256,omitempty"`
-	ContentSHA256Source *string `json:"content_sha256_source,omitempty"`
-	RequestedBy         *Actor  `json:"requested_by,omitempty"`
-	WaitingOn           string  `json:"waiting_on,omitempty"`
-	// Kind is the latest review's Kind, so a reader can say an approval is a plan review's
-	// rather than a person's; empty while no review stands.
-	Kind string `json:"kind,omitempty"`
-	// CarriesVersion is the latest review's CarriesVersion, nil where that review is no carry
-	// or no review stands. The key is on every approval, null included, as on every review.
-	CarriesVersion *int `json:"carries_version"`
-	// Documents names every document the open request covers when it covers more than this
-	// one, each at the version the request names, this document included; empty otherwise. It
-	// is the request's own list (AskApprovalDocument), carried to the reader of a document
-	// rather than copied into a shape of its own.
-	Documents []AskApprovalDocument `json:"documents,omitempty"`
-	// DocumentsUnknown is set by a read of the approval at a past time, where the open request
-	// was written before requests held their documents: a migration filled them with no event,
-	// so no record at that time gives them, and the read leaves Documents out and names it
-	// absent. It is never sent.
-	DocumentsUnknown bool `json:"-"`
+	State               string                `json:"state"`
+	LatestVersion       int                   `json:"latest_version"`
+	Version             *int                  `json:"version,omitempty"`
+	By                  *Actor                `json:"by,omitempty"`
+	At                  *string               `json:"at,omitempty"`
+	Seq                 *int64                `json:"seq,omitempty"`
+	Reason              *string               `json:"reason,omitempty"`
+	AskID               *string               `json:"ask_id,omitempty"`
+	ContentSHA256       *string               `json:"content_sha256,omitempty"`
+	ContentSHA256Source *string               `json:"content_sha256_source,omitempty"`
+	RequestedBy         *Actor                `json:"requested_by,omitempty"`
+	WaitingOn           string                `json:"waiting_on,omitempty"`
+	Kind                string                `json:"kind,omitempty"`
+	CarriesVersion      *int                  `json:"carries_version"`
+	Documents           []AskApprovalDocument `json:"documents,omitempty"`
+	DocumentsUnknown    bool                  `json:"-"`
 }
 
 // DocumentRetiredEventPayload is the payload of document.retired: the document, the role it
@@ -217,13 +202,8 @@ type TablePosition struct {
 // /api/v2/comments/{id}, GET /api/v2/asks/{id}) and by the ask an /api/v2 write of one answers
 // (api.completeWrittenAskV2), never by lists or events.
 type AnchorPosition struct {
-	// AnchorBlock is nil when there is no anchor, the anchor names no block, the block has left
-	// the document, or the document could not be read, which AnchorBlockError then names.
-	AnchorBlock *BlockPath `json:"anchor_block,omitempty"`
-	// AnchorBlockError is why AnchorBlock is absent when the document could not be read: the code
-	// the API answers that error with elsewhere (DOC_SERVICE_UNAVAILABLE, DOC_SCHEMA,
-	// DOC_NEWER_CONTENT, DOCUMENT_UNLOADABLE, INTERNAL); empty otherwise.
-	AnchorBlockError string `json:"anchor_block_error,omitempty"`
+	AnchorBlock      *BlockPath `json:"anchor_block,omitempty"`
+	AnchorBlockError string     `json:"anchor_block_error,omitempty"`
 }
 
 // FileVersionToken is the token of a file's or an image's version whose bytes have the SHA-256
@@ -286,9 +266,6 @@ type EditPreconditionMismatch struct {
 
 // EditOp is one agent document editing operation.
 type EditOp struct {
-	// Op is required: an operation naming no op is refused (400 INVALID_OP, the default arm of
-	// the switch docs.applyOperation ends on), as every request body's field the OpenAPI
-	// emitter requires is (api/openapi.go).
 	Op         string          `json:"op" required:"true"`
 	Find       string          `json:"find,omitempty"`
 	With       string          `json:"with,omitempty"`
@@ -300,8 +277,5 @@ type EditOp struct {
 	Index      json.RawMessage `json:"index,omitempty"`
 	Type       string          `json:"type,omitempty"`
 	Attributes map[string]any  `json:"attributes,omitempty"`
-	// Into is an insert's third anchor, `block:<id>`: the markdown goes inside that block, after
-	// its last child, read as that block's content (docs.insertInto), where After and Before put
-	// it beside one. An insert names exactly one of the three.
-	Into string `json:"into,omitempty"`
+	Into       string          `json:"into,omitempty"`
 }

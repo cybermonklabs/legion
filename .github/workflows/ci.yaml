@@ -117,11 +117,8 @@ jobs:
   # pull request it selects the reached fast tests and the reached targets that `build` builds.
   targets:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    # Selecting targets does not run the tests. Keep main and staging out of the pull-request Arm queue.
-    runs-on: >-
-      ${{ (github.event_name == 'push' ||
-           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-          && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    # Staging selects targets on x64. Main dispatches use the Arm runner again.
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 60
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -468,7 +465,7 @@ jobs:
       postgres: &postgres
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
         # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
-        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
         env:
           POSTGRES_PASSWORD: ci
           POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
@@ -1012,11 +1009,7 @@ jobs:
     # bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
     needs: [gate, targets, pr-title, build, test-arm64, test-x86_64, test-browser, daily-report, private-names]
     if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
-    # A main dispatch checks browser artifacts and judges results without the staging or
-    # merge-group failure analysis. It does not need an Arm runner.
-    runs-on: >-
-      ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-          && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

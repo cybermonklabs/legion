@@ -26,16 +26,20 @@ type ArtifactReviewEventPayload struct {
 const RewriteByPerson = "person"
 
 // AskRewriteEdit is the record of a rewrite an ask.edited carries: By is RewriteByPerson,
-// AskedBy who asked for it, and Reason why (a person's Rewrite gives none). AgentAnswer is
-// whether the rewrite read the asking session's answer to Dispatch's side question, and
-// QuestionMessage the message that keeps that question and its answer, on the asking session's
-// own conversation, absent where no side question was sent. Original is set on a refine alone, the
-// edit that writes a rewrite that read the answer over the run's first rewrite: the wording before
-// that first rewrite, the agent's own, since the refine's previous wording is the first rewrite.
+// AskedBy who asked for it, and Reason why: the instructions the person gave the Rewrite, which
+// its first rewrite and its refine both followed, "" where they gave none. Kept names the rules of
+// what a rewrite keeps (reviewer.Keep) that the instructions asked this rewrite to change and it
+// kept, absent for none. AgentAnswer is whether the rewrite read the asking session's answer to
+// Dispatch's side question, and QuestionMessage the message that keeps that question and its
+// answer, on the asking session's own conversation, absent where no side question was sent.
+// Original is set on a refine alone, the edit that writes a rewrite that read the answer over the
+// run's first rewrite: the wording before that first rewrite, the agent's own, since the refine's
+// previous wording is the first rewrite.
 type AskRewriteEdit struct {
 	By              string       `json:"by"`
 	AskedBy         Actor        `json:"asked_by"`
 	Reason          string       `json:"reason"`
+	Kept            []string     `json:"kept,omitempty"`
 	AgentAnswer     bool         `json:"agent_answer"`
 	QuestionMessage string       `json:"question_message,omitempty"`
 	Original        *TextWording `json:"original,omitempty"`
@@ -57,16 +61,20 @@ var RewriteStates = []string{RewriteRewriting, RewriteRewritten, RewriteFailed}
 // TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
 // written or failed: its state (RewriteRewriting, RewriteRewritten,
 // RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or
-// failed, the wording before it (Original, in the kind's fields), and why a failed one failed. A
-// rewritten ask's comes from its ask.edited, and a run that goes on or failed from its
-// ask_rewrites row. Set on reads only, never on an event payload; absent where no rewrite touched
-// the text.
+// failed, the wording before it (Original, in the kind's fields), and the instructions the person
+// gave the run, "" for none. Reason is why a failed one failed, and, on a written one, the
+// sentence of each rule of what a rewrite keeps that the instructions asked it to change and it
+// kept (AskRewriteEdit.Kept), "" for none. A rewritten ask's comes from its ask.edited, whose
+// reason holds the instructions, and a run that goes on or failed from its ask_rewrites row. Set
+// on reads, and on the payloads of ask.rewriting and ask.rewrite_failed, never on an ask.edited;
+// absent where no rewrite touched the text.
 type TextRewrite struct {
-	State    string      `json:"state"`
-	By       string      `json:"by"`
-	At       time.Time   `json:"at"`
-	Original TextWording `json:"original"`
-	Reason   string      `json:"reason,omitempty"`
+	State        string      `json:"state"`
+	By           string      `json:"by"`
+	At           time.Time   `json:"at"`
+	Original     TextWording `json:"original"`
+	Reason       string      `json:"reason,omitempty"`
+	Instructions string      `json:"instructions,omitempty"`
 }
 
 // AskRewriteEventPayload is the payload of ask.rewriting and ask.rewrite_failed: the ask (ID)
@@ -74,12 +82,11 @@ type TextRewrite struct {
 // event names it (ScopeArtifactID). Both events are quiet (events.Quiet): they reach no session
 // as a card, and an open page follows the rewrite on them.
 type AskRewriteEventPayload struct {
-	ID         string      `json:"id"`
-	IssueKey   *string     `json:"issue_key"`
-	ArtifactID *string     `json:"artifact_id"`
-	Rewrite    TextRewrite `json:"rewrite"`
-	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
-	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
+	ID              string      `json:"id"`
+	IssueKey        *string     `json:"issue_key"`
+	ArtifactID      *string     `json:"artifact_id"`
+	Rewrite         TextRewrite `json:"rewrite"`
+	ScopeArtifactID string      `json:"scope_artifact_id,omitempty"`
 }
 
 // NewAskEditEventPayload builds the payload of an `ask.edited` event; scopeArtifactID is the ask's
@@ -130,11 +137,7 @@ type MyAgreementRow struct {
 	AgreedAt      time.Time          `json:"agreed_at"`
 	Current       bool               `json:"current"`
 	Change        *MyAgreementChange `json:"change,omitempty"`
-	// ThroughToken names the agent's act that made the mark - a personal token, or a session the
-	// person signed in - so a mark the person's agent made for them (the owner proxy of
-	// dispatch://INFRA-2897) is not read as the person's own word: only a mark without it, made in
-	// the browser, is the person's agreement.
-	ThroughToken *MyAgreementToken `json:"through_token,omitempty"`
+	ThroughToken  *MyAgreementToken  `json:"through_token,omitempty"`
 }
 
 // MyAgreementToken is the agent's act an agree mark was made through: the session the act of the

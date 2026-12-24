@@ -97,11 +97,7 @@ type CheckBasis struct {
 	PullRequest *int            `json:"pull_request,omitempty"`
 	Merged      bool            `json:"merged,omitempty"`
 	LearnedAt   *BasisLearnedAt `json:"learned_at,omitempty"`
-	// HeadRepo is, for a `pull_request` basis of a pull request of a fork's parent, the repository
-	// its head commit is of: the fork Dispatch learned the pull request through, which a result's
-	// commit is compared with in place of Repo (api's resultBasisAt). "" for every other basis.
-	// It is never sent.
-	HeadRepo string `json:"-"`
+	HeadRepo    string          `json:"-"`
 }
 
 // BasisLearnedAt is when Dispatch last learned a pull request's head and which time that is
