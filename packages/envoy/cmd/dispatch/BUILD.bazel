@@ -886,7 +886,6 @@ go_tagged_inner(
     name = "dispatch_basebuild_inner",
     of = "dispatch_test",
     data = [
-        "//packages/envoy/internal/dispatch/api:go_files",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     ],
     tag = "basebuild",

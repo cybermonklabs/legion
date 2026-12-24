@@ -69,7 +69,6 @@ bun_script_test(
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy-client:srcs",
         "//packages/envoy/cmd/dispatch:go_files",
-        "//packages/envoy/internal/dispatch/api:go_files",
         "//packages/envoy/internal/dispatch/delivery:go_files",
         "//packages/envoy/internal/dispatch/processes:go_files",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
