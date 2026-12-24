@@ -65,13 +65,13 @@ private theorem reserveChild (merge : OpaqueMerge.State) :
     have same : i = 1 := by
       by_cases same : i = 1
       · exact same
-      · change put (fun _ => none) 1 (some ⟨child.row.basis, true⟩) i = some _ at allowed
+      · change put (fun _ => none) 1 (some (⟨child.row.basis, true⟩ : Admission.Eligibility)) i = some _ at allowed
         simp [put, same] at allowed
     subst i
     have exact := Option.some.inj found
     subst x
     cases route with
-    | needsGrant => Admission.State.precedesSelf _ _ _
+    | needsGrant => exact Admission.State.precedesSelf _ _ _
     | alreadyWorking => rcases routeOK with x | x | x | x <;> cases x
   refine admissionEdge s (.reserve 3) _ .daemon (.reserve _ 1 3 child .needsGrant candidate (Nat.zero_lt_succ _) rfl priority)
     trivial ⟨0, rfl⟩ trivial trivial rfl rfl ⟨trivial, trivial⟩ ?_
