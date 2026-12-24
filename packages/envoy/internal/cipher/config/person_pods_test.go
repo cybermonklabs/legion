@@ -4,6 +4,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 )
 
 func personPodsEnv() map[string]string {
@@ -35,6 +36,33 @@ func TestPersonPodSettingsLoad(t *testing.T) {
 	}
 	if cfg, err := Load(env(namedIssuersEnv())); err != nil || cfg.PersonRosters != nil {
 		t.Fatalf("Load(no person pods' settings) = %v, %v; want none", cfg.PersonRosters, err)
+	}
+}
+
+func TestPersonPodAttestationCutoffs(t *testing.T) {
+	const setting = "BROKER_PERSON_POD_ATTESTED_AFTER"
+	cutoff := time.Unix(1_800_000_000, 0).UTC()
+	stamp := cutoff.Format(time.RFC3339)
+	e := personPodsEnv()
+	cfg, err := Load(env(e))
+	if err != nil || len(cfg.PersonPodAttestedAfter) != 0 {
+		t.Fatalf("Load(without %s): %v, %v; want attestation disabled", setting, cfg.PersonPodAttestedAfter, err)
+	}
+	e[setting] = "engineering=" + stamp
+	cfg, err = Load(env(e))
+	if err != nil || len(cfg.PersonPodAttestedAfter) != 1 || !cfg.PersonPodAttestedAfter["engineering"].Equal(cutoff) {
+		t.Fatalf("Load(%s): %v, %v; want the cutoff only for engineering", setting, cfg.PersonPodAttestedAfter, err)
+	}
+	for _, value := range []string{"default=" + stamp, "engineering=not-a-time", "engineering", "engineering=" + stamp + " engineering=" + stamp} {
+		e[setting] = value
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), setting) {
+			t.Errorf("Load(%s=%q): %v; want a refusal naming %s", setting, value, err, setting)
+		}
+	}
+	e = namedIssuersEnv()
+	e[setting] = "engineering=" + stamp
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), setting) {
+		t.Errorf("Load(%s without a roster): %v; want a refusal naming %s", setting, err, setting)
 	}
 }
 

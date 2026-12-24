@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -76,6 +77,32 @@ func (f *mergedFixture) readIn(read func(run func(args ...string) (string, error
 
 func sameCommits(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
+}
+
+func TestPublishedNonemptyWorkingCopyIsNotUnpushedWork(t *testing.T) {
+	t.Parallel()
+	runner := newLocalRunner(t)
+	published := pushPullRequest(t, runner, "legion/DEMO-1", "published.txt")
+	f := newMergedFixture(t, runner, "")
+	f.fetch()
+	runSetup(t, f.issue.Dir, "jj", "--ignore-immutable", "edit", "-R", f.issue.Dir, published)
+	runSetup(t, f.issue.Dir, "jj", "config", "set", "--repo", "revset-aliases.'immutable_heads()'", "root()", "-R", f.issue.Dir)
+	if got := commitOf(t, f.issue.Dir, "@"); got != published {
+		t.Fatalf("working copy = %s, want the nonempty pushed commit %s", got, published)
+	}
+	for _, read := range mergedReads {
+		if changed, work := f.readIn(read.read); changed || len(work) != 0 {
+			t.Errorf("%s: a published working copy is changed=%v work=%v, want no work", read.name, changed, work)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.issue.Dir, "published.txt"), []byte("a new unpushed edit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range mergedReads {
+		if changed, work := f.readIn(read.read); !changed || len(work) == 0 {
+			t.Errorf("%s: locally edited working copy is changed=%v work=%v, want unpushed work", read.name, changed, work)
+		}
+	}
 }
 
 func TestAnOriginTagReadFailureFailsTheWorkspaceRead(t *testing.T) {

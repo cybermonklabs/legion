@@ -17,7 +17,23 @@ type Shared struct {
 
 type PersonPods interface {
 	Rostered(issuer, subject string) bool
-	PersonOfPod(ctx context.Context, token string, pod PodClaims) (string, error)
+	PersonOfPodForExchange(ctx context.Context, token string, pod PodClaims) (person string, sandbox SandboxAssignment, err error)
+}
+
+// SandboxAssignment is what the pod's cluster proves of the session a pod runs: the UID of the
+// controller-owned Sandbox the reviewed pod belongs to, and the session id the session watch
+// recorded on that Sandbox, which a move keeps as the moving session's own. It is empty wherever
+// the cluster does not prove both, and never holds a value the pod's own trade asked for.
+type SandboxAssignment struct {
+	UID     string
+	Session string
+}
+
+// Attested reports whether the cluster proved the Sandbox of a pod trading under session: the
+// broker attests nothing for a trade under another name, since the watch's record, not the pod's
+// request, says which session a pod runs.
+func (a SandboxAssignment) Attested(session string) bool {
+	return a.UID != "" && a.Session != "" && a.Session == session
 }
 
 type NATSService struct {

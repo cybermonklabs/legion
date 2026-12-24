@@ -184,7 +184,11 @@ func standInGH(t *testing.T, b behaviour) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(self, filepath.Join(dir, "gh")); err != nil {
+	if err := os.Symlink(self, filepath.Join(dir, standInExecutable)); err != nil {
+		t.Fatal(err)
+	}
+	shim := "#!/usr/bin/env -S \"GORACE=${GORACE} atexit_sleep_ms=0\" " + standInExecutable + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(shim), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	setBehaviour(t, dir, b)
@@ -347,6 +351,7 @@ func (f *fixture) wantEnv(owner string) []string {
 		"HOME=" + a.home, "XDG_CONFIG_HOME=" + a.config, "XDG_CACHE_HOME=" + a.cache, "XDG_DATA_HOME=" + a.data, "XDG_STATE_HOME=" + a.state,
 		"GH_CONFIG_DIR=" + filepath.Join(a.dir, "owners", owner), "GH_PATH=" + filepath.Join(a.dir, "bin", "gh"),
 		"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_SPINNER_DISABLED=1", "NO_COLOR=1",
+		"GORACE= atexit_sleep_ms=0",
 	}))
 }
 

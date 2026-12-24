@@ -295,6 +295,10 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	})
 }
 
+// issue's close wait onto its document (close_wait_publish), branch preparation for its automatic
+// pull requests (task_branch), and reads of task attestations (task_attestation_read) run during a
+// release. So do an outage update (core_outage) and a point of a workflow obligation (core_point).
+// None sends work directly to a role. The time of a
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -344,7 +348,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindMergeQueueRead:    {{"a merge-queue read", record.MergeQueueRead{}, true}},
 		record.OutboxKindMergeQueueRemoval: {{"a merge-queue removal", record.MergeQueueRemoval{}, true}},
 		record.OutboxKindConflictConfirm:   {{"a conflicting head's second read", record.ConflictConfirm{}, true}},
-		record.OutboxKindMergeForward:      {{"a merge forward's message", record.MergeForwardMessage{}, true}},
 		record.OutboxKindCheckWake:         {{"a check's wake", record.CheckWakeDue{}, true}},
 		record.OutboxKindCheckLook:         {{"a check's look", record.CheckLook{}, true}},
 		record.OutboxKindCheckBound:        {{"a check's bound", record.CheckBound{}, true}},
@@ -371,17 +374,13 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindGateSeed:                 {{"a gate's seed", record.GateSeed{}, false}},
 		record.OutboxKindPendingBasisSeed:         {{"a pending basis's seed", record.PendingBasisSeed{}, false}},
 		record.OutboxKindReparentSeed:             {{"a re-parented root's seed", record.ReparentSeed{}, false}},
-		record.OutboxKindIssueBranch:              {{"an issue's branch", record.IssueBranch{}, false}},
-		record.OutboxKindTaskBranch:               {{"the branch of a task of an issue's plan", record.TaskBranch{Generation: 1, Task: "a"}, false}},
-		record.OutboxKindTaskPullRequestsClose:    {{"the close of open pull requests of tasks of an issue", record.TaskPullRequestsClose{}, false}},
-		record.OutboxKindTaskCopyRemove:           {{"the removal of a removed task's working copy", record.TaskCopyRemove{}, false}},
+		record.OutboxKindTaskAttestationRead:      {{"a read of task attestations", record.TaskAttestationRead{Generation: 1, Task: "a"}, false}},
 		record.OutboxKindDesignChanges:            {{"a tree's reconcile of its news of the approved design", record.DesignNewsReconcile{}, false}},
 		record.OutboxKindCloseRead:                {{"a read of an issue's checks for its close", record.CloseRead{}, false}},
 		record.OutboxKindMergeRead:                {{"a read of whether a closed issue's work merged", record.MergeRead{}, false}},
 		record.OutboxKindForwardMergeRead:         {{"a read through Dispatch of whether a head seen in merging is a forward merge alone", record.ForwardMergeRead{}, false}},
 		record.OutboxKindPullRequestLinkRead:      {{"a read of a pull request the issue links, which applies what it read as a fact", record.PullRequestLinkRead{}, false}},
 		record.OutboxKindPullRequestBranchRead:    {{"a read of the open pull requests on a task's branch, which applies what it read as a fact", record.PullRequestBranchRead{}, false}},
-		record.OutboxKindStackedCarryRead:         {{"a read of whether a merge into the default branch holds a done issue's waiting change, which applies what it read as a fact", record.StackedCarryRead{}, false}},
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
