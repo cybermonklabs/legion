@@ -8,15 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A join that conflicts is in the first step's text, through the outbox: the row of task d, which
-// needs a and c whose work conflicts, joins them on d's join branch, GitHub refuses c, and the end
-// of the join, which the row applies as a fact, starts d's step. The start row that fact queues
-// carries the sentence that tells d's first step to repair the join of c on d's join branch
-// and push that branch.
-//
-// The fault it catches is a start that carries the task as composed before the join ended, with no
-// word of its conflict (its control: the join branch left out of the repair sentence, so the repair
-// is told on the branch of the task, which the assertion of the join branch fails).
 func TestAJoinThatConflictsIsInTheFirstStepsText(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)

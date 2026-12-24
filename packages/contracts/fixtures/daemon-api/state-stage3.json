@@ -9,6 +9,17 @@
   },
   "admission": {
     "cap": 4,
+    "flow": {
+      "repositories": [
+        {
+          "repo": "sjawhar/legion-smoke",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        }
+      ],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": null,
@@ -325,7 +336,7 @@
     "launch_failure_limit": 3,
     "prompt_failure_limit": 3,
     "prompt_retire_limit": 2,
-    "worker_wakes_per_minute": 8,
+    "worker_wakes_per_minute": 0,
     "worker_wake_burst": 1,
     "envoy_url": "http://127.0.0.1:9020",
     "nats_urls": [],
@@ -346,6 +357,7 @@
     "controller": "operator",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {}
     },

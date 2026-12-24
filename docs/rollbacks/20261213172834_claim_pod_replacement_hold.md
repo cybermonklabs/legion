@@ -4,8 +4,13 @@ Resolve every pod-replacement preparation before stopping the daemons or downgra
 An older daemon does not honor these preparations, even if the columns remain in the database.
 The migration's header holds its rollback SQL; this page supplies the steps that must happen while a daemon that understands the preparation still runs.
 
+When a rollback removes `20261213172834_claim_pod_replacement_hold`, first resolve every preparation while a daemon that understands it still runs, as the [replacement-preparation rollback procedure](20261213172834_claim_pod_replacement_hold.md) requires.
+An older daemon does not honor the preparation.
+If the runtime's actual act cannot be resolved, retain the schema and current daemon and report the unresolved preparation rather than clear it to downgrade.
+Only after the read is empty may the daemons stop and the way back drop its three claim fields and constraint, before older ways back.
+
 1. Keep the current daemon and worker image running for every project on the database.
-   Read the unresolved preparations through the database connection described in [Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand):
+   Read the unresolved preparations through the database connection described in [Reaching the daemon's database by hand](../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand):
 
    ```sql
    select project, token, pod_replacement_operation,
@@ -28,7 +33,7 @@ The migration's header holds its rollback SQL; this page supplies the steps that
 4. Once the read is empty, stop every daemon on the database, then repeat the read before running any rollback SQL.
    If a row appeared before the stop, restart the current daemon and return to step 2.
    Only an empty read permits the migration's way back.
-   Follow [The ways back a rollback runs](../kubernetes.md#the-ways-back-a-rollback-runs), including its reverse application order and the other migrations' prerequisites.
+   Follow [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), including its reverse application order and the other migrations' prerequisites.
    The way back refuses unresolved preparations and drops only this migration's constraint and three columns, then its version row.
    It changes no pending delivery, completed phase, session or stored run.
 

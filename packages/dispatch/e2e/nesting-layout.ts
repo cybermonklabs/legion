@@ -1,28 +1,3 @@
-/** The seeds, page readers and verdicts of the browser rows that hold a nested document to the
- *  room its column leaves (`e2e/deep-layout.e2e.ts`, `e2e/shallow-layout.e2e.ts`).
- *
- *  A list item, a quote and a decision block indent their content while the box that holds them
- *  leaves room for that indent and twenty zeros of the widest font of the text they hold, and
- *  indent no further past that point (`nesting-room.css` and `nesting-room.ts` in
- *  `@legion/proof-editor`, and the document rules of `web/src/styles.css`, which this file calls
- *  the nesting gates). The deep rows draw the seven deep documents (`DEEP_DOCUMENTS`) on each page
- *  that draws a document; the shallow rows draw every other corpus document as a stored version
- *  and hold each of its blocks to the box the base draws it in.
- *
- *  THE BASE. `DISPATCH_E2E_LAYOUT_BASE_WEB_DIST` names the web dist of the build the rows compare
- *  against: the `web/` directory that `packages/envoy/scripts/build-dispatch-build.sh --web-only`
- *  writes, with the `COMMIT` it writes beside it, which the rows record. The rows then open each
- *  page a second time, in a context whose document, scripts and stylesheets come from that dist and
- *  whose API is this run's server (`routeLegacyDist`), read the base's boxes there, and hold that
- *  page to holding none of the nesting gates. Without the variable the base is this build's own
- *  page with the nesting gates taken out of its stylesheets (`nestingGates`): the page this build
- *  draws without them. Either base reads each level's indent for the deep rows and every block's
- *  box for the shallow rows, so a gate that opens where the text has its room fails both.
- *
- *  Every reading crosses into this process as JSON text and is parsed here, and no argument carries
- *  a tree: a document a hundred levels deep nests deeper than Chromium's protocol carries an object
- *  in an argument.
- */
 import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -39,12 +14,14 @@ import {
   dashboardOrigin,
   getArtifactText,
   getArtifactVersion,
+  getIssue,
+  listIssueAsks,
   listPriorities,
 } from "./api";
 import { documentEditor } from "./editor";
 import { nextFrames } from "./frames";
 import { functionInPage } from "./function-in-page";
-import { pinFontFaces } from "./layout-check";
+import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutReading } from "./layout-measure";
 import { routeLegacyDist } from "./legacy-web-dist";
 import { type Bounded, settledValue, settlesWithin } from "./settled";
@@ -60,15 +37,10 @@ import {
 import { type Dist, distCommit, readDist } from "./two-builds-pair";
 import { asUser } from "./users";
 
-/** The window the deep rows draw at, and the two the shallow rows draw at. */
 export const WINDOW = { height: 720, width: 1280 } as const;
 export const PHONE = { height: 844, width: 390 } as const;
 export type Viewport = { readonly height: number; readonly width: number };
 
-/** The deep documents: the five deepest of the corpus, and two of them with a first-level and
- *  then a second-level heading before the text of their deepest level, so every level above the
- *  headings must leave room in the headings' fonts. Each is given with the depth of its deepest
- *  level: a list and its item count as one level, and so do a quote and a typed block. */
 export const DEEP_DOCUMENTS = [
   { deepest: 33, name: "list-nested-33-deep" },
   { deepest: 49, name: "list-nested-49-deep-with-blank-lines" },
@@ -79,31 +51,20 @@ export const DEEP_DOCUMENTS = [
   { deepest: 100, name: "quotes-nested-100-deep-with-headings" },
 ] as const;
 
-/** The corpus document of one paragraph, whose page the deep rows read the chrome of. */
 export const ONE_PARAGRAPH = "emphasis";
 
-/** The pages that draw a document: an issue's spec, which takes typing; a stored version of it;
- *  and a priority's description. */
 export type View = "editable" | "version" | "description";
 export const VIEWS: readonly View[] = ["editable", "version", "description"];
 
-/** How far two boxes may part and still be the same box. */
 const TOLERANCE_PX = 1;
 
-/** Where an indent and twenty zeros fit their holder within this, the deep rows take either
- *  indent: the gate reads the editor's own drawing of twenty zeros, or `20ch`, and the row reads
- *  twenty zeros drawn in a probe, which a layout unit's rounding can part by less than this. */
 const BOUNDARY_PX = 0.5;
 
-/** The nesting gates a page of this build holds: the library's item and quote gates and the
- *  document's item and decision-block gates. */
 export const NESTING_GATE_RULES = 4;
 
 const PROJECT = "CORE";
 const TREES = { headers: { "Dispatch-Trees": "1" } } as const;
 
-/** What the rows compare against: another build's web dist, or this build's own page with the
- *  nesting gates taken out. */
 export type BaseSource =
   | { readonly kind: "build"; readonly commit: string; readonly dist: Dist }
   | { readonly kind: "gates-removed" };
@@ -112,9 +73,6 @@ const LAYOUT_BASE_ENV = "DISPATCH_E2E_LAYOUT_BASE_WEB_DIST";
 
 let cachedBase: BaseSource | undefined;
 
-/** The base the environment names, read once a process: another build's dist is read whole. A
- *  dist with no `COMMIT` beside it is refused: a base nobody can name proves nothing about the
- *  commit it stands for. */
 export function baseSource(): BaseSource {
   cachedBase ??= readBaseSource();
   return cachedBase;
@@ -133,15 +91,10 @@ function readBaseSource(): BaseSource {
   return { commit, dist: readDist(dir), kind: "build" };
 }
 
-/** How a record names a base. */
 export function baseName(base: BaseSource): string {
   return base.kind === "build" ? `build ${base.commit}` : "this build without its nesting gates";
 }
 
-// ------------------------------------------------------------------------------------------------
-// Steps under a deadline the row holds.
-
-/** One step a row ran: its name, how long it took, and why it failed where it did. */
 export interface StepRecord {
   readonly step: string;
   readonly ms: number;
@@ -166,9 +119,6 @@ function outcomeOf<Value>(bounded: Bounded<Value>, ms: number): Outcome<Value> {
   }
 }
 
-/** Runs `body` as the test step `name` and ends it at `ms`, whatever the page does: a renderer that
- *  stops answering, or an evaluate that never returns, fails that step alone, and the row goes on
- *  to its next step, which has a deadline of its own. The step's outcome is recorded in `steps`. */
 export async function deadlineStep<Value>(
   steps: StepRecord[],
   name: string,
@@ -177,8 +127,6 @@ export async function deadlineStep<Value>(
 ): Promise<Outcome<Value>> {
   return test.step(name, async () => {
     const started = performance.now();
-    // The row's own deadline: it ends a step whose page stopped answering, which no wait of
-    // Playwright's inside the step is sure to reach, so the row records it and goes on.
     const outcome = outcomeOf(await settlesWithin(body(), ms), ms);
     const took = Math.round(performance.now() - started);
     steps.push(
@@ -188,15 +136,10 @@ export async function deadlineStep<Value>(
   });
 }
 
-// ------------------------------------------------------------------------------------------------
-// Records.
-
 function fileName(name: string): string {
   return name.replace(/[^a-z0-9.-]+/gi, "-").toLowerCase();
 }
 
-/** Writes `value` as JSON under the row's output directory and attaches it by path, so a passing
- *  row keeps it as a failing one does. */
 export async function attachRecord(
   testInfo: TestInfo,
   name: string,
@@ -207,7 +150,6 @@ export async function attachRecord(
   await testInfo.attach(name, { contentType: "application/json", path });
 }
 
-/** A screenshot of what the window shows, under the row's output directory and attached. */
 export async function attachScreenshot(
   page: Page,
   testInfo: TestInfo,
@@ -218,19 +160,52 @@ export async function attachScreenshot(
   await testInfo.attach(name, { contentType: "image/png", path });
 }
 
-// ------------------------------------------------------------------------------------------------
-// Seeds and pages.
-
 export async function seedProject(): Promise<void> {
   await createProject({ key: PROJECT, name: "Core" });
 }
 
-/** A document stored for one page: the page's path, and the tree the server stores for what that
- *  page draws. */
 export interface SeededView {
   readonly view: View;
   readonly path: string;
   readonly stored: () => Promise<DocumentJSON | undefined>;
+}
+
+export interface SeededVersion extends SeededView {
+  readonly view: "version";
+  readonly issueKey: string;
+  readonly artifactId: string;
+}
+
+export async function awaitSeededAsks(
+  version: SeededVersion,
+  stored: DocumentJSON | undefined,
+  timeout: number
+): Promise<void> {
+  const expected = new Set<string>();
+  const collect = (node: DocumentJSON): void => {
+    if (node.type === "ask" && !node.attrs?.copied_from) {
+      const id = node.attrs?.blockId;
+      if (typeof id !== "string" || id === "") throw new Error("the stored ask has no block id");
+      expected.add(id);
+    }
+    for (const child of node.content ?? []) collect(child);
+  };
+  if (stored !== undefined) collect(stored);
+  if (expected.size === 0) return;
+
+  await expect
+    .poll(
+      async () => {
+        const indexed = new Set(
+          (await listIssueAsks(version.issueKey))
+            .filter((ask) => ask.block_artifact?.id === version.artifactId)
+            .map((ask) => ask.block_id)
+        );
+        return [...expected].filter((id) => !indexed.has(id));
+      },
+      { intervals: [50, 50, 100, 200, 500], message: "the seeded spec's indexed asks", timeout }
+    )
+    .toEqual([]);
 }
 
 function treeOf(value: unknown): DocumentJSON | undefined {
@@ -239,10 +214,24 @@ function treeOf(value: unknown): DocumentJSON | undefined {
     : undefined;
 }
 
-/** Stores `markdown` through the API for `view`: as a new issue's spec, whose live text the
- *  editable page draws and whose version 1 the version page draws, or as a new priority's
- *  description. */
-export async function seedView(view: View, markdown: string, title: string): Promise<SeededView> {
+export function seedView(
+  view: "version",
+  markdown: string,
+  title: string,
+  options?: { readonly waitForOpenAsk?: boolean }
+): Promise<SeededVersion>;
+export function seedView(
+  view: View,
+  markdown: string,
+  title: string,
+  options?: { readonly waitForOpenAsk?: boolean }
+): Promise<SeededView>;
+export async function seedView(
+  view: View,
+  markdown: string,
+  title: string,
+  { waitForOpenAsk = false }: { readonly waitForOpenAsk?: boolean } = {}
+): Promise<SeededView> {
   if (view === "description") {
     const priority = await createPriority({ description: markdown, owner: "alice", title });
     return {
@@ -254,9 +243,18 @@ export async function seedView(view: View, markdown: string, title: string): Pro
       view,
     };
   }
-  // Forced past the server's near-copy refusal: the rows store similar documents under similar
-  // titles on purpose, such as a corpus document and the one-paragraph one titled after it.
   const issue = await createIssue({ force: true, project: PROJECT, spec: markdown, title });
+  if (waitForOpenAsk) {
+    await expect
+      .poll(
+        async () =>
+          ((await getIssue(issue.key)).open_asks ?? []).some(
+            (ask) => ask.state === "open" && ask.waiting_on !== undefined
+          ),
+        { message: `${issue.key}: settlement opened the seeded ask and the issue knows its turn` }
+      )
+      .toBe(true);
+  }
   const id = issue.primary_artifact_id;
   if (view === "editable") {
     return {
@@ -265,21 +263,21 @@ export async function seedView(view: View, markdown: string, title: string): Pro
       view,
     };
   }
-  return {
+  const seeded: SeededVersion = {
+    artifactId: id,
+    issueKey: issue.key,
     path: `/issues/${issue.key}/artifacts/spec?v=1`,
     stored: async () => treeOf((await getArtifactVersion(id, 1, TREES))?.markdown_tree),
     view,
   };
+  return seeded;
 }
 
-/** A signed-in page the rows read, of this build or of the base's dist. */
 export interface LayoutPage {
   readonly context: BrowserContext;
   readonly page: Page;
 }
 
-/** Opens a page of alice's at `viewport`, whose document, scripts and stylesheets come from `base`
- *  where one is given and from this run's server otherwise. */
 export async function openLayoutPage(
   browser: Browser,
   viewport: Viewport,
@@ -287,8 +285,6 @@ export async function openLayoutPage(
 ): Promise<LayoutPage> {
   const context = await asUser(browser, "alice", { viewport });
   const page = await context.newPage();
-  // The rows reach each editor's handle through this map, which a page fills only where a check
-  // made it before the page loaded (`web/src/features/doc/editor.ts`).
   await page.addInitScript(() => {
     window.__dispatchEditorHandles = new WeakMap();
   });
@@ -296,14 +292,12 @@ export async function openLayoutPage(
   return { context, page };
 }
 
-/** Opens `path` and draws its text in the pinned faces (`pinFontFaces`), so a width read off it is
- *  the same width on every machine and in both builds. */
 export async function visit(page: Page, path: string): Promise<void> {
-  await page.goto(path);
   await pinFontFaces(page);
+  await page.goto(path);
+  await expectPinnedFaces(page);
 }
 
-/** The editor `view` draws its document in. */
 export function editorOf(page: Page, view: View): Locator {
   if (view === "description") {
     return page.getByRole("textbox", { exact: true, name: "Description" });
@@ -314,10 +308,6 @@ export function editorOf(page: Page, view: View): Locator {
   return documentEditor(page);
 }
 
-/** The editor `view` draws its document in shows, the check's handle on it is set (which
- *  `createEditor` does once the editor is built), and on the editable page the document is marked
- *  drawn. A row then waits for what the editor draws to hold still (`awaitDrawn`,
- *  `settledBlocks`). */
 export async function awaitEditor(page: Page, view: View, timeout: number): Promise<void> {
   const editor = editorOf(page, view);
   await expect(editor).toBeVisible({ timeout });
@@ -336,8 +326,6 @@ export async function awaitEditor(page: Page, view: View, timeout: number): Prom
     .toBe(true);
 }
 
-/** The editor shows (`awaitEditor`), and the text of what it draws, read twice a quarter of a
- *  second apart, agrees. */
 export async function awaitDrawn(page: Page, view: View, timeout: number): Promise<void> {
   await awaitEditor(page, view, timeout);
   await settledValue(
@@ -352,22 +340,12 @@ export async function awaitDrawn(page: Page, view: View, timeout: number): Promi
   );
 }
 
-// ------------------------------------------------------------------------------------------------
-// The document a page draws, against the one the server stores.
-
-/** One text block of a document: the kinds of the blocks above it, outermost first, its own kind
- *  last, its text, and its level. */
 interface TextBlock {
   readonly path: string;
   readonly text: string;
   readonly level: number;
 }
 
-/** A document as the deep rows hold it: its text blocks in order, its deepest level, and its
- *  structure. The structure opens and closes each list, item, quote and typed block around the
- *  kinds of the text blocks it holds, in document order, so two sibling items each holding a
- *  paragraph part from one item holding both, whose text blocks have the same kinds, text and
- *  level. A heading's kind carries its level, in a text block's path and in the structure. */
 export interface DocumentShape {
   readonly blocks: readonly TextBlock[];
   readonly deepest: number;
@@ -385,8 +363,6 @@ function nodeText(node: DocumentJSON): string {
   return node.type === "text" ? (node.text ?? "") : (node.content ?? []).map(nodeText).join("");
 }
 
-/** A node's kind, a heading's with its level. The server's tree leaves out a level of 1, the
- *  schema's default, which the editor's own tree writes. */
 function kindOf(node: DocumentJSON): string {
   return node.type === "heading" ? `heading ${String(node.attrs?.level ?? 1)}` : node.type;
 }
@@ -397,10 +373,6 @@ function shapeOfBlocks(blocks: readonly TextBlock[], structure: readonly string[
   return { blocks, deepest, structure };
 }
 
-/** The shape of a tree as ProseMirror writes it as JSON. A list and its item are one level, a
- *  quote and a typed block are one each, and a block of any other kind that holds blocks is read
- *  as a typed block: the deep documents hold lists, quotes, callouts, headings and paragraphs
- *  alone. */
 export function shapeOf(tree: DocumentJSON): DocumentShape {
   const blocks: TextBlock[] = [];
   const structure: string[] = [];
@@ -451,7 +423,6 @@ function browserExposure(): DOMExposure {
     const known = states.get(element);
     if (known !== undefined) return known;
     const style = getComputedStyle(element);
-    // Hidden or transparent boxes can still take space from a text line.
     const box = element.checkVisibility(options);
     let container: Element | null = element;
     while (container !== null && getComputedStyle(container).display === "contents") {
@@ -516,13 +487,6 @@ async function readDOMSnapshot(
   }
 }
 
-/** The shape the editor draws, read off its DOM, in the terms `shapeOf` reads a tree in: an `ul`
- *  or an `ol` is a list, an `li` its item, a `blockquote` a quote, a `section` that names a block
- *  type that typed block, and a `p`, a heading of its level or a `pre` a text block, whose text is
- *  its text but for what the editor draws that is not the document's (`contenteditable="false"`,
- *  a collaborator's caret). In drawn mode only visible text and boxes count. Boxless wrappers
- *  can still draw text, and visibility can be restored below a hidden ancestor, so neither
- *  discards a subtree. Other wrappers open no level and part no siblings. Runs in the page. */
 function readDOMShape(
   root: Element,
   { argument: mode, exposure: makeExposure }: DOMSnapshotArgument<"drawn" | "structural">
@@ -608,19 +572,14 @@ async function shapeFromDOM(editor: Locator, mode: "drawn" | "structural"): Prom
   return shapeOfBlocks(blocks, structure);
 }
 
-/** Only drawn blocks count here: a hidden required block must part the page from its stored tree. */
 export function drawnShape(editor: Locator): Promise<DocumentShape> {
   return shapeFromDOM(editor, "drawn");
 }
 
-/** A closed ask renders its options in card rows, not in the authored list. Its full source DOM
- *  must still agree with the stored tree independently of the editor's own model. */
 export function structuralDOMShape(editor: Locator): Promise<DocumentShape> {
   return shapeFromDOM(editor, "structural");
 }
 
-/** The editor's own document, as ProseMirror writes it as JSON, read as text through the check's
- *  handle and parsed here. */
 export async function editorTree(editor: Locator): Promise<DocumentJSON> {
   const text = await editor.evaluate((dom) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
@@ -630,8 +589,6 @@ export async function editorTree(editor: Locator): Promise<DocumentJSON> {
   return JSON.parse(text) as DocumentJSON;
 }
 
-/** The editor's own document, as ProseMirror writes it as JSON, and its `getMarkdown()`, read as
- *  text through the check's handle and parsed here. */
 export async function editorState(
   editor: Locator
 ): Promise<{ readonly markdown: string; readonly tree: DocumentJSON }> {
@@ -645,12 +602,8 @@ export async function editorState(
 
 const execFileAsync = promisify(execFile);
 
-/** engine-reading.ts, which runs the headless engine under bun. */
 const ENGINE_SCRIPT = fileURLToPath(new URL("./engine-reading.ts", import.meta.url));
 
-/** The headless engine's parse of `markdown`, from engine-reading.ts, as `ProseMirrorNode.toJSON()`
- *  writes it. This process waits for the engine without blocking, so the deadline of the step
- *  that reads it can still end that step, and the engine is killed after `timeout` ms. */
 export async function engineDocumentWithin(
   markdown: string,
   timeout: number
@@ -660,8 +613,6 @@ export async function engineDocumentWithin(
     killSignal: "SIGKILL",
     timeout,
   });
-  // EPIPE on an engine that has already exited is an exit `run` reports, not an unhandled error
-  // that would take the Playwright worker with it.
   run.child.stdin?.on("error", () => {});
   run.child.stdin?.end(markdown);
   const { stdout } = await run;
@@ -672,9 +623,6 @@ function cut(text: string): string {
   return text.length > 160 ? `${text.slice(0, 77)}…${text.slice(-80)}` : text;
 }
 
-/** How `actual`, a shape `what` names, parts from `expected`: its count of text blocks, its deepest
- *  level, the first item of its structure that differs and the first text block whose kinds or
- *  text differ. Empty where they agree. */
 export function shapeDifferences(
   what: string,
   expected: DocumentShape,
@@ -721,8 +669,6 @@ export function shapeDifferences(
   return differences;
 }
 
-/** `shape` with `typed` after the text of the last block at its deepest level: what typing at the
- *  end of that block leaves, with every other block and the structure as they were. */
 export function typedAtDeepest(shape: DocumentShape, typed: string): DocumentShape {
   let last = -1;
   shape.blocks.forEach((block, index) => {
@@ -736,14 +682,6 @@ export function typedAtDeepest(shape: DocumentShape, typed: string): DocumentSha
   );
 }
 
-// ------------------------------------------------------------------------------------------------
-// Geometry.
-
-/** One list, quote or typed-block level: the inline start of its content box from the content box
- *  of the level that holds it, that holder's content width, its own content width, and the widest
- *  twenty zeros among the fonts of the text blocks it holds, its nested levels' included, or in
- *  its own font where it holds none. A list's level is its item's `li`, a typed block's its
- *  content hole; the editor's root holds the top level. */
 interface LevelBox {
   readonly kind: "list" | "quote" | "typed";
   readonly depth: number;
@@ -753,13 +691,6 @@ interface LevelBox {
   readonly twenty: number;
 }
 
-/** One text block the page draws, which a range over its contents finds a client rectangle for:
- *  its level, how it is laid out, the room its text has, the width of twenty zeros in its font,
- *  and the start of its text. A block laid out as a block has its content box's width. One drawn
- *  inline (`inline`, `contents`), such as a task's paragraph beside its checkbox,
- *  has the width its text can wrap into on its first line: from where its text starts to the
- *  nearest end of that line, the content edge of the block that lays out its lines or a drawn box
- *  beside it on that line, whichever is nearer. */
 export interface TextBox {
   readonly depth: number;
   readonly layout: "block" | "inline";
@@ -774,21 +705,11 @@ export interface Geometry {
   readonly texts: readonly TextBox[];
 }
 
-/** What the in-page readers take for a level (a list's item, a quote, a typed block's content
- *  hole) and for a text block. `readGeometry` and `deepestEnd` read them, so the depth step 5
- *  clicks at is the depth steps 3 and 4 read. */
 const SELECTORS = {
   levels: "li, blockquote, [data-proof-block-content]",
   texts: "p, h1, h2, h3, h4, h5, h6, pre",
 } as const;
 
-/** Reads the levels and the text blocks of the document drawn under `root`, in document order.
- *  Twenty zeros are drawn in a probe on the body in each font a box uses, never inside the
- *  editor, whose DOM the editor owns. A text block the page draws nothing of, such as an ask's
- *  options its card folds, is no text box, but each level's twenty zeros still take its font. The
- *  boxes that can end an inline text block's line include page chrome, but exclude the block
- *  itself, its descendants and its ancestors.
- *  Runs in the page. */
 function readGeometry(
   root: Element,
   { argument: selectors, exposure: makeExposure }: DOMSnapshotArgument<typeof SELECTORS>
@@ -862,8 +783,6 @@ function readGeometry(
   };
   const rootBox = content(root);
   const blocks = [...root.querySelectorAll(selectors.texts)].filter((element) => !chrome(element));
-  // The room a level must leave is for every text block it holds, at any depth, an empty one too:
-  // the reader types into it next.
   const widest = new Map<Element, number>();
   for (const block of blocks) {
     const twenty = twentyOf(block);
@@ -933,8 +852,6 @@ function readGeometry(
   return JSON.stringify({ levels: levelBoxes, rootWidth: rootBox.width, texts: textBoxes });
 }
 
-/** The levels and text blocks of the drawn document. The row calls it once `awaitDrawn` has read
- *  the drawing still and the frames after any change of the page's styles have run. */
 export async function readLevels(editor: Locator): Promise<Geometry> {
   const text = await readDOMSnapshot(editor, (exposure) =>
     editor.evaluate(readGeometry, { argument: SELECTORS, exposure })
@@ -942,16 +859,10 @@ export async function readLevels(editor: Locator): Promise<Geometry> {
   return JSON.parse(text) as Geometry;
 }
 
-/** The text blocks of `geometry` whose room is narrower than twenty zeros of their font. A layout
- *  unit's rounding is no breach, so room short by less than a hundredth of a pixel holds. */
 export function narrowTexts(geometry: Geometry): TextBox[] {
   return geometry.texts.filter((text) => text.width < text.twenty - 0.01);
 }
 
-/** The verdict on each level of the head's drawing against the base's: where the base's indent
- *  and twenty zeros of the widest font of the text the level holds at the head fit the holder's
- *  content width at the head, the head keeps the base's indent; where they do not, the head's
- *  content starts where its holder's starts. */
 interface LevelVerdict {
   readonly index: number;
   readonly kind: LevelBox["kind"];
@@ -1019,17 +930,12 @@ export function levelVerdicts(
   return { problems, verdicts };
 }
 
-/** The breaches of a reading, one line each. */
 export function breachLines(reading: LayoutReading): string[] {
   return reading.breaches.map(
     (breach) => `${breach.kind} at ${breach.locator}: ${breach.detail} (${breach.text})`
   );
 }
 
-// ------------------------------------------------------------------------------------------------
-// The page's chrome.
-
-/** A box: its left and top edges, its width and its height, in CSS pixels. */
 interface Box {
   readonly left: number;
   readonly top: number;
@@ -1037,14 +943,6 @@ interface Box {
   readonly height: number;
 }
 
-/** The chrome the deep rows hold in place, read with the window at its top-left corner. The outer
- *  columns, `sidebar`, `commentsRail` and `priorityMargin`, are read in the document's
- *  coordinates; they stretch to the page's height, so their height follows the document's: it is
- *  recorded, and only their left edge, top edge and width are compared. `priorityRow` is the row
- *  that holds the priority's margin, whose height the margin's must equal. `sidebarPanel` and
- *  `commentsPanel`, the sticky panels the sidebar and the comments column hold, are read in the
- *  window's coordinates and compared whole: they are what a reader sees of the two columns
- *  wherever the page is scrolled. */
 interface Chrome {
   readonly sidebar: Box | null;
   readonly sidebarPanel: Box | null;
@@ -1057,19 +955,13 @@ interface Chrome {
 type OuterColumn = "sidebar" | "commentsRail" | "priorityMargin";
 type StickyPanel = "sidebarPanel" | "commentsPanel";
 
-/** The chrome as step 2 reads it: every box at the top of the page, and the sticky panels again
- *  once the window has scrolled down `CHROME_SCROLL_PX`, or to the page's bottom where that is
- *  nearer, with how far it scrolled; `scrolled` is null where the page does not scroll down. */
 export interface ChromeReading {
   readonly top: Chrome;
   readonly scrolled: ({ readonly by: number } & Record<StickyPanel, Box | null>) | null;
 }
 
-/** How far step 2 scrolls the page down to read the sticky panels a second time. */
 const CHROME_SCROLL_PX = 720;
 
-/** Where the chrome is. The sidebar is the shell's navigation column, or the rail that stands for
- *  it where it is collapsed, and its sticky panel is its own `div`. */
 const CHROME_SELECTORS = {
   commentsPanel: "#review-margin",
   commentsRail: '[data-testid="desktop-margin-shell"]',
@@ -1079,10 +971,6 @@ const CHROME_SELECTORS = {
   sidebarRail: '[data-testid="sidebar-rail"], [data-testid="icon-rail"]',
 } as const;
 
-/** Reads the chrome with the window at its top-left corner, then the sticky panels again `scroll`
- *  px further down, or at the page's bottom where that is nearer, and puts the window back where
- *  it stood. A read after a scroll waits two frames, so the page's own answer to the scroll has
- *  run; `getBoundingClientRect` lays the page out before it answers. Runs in the page. */
 async function readChromeBoxes({
   scroll,
   selectors,
@@ -1139,8 +1027,6 @@ async function readChromeBoxes({
   }
 }
 
-/** The outer columns and the sticky panels `view` must hold: the sidebar's on every page, the
- *  comments column's on a document's page and the priority's margin on a description's. */
 const OUTER_OF: Record<View, readonly OuterColumn[]> = {
   description: ["sidebar", "priorityMargin"],
   editable: ["sidebar", "commentsRail"],
@@ -1163,10 +1049,6 @@ export async function readChrome(page: Page): Promise<ChromeReading> {
   return JSON.parse(text) as ChromeReading;
 }
 
-/** How `now` parts from `reference` on `view`, one line for each box that is missing or parts past
- *  the tolerance: each outer column by its left edge, top edge and width; the priority's margin by
- *  its height against its row's; and each sticky panel whole, at the top of the page and again
- *  where `now` scrolled, against the reference's at its top. */
 export function chromeDifferences(
   view: View,
   reference: ChromeReading,
@@ -1221,14 +1103,8 @@ export function chromeDifferences(
   return differences;
 }
 
-/** The changes of the chrome the chrome control makes, each of which step 2 must report: the
- *  sidebar's outer column moved 2 px right, the priority's margin 2 px shorter, the sidebar's
- *  sticky panel 2 px shorter, and that panel no longer sticky, so it scrolls with the page. */
 export type ChromeNudge = "column moved" | "margin shorter" | "panel shorter" | "panel scrolls";
 
-/** Makes `nudge` on the page with a style sheet of its own, or takes it off where `nudge` is null.
- *  It writes nothing into the editor's DOM. Step 2's reader lays the page out as it reads, so a
- *  read after this one needs no frames of its own. */
 export async function nudgeChrome(page: Page, nudge: ChromeNudge | null): Promise<void> {
   await page.evaluate(
     ({ change, selectors }) => {
@@ -1261,20 +1137,11 @@ export async function nudgeChrome(page: Page, nudge: ChromeNudge | null): Promis
   );
 }
 
-// ------------------------------------------------------------------------------------------------
-// The nesting gates.
-
-/** What `nestingGates` found: how many rules, and their selectors. */
 export interface GateCount {
   readonly count: number;
   readonly selectors: readonly string[];
 }
 
-/** Counts the nesting gates of the page's stylesheets, takes them out, or puts back the ones it
- *  took out. A gate is a style rule whose inline-start margin or padding reads both a percentage
- *  and `ch`: the room its level keeps (`--proof-nesting-room`, or `20ch` where the editor gives the
- *  level none) measured against the containing block. No other rule of the app's stylesheets
- *  does. Runs in the page. */
 function nestingGates(mode: "count" | "remove" | "restore"): string {
   type Owner = CSSStyleSheet | CSSGroupingRule;
   type Taken = { owner: Owner; index: number; text: string; selector: string };
@@ -1314,10 +1181,6 @@ function nestingGates(mode: "count" | "remove" | "restore"): string {
   return JSON.stringify({ count: found.length, selectors: found.map((one) => one.selector) });
 }
 
-/** Counts, takes out or puts back the page's nesting gates (`nestingGates`). Taking them out waits
- *  for the frames that lay the page out again, since a read of the page without them follows.
- *  Putting them back waits for none: a row reads the page again only after another change and its
- *  frames, after a settle (`settledBlocks`) or through a reader that lays the page out itself. */
 export async function setNestingGates(
   page: Page,
   mode: "count" | "remove" | "restore"
@@ -1327,9 +1190,6 @@ export async function setNestingGates(
   return found;
 }
 
-/** What is wrong with `gates`, the nesting gates found on `page`, where the page should hold
- *  `expected`: nothing where it holds that many. A base holds none, so a gate on it makes it no
- *  base. */
 export function gateProblems(page: string, gates: GateCount, expected: number): string[] {
   if (gates.count === expected) return [];
   const selectors = gates.selectors.join(" | ");
@@ -1340,11 +1200,6 @@ export function gateProblems(page: string, gates: GateCount, expected: number): 
   ];
 }
 
-// ------------------------------------------------------------------------------------------------
-// Block boxes, for the shallow rows.
-
-/** The drawn bit distinguishes hidden blocks from drawn `display: contents` blocks: both have
- *  a zero element box, but only the latter has drawn contents. All coordinates remain paired. */
 type BlockBox = readonly [
   type: string,
   left: number,
@@ -1354,9 +1209,6 @@ type BlockBox = readonly [
   drawn: boolean,
 ];
 
-/** Every block node of the editor's document, in document order, with the box of the DOM the
- *  editor draws it as (`view.nodeDOM`), and whether the drawing holds a list or a quote that
- *  shows. Runs in the page. */
 function readBlockBoxes(
   dom: Element,
   { exposure: makeExposure }: DOMSnapshotArgument<undefined>
@@ -1390,15 +1242,9 @@ function readBlockBoxes(
 
 export interface BlockReading {
   readonly boxes: readonly BlockBox[];
-  /** Whether the drawing holds a list item or a quote's block that shows: a 2 px change of a list's
-   *  or a quote's indent moves such a block. */
   readonly nested: boolean;
 }
 
-/** How many of `dom`'s pictures can still change size: an `img` that has neither loaded nor failed
- *  and that the browser loads now, an eager one or a lazy one inside the window. A lazy picture
- *  outside the window waits for a scroll or a resize, and the read after either settles again.
- *  Runs in the page. */
 function loadingPictures(dom: Element): number {
   return [...dom.querySelectorAll("img")].filter((img) => {
     if (img.complete) return false;
@@ -1413,10 +1259,6 @@ function loadingPictures(dom: Element): number {
   }).length;
 }
 
-/** The boxes of the document's blocks, once no picture is still loading and two reads a quarter of
- *  a second apart agree, so a picture or a diagram that draws late has drawn: the one wait a shallow
- *  row makes for a page after it draws a document or resizes the window. A picture whose load or
- *  failure lands after two equal reads would change the next read, so the row waits for it first. */
 export async function settledBlocks(editor: Locator, timeout: number): Promise<BlockReading> {
   await expect
     .poll(() => editor.evaluate(loadingPictures), {
@@ -1436,9 +1278,6 @@ export async function settledBlocks(editor: Locator, timeout: number): Promise<B
   return JSON.parse(text) as BlockReading;
 }
 
-/** The boxes of the document's blocks, read once, on a page `settledBlocks` read still that has
- *  since taken a change of its styles and the frames after it (`setNestingGates`, `nudgeIndents`):
- *  `getBoundingClientRect` lays the page out before it answers. */
 export async function readBlocks(editor: Locator): Promise<BlockReading> {
   const text = await readDOMSnapshot(editor, (exposure) =>
     editor.evaluate(readBlockBoxes, { argument: undefined, exposure })
@@ -1446,7 +1285,6 @@ export async function readBlocks(editor: Locator): Promise<BlockReading> {
   return JSON.parse(text) as BlockReading;
 }
 
-/** Missing, undrawn and geometrically changed blocks are differences, never eligibility reasons. */
 export function boxDifferences(head: readonly BlockBox[], base: readonly BlockBox[]): string[] {
   if (head.length !== base.length) {
     return [`the head draws ${head.length} blocks where the base draws ${base.length}`];
@@ -1478,9 +1316,6 @@ export function boxDifferences(head: readonly BlockBox[], base: readonly BlockBo
   return differences;
 }
 
-/** The node types of `tree` in document order, each after its depth and a heading with its level,
- *  with the text of each text node: what the editor's document must hold for a version page to
- *  have drawn the stored one. The depths keep where one sibling ends and the next starts. */
 export function treeSignature(tree: DocumentJSON): string[] {
   const out: string[] = [];
   const walk = (node: DocumentJSON, depth: number): void => {
@@ -1493,10 +1328,6 @@ export function treeSignature(tree: DocumentJSON): string[] {
   return out;
 }
 
-/** The 2 px change of a list's and a quote's indent that the shallow rows' control applies to the
- *  head's page, or takes off it. Putting it on waits for the frames that lay the page out again,
- *  since a read of the nudged page follows; taking it off waits for none, as putting the nesting
- *  gates back does (`setNestingGates`). */
 export async function nudgeIndents(page: Page, on: boolean): Promise<void> {
   await page.evaluate((add) => {
     const id = "nesting-layout-nudge";
@@ -1512,12 +1343,6 @@ export async function nudgeIndents(page: Page, on: boolean): Promise<void> {
   if (on) await nextFrames(page);
 }
 
-// ------------------------------------------------------------------------------------------------
-// Typing at the end of the last block of the deepest level.
-
-/** The text of the last text block of the deepest level, the document position its content
- *  starts at, and the point at the end of its last line, inside its content box, after it is
- *  scrolled to the middle of the window. Runs in the page. */
 function deepestEnd(
   root: Element,
   { argument: selectors, exposure: makeExposure }: DOMSnapshotArgument<typeof SELECTORS>
@@ -1575,9 +1400,6 @@ interface TypingTarget {
   readonly text: string;
 }
 
-/** Clicks at the end of the last text block of the deepest level and types `typed` with the page's
- *  keyboard, and answers that block as it stood before the click. Its position is read before the
- *  click, so a caret that typing or a later move takes to another block is read against it. */
 export async function typeAtDeepestEnd(
   page: Page,
   editor: Locator,
@@ -1606,11 +1428,6 @@ interface CaretReading {
   readonly problems: readonly string[];
 }
 
-/** The caret after typing at the end of `target`, whose text now holds what was typed, read through
- *  the check's handle. The editor must hold the focus, the page's selection must be one collapsed
- *  range inside `target`'s block at the editor's own collapsed selection, and that selection must
- *  stand at the block's end. The editor's model position alone survives a blur and a page
- *  selection moved elsewhere, so only the DOM range's own visible rectangle is measured. */
 export async function caretPlace(editor: Locator, target: TypingTarget): Promise<CaretReading> {
   const text = await readDOMSnapshot(editor, (exposure) =>
     editor.evaluate(

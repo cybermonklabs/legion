@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/rebuilds", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Rebuild a document history ygo cannot load (the person scope) {markdown?}: the history is replaced " +
 			"by one seed update from the latest saved version, or from the markdown given, which writes a version and " +
 			"appends artifact.version where it differs from that version. Answers 200 the report {head, " +
@@ -23,8 +24,6 @@ var _ = declareRow(func(s *server) routeRow {
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
-		// A rebuild replaces a history that does not load, so it answers no DOCUMENT_UNLOADABLE,
-		// and it parses its source afresh, so no stored tree outside the schema is its refusal.
 		Refusals: markdownWriteRefusals(
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			documentServiceDownRefusal, documentNewerContentRefusal,

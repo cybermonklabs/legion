@@ -19,9 +19,10 @@ import (
 const SearchIndexBuildRetry = time.Minute
 
 // RunSearchIndexBuild builds the search indexes in the background (store.BuildSearchIndexes) until
-// they are all built (store.SearchIndexesReady), whichever process builds them, or ctx ends. The
-// boot starts it among the background loops, so the process serves while it builds, where the boot
-// did not build them before serving (cmd/dispatch/startup_search_indexes.go). A try that another
+// they are all built (store.SearchIndexesReady), whichever process builds them, or ctx ends. A
+// step-off boot starts it among the background loops, where it did not build them before serving,
+// and a step-on process once its readiness opens, where any is missing, so the process serves
+// while it builds (cmd/dispatch/startup_search_indexes.go). A try that another
 // session held off is logged at INFO and one that failed at ERROR, and each is tried again retry
 // later, a fixed interval, once one read of the catalog says no other process built them meanwhile;
 // a search of the present reads around the ones not built yet (searchIndexesMissing). ctx ending
@@ -34,8 +35,6 @@ func RunSearchIndexBuild(ctx context.Context, database *store.Store, retry time.
 	runSearchIndexBuildOn(ctx, clock.Real(), database, retry)
 }
 
-// runSearchIndexBuildOn is RunSearchIndexBuild with its wait between tries on c, so a test moves a
-// fake to the next try.
 func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.Store, retry time.Duration) {
 	started := time.Now()
 	for {
@@ -54,8 +53,6 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.S
 		if c.Sleep(ctx, retry) != nil {
 			return
 		}
-		// Another process may have built them while this one waited: one read of the catalog then
-		// ends the task, with no key taken and no build tried.
 		ready, err := database.SearchIndexesReady(ctx)
 		switch {
 		case ctx.Err() != nil:
@@ -69,8 +66,6 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.S
 	}
 }
 
-// The lines RunSearchIndexBuild writes: the indexes built, a try another session held off, a try
-// that failed, a read of the catalog that failed, and the indexes found built by another process.
 const (
 	searchIndexesBuiltLine          = "dispatch: built the search indexes in the background; a search of the present now reads them"
 	searchIndexBuildHeldLine        = "dispatch: another session holds the search index build's advisory lock (another process building, or the backend of one killed in mid-build); trying again later"

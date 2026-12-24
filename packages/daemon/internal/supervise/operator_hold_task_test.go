@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A phase task already queued on a claim survives an operator suspension. The operator resumes the
-// same phase owner, so retiring that task at suspension loses the start row's only delivery and
-// leaves the resumed owner idle forever.
 func TestAnOperatorSuspensionKeepsThePendingPhaseTaskForItsResume(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

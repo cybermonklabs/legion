@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A task the record holds stopped reads as held in the core, where no role works: the core keeps no
-// stopped state of its own, and never writes one.
 func TestATaskTheRecordHoldsStoppedReadsAsHeld(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)

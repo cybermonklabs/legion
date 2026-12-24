@@ -5,6 +5,10 @@ go_library(
     name = "ci-test-results_lib",
     srcs = [
         "adapter.go",
+        "analyze.go",
+        "bun.go",
+        "collection.go",
+        "daily.go",
         "main.go",
         "manifest.go",
         "measurement.go",
@@ -12,12 +16,15 @@ go_library(
         "readers.go",
         "reading.go",
         "reports.go",
+        "results.go",
         "runs.go",
         "samesuite.go",
         "source.go",
         "sources.go",
     ],
     embedsrcs = [
+        "pinned/bun_test_record.py",
+        "pinned/bun_test_reports.py",
         "pinned/ci-reading-v18.py",
         "pinned/ci-reading-v23.py",
         "pinned/go_legs.py",
@@ -29,9 +36,11 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/ci-test-results",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/programfile",
         "//tools/bazelci/bep",
         "//tools/bazelci/github",
+        "//tools/bazelci/results",
         "@com_github_bazelbuild_buildtools//build",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -46,36 +55,44 @@ go_binary(
 go_test(
     name = "ci-test-results_test",
     srcs = [
-        "measurement_test.go",
+        "adapter_test.go",
+        "analyze_test.go",
+        "bun_test.go",
+        "daily_test.go",
         "reading_test.go",
         "reports_test.go",
+        "results_test.go",
         "runs_test.go",
-        "samesuite_test.go",
+        "sources_test.go",
     ],
-    # The reading test runs this repository's check-private-names.sh over a summary, read from its
-    # runfiles (reading_test.go's realPrivateNamesScript).
-    data = glob(["testdata/**"]) + ["//.github/scripts:check-private-names.sh"],  # keep
+    data = glob(["testdata/**"]) + [
+        "//.github/scripts:build_files",
+        "//.github/scripts:bun_test_record.py",
+        "//.github/scripts:bun_test_reports.py",
+        "//.github/scripts:check-private-names.sh",
+        "//tools:bazelci_testdata",
+    ],  # keep
     embed = [":ci-test-results_lib"],
-    env = {"CHECK_PRIVATE_NAMES_SCRIPT": "$(rlocationpath //.github/scripts:check-private-names.sh)"},  # keep
-    # The reader converts each test.log with `go tool test2json`.
+    env = {
+        "BUN_TEST_REPORTS_SCRIPT": "$(rlocationpath //.github/scripts:bun_test_reports.py)",
+        "CHECK_PRIVATE_NAMES_SCRIPT": "$(rlocationpath //.github/scripts:check-private-names.sh)",
+    },  # keep
     tools = ["go"],  # keep
     deps = [
+        "//packages/envoy/dispatchbody",
         "//packages/envoy/testexec",
         "//tools/bazelci/bep",
+        "//tools/bazelci/github",
+        "//tools/bazelci/results",
     ],
 )
 
-# The pinned copy of ci-reading.py version 23, which .github/scripts/ci_run_reading.py loads (checked
-# against the same sha256 readingPins holds) to read GitHub as the window reading reads it.
 # keep
 exports_files(
     ["pinned/ci-reading-v23.py"],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The pinned comparator version 10 over reports written for it: a subtest named by a
-# percent-encoded time is kept where the two runs wrote their own times, a removed subtest is
-# still lost, and version 9 over the same reports is each case's control.
 harness_test(
     name = "kept_v10_test",
     src = "//bazel/sh:python-unittest.sh",

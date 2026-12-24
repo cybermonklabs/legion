@@ -1,8 +1,5 @@
 //go:build ignore
 
-// What split.go and join.go share: go run builds each program from its own file and this one, as a
-// map names them (go run split.go common.go ...).
-
 package main
 
 import (
@@ -18,10 +15,7 @@ import (
 	"strings"
 )
 
-// run runs the program named command: it reads -local, the table and the shared path from the
-// command line and its input, which a failure names as what, from standard input, and writes what
-// program makes of them on standard output, or fails, naming every problem.
-func run(program func(input []byte, rows []row, shared, local string) ([]byte, []string), what string) {
+func run(program func(input []byte, rows []row, shared, local string) ([]byte, []string), inputName string) {
 	local := flag.String("local", "", "the module path prefix whose imports form the last import group")
 	flag.Parse()
 	if flag.NArg() != 2 {
@@ -29,7 +23,7 @@ func run(program func(input []byte, rows []row, shared, local string) ([]byte, [
 	}
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
-		fail("read " + what + ": " + err.Error())
+		fail("read " + inputName + ": " + err.Error())
 	}
 	rows, problems := readTable(flag.Arg(0))
 	out, more := program(data, rows, flag.Arg(1), *local)
@@ -41,13 +35,11 @@ func run(program func(input []byte, rows []row, shared, local string) ([]byte, [
 	}
 }
 
-// row is one line of the table: a part file name, or "-", and a start declaration.
 type row struct {
 	line        int
 	part, start string
 }
 
-// readTable reads the table file, or returns the problems of its lines.
 func readTable(file string) ([]row, []string) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -68,23 +60,16 @@ func readTable(file string) ([]row, []string) {
 	return rows, problems
 }
 
-// unit is a declaration a start may name: a top-level declaration other than an import, or a spec
-// of a parenthesized var or const block, its block.
 type unit struct {
 	node  ast.Node
 	block *ast.GenDecl
 }
 
-// isBlock reports whether d is a parenthesized var or const declaration of at least one spec,
-// whose specs are each a unit.
 func isBlock(d ast.Decl) bool {
 	g, ok := d.(*ast.GenDecl)
 	return ok && g.Lparen.IsValid() && (g.Tok == token.VAR || g.Tok == token.CONST) && len(g.Specs) > 0
 }
 
-// unitsByName indexes the units of file by each name a start may give them: a func's name, a
-// method's T.M, each name a type declaration or group, or a const or var declaration that is no
-// block, declares, and the first name of a spec of a block.
 func unitsByName(file *ast.File) map[string][]unit {
 	out := map[string][]unit{}
 	for _, d := range file.Decls {
@@ -115,7 +100,6 @@ func unitsByName(file *ast.File) map[string][]unit {
 	return out
 }
 
-// receiver is the name of a method's receiver type, without its * and type parameters.
 func receiver(e ast.Expr) string {
 	for {
 		switch t := e.(type) {
@@ -135,8 +119,6 @@ func receiver(e ast.Expr) string {
 	}
 }
 
-// firstPos is where n, a declaration or a spec, begins as a start: at its doc comment, or at n
-// where it has none.
 func firstPos(n ast.Node) token.Pos {
 	var doc *ast.CommentGroup
 	switch n := n.(type) {
@@ -153,19 +135,14 @@ func firstPos(n ast.Node) token.Pos {
 	return n.Pos()
 }
 
-// lineIndex is the 0-based index of the line of its file that holds p. A //line directive changes
-// the line that fset.Position reports, so it asks for the line in the file itself.
 func lineIndex(fset *token.FileSet, p token.Pos) int {
 	return fset.PositionFor(p, false).Line - 1
 }
 
-// spec is an import spec: its path, its explicit name ("" for none), and its text, from its name
-// or path to the end of its trailing comment.
 type spec struct {
 	path, name, text string
 }
 
-// specsOf is the import specs of file, whose source is src, in file order.
 func specsOf(fset *token.FileSet, file *ast.File, src []byte) []spec {
 	var out []spec
 	for _, s := range file.Imports {
@@ -183,8 +160,6 @@ func specsOf(fset *token.FileSet, file *ast.File, src []byte) []spec {
 	return out
 }
 
-// importRegion is what a file whose imports are specs holds between its package clause and its
-// other lines: a blank line and the canonical import declaration of specs, or nothing for none.
 func importRegion(specs []spec, local string) string {
 	if block := importBlock(specs, local); block != "" {
 		return "\n" + block
@@ -192,10 +167,6 @@ func importRegion(specs []spec, local string) string {
 	return ""
 }
 
-// importBlock is the canonical import declaration of specs, each text once, and "" for none: one
-// parenthesized block, with the standard library's paths (whose first element holds no dot), then
-// the other paths, then the paths under local, each group sorted by path, then name, then text,
-// and the groups separated by a blank line.
 func importBlock(specs []spec, local string) string {
 	var groups [3][]spec
 	seen := map[string]bool{}
@@ -235,9 +206,6 @@ func importBlock(specs []spec, local string) string {
 	return "import (\n" + b.String() + ")\n"
 }
 
-// importLines is where file's package clause ends and its import declarations end: pkg is the
-// 0-based index of the line after the package clause, and end the index of the line after the
-// last import declaration, or pkg where file has none.
 func importLines(fset *token.FileSet, file *ast.File) (pkg, end int) {
 	pkg = lineIndex(fset, file.Name.End()) + 1
 	end = pkg
@@ -249,8 +217,6 @@ func importLines(fset *token.FileSet, file *ast.File) (pkg, end int) {
 	return pkg, end
 }
 
-// importDifference names the first line at which region, the lines of a file from its line first
-// (1-based) on, differ from want, or is "" where they are want.
 func importDifference(region []string, first int, want string) string {
 	wanted := splitLines(want)
 	for i := range max(len(region), len(wanted)) {
@@ -266,8 +232,6 @@ func importDifference(region []string, first int, want string) string {
 	return ""
 }
 
-// splitLines is s's lines, each with its newline, the last one without where s does not end in
-// one.
 func splitLines(s string) []string {
 	lines := strings.SplitAfter(s, "\n")
 	if lines[len(lines)-1] == "" {
@@ -278,7 +242,6 @@ func splitLines(s string) []string {
 
 func isBlank(line string) bool { return strings.TrimSpace(line) == "" }
 
-// trimBlank is lines joined, without their trailing blank lines, and those blank lines.
 func trimBlank(lines []string) (content, trailing string) {
 	n := len(lines)
 	for n > 0 && isBlank(lines[n-1]) {
@@ -287,7 +250,6 @@ func trimBlank(lines []string) (content, trailing string) {
 	return strings.Join(lines[:n], ""), strings.Join(lines[n:], "")
 }
 
-// fail names each problem on standard error, after the name of the program, and exits 1.
 func fail(problems ...string) {
 	for _, p := range problems {
 		fmt.Fprintln(os.Stderr, command+": "+p)

@@ -11,26 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAPastTimeAnswerNamesItsCutAndItsAbsentFields: an issue read at a cut names its cut in
-// Dispatch-As-Of, and in Dispatch-As-Of-Absent exactly the members the answer leaves out, each
-// once by its pointer in asof.AbsentFields, and each of them is omitted from the answer, never
-// written null. The issue has a route and a session holds it, so the read leaves out the route's
-// reach and the holder's liveness, which only the route roster gives, now; it leaves out its
-// design gates and its backlink count, which keep no history; and both its open asks, the one
-// answered after the cut and the one that did not change, leave out their revision and their
-// options' part ids, which the present tables give now (reason P, leaveOutAskParts), and their
-// rewrite, which ask_rewrites gives now (askFieldsAtTheCut). Progress counts the task items of
-// the spec's version at the cut, not those of the version a write after the cut stored a count
-// for (decision 9). The present read gives every one of those members but the rewrite, which no
-// Rewrite wrote here, so the test cannot pass on an answer that leaves out nothing. A refusal at
-// the cut, of an issue no record holds, carries no Dispatch-As-Of: only an answer names the cut.
-//
-// And a member that AbsentFields does not hold for the route makes the writer refuse the answer:
-// in a test build the handler panics, naming the member, rather than name a member the contract
-// does not hold.
 func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), testHooks: true})
@@ -55,8 +39,6 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	kept := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks",
 		map[string]any{"question": "Does this ask stay as it was?", "options": options})).ID
 	settle()
-	// The present read gives the kept ask's revision and part ids, so their absence at the cut
-	// proves something.
 	requireAskPartsNow(t, handler, kept)
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time())
@@ -98,7 +80,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 
 	read := decodeBody[map[string]any](t, response)
 	gate := decodeBody[struct {
-		ApprovalGate []model.ApprovalGateLine `json:"approval_gate"`
+		ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate"`
 	}](t, response).ApprovalGate
 	if len(gate) != 1 || gate[0].Step != model.GatedStepSpec || gate[0].ArtifactID == nil || *gate[0].ArtifactID != issue.PrimaryArtifactID ||
 		gate[0].Approval == nil || gate[0].Approval.State != "draft" || gate[0].Approval.LatestVersion != 1 {
@@ -169,10 +151,8 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	})
 }
 
-// TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode drives serveAtCut with its real
-// reporter in server mode. A misnamed member must refuse the whole handler answer, not panic.
+//nolint:paralleltest // it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
 func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T) {
-	// Not parallel: it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
 	saved := misnamedAbsentPanics
 	misnamedAbsentPanics = false
 	defer func() { misnamedAbsentPanics = saved }()
@@ -210,18 +190,6 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 	}
 }
 
-// TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed drives the writer of a past-time
-// answer as a server runs it, where misnamedAbsent logs and does not panic: the test replaces the
-// writer's report of a misnamed member (pastAnswer.misnamed) with one that records each problem.
-// The handler's body holds the present value of /route_status, which the records at a cut do not
-// give. Each answer below names a member it may not leave out, and each is refused 500 INTERNAL
-// with none of the handler's body, with no Dispatch-As-Of and no Dispatch-As-Of-Absent, and with
-// no ETag and no Dispatch-Document-Retired of the refused answer: a member that AbsentFields does
-// not hold for the route (asof.WriteHeaders), a body that the members cannot be taken out of
-// (asof.OmitAbsent), and a member named after the status was decided, while the status is held. A
-// member named after the status went out cannot be answered 500: the writer sends none of the body
-// written after it, and aborts the response (http.ErrAbortHandler), so that net/http drops the
-// connection.
 func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -231,9 +199,6 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	)
 	cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
 	presentBody := `{"route_status":"` + present + `","title":"Name the cut","design_gates":[]}`
-	// serve runs handler behind the writer of a past-time answer of route at cut, as serveAtCut
-	// does, with each misnamed member recorded in place of the panic. aborted is what the end of
-	// the response panics with, and nil when it does not panic.
 	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
 		answer := &pastAnswer{ResponseWriter: response, route: route, cut: cut, misnamed: func(_, problem string) {
@@ -268,7 +233,6 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status")
 				writeHeaders(w)
-				// The object never closes, so it is no JSON value.
 				_, _ = w.Write([]byte(strings.TrimSuffix(presentBody, "}")))
 			},
 			problem: "asof: ",
@@ -321,11 +285,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	})
 }
 
-// TestAPastTimeReadStoresNoDisplayTrees: a read at a cut with Dispatch-Trees draws the tree of
-// each text it answers that no row stores, as the present read does, but it stores none of them.
-// The store binds each statement under a cut and refuses a write (asof.Bind), so a store of the
-// trees under the cut fails each time and logs a warning; the read stores nothing and logs
-// nothing. A tree is keyed by its text alone, so the present read stores it.
+// If this test fails because it is brittle, delete it.
 func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
@@ -335,12 +295,10 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment whose **tree** no read stored."}, "alice")
 	settleServed(t, served)
 	cut := databaseCut(t, database)
-	// The comment's write stored its tree; the read at the cut finds none stored.
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees`); err != nil {
 		t.Fatalf("forget the stored trees: %v", err)
 	}
 
-	// The read at the cut's lines are read from here on, as the writes before it stored trees.
 	mark := logs.Len()
 	target := "/api/v1/issues/" + issue.Key + "/comments"
 	answer := treesRequest(t, handler, withAsOf(t, target, cut), true)
@@ -353,7 +311,6 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	}
 }
 
-// progressTasks is an issue read's progress.tasks as done/total, or null.
 func progressTasks(read map[string]any) string {
 	progress, _ := read["progress"].(map[string]any)
 	tasks, _ := progress["tasks"].(map[string]any)

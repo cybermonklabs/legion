@@ -216,17 +216,22 @@ const RereadAcceptedReason = "the reread was taken; this broker says what it ser
 // A caller that sends a Proof header must be a session the broker authenticates, as on every
 // session route (sessionCaller: 401 PROOF_INVALID, or 503 when the proof cannot be checked), and
 // one whose enrollment names a person Dispatch holds is refused as on every session route
-// (refuseHeldSession: 403 MEMBERSHIP_HELD, or 503 HOLD_UNCHECKABLE). Any other is answered as
-// before, once the reread is done: whether the broker serves the name, why not, and as which
-// type. That is more than a request for the secret tells a session, which is refused
-// UNKNOWN_SECRET alike for a name no secret carries and for a secret the broker refuses. A
-// session's reread whose caller went away first (context.Canceled) is the caller's leaving, not
+// (refuseHeld of the operator its proof's verification read: 403 MEMBERSHIP_HELD, or 503
+// HOLD_UNCHECKABLE). Any other is answered as before, once the reread is done: whether the broker
+// serves the name, why not, and as which type. That is more than a request for the secret tells a
+// session, which is refused UNKNOWN_SECRET alike for a name no secret carries and for a secret
+// the broker refuses.
+// A session's reread whose caller went away first (context.Canceled) is the caller's leaving, not
 // the broker's failure, so it logs nothing, as the miss path logs nothing for one, and its 503
 // REQUEST_ENDED is counted cancelled (answer.Recorder.NoteCallerEnded), not failed: anyone can
 // end a request, and the "broker: reread secret failed" line must report only the broker's own
 // failures to whoever reads its ERROR lines. A reread that passed the request bound
 // (context.DeadlineExceeded) waited on a store too slow to answer, which is such a failure: 500
-// INTERNAL and that line. The peers are told on the 200, and after a reread whose request ended
+// INTERNAL and that line. A reread that cannot use the committed policy head, after the one
+// catch-up load it may run (policy.ErrPolicyStale: the head moved again under that load, or this
+// process's profile generation, file or configuration cannot reach it), is 503 POLICY_STALE, and
+// one run after a 202 logs it at WARN as a deferred reread, never as "broker: reread secret
+// failed". The peers are told on the 200, and after a reread whose request ended
 // during its value read alone (policy.ErrValueUnchecked), which has already put the tags it read
 // in force here, whichever way its request ended, and after a reread of a word's name whose own
 // read failed once the reread of the word's App had merged (policy.ErrWordNameUnread), whose 500
@@ -247,15 +252,13 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 		s.rereadAfterAnswer(r.Context(), name)
 		return
 	}
-	// Until the proof verifies, the record names the caller unauthenticated, as a session
-	// route's refusal raised in authentication does.
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
 	who, ok := s.sessionCaller(w, r, "PROOF_INVALID", "proof invalid: not live")
 	if !ok {
 		return
 	}
-	recorder.NoteCaller(answer.CallerSession, who.enrollment)
-	if s.refuseHeldSession(w, r, who.enrollment) {
+	recorder.NoteCaller(who.principal(authProof).record())
+	if s.refuseHeld(w, r, who.enrollmentOperator) {
 		return
 	}
 	lk, err := s.refreshAndTell(r.Context(), name, nil)
@@ -263,6 +266,8 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the reread finished; send it again")
+		return
+	case writePolicyStale(w, "reread secret", err):
 		return
 	case err != nil:
 		writeInternal(w, "reread secret", err)
@@ -336,7 +341,11 @@ func (s *server) rereadAfterAnswer(ctx context.Context, name string) {
 			slog.Error("broker: reread panicked", "name", name, "error", err, "stack", stack)
 		}()
 		if _, err := s.refreshAndTell(ctx, name, func() { notifying = true }); err != nil {
-			slog.Error("broker: reread secret failed", "name", name, "error", err)
+			if errors.Is(err, policy.ErrPolicyStale) {
+				slog.Warn("broker: reread secret deferred until the policy catches up", "name", name, "error", err)
+			} else {
+				slog.Error("broker: reread secret failed", "name", name, "error", err)
+			}
 		}
 	}()
 }

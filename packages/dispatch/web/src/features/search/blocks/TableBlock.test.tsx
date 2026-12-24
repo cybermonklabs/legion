@@ -1,0 +1,229 @@
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+
+import { renderWithQueries } from "../../../__tests__/query-provider";
+import { api } from "../../../api/client";
+import { issuePriority } from "../../issue/issue-priority";
+import { PriorityEditor } from "../../issue/PriorityControl";
+import type { BlockOf } from "./block-cells";
+import { TableBlock } from "./TableBlock";
+
+let summaries: { mockRestore: () => void } | undefined;
+beforeEach(() => {
+  summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
+    documents: [],
+    key,
+    project: "DEMO",
+    status: "todo",
+    title: `The issue ${key}`,
+  }));
+});
+afterEach(() => summaries?.mockRestore());
+
+function cellWords(): readonly (readonly (string | null)[])[] {
+  return within(screen.getByTestId("going-block-table"))
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) =>
+      within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent)
+    );
+}
+
+async function chipsRead(count: number): Promise<void> {
+  await waitFor(() => expect(screen.getAllByText(/^The issue DEMO-\d+$/u)).toHaveLength(count));
+}
+
+test("a table of issues by priority shows each priority as Dispatch writes it", () => {
+  const block: BlockOf<"table"> = {
+    kind: "table",
+    title: "Open bugs by priority",
+    spec: { source: "run", params: {}, table: "the chain's answer", columns: ["priority", "bugs"] },
+    rows: [
+      { priority: 1, bugs: 5 },
+      { priority: 2, bugs: 2 },
+      { priority: "none", bugs: 1 },
+    ],
+  };
+  render(<TableBlock block={block} />);
+  expect(cellWords()).toEqual([
+    ["P1", "5"],
+    ["P2", "2"],
+    ["No priority", "1"],
+  ]);
+  expect(
+    within(screen.getByTestId("going-block-table"))
+      .getAllByRole("columnheader")
+      .map((head) => head.textContent)
+  ).toEqual(["Priority", "Bugs"]);
+  const issuePage = render(
+    <PriorityEditor
+      issueKey="DEMO-1"
+      write={{
+        failed: false,
+        pending: false,
+        retry: undefined,
+        shown: issuePriority({ priority: 1 }),
+        stopped: undefined,
+        submit: () => {},
+      }}
+    />
+  );
+  const pageBadge = within(issuePage.container).getByText("P1", { selector: "span" });
+  expect(within(screen.getByTestId("going-block-table")).getByText("P1").className).toBe(
+    pageBadge.className
+  );
+});
+
+test("a table row that inherits its priority shows it with the issue it comes from", () => {
+  const block: BlockOf<"table"> = {
+    kind: "table",
+    title: "Dome work",
+    spec: {
+      source: "run",
+      params: {},
+      table: "the chain's answer",
+      columns: ["title", "priority", "resolved_priority", "priority_from"],
+    },
+    rows: [
+      { title: "Fit a motor", priority: null, resolved_priority: 0, priority_from: "ACME-1" },
+      { title: "Polish the eyepiece", priority: 2, resolved_priority: 2, priority_from: null },
+      { title: "Sweep the floor", priority: null, resolved_priority: null, priority_from: null },
+    ],
+  };
+  render(
+    <MemoryRouter>
+      <TableBlock block={block} />
+    </MemoryRouter>
+  );
+  expect(cellWords().map((cells) => cells[1])).toEqual(["P0 · from ACME-1", "P2", "No priority"]);
+  const table = screen.getByTestId("going-block-table");
+  expect(within(table).getAllByRole("link")).toHaveLength(1);
+  expect(within(table).getByRole("link", { name: "ACME-1" })).toHaveAttribute(
+    "href",
+    "/issues/ACME-1"
+  );
+  const issuePage = render(
+    <MemoryRouter>
+      <PriorityEditor
+        issueKey="DEMO-1"
+        write={{
+          failed: false,
+          pending: false,
+          retry: undefined,
+          shown: issuePriority({ priority: null, priority_from: "ACME-1", resolved_priority: 0 }),
+          stopped: undefined,
+          submit: () => {},
+        }}
+      />
+    </MemoryRouter>
+  );
+  const pageBadge = within(issuePage.container).getByText("P0", { selector: "span" });
+  expect(within(table).getByText("P0").className).toBe(pageBadge.className);
+});
+
+test("a table shows a list of words as its items, joined by commas", () => {
+  const block: BlockOf<"table"> = {
+    kind: "table",
+    title: "Dome work",
+    spec: {
+      source: "run",
+      params: {},
+      table: "the chain's answer",
+      columns: ["title", "labels", "blocked_by"],
+    },
+    rows: [
+      { title: "Fit a motor to the dome", labels: ["dome", "motor"], blocked_by: ["DEMO-2"] },
+      { title: "Polish the eyepiece", labels: [], blocked_by: null },
+    ],
+  };
+  render(<TableBlock block={block} />);
+  expect(cellWords()).toEqual([
+    ["Fit a motor to the dome", "dome, motor", "DEMO-2"],
+    ["Polish the eyepiece", "", ""],
+  ]);
+});
+
+test("a table shows an object by the field that names it, and its JSON only where none does", () => {
+  const block: BlockOf<"table"> = {
+    kind: "table",
+    title: "Hits",
+    spec: { source: "run", params: {}, table: "the chain's answer", columns: ["snippet", "owner"] },
+    rows: [
+      { snippet: "a", owner: { key: "DEMO-1", kind: "issue", title: "Fit a motor to the dome" } },
+      { snippet: "b", owner: { key: "OPS", kind: "project", name: "Operations" } },
+      { snippet: "c", owner: { kind: "user", login: "alice" } },
+      { snippet: "d", owner: { key: "DEMO-2" } },
+      { snippet: "e", owner: { id: "alice", kind: "user" } },
+    ],
+  };
+  render(<TableBlock block={block} />);
+  expect(cellWords()).toEqual([
+    ["a", "Fit a motor to the dome"],
+    ["b", "Operations"],
+    ["c", "alice"],
+    ["d", "DEMO-2"],
+    ["e", '{"id":"alice","kind":"user"}'],
+  ]);
+});
+
+const statuses = ["todo", "in_progress", "needs_review", "done"];
+const issues: BlockOf<"table"> = {
+  kind: "table",
+  title: "DEMO issues",
+  spec: { source: "run", params: {}, table: "issues", columns: ["key", "status"] },
+  rows: Array.from({ length: 10 }, (_, index) => ({
+    key: `DEMO-${index + 1}`,
+    status: statuses[index % statuses.length],
+  })),
+};
+
+test("a table shows 8 rows, its statuses in words and its issues as chips, then Show all", async () => {
+  const user = userEvent.setup();
+  renderWithQueries(<TableBlock block={issues} />);
+  const rows = cellWords();
+  expect(rows).toHaveLength(8);
+  expect(rows.slice(0, 4).map((row) => row[1])).toEqual([
+    "Todo",
+    "In progress",
+    "Needs review",
+    "Done",
+  ]);
+  const chip = screen.getAllByTestId("going-block-item")[0] as HTMLElement;
+  expect(chip).toHaveAttribute("href", "/issues/DEMO-1");
+  expect(within(chip).getByTestId("item-chip")).toHaveTextContent("DEMO-1");
+  const table = screen.getByTestId("going-block-table");
+  expect(table.querySelector("thead")?.className).toContain("sticky");
+  expect(
+    within(table)
+      .getAllByRole("columnheader")
+      .map((head) => head.textContent)
+  ).toEqual(["Issue", "Status"]);
+  expect(table.parentElement?.className).toContain("rounded-lg");
+  expect(table.querySelector("table")?.className).toContain("text-xs");
+  const all = screen.getByTestId("going-block-show-all");
+  expect(all).toHaveTextContent("Show all 10 ›");
+  await user.click(all);
+  expect(cellWords()).toHaveLength(10);
+  expect(screen.queryByTestId("going-block-show-all")).toBeNull();
+  await chipsRead(10);
+});
+
+test("Show all calls the conversation's own opener where one is given, and a whole table shows every row", async () => {
+  const user = userEvent.setup();
+  let opened = 0;
+  const { unmount } = renderWithQueries(
+    <TableBlock block={issues} onShowAll={() => (opened += 1)} />
+  );
+  await user.click(screen.getByTestId("going-block-show-all"));
+  expect(opened).toBe(1);
+  expect(cellWords()).toHaveLength(8);
+  unmount();
+  renderWithQueries(<TableBlock block={issues} whole />);
+  expect(cellWords()).toHaveLength(10);
+  expect(screen.queryByTestId("going-block-show-all")).toBeNull();
+  await chipsRead(10);
+});

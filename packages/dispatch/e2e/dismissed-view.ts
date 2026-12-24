@@ -5,34 +5,22 @@ import { isDismissedPage, pageIds } from "./dismissed-seed";
 import { frameAndTask } from "./focus";
 import { inboxList } from "./inbox-pane";
 
-/** Wide enough for the Inbox list to scroll beside the reading column. */
 export const WIDE = { height: 900, width: 1440 };
 
-/** The response and the first drawn row of one opening. */
-export interface Opening {
-  readonly bytes: number;
+interface Opening {
   readonly cursor: string | undefined;
   readonly ids: readonly string[];
-  /** Milliseconds from navigation to the first drawn row, or NaN without the timing observer. */
-  readonly ms: number;
 }
 
-/** Starts from a blank page so a response still out from a prior opening cannot count. */
 export async function openDismissed(page: Page): Promise<Opening> {
   await page.goto("about:blank");
   const answered = page.waitForResponse((response) => isDismissedPage(response));
   await page.goto("/?show=dismissed");
-  const body = await (await answered).body();
+  const answer = (await (await answered).json()) as MyRepliesResponse;
   await inboxList(page).locator("[data-inbox-row]").first().waitFor();
-  const ms = await page.evaluate(() =>
-    Number(document.documentElement.dataset.firstInboxRowAt ?? Number.NaN)
-  );
-  const answer = JSON.parse(body.toString("utf8")) as MyRepliesResponse;
   return {
-    bytes: body.byteLength,
     cursor: answer.next_cursor ?? undefined,
     ids: pageIds(answer),
-    ms,
   };
 }
 
@@ -40,8 +28,6 @@ export function row(within: Page | Locator, id: string): Locator {
   return inboxList(within).locator(`[data-inbox-row="${id}"]`);
 }
 
-/** Drawn row IDs, loaded size, and the three counts relative to the actual scrollport.
- * A row with any pixels inside the scrollport counts as shown. */
 export function readWindow(
   box: Locator,
   scroller: "box" | "page" = "box"
@@ -73,7 +59,6 @@ export function readWindow(
   }, scroller);
 }
 
-/** Both browser proofs count the DOM after TanStack Virtual measures the window. */
 export async function expectWindowBounds(
   page: Page,
   box: Locator,

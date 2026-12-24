@@ -1,0 +1,213 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Public parent", nil)
+	child := rig.issue(t, privateTestProject, "Child in another project", nil)
+	patch := func(fields map[string]any) *httptest.ResponseRecorder {
+		return rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, fields)
+	}
+	requireTaken(t, "link the child", patch(map[string]any{"parent": parent}), http.StatusOK)
+	requireTaken(t, "change the child's status", patch(map[string]any{"status": "in_progress"}), http.StatusOK)
+	requireTaken(t, "unlink the child", patch(map[string]any{"parent": nil}), http.StatusOK)
+
+	paths := []string{
+		"/api/v1/issues/" + parent + "/events",
+		"/api/v2/issues/" + parent + "/events",
+	}
+	tags := make([]string, len(paths))
+	assertChild := func(t *testing.T, response *httptest.ResponseRecorder) {
+		t.Helper()
+		requireTaken(t, "read the visible child's events", response, http.StatusOK)
+		for _, text := range []string{child, `"in_progress"`, `"child.added"`, `"child.removed"`, `"child.status"`} {
+			if !strings.Contains(response.Body.String(), text) {
+				t.Fatalf("visible child activity lacks %q: %s", text, response.Body)
+			}
+		}
+	}
+	for i, path := range paths {
+		open := rig.send(t, scopedToken, http.MethodGet, path, nil)
+		assertChild(t, open)
+		tags[i] = open.Header().Get("ETag")
+		if tags[i] == "" {
+			t.Fatalf("public activity feed %s has no validator", path)
+		}
+	}
+	rig.makePrivate(t)
+	requireTaken(t, "read the private child without access",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
+	for i, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			assertChild(t, rig.asPerson(t, http.MethodGet, path, nil))
+			request := rig.caller.presenting(t, http.MethodGet, path, scopedToken, nil)
+			request.Header.Set("If-None-Match", tags[i])
+			conditional := rig.serve(request)
+			if conditional.Code != http.StatusOK || conditional.Header().Get("ETag") == tags[i] {
+				t.Errorf("after closing the child's project, %s answered %d with ETag %q; want a fresh page",
+					path, conditional.Code, conditional.Header().Get("ETag"))
+			}
+			v2 := strings.HasPrefix(path, "/api/v2/")
+			assertParentOnly := func(response *httptest.ResponseRecorder) {
+				t.Helper()
+				requireTaken(t, "read the parent's visible activity", response, http.StatusOK)
+				var items []model.Event
+				if v2 {
+					page := decodeBody[page[model.Event]](t, response)
+					items = page.Items
+					if page.Total != 1 {
+						t.Errorf("parent-only activity total = %d; want 1", page.Total)
+					}
+				} else {
+					items = decodeBody[[]model.Event](t, response)
+				}
+				if len(items) != 1 || items[0].Type != "issue.created" ||
+					strings.Contains(response.Body.String(), child) || strings.Contains(response.Body.String(), `"in_progress"`) {
+					t.Errorf("parent-only activity reader got %s; want only the parent's creation", response.Body)
+				}
+			}
+			assertParentOnly(rig.send(t, scopedToken, http.MethodGet, path, nil))
+			assertParentOnly(conditional)
+			sort := "?order=desc"
+			if v2 {
+				sort = "?sort=-seq"
+			}
+			assertParentOnly(rig.send(t, scopedToken, http.MethodGet, path+sort+"&limit=1", nil))
+		})
+	}
+	batch := "/api/v2/events/pages?issue=" + parent + "&events_limit=1"
+	inside := rig.asPerson(t, http.MethodGet, batch, nil)
+	if inside.Code != http.StatusOK || !strings.Contains(inside.Body.String(), `"child.removed"`) {
+		t.Fatalf("latest activity of the parent for the authorized reader: %d %s", inside.Code, inside.Body)
+	}
+	outside := rig.send(t, scopedToken, http.MethodGet, batch, nil)
+	if outside.Code != http.StatusOK || !strings.Contains(outside.Body.String(), `"issue.created"`) {
+		t.Errorf("latest activity in the projected page: got %d %s, want the parent's creation",
+			outside.Code, outside.Body)
+	}
+}
+
+const (
+	privateTestProject = "PRIV"
+	scopedToken        = "a-token-naming-its-own-project"
+	namingToken        = "a-token-naming-the-private-project"
+	missingIssue       = "NONE-1"
+	missingProject     = "NONE"
+	missingResult      = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
+)
+
+type privateProjectRig struct {
+	*brokerTokenRig
+	caller *brokerCaller
+}
+
+func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateProjectRig {
+	t.Helper()
+	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving, options...), caller: newBrokerCaller(t)}
+	for token, project := range map[string]string{scopedToken: brokerTestProject, namingToken: privateTestProject} {
+		answer := liveNamedToken(rig.caller.jkt)
+		answer.Projects = []string{project}
+		rig.broker.Says(token, answer)
+	}
+	for _, project := range []string{brokerTestProject, privateTestProject} {
+		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
+		}
+	}
+	return rig
+}
+
+func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields map[string]any) string {
+	t.Helper()
+	body := map[string]any{"project": project, "title": title, "force": true}
+	for name, value := range fields {
+		body[name] = value
+	}
+	return createdIssue(t, "file "+title, rig.asPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
+}
+
+func (rig *privateProjectRig) makePrivate(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the visibility write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	by := model.Actor{Kind: "user", ID: brokerTestPerson}
+	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
+		t.Fatalf("give %s to %s: %v", privateTestProject, brokerTestPerson, err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make %s private: %v", privateTestProject, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the visibility write: %v", err)
+	}
+}
+
+func (rig *privateProjectRig) send(t *testing.T, token, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	return rig.serve(rig.caller.presenting(t, method, path, token, body))
+}
+
+func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
+	t.Helper()
+	var held string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select coalesce((select string_agg(key || ' ' || status || ' ' || coalesce(parent_key, '-') || ' ' || last_seq, ', ' order by key)
+		                 from issues where key = any($1)), '')
+		       || '; issues ' || (select count(*) from issues)
+		       || '; issue_links ' || (select count(*) from issue_links)
+		       || '; check_results ' || (select count(*) from check_results)
+		       || '; check_result_retractions ' || (select count(*) from check_result_retractions)
+		       || '; going_requests ' || (select count(*) from going_requests)
+		       || '; near_copy_checks ' || (select count(*) from near_copy_checks)
+		       || '; events ' || (select count(*) from events where issue_key = any($1))
+		       || '; comments ' || (select count(*) from comments where issue_key = any($1))
+		       || '; asks ' || (select count(*) from asks where issue_key = any($1))
+	`, keys).Scan(&held); err != nil {
+		t.Fatalf("read what the write could add: %v", err)
+	}
+	return held
+}
+
+func (rig *privateProjectRig) refusedAsMissing(t *testing.T, keys []string, status int, code, privateTarget, missingTarget string, private, missing func() *httptest.ResponseRecorder) {
+	t.Helper()
+	before := rig.written(t, keys...)
+	refused := private()
+	if after := rig.written(t, keys...); after != before {
+		t.Errorf("the refused write changed %s to %s, want nothing written", before, after)
+	}
+	if got, _ := refusalOf(t, refused); refused.Code != status || got != code {
+		t.Fatalf("the write to the private project: status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), status, code)
+	}
+	absent := missing()
+	if after := rig.written(t, keys...); after != before {
+		t.Errorf("the write to a target that does not exist changed %s to %s, want nothing written", before, after)
+	}
+	want := strings.ReplaceAll(absent.Body.String(), missingTarget, privateTarget)
+	if refused.Code != absent.Code || refused.Body.String() != want {
+		t.Errorf("the write to the private project answers %d %s, and the write to a target that does not exist answers %d %s, want one answer",
+			refused.Code, refused.Body.String(), absent.Code, absent.Body.String())
+	}
+}
+
+func requireTaken(t *testing.T, what string, response *httptest.ResponseRecorder, status int) {
+	t.Helper()
+	if response.Code != status {
+		t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), status)
+	}
+}

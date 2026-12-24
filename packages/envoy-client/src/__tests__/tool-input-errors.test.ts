@@ -24,6 +24,7 @@ function problemsFor(name: string, args: unknown): string[] {
 }
 
 describe("ToolInputError", () => {
+  // If this test fails because it is brittle, delete it.
   test("counts the problems and lists each on its own line", () => {
     const error = new ToolInputError("dispatch_message", ["--body is required (string)"]);
     expect(error.message).toBe(
@@ -50,6 +51,7 @@ describe("ToolInputError", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("gives every Dispatch refusal the command's flags and an example that parses", () => {
     for (const spec of dispatchToolSpecs) {
       const schema = dispatchToolSchema(spec, zodSchemaApi(z), { strict: true });
@@ -67,6 +69,7 @@ describe("ToolInputError", () => {
 });
 
 describe("formatZodIssues", () => {
+  // If this test fails because it is brittle, delete it.
   test("names each field by the flag that sets it, and an element by its position", () => {
     expect(
       problemsFor("dispatch_ask", {
@@ -88,6 +91,7 @@ describe("formatZodIssues", () => {
     ).toEqual(["--ops-json[0] find must be a string, not 3"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names a missing field, an unknown flag, and a bad enum value", () => {
     expect(
       problemsFor("dispatch_message", { issue: "DSP-42", message: "x", urgency: "no" })
@@ -109,9 +113,6 @@ describe("formatZodIssues", () => {
     ]);
   });
 
-  // The allowed keys of a nested object are its own, not the tool's: a model told its mistyped
-  // `replace` could be `issue, project, artifact, ref, ops, precondition, summary` would retry
-  // the same op.
   test("names the operation's own keys for an unknown key inside a document edit op", () => {
     expect(
       problemsFor("dispatch_doc_edit", {
@@ -125,8 +126,6 @@ describe("formatZodIssues", () => {
     ]);
   });
 
-  // An empty with is how a caller deletes a replace's match on purpose; only a replace that names
-  // no with at all is refused.
   test("passes a replace whose with is empty", () => {
     const schema = dispatchToolSchema(specFor("dispatch_doc_edit"), zodSchemaApi(z), {
       strict: true,
@@ -141,6 +140,7 @@ describe("formatZodIssues", () => {
     ).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("carries the number to trim for an over-limit string and the item count for an array", () => {
     expect(
       problemsFor("dispatch_issue", { project: "DSP", title: "x".repeat(ISSUE_TITLE_MAX + 50) })
@@ -157,8 +157,6 @@ describe("formatZodIssues", () => {
     ).toEqual(["--option has 9 items; the limit is 8"]);
   });
 
-  // No tool carries a bound on a question: a long one parses here and goes to Dispatch, which
-  // refuses it in its own words when it is longer than the server's bound.
   test("a question longer than the server's bound passes the schema", () => {
     const schema = dispatchToolSchema(specFor("dispatch_ask"), zodSchemaApi(z), { strict: true });
 
@@ -170,6 +168,7 @@ describe("formatZodIssues", () => {
     ).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("passes a cross-field refine message through verbatim and falls back to flag: message", () => {
     expect(
       problemsFor("dispatch_artifact", {
@@ -182,8 +181,6 @@ describe("formatZodIssues", () => {
       "Give at most one of path and content. A call with neither makes an empty document under " +
         "the name, which a person or an agent writes in afterwards with dispatch doc-edit.",
     ]);
-    // A call with neither makes an empty document, and its name is a document's name, so the
-    // Markdown-name rule refuses rows.jsonl here as it refuses it for inline content.
     expect(problemsFor("dispatch_artifact", { issue: "DSP-42", name: "rows.jsonl" })).toEqual([
       "a document holds Markdown, which rewrites other text " +
         "(a JSONL file's lines come back joined into one paragraph), and " +

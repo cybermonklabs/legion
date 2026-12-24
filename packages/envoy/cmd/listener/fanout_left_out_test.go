@@ -15,29 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A message the durable path reads that matches an earlier build's interest row only through a
-// topic the session's consumer filter leaves out is skipped for that session, and the skip is not
-// silent: the listener logs filterLeftOutLine from fanout, naming the session, the row's topic, its
-// kind and the subject published, once per session and topic within fanoutLeftOutLogWindow
-// however many such messages arrive. A publish on it counts the session as no recipient.
-//
-// The skip happens in one of two places, and each case drives one. When every interest the
-// subject matches is a session whose own consumer holds the message, the durable path skips the
-// message before it decodes it (durableNeedsDelivery) and the fan-out never sees it. When another
-// interest needs this listener, a session with no entry such as a gone session's row, the fan-out
-// judges every interest, the one with the left-out topic among them (fanoutDelivery).
-//
-// The window keys on both: a second topic of the same session and a second session on the same
-// topic each get a line of their own inside the window, and the first pair gets one again once the
-// window has passed, read on the limiter's clock moved past it. The test isolates the limiter
-// (leftOutLogLimiter.isolate), so no entry an earlier run stored suppresses this run's first lines.
-//
-// Before, both places skipped the session as one whose consumer relays the message, with no word,
-// while its consumer's filter did not carry the topic.
+//nolint:paralleltest // it swaps the clock and the memory of fanoutLeftOutLogs, the one limiter every handler of the process shares (leftOutLogLimiter.isolate), and asserts on the lines it lets through.
 func TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt(t *testing.T) {
-	// Not parallel: it swaps the clock and the memory of fanoutLeftOutLogs, the one limiter every
-	// handler of the process shares (leftOutLogLimiter.isolate), and asserts on the lines it
-	// lets through.
 	const leftLine = "listener left a topic out of the session's consumer filter"
 	fake := clocktest.New(time.Unix(1, 0))
 	t.Cleanup(fanoutLeftOutLogs.isolate(fake.Now))
@@ -50,7 +29,6 @@ func TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt(t *testi
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
 
-	// readAll waits until the durable has acknowledged every message the stream holds.
 	readAll := func(t *testing.T) {
 		t.Helper()
 		ctx := natsgo.Context(testwait.Context(t))
@@ -66,8 +44,6 @@ func TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt(t *testi
 			return fmt.Sprintf("ack floor %d", info.AckFloor.Stream), info.AckFloor.Stream >= stream.State.LastSeq
 		})
 	}
-	// oldRow registers sessionID through the route, then adds leftOut to its row as an earlier
-	// build stored it: a merging write, which no plan of this build's registration shapes.
 	oldRow := func(t *testing.T, sessionID, kept, leftOut string) {
 		t.Helper()
 		if kept != "" {
@@ -80,8 +56,6 @@ func TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt(t *testi
 			t.Fatalf("the row of %s holds %v, without %s: the earlier build's window is not there to test", sessionID, row.Topics, leftOut)
 		}
 	}
-	// fanoutLines publishes once on subject, counting no recipient, waits until the durable has
-	// read it, and answers the fan-out lines logged meanwhile for sessionID and its topic leftOut.
 	fanoutLines := func(t *testing.T, subject, key, sessionID, leftOut string) int {
 		t.Helper()
 		before := rig.harness.logs.Len()
@@ -92,10 +66,8 @@ func TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt(t *testi
 
 	for _, tc := range []struct {
 		name, sessionID, kept, leftOut, subject string
-		// gone is a session with a row on subject and no entry, which the durable path must
-		// hand to the fan-out; "" for none.
-		gone           string
-		wantRecipients int
+		gone                                    string
+		wantRecipients                          int
 	}{
 		{
 			name:      "a session whose own consumer the durable path trusts to hold the message",
@@ -142,7 +114,6 @@ func TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt(t *testi
 			secondTopic, secondSubject      = "*.team.fanout-a2", "notifications.team.fanout-a2"
 			second                          = "ses_fanout_second"
 		)
-		// The first case logged first's firstTopic moments ago, inside the window.
 		oldRow(t, first, "", secondTopic)
 		if got := fanoutLines(t, secondSubject, "window-second-topic", first, secondTopic); got != 1 {
 			t.Errorf("a second topic of %s inside the window logged %d lines, want its own one", first, got)

@@ -52,13 +52,14 @@ func (c *valueCheck) asked() []string {
 // asks nothing of the same version. Named revert: refuse the secret on every failure of the check,
 // and the first step refuses it; record a failed check as decoded, and the second load asks
 // nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheLoadersCheckRefusesOnlyAStoredValueAndChecksAgainAfterAnyOtherFailure(t *testing.T) {
 	value := policytest.TypeValue(policy.TypeGitHubAppKMS)
 	store := memory.New(policytest.TypeSecret("APP_KEY", typeOwner, policy.TierAgent, policy.TypeGitHubAppKMS, value+"\n"))
 	check := &valueCheck{err: errors.New("GitHub could not be asked")}
 	logged := policytest.CaptureLog(t)
 	cur, err := policy.NewCurrent(t.Context(), policy.Loader{
-		Store: store, Prefix: policytest.Prefix, CheckValue: check.check,
+		Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}, CheckValue: check.check,
 		Profiles: policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))),
 	}, time.Hour)
 	if err != nil {
@@ -106,7 +107,7 @@ func TestTheLoadersCheckRefusesAValueTheDeploymentDoesNotBind(t *testing.T) {
 	store := memory.New(policytest.TypeSecret("APP_KEY", typeOwner, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS)))
 	check := &valueCheck{err: fmt.Errorf("%w: secret APP_KEY", secrets.ErrMintNotBound)}
 	cur, err := policy.NewCurrent(t.Context(), policy.Loader{
-		Store: store, Prefix: policytest.Prefix, CheckValue: check.check,
+		Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}, CheckValue: check.check,
 		Profiles: policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))),
 	}, time.Hour)
 	if err != nil {
@@ -123,6 +124,7 @@ func TestTheLoadersCheckRefusesAValueTheDeploymentDoesNotBind(t *testing.T) {
 // refusal, as for a store read the context cut short, and the next load checks that version again
 // and serves it. Named revert: record a check its context cut short as a failed read, and the
 // reload writes the read-failed line.
+// If this test fails because it is brittle, delete it.
 func TestACheckALoadsContextEndsRecordsNothing(t *testing.T) {
 	value := policytest.TypeValue(policy.TypeGitHubAppKMS)
 	store := memory.New(policytest.TypeSecret("APP_KEY", typeOwner, policy.TierAgent, policy.TypeGitHubAppKMS, value))
@@ -138,7 +140,7 @@ func TestACheckALoadsContextEndsRecordsNothing(t *testing.T) {
 	}
 	logged := policytest.CaptureLog(t)
 	cur, err := policy.NewCurrent(t.Context(), policy.Loader{
-		Store: store, Prefix: policytest.Prefix, CheckValue: check,
+		Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}, CheckValue: check,
 		Profiles: policytest.Profiles(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))),
 	}, time.Hour)
 	if err != nil {

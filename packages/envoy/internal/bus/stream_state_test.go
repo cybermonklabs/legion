@@ -14,22 +14,35 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// streamReadBehindALostOne bounds a create that joins the stream's state behind a read the server
-// never answers: the overlap bound, a create's few round trips and room for a loaded test
-// machine, and inside the 3.5 s store budget of the registration that makes it. It has no room
-// for the node's disk: the rows that hold it run on a server whose store is in memory
-// (lostStreamRead), so the consumer's files the server writes as it creates the consumer wait on
-// no disk.
+func TestStreamStateUnchanged(t *testing.T) {
+	t.Parallel()
+	base := StreamState{Created: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), FirstSeq: 2, LastSeq: 5, Msgs: 3}
+	otherZone := base
+	otherZone.Created = base.Created.In(time.FixedZone("other", 3600))
+	rows := []struct {
+		name  string
+		state StreamState
+		want  bool
+	}{
+		{"same", base, true},
+		{"same instant in another zone", otherZone, true},
+		{"created", StreamState{Created: base.Created.Add(time.Second), FirstSeq: 2, LastSeq: 5, Msgs: 3}, false},
+		{"first sequence", StreamState{Created: base.Created, FirstSeq: 3, LastSeq: 5, Msgs: 3}, false},
+		{"last sequence", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 6, Msgs: 3}, false},
+		{"messages", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 5, Msgs: 2}, false},
+		{"unrelated metadata", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 5, Msgs: 3, Name: "other", MaxAge: time.Hour, FromLeader: true}, true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			if got := base.Unchanged(row.state); got != row.want {
+				t.Errorf("Unchanged(%+v) = %t, want %t", row.state, got, row.want)
+			}
+		})
+	}
+}
+
 const streamReadBehindALostOne = time.Second
 
-// lostStreamRead starts a NATS server of the test's own whose JetStream store is in memory
-// (testnats.StartOnMemoryFilesystem), connects SessionConsumers to it through a relay that drops
-// the first STREAM.INFO of the notification stream it is armed for, starts session A's read of the
-// stream's identity on it, and returns once that read's request is out and dropped: a read whose
-// answer will never come, on a connection that stays up. The server writes a consumer's files to
-// its store as it creates the consumer, and on a disk a loaded node's write-back can hold that
-// create for hundreds of milliseconds; in memory, a row's wall-clock bound holds the client's wait
-// and the row's own calls, not the node's disk.
 func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
@@ -48,13 +61,15 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay)
 	relay.Arm(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go func() { _, _ = consumers.StreamID(ctx) }()
-	awaitRelaySent(t, relay, 1)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := consumers.StreamID(ctx)
+		answered <- err
+	}()
+	testnats.AwaitSent(t, relay, 1, "the session consumers' read of the stream", answered)
 	return consumers, relay
 }
 
-// ensureFresh creates sessionID's consumer, which the stream does not hold, and reports how long
-// that took: a create reads the stream's state (streamState) for its start.
 func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, error) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*sessionStreamReadWait)
@@ -66,18 +81,10 @@ func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, 
 	return time.Since(started), err
 }
 
-// One session's stream read that the server never answers holds no other session's consumer
-// create for more than the overlap bound. Session A's read is lost on a connection that stays
-// up, so nothing ends it before its 5 s wait; session B's registration creates its consumer,
-// which joins the next read of the stream's state. That read starts once A's has been out
-// sessionStreamReadOverlap rather than once A's times out, so B's create answers inside
-// streamReadBehindALostOne, as a registration's store budget needs: behind A's whole wait it ran
-// out of that budget and answered 503. The server's store is in memory (lostStreamRead), so the
-// bound holds B's wait behind A's read and the create's own calls, not the node's disk under the
-// consumer's files the server writes.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the create must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
-	// Not parallel: the create must answer within streamReadBehindALostOne (1 s), a wall-clock
-	// bound.
 	consumers, _ := lostStreamRead(t)
 
 	took, err := ensureFresh(consumers, "ses_create_behind_a_lost_read")
@@ -90,15 +97,10 @@ func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T
 	}
 }
 
-// The overlap bound costs no read storm: a burst of creates for different sessions that all join
-// while a read is out shares the one read that starts after it. Ten creates join behind a lost
-// read within the bound, and the relay counts exactly one stream read beside the lost one; a
-// stream state read per create would send ten. The server's store is in memory (lostStreamRead),
-// so each create's bound holds its wait behind A's read and its own calls, not the node's disk
-// under the ten consumers' files the server writes.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // each create of the burst must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
-	// Not parallel: each create of the burst must answer within streamReadBehindALostOne (1 s), a
-	// wall-clock bound.
 	const burst = 10
 	consumers, relay := lostStreamRead(t)
 
@@ -123,15 +125,8 @@ func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 	}
 }
 
-// Client.StreamID answers the stream's identity (StreamIDMetadataKey), and ErrNoStreamID once the
-// stream carries none, as SessionConsumers.StreamID answers it: a caller that names a cursor by
-// the identity never takes "" for one. The same client answers the identity before the key is
-// removed, which is the control that the read sees a stream's metadata at all. With "" answered for
-// a stream with no identity, as the identity, the second read fails this test.
 func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T) {
 	t.Parallel()
-	// The keeper puts the stream's identity back every defaultKeepInterval, which would undo the
-	// removal below between the update and the second read, so it runs once an hour here.
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
 	if err != nil {
 		t.Fatalf("connect: %v", err)

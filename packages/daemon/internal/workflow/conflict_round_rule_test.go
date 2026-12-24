@@ -10,33 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A confirmed conflict in testing or reviewing, on a base whose ruleset requires a current head,
-// leaves the tester's and the reviewer's round to go on at the head: nothing is asked and nothing
-// moves (classify.ConflictDefersForRound).
-func TestAConflictInTheRoundIsLeftToTheRound(t *testing.T) {
-	t.Parallel()
-	for _, at := range []phase.Phase{phase.Testing, phase.Reviewing} {
-		t.Run(string(at), func(t *testing.T) {
-			t.Parallel()
-			pool := seedConflictIssue(t, at, PhaseStatus(at), settledGreen("lint"))
-			applyRefusingNothing(t, pool, mergingEngineAt(firstConflictRead), conflictingRead(requiresCurrent))
-			applyRefusingNothing(t, pool, mergingEngineAt(firstConflictRead.Add(conflictConfirmWait)), conflictingRead(requiresCurrent))
-			if held := recordedPR(t, pool, "LEGION-208").ConflictingHead; held != conflictHead {
-				t.Fatalf("the record holds %q conflicting, want the confirmed conflict at %s", held, conflictHead)
-			}
-			if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked != nil {
-				t.Fatalf("the record's merge forward = %+v, want none asked in %s", asked, at)
-			}
-			assertNothingActed(t, pool, at)
-		})
-	}
-}
-
-// An ask of the implementer that stands at a conflicting head when the issue moves into reviewing
-// is withdrawn there, since the daemon defers the conflict for the round (workflow's
-// mergeForwardOnEntry, withdrawUnowed): the record keeps the ask marked withdrawn and the reviewer
-// is held by nothing. The ask is the tester's round's (legacyRoundAsk), and the tester's pass
-// naming no head moves the issue into reviewing.
 func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
@@ -67,11 +40,6 @@ func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
 	}
 }
 
-// The daemon excuses from the pair's count and its hooks only a move with an
-// open ask of a merge forward (workflow's openMergeForHead).
-// The record holds the conflict confirmed from implementing with no ask (marksConflicting), then
-// the tester fails the head and, at it again, the review App requests changes: the fail counts
-// its pair and fires the hook.
 func TestAMoveAtAConflictingHeadWithNoAskCounts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

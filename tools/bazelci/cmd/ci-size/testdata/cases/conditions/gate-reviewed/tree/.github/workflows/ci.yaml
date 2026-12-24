@@ -1,0 +1,12 @@
+on: [pull_request, merge_group]
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo gate
+  test-arm64:
+    needs: [gate]
+    if: needs.gate.outputs.decision == 'check'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo test
