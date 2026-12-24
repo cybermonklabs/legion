@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestCallerKeyTakeoverReadersTakeBothForms(t *testing.T) {
@@ -138,10 +140,7 @@ func callerKeyPastWithdrawn(t *testing.T, key, source string, credential callerK
 		t.Fatalf("claim before late forward: %d %s", response.Code, response.Body.String())
 	}
 	request := callerKeyPublishRequest(role, key, source)
-	if dispatch, ok := request.(listenerwire.PublishRequest); ok {
-		dispatch.Payload = nil
-		request = dispatch
-	}
+	request.Payload = nil
 	waiting, release := rig.holdForwardOf(func(item contracts.Envelope) bool {
 		return item.DedupeKey == "envoy.role.forward.publish."+key
 	})
@@ -285,5 +284,160 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			}
 			callerKeyCount(t, client, contracts.LegacyAgentSubject(holder), 0)
 		})
+	}
+}
+
+func TestCallerKeyTakeoverCopiesKeepTheirScope(t *testing.T) {
+	t.Parallel()
+	t.Run("dispatch_takeover_key", func(t *testing.T) {
+		t.Parallel()
+		rig := callerKeyRig(t)
+		role, holder := callerKeyName(), callerKeyName()
+		frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, takeoverHostFrameKey)
+		frame.Source = "dispatch"
+		const seq = takeoverHostSeq
+		hexKey := strings.TrimPrefix(spelledTakeoverKey("publish.", frame.DedupeKey, seq), "publish.")
+		caller := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), hexKey), callerKeyCredential{}), http.StatusAccepted, false)
+		callerKeyTakeover(t, rig.deps, role, frame, seq)
+		copied := callerKeyCopy(t, rig.harness.client, bus.KeptRoleSubject(role), frame.EventID)
+		callerKeyMinted(t, copied.item.DedupeKey, true)
+		if copied.item.DedupeKey == caller.DedupeKey {
+			t.Errorf("takeover copy and caller's frame share key %q", caller.DedupeKey)
+		}
+		callerKeyDrain(t, rig.deps, role, holder)
+		callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(holder), 2)
+		mainForm, _ := takeoverHostCallers(t)
+		requireForwardedAsHostCaller(t, rig.harness.client, holder, caller.EventID, mainForm)
+	})
+	t.Run("uuid_both_kept", func(t *testing.T) {
+		t.Parallel()
+		rig := callerKeyRig(t)
+		role, nextRole, holder, key := callerKeyName(), callerKeyName(), callerKeyName(), uuid.NewString()
+		first := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), key), callerKeyCredential{}), http.StatusAccepted, false)
+		second := callerKeyDispatchPublish(t, rig.deps, role, key, http.StatusAccepted)
+		if first.EventID == second.EventID {
+			t.Fatal("Dispatch's kept publish was answered the caller's event")
+		}
+		callerKeyCount(t, rig.harness.client, bus.KeptRoleSubject(role), 2)
+		for _, original := range storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)) {
+			frame := original.item
+			frame.Topic = contracts.RoleTopicPrefix + nextRole
+			callerKeyTakeover(t, rig.deps, nextRole, frame, original.seq)
+			copy := callerKeyCopy(t, rig.harness.client, bus.KeptRoleSubject(nextRole), frame.EventID)
+			callerKeyMinted(t, copy.item.DedupeKey, frame.Source == "dispatch")
+		}
+		callerKeyDrain(t, rig.deps, nextRole, holder)
+		callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(holder), 2)
+	})
+	t.Run("three_takeovers", func(t *testing.T) {
+		t.Parallel()
+		rig := newCrashRig(t)
+		a, b, role := callerKeyName(), callerKeyName(), callerKeyName()
+		first := rig.relayed(a, crashAnswerReceived)
+		rig.claim(rig.mux, a, role)
+		sent := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), uuid.NewString()), callerKeyCredential{}), http.StatusOK, false)
+		crashAwaitEvents(t, first, []string{sent.EventID}, nil, "A's unread initial forward")
+		first.close()
+		awaitNoRelaySubscriber(t, rig.url, a)
+		second := rig.relayed(b, crashAnswerReceived)
+		rig.claim(rig.mux, b, role)
+		callerKeyCountAfterDrain(t, rig, role, b, sent.EventID, 1)
+		callerKeyAwaitMinted(t, second, sent.EventID, "B's unread first takeover")
+		second.close()
+		awaitNoRelaySubscriber(t, rig.url, b)
+		backA := startSessionStandIn(t, rig.url, a, crashAnswerReceived)
+		rig.register(rig.mux, a, "epoch-2")
+		awaitAcked(t, rig.consumers, a, rig.seqOn(contracts.LegacyAgentSubject(a), sent.EventID))
+		rig.claim(rig.mux, a, role)
+		callerKeyCountAfterDrain(t, rig, role, a, sent.EventID, 2)
+		callerKeyAwaitMinted(t, backA, sent.EventID, "A's unread second takeover")
+		backA.close()
+		awaitNoRelaySubscriber(t, rig.url, a)
+		backB := startSessionStandIn(t, rig.url, b, crashAnswerReceived)
+		rig.register(rig.mux, b, "epoch-2")
+		awaitAcked(t, rig.consumers, b, rig.seqOn(contracts.LegacyAgentSubject(b), sent.EventID))
+		rig.claim(rig.mux, b, role)
+		callerKeyCountAfterDrain(t, rig, role, b, sent.EventID, 2)
+		callerKeyAwaitMinted(t, backB, sent.EventID, "B's unread third takeover")
+		head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: role})
+		if err != nil || head.left {
+			t.Fatalf("kept lane has not drained to its end: %+v, %v", head, err)
+		}
+	})
+	t.Run("live_publish_before_drain", func(t *testing.T) {
+		t.Parallel()
+		rig := callerKeyRig(t)
+		role, holder := callerKeyName(), callerKeyName()
+		frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, takeoverHostFrameKey)
+		frame.Source = "dispatch"
+		const seq = takeoverHostSeq
+		hexKey := strings.TrimPrefix(spelledTakeoverKey("publish.", frame.DedupeKey, seq), "publish.")
+		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
+		caller := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), "takeover."+hexKey), callerKeyCredential{}), http.StatusOK, false)
+		callerKeyTakeover(t, rig.deps, role, frame, seq)
+		if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, role, rig.deps.delivery.now); err != nil {
+			t.Fatal(err)
+		}
+		callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(holder), 2)
+		_, newForm := takeoverHostCallers(t)
+		requireForwardedAsHostCaller(t, rig.harness.client, holder, caller.EventID, newForm)
+	})
+	t.Run("dispatch_under_copy_hex", func(t *testing.T) {
+		t.Parallel()
+		rig := callerKeyRig(t)
+		role, previous, holder := callerKeyName(), callerKeyName(), callerKeyName()
+		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, previous, role, nil)
+		first := callerKeyAccepted(t, callerKeyPost(t, rig.deps, "publish", callerKeyIdempotentBody(role, callerKeyName(), uuid.NewString()), callerKeyCredential{}), http.StatusOK, false)
+		frame := callerKeyCopy(t, rig.harness.client, contracts.LegacyAgentSubject(previous), first.EventID)
+		callerKeyTakeover(t, rig.deps, role, frame.item, frame.seq)
+		callerKeyDrain(t, rig.deps, role, holder)
+		copy := callerKeyCopy(t, rig.harness.client, bus.KeptRoleSubject(role), first.EventID)
+		hexKey := strings.TrimPrefix(copy.item.DedupeKey, "publish.")
+		callerKeyDispatchPublish(t, rig.deps, role, hexKey, http.StatusOK)
+		callerKeyCount(t, rig.harness.client, contracts.LegacyAgentSubject(holder), 2)
+	})
+}
+
+func spelledTakeoverKey(prefix, frameKey string, seq uint64) string {
+	sum := sha256.Sum256([]byte(frameKey + ":frame:" + strconv.FormatUint(seq, 10)))
+	return prefix + hex.EncodeToString(sum[:16])
+}
+
+func callerKeyTakeover(t *testing.T, d *listenerDeps, role string, frame contracts.Envelope, seq uint64) bus.StoredAck {
+	t.Helper()
+	ack, err := keepTakenRoleFrame(testwait.Context(t), *d.delivery, role, frame, seq, bus.Keep{})
+	if err != nil || ack.Duplicate {
+		t.Fatalf("take over frame %s at %d: %+v, %v; want a newly stored copy", frame.EventID, seq, ack, err)
+	}
+	return ack
+}
+
+func callerKeyMinted(t *testing.T, key string, dispatch bool) {
+	t.Helper()
+	key = strings.TrimPrefix(key, "envoy.role.forward.")
+	minted := regexp.MustCompile(contracts.MintedDedupeKeyPattern).MatchString(key)
+	if dispatch {
+		if !strings.HasPrefix(key, "publish.takeover.") || minted {
+			t.Errorf("Dispatch takeover key %q must start publish.takeover. outside the minted form", key)
+		}
+	} else if !strings.HasPrefix(key, "publish.") || !minted {
+		t.Errorf("session takeover key %q must keep the publish.<32 hex> minted form", key)
+	}
+}
+
+func callerKeyAwaitMinted(t *testing.T, standIn *sessionStandIn, eventID, what string) {
+	t.Helper()
+	for _, frame := range crashAwaitEvents(t, standIn, []string{eventID}, nil, what) {
+		if frame.item.EventID == eventID {
+			callerKeyMinted(t, frame.item.DedupeKey, false)
+		}
+	}
+}
+
+func callerKeyCountAfterDrain(t *testing.T, rig *crashRig, role, holder, eventID string, want int) {
+	t.Helper()
+	rig.idle(rig.cfg(), role)
+	if got := copiesOf(rig.stored(contracts.LegacyAgentSubject(holder)), eventID); got != want {
+		t.Fatalf("%s's subject holds %d forwards of %s after the takeover, want %d", holder, got, eventID, want)
 	}
 }

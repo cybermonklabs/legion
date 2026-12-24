@@ -2338,8 +2338,8 @@ reached on the stream's acknowledgement of the copy and on nothing else, with no
 any holder, since the holder reads the copy from its own session consumer; a forward the stream
 did not acknowledge stays pending in the outbox and is retried.
 The listener's role lane names its own forward (`roleForward.msgID`) from `bus.MsgIDKey` when the original key names its event or is a daemon outbox key.
-Publisher-owned keys and the daemon's `legion-` family retain their existing bases.
-An outbox key also includes a digest of `payload_summary` and `payload`, since a new daemon store can reuse a legacy row id.
+For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself.
+A daemon outbox key's base also takes `#` and a digest of `payload_summary` and `payload`, since a new daemon store can reuse a legacy row id.
 Every other base is `envoy.caller.` followed by the forward's dedupe key.
 The base and agent subject make the forward id.
 An envelope whose key names no event and is no daemon outbox key instead uses its `event_id` and the agent subject, since distinct envelopes can share a caller-chosen key.
