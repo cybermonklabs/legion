@@ -1,0 +1,4 @@
+kind: Fixed
+body: Pod replacement no longer waits for a missing activity report from a worker whose recorded process has ended.
+custom:
+  Issue: INFRA-3570

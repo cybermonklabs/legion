@@ -3275,9 +3275,14 @@ func (h backgroundHold) refusal() string {
 func backgroundClaims(group []supervise.Claim, round string) backgroundHold {
 	var hold backgroundHold
 	for _, c := range group {
-		if inRoundPod(c, round) {
-			hold.weigh(c)
+		if !inRoundPod(c, round) {
+			continue
 		}
+		if ended := c.ProcessEndedAt(); !ended.IsZero() && !c.LastTurnStart.After(ended) &&
+			claim.ReadSessionWork(c.ActivityAt, c.LastTurnStart, c.ActivityBackground) == claim.WorkUnreported {
+			continue
+		}
+		hold.weigh(c)
 	}
 	return hold
 }
