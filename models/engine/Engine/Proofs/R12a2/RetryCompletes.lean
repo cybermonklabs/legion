@@ -72,7 +72,8 @@ private theorem dutyKeepsReply {s next : NativeDuties.State} {z z' : NativeFinal
   case delivery => cases ‹NativeDuties.Duty› <;> exact sameReplies rfl
   case finalized =>
     expose_names
-    exact finalizedKeepsReply recorded
+    have replies := finalizedKeepsReply recorded
+    exact replies
 
 private theorem nativeKeepsReply {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step Original s p e t) : ReplyFrame (fleet s) (fleet t) := by
@@ -133,7 +134,7 @@ private theorem replyPersists (r : Runner Original) (n id : Nat) (reply : WorkRe
   | zero => exact found
   | succ k ih => exact sameReplyAt r (n + k) id reply (ih (Nat.le_add_right ..))
 
-private theorem wireAfterMove {f before after p e} (move : Move f before p e) (reply : WorkReply)
+private theorem wireAfterMove {f before after p e} (move : Move f before p e after) (reply : WorkReply)
     (wire : after.wire = some reply)
     (old : before.wire = some reply → f.fleet.workReplies before.id = some reply) :
     f.fleet.workReplies after.id = some reply := by
@@ -191,7 +192,7 @@ private theorem quietCursor (r : Runner Original) (limits : Limits) (n : Nat)
 private theorem quietPermits (s : RuleRunner.State) (quiet : s.native.pendingInput = none) (e : NativeEvent) :
     NativeUrgency.permits Original s e := .inr (.inl (by simp [Rules.allowsNormal, quiet]))
 
-private theorem cursorStillOpen {f before after p e} (step : Move f before p e)
+private theorem cursorStillOpen {f before after p e} (step : Move f before p e after)
     (blank : before.receipt = none) (notReceive : e ≠ .receive before.id) :
     after.id = before.id ∧ after.receipt = none := by
   cases step <;> first | exact ⟨rfl, blank⟩ | exact (notReceive rfl).elim
@@ -263,7 +264,11 @@ private theorem requestQuiet (r : Runner Original) (limits : Limits) (k : Nat) (
 theorem certifiedRetryCompletes : CertifiedOriginal Temporal (fun r _ => Contracts.RetryCompletes r) := by
   intro r input boot causal fair n id c duty seen number recorded _ fresh
   have stored := (R9.canonicalRequestsPersist r n).2 id duty recorded
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, initial⟩ := causal.1
+  have initial : (r.state 0).native.limits = some input.limits := by
+    have fits := causal.1
+    unfold FitsInputs at fits
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h⟩ := fits
+    exact h
   have config (m : Nat) := (r.configurationIsImmutable m).trans initial
   by_cases fired : ∃ k ≥ n, r.event k = .request (.receive id)
   · obtain ⟨k, later, selected⟩ := fired
