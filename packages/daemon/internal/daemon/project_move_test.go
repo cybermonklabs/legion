@@ -403,18 +403,27 @@ func (m *projectMove) checkLeft(t *testing.T, cluster *issueSandboxAPI) {
 	}
 }
 
+type projectMoveStep struct {
+	name string
+	run  func(t *testing.T)
+}
+
+func (m *projectMove) runSteps(t *testing.T, steps ...projectMoveStep) {
+	t.Helper()
+	for _, step := range steps {
+		if !m.rig.step(step.name, step.run) {
+			return
+		}
+	}
+}
+
 func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
-	began := time.Now()
-	m := newProjectMove(t)
+	m := newProjectMove(t, moveWithLaunchesInFlight)
 	r := m.rig
 	first, second := r.kube, r.second
-	t.Logf("the project stood ready on the first cluster after %s", time.Since(began).Round(time.Second))
-	steps := []struct {
-		name string
-		run  func(t *testing.T)
-	}{
-		{"the dry run names what a release would do and does nothing", m.dryRun},
-		{"the first release in the first cluster and the restart on the second cluster's configuration move the project", func(t *testing.T) {
+	m.runSteps(t,
+		projectMoveStep{"the dry run names what a release would do and does nothing", m.dryRun},
+		projectMoveStep{"the first release in the first cluster and the restart on the second cluster's configuration move the project", func(t *testing.T) {
 			rd := m.release(t, "first", []idleRigIssue{m.silent, m.turn}, func(rd *moveRelease) {
 				m.deliverNotice(t)
 				m.deliverRoleMessage(t)
@@ -447,7 +456,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				t.Errorf("the first cluster holds %v after the move, want only the left pod %s", names, m.held.pod)
 			}
 		}},
-		{"the move back recovers the left pod: a release in the second cluster and a restart on the first's give the move's outcomes there", func(t *testing.T) {
+		projectMoveStep{"the move back recovers the left pod: a release in the second cluster and a restart on the first's give the move's outcomes there", func(t *testing.T) {
 			m.leaveWork(t, "back")
 			rd := m.release(t, "back", []idleRigIssue{m.silent, m.turn}, nil)
 			m.checkMove(t, rd, nil, false)
@@ -458,8 +467,16 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				t.Errorf("the second cluster holds %v after the move back, want none", names)
 			}
 		}},
-		{"the operator resumes the left pod's claims, and a release in the first cluster asks its roles and deletes it", m.recover},
-		{"a restart on the first cluster's configuration ends that release and starts its claims there", func(t *testing.T) {
+	)
+}
+
+func TestAProjectReleaseRecoversASuspendedWorkerAndRestartsInPlace(t *testing.T) {
+	m := newProjectMove(t, moveWithSuspendedWorker)
+	r := m.rig
+	first := r.kube
+	m.runSteps(t,
+		projectMoveStep{"the operator resumes the left pod's claims, and a release in the first cluster asks its roles and deletes it", m.recover},
+		projectMoveStep{"a restart on the first cluster's configuration ends that release and starts its claims there", func(t *testing.T) {
 			rd := m.recovered
 			if rd == nil {
 				t.Fatal("the recovery's step made no release for this restart to end")
@@ -477,22 +494,22 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 				}
 			}
 		}},
-		{"a release in the first cluster and a restart on the same configuration give the move's outcomes with each claim again there", func(t *testing.T) {
+		projectMoveStep{"a release in the first cluster and a restart on the same configuration give the move's outcomes with each claim again there", func(t *testing.T) {
 			m.leaveWork(t, "again")
 			rd := m.release(t, "again", []idleRigIssue{m.silent, m.turn}, nil)
 			m.checkMove(t, rd, nil, false)
 			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
 		}},
-		{"a restart on the same configuration during an unfinished release starts the stopped claims and adopts the pods it had not reached", m.restartDuringRelease},
-		{"the control: a hand deletion with no release, then a restart on the second cluster's configuration, is charged and loses the work", m.handDeletion},
-	}
-	for _, step := range steps {
-		if !r.step(step.name, step.run) {
-			return
-		}
-	}
-	t.Logf("the move test ran %s", time.Since(began).Round(time.Second))
+	)
+}
+
+func TestAProjectRestartDistinguishesAnInterruptedReleaseFromHandDeletion(t *testing.T) {
+	m := newProjectMove(t, moveWithRunningWorkers)
+	m.runSteps(t,
+		projectMoveStep{"a restart on the same configuration during an unfinished release starts the stopped claims and adopts the pods it had not reached", m.restartDuringRelease},
+		projectMoveStep{"the control: a hand deletion with no release, then a restart on the second cluster's configuration, is charged and loses the work", m.handDeletion},
+	)
 }
 
 func (m *projectMove) checkCutShort(t *testing.T, rd *moveRelease, issue idleRigIssue, ran bool) {

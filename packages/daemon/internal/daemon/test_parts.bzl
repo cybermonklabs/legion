@@ -28,10 +28,12 @@ _STEP_MODELS_CHAIN = [
 ]
 
 _PROJECT_MOVE = [
-    "TestAProjectMovesToAnotherClusterAndBack",
+    ("daemon_project_move_test", "TestAProjectMovesToAnotherClusterAndBack"),
+    ("daemon_project_move_recovery_test", "TestAProjectReleaseRecoversASuspendedWorkerAndRestartsInPlace"),
+    ("daemon_project_move_interruption_test", "TestAProjectRestartDistinguishesAnInterruptedReleaseFromHandDeletion"),
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + [test for _, test in _PROJECT_MOVE]
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -58,21 +60,19 @@ def daemon_test_parts(daemon_test_env):
         tools = ["jj"],
     )
 
-    go_test_part(
-        name = "daemon_project_move_test",
-        size = "medium",
-        of = "daemon_test",
-        args = [
-            "-test.run",
-            anchored(_PROJECT_MOVE),
-        ],
-        deadline = 120,
-        shared = True,
-        tools = [
-            "jj",
-            "tmux",
-        ],
-    )
+    for name, test in _PROJECT_MOVE:
+        go_test_part(
+            name = name,
+            size = "medium",
+            of = "daemon_test",
+            args = ["-test.run", anchored([test])],
+            deadline = 120,
+            shared = True,
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
 
     go_test_part(
         name = "daemon_nats_grant_servers_test",

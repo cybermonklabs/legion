@@ -69,7 +69,15 @@ func (c moveWakeClock) At(at time.Time, f func()) supervise.Cancel {
 	})
 }
 
-func newProjectMove(t *testing.T) *projectMove {
+type projectMoveStart int
+
+const (
+	moveWithLaunchesInFlight projectMoveStart = iota
+	moveWithSuspendedWorker
+	moveWithRunningWorkers
+)
+
+func newProjectMove(t *testing.T, start projectMoveStart) *projectMove {
 	t.Helper()
 	setupBegan := time.Now()
 	implementer := []claim.Role{claim.RoleImplementer}
@@ -105,7 +113,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		idleRigSeed{name: "stopped", roles: implementer},
 		idleRigSeed{name: "held", roles: implementer, plan: &idleRigPlan{TakeTurn: true, AnswerRelease: true, PushOnRelease: true}},
 		idleRigSeed{name: "old", roles: implementer, plan: &idleRigPlan{TakeTurn: true, RefuseRead: moveRefusal, AnswerRelease: true}},
-		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
+		idleRigSeed{name: "unstarted", roles: implementer, heldBack: start == moveWithLaunchesInFlight},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
 	t.Logf("initial fixture and boot: %s", time.Since(setupBegan))
@@ -119,9 +127,25 @@ func newProjectMove(t *testing.T) *projectMove {
 	m.awaitController(t)
 	t.Logf("initial role readiness: %s", time.Since(setupBegan))
 
-	m.leaveWork(t, "first")
+	if start == moveWithRunningWorkers {
+		m.awaitSettled(t)
+		return m
+	}
+	if start == moveWithLaunchesInFlight {
+		m.leaveWork(t, "first")
+	}
 	if err := rig.work.work(t.Context(), m.held.pod, []string{"held-unpushed.txt"}, ""); err != nil {
 		t.Fatal(err)
+	}
+	if start == moveWithSuspendedWorker {
+		m.operator(t, "suspend", m.held, m.held.role)
+		moveEventually(t, "the operator's suspension stored", func() bool {
+			c := rig.claimsByToken()[rig.token(m.held)]
+			return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByOperator)
+		})
+		m.checkLeft(t, rig.kube)
+		m.awaitSettled(t)
+		return m
 	}
 	if !rig.kube.madeByAnOlderDaemon(m.old.pod, moveOlderImage) {
 		t.Fatalf("the pod of %s is not in the first cluster to stand for an older daemon's", m.old.key)
