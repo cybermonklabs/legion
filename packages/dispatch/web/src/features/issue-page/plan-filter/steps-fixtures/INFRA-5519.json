@@ -1,0 +1,124 @@
+{
+  "issue": "INFRA-5519",
+  "tasks": [
+    {
+      "task": "chart",
+      "needs": [],
+      "planned": [
+        {
+          "step": 1,
+          "name": "planner",
+          "state": "passed"
+        },
+        {
+          "step": 2,
+          "name": "implementer",
+          "state": "running"
+        },
+        {
+          "step": 3,
+          "name": "tester",
+          "state": "not started"
+        },
+        {
+          "step": 4,
+          "name": "reviewer",
+          "state": "not started"
+        },
+        {
+          "step": 5,
+          "name": "acceptance:owner",
+          "state": "not started"
+        }
+      ],
+      "steps": [
+        {
+          "id": "e60a97a6-ec99-5e16-b662-020cbe868daf",
+          "issue": "INFRA-5519",
+          "task": "chart",
+          "step": 1,
+          "kind": "step",
+          "role": "planner",
+          "type": "planning",
+          "agent": "legion-infra-infra-5519-planner",
+          "session": "01a22bf4-69ba-71c1-b9a4-55a0d506546a",
+          "model": "anthropic/claude-opus-5-5",
+          "set_model": "anthropic/claude-opus-5-5",
+          "answers": [
+            {
+              "model": "anthropic/claude-opus-5-5",
+              "calls": 282
+            }
+          ],
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-30T10:55:55.67991Z",
+          "ended_at": "2026-11-30T13:06:16.762481214Z",
+          "result": "passed",
+          "returned_to": null,
+          "report": "fa305f5b-cd49-404a-9719-5366dbc426ed",
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        },
+        {
+          "id": "fb7f6ae7-aabf-54cd-aac2-e14e2f3f3e31",
+          "issue": "INFRA-5519",
+          "task": "chart",
+          "step": 2,
+          "kind": "step",
+          "role": "implementer",
+          "type": "implementation",
+          "agent": "legion-infra-infra-5519-implementer",
+          "session": "",
+          "model": "",
+          "set_model": "",
+          "answers": null,
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-30T13:06:16.768731Z",
+          "ended_at": null,
+          "result": "",
+          "returned_to": null,
+          "report": null,
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        }
+      ]
+    },
+    {
+      "task": "default",
+      "needs": null,
+      "steps": [
+        {
+          "id": "e0d73906-3ac9-5ff8-aabf-e98158a7ec35",
+          "issue": "INFRA-5519",
+          "task": "default",
+          "step": 1,
+          "kind": "step",
+          "role": "planner",
+          "type": "planning",
+          "agent": "legion-infra-infra-5519-planner",
+          "session": "01a22bf4-69ba-71c1-b9a4-55a0d506546a",
+          "model": "",
+          "set_model": "anthropic/claude-opus-5-5",
+          "answers": [],
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-30T08:28:32.993262Z",
+          "ended_at": "2026-11-30T10:17:32.13038893Z",
+          "result": "stopped",
+          "returned_to": null,
+          "report": null,
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        }
+      ]
+    }
+  ]
+}

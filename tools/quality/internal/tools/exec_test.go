@@ -64,9 +64,6 @@ func TestCommandReturnsItsOutputsAndExitStatus(t *testing.T) {
 	}
 }
 
-// TestCommandGivesTheChildRegularFiles: Bun drops what it has not yet flushed to a pipe when a
-// script exits (tsc does, after printing its file list or diagnostics), so a pipe returned a
-// silent prefix of tsc's output. A regular file takes every write synchronously.
 func TestCommandGivesTheChildRegularFiles(t *testing.T) {
 	out, err := command(context.Background(), t.TempDir(), nil, "sh", "-c", `for fd in 1 2; do if [ -f /proc/self/fd/$fd ]; then echo "$fd file" >&$fd; else echo "$fd pipe" >&$fd; fi; done`)
 	if err != nil {
@@ -189,8 +186,6 @@ func TestCommandPastItsContextKeepsStandardOutput(t *testing.T) {
 	}
 }
 
-// TestCommandWhoseContextEndedBeforeItStartedSaysSo: a command whose context ended before it
-// started never ran, so its error, still the context's, names it as a command that did not start.
 func TestCommandWhoseContextEndedBeforeItStartedSaysSo(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

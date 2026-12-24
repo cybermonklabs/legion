@@ -8,13 +8,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+// RequiredHeadChecks keeps merge-bot, which the rules that judge a head's checks take only from an
+// App other than the bot's own (TestOnlyTheBotsOwnMergeBotHoldsNoReadiness), and drops the
+// window's check by either name.
 func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		rules, want []string
 	}{
-		{"ruleset", []string{"pr-title", "merge-bot", "ci-ok", "merge-window", "pr-title"}, []string{"ci-ok", "pr-title"}},
-		{"one-job ruleset", []string{"private-names", "merge-bot", "ci", "merge-window"}, []string{"ci", "private-names"}},
+		{"ruleset", []string{"pr-title", "merge-bot", "ci-ok", "merge-window", "pr-title"}, []string{"ci-ok", "pr-title", "merge-bot"}},
+		{"one-job ruleset", []string{"private-names", "merge-bot", "ci", "merge-window"}, []string{"ci", "private-names", "merge-bot"}},
 		{"no ci-ok", []string{"custom", "merge-window"}, []string{"custom"}},
 		{"the window's check by its other name", []string{"Legion merge order", "ci-ok"}, []string{"ci-ok"}},
 		{"none", nil, []string{}},
@@ -31,7 +34,7 @@ func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 func TestRequiredHeadChecksKeepsDispatchVerification(t *testing.T) {
 	t.Parallel()
 	rules := []string{"pr-title", "Dispatch verification", "ci-ok", "merge-bot"}
-	want := []string{"ci-ok", "pr-title", "Dispatch verification"}
+	want := []string{"ci-ok", "pr-title", "Dispatch verification", "merge-bot"}
 	if got := mergewindow.RequiredHeadChecks(rules); !slices.Equal(got, want) {
 		t.Fatalf("RequiredHeadChecks(%v) = %v, want %v", rules, got, want)
 	}

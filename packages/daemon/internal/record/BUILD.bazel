@@ -29,6 +29,7 @@ go_library(
         "design_news.go",
         "design_news_store.go",
         "dispatch_issues.go",
+        "fact_mark.go",
         "fact_writes.go",
         "flow_boot.go",
         "flow_readings.go",
@@ -158,7 +159,7 @@ go_library(
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
-        "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/listenerwire",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -268,6 +269,7 @@ go_test(
         "outbox_key_test.go",
         "outbox_lifecycle_index_test.go",
         "outbox_pause_index_test.go",
+        "outbox_plugin_floor_test.go",
         "outbox_production_profile_test.go",
         "outbox_project_index_test.go",
         "outbox_project_measure_test.go",
@@ -319,6 +321,7 @@ go_test(
         "retry_outbox_nul_test.go",
         "review_assignments_test.go",
         "role_entries_test.go",
+        "role_run_owner_step_test.go",
         "role_runs_order_test.go",
         "role_runs_two_roles_test.go",
         "roles_fixture_test.go",
@@ -374,6 +377,7 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":record"],
     services = ["postgres"],
@@ -424,11 +428,8 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
-    data = [
-        "//packages/contracts:check_state_contract",
-        "//packages/contracts:files_fixtures_dispatch_results_any",
-        "//packages/daemon/internal/store:testdata/claims-statements.txt",
-    ],
+    data = [],
+    package_test_files = False,
 )
 
 # keep
@@ -439,5 +440,7 @@ go_test_part(
         "-test.run",
         anchored(FENCE_READ_TESTS),
     ],
+    data = [],
+    package_test_files = False,
     services = ["postgres"],
 )

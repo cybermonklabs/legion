@@ -133,6 +133,8 @@ type FailedTargetsFile struct {
 	GlobalDirs     []string       `json:"global_dirs"`
 	Packages       []string       `json:"packages"`
 	Targets        []FailedTarget `json:"targets"`
+	BazelOptions   []string       `json:"bazel_options,omitempty"`
+	LegDefects     *[]string      `json:"leg_defects,omitempty"`
 }
 
 type FailedTargetEvidence struct {
@@ -227,6 +229,10 @@ type FailedTarget struct {
 	Infrastructure  bool     `json:"infrastructure,omitempty"`
 	Log             string   `json:"log,omitempty"`
 	Exit            int32    `json:"exit,omitempty"`
+	WholeTree       bool     `json:"whole_tree,omitempty"`
+	Records         []string `json:"records,omitempty"`
+	NamedPaths      []string `json:"named_paths,omitempty"`
+	Defects         []string `json:"defects,omitempty"`
 }
 
 // MemberChange is one pull request of a group and the files its change touches, as GitHub lists a
@@ -286,6 +292,8 @@ type Cause struct {
 	Complete  bool
 	Targets   []CauseTarget
 	Cancelled bool
+	BaseRuns  []BaseRun
+	Omitted   []OmittedTarget
 }
 
 // FindCause keeps reported failures even when their inputs are absent and
@@ -300,6 +308,14 @@ type Cause struct {
 // package below one whose BUILD file the target reads, since the new package takes its files out
 // of that package's globs.
 func FindCause(jobs []FailedJob, members []MemberChange) Cause {
+	return findCause(jobs, members, false, nil)
+}
+
+func FindStagingCause(jobs []FailedJob, members []MemberChange, base []BaseFile) Cause {
+	return findCause(jobs, members, true, validBaseFiles(base))
+}
+
+func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []BaseFile) Cause {
 	c := Cause{Complete: true}
 	for _, member := range members {
 		if member.Truncated {
@@ -361,19 +377,37 @@ func FindCause(jobs []FailedJob, members []MemberChange) Cause {
 			continue
 		}
 		// Version 1 did not check whether tests could reach shared state outside the sandbox.
-		c.Complete = c.Complete && f.Complete && f.Version == FailedTargetsVersion
+		fileComplete := f.Complete && f.Version == FailedTargetsVersion
+		remainingComplete := f.LegDefects != nil && len(*f.LegDefects) == 0
+		omitted := false
+		var comparison map[string][]baseFailure
+		if f.Version == FailedTargetsVersion && f.Infrastructure == "" && len(base) > 0 {
+			comparison = baseFailuresOf(job.Name, f.BazelOptions, base)
+		}
 		var rule reachRule
 		for _, t := range f.Targets {
 			if !slices.Contains(FailedStatuses, t.Status) {
 				// A target that did not fail (one that never ran has no status) shows nothing a
 				// member broke, so it names no member, and the run is not shown whole.
-				c.Complete = false
+				fileComplete, remainingComplete = false, false
 				continue
+			}
+			if t.Status == "FAILED" && len(t.Records) > 0 {
+				known, refs := compareBaseFailure(t.Records, comparison[t.Label])
+				c.BaseRuns = append(c.BaseRuns, refs...)
+				if known {
+					c.Omitted = append(c.Omitted, OmittedTarget{Job: job.Name, Label: t.Label, BaseRuns: refs})
+					omitted = true
+					continue
+				}
+			}
+			if len(t.Defects) > 0 {
+				remainingComplete = false
 			}
 			if len(t.Inputs) == 0 {
 				// Every rule reads its own BUILD file, so a target with no inputs is one whose
 				// inputs the writer could not read: it cannot show that no member reaches it.
-				c.Complete = false
+				fileComplete, remainingComplete = false, false
 			}
 			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log, Unknown: t.UnknownBuildFailure()}
 			if ct.Unknown != "" {
@@ -385,13 +419,22 @@ func FindCause(jobs []FailedJob, members []MemberChange) Cause {
 				if rule.packages == nil {
 					rule = newReachRule(f)
 				}
-				inputs := make(map[string]bool, len(t.Inputs))
-				for _, p := range t.Inputs {
-					inputs[p] = true
-				}
-				for _, m := range members {
-					if rule.reaches(m, inputs) {
-						ct.Members = append(ct.Members, m.Number)
+				if staging && f.Version == FailedTargetsVersion && t.WholeTree && len(t.NamedPaths) > 0 {
+					named := rule.namedReach(t)
+					for _, m := range members {
+						if rule.reachesNamed(m, named) {
+							ct.Members = append(ct.Members, m.Number)
+						}
+					}
+				} else {
+					inputs := make(map[string]bool, len(t.Inputs))
+					for _, p := range t.Inputs {
+						inputs[p] = true
+					}
+					for _, m := range members {
+						if rule.reaches(m, inputs) {
+							ct.Members = append(ct.Members, m.Number)
+						}
 					}
 				}
 				slices.Sort(ct.Members)
@@ -399,10 +442,15 @@ func FindCause(jobs []FailedJob, members []MemberChange) Cause {
 			}
 			c.Targets = append(c.Targets, ct)
 		}
+		if omitted {
+			fileComplete = remainingComplete
+		}
+		c.Complete = c.Complete && fileComplete
 	}
-	if len(c.Targets) == 0 && c.Unknown == "" {
+	if len(c.Targets) == 0 && len(c.Omitted) == 0 && c.Unknown == "" {
 		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them"}
 	}
+	c.BaseRuns = uniqueBaseRuns(c.BaseRuns)
 	return c
 }
 
