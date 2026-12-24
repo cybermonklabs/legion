@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { hostTool, hostToolsBin } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -130,6 +131,8 @@ interface FakeOmpPlan {
 
 let fakeOmpRelease: FakeRelease | undefined;
 
+const paneTools = hostToolsBin("rig-pane-tools", { jq: hostTool("jq") });
+
 function rpcRun(
   name: string,
   plan: FakeOmpPlan,
@@ -166,7 +169,7 @@ function rpcRun(
     path.join(R, "pane.env"),
     [
       `HOME=${R}`,
-      `PATH=${panePath}`,
+      `PATH=${paneTools}:${panePath}`,
       `SKILL_SCENARIO_RUN=${R}`,
       `FAKE_OMP_PLAN=${path.join(R, "plan.json")}`,
       `FAKE_OMP_EVIDENCE=${evidence}`,

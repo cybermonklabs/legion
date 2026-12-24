@@ -162,7 +162,7 @@ type plan struct {
 	launchRounds            *launchRounds
 	launchMarks             *launchMarks
 	pauseFlag               *pauseFlag
-	taskConfirmed           func(c supervise.Claim)
+	taskConfirmed           func(context.Context, supervise.Claim)
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
 	workerPrompt            func(context.Context, workerevent.Event, supervise.Delivery, string) error
@@ -249,7 +249,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if o.paneUser != nil {
 		host = *o.paneUser
 	}
-	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, log)
+	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, o.paneLegion, log)
 	if err != nil {
 		return plan{}, err
 	}
