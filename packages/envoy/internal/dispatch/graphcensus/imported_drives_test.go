@@ -26,12 +26,16 @@ import (
 func init() { graphcensus.ImportedDrives = importedDrives }
 
 // importedDrives are the drives of every site the register of the store's writers lists in api,
-// docs and asks, each the real site reached as its own lock-step driver reaches it: the API's
+// docs, asks and refs, each the real site reached as its own lock-step driver reaches it: the API's
 // through its HTTP routes, the settle of a delivery through the send the stand-in listener
 // answers, and the settlement and the block-index tick through the document service. They run in
 // this order over one database, each needing what the ones before it wrote: an issue with its
 // spec, an upload and an edit of a document, a comment on the issue and one anchored to the
-// session wrote as a block, and the tick indexing a version a build without the block index
+// document mentioning a session whose send is held, that send's settle, the anchor artifact
+// spelling fill rewriting that comment's document id spelled in a legacy form, a reply to a
+// mention whose send was refused, a targeted message's delivery, an ask a session opens, a follow
+// of it, the spec's approval request renewed on a retry and handed back, a settlement opening an
+// ask a session wrote as a block, and the tick indexing a version a build without the block index
 // wrote. The comment path's drives name the sites the path runs in turn (comment): the path
 // itself, which writes the comment's node before its row (queueCommentRow) and its tuples under its
 // event (queueCommentCreated), and who wrote it.

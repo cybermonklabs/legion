@@ -401,6 +401,7 @@ export const clipboardPastePlugin = $prose((ctx) => {
         if (html.length > 0 && preProcessedSlice) {
           return pasteKeepingIsolating(view, preProcessedSlice, schema);
         }
+        // HTML without the slice ProseMirror parses: Milkdown's clipboard plugin parses it.
         if (html.length > 0) return false;
         const opened = parsePlainText(text);
         if (!opened) return false;

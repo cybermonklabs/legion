@@ -553,6 +553,8 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 // holds a typed block that names its id, which keeps it, a typed block that names none, as a
 // version another build stored can, and a paragraph. The upload writes an id into each typed
 // block's opening line, so the test writes that text into version 1's row itself, and inserts a
+// version 2 that holds the same unnamed block in another text: the server derives a block's id
+// from the artifact and the block, so version 2 gives the unchanged block version 1's id.
 func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

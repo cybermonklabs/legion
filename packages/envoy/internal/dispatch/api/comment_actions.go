@@ -72,6 +72,7 @@ func (s *server) lockedCommentForCorrection(
 	return comment, true
 }
 
+// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
 func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
 	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
@@ -418,6 +419,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
 }
 
+// (deleteComment), each made for a run (store.WithRun, which withinGoingRun puts on a request
 func planCommentChangedForRun(ctx context.Context, tx pgx.Tx, comment model.Comment, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
 	if store.RunOf(ctx) == "" {
 		return graphstore.Uncaused{}, nil

@@ -138,6 +138,7 @@ test("the card opens only after the hover delay, loads populated, and closes whe
   const view = render(<Harness />);
   try {
     const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS - 1);
@@ -157,15 +158,18 @@ test("the card opens only after the hover delay, loads populated, and closes whe
     expect(card).toHaveTextContent("ui");
     expect(card.querySelector("a")).toHaveAttribute("href", "/issues/CORE-1");
 
+    // Leaving the anchor: user-event's unhover names no pointerType either.
     fireEvent.pointerOut(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(50);
     });
+    // The hover bridge reads relatedTarget; user-event's pointer API cannot set it.
     fireEvent.pointerOver(card, { pointerType: "mouse", relatedTarget: document.body });
     act(() => {
       jest.advanceTimersByTime(1000);
     });
     expect(screen.getByRole("tooltip")).toBe(card);
+    // The same bridge, leaving the card: relatedTarget again.
     fireEvent.pointerOut(card, { pointerType: "mouse", relatedTarget: document.body });
     act(() => {
       jest.advanceTimersByTime(1000);
@@ -186,6 +190,7 @@ test("the card shows a status the client does not know as the server wrote it", 
   jest.useFakeTimers();
   const view = render(<Harness />);
   try {
+    // has no form that names the pointer kind.
     fireEvent.pointerOver(screen.getByRole("link", { name: "first" }), { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
@@ -363,6 +368,7 @@ test("a pointer moved straight from a reference onto its card keeps it open, and
   const view = render(<Harness />);
   try {
     const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
@@ -370,19 +376,24 @@ test("a pointer moved straight from a reference onto its card keeps it open, and
     const card = screen.getByRole("tooltip");
     await act(async () => {});
 
+    // The hover bridge reads relatedTarget; user-event's pointer API cannot set it.
     fireEvent.pointerOut(first, { pointerType: "mouse", relatedTarget: card });
+    // The arrival's relatedTarget too: user-event cannot name where the pointer came from.
     fireEvent.pointerOver(card, { pointerType: "mouse", relatedTarget: first });
     act(() => {
       jest.advanceTimersByTime(1000);
     });
     expect(screen.getByRole("tooltip")).toBe(card);
 
+    // The hover bridge reads relatedTarget; user-event's pointer API cannot set it.
     fireEvent.pointerOut(card, { pointerType: "mouse", relatedTarget: first });
+    // The arrival's relatedTarget too: user-event cannot name where the pointer came from.
     fireEvent.pointerOver(first, { pointerType: "mouse", relatedTarget: card });
     act(() => {
       jest.advanceTimersByTime(1000);
     });
     expect(screen.getByRole("tooltip")).toBe(card);
+    // Leaving for somewhere that is not the card: relatedTarget again.
     fireEvent.pointerOut(first, { pointerType: "mouse", relatedTarget: document.body });
     act(() => {
       jest.advanceTimersByTime(1000);
@@ -400,15 +411,19 @@ test("a card the pointer moved straight onto still closes when the pointer leave
   const view = render(<Harness />);
   try {
     const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
     });
     const card = screen.getByRole("tooltip");
     await act(async () => {});
+    // The hover bridge reads relatedTarget; user-event's pointer API cannot set it.
     fireEvent.pointerOut(first, { pointerType: "mouse", relatedTarget: card });
+    // The arrival's relatedTarget too: user-event cannot name where the pointer came from.
     fireEvent.pointerOver(card, { pointerType: "mouse", relatedTarget: first });
 
+    // Leaving the card for the page: relatedTarget again.
     fireEvent.pointerOut(card, { pointerType: "mouse", relatedTarget: document.body });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_CLOSE_DELAY_MS - 1);
@@ -431,22 +446,26 @@ test("a hover that ends before the delay, a touch pointer, or a held button neve
   const view = render(<Harness />);
   try {
     const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(100);
     });
+    // Leaving the anchor: user-event's unhover names no pointerType either.
     fireEvent.pointerOut(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(1000);
     });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
+    // A touch pointer: user-event's hover is a mouse, with no pointerType to make it a touch.
     fireEvent.pointerOver(first, { pointerType: "touch" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS + 100);
     });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
+    // A held button: user-event's hover carries no `buttons`, which a drag-sweep needs.
     fireEvent.pointerOver(first, { buttons: 1, pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS + 100);
@@ -474,11 +493,13 @@ test("a reference on the issue page opens no card on hover, its keyboard focus d
   );
   try {
     const inside = screen.getByRole("link", { name: "on the issue page" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(inside, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS + 100);
     });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    // Leaving it: user-event's unhover names no pointerType either.
     fireEvent.pointerOut(inside, { pointerType: "mouse" });
 
     act(() => {
@@ -491,6 +512,7 @@ test("a reference on the issue page opens no card on hover, its keyboard focus d
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
     const elsewhere = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer on a reference outside the issue page's frame.
     fireEvent.pointerOver(elsewhere, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
@@ -529,12 +551,14 @@ test("on the issue page, the caret in an editor's link opens its card, and leavi
     if (link === null) throw new Error("the editable body drew no link mark");
     const caretAt = (node: Node, offset: number) => {
       document.getSelection()?.collapse(node, offset);
+      // user-event has no form that moves the caret inside an editable root.
       fireEvent(document, new Event("selectionchange"));
     };
     act(() => {
       caretAt(link.firstChild as Node, 3);
     });
     expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
+    // Escape closes it, and the caret moving on inside the same link opens it no more.
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
     act(() => {
@@ -558,6 +582,7 @@ test("Escape closes the open card", async () => {
   const view = render(<Harness />);
   try {
     const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
@@ -580,6 +605,7 @@ test("an Escape that ends an IME composition, marked or sent with keyCode 229, l
   const view = render(<Harness />);
   try {
     const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
@@ -612,13 +638,16 @@ test("only one card is open at a time: hovering a second reference replaces the 
   try {
     const first = screen.getByRole("link", { name: "first" });
     const second = screen.getByRole("link", { name: "second" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
     });
     expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
 
+    // Leaving the first anchor: user-event's unhover names no pointerType either.
     fireEvent.pointerOut(first, { pointerType: "mouse" });
+    // Arriving at the second: user-event's hover names no pointerType either.
     fireEvent.pointerOver(second, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
@@ -647,6 +676,7 @@ test("keyboard focus opens the card at once, scrolling under it repositions rath
     expect(card).toHaveTextContent("CORE-1");
     expect(first).toHaveAttribute("aria-describedby", card.id);
 
+    // user-event has no scroll form.
     fireEvent.scroll(document);
     expect(screen.getByRole("tooltip")).toBe(card);
 
@@ -667,12 +697,14 @@ test("keyboard focus on another reference outruns the close the pointer armed", 
   try {
     const first = screen.getByRole("link", { name: "first" });
     const second = screen.getByRole("link", { name: "second" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
     });
     expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
 
+    // The hover bridge reads relatedTarget; user-event's pointer API cannot set it.
     fireEvent.pointerOut(first, { pointerType: "mouse", relatedTarget: document.body });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_CLOSE_DELAY_MS - 50);
@@ -696,12 +728,14 @@ test("keyboard focus on the anchor the pointer just left outruns its close", () 
   const view = render(<Harness />);
   try {
     const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
     });
     expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
 
+    // The hover bridge reads relatedTarget; user-event's pointer API cannot set it.
     fireEvent.pointerOut(first, { pointerType: "mouse", relatedTarget: document.body });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_CLOSE_DELAY_MS - 50);
@@ -723,21 +757,26 @@ test("two pointers leaving the zone within the delay leave one close timer", () 
   const view = render(<Harness />);
   try {
     const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
     });
     const card = screen.getByRole("tooltip");
 
+    // A second pointer, a pen: user-event's hover is a mouse and names no relatedTarget.
     fireEvent.pointerOver(card, { pointerType: "pen", relatedTarget: document.body });
+    // The pen leaving, by relatedTarget: user-event's pointer API cannot set it.
     fireEvent.pointerOut(card, { pointerType: "pen", relatedTarget: document.body });
     act(() => {
       jest.advanceTimersByTime(50);
     });
+    // The mouse leaving the anchor: relatedTarget again.
     fireEvent.pointerOut(first, { pointerType: "mouse", relatedTarget: document.body });
     act(() => {
       jest.advanceTimersByTime(50);
     });
+    // The mouse coming back: user-event names neither pointerType nor relatedTarget.
     fireEvent.pointerOver(first, { pointerType: "mouse", relatedTarget: document.body });
     act(() => {
       jest.advanceTimersByTime(1000);
@@ -761,8 +800,11 @@ test("a scroll that repositions a keyboard-opened card keeps the close the point
     expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-1");
 
     const card = screen.getByRole("tooltip");
+    // The pointer visiting the card: user-event's hover names no relatedTarget.
     fireEvent.pointerOver(card, { pointerType: "mouse", relatedTarget: document.body });
+    // And leaving it: relatedTarget again.
     fireEvent.pointerOut(card, { pointerType: "mouse", relatedTarget: document.body });
+    // user-event has no scroll form.
     fireEvent.scroll(document);
     expect(screen.getByRole("tooltip")).toBe(card);
     act(() => {
@@ -782,6 +824,7 @@ test("a click anywhere closes the card", async () => {
   const view = render(<Harness />);
   try {
     const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
@@ -802,12 +845,15 @@ test("scrolling under a hover-opened card closes it", () => {
   const view = render(<Harness />);
   try {
     const first = screen.getByRole("link", { name: "first" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(first, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
     });
     expect(screen.getByRole("tooltip")).toBeTruthy();
+    // the card. user-event has no wheel form.
     fireEvent.wheel(first);
+    // user-event has no scroll form.
     fireEvent.scroll(document);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   } finally {
@@ -826,12 +872,14 @@ test("anchors React did not render are triggers too, and a card closes when its 
   );
   try {
     const markdownAnchor = screen.getByRole("link", { name: "CORE-2" });
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(markdownAnchor, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
     });
     expect(screen.getByRole("tooltip")).toHaveTextContent("CORE-2");
     expect(markdownAnchor).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
+    // Leaving the anchor: user-event's unhover names no pointerType either.
     fireEvent.pointerOut(markdownAnchor, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(1000);
@@ -839,6 +887,7 @@ test("anchors React did not render are triggers too, and a card closes when its 
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
     const proofAnchor = screen.getByText("the proof mark");
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(proofAnchor, { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
@@ -902,6 +951,7 @@ test("an ask's card heads with its question formatted, not its source", async ()
     </Harness>
   );
   try {
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(screen.getByRole("link", { name: "the ask" }), { pointerType: "mouse" });
     act(() => {
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS);
@@ -951,6 +1001,7 @@ test("a document's card shows its owner, name, latest version and text from its 
     </Harness>
   );
   try {
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(screen.getByRole("link", { name: "the runbook" }), {
       pointerType: "mouse",
     });
@@ -1614,6 +1665,7 @@ test("a comment card names its agent by its current title and state, without a s
     </Harness>
   );
   try {
+    // A hover-intent pointer: user-event's hover names no pointerType, which this site needs.
     fireEvent.pointerOver(screen.getByRole("link", { name: "the comment" }), {
       pointerType: "mouse",
     });
@@ -1674,6 +1726,7 @@ test("a comment card of a deleted comment reads as deleted and gives no part of 
     </Harness>
   );
   try {
+    // The hover card opens on a pointer, and only a real pointer event starts its open delay.
     fireEvent.pointerOver(screen.getByRole("link", { name: "the comment" }), {
       pointerType: "mouse",
     });
