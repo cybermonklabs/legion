@@ -361,6 +361,8 @@ func TestEveryRouteButTheDrainRefusesAnIdleStaleClaim(t *testing.T) {
 			Generation:  c.Generation, Sequence: 1, Outcome: claim.TurnClean}),
 		"POST /legion/v1/claims/owed": refusedClaimRoute(OwedRequest{
 			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret}),
+		"POST /legion/v1/claims/task": refusedClaimRoute(ClaimTaskRequest{
+			ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret}),
 		"POST /legion/v1/claims/release-records": refusedClaimRoute(ReleaseRecordsRequest{
 			ClaimToken: worker.token, Secret: worker.secret, Since: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}),
 		"POST /legion/v1/claims/wait": refusedClaimRoute(WaitRequest{

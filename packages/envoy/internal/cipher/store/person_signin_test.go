@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// The people, box keys and machines these tests use. Every thumbprint is the 43 base64url
-// characters an RFC 7638 SHA-256 thumbprint is, which the table's own check holds them to.
 const (
 	signInPerson   = "ada@example.com"
 	signInOther    = "grace@example.com"
@@ -27,24 +25,17 @@ const (
 	signInOtherVM  = "example-pool@example-project.iam.gserviceaccount.com"
 )
 
-// signInIssuer is the identity provider every person token in these tests is Google's own.
 const signInIssuer = "https://accounts.google.com"
 
-// accountOf is the account person's own Google identity token names in these tests, unless a
-// test says otherwise.
 func accountOf(person string) store.IssuerSubject {
 	return store.IssuerSubject{Issuer: signInIssuer, Subject: "109" + person}
 }
 
-// record writes one sign-in through a transaction of its own, which is how the exchange writes
-// it: the broker's own transaction carries the token the sign-in is recorded beside. The trade is
-// person's own account's (accountOf).
 func record(t *testing.T, st *store.Store, person, thumbprint, machine string) error {
 	t.Helper()
 	return recordAs(t, st, person, thumbprint, machine, accountOf(person))
 }
 
-// recordAs is record as the account account.
 func recordAs(t *testing.T, st *store.Store, person, thumbprint, machine string, account store.IssuerSubject) error {
 	t.Helper()
 	ctx := context.Background()
@@ -64,9 +55,6 @@ func recordAs(t *testing.T, st *store.Store, person, thumbprint, machine string,
 	return nil
 }
 
-// TestAPersonsFirstTradeRecordsTheSignInAndEachLaterOneUsesIt: the first trade of a person and a
-// box key writes the row, and every later trade of that pair moves its last use and nothing
-// else, so a person holds one sign-in per box however often that box trades.
 func TestAPersonsFirstTradeRecordsTheSignInAndEachLaterOneUsesIt(t *testing.T) {
 	st := storetest.Open(t)
 	if err := record(t, st, signInPerson, signInBoxOne, signInMachine); err != nil {
@@ -91,9 +79,6 @@ func TestAPersonsFirstTradeRecordsTheSignInAndEachLaterOneUsesIt(t *testing.T) {
 	}
 }
 
-// TestAPersonSigningInOnASecondBoxGetsASignInOfItsOwn: a thumbprint that is simply new is a
-// second sign-in, not a refusal, so a person works on as many boxes as they sign in on; and one
-// person's sign-ins are never another's, even on the same machine.
 func TestAPersonSigningInOnASecondBoxGetsASignInOfItsOwn(t *testing.T) {
 	st := storetest.Open(t)
 	for _, c := range []struct{ person, thumbprint, machine string }{
@@ -122,10 +107,6 @@ func TestAPersonSigningInOnASecondBoxGetsASignInOfItsOwn(t *testing.T) {
 	}
 }
 
-// TestARevokedSignInIsRefusedForeverAndLeavesTheOthersWorking: the revoke refuses that one box
-// key from then on, whoever presents it and however often, while the person's other boxes go on
-// trading. A key revoked once is refused even when it is presented again, since the revoked row
-// keeps that pair's slot and the trade's own conflict lands on it.
 func TestARevokedSignInIsRefusedForeverAndLeavesTheOthersWorking(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -155,12 +136,6 @@ func TestARevokedSignInIsRefusedForeverAndLeavesTheOthersWorking(t *testing.T) {
 	}
 }
 
-// TestASignInsBoxKeyPresentedFromAnotherMachineIsRefused: a sign-in is the person, the key and
-// the machine together, and the launcher credential it holds is keyed by all three
-// (google.PersonSubject). A row that followed its key to a new machine would ask for a
-// subject no live credential has, and every trade of it from then on would collide on
-// launcher_credentials_live_key and be refused invalid_grant with nothing naming the cure. So
-// the machine is held, the row keeps the account it was made with, and the box signs in again.
 func TestASignInsBoxKeyPresentedFromAnotherMachineIsRefused(t *testing.T) {
 	st := storetest.Open(t)
 	if err := record(t, st, signInPerson, signInBoxOne, signInMachine); err != nil {
@@ -186,10 +161,6 @@ func TestASignInsBoxKeyPresentedFromAnotherMachineIsRefused(t *testing.T) {
 	}
 }
 
-// TestRevokingASignInEndsTheTokensMintedUnderIt: the revoke ends, in its own transaction, every
-// live access token of that person bound to that box key, and leaves every other token alone —
-// the same person's token on another box, and another person's on this one. Without it a token
-// already minted would go on writing for up to BROKER_ACCESS_TOKEN_SECONDS past the revoke.
 func TestRevokingASignInEndsTheTokensMintedUnderIt(t *testing.T) {
 	st := storetest.Open(t)
 	for _, c := range []struct{ person, thumbprint string }{
@@ -235,16 +206,6 @@ func TestRevokingASignInEndsTheTokensMintedUnderIt(t *testing.T) {
 	}
 }
 
-// A sign-in row from before migration 0047 records no account, and might be any account's. A trade
-// under its key with SignInTrade.EndUnrecorded, as where the broker asks Dispatch, never gives it
-// one: it ends the row, deleting it, ends every live token already traded on that person's key,
-// and inserts a row of its own recording the trade's account, all in its transaction, and says so
-// (the answer the caller ends the row's credential by). The person's
-// token on another box and another person's token on this key are left alone; a later trade of
-// the same account is the same sign-in, so it ends nothing and answers so.
-//
-// Control: adopt the row in place, as the previous head did (the row keeps its id and the
-// earlier token stays live).
 func TestATradeUnderARowRecordingNoAccountEndsItAndRecordsItsOwn(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -316,13 +277,6 @@ func TestATradeUnderARowRecordingNoAccountEndsItAndRecordsItsOwn(t *testing.T) {
 	}
 }
 
-// TestASignInRevokeCountsTheReadTokensItEnds: a person's read trade on a box mints a token
-// narrowed to reading, bound to a key made for its holder and naming the launcher credential the
-// sign-in holds, so it ends with that credential, which the revoke's caller ends in the same
-// transaction (enroll.Service.RevokePersonSignIn). So the revoke of a sign-in whose credential has
-// one access token and two narrowed read tokens answers tokens_ended 3. A narrowed token of the
-// person's sign-in on another box, and one of this credential that has already expired, are not
-// counted: the revoke ends neither.
 func TestASignInRevokeCountsTheReadTokensItEnds(t *testing.T) {
 	st := storetest.Open(t)
 	for _, box := range []string{signInBoxOne, signInBoxTwo} {
@@ -353,8 +307,6 @@ func TestASignInRevokeCountsTheReadTokensItEnds(t *testing.T) {
 	}
 }
 
-// TestRevokingASignInThatIsNotThePersonsIsAnUnknownId: a sign-in of anyone else, and an id
-// nothing has, answer alike, so nobody learns another person's sign-ins by trying ids.
 func TestRevokingASignInThatIsNotThePersonsIsAnUnknownId(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -372,13 +324,6 @@ func TestRevokingASignInThatIsNotThePersonsIsAnUnknownId(t *testing.T) {
 	}
 }
 
-// TestPersonSignInsRefusesAValueOutsideItsVocabulary: the migration's own checks close every
-// word this table holds, so a login in capitals, a thumbprint that is not an RFC 7638 one, and a
-// blank machine account are refused by Postgres and never reach a person's own list. A machine
-// account the caller spells in capitals is lowercased by the writer, Google writing a service
-// account's address in lower case. A login is not: every caller passes the one folded form
-// (fold.ASCII, through oidc.WorkspaceLogin or record.CanonicalLogin), and Postgres's lower() would
-// fold more than that form does (TestAKelvinLoginIsRefusedNotFoldedOntoAnother).
 func TestPersonSignInsRefusesAValueOutsideItsVocabulary(t *testing.T) {
 	st := storetest.Open(t)
 	if err := record(t, st, signInPerson, signInBoxOne, "Example-Fleet@example-project.iam.gserviceaccount.com"); err != nil {
@@ -402,9 +347,6 @@ func TestPersonSignInsRefusesAValueOutsideItsVocabulary(t *testing.T) {
 	}
 }
 
-// revokeSignIn revokes one sign-in through a transaction of its own, which is how
-// enroll.Service.RevokePersonSignIn calls it: the credential that sign-in held is ended in that
-// same transaction, which is the enrollment service's half and not this one's.
 func revokeSignIn(t *testing.T, st *store.Store, id, person string) (string, int, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -423,8 +365,6 @@ func revokeSignIn(t *testing.T, st *store.Store, id, person string) (string, int
 	return thumbprint, ended, nil
 }
 
-// onlySignIn is the one live sign-in person holds, failing the test when they hold any other
-// number of them.
 func onlySignIn(t *testing.T, st *store.Store, person string) store.PersonSignIn {
 	t.Helper()
 	live, err := st.PersonSignIns(context.Background(), person)
@@ -437,7 +377,6 @@ func onlySignIn(t *testing.T, st *store.Store, person string) store.PersonSignIn
 	return live[0]
 }
 
-// signInFor is person's live sign-in on the box key thumbprint names.
 func signInFor(t *testing.T, st *store.Store, person, thumbprint string) store.PersonSignIn {
 	t.Helper()
 	live, err := st.PersonSignIns(context.Background(), person)
@@ -453,9 +392,6 @@ func signInFor(t *testing.T, st *store.Store, person, thumbprint string) store.P
 	return store.PersonSignIn{}
 }
 
-// storeAccessToken writes one live oauth_access_tokens row shaped as the exchange's own: the
-// stored request's session carries the person among its extra claims and the thumbprint of the
-// key the token is DPoP-bound to, which together are what the revoke selects on.
 func storeAccessToken(t *testing.T, st *store.Store, signature, person, thumbprint string) {
 	t.Helper()
 	request, err := json.Marshal(map[string]any{
@@ -475,7 +411,6 @@ func storeAccessToken(t *testing.T, st *store.Store, signature, person, thumbpri
 	}
 }
 
-// tokenActive reports whether the access token signature names is still live.
 func tokenActive(t *testing.T, st *store.Store, signature string) bool {
 	t.Helper()
 	var active bool
@@ -489,8 +424,6 @@ func tokenActive(t *testing.T, st *store.Store, signature string) bool {
 	return active
 }
 
-// storeCredential writes one live launcher_credentials row bound to the key thumbprint names, as
-// a sign-in's trade mints one on its box key, and answers its id.
 func storeCredential(t *testing.T, st *store.Store, thumbprint string) string {
 	t.Helper()
 	var id string
@@ -502,9 +435,6 @@ func storeCredential(t *testing.T, st *store.Store, thumbprint string) string {
 	return id
 }
 
-// storeNarrowedToken writes one active oauth_narrowed_access_tokens row shaped as a person's read
-// trade writes one: bound to a holder's key (signInBoxThree) rather than the box key, naming the
-// launcher credential credential, and expiring expires (a Postgres interval) from now.
 func storeNarrowedToken(t *testing.T, st *store.Store, signature, person, credential, expires string) {
 	t.Helper()
 	request, err := json.Marshal(map[string]any{
@@ -524,11 +454,6 @@ func storeNarrowedToken(t *testing.T, st *store.Store, signature, person, creden
 	}
 }
 
-// TestMigrationTwentyFiveHoldsOneSignInPerPersonAndBoxKey: the unique index is what makes a
-// person's second trade of a box key move the row it already has rather than add another, and a
-// revoked row is inside it, so the pair's slot is kept for good and a trade of a revoked key
-// has the index's own conflict to land on rather than a read that a concurrent revoke can slip
-// past.
 func TestMigrationTwentyFiveHoldsOneSignInPerPersonAndBoxKey(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
@@ -561,11 +486,6 @@ func TestMigrationTwentyFiveHoldsOneSignInPerPersonAndBoxKey(t *testing.T) {
 	}
 }
 
-// TestATradeRacingTheRevokeThatCommitsFirstIsRefused: the revoke holds its transaction open
-// while the trade's statement waits on the row it locked, so the trade's snapshot is older than
-// the revoke. A statement that read the revoked rows first would find none, insert, and leave a
-// second live row for one person and box key behind the revoke's back — the whole reason the
-// index is not partial and the conflict decides.
 func TestATradeRacingTheRevokeThatCommitsFirstIsRefused(t *testing.T) {
 	st := storetest.Open(t, "pool_max_conns=6")
 	ctx := context.Background()
@@ -637,7 +557,7 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 		fixture []string
 		setup   []string
 		write   string
-		approve bool // before and after a refused write
+		approve bool
 	}{
 		{name: "insert approved sign-in", write: `insert into person_signins (person, thumbprint, machine_account, approve)
 			values ('person@example.com', repeat('B', 43), 'machine@example.com', true)`},

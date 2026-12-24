@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -120,6 +121,12 @@ func (r *staleBackgroundLive) ownerTopic(w *staleWorker) string {
 		r.t.Fatal(err)
 	}
 	return notify.RoleTopicPrefix + string(architect)
+}
+
+func (l *noticeListener) acceptedSince(sent int) []listenerPublish {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.accepted[sent:])
 }
 
 // followTellings reads the publishes the listener took since its last read and keeps each

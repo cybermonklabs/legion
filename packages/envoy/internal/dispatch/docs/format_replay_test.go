@@ -21,12 +21,6 @@ import (
 
 type browserOrigin struct{ _ byte }
 
-// Each copy of a room replays the room's own commits to the room's markdown: the fold of its
-// stored history and the room that loads that history again. A copy applies
-// each of those commits with format cleanup off (newDocumentCopy), so it makes no cleanup commit of
-// its own. A browser now cleans the markers its local delete leaves before it sends the update, as
-// Yjs does (#350), so the room receives no formatting cleanup to make after these browser updates.
-// The room's stored history therefore contains only the commits its browser and its own Apply made.
 func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -140,12 +134,6 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 	}
 }
 
-// A room loads its stored history as it was stored. A whole-state load runs ygo's full cleanup,
-// which removes only repeated markers at a text's start, and such markers reach a history when two
-// peers that do not clean up format the same text at once (as rooms did before ygo cleaned up
-// after a remote apply). With the cleanup on, the load deleted one of them in a commit the store
-// never sees, so the room held a state its history and every copy of it lack; the markdown is the
-// same either way, so only the state shows it.
 func TestARoomLoadsItsStoredHistoryAsItWasStored(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -206,15 +194,6 @@ func TestARoomLoadsItsStoredHistoryAsItWasStored(t *testing.T) {
 	}
 }
 
-// The shapes a room's own commits leave are not only the crafted ones. A browser marks and
-// unmarks runs that overlap each other; the service writes in the room between its updates
-// (writeInRoom), marking, unmarking and deleting whole marked runs; an agent rewrites a paragraph
-// through the document API; and the browser types. The room's own writes have the last word, as
-// a repair or a sweep does: ygo runs no cleanup after a local transaction of the room's, so the
-// markers they leave are the room's, and the fold of the stored updates a cold read renders must
-// hold them. With crdt.WithFormatCleanup(false) taken out of newDocumentCopy the fold deletes
-// markers of those gaps, and the cold read renders a marked run where the room rendered a plain
-// one.
 func TestAColdReadReplaysAChurnOfFormattingToTheRoomsMarkdown(t *testing.T) {
 	t.Parallel()
 	for _, seed := range []uint64{1, 2, 3} {
@@ -440,12 +419,6 @@ func roomMarkdown(t *testing.T, service *Service, artifactID string) string {
 	return markdown
 }
 
-// A compaction folds a document's stored rows into one row that holds the room's own state: with
-// formatted text the room wrote itself (a local commit, which runs no cleanup) and a browser wrote
-// (a remote apply, after which the room cleans up and stores the cleanup), the folded row decodes
-// to the room's markdown and the room's clocks. A fold that cleaned up after each row it applied
-// would store formatting the room never had, *xy* for the room's *x*y, under a client the room
-// never saw, for every later load to read.
 func TestACompactionStoresTheRoomsFormattedStateAsTheRoomHoldsIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

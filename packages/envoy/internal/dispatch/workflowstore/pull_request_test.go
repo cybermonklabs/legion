@@ -11,20 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The pull request of a run: the repository, owner/name, and the number of the pull request the
-// run worked on, which the daemon writes onto the run's record with the run's own writes, so a
-// reader can tell which of an issue's pull requests a run accepted.
-
-// pullRequestOf is identity with the pull request repo#number.
 func pullRequestOf(identity StepWrite, repo string, number int) StepWrite {
 	identity.PullRequest = &StepPullRequest{Repo: repo, Number: number}
 	return identity
 }
 
-// A run's record takes its pull request once: the start names acme/widgets#12, the end, which
-// names none, keeps it, and a later write naming #13 or another repository changes nothing and
-// appends nothing. A second run of the same step names #13 and keeps its own, and a third, written
-// without one, holds none: the read lists each run with its own.
 func TestAStepRecordTakesItsPullRequestOnce(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	first, second, none := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -78,10 +69,6 @@ func TestAStepRecordTakesItsPullRequestOnce(t *testing.T) {
 	}
 }
 
-// A pull request is stated whole, a repository of the owner/name form GitHub allows with a number
-// of 1 or more: a repository without its number, a number without its repository, a number below
-// 1, and a repository that is no owner/name each are refused, naming the field, and write nothing.
-// The same write with both in their forms lands, which is the control.
 func TestAPullRequestWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	put(t, pool, startOf(implementer(uuid.NewString()), minute(0)), minute(0))

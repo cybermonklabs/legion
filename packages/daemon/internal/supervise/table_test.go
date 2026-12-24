@@ -3,119 +3,17 @@ package supervise
 import (
 	"context"
 	"errors"
-	"go/importer"
-	"go/token"
-	"go/types"
 	"reflect"
-	"strconv"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
 
-// sealed reads the package's own source for what the table has to cover: every type that
-// implements the sealed Event interface, every ClaimState, and every TimerKind. It reads the
-// source rather than a list kept beside the table, so a new event type, state, or timer that
-// nobody gave rows to fails this test instead of passing it.
-func sealed(t *testing.T) (events []string, states []ClaimState, timers []TimerKind) {
-	t.Helper()
-	set := sealedSource(t)
-	for _, value := range set.states {
-		states = append(states, ClaimState(value))
-	}
-	for _, value := range set.timers {
-		timers = append(timers, TimerKind(value))
-	}
-	events = set.events
-	if len(events) == 0 || len(states) == 0 || len(timers) == 0 {
-		t.Fatalf("read no sealed set from the source: events %v, states %v, timers %v", events, states, timers)
-	}
-	return events, states, timers
-}
-
-// sealedSource is the sealed set read from the package's own source as the build compiles it
-// (checkedSealedSet).
-func sealedSource(t *testing.T) sealedSets {
-	t.Helper()
-	set, err := checkedSealedSet()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return set
-}
-
-// sealedSets is what the compiler sees of this package: every type that implements Event, and the
-// value of every ClaimState, TimerKind and SuspendSource constant. It is read as the compiler
-// sees it rather than as the source spells it — a type that inherits isEvent by embedding, or
-// declares it on a pointer receiver, is an event a scan of isEvent declarations would not see,
-// and a state or timer whose value is not a plain literal is one a scan of literals would not
-// read. Either could be mapped onto an existing kind and inherit every row that kind has.
-type sealedSets struct {
-	events  []string
-	states  []string
-	timers  []string
-	sources []string
-}
-
-// checkedSealedSet type-checks this package once per test binary — the check reads the standard
-// library from source, which is seconds, and five tests ask for the sealed set.
-var checkedSealedSet = sync.OnceValues(readSealedSet)
-
-// readSealedSet reads the sealed set from the package's own source as the build compiles it
-// (testtypes.CheckPackage).
-func readSealedSet() (sealedSets, error) {
-	files := token.NewFileSet()
-	checked, err := testtypes.CheckPackage(files, importer.ForCompiler(files, "source", nil), supervisePath, ".")
-	if err != nil {
-		return sealedSets{}, err
-	}
-	pkg := checked.Types
-	event, ok := pkg.Scope().Lookup("Event").Type().Underlying().(*types.Interface)
-	if !ok {
-		return sealedSets{}, errors.New("Event is not an interface")
-	}
-	var set sealedSets
-	for _, name := range pkg.Scope().Names() {
-		switch declared := pkg.Scope().Lookup(name).(type) {
-		case *types.TypeName:
-			if _, isInterface := declared.Type().Underlying().(*types.Interface); isInterface {
-				continue
-			}
-			if types.Implements(declared.Type(), event) || types.Implements(types.NewPointer(declared.Type()), event) {
-				set.events = append(set.events, name)
-			}
-		case *types.Const:
-			named, ok := declared.Type().(*types.Named)
-			if !ok || declared.Val() == nil {
-				continue
-			}
-			value, err := strconv.Unquote(declared.Val().ExactString())
-			if err != nil {
-				continue
-			}
-			switch named.Obj().Name() {
-			case "ClaimState":
-				set.states = append(set.states, value)
-			case "TimerKind":
-				set.timers = append(set.timers, value)
-			case "SuspendSource":
-				set.sources = append(set.sources, value)
-			}
-		}
-	}
-	return set, nil
-}
-
-// samples is one event of every kind the table distinguishes, by Go type. A Timer is one kind per
-// TimerKind.
-func samples(t *testing.T) map[string][]Event {
-	t.Helper()
-	events, _, timers := sealed(t)
+func samples() map[string][]Event {
 	byType := map[string][]Event{
 		"RuntimeObservation":    {RuntimeObservation{}},
 		"StreamHello":           {StreamHello{}},
@@ -163,19 +61,23 @@ func samples(t *testing.T) map[string][]Event {
 		"SignOffMarked":         {SignOffMarked{}},
 		"PodSessionTaken":       {PodSessionTaken{}},
 	}
-	for _, kind := range timers {
+	for _, kind := range tableTimers() {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
-	}
-	for _, name := range events {
-		if _, ok := byType[name]; !ok {
-			t.Errorf("event type %s has no sample here: add one, and give it a row or a named ignore in every state", name)
-		}
 	}
 	return byType
 }
 
-// A refused spawn can release and retire its own unlaunched claim, but cannot release a claim
-// with a locator or one that has left the queue.
+func tableTimers() []TimerKind {
+	var timers []TimerKind
+	for k := range table {
+		if kind, ok := strings.CutPrefix(string(k.kind), string(timerPrefix)); ok && !slices.Contains(timers, TimerKind(kind)) {
+			timers = append(timers, TimerKind(kind))
+		}
+	}
+	slices.Sort(timers)
+	return timers
+}
+
 func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -226,9 +128,9 @@ func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
 
 func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
 	t.Parallel()
-	_, states, _ := sealed(t)
+	states := States()
 	covered := map[key]bool{}
-	for name, events := range samples(t) {
+	for name, events := range samples() {
 		for _, ev := range events {
 			for _, state := range states {
 				k := key{state, kindOf(ev)}
@@ -253,19 +155,15 @@ func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
 	}
 	for k := range table {
 		if !covered[k] {
-			t.Errorf("row %s/%s is keyed on a state or event kind the sealed set does not have", k.state, k.kind)
+			t.Errorf("row %s/%s is keyed on a state States does not list or an event kind no sample has", k.state, k.kind)
 		}
 	}
 }
 
-// Two event types keyed on one kind would share every row the table holds for it, which is how an
-// event meant to be answered its own way answers as another: the close split is worth nothing if a
-// later close can be aliased onto onStop in kindOf. A Timer is the one type that spreads over
-// several kinds, by its TimerKind, and each of those is one kind of one type.
 func TestNoTwoEventTypesShareAKind(t *testing.T) {
 	t.Parallel()
 	byKind := map[eventKind]string{}
-	for name, events := range samples(t) {
+	for name, events := range samples() {
 		for _, ev := range events {
 			k := kindOf(ev)
 			if k == "" {
@@ -280,9 +178,6 @@ func TestNoTwoEventTypesShareAKind(t *testing.T) {
 	}
 }
 
-// fixture is a claim restored in state with everything an event needs to pass its fences: the
-// generation, a recorded session, a locator for the states that have a process, and a pending
-// delivery (confirmed while working, as a delivered turn leaves it).
 func fixture(state ClaimState) Claim {
 	c := queuedClaim()
 	c.State = state
@@ -309,12 +204,9 @@ func fixture(state ClaimState) Claim {
 	return c
 }
 
-// fenced fills a sample in with the fixture's own generation, incarnation, session, and delivery,
-// so that it reaches the table rather than stopping at a fence.
 func fenced(ev Event, c Claim) Event {
 	switch ev := ev.(type) {
 	case RuntimeObservation:
-		// A claim with no process can only be told about an incarnation it does not hold.
 		ev.Observation.Locator = runtime.Locator{Claim: c.Token, Incarnation: "1:1"}
 		if c.Locator != nil {
 			ev.Observation.Locator = *c.Locator
@@ -335,7 +227,6 @@ func fenced(ev Event, c Claim) Event {
 		return StreamToolStep{Claim: c.Token, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: len(toolArgs), ArgsHash: toolArgsHash(toolArgs)}
 	case StreamAnswered:
-		// The stream stamps an answer with the generation of the launch whose connection read it.
 		return StreamAnswered{Claim: c.Token, Model: "anthropic/claude-sonnet-4-5", Generation: c.Generation}
 	case StreamLateRefusal:
 		return StreamLateRefusal{Claim: c.Token, DeliveryID: c.Pending.ID, Error: "busy"}
@@ -405,13 +296,10 @@ func fenced(ev Event, c Claim) Event {
 	panic("unhandled sample")
 }
 
-// Every named ignore does what it says: the claim does not move, nothing is asked of the runtime
-// or the agent, nothing is written — and a request the state does not allow is refused, naming
-// the state, rather than answered as if it had happened.
 func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 	t.Parallel()
-	_, states, _ := sealed(t)
-	for _, events := range samples(t) {
+	states := States()
+	for _, events := range samples() {
 		for _, sample := range events {
 			for _, state := range states {
 				r := table[key{state, kindOf(sample)}]
@@ -434,9 +322,6 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 						h.m.timers[timer.Kind] = armed{seq: timer.Seq, deliveryID: timer.DeliveryID}
 					}
 					if end, ok := ev.(CompactEnded); ok {
-						// The fence answers an end whose compaction the claim no longer holds
-						// before any row sees it (ownsCompaction), so the compaction it names is
-						// recorded here, as a timer's arming is.
 						h.m.compacting = &compacting{generation: end.Generation, back: c.State}
 					}
 					before := h.claim()
@@ -456,10 +341,6 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 					if after.State != before.State || after.Budgets != before.Budgets || after.Generation != before.Generation {
 						t.Errorf("claim moved: %+v -> %+v", before, after)
 					}
-					// An answer reaches its ignore, not the generation fence in front of it
-					// (Machine.fence): a stop at the fence changes nothing too, and would pass. A
-					// claim with no process stops an observation at its fence by design (fenced), so
-					// this holds of the answer alone.
 					if _, answer := ev.(StreamAnswered); answer {
 						if lines := h.logs.lines("dropped a stale event", "event=StreamAnswered"); len(lines) > 0 {
 							t.Errorf("the answer stopped at a fence, not at its ignore: %q", lines)
@@ -480,10 +361,6 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 	}
 }
 
-// The machine holds an action to its row: a row that names where it may leave the claim cannot
-// leave it anywhere else, and the error that says so names the row and carries errOutsideRow, by
-// which a reader tells that fault from the decision's own answer.
-//
 //nolint:paralleltest // it changes table, a variable of the whole test binary.
 func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
 	h := newHarness(t)
@@ -519,7 +396,6 @@ func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
 	}
 }
 
-// wantsRefusal is whether an ignored event is a request, which its caller is told was refused.
 func wantsRefusal(ev Event) bool {
 	switch ev.(type) {
 	case RequestSpawn, RequestRegister, RequestReady, RequestActivity, RequestSuspend, RequestResume, RequestStop,

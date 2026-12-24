@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // leaveJudged is one claim whose issue's leave a test of LeaveKeeps judges, in the state a rig of
@@ -31,30 +30,27 @@ type leaveJudged struct {
 }
 
 // A move of an issue to backlog or icebox, a person's or the controller's, keeps a claim exactly
-// where LeaveKeeps says it does. Each row builds one kind of claim the way the workflow leaves it,
-// asks LeaveKeeps, and then applies each move as dispatchIssue takes it and reads whether the move
-// queued a suspend of the claim: a kept claim gets none and every other claim gets one. So a
-// change of what a move spares that LeaveKeeps does not share fails the row of that kind.
+// where LeaveKeeps says it does. Each row builds one kind of claim, asks LeaveKeeps, and then
+// applies each move as dispatchIssue takes it and reads whether the move queued a suspend of the
+// claim: a kept claim gets none and every other claim gets one. So a change of what a move spares
+// that LeaveKeeps does not share fails the row of that kind.
 //
 // Kept: an open retro's agent, after a close and beside the merge; every claim of a lingering
 // root, which leaves no second time; the checking worker of a root in verifying, whose first leave
 // spares the worker of each open check of a member that does not run again; every role of a tree
 // the operator runs; a done child's checking worker while its check is open, since a park of a
-// merged child keeps a check that still runs; and a done child's checking worker whose check waits
-// for its base to merge, since its issue closed with no proof that its work merged, so every move
-// but a person's backlog keeps it closed, and that backlog confirms that the work never merged.
+// merged child keeps a check that still runs; and a claim of a child a person closed before any
+// merge, since its issue closed with no proof that its work merged, so every move but a person's
+// backlog keeps it closed, and that backlog confirms that the work never merged.
 // Not kept: a phase worker, a child's or a root's architect, a done child's checking worker once
 // the project's production check is off, and the worker of an earlier run's check that the move
 // closes.
 func TestLeaveKeepsWhatAMoveToBacklogOrIceboxSpares(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		build func(t *testing.T) leaveJudged
-		kept  bool
-		// personsBacklogStops marks a kept claim of an issue closed with no proof in its record that
-		// its work merged, which a person's backlog takes out of the workflow, confirming that the
-		// work never merged, and so stops.
+		name                string
+		build               func(t *testing.T) leaveJudged
+		kept                bool
 		personsBacklogStops bool
 	}{
 		{name: "an open retro's agent after a close", build: retroAgentAfterClose, kept: true},
@@ -65,7 +61,7 @@ func TestLeaveKeepsWhatAMoveToBacklogOrIceboxSpares(t *testing.T) {
 		{name: "the checking worker of a root in verifying before its leave", build: verifyingRootsCheckWorker, kept: true},
 		{name: "a role of a tree the operator runs", build: operatorTreesArchitect, kept: true},
 		{name: "a done child's checking worker whose check is open", build: doneChildsOpenCheckWorker, kept: true},
-		{name: "a done child's checking worker whose check waits for its base", build: doneChildsWaitingCheckWorker, kept: true, personsBacklogStops: true},
+		{name: "a claim of a done child closed before any merge", build: doneUnmergedChildsTester, kept: true, personsBacklogStops: true},
 		{name: "a child's phase worker", build: childsPhaseWorker, kept: false},
 		{name: "a root's phase worker", build: rootsPhaseWorker, kept: false},
 		{name: "a child's architect", build: childsArchitect, kept: false},
@@ -415,6 +411,22 @@ func earlierCheckWorkerBesideALinkedMerge(t *testing.T) leaveJudged {
 	return leaveJudged{pool: r.pool, engine: r.engine, project: "legion", issue: child, token: tester}
 }
 
+func doneUnmergedChildsTester(t *testing.T) leaveJudged {
+	t.Helper()
+	r := newRetroRig(t)
+	r.root(t, phase.Implementing)
+	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
+	r.runTo(t, "LEGION-209", phase.Implementing)
+	r.person(t, "LEGION-209", "done")
+	issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
+	observedDone(t, r.pool, r.engine, "LEGION-209", r.seq)
+	if class := mergeHistoryClass(t, r.pool, "LEGION-209"); class == record.MergeHistoryAnswered {
+		t.Fatalf("premise: the merge history of a child closed before any merge = %s, want it unanswered", class)
+	}
+	tester := legionRoleClaim(t, r.pool, "LEGION-209", claim.RoleTester, 3)
+	return leaveJudged{pool: r.pool, engine: r.engine, project: "legion", issue: "LEGION-209", token: tester}
+}
+
 // childsPhaseWorker is the implementer of the child, whose run stands in implementing.
 func childsPhaseWorker(t *testing.T) leaveJudged {
 	t.Helper()
@@ -455,45 +467,4 @@ func rootsArchitect(t *testing.T) leaveJudged {
 	r.runTo(t, "LEGION-208", phase.Implementing)
 	architect := legionRoleClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1)
 	return leaveJudged{pool: r.pool, engine: r.engine, project: "legion", issue: "LEGION-208", token: architect}
-}
-
-// doneChildsWaitingCheckWorker is the tester of the child ACME-1, whose pull request merged into its
-// root's branch legion/ACME-0 (mergedIntoTheRootsBranch) and which its architect then closed: the
-// close records the wait of its production check for that branch's own merge, opens no check, and
-// spares the tester, the claim the check will run on. Its record holds no proof that its work
-// merged, since a merge into another issue's branch is no merge of the issue.
-func doneChildsWaitingCheckWorker(t *testing.T) leaveJudged {
-	t.Helper()
-	const root, child = "ACME-0", "ACME-1"
-	pool, _ := mergedIntoTheRootsBranch(t)
-	// The merge into another issue's branch records the same with or without a production check; the
-	// role decides what the close does.
-	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
-		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil, testCore)
-	mark := lastOutboxID(t, pool)
-	if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "stacked", "child-done", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.closed", Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root}, engine, admissionStub{}); err != nil || result.Refusal != nil {
-		t.Fatalf("the architect's done on %s = %+v, %v; want it taken", child, result.Refusal, err)
-	}
-	issueStandsIn(t, pool, child, phase.Done)
-	observedDone(t, pool, engine, child, 2)
-	if class := mergeHistoryClass(t, pool, child); class != record.MergeHistoryPartial {
-		t.Fatalf("premise: the merge history of %s = %s, want %s", child, class, record.MergeHistoryPartial)
-	}
-	assertStackedWait(t, pool, child, "legion/ACME-0", time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC))
-	if check := productionCheck(t, pool, child); check != nil {
-		t.Fatalf("premise: %s's check after its close = %+v, want none until its base merges", child, check)
-	}
-	tester := stackedClaim(t, child, claim.RoleTester)
-	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'acme', $2, $3, 'tester', 1, 'ses-tester-ACME-1', '', 'working', 0, 0, 0, 0)`, string(tester), root, child); err != nil {
-		t.Fatalf("seed the tester of %s: %v", child, err)
-	}
-	for _, op := range []record.SuperviseOp{"issue_close", "suspend"} {
-		if reachedSince(t, pool, "acme", child, mark, op, tester) {
-			t.Fatalf("premise: the close of %s queued a %s of its tester %s, want the tester spared for the check that waits", child, op, tester)
-		}
-	}
-	return leaveJudged{pool: pool, engine: engine, project: "acme", issue: child, token: tester}
 }

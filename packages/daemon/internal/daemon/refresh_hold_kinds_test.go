@@ -25,18 +25,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// heldMerged records pull request #43 of issue merged, into the root's branch where intoRootsBranch
-// (a stacked merge, which proves no merge of issue) and into main otherwise.
-func (r *heldRig) heldMerged(issue string, intoRootsBranch bool) {
+// heldMerged records pull request #43 of issue merged into main.
+func (r *heldRig) heldMerged(issue string) {
 	r.t.Helper()
-	base := "main"
-	if intoRootsBranch {
-		base = claim.IssueBranch(tellerRoot)
-	}
 	r.inTx(func(tx pgx.Tx) error {
 		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{Issue: issue, Repo: "acme/widgets", Number: 43,
-			Branch: claim.IssueBranch(issue), Base: base, HeadSHA: "head-43", MergeSHA: "merge-43", MergedAt: tellerStart.Add(-3 * time.Hour),
-			MergedIntoIssueBase: intoRootsBranch, State: record.PullRequestMerged, Failing: []string{}})
+			Branch: claim.IssueBranch(issue), Base: "main", HeadSHA: "head-43", MergeSHA: "merge-43", MergedAt: tellerStart.Add(-3 * time.Hour),
+			State: record.PullRequestMerged, Failing: []string{}})
 	})
 }
 
@@ -83,11 +78,10 @@ func (r *heldRig) leaveKeeps(engine *workflow.Engine, token claim.Token) bool {
 // child whose own architect does not hold its role and a child's architect are offered every act; a
 // root's architect every act but the stop; a role its issue's leave keeps — an open retro's
 // agent after a close and beside the merge, a lingering root's checking worker, the checking worker
-// of a root in verifying before its leave, a done child's checking worker whose check is open and
-// one whose check waits for its base (an issue closed with no proof that its work merged) — every
-// act but the move to backlog or icebox, and a role of a tree the operator runs, which is its root's
-// architect here, neither the stop nor that move. A done child's checking worker under a project
-// whose production check is off is stopped by that move, and its telling names it. Each row
+// of a root in verifying before its leave and a done child's checking worker whose check is open —
+// every act but the move to backlog or icebox, and a role of a tree the operator runs, which is
+// its root's architect here, neither the stop nor that move. A done child's checking worker under a
+// project whose production check is off is stopped by that move, and its telling names it. Each row
 // first holds its premise: what the workflow answers of the move, which is the workflow's own test
 // to hold for each kind (TestLeaveKeepsWhatAMoveToBacklogOrIceboxSpares). The same role's next
 // launch, held past the limit in a daemon with no workflow, is told to the operator in the daemon's
@@ -132,7 +126,7 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 			agent := tellerClaim(r.t, tellerChild, claim.RoleImplementer)
 			r.seedRoot(tellerIssue(tellerRoot, "", phase.Implementing, "in_progress"))
 			r.seedIssue(tellerIssue(tellerChild, tellerRoot, phase.Done, record.DoneStatus), agent)
-			r.heldMerged(tellerChild, false)
+			r.heldMerged(tellerChild)
 			r.heldRetroOpen(tellerChild, false, agent.Token)
 			return agent, r.engine
 		}},
@@ -149,14 +143,14 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 			until := tellerStart.Add(time.Hour)
 			root.LingerUntil = &until
 			r.seedRoot(root, tester)
-			r.heldMerged(tellerRoot, false)
+			r.heldMerged(tellerRoot)
 			r.heldCheckOpen(tellerRoot)
 			return tester, r.engine
 		}},
 		{name: "the checking worker of a root in verifying before its leave", kept: true, actions: kept, build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
 			tester := tellerClaim(r.t, tellerRoot, claim.RoleTester)
 			r.seedRoot(tellerIssue(tellerRoot, "", phase.Verifying, "in_progress"), tester)
-			r.heldMerged(tellerRoot, false)
+			r.heldMerged(tellerRoot)
 			r.heldCheckOpen(tellerRoot)
 			return tester, r.engine
 		}},
@@ -176,13 +170,10 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 			return architect, r.engine
 		}},
 		{name: "a done child's checking worker whose check is open", kept: true, actions: kept, build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
-			return r.doneChildsCheckWorker(false, true), r.engine
-		}},
-		{name: "a done child's checking worker whose check waits for its base", kept: true, actions: kept, build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
-			return r.doneChildsCheckWorker(true, false), r.engine
+			return r.doneChildsCheckWorker(), r.engine
 		}},
 		{name: "a done child's checking worker once the production check is off", actions: every, build: func(r *heldRig) (supervise.Claim, *workflow.Engine) {
-			return r.doneChildsCheckWorker(false, true), r.engineChecking("")
+			return r.doneChildsCheckWorker(), r.engineChecking("")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -231,17 +222,14 @@ func TestAHeldRefreshTellsEachKindOfRoleTheActsThatEndItsHold(t *testing.T) {
 }
 
 // doneChildsCheckWorker seeds tellerChild closed under the root in implementing, its pull request
-// #43 merged (into the root's branch where stacked, which proves no merge of the child), its check
-// open on its tester where open, and answers that tester's claim.
-func (r *heldRig) doneChildsCheckWorker(stacked, open bool) supervise.Claim {
+// #43 merged, its check open on its tester, and answers that tester's claim.
+func (r *heldRig) doneChildsCheckWorker() supervise.Claim {
 	r.t.Helper()
 	tester := tellerClaim(r.t, tellerChild, claim.RoleTester)
 	r.seedRoot(tellerIssue(tellerRoot, "", phase.Implementing, "in_progress"))
 	r.seedIssue(tellerIssue(tellerChild, tellerRoot, phase.Done, record.DoneStatus), tester)
-	r.heldMerged(tellerChild, stacked)
-	if open {
-		r.heldCheckOpen(tellerChild)
-	}
+	r.heldMerged(tellerChild)
+	r.heldCheckOpen(tellerChild)
 	return tester
 }
 
