@@ -13,6 +13,21 @@ func TestCaseCapParallel(t *testing.T) {
 	for range 2 {
 		t.Run("parallel child", func(t *testing.T) { t.Parallel() })
 	}
+	active, launched, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		t.Run("a", func(t *testing.T) {
+			close(active)
+			<-launched
+		})
+	}()
+	select {
+	case <-active:
+	case <-done:
+	}
+	t.Run("a/b", func(t *testing.T) { t.Parallel() })
+	close(launched)
+	<-done
 }
 
 func TestCaseCapSkip(t *testing.T) { t.Skip("a finished, skipped case still has a duration") }
