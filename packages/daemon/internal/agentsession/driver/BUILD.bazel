@@ -59,6 +59,15 @@ CRASH_TESTS = [
     "TestTheMarkGapChargesAHealthySessionOnce",
 ]
 
+# A test that waits out four leases (each of two builds faults its poisoned session three times,
+# one lease apart): about 8 s from its own start, which a parallel test cannot count on in
+# driver_test, where it resumes only after the package's sequential tests have spent their part of
+# the 25 s that testwait leaves of the 60 s deadline.
+# keep
+LEASE_RETRY_TESTS = [
+    "TestNewBuildRetriesQuarantineWithoutOperator",
+]
+
 go_test(
     name = "driver_test",
     size = "small",  # keep
@@ -81,7 +90,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(EXECUTOR_TESTS + CRASH_TESTS),
+        anchored(EXECUTOR_TESTS + CRASH_TESTS + LEASE_RETRY_TESTS),
     ],  # keep
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
@@ -159,6 +168,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored(CRASH_TESTS),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# Its own binary, so its waits start with the whole budget the deadline leaves (LEASE_RETRY_TESTS).
+# keep
+go_test_part(
+    name = "driver_lease_retry_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored(LEASE_RETRY_TESTS),
     ],
     deadline = 60,
     shared = True,
