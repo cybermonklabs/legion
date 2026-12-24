@@ -51,18 +51,18 @@ private theorem idleMetadataEdit (f : TimedFleet.State) (issue : Nat) (before af
       by simpa [Issue.active, operational] using active⟩
   have forwardParent (key : ParentDutyKey) (parent : key.current (NativeDrain.world f)) :
       key.current (NativeDrain.world t) := by
-    obtain ⟨linked, p, c, pStored, cStored, pKey, cKey, pLive, slots⟩ := parent
+    obtain ⟨linked, p, c, pStored, cStored, pKey, cKey, pLive, slots, generation⟩ := parent
     obtain ⟨p', pNew, pRow⟩ := forward _ p pStored
     obtain ⟨c', cNew, cRow⟩ := forward _ c cStored
     exact ⟨linked, p', c', pNew, cNew, by simpa [Issue.key, pRow] using pKey,
-      by simpa [Issue.key, cRow] using cKey, by simpa [Issue.active, pRow] using pLive, slots⟩
+      by simpa [Issue.key, cRow] using cKey, by simpa [Issue.active, pRow] using pLive, slots, generation⟩
   have backwardParent (key : ParentDutyKey) (parent : key.current (NativeDrain.world t)) :
       key.current (NativeDrain.world f) := by
-    obtain ⟨linked, p, c, pStored, cStored, pKey, cKey, pLive, slots⟩ := parent
+    obtain ⟨linked, p, c, pStored, cStored, pKey, cKey, pLive, slots, generation⟩ := parent
     obtain ⟨p', pNew, pRow⟩ := backward _ p pStored
     obtain ⟨c', cNew, cRow⟩ := backward _ c cStored
     exact ⟨linked, p', c', pNew, cNew, by simpa [Issue.key, pRow] using pKey,
-      by simpa [Issue.key, cRow] using cKey, by simpa [Issue.active, pRow] using pLive, slots⟩
+      by simpa [Issue.key, cRow] using cKey, by simpa [Issue.active, pRow] using pLive, slots, generation⟩
   intro key
   constructor
   · rintro ⟨live, admitted, waits, terminal, duties⟩
