@@ -36,6 +36,8 @@ type Writer struct {
 var Writers = []Writer{
 	{Path: judgedIssueWriter, Reason: "the PATCH's write core: it calls " + issueWritePlanCheck + ", which judges R24, before its first write"},
 	{Path: "internal/dispatch/api/issue_create.go", Reason: "the creation of an issue, which judges R24 itself (createParentConflict): it writes the new issue's parent and labels, and no status"},
+	{Path: "internal/dispatch/api/issue_stop_epoch.go", Reason: "the stop of the open descendants of an issue a PATCH stops: it moves issues whose closed_at is null to backlog and closes, reopens and reparents none, " +
+		"so R24, which " + issueWritePlanCheck + " judges on a plan's closes and reparents alone, has nothing in it to refuse"},
 	{Path: "cmd/dispatch-seed/", Reason: "the seeding tool, which fills an empty database before a server runs on it, and which no request reaches"},
 	{Path: "going/eval/write.go", Reason: "the evaluation seed inserts the historical issue rows before the server starts",
 		ServerImportsNone: true},
