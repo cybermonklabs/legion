@@ -88,7 +88,7 @@ func narrowingState(t *testing.T) State {
 
 func carriedState(t *testing.T) State {
 	t.Helper()
-	state := populatedState(t)
+	state := legacyRunStateFixture(populatedState(t))
 	for _, rows := range entriesTestRows() {
 		if rows.carry != nil {
 			state = rows.carry(state)

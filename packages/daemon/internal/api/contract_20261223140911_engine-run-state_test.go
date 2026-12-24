@@ -125,6 +125,40 @@ func TestStateSeparatesDaemonRunFromDispatchFacts(t *testing.T) {
 	}
 }
 
+func TestRunStateNarrowingReportsOnlyActualRemovals(t *testing.T) {
+	t.Parallel()
+	first := entryNumber(engineRunStateContract)
+	attempt := stateWithEngineAttempt(State{})
+	failed := stateWithEngineAttempt(State{})
+	failed.EngineAttempts[0].RunEpoch = new(int64(3))
+	failed.EngineAttempts[0].Cause = "process_lost"
+	for _, tc := range []struct {
+		name     string
+		state    State
+		contract int
+		want     int
+	}{
+		{name: "attempt without new facts", state: attempt, contract: first - 1},
+		{name: "attempt facts removed", state: failed, contract: first - 1, want: 1},
+		{name: "attempt removed by earlier entry", state: failed, contract: entryNumber(engineAttemptStateContract) - 1},
+		{name: "issue epoch removed", state: withEngineRunStateFixture(State{}), contract: first - 1, want: 1},
+		{name: "current caller keeps attempt facts", state: failed, contract: first},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, lines := stateNarrowedStating(t, tc.state, "192.0.2.1:41000", nil, tc.contract)
+			count := 0
+			for _, line := range lines {
+				if line.Dropped == droppedAt(t, first) {
+					count++
+				}
+			}
+			if count != tc.want {
+				t.Errorf("logged %d run-state narrowings, want %d: %+v", count, tc.want, lines)
+			}
+		})
+	}
+}
+
 func TestCurrentStateShapingDoesNotAllocateAnIssueMap(t *testing.T) {
 	state := State{Issues: make(map[string]Issue, 24)}
 	for n := range 24 {

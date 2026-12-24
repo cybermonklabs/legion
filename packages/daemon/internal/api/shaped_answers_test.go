@@ -229,6 +229,7 @@ type valueStripCase struct {
 	withField       func(t *testing.T, body []byte) map[string]string
 	undeclaredState State
 	undeclaredIssue Issue
+	wholeContract   int
 }
 
 func valueStripCases() map[string]valueStripCase {
@@ -306,6 +307,7 @@ func valueStripCases() map[string]valueStripCase {
 		},
 		droppedLineKind: {
 			state: narrowingState, low: quietTimeContract, high: mergeWaitContract,
+			wholeContract: entryNumber(engineRunStateContract) - 1,
 			carries: func(t *testing.T, body []byte) bool {
 				for _, member := range waitingLineFieldsServed(t, body) {
 					if member["kind"] == waitingOnIssue {
@@ -699,9 +701,13 @@ func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 		logs := &bytes.Buffer{}
 		state := tc.state(t)
 		handler := shapedServer(t, state, mixedPodClaims(tc.low, tc.high), logs, true)
-		whole := stateStating(t, handler, "192.0.2.1:41000", DaemonAPIVersion())
+		wholeContract := tc.wholeContract
+		if wholeContract == 0 {
+			wholeContract = DaemonAPIVersion()
+		}
+		whole := stateStating(t, handler, "192.0.2.1:41000", wholeContract)
 		if !tc.carries(t, whole) {
-			t.Fatalf("the body served at %d carries no value this strip takes; this proves nothing: %s", DaemonAPIVersion(), whole)
+			t.Fatalf("the body served at %d carries no value this strip takes; this proves nothing: %s", wholeContract, whole)
 		}
 
 		alone := stateStating(t, shapedServer(t, state, podClaims(tc.high), logs, true), statePodAddr+":41000", 0)
@@ -721,7 +727,7 @@ func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 		if tc.withField != nil {
 			arrived := tc.withField(t, whole)
 			if len(arrived) == 0 {
-				t.Fatalf("the body served at %d carries no value that arrived with this strip's field; this proves nothing: %s", DaemonAPIVersion(), whole)
+				t.Fatalf("the body served at %d carries no value that arrived with this strip's field; this proves nothing: %s", wholeContract, whole)
 			}
 			spanning := stateStating(t, shapedServer(t, state, mixedPodClaims(tc.beforeField, tc.high), logs, true), statePodAddr+":41000", 0)
 			if served := tc.withField(t, spanning); !reflect.DeepEqual(served, arrived) {
