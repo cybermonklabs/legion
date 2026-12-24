@@ -172,7 +172,7 @@ def DaemonHandler : TimedFleet.Event → Prop
   | .worker .. | .send _ | .timeout _ | .retire _
   | .base (.admission (.reserve _)) | .base (.admission (.release _))
   | .base (.engine (.enqueue _))
-  | .base (.engine (.engine (.wakePersonWait _)))
+  | .base (.engine (.engine (.wakePersonWait _))) | .base (.engine (.engine (.wakeDeclaredWait _)))
   | .finishRelease _ => True
   | _ => False
 
@@ -1192,6 +1192,43 @@ def WakePendingTerminal {rules : Rules} (r : Runner rules) (n : Nat) (key : Esca
         ((timed (r.state (m + 1))).current key →
           ∃ duty, (timed (r.state (m + 1))).refusalDuties (.terminal id) = some duty ∧ duty.key = key)))
 
+/-- R54: the accepted declared wait of the current run whose own deadline has
+come, while the issue holds its slot. -/
+def DeclaredWakeDue {rules : Rules} (r : Runner rules) (m : Nat) (key : EscalationKey)
+    (w : WaitDeclaration) : Prop :=
+  (world (r.state m)).daemon.acceptedWaits key.issue = some w ∧ w.key = key ∧
+  (timed (r.state m)).current key ∧ w.deadline ≤ (timed (r.state m)).now ∧
+  (fleet (r.state m)).hasAdmittedSlot key
+
+/-- The same due wake must see its native owner and the connected replay
+view together, as an answered person wait's wake must. This promises neither
+selection nor clearing the registration. -/
+def DeclaredWakeAvailability {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey)
+    (w : WaitDeclaration) : Prop :=
+  ∀ lower ≥ n, (∀ k ≥ lower, ∃ m ≥ k, DeclaredWakeDue r m key w) →
+    ∀ k ≥ lower, ∃ m ≥ k, DeclaredWakeDue r m key w ∧
+      RuleRunner.nativeDeciderOwns (r.state m).native.drain (timed (r.state m)) key ∧
+      (r.state m).native.pendingInput = none ∧
+      (∀ cursor, (r.state m).gap = some cursor → cursor.connected = true)
+
+/-- The deadline wakes the exact accepted declared wait: the wake ends the
+registration and keeps the issue's slot, as a person wake does. -/
+def ExactDeclaredWake {rules : Rules} (r : Runner rules) (m : Nat) (key : EscalationKey)
+    (w : WaitDeclaration) : Prop :=
+  Seen r m (.base (.engine (.engine (.wakeDeclaredWait key.issue)))) ∧
+  (world (r.state m)).daemon.acceptedWaits key.issue = some w ∧
+  (world (r.state (m + 1))).daemon.acceptedWaits key.issue = none ∧
+  (fleet (r.state (m + 1))).hasAdmittedSlot key
+
+/-- R54: "The first matching event or deadline wakes the session." A due
+declared wait is woken unless its run is replaced or a newer accepted wait
+supersedes it first. Matching-event wakes are outside the model. -/
+def DeclaredWaitProgress {rules : Rules} (r : Runner rules) (_b : Boundary) : Prop :=
+  ∀ n key w, DeclaredWakeDue r n key w →
+    (∃ m ≥ n, IssueReplaced r m key ∨
+      ∃ newer, (world (r.state m)).daemon.acceptedWaits key.issue = some newer ∧ newer ≠ w) ∨
+    (DeclaredWakeAvailability r n key w → ∃ m ≥ n, ExactDeclaredWake r m key w)
+
 def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key ask, RegisteredWait (r.state n) key ask →
     (world (r.state n)).dispatch.personAnswers ask = some () →
@@ -1449,7 +1486,7 @@ def r9A {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   SourceAtomic r b ∧ ReportAtomic r ∧ LiveDelivery r b ∧ FreshDelivery r b
 
 def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  KeepPersonWait r b ∧ WakeProgress r b ∧ ParentProgress r b
+  KeepPersonWait r b ∧ WakeProgress r b ∧ DeclaredWaitProgress r b ∧ ParentProgress r b
 
 def FinalClose {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
   ∀ m ≥ n, ∀ id decision, (world (r.state m)).agents.decisions id ≠ some decision →
@@ -2988,6 +3025,14 @@ def r12_02_dropWaitSlot (mutant : Rules) : Prop :=
   ExactControl mutant r9B true (fun r _ n w => PersonCase r n w false)
     (fun r _ n w => (fleet (r.state (n + 1))).hasAdmittedSlot w.1)
     (fun r _ n w => (timed (r.state (n + 1))).current w.1 ∧ ¬ (fleet (r.state (n + 1))).hasAdmittedSlot w.1)
+/-- R54: the mutant takes the deadline wake of a due declared wait but keeps
+the registration, so the declared wait never ends. -/
+def r12_02_deadlineWake : Prop :=
+  ExactControl { fleet := .dropsDeadlineWake } r9B true
+    (fun r _ n (w : EscalationKey × WaitDeclaration) => DeclaredWakeDue r n w.1 w.2)
+    (fun r _ n w => ∃ m ≥ n, ExactDeclaredWake r m w.1 w.2)
+    (fun r _ n w => ∀ m ≥ n, ¬ IssueReplaced r m w.1 ∧
+      (world (r.state m)).daemon.acceptedWaits w.1.issue = some w.2)
 
 def r12_03_forceRefusal : Prop :=
   ExactControl { fleet := .refusesReadyClose } (fun r _ => r9C r) true

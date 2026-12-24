@@ -92,6 +92,19 @@ theorem answeredWaitRunnerControl :
   exact ⟨_, fleetState good, embedFleetRun bad fixtureMerge fixtureMode, .next .initial (fleetMove wake),
     congrArg fleetState start, wanted, stuck⟩
 
+/-- R54: the original's deadline wake ends the declared wait; the mutant's
+fair run takes the same wake forever and the wait never ends. -/
+theorem deadlineWakeRunnerControl :
+    ∃ before good : State, ∃ bad : Run { fleet := .dropsDeadlineWake },
+      Path {} before good ∧ bad.state 0 = before ∧
+      good.fleet.fleet.engine.world.daemon.acceptedWaits 0 = none ∧
+      ∀ n, (bad.state n).fleet.fleet.engine.world.daemon.acceptedWaits 0 ≠ none := by
+  obtain ⟨_, _, wake, cleared, _, bad, start, _, stuck⟩ := TimedFleet.Audit.deadlineWakeControl
+  exact ⟨_, fleetState _, embedFleetRun bad fixtureMerge fixtureMode, .next .initial (fleetMove wake),
+    congrArg fleetState start, cleared, stuck⟩
+
+#print axioms deadlineWakeRunnerControl
+
 theorem staleReleaseRunnerControl :
     ∃ before good bad : State, Path {} before good ∧ Path { fleet := .staleReleaseCompletion } before bad ∧
       good.fleet.fleet.release = .ready 2 ∧ bad.fleet.fleet.release = .ready 1 := by

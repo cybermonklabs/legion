@@ -7,7 +7,7 @@ open Fleet.AdmissionFixture
 
 inductive Variant where
   | original | refusesReadyClose | writesForeignRank | startsBeforeGrant | releasesSlotOnWait
-  | replacesPersonWait | dropsWake
+  | replacesPersonWait | dropsWake | dropsDeadlineWake
   | ignoresBlockerVerdict | oversubscribes | losesStopRelease
   | staleReleaseCompletion
   | staleParentChoice
@@ -166,6 +166,9 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
   | dropsWake (s t : State) (i : IssueId) (mutant : variant = .dropsWake)
       (actual : Step s .daemon (.base (.engine (.engine (.wakePersonWait i)))) t) :
       MoveWith variant s .daemon (.base (.engine (.engine (.wakePersonWait i)))) s
+  | dropsDeadlineWake (s t : State) (i : IssueId) (mutant : variant = .dropsDeadlineWake)
+      (actual : Step s .daemon (.base (.engine (.engine (.wakeDeclaredWait i)))) t) :
+      MoveWith variant s .daemon (.base (.engine (.engine (.wakeDeclaredWait i)))) s
   | staleVerdict (s : State) (i id : Nat) (x : Issue) (mutant : variant = .ignoresBlockerVerdict)
       (found : s.fleet.engine.world.dispatch.issues i = some x)
       (blocked : s.fleet.eligibility i = some ⟨x.row.basis, false⟩)
@@ -949,6 +952,57 @@ theorem earlyPersonAnswerIsReconciled :
     .next (.next (.next .initial (.native depart)) (.native answer)) (.native register)
   obtain ⟨_, _, awake, mutant, initial, fair, stuck⟩ := answeredWaitWithoutArchitectControl
   exact ⟨path _, answer, rfl, register, awake, mutant, initial.symm ▸ path _, fair, stuck⟩
+
+/-- R54: the running architect declares a wait whose deadline has already
+come; the daemon accepts it. -/
+private def declaredWait : WaitDeclaration := ⟨1, 8, root, 1, 0⟩
+private def waitDeclaredState : State := withWorld running { running.fleet.engine.world with
+  agents := { running.fleet.engine.world.agents with
+    waitRequests := put running.fleet.engine.world.agents.waitRequests 0 (some declaredWait) } }
+private def waitAcceptedState : State := withWorld waitDeclaredState { waitDeclaredState.fleet.engine.world with
+  daemon := { waitDeclaredState.fleet.engine.world.daemon with
+    acceptedWaits := put waitDeclaredState.fleet.engine.world.daemon.acceptedWaits 0 (some declaredWait) } }
+private def waitWokenState : State := withWorld waitAcceptedState { waitAcceptedState.fleet.engine.world with
+  daemon := { waitAcceptedState.fleet.engine.world.daemon with
+    acceptedWaits := put waitAcceptedState.fleet.engine.world.daemon.acceptedWaits 0 none } }
+private def deadlineEvent : Event := .base (.engine (.engine (.wakeDeclaredWait 0)))
+
+private theorem reachedAcceptedWait : Reachable waitAcceptedState := by
+  have declare : Step running .agent (.base (.engine (.engine (.waitDeclared 0)))) waitDeclaredState :=
+    liftWorld (.declareWait _ declaredWait ⟨_, rfl, rfl, rfl⟩) rfl trivial trivial trivial trivial
+  have accept : Step waitDeclaredState .daemon (.base (.engine (.engine (.waitAccepted 0)))) waitAcceptedState :=
+    liftWorld (.acceptWait _ declaredWait active rfl rfl rfl (by decide : none ≠ some declaredWait))
+      rfl trivial trivial trivial trivial
+  exact .next (.next reachedRunning declare) accept
+
+private theorem deadlineWakeStep : Step waitAcceptedState .daemon deadlineEvent waitWokenState :=
+  liftWorld (.wakeDeclaredWait _ 0 declaredWait rfl) rfl trivial trivial trivial
+    ⟨declaredWait, active, rfl, Nat.le_refl 0, rfl, rfl, Or.inl rfl⟩
+
+def Run.deadlineWakeFair {variant : Variant} (run : Run variant) : Prop :=
+  ∀ n, (∀ m ≥ n, ∃ t, MoveWith variant (run.state m) .daemon deadlineEvent t) →
+    ∃ m ≥ n, run.event m = deadlineEvent
+
+/-- R54: the original wakes the due declared wait and ends its registration
+while the slot stays held; the mutant takes the same wake at every step and
+keeps the registration forever. -/
+theorem deadlineWakeControl :
+    Reachable waitAcceptedState ∧ waitAcceptedState.declaredWakeDue 0 ∧
+    MoveWith .original waitAcceptedState .daemon deadlineEvent waitWokenState ∧
+    waitWokenState.fleet.engine.world.daemon.acceptedWaits 0 = none ∧
+    waitWokenState.fleet.hasAdmittedSlot root ∧
+    ∃ mutant : Run .dropsDeadlineWake, mutant.state 0 = waitAcceptedState ∧ mutant.deadlineWakeFair ∧
+      ∀ n, (mutant.state n).fleet.engine.world.daemon.acceptedWaits 0 ≠ none := by
+  let broken : Run .dropsDeadlineWake := {
+    state _ := waitAcceptedState
+    owner _ := .daemon
+    event _ := deadlineEvent
+    valid _ := .dropsDeadlineWake _ _ 0 rfl deadlineWakeStep }
+  exact ⟨reachedAcceptedWait, ⟨declaredWait, active, rfl, Nat.le_refl 0, rfl, rfl, Or.inl rfl⟩,
+    .native deadlineWakeStep, rfl, ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩,
+    broken, rfl, fun n _ => ⟨n, Nat.le_refl _, rfl⟩, fun _ cleared => by cases cleared⟩
+
+#print axioms deadlineWakeControl
 
 private def releasing : State :=
   { pending with fleet := { pending.fleet with release := .active 1 }, releaseActor := some (.operator 4) }
