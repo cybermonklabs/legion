@@ -649,6 +649,7 @@ type rig struct {
 	readsWorkspace        bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
+	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
 }
@@ -723,6 +724,10 @@ func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWo
 
 func withHeldStops(release <-chan struct{}) rigOption {
 	return func(g *rig, _ *Options) { g.heldStops = release }
+}
+
+func withLauncherStops(stopped func(claim.Token, shimwire.LauncherStop)) rigOption {
+	return func(g *rig, _ *Options) { g.launcherStops = stopped }
 }
 
 func testLaunchers() *launchers { return volumeLaunchers(nil) }
@@ -1797,6 +1802,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if _, stop := frame.(shimwire.LauncherStop); stop && g.heldStops != nil {
 					<-g.heldStops
+				}
+				if stop, ok := frame.(shimwire.LauncherStop); ok && g.launcherStops != nil {
+					g.launcherStops(token, stop)
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {
