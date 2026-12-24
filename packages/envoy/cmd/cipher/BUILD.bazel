@@ -312,7 +312,7 @@ _CIPHER_TEST_ENV = {"ENVOY_TEST_BINARIES": json.encode({
 
 go_test(
     name = "cipher_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "airlock_git_test.go",
         "airlock_redact_linux_test.go",
