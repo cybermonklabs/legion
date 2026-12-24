@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -29,10 +30,12 @@ func init() {
 			for _, key := range slices.Sorted(maps.Keys(historical.Issues)) {
 				issues = append(issues, historical.Issues[key])
 			}
+			stepless := claimWaitGolden()
 			return map[AnswerID]answerFixture{
 				AnswerRuntimeHandle: {roots: typesOf(engineevent.EngineRuntimeHandle{}), bodies: []any{runtimeHandleGolden}},
 				AnswerState:         {bodies: []any{historical}},
 				AnswerIssueRecord:   {bodies: issues},
+				AnswerWait:          {bodies: []any{WaitResponse{Wait: stepless}}},
 			}
 		},
 		carry: func(state State) State {
@@ -94,4 +97,15 @@ var runtimeHandleGolden = func() engineevent.EngineRuntimeHandle {
 // commit on its base, starting from its implementer's credited report.
 func TestRuntimeHandleAnswerGolden(t *testing.T) {
 	golden(t, "runtime-handle.json", runtimeHandleGolden)
+}
+
+func claimWaitGolden() *WaitView {
+	at := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	return ClaimWaitViewOf("LEGION-301", record.HeldWait{Claim: "legion-legion-legion-301-architect",
+		Wait: record.ClaimWait{RunWait: record.RunWait{ID: "merge-of-12", WaitingOn: "the merge of acme/widgets#12", WakeAt: at.Add(time.Hour),
+			DeclaredAt: at, Session: "ses-architect"}, EndsOn: []string{engineevent.EventPullRequestFinalized}, RunEpoch: 1}})
+}
+
+func TestClaimWaitAnswerGolden(t *testing.T) {
+	golden(t, "wait-claim.json", WaitResponse{Wait: claimWaitGolden()})
 }

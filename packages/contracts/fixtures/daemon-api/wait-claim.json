@@ -1,0 +1,15 @@
+{
+  "wait": {
+    "id": "merge-of-12",
+    "issue": "LEGION-301",
+    "generation": 0,
+    "kind": "",
+    "position": 0,
+    "attempt": 0,
+    "claim": "legion-legion-legion-301-architect",
+    "waitingOn": "the merge of acme/widgets#12",
+    "wakeAt": "2026-12-24T10:00:00Z",
+    "declaredAt": "2026-12-24T09:00:00Z",
+    "takenEntry": 0
+  }
+}

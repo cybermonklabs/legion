@@ -33,7 +33,7 @@ type WaitView struct {
 	ID            string      `json:"id"`
 	Issue         string      `json:"issue"`
 	Generation    uint64      `json:"generation"`
-	Task          string      `json:"task"`
+	Task          string      `json:"task,omitempty"`
 	Kind          string      `json:"kind"`
 	Position      int         `json:"position"`
 	Attempt       int64       `json:"attempt"`
@@ -58,9 +58,6 @@ func WaitViewOf(run record.Run) *WaitView {
 
 func ClaimWaitViewOf(issue string, held record.HeldWait) *WaitView {
 	wait := held.Wait
-	if wait.EndedAt != nil {
-		return nil
-	}
 	return &WaitView{ID: wait.ID, Issue: issue, Claim: held.Claim, WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(),
 		DeclaredAt: wait.DeclaredAt.UTC(), TakenEntry: wait.TakenEntry, TakenDelivery: wait.TakenDelivery}
 }
@@ -105,13 +102,8 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		fact.TakenEntry, fact.TakenDelivery = takenWaitWork(held, run.Role)
 	} else {
 		fact.Issue, fact.ID, fact.EndsOn = held.Issue, uuid.NewString(), req.EndsOn
-		if req.WaitID != "" {
-			id, err := uuid.Parse(req.WaitID)
-			if err != nil {
-				s.refuseWait(w, r, req.ClaimToken, http.StatusBadRequest, "WAIT_ID_INVALID", "waitId must be a UUID")
-				return
-			}
-			fact.ID = id.String()
+		if id := strings.TrimSpace(req.WaitID); id != "" {
+			fact.ID = id
 		}
 		for _, event := range req.EndsOn {
 			if !slices.Contains(intake.WakingEvents, event) {

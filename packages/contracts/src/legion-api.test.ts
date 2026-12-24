@@ -287,6 +287,7 @@ const schemas: Record<string, z.ZodType> = {
   "claim-task.json": LegionClaimTaskResponse,
   "runtime-handle.json": LegionRuntimeHandleResponse,
   "wait.json": LegionWaitResponse,
+  "wait-claim.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
   "repository-visibility.json": LegionRepositoryVisibilityResponse,
   "register-controller.json": LegionControllerRegisterResponse,
