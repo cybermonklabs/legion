@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,15 +31,11 @@ import (
 
 var checkoutElsewhere = ghrepo.MustParse("sjawhar/legion-elsewhere")
 
-func checkoutSessionWork(t *testing.T, issue string, repo ghrepo.Repository, podKey string) (handle.SessionWork, runtime.SessionStart) {
+func checkoutSessionWork(t *testing.T, issue string, repo ghrepo.Repository) (handle.SessionWork, runtime.SessionStart) {
 	t.Helper()
 	const token = "runtime-fixture-credential"
 	const requestID = "4f0d7c62-8f4e-4f43-9f7e-3d7b5a3c1e20"
 	const runtimeHandle = "rh_7c3e1b52-6a0d-4d8e-9b8f-0f2a6c4d9e11"
-	key := "null"
-	if podKey != "" {
-		key = strconv.Quote(podKey)
-	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/runtime-handles/"+runtimeHandle ||
 			r.Header.Get("Authorization") != "DPoP "+token || r.Header.Get("DPoP") == "" {
@@ -48,8 +43,8 @@ func checkoutSessionWork(t *testing.T, issue string, repo ghrepo.Repository, pod
 			return
 		}
 		fmt.Fprintf(w, `{"runtime_handle":%q,"issue_key":%q,"request_id":%q,"role":"reviewer","state":"open","run_epoch":1,"mode_epoch":1,`+
-			`"checkout":{"repo":%q,"ref":"refs/heads/feature","commit":null,"base":null,"copy_key":null,"pod_key":%s}}`,
-			runtimeHandle, issue, requestID, repo.String(), key)
+			`"checkout":{"repo":%q,"ref":"refs/heads/feature","commit":null,"base":null,"copy_key":null,"pod_key":null}}`,
+			runtimeHandle, issue, requestID, repo.String())
 	}))
 	t.Cleanup(server.Close)
 	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -81,7 +76,7 @@ func checkoutSessionWork(t *testing.T, issue string, repo ghrepo.Repository, pod
 func TestACheckoutOfAnotherRepositoryInAPodWhoseLaunchersStartedIsAMismatch(t *testing.T) {
 	t.Parallel()
 	tester := workerSpec(t)
-	work, start := checkoutSessionWork(t, tester.Issue, checkoutElsewhere, "")
+	work, start := checkoutSessionWork(t, tester.Issue, checkoutElsewhere)
 	g := newRig(t, nil, withOptions(func(o *Options) { o.SessionWork = work }))
 	name := SandboxName(tester.Claim)
 	running := g.spawn(tester)
@@ -109,7 +104,7 @@ func TestACheckoutOfAnotherRepositoryInAPodWhoseLaunchersStartedIsAMismatch(t *t
 func TestACheckoutOfAnotherRepositoryReplacesAPodStillInWorkspaceInitAtOnce(t *testing.T) {
 	t.Parallel()
 	tester := workerSpec(t)
-	work, start := checkoutSessionWork(t, tester.Issue, checkoutElsewhere, "")
+	work, start := checkoutSessionWork(t, tester.Issue, checkoutElsewhere)
 	logs := &lockedLog{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.SessionWork = work

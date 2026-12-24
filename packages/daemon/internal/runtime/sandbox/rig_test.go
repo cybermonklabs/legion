@@ -634,7 +634,6 @@ type rig struct {
 	commandsMu            sync.Mutex
 	commands              map[claim.Token][]shimwire.Frame
 	wanted                map[claim.Token]bool
-	placed                map[claim.Token]string
 	holdStart             <-chan struct{}
 	legacyCredentialHello bool
 	leakCheckTag          string
@@ -1430,33 +1429,11 @@ func (g *rig) wantedRolesOf(name string) []claim.Token {
 	defer g.commandsMu.Unlock()
 	var reconnect []claim.Token
 	for token := range g.wanted {
-		if g.placedLocked(token) == name {
+		if SandboxName(token) == name {
 			reconnect = append(reconnect, token)
 		}
 	}
 	return reconnect
-}
-
-func (g *rig) placeIn(token claim.Token, name string) {
-	g.commandsMu.Lock()
-	defer g.commandsMu.Unlock()
-	if g.placed == nil {
-		g.placed = map[claim.Token]string{}
-	}
-	g.placed[token] = name
-}
-
-func (g *rig) sandboxOf(token claim.Token) string {
-	g.commandsMu.Lock()
-	defer g.commandsMu.Unlock()
-	return g.placedLocked(token)
-}
-
-func (g *rig) placedLocked(token claim.Token) string {
-	if name, ok := g.placed[token]; ok {
-		return name
-	}
-	return SandboxName(token)
 }
 
 func runningStatus() corev1.PodStatus {
@@ -1641,14 +1618,14 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
-	if launcherSessionOf(g, token) != nil || g.pod(g.sandboxOf(token)) == nil {
+	if launcherSessionOf(g, token) != nil || g.pod(SandboxName(token)) == nil {
 		return
 	}
 	g.connect(token)
 }
 
 func launcherSessionOf(g *rig, token claim.Token) *launcherSession {
-	if pod := g.pod(g.sandboxOf(token)); pod != nil {
+	if pod := g.pod(SandboxName(token)); pod != nil {
 		return g.r.launchers.lookup(token, string(pod.UID))
 	}
 	return nil
@@ -1691,7 +1668,7 @@ func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 
 func (g *rig) connectRunning(token claim.Token, running uint64) {
 	server, client := net.Pipe()
-	pod := g.pod(g.sandboxOf(token))
+	pod := g.pod(SandboxName(token))
 	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,

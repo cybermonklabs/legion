@@ -209,6 +209,7 @@ func TestRoleOverlayUsesDaemonGitWithPaneUserConfigured(t *testing.T) {
 	git := filepath.Join(t.TempDir(), "git")
 	if err := os.WriteFile(git, []byte(`#!/bin/sh
 case " $* " in
+  *" ls-remote "*) printf '1111111111111111111111111111111111111111\trefs/heads/main\n' ;;
   *" rev-parse "*) printf '1111111111111111111111111111111111111111\n' ;;
   *" ls-tree "*) printf '100644 blob 1111111111111111111111111111111111111111\t.legion/roles/implementer.md\n' ;;
   *" cat-file -s "*) printf '19\n' ;;
