@@ -26,6 +26,7 @@ import (
 // envoy-dispatch migrate or a step-off boot makes the next version's partition before any row
 // exists, and counting it would move the bound past a version the rule keeps.
 func TestRetentionUsesBuildVersions(t *testing.T) {
+	t.Parallel()
 	type build struct {
 		commit  string
 		version int
@@ -48,6 +49,7 @@ func TestRetentionUsesBuildVersions(t *testing.T) {
 		{name: "an empty partition counts as no version", builds: []build{{"B", 8}}, running: "B", version: 8, trees: []int{7, 8}, empty: []int{9}, want: map[int]int{7: 1, 8: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			database, fill := openFill(t)
 			for _, version := range tc.trees {
@@ -449,6 +451,7 @@ func unknownBuildRowVersions(t *testing.T, database *store.Store) map[string]str
 // finds nothing newer rewrites no row, and a newer announcement rewrites the one row it moves
 // forward, to that announcement's time.
 func TestRecordingUnknownBuildsAgainRewritesOnlyTheRowANewerStartMoves(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, _ := openFill(t)
 	announce(t, database, "first", 3*time.Hour)
@@ -575,6 +578,7 @@ func partitionCalled(t *testing.T, database *store.Store, name string) (store.Te
 // rows the partition held stay. Were the ensure to refuse, every pass's fill would fail at its first
 // store and never reach the retention, the only other step that attaches the partition again.
 func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	now := pmdoc.DisplayTreeVersionNow()
@@ -680,6 +684,7 @@ func TestAFillPassBesideAnotherProcesssRepairLogsTheSkipAtInfo(t *testing.T) {
 // and no other build recorded, a build at 11 keeps from 10, and from 9 once text_trees_v11 is
 // pending.
 func TestTheRetentionBoundsFallbackLeavesOutAPartitionWhoseDetachIsPending(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	for _, version := range []int{9, 10, 11} {

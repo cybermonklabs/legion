@@ -24,12 +24,22 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.Main(m))
+}
+
+var fillTemplate = storetest.Filled{
+	Key: "display tree fill without baseline constraint and lens nodes",
+	Fill: func(ctx context.Context, database *store.Store) error {
+		_, err := database.Pool.Exec(ctx, `delete from graph_nodes where kind in ($1, $2)`, kindLensKind, kindConstraint)
+		return err
+	},
+}
 
 func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	t.Helper()
-	database := storetest.Open(t)
-	seed(t, database, `delete from graph_nodes where kind in ('`+kindLensKind+`', '`+kindConstraint+`')`)
+	database := storetest.OpenFilled(t, fillTemplate)
 	fill, err := database.Pool.TextTrees()
 	if err != nil {
 		t.Fatalf("open the display tree fill's pool: %v", err)
@@ -234,6 +244,7 @@ func seedNodeModelTexts(t *testing.T, database *store.Store) []nodeModelText {
 }
 
 func TestTheFillStoresTheTreeOfEveryNodeModelText(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	texts := seedNodeModelTexts(t, database)
@@ -351,6 +362,7 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 }
 
 func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	bodies := seedBroadcasts(t, database, 6)
@@ -374,6 +386,7 @@ func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
 }
 
 func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	for _, source := range treeSources {
@@ -420,6 +433,7 @@ func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 }
 
 func TestFindingBatchDefaultPlanProbesBlocksById(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, _ := openFill(t)
 	for _, query := range []string{
@@ -463,6 +477,7 @@ func TestFindingBatchDefaultPlanProbesBlocksById(t *testing.T) {
 }
 
 func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	seedBroadcasts(t, database, 3)
@@ -591,6 +606,7 @@ func seedTrees(t *testing.T, database *store.Store, version, count int) {
 }
 
 func TestTheRetentionBoundReadsEachPartitionThroughItsVersionIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database, fill := openFill(t)
 	now := pmdoc.DisplayTreeVersionNow()
@@ -634,6 +650,7 @@ func requireBoundReadsPartitionsByIndex(tb testing.TB, plan json.RawMessage) {
 }
 
 func TestTheRetentionDropsThePartitionsBelowItsBoundAndKeepsTheBuildVersions(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	now := pmdoc.DisplayTreeVersionNow()
