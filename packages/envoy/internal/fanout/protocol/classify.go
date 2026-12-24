@@ -28,7 +28,8 @@ const (
 	ClassOwnRecord Class = "own_record"
 	// ClassServiceRecord is another service's record that is no session's mail: a role mailbox's
 	// copy, a dead letter, a transfer key, the sync record of envoy_context_records, catch-up's
-	// visibility and witness records, a role lane, and the listener's own lanes. It is never routed.
+	// visibility and witness records, a role lane, the listener's own lanes and direct-send receipts,
+	// and the programs' GitHub API use. It is never routed.
 	ClassServiceRecord Class = "service_record"
 	// ClassCILane is the dedicated CI lane, never copied.
 	ClassCILane Class = "ci_lane"
@@ -189,6 +190,11 @@ var classRows = []classRow{
 	{bus.ExceptionTopicPrefix + ">", classOnly(ClassServiceRecord)},
 	{bus.SessionResumeSubjectPrefix + ">", classOnly(ClassServiceRecord)},
 	{bus.TakeoverSubjectPrefix + ">", classOnly(ClassServiceRecord)},
+	// The listener's direct-send receipts (bus.RecordDirectSendOrigin, RecordDirectSendHandling),
+	// which only the listener reads back, and each program's GitHub API use (githubrateevents), a
+	// reader's lane outside every session consumer's filter (bus.StreamSubjects): no session's mail.
+	{bus.DirectSendReceiptPrefix + ">", classOnly(ClassServiceRecord)},
+	{contracts.GithubRateTopicPrefix + ">", classOnly(ClassServiceRecord)},
 	{"notifications.ci.>", classOnly(ClassCILane)},
 	// One session's direct mail, under a project or under none.
 	{contracts.AgentTopicPrefix + ">", func(_ string, rest []string) Classification {
