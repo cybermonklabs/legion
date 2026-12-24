@@ -749,14 +749,7 @@ func githubUseCompare(t *testing.T, store *telemetrytest.Store, view, where stri
 	return strings.Split(store.Query(t, telemetrytest.Admin, query), "\t")
 }
 
-type githubUseThirtyDays struct {
-	store                      *telemetrytest.Store
-	instant, window            string
-	views, before, beforeViews map[string]string
-}
-
-func githubUseThirtyDaysStore(t *testing.T) githubUseThirtyDays {
-	t.Helper()
+func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	store := migratedStore(t)
 	ctx := t.Context()
 	admin := store.Client(telemetrytest.Admin)
@@ -802,10 +795,10 @@ func githubUseThirtyDaysStore(t *testing.T) githubUseThirtyDays {
 	}
 	t0 := store.Query(t, telemetrytest.Admin, githubUseAt(t, instant, "SELECT toString(toStartOfHour(now('UTC')) - INTERVAL "+strconv.Itoa(githubUseHistory.days)+" DAY)"))
 	began := time.Now()
-	for day := 0; day < githubUseHistory.days; day += 9 {
-		for _, statement := range githubUseHistoryStatements(t, "history.sql", t0, day*1440, min(9, githubUseHistory.days-day)*1440) {
+	for day := range githubUseHistory.days {
+		for _, statement := range githubUseHistoryStatements(t, "history.sql", t0, day*1440, 1440) {
 			if err := admin.Exec(ctx, statement); err != nil {
-				t.Fatalf("write days %d to %d of the fixture: %v", day, min(day+9, githubUseHistory.days)-1, err)
+				t.Fatalf("write day %d of the fixture: %v", day, err)
 			}
 		}
 	}
@@ -834,28 +827,20 @@ func githubUseThirtyDaysStore(t *testing.T) githubUseThirtyDays {
 	}
 	t.Logf("the fixture from %s: %s messages (in all, malformed) in %s, %d of them written twice", t0, strings.ReplaceAll(written, "\t", ", "),
 		time.Since(began).Round(time.Second), copies)
-	return githubUseThirtyDays{store: store, instant: instant, window: "WHERE hour >= " + githubUseAt(t, instant, githubUseWindow),
-		views: views, before: before, beforeViews: beforeViews}
-}
 
-func (d githubUseThirtyDays) compare(t *testing.T, view string) {
-	t.Helper()
-	where := ""
-	if strings.HasSuffix(view, "_hourly") {
-		where = d.window
+	window := "WHERE hour >= " + githubUseAt(t, instant, githubUseWindow)
+	for _, view := range githubUseViewNames {
+		where := ""
+		if strings.HasSuffix(view, "_hourly") {
+			where = window
+		}
+		got := githubUseCompare(t, store, view, where)
+		if len(got) != 3 || got[0] != got[1] || got[0] == "0" || got[2] != "0" {
+			t.Errorf("events.%s and its view of before give (rows, rows of before, rows not given as often by both) %v, want the same rows, more than none", view, got)
+			continue
+		}
+		t.Logf("events.%s gives the %s rows of its view of before, each as often", view, got[0])
 	}
-	got := githubUseCompare(t, d.store, view, where)
-	if len(got) != 3 || got[0] != got[1] || got[0] == "0" || got[2] != "0" {
-		t.Errorf("events.%s and its view of before give (rows, rows of before, rows not given as often by both) %v, want the same rows, more than none", view, got)
-		return
-	}
-	t.Logf("events.%s gives the %s rows of its view of before, each as often", view, got[0])
-}
-
-func TestGithubUseHourlyGivesItsViewOfBeforeOverThirtyDays(t *testing.T) {
-	d := githubUseThirtyDaysStore(t)
-	store := d.store
-	d.compare(t, "github_use_hourly")
 	states := map[string]int{}
 	for _, line := range strings.Split(store.Query(t, telemetrytest.Admin, "SELECT multiIf(state = 'collected' AND calls = 0, 'zero', state) AS kind, count() "+
 		"FROM events.github_use_hourly GROUP BY kind ORDER BY kind"), "\n") {
@@ -866,20 +851,6 @@ func TestGithubUseHourlyGivesItsViewOfBeforeOverThirtyDays(t *testing.T) {
 		t.Errorf("events.github_use_hourly's rows by state are %v, want collected, zero, not collected and incomplete rows among them", states)
 	}
 	t.Logf("events.github_use_hourly's rows by state: %v", states)
-	edge := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.github_use_hourly WHERE caller = 'old_caller' AND state = 'not collected'")
-	if edge == "0" {
-		t.Errorf("events.github_use_hourly gives old_caller in no hour not collected, want it among the callers the edge stream's program lists")
-	}
-}
-
-func TestGithubUseViewsButTheHourlyGiveTheirViewsOfBeforeOverThirtyDays(t *testing.T) {
-	d := githubUseThirtyDaysStore(t)
-	store := d.store
-	for _, view := range githubUseViewNames {
-		if view != "github_use_hourly" {
-			d.compare(t, view)
-		}
-	}
 	refused := map[string]int{}
 	for _, line := range strings.Split(store.Query(t, telemetrytest.Admin, "SELECT multiIf(state = 'collected' AND refused > 0, 'refused', state = 'collected', 'none refused', state) AS kind, count() "+
 		"FROM events.github_refused_hourly GROUP BY kind ORDER BY kind"), "\n") {
@@ -890,27 +861,20 @@ func TestGithubUseViewsButTheHourlyGiveTheirViewsOfBeforeOverThirtyDays(t *testi
 		t.Errorf("events.github_refused_hourly's rows by state are %v, want rows with refused calls, collected rows with none and not collected rows among them", refused)
 	}
 	t.Logf("events.github_refused_hourly's rows by state: %v", refused)
-}
-
-func TestGithubUseHourlyWithItsGapsTakenOutDiffersFromItsViewOfBefore(t *testing.T) {
-	d := githubUseThirtyDaysStore(t)
-	hourly := githubUseAt(t, d.instant, d.views[githubUseEngine])
+	edge := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.github_use_hourly WHERE caller = 'old_caller' AND state = 'not collected'")
+	if edge == "0" {
+		t.Errorf("events.github_use_hourly gives old_caller in no hour not collected, want it among the callers the edge stream's program lists")
+	}
+	hourly := githubUseAt(t, instant, views[githubUseEngine])
 	const gapRule = "(program, scope_kind, scope_id, slot) IN (SELECT program, scope_kind, scope_id, gap_hour FROM gaps) AS in_gap"
-	if err := d.store.Client(telemetrytest.Admin).Exec(t.Context(), strings.Replace(hourly, gapRule, "0 AS in_gap", 1)); err != nil {
+	if err := admin.Exec(ctx, strings.Replace(hourly, gapRule, "0 AS in_gap", 1)); err != nil {
 		t.Fatalf("control: events.%s with its gaps taken out: %v", githubUseEngine, err)
 	}
-	if got := githubUseCompare(t, d.store, "github_use_hourly", d.window); len(got) != 3 || got[2] == "0" {
+	if got := githubUseCompare(t, store, "github_use_hourly", window); len(got) != 3 || got[2] == "0" {
 		t.Errorf("control: events.github_use_hourly with its gaps taken out and its view of before give %v, want rows not given as often by both, so the comparison can fail", got)
 	} else {
 		t.Logf("control: with its gaps taken out, events.github_use_hourly and its view of before differ in %s rows", got[2])
 	}
-}
-
-func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
-	d := githubUseThirtyDaysStore(t)
-	store, views, before := d.store, d.views, d.before
-	ctx := t.Context()
-	admin := store.Client(telemetrytest.Admin)
 	if err := admin.Exec(ctx, views[githubUseEngine]); err != nil {
 		t.Fatalf("put events.%s back: %v", githubUseEngine, err)
 	}
@@ -918,10 +882,11 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 		if err := admin.Exec(ctx, views[view]); err != nil {
 			t.Fatalf("put events.%s back as the migrations hold it: %v", view, err)
 		}
-		if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW control.old_"+view+"\n"+d.beforeViews[view]); err != nil {
+		if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW control.old_"+view+"\n"+beforeViews[view]); err != nil {
 			t.Fatalf("put the view of before of events.%s back on the clock: %v", view, err)
 		}
 	}
+
 	const panel = " WHERE scope_kind = 'installation' AND scope_id = '171974193' AND hour >= toStartOfHour(now('UTC')) - INTERVAL 30 DAY FORMAT Null"
 	reads := []struct {
 		label, statement string

@@ -272,11 +272,11 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 	}
 }
 
-const figuresWindow = "issues = 'TL-%', since = '2026-12-10 00:00:00', until = '2026-12-13 00:00:00'"
-
-func TestTheIssuesFinishedByIssueType(t *testing.T) {
+func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	store := fixtureStore(t)
-	finishedQuery := "SELECT issue_type, period, period_start, finished, round(p50_hours, 4), round(p90_hours, 4) FROM events.issues_finished(" + figuresWindow + ") ORDER BY issue_type, period, period_start"
+	const window = "issues = 'TL-%', since = '2026-12-10 00:00:00', until = '2026-12-13 00:00:00'"
+
+	finishedQuery := "SELECT issue_type, period, period_start, finished, round(p50_hours, 4), round(p90_hours, 4) FROM events.issues_finished(" + window + ") ORDER BY issue_type, period, period_start"
 	wantFinished := strings.Join([]string{
 		"docs\tday\t2026-12-12\t1\t0.6667\t0.6667",
 		"docs\tweek\t2026-12-07\t1\t0.6667\t0.6667",
@@ -299,11 +299,6 @@ func TestTheIssuesFinishedByIssueType(t *testing.T) {
 	}
 	restore()
 	restoreAll(t, store)
-}
-
-func TestTheTimelinesFiguresByIssueType(t *testing.T) {
-	store := fixtureStore(t)
-	const window = figuresWindow
 
 	statsQuery := "SELECT issue_type, kind, segment, ended, round(p50_minutes, 4), round(p90_minutes, 4), round(hours, 4), round(share, 4) " +
 		"FROM events.stage_stats(" + window + ") WHERE (issue_type, kind, segment) IN (('spec-change', 'stage', 'implementer'), " +
@@ -329,7 +324,7 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	if got := timelineRows(t, store, sharesQuery); got != wantShares {
 		t.Errorf("events.stage_stats' shares by type: got %q, want %q", got, wantShares)
 	}
-	restore := changedView(t, store, "stage_stats", "OVER (PARTITION BY project, issue_type)", "OVER (PARTITION BY project)")
+	restore = changedView(t, store, "stage_stats", "OVER (PARTITION BY project, issue_type)", "OVER (PARTITION BY project)")
 	if got := timelineRows(t, store, sharesQuery); got == wantShares {
 		t.Errorf("control: events.stage_stats with a share over every type still gives each type's shares adding to 1")
 	}
