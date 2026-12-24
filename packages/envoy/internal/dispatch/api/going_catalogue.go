@@ -735,8 +735,10 @@ func goingNoRouteReason(entry GoingAction) string {
 		if len(named) > 0 {
 			want += " needs " + strings.Join(named, ", ")
 		}
-		if route.whenArgument != "" {
+		if route.whenValue != nil {
 			want += fmt.Sprintf(" with %s %v", route.whenArgument, route.whenValue)
+		} else if route.whenArgument != "" {
+			want += " with " + route.whenArgument
 		}
 		wants = append(wants, want)
 	}

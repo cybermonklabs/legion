@@ -270,12 +270,12 @@ func issuesTourSteps() []tourStep {
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Status: http.StatusCreated,
 			Setup: carriesResult, Missing: issueMissing,
-			UndeclaredMemberRefusal: apicode.ResultInput,
+			RefusesUndeclared: true, UndeclaredCode: apicode.ResultInput,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/result-carries/dry-run", Status: http.StatusOK,
 			Setup: carriesResult, Missing: issueMissing,
-			UndeclaredMemberRefusal: apicode.ResultInput,
+			RefusesUndeclared: true, UndeclaredCode: apicode.ResultInput,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/results", Status: http.StatusCreated,

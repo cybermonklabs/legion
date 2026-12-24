@@ -30,16 +30,16 @@ import (
 )
 
 type tourStep struct {
-	Method                  string
-	Pattern                 string
-	Name                    string
-	Setup                   func(t *testing.T, tour *routeTour) tourRequest
-	Status                  int
-	Missing                 []tourMissing
-	NoCredential            apicode.Code
-	ReplayMoves             []string
-	RefusesUndeclared       bool
-	UndeclaredMemberRefusal apicode.Code
+	Method            string
+	Pattern           string
+	Name              string
+	Setup             func(t *testing.T, tour *routeTour) tourRequest
+	Status            int
+	Missing           []tourMissing
+	NoCredential      apicode.Code
+	ReplayMoves       []string
+	RefusesUndeclared bool
+	UndeclaredCode    apicode.Code
 }
 
 type tourRequest struct {
@@ -211,28 +211,20 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				request.Body = withUndeclaredMember(t, body)
 				if step.RefusesUndeclared {
+					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
 					awaitBackgroundWrites(t, tour.served)
 					before := databaseFingerprint(t, tour.database)
 					response := tour.send(t, route, request, "")
-					if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_JSON" ||
+					if code, text := refusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
 						!strings.Contains(text, "zz_undeclared") {
-						t.Fatalf("with a member the route does not declare: answered %d %s, want 400 INVALID_JSON naming zz_undeclared",
-							response.Code, response.Body.String())
+						t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
+							response.Code, response.Body.String(), want.Status(), want.Name())
 					}
 					awaitBackgroundWrites(t, tour.served)
 					assertUnchanged(t, step.name()+" with an undeclared member", before, databaseFingerprint(t, tour.database))
 					return
 				}
-				response := tour.send(t, route, request, "")
-				if !step.UndeclaredMemberRefusal.IsZero() {
-					if response.Code != http.StatusBadRequest || responseCode(t, response) != step.UndeclaredMemberRefusal.Name() ||
-						!strings.Contains(response.Body.String(), "zz_undeclared") {
-						t.Fatalf("with an undeclared member: answered %d %s, want 400 %s naming zz_undeclared",
-							response.Code, response.Body.String(), step.UndeclaredMemberRefusal.Name())
-					}
-					return
-				}
-				if response.Code != step.Status {
+				if response := tour.send(t, route, request, ""); response.Code != step.Status {
 					t.Fatalf("with a member the route does not declare: answered %d %s, want %d as without it",
 						response.Code, response.Body.String(), step.Status)
 				}

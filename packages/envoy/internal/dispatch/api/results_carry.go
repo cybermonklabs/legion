@@ -82,6 +82,7 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, resultInputInvalidRefusal,
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
+		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
 		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},

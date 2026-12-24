@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const carryIssue = "ACME-1"
@@ -285,5 +287,37 @@ func TestALookalikeObservedTextIsNoCarry(t *testing.T) {
 	var forged int
 	if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from check_results where carried_from is not null`).Scan(&forged); err != nil || forged != 0 {
 		t.Fatalf("ordinary result writes stored %d carries: %v", forged, err)
+	}
+}
+
+func TestACarryOfAPinnedCheckWhoseIndexIsOwedIsRefused(t *testing.T) {
+	t.Parallel()
+	const blockBound = 20
+	clock := newResultRetryClock()
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clock, deferBlockIndexBlocks: blockBound})
+	issue := createInteractionIssue(t, handler, "RESC", "Carry of a check whose index is owed", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	document := uploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
+	uploadDocument(t, handler, owner, "verification.md", siblingChecksReworded+"\n"+strings.Repeat("- A list item.\n", blockBound))
+	if indexed := blockIndexVersion(t, database, document); indexed != nil {
+		t.Fatalf("block index stands at v%d, want it owed", *indexed)
+	}
+	body := map[string]any{
+		"check":  "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v2",
+		"commit": formerB, "carried_from": formerA, "reason": carryReason,
+	}
+	for _, path := range []string{owner + "/result-carries/dry-run", owner + "/result-carries"} {
+		request := newDispatchRequest(t, http.MethodPost, path, body, "alice").
+			WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+		done := startResultRequest(handler, request)
+		clock.Set(clock.awaitWait(t, done))
+		requireCarryRefusal(t, testwait.Receive(t, "the carry of a check whose index is owed", done),
+			http.StatusConflict, "BLOCK_INDEX_OWED")
+	}
+	_, rendered := readOpenAPI(t, apiV2)
+	for _, pattern := range []string{"/api/v2/issues/{key}/result-carries", "/api/v2/issues/{key}/result-carries/dry-run"} {
+		if _, listed := rendered.Paths[pattern]["post"].RefusalCodes["BLOCK_INDEX_OWED"]; !listed {
+			t.Errorf("POST %s answers 409 BLOCK_INDEX_OWED, which its x-refusal-codes does not list", pattern)
+		}
 	}
 }

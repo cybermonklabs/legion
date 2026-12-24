@@ -301,6 +301,9 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "POST /api/v1/issues/{key}/results needs issue") {
 		t.Fatalf("the caller answered %v, want the project form refused naming what the issue row needs", err)
 	}
+	if strings.Contains(refused.Reason, "<nil>") || !strings.Contains(refused.Reason, "POST /api/v1/issues/{key}/result-carries needs issue with carried_from") {
+		t.Errorf("the refusal %q, want the carry row named as needing issue with carried_from", refused.Reason)
+	}
 	if len(doer.requests) != 0 {
 		t.Fatalf("the caller sent %d request(s) for a call no row takes", len(doer.requests))
 	}
