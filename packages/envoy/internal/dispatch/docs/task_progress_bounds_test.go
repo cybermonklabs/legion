@@ -300,6 +300,7 @@ type lifetimeRig struct {
 	mu      sync.Mutex
 	records []*taskProgressTransaction
 	parked  *parkedTaskProgressPublish
+	sampled []*workerTransaction
 	stop    func() []*workerTransaction
 }
 
@@ -374,6 +375,7 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 	r.mu.Lock()
 	records := slices.Clone(r.records)
 	parked := r.parked
+	r.sampled = sampled
 	r.mu.Unlock()
 	if len(records) == 0 {
 		t.Fatalf("%s: the worker recorded no transaction", what)
