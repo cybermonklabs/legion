@@ -199,6 +199,9 @@ func airlockTestSettings() []struct {
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", func(c *config.Config) { c.ProjectAccessTestFailureTTL = 50 * time.Millisecond }, "50ms", []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}},
 		{"BROKER_PROXY_TEST_CA_URL", func(c *config.Config) { c.ProxyTestCAURL = "http://127.0.0.1:18082" }, "http://127.0.0.1:18082", pool},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) { c.ProxyTestClockOffsetFile = "/run/stack/clock-offset" }, "/run/stack/clock-offset", nil},
+		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) {
+			c.IntrospectionTestClockOffsetFile = "/run/stack/introspection-clock-offset"
+		}, "/run/stack/introspection-clock-offset", nil},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", func(c *config.Config) { c.ProxyTestRenewalMargin = &margin }, "0s", pool},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", func(c *config.Config) { c.JudgeTestSkipChecks = true }, "true", nil},
 	}
@@ -227,7 +230,7 @@ func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 		setting.cfg(&cfg)
 	}
 	if err := refuseAirlockTestSettingsInProduction(cfg, localStore); err != nil {
-		t.Fatalf("all twenty-two on the memory store: want nil, got %v", err)
+		t.Fatalf("all test settings on the memory store: want nil, got %v", err)
 	}
 	if err := refuseAirlockTestSettingsInProduction(config.Config{}, productionStore); err != nil {
 		t.Fatalf("a production start naming none of them: want nil, got %v", err)
@@ -335,8 +338,11 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 		t.Fatalf("request Machine's ServicesByAccount = %v, want %v", m.ServicesByAccount, want)
 	}
 	for _, secretType := range policy.Types {
-		if m.Minters[secretType] == nil {
+		if m.Minters[secretType].Mint == nil {
 			t.Errorf("request Machine has no minter for type %q, which the policy serves", secretType)
+		}
+		if m.Minters[secretType].Metadata == nil {
+			t.Errorf("request Machine has no metadata reader for type %q, which the policy serves", secretType)
 		}
 	}
 	if len(m.Minters) != len(policy.Types) {
@@ -391,7 +397,7 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	minted, err := m.Minters[policy.TypeAnthropicFederation](t.Context(), secrets.MintRequest{
+	minted, err := m.Minters[policy.TypeAnthropicFederation].Mint(t.Context(), secrets.MintRequest{
 		Name: secret, Source: secret, Type: policy.TypeAnthropicFederation, HumanTier: true, Value: storedVal,
 	})
 	if err != nil || minted.Value != standIn {
@@ -770,8 +776,16 @@ func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET http://%s/metrics = %d, %v; want 200:\n%s", addr, resp.StatusCode, err, body)
 	}
+	return metricSamples(t, addr, string(body), metric)
+}
+
+// metricSamples is each sample of metric in scrape, the body of a GET /metrics at addr, by the
+// label text between its braces, as scrapeMetric answers them, so one scrape serves every series
+// a caller reads from it.
+func metricSamples(t *testing.T, addr, scrape, metric string) map[string]float64 {
+	t.Helper()
 	samples := map[string]float64{}
-	for line := range strings.Lines(string(body)) {
+	for line := range strings.Lines(scrape) {
 		line = strings.TrimSuffix(line, "\n")
 		cut := strings.LastIndexByte(line, ' ')
 		if strings.HasPrefix(line, "#") || cut < 0 {
