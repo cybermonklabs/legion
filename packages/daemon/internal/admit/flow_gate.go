@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -230,6 +231,16 @@ func (g *flowPassGate) ranksMemberRestart(issue record.Issue) bool {
 	}
 	reading := g.readings[g.repository(issue.Repo)]
 	return g.holds && reading.Limit != nil && len(reading.Reasons) == 0 && g.openings[issue.Key].Opens(issue, false)
+}
+
+func (a *Admission) deferFlowRoot(ctx context.Context, tx pgx.Tx, gate *flowPassGate, root record.Issue) (bool, error) {
+	if !gate.ranksMemberRestart(root) {
+		return false, nil
+	}
+	if record.StandsAt(root) == phase.Admitted {
+		return true, nil
+	}
+	return true, a.store.SetFlowRestartOwed(ctx, tx, root.Key, true)
 }
 
 func (a *Admission) refreshFlowOpenings(ctx context.Context, tx pgx.Tx, gate *flowPassGate, line []record.LineEntry, wrote bool) error {

@@ -2608,7 +2608,10 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 			continue
 		}
 		now := a.now()
-		deferRoot := record.StandsAt(root) == phase.Admitted && gate.ranksMemberRestart(root)
+		deferRoot, err := a.deferFlowRoot(ctx, tx, gate, root)
+		if err != nil {
+			return wrote, err
+		}
 		wrote = true
 		if !deferRoot {
 			if err := a.openAdmissionFlowRun(ctx, tx, gate, root, now, false); err != nil {
@@ -2723,15 +2726,17 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		members = append(members, standing)
 		return nil
 	}
+	walkRoot := !policy.ranked && !policy.deferRoot
 	for _, member := range issues {
 		if member.Key == root.Key {
+			walkRoot = walkRoot || policy.ranked
 			continue
 		}
 		if err := walk(member, false); err != nil {
 			return err
 		}
 	}
-	if !policy.ranked && !policy.deferRoot {
+	if walkRoot {
 		if err := walk(root, carriedSlot); err != nil {
 			return err
 		}
