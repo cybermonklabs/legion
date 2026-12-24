@@ -31,7 +31,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/search/sqltest:__pkg__",
     ],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -68,6 +68,7 @@ go_test(
         "-test.run",
         anchored(NO_DATABASE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/search/search_test.tsv",
     check = "//packages/envoy/scripts:api_no_database_skips_check",  # keep
     deadline = 300,  # keep
     embed = [":search"],
@@ -106,6 +107,7 @@ go_test(
         "search_headline_test.go",
         "snippet_tags_test.go",
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/search/search_postgres_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
         "//packages/envoy/internal/dispatch/api:search_cost_testdata",

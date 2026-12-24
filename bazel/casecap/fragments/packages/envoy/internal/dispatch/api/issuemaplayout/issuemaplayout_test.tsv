@@ -1,0 +1,10 @@
+["TestLayoutIssueMapFanInUsesLatestColumn"]	300
+["TestLayoutIssueMapLaneCardAlwaysEncodesColumn"]	300
+["TestLayoutIssueMapLeafChildren"]	300
+["TestLayoutIssueMapLinkUnderOneCard"]	300
+["TestLayoutIssueMapLinksAdd"]	300
+["TestLayoutIssueMapLoop"]	300
+["TestLayoutIssueMapLoopFollowsItsPrerequisite"]	300
+["TestLayoutIssueMapOrder"]	300
+["TestLayoutIssueMapOutsideSibling"]	300
+["TestLayoutIssueMapSeed"]	300

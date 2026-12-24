@@ -23,6 +23,7 @@ go_test(
     name = "issuemap_test",
     size = "medium",  # keep
     srcs = ["issue_map_plan_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/issuemap/issuemap_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,  # keep
     embed = [":issuemap"],

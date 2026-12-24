@@ -12,7 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/documents",
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apiroute",
         "@org_golang_x_sync//semaphore",
@@ -26,6 +26,7 @@ go_test(
         "backlink_count_statement_test.go",
         "postgres_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/documents/documents_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,  # keep
     embed = [":documents"],

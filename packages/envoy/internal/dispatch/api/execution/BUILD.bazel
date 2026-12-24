@@ -36,6 +36,7 @@ go_test(
         "-test.run",
         anchored(NO_DATABASE),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/execution/execution_test.tsv",
     check = "//packages/envoy/scripts:api_no_database_skips_check",  # keep
     deadline = 300,  # keep
     embed = [":execution"],

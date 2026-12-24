@@ -27,6 +27,7 @@ go_test(
             "TestLayoutIssueMapSeed",
         ]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/issuemaplayout/issuemaplayout_test.tsv",
     check = "//packages/envoy/scripts:api_no_database_skips_check",  # keep
     deadline = 300,  # keep
     env = {
