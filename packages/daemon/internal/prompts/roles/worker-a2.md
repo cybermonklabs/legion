@@ -37,6 +37,6 @@ When the architect asks you to archive unmerged work before cancellation:
 1. Read the work's head commit. Create a lightweight tag at that commit, with a name you choose.
    Push the retained commit to the work branch on `origin`. If you do not know that branch's full ref, ask the architect before pushing. Push the tag to `origin`.
 2. Run `git ls-remote origin refs/tags/TAG` with your tag in place of `TAG`. Check that the tag points to the retained commit.
-3. Use the issue key and return session ID from the archive request. If either is missing, ask its sender for it.
+3. Use the issue key from the archive request. If it is missing, ask its sender for it.
    Run `dispatch comment --issue KEY` to record the repository, commit and full `refs/tags/` ref.
-   Send the comment link to the return session with `envoy_send`. Finish when Dispatch records the comment and `origin` holds the tag.
+   Finish when Dispatch records the comment and `origin` holds the tag.

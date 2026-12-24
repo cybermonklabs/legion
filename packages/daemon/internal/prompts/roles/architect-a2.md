@@ -82,9 +82,9 @@
   In the same object, set `dispositions` to `[]` if no task was removed. For each removed task, give `task_id`, `disposition`, `reason`, and `archive_ref`.
   Use `"transferred"` with `archive_ref: null` when execution moves. Name the destination in `reason`.
   Use `"cancelled"` with `archive_ref: null` if the task has no unmerged implementation to retain. Otherwise record its archive as follows.
-- Before selecting a change that cancels unmerged implementation, send the worker your issue key and session ID with the archive request.
-  Ask the worker to tag the commit to retain, push the tag to the request's checkout repository, and post a Dispatch comment with the repository, full commit ID and full tag ref. Ask for its link.
-  Read the comment. Record the cancellation only when its evidence confirms that the remote tag reaches the retained revision.
+- Before selecting a change that cancels unmerged implementation, send the worker your issue key with the archive request.
+  Ask the worker to tag the commit to retain, push the tag to the request's checkout repository, and post a Dispatch comment on your issue with the repository, full commit ID and full tag ref.
+  Read that comment with `dispatch read --ref dispatch://KEY/comments`. Read the tag in the request's checkout repository with `git ls-remote`. Record the cancellation only when the remote tag reaches the comment's commit.
   In the `plan_select` action's `dispositions`, set the task's `disposition` to `"cancelled"` and `archive_ref` to the full `refs/tags/` ref from the comment.
 - For each removed step, find the affected task's `open_requests` with that step's `role`.
   Add one action per matching `request_id`. Give a new `action_id`, `kind: "session_cancel"`, the `request_id`, and the `reason`. If no matching request is open, add none.
@@ -101,13 +101,13 @@
   This leaves the child unclaimed. Set `sub_owner.child_issue` to the source issue key on the task in your own plan.
   The child's architect claims the child and selects a plan if it has none. It reports against your task's sub-owner request.
 - Before moving an issue that has a session claim, find `claim.actor.id` with `dispatch read --issue SOURCE --json`.
-  Use `envoy_sessions` to find that session. If it holds the live claim, use `envoy_send` to ask it to acknowledge handover. A missing session listing does not remove a Dispatch claim.
+  The claim names the outgoing architect. Use `envoy_send` to ask that session to acknowledge handover.
   The outgoing architect records `kind: handover_acknowledge` and your issue key as `parent_issue` in `dispatch work decide` on the source.
-  Ask that session to send you the committed decision ID. After it confirms the acknowledgment, run `dispatch issue-update --issue SOURCE --parent KEY`.
+  Then run `dispatch issue-update --issue SOURCE --parent KEY`. Dispatch makes this change only after that `handover_acknowledge` is committed, and refuses it before then.
   Read the source again. Check the parent, original plan, attempts and reports.
   If a claim belongs to a person, leave it with that person. Ask for their authorization before changing who manages it.
 - For a subset claim, use a source issue with a common ancestor. In `dispatch read --issue SOURCE --json`, check that `project` matches yours.
-  Ask the source architect for the open task IDs and the prerequisites that hold. Use the session ID in `claim.actor.id` from `dispatch read --issue SOURCE --json`.
+  Read the source's open task IDs and the prerequisites they need from its plan in Dispatch: find the plan document in the `Documents:` list of `dispatch read --issue SOURCE` and read it with `dispatch doc-read`.
   Add a `needs` entry to your selected task, for example `{"issue_key":"ACME-1","task_id":"build"}`.
   Request the original with `task_issue_key: "ACME-1"` and `task_id: "build"`. Check the request and report in your own work record. The source architect sees the report in its record under the original task.
   If Dispatch refuses the claim, resolve the stated prerequisite or coordinate with its holder. The source keeps its plan and other tasks.
