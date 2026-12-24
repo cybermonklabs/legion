@@ -672,51 +672,70 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 	testwait.Eventually(t, "the earlier status writes to finish", func() bool {
 		return outboxRowsOfKind(t, r.st.Pool(), child, record.OutboxKindDispatchStatus) == 0
 	})
-	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
-	move := func(status string, after int64) int64 {
+	todo := func() int64 {
 		t.Helper()
+		was := readIssue(t, r.st.Pool(), child).LastDispatchSeq
 		var written createdIssue
-		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": status}, http.StatusOK, &written)
-		if written.LastSeq <= after {
-			t.Fatalf("the child's %s sequence = %d, want strictly newer than %d", status, written.LastSeq, after)
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, http.StatusOK, &written)
+		if written.LastSeq <= was {
+			t.Fatalf("the child's todo sequence = %d, want strictly newer than %d", written.LastSeq, was)
 		}
 		return written.LastSeq
 	}
-	keptTodo := func(when string, seq int64) {
+	repaired := func(when string, seq int64) {
 		t.Helper()
 		testwait.Eventually(t, "the child's "+when+" todo to reach the record", func() bool {
 			return readIssue(t, r.st.Pool(), child).LastDispatchSeq >= seq
 		})
 		r.runningChildIdentity(child, before, starts, "after "+when+" todo")
-		got := readIssue(t, r.st.Pool(), child)
-		if got.Status != "in_progress" || got.DispatchStatus != "todo" {
+		if got := readIssue(t, r.st.Pool(), child); got.Status != "in_progress" || got.DispatchStatus != "todo" {
 			t.Fatalf("after %s todo: record status = %q, Dispatch copy = %q, want in_progress and todo", when, got.Status, got.DispatchStatus)
 		}
-		if rows := outboxRowsOfKind(t, r.st.Pool(), child, record.OutboxKindDispatchStatus); rows != 0 {
-			t.Fatalf("after %s todo: status rows = %d, want none", when, rows)
+		result, err := r.apply(context.Background(), "controller", "status-repair:"+when+":"+child, intake.ControllerTick{})
+		if err != nil || result.Duplicate || result.Unspent || result.Refusal != nil {
+			t.Fatalf("the controller tick after %s todo = %+v, %v, want an applied controller fact", when, result, err)
 		}
-		var shown struct {
-			Status string `json:"status"`
+		rows, err := r.st.Pool().Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 order by id`,
+			child, string(record.OutboxKindDispatchStatus))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err := r.personRead("/api/v1/issues/"+child, &shown); err != nil || shown.Status != "todo" {
-			t.Fatalf("after %s todo: Dispatch status = %q, error %v; want todo", when, shown.Status, err)
+		payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+		if err != nil {
+			t.Fatal(err)
 		}
+		want := record.OrdinaryStatusWrite("in_progress", "todo", "")
+		var queued record.StatusWrite
+		if len(payloads) != 1 || json.Unmarshal(payloads[0], &queued) != nil || queued != want {
+			t.Fatalf("after %s todo and a controller tick: status rows %s, want only the status repair's %+v", when, payloads, want)
+		}
+		r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
+		testwait.Eventually(t, "the status repair's in_progress after the child's "+when+" todo and its Dispatch echo", func() bool {
+			var shown struct {
+				Status string `json:"status"`
+			}
+			if err := r.personRead("/api/v1/issues/"+child, &shown); err != nil {
+				t.Fatal(err)
+			}
+			newest := r.newestIssueEventSeq(child)
+			got := readIssue(t, r.st.Pool(), child)
+			return shown.Status == "in_progress" && newest > seq &&
+				got.Status == "in_progress" && got.DispatchStatus == "in_progress" && got.LastDispatchSeq >= newest
+		})
+		r.runningChildIdentity(child, before, starts, "after the status repair of the "+when+" todo")
 	}
-	live := move("todo", readIssue(t, r.st.Pool(), child).LastDispatchSeq)
-	keptTodo("live", live)
+	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
+	repaired("live", todo())
 	var offline int64
 	var boots int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
 		"boot:"+r.cfg.Project+":%").Scan(&boots); err != nil {
 		t.Fatal(err)
 	}
-	r.restartWith(func() {
-		active := move("in_progress", live)
-		offline = move("todo", active)
-	})
+	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
+	r.restartWith(func() { offline = todo() })
 	r.waitBoots(boots + 1)
-	keptTodo("boot-recovered", offline)
-	r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
+	repaired("boot-recovered", offline)
 
 	status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{
 		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: child, Defect: strconv.FormatInt(defect, 10),

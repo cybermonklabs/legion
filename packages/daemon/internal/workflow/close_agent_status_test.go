@@ -158,8 +158,8 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 				return rig.engine.correctStatuses(ctx, tx, []record.Issue{resumed}, map[string]struct{}{waitRoot: {}}, "tick")
 			})
-			if after := statusWrites(t, rig.pool, waitChild); len(after) != 0 {
-				t.Fatalf("status repair queued %s's writes %+v over Dispatch's todo, want none", waitChild, after)
+			if after, want := statusWrites(t, rig.pool, waitChild), record.OrdinaryStatusWrite("testing", "todo", ""); len(after) != 1 || after[0] != want {
+				t.Fatalf("status repair queued %s's writes %+v, want its verifying phase's status over Dispatch's todo, [%+v]", waitChild, after, want)
 			}
 			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
 			closedOnChecks(t, rig, waitChild)

@@ -86,8 +86,9 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 			}
 			rig.ranOut(waitChild, string(record.OutboxKindDispatchStatus))
 			rig.fact(intake.ControllerTick{})
-			if after := statusWrites(t, rig.pool, waitChild); len(after) != 0 {
-				t.Fatalf("a controller tick queued %s's status writes %+v over Dispatch's todo, want none", waitChild, after)
+			if after, want := statusWrites(t, rig.pool, waitChild), []record.StatusWrite{record.OrdinaryStatusWrite(tc.status, "todo", "")}; !reflect.DeepEqual(after, want) {
+				t.Fatalf("%s's status writes after a controller tick = %+v, want the status repair's write of its phase's status over Dispatch's todo, %+v",
+					waitChild, after, want)
 			}
 		})
 	}

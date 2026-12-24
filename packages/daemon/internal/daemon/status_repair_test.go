@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestTheStatusRepairLeavesAChildAtDispatchTodo(t *testing.T) {
+func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -38,22 +38,30 @@ func TestTheStatusRepairLeavesAChildAtDispatchTodo(t *testing.T) {
 	client := &outboxDispatch{issue: dispatch.Issue{Key: stranded.Key, Status: "todo"}, statusApplied: true}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-	for _, tick := range []string{"tick", "tick-2"} {
-		if _, err := intake.ApplyFact(ctx, pool, "controller", tick, intake.ControllerTick{}, engine); err != nil {
-			t.Fatalf("apply %s: %v", tick, err)
-		}
-		if got := outboxRows(t, pool); got != 0 {
-			t.Fatalf("%s left %d outbox rows, want none: repair must leave the child's todo alone", tick, got)
-		}
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("drain the outbox after %s: %v", tick, err)
-		}
-		if len(client.statuses) != 0 || client.issue.Status != "todo" {
-			t.Fatalf("%s left Dispatch at %q after writes %v, want todo and no writes", tick, client.issue.Status, client.statuses)
-		}
-		if got := readIssue(t, pool, stranded.Key); got == nil || got.Phase != phase.Implementing || got.Status != "todo" || got.DispatchStatus != "todo" {
-			t.Fatalf("%s left the child at %+v, want implementing with both statuses still todo", tick, got)
-		}
+	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ControllerTick{}, engine); err != nil {
+		t.Fatalf("apply the tick: %v", err)
+	}
+	if got := outboxRows(t, pool); got != 1 {
+		t.Fatalf("the tick left %d outbox rows, want the one status row the repair queued for the stranded child", got)
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("drain the outbox: %v", err)
+	}
+	if len(client.statuses) != 1 || client.statuses[0] != "in_progress" || client.issue.Status != "in_progress" {
+		t.Fatalf("Dispatch was written %v and shows %q, want the in_progress of the child's phase", client.statuses, client.issue.Status)
+	}
+	if got := readIssue(t, pool, stranded.Key); got == nil || got.Status != "in_progress" {
+		t.Fatalf("the stranded child's record = %+v, want the status of its phase", got)
+	}
+
+	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick-2", intake.ControllerTick{}, engine); err != nil {
+		t.Fatalf("apply the second tick: %v", err)
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("drain the outbox after the second tick: %v", err)
+	}
+	if len(client.statuses) != 1 {
+		t.Fatalf("Dispatch was written %v, want the one in_progress: it already shows the phase's status", client.statuses)
 	}
 }
 

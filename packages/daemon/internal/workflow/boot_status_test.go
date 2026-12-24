@@ -27,45 +27,30 @@ func TestTheBootWritesTheStatusOfAPhaseAnIssueAlreadyStoodIn(t *testing.T) {
 	seedAt(t, pool, record.Issue{Key: "LEGION-211", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "a parked child", Parent: new("LEGION-208"),
 		Phase: phase.Done, Generation: 4, Status: "backlog", DispatchStatus: "backlog", Rank: "X"}, phase.Done)
-	seedAt(t, pool, record.Issue{Key: "LEGION-212", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "a child with a stale status", Parent: new("LEGION-208"),
-		Phase: phase.Testing, Generation: 4, Status: "in_progress", DispatchStatus: "in_progress", Rank: "Y"}, phase.Testing)
 
 	applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "boot", intake.DaemonBooted{})
 
-	for _, key := range []string{"LEGION-209", "LEGION-210", "LEGION-211"} {
+	want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}
+	if got := statusWrites(t, pool, "LEGION-209"); len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("the status writes the boot queued for the planning child = %+v, want %+v", got, want)
+	}
+	for _, key := range []string{"LEGION-208", "LEGION-210", "LEGION-211"} {
 		if got := statusWrites(t, pool, key); len(got) != 0 {
-			t.Errorf("the boot queued %+v for %s, want no status writes", got, key)
+			t.Fatalf("the boot queued %+v for %s, want nothing: its status is already its phase's or it is out of the workflow", got, key)
 		}
 	}
-	if got := recordedStatus(t, pool, "LEGION-209"); got != "todo" {
-		t.Errorf("the record of the planning child = %q, want todo", got)
+	if got := recordedStatus(t, pool, "LEGION-209"); got != "in_progress" {
+		t.Fatalf("the record of the planning child = %q, want the status the boot wrote, in_progress", got)
 	}
-	want := record.OrdinaryStatusWrite("testing", "in_progress", "")
-	if got := statusWrites(t, pool, "LEGION-212"); len(got) != 1 || got[0] != want {
-		t.Errorf("the status writes the boot queued for the testing child = %+v, want [%+v]", got, want)
-	}
-	assertBootRepairedRoot(t, pool)
 }
 
 func seedBootTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "todo",
-		DispatchStatus: "todo", Rank: "U"}, phase.Planning)
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "U"}, phase.Planning)
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
-}
-
-func assertBootRepairedRoot(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	want := record.OrdinaryStatusWrite("in_progress", "todo", "")
-	if got := statusWrites(t, pool, "LEGION-208"); len(got) != 1 || got[0] != want {
-		t.Errorf("the status writes the boot queued for the running root = %+v, want [%+v]", got, want)
-	}
-	if got := recordedStatus(t, pool, "LEGION-208"); got != "in_progress" {
-		t.Errorf("the record of the running root = %q, want in_progress", got)
-	}
 }
 
 func recordedStatus(t *testing.T, pool *pgxpool.Pool, key string) string {
@@ -98,18 +83,21 @@ func TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot(t *testing.T) {
 
 	applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "boot", intake.DaemonBooted{})
 
-	for _, key := range []string{"LEGION-300", "LEGION-301", "LEGION-310", "LEGION-209"} {
+	for _, key := range []string{"LEGION-300", "LEGION-301", "LEGION-310"} {
 		if got := statusWrites(t, pool, key); len(got) != 0 {
-			t.Errorf("the boot queued %+v for %s, want no status writes", got, key)
+			t.Errorf("the boot queued %+v for %s, want nothing: its tree holds no slot", got, key)
 		}
 		if got := recordedStatus(t, pool, key); got != "todo" {
-			t.Errorf("the record of %s = %q, want the todo it stood at", key, got)
+			t.Errorf("the record of %s = %q, want the todo it stood at: a write would take a waiting root out of the line", key, got)
 		}
 	}
 	if waiting := waitingNow(t, pool); !slices.Contains(waiting, "LEGION-300") {
 		t.Fatalf("the waiting line after the boot = %v, want the carried root LEGION-300 still in it", waiting)
 	}
-	assertBootRepairedRoot(t, pool)
+	want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}
+	if got := statusWrites(t, pool, "LEGION-209"); len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("the status writes the boot queued for the live tree's planning child = %+v, want %+v", got, want)
+	}
 }
 
 func waitingNow(t *testing.T, pool *pgxpool.Pool) []string {
