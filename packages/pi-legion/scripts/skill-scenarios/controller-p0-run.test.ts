@@ -311,7 +311,10 @@ test.skipIf(skip)(
     try {
       runShell(work, [rig, "profile", "tick", root]);
       const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
-        env: { SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS },
+        env: {
+          SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS,
+          ...(process.env.TEST_SRCDIR ? { SKILL_SCENARIOS_LABEL_TEXTS_COMPILE_ONLY: "1" } : {}),
+        },
       });
       const name = "controller-p0-claude-tick-1";
       const run = path.join(work, "maps", "runs", name);

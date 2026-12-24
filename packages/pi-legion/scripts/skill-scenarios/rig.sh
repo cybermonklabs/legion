@@ -478,6 +478,8 @@
 #   SKILL_SCENARIOS_REQUIRE_PREBUILT  1 refuses host Go builds for the current checkout when its
 #                                 prebuilt is missing or its tree changed; historical checkouts
 #                                 still build their own code
+#   SKILL_SCENARIOS_LABEL_TEXTS_COMPILE_ONLY  1 omits the no-request label tests when Go CI
+#                                 already runs them. The batch still uses the label's live answers.
 #   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
 #                                 `source-features` writes before any control's tree exists: it
 #                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
@@ -3217,7 +3219,12 @@ run_forward() {
 }
 
 build_label_texts() {
-  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then label_texts build --compile; else label_texts build; fi
+  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ] ||
+    [ "${SKILL_SCENARIOS_LABEL_TEXTS_COMPILE_ONLY:-}" = 1 ]; then
+    label_texts build --compile
+  else
+    label_texts build
+  fi
 }
 
 cmd_forward_cell() {
