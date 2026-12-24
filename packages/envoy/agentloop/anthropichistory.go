@@ -11,19 +11,24 @@ import (
 // The history of an Anthropic request, encoded here instead of by the SDK. The SDK marshals each
 // parameter level into a buffer of its own and copies it into its parent's, so a cold request
 // of N bytes allocated about 8 N in the SDK alone (A40-outside). A role run of history is
-// written here into one buffer of exactly its size and spliced into the SDK's request as a cached
-// wire group; the SDK encodes only what follows it. The bytes are the ones the Grafana adapter
-// (providers/anthropic v0.1.0-alpha.3, convert_request.go) and anthropic-sdk-go v1.84.0 write for
-// the same messages: a run holding anything outside the cases below is left to the SDK, so a case
-// is added here only with a byte-for-byte test against the SDK (TestAnthropicHistoryIsTheSDKsBytes).
+// written here into one buffer of exactly its size, less its long texts, which the messages
+// already hold and the transport encodes as it reads the request (A48), and spliced into the
+// SDK's request as a cached wire group; the SDK encodes only what follows it. The bytes are the
+// ones the Grafana adapter (providers/anthropic v0.1.0-alpha.3, convert_request.go) and
+// anthropic-sdk-go v1.84.0 write for the same messages: a run holding anything outside the cases
+// below is left to the SDK, so a case is added here only with a byte-for-byte test against the
+// SDK (TestAnthropicHistoryIsTheSDKsBytes).
 
-// wireWriter counts the bytes a run encodes to, or writes them.
+// wireWriter counts the bytes a run encodes to, or writes them. A text of at least wireTextBytes
+// it neither counts nor writes: written, it notes where the text goes, and the request encodes the
+// text there as the transport reads it (wireReader), from the string the message already holds.
 type wireWriter struct {
 	n      int
 	buf    []byte
 	write  bool
 	inputs [][]byte // each tool call's input, compacted and escaped once, in order
 	input  int
+	texts  []groupText
 }
 
 // isCacheMark reports options that are exactly agentloop's cache mark on a message (markCache).
@@ -70,9 +75,14 @@ func (w *wireWriter) bytes(b []byte) {
 // str writes s as the SDK's encoder quotes a string: HTML characters, U+2028 and U+2029 escaped,
 // and each invalid UTF-8 byte as \ufffd (internal/encoding/json/encode.go appendString).
 func (w *wireWriter) str(s string) {
-	if w.write {
+	switch {
+	case len(s) >= wireTextBytes:
+		if w.write {
+			w.texts = append(w.texts, groupText{at: len(w.buf), size: wireStringLen(s), text: s})
+		}
+	case w.write:
 		w.buf = appendWireString(w.buf, s)
-	} else {
+	default:
 		w.n += wireStringLen(s)
 	}
 }
@@ -93,46 +103,54 @@ func appendWireString(dst []byte, s string) []byte {
 				i++
 				continue
 			}
-			dst = append(dst, s[start:i]...)
-			switch b {
-			case '\\', '"':
-				dst = append(dst, '\\', b)
-			case '\b':
-				dst = append(dst, '\\', 'b')
-			case '\f':
-				dst = append(dst, '\\', 'f')
-			case '\n':
-				dst = append(dst, '\\', 'n')
-			case '\r':
-				dst = append(dst, '\\', 'r')
-			case '\t':
-				dst = append(dst, '\\', 't')
-			default:
-				dst = append(dst, '\\', 'u', '0', '0', wireHex[b>>4], wireHex[b&0xF])
-			}
+			dst = appendByteEscape(append(dst, s[start:i]...), b)
 			i++
 			start = i
 			continue
 		}
 		c, size := utf8.DecodeRuneInString(s[i:])
-		if c == utf8.RuneError && size == 1 {
-			dst = append(dst, s[start:i]...)
-			dst = append(dst, `\ufffd`...)
-			i += size
-			start = i
-			continue
-		}
-		if c == '\u2028' || c == '\u2029' {
-			dst = append(dst, s[start:i]...)
-			dst = append(dst, '\\', 'u', '2', '0', '2', wireHex[c&0xF])
-			i += size
-			start = i
-			continue
+		if wireEscapes(c, size) {
+			dst = appendRuneEscape(append(dst, s[start:i]...), c)
+			start = i + size
 		}
 		i += size
 	}
 	dst = append(dst, s[start:]...)
 	return append(dst, '"')
+}
+
+// appendByteEscape appends the escape the encoder writes for an ASCII byte wireSafe rejects.
+func appendByteEscape(dst []byte, b byte) []byte {
+	switch b {
+	case '\\', '"':
+		return append(dst, '\\', b)
+	case '\b':
+		return append(dst, '\\', 'b')
+	case '\f':
+		return append(dst, '\\', 'f')
+	case '\n':
+		return append(dst, '\\', 'n')
+	case '\r':
+		return append(dst, '\\', 'r')
+	case '\t':
+		return append(dst, '\\', 't')
+	}
+	return append(dst, '\\', 'u', '0', '0', wireHex[b>>4], wireHex[b&0xF])
+}
+
+// wireEscapes reports a character of size bytes, at or above utf8.RuneSelf, that the encoder
+// escapes: an invalid byte, and U+2028 and U+2029.
+func wireEscapes(c rune, size int) bool {
+	return c == utf8.RuneError && size == 1 || c == '\u2028' || c == '\u2029'
+}
+
+// appendRuneEscape appends the escape of a character wireEscapes reports: \ufffd for an invalid
+// byte.
+func appendRuneEscape(dst []byte, c rune) []byte {
+	if c == utf8.RuneError {
+		return append(dst, `\ufffd`...)
+	}
+	return append(dst, '\\', 'u', '2', '0', '2', wireHex[c&0xF])
 }
 
 // wireStringLen is len(appendWireString(nil, s)).
@@ -152,15 +170,52 @@ func wireStringLen(s string) int {
 			continue
 		}
 		c, size := utf8.DecodeRuneInString(s[i:])
-		switch {
-		case c == utf8.RuneError && size == 1, c == '\u2028', c == '\u2029':
+		if wireEscapes(c, size) {
 			n += 6
-		default:
+		} else {
 			n += size
 		}
 		i += size
 	}
 	return n
+}
+
+// putWireText writes into dst as much of s, encoded as appendWireString writes it between its
+// quotes, as fits whole: it stops before a character whose encoding does not fit. It reports the
+// bytes it wrote and how many bytes of s they encode, which end at a character's start, so the
+// rest of s encodes on its own to the rest of the encoding.
+func putWireText(dst []byte, s string) (n, used int) {
+	var esc [6]byte
+	for used < len(s) && n < len(dst) {
+		b, size := s[used], 1
+		var enc []byte
+		switch {
+		case b < utf8.RuneSelf && wireSafe(b):
+			end := used + 1
+			for end < len(s) && end-used < len(dst)-n && s[end] < utf8.RuneSelf && wireSafe(s[end]) {
+				end++
+			}
+			n += copy(dst[n:], s[used:end])
+			used = end
+			continue
+		case b < utf8.RuneSelf:
+			enc = appendByteEscape(esc[:0], b)
+		default:
+			var c rune
+			c, size = utf8.DecodeRuneInString(s[used:])
+			if wireEscapes(c, size) {
+				enc = appendRuneEscape(esc[:0], c)
+			} else {
+				enc = append(esc[:0], s[used:used+size]...)
+			}
+		}
+		if len(enc) > len(dst)-n {
+			return n, used
+		}
+		n += copy(dst[n:], enc)
+		used += size
+	}
+	return n, used
 }
 
 // noOptions reports options that change nothing the adapter writes for a text, tool call or tool
@@ -383,7 +438,8 @@ func (w *wireWriter) supported(msgs []provider.Message) bool {
 
 // encodeHistory writes each new Anthropic role run that follows the shared groups, as far as
 // every run is one this file encodes, each into a buffer of exactly its size, and makes those
-// runs shared: the SDK then encodes only the messages after them.
+// runs shared: the SDK then encodes only the messages after them. A buffer holds no long text
+// (wireWriter): its group notes where each goes, and the messages it is built from keep them.
 //
 // A buffer of its own per run: the next call encodes again a run whose cache mark moved while it
 // reuses the runs before it, so one buffer for all of a call's runs would keep each dropped run's
@@ -410,10 +466,11 @@ func (w *wirePrompt) encodeHistory() {
 	out := wireWriter{write: true, inputs: sizing.inputs}
 	start = w.reusedMessages()
 	for i := w.shared; i < stop; i++ {
-		out.buf = make([]byte, 0, sizes[i-w.shared])
+		out.buf, out.texts = make([]byte, 0, sizes[i-w.shared]), nil
 		out.anthropicRun(w.messages[start:w.groups[i].end])
-		w.groups[i].json = out.buf
-		start = w.groups[i].end
+		g := &w.groups[i]
+		g.json, g.texts = out.buf, out.texts
+		start = g.end
 	}
 	w.cache.encoded += stop - w.shared
 	w.shared = stop

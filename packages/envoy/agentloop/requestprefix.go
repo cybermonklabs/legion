@@ -127,10 +127,27 @@ func sameParts[T any](a, b []T) bool {
 // wireGroup is one complete Anthropic role run, or all Responses items or Chat messages from one
 // source message. The newest group always goes through the SDK, which can trim a final Anthropic
 // assistant text; an adjacent user/tool turn can also extend that group's contents on the next
-// call.
+// call. A group encodeHistory wrote holds its long texts by reference: json holds the rest, and
+// each text goes at its offset in json.
 type wireGroup struct {
 	end, items int
 	json       []byte
+	texts      []groupText
+}
+
+// groupText is a text of a group's message, which the group's bytes hold at at, size bytes
+// encoded, but which json does not.
+type groupText struct {
+	at, size int
+	text     string
+}
+
+func (g wireGroup) size() int {
+	n := len(g.json)
+	for _, t := range g.texts {
+		n += t.size
+	}
+	return n
 }
 
 type wirePrompt struct {
@@ -420,10 +437,11 @@ type wireText struct {
 	at, end, size     int
 }
 
-// spliceNewestBytes is the shortest text spliceNewest takes out of the SDK's prompt.
-const spliceNewestBytes = 4 << 10
+// wireTextBytes is the shortest text spliceNewest takes out of the SDK's prompt, and the shortest
+// a group encodeHistory writes holds by reference.
+const wireTextBytes = 4 << 10
 
-// spliceNewest replaces each text of at least spliceNewestBytes in the newest group's user and
+// spliceNewest replaces each text of at least wireTextBytes in the newest group's user and
 // tool messages, prompt[from:], with a placeholder unique to the call, in a copy of prompt, and
 // returns the copy. The SDK then copies the placeholder through each level of its encoding instead
 // of the text, and spliceTexts puts the text where the SDK wrote the placeholder. The adapter
@@ -446,7 +464,7 @@ func (w *wirePrompt) spliceNewest(prompt []provider.Message, from int) []provide
 				(p.Output.Type == provider.ToolOutputText || p.Output.Type == provider.ToolOutputErrorText):
 				text = p.Output.Text
 			}
-			if len(text) < spliceNewestBytes {
+			if len(text) < wireTextBytes {
 				continue
 			}
 			if content == nil {
@@ -523,7 +541,7 @@ type wireBody struct {
 func (b wireBody) size() int64 {
 	size := int64(len(b.body) + len(b.spliced))
 	for _, group := range b.groups {
-		size += int64(len(group.json)) + 1
+		size += int64(group.size()) + 1
 	}
 	for _, t := range b.texts {
 		size -= int64(t.end - t.at)
@@ -531,36 +549,76 @@ func (b wireBody) size() int64 {
 	return size
 }
 
-var wireComma = []byte{','}
+var (
+	wireComma = []byte{','}
+	wireQuote = []byte{'"'}
+)
 
 func (b wireBody) reopen() (io.ReadCloser, error) {
 	if len(b.groups) == 0 && len(b.texts) == 0 {
 		return io.NopCloser(bytes.NewReader(b.body)), nil
 	}
-	parts := make([][]byte, 0, 2+2*len(b.groups)+2*len(b.texts))
-	parts = append(parts, b.body[:b.insertAt])
+	count := 2 + 2*len(b.texts)
 	for _, group := range b.groups {
-		parts = append(parts, group.json, wireComma)
+		count += 2 + 4*len(group.texts)
+	}
+	parts := make([]wirePart, 0, count)
+	parts = append(parts, wirePart{b: b.body[:b.insertAt]})
+	for _, group := range b.groups {
+		at := 0
+		for _, t := range group.texts {
+			parts = append(parts, wirePart{b: group.json[at:t.at]}, wirePart{b: wireQuote}, wirePart{text: t.text}, wirePart{b: wireQuote})
+			at = t.at
+		}
+		parts = append(parts, wirePart{b: group.json[at:]}, wirePart{b: wireComma})
 	}
 	at, spliced := b.insertAt, b.spliced
 	for _, t := range b.texts {
-		parts = append(parts, b.body[at:t.at], spliced[:t.size:t.size])
+		parts = append(parts, wirePart{b: b.body[at:t.at]}, wirePart{b: spliced[:t.size:t.size]})
 		at, spliced = t.end, spliced[t.size:]
 	}
-	return io.NopCloser(&wireReader{parts: append(parts, b.body[at:])}), nil
+	return io.NopCloser(&wireReader{parts: append(parts, wirePart{b: b.body[at:]})}), nil
 }
 
-// wireReader reads its parts one after another.
+// wirePart is bytes to send as they are, or, where b is empty, a text to send encoded as the SDK
+// writes a string between its quotes.
+type wirePart struct {
+	b    []byte
+	text string
+}
+
+// wireReader reads its parts one after another. It encodes a text as it reads it, straight into
+// the reader's buffer, so the request never holds a text's encoding whole.
 type wireReader struct {
-	parts [][]byte
+	parts []wirePart
 }
 
 func (r *wireReader) Read(p []byte) (int, error) {
 	n := 0
 	for n < len(p) && len(r.parts) > 0 {
-		size := copy(p[n:], r.parts[0])
-		n += size
-		if r.parts[0] = r.parts[0][size:]; len(r.parts[0]) == 0 {
+		part := &r.parts[0]
+		switch {
+		case len(part.b) > 0:
+			size := copy(p[n:], part.b)
+			n += size
+			part.b = part.b[size:]
+		case part.text != "":
+			size, used := putWireText(p[n:], part.text)
+			if size == 0 && n > 0 {
+				return n, nil
+			}
+			if size == 0 {
+				// p cannot hold the next character's encoding: it is sent from a part of its own.
+				var esc [6]byte
+				size, used = putWireText(esc[:], part.text)
+				part.text = part.text[used:]
+				r.parts = slices.Insert(r.parts, 0, wirePart{b: slices.Clone(esc[:size])})
+				continue
+			}
+			n += size
+			part.text = part.text[used:]
+		}
+		if len(part.b) == 0 && part.text == "" {
 			r.parts = r.parts[1:]
 		}
 	}

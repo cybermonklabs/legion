@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"runtime"
 	"slices"
 	"strconv"
@@ -110,21 +111,7 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 // SDK's byte for byte.
 func TestAnthropicHistoryEncodesTheA40Window(t *testing.T) {
 	t.Parallel()
-	users := make([]Message, 13)
-	for i := range users {
-		var b strings.Builder
-		for b.Len() < 64<<10 {
-			fmt.Fprintf(&b, "message %d at %d: <output> & \"quoted\"\n", i, b.Len())
-		}
-		users[i] = Message{Role: User, Blocks: []Block{{Kind: TextBlock, Text: b.String()}}}
-	}
-	answer := Message{Role: Assistant, Blocks: []Block{
-		{Kind: ThinkingBlock, Signature: "sig-a40", Text: "The next file."},
-		{Kind: TextBlock, Text: "Reading it."},
-		{Kind: ToolCallBlock, ToolCallID: "call_a40", Name: "read", Input: json.RawMessage(`{"path":"a40.txt"}`)},
-	}}
-	result := Message{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "call_a40", Name: "read", Text: strings.Repeat("output <x> & y\n", 4096)}}}
-	window := append(append(users[:13:13], answer), result)
+	users, window := a40Window()
 	for _, history := range []int{13, 14} {
 		t.Run(fmt.Sprintf("history of %d", history), func(t *testing.T) {
 			t.Parallel()
@@ -157,6 +144,118 @@ func TestAnthropicHistoryEncodesTheA40Window(t *testing.T) {
 				t.Fatalf("the second request holds %d cache marks, want %d", n, maxCacheMarks)
 			}
 		})
+	}
+}
+
+// The A40 load test's window: thirteen user messages of 64 KiB, the model's reply with thinking,
+// prose and a tool call, and the tool's result.
+func a40Window() (users, window []Message) {
+	users = make([]Message, 13)
+	for i := range users {
+		var b strings.Builder
+		for b.Len() < 64<<10 {
+			fmt.Fprintf(&b, "message %d at %d: <output> & \"quoted\"\n", i, b.Len())
+		}
+		users[i] = Message{Role: User, Blocks: []Block{{Kind: TextBlock, Text: b.String()}}}
+	}
+	answer := Message{Role: Assistant, Blocks: []Block{
+		{Kind: ThinkingBlock, Signature: "sig-a40", Text: "The next file."},
+		{Kind: TextBlock, Text: "Reading it."},
+		{Kind: ToolCallBlock, ToolCallID: "call_a40", Name: "read", Input: json.RawMessage(`{"path":"a40.txt"}`)},
+	}}
+	result := Message{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "call_a40", Name: "read", Text: strings.Repeat("output <x> & y\n", 4096)}}}
+	return users, append(append(users[:13:13], answer), result)
+}
+
+// Between calls the request prefix keeps the A40 window's encoded history, but not its long
+// texts: the messages it shares with the caller already hold them, and each request writes them,
+// encoded, as the transport reads it. Its bytes beside those messages are a small part of the
+// texts, and the second request is still the SDK's byte for byte.
+func TestAnEncodedHistoryKeepsNoCopyOfItsLongTexts(t *testing.T) {
+	t.Parallel()
+	users, window := a40Window()
+	s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
+	req := callRequest(t, s, AnthropicMessages)
+	var cache RequestPrefix
+	for _, prefix := range []*RequestPrefix{nil, &cache} {
+		req.Prefix = prefix
+		for _, call := range [][2][]Message{{nil, users}, {window[:14:14], window[14:]}} {
+			req.History, req.Input = call[0], call[1]
+			if r, err := Call(context.Background(), req); err != nil || r.Fault != "" {
+				t.Fatalf("fault %s: %s, error %v", r.Fault, r.Detail, err)
+			}
+		}
+	}
+	got := s.requests()
+	if len(got) != 4 {
+		t.Fatalf("recorded %d requests, want 4", len(got))
+	}
+	sameRequest(t, got[3].body, got[1].body)
+	if cache.encoded != 2 {
+		t.Fatalf("%d role runs were encoded here, want 2", cache.encoded)
+	}
+	held, texts := 0, 0
+	for _, g := range cache.groups {
+		held += cap(g.json)
+	}
+	for _, m := range users {
+		texts += len(m.Blocks[0].Text)
+	}
+	if held > texts/64 {
+		t.Fatalf("the request prefix holds %d encoded bytes beside its history's %d bytes of text", held, texts)
+	}
+}
+
+// A text a group holds by reference reads as appendWireString writes it, whatever the size of each
+// read: a read can end before any character, inside the run of safe bytes, before an escape, a
+// multibyte rune or an invalid byte, and the next read goes on from there. Every read size gives
+// the same bytes, wireBody.size of them.
+func TestATextByReferenceReadsAsItsEncodingAtEveryReadSize(t *testing.T) {
+	t.Parallel()
+	odd := "quote \" backslash \\ <tag> & amp \u2028 \u2029 ctl \x01\x1f\x7f tab\t nl\n cr\r bs\b ff\f é 🚀 bad \xff\xfe cut \xe2\x82 end"
+	text := strings.Repeat(odd, 8)
+	group := []byte(`{"content":[{"text":,"type":"text"}],"role":"user"}`)
+	at := bytes.Index(group, []byte(`,"type"`))
+	sdk := []byte(`{"messages":[{"content":"newest","role":"user"}]}`)
+	insertAt := bytes.IndexByte(sdk, '[') + 1
+	b := wireBody{body: sdk, insertAt: insertAt, groups: []wireGroup{
+		{json: group, texts: []groupText{{at: at, size: wireStringLen(text), text: text}}},
+		{json: group, texts: []groupText{{at: at, size: wireStringLen(odd), text: odd}}},
+	}}
+	var want []byte
+	want = append(want, sdk[:insertAt]...)
+	for _, s := range []string{text, odd} {
+		want = append(appendWireString(append(want, group[:at]...), s), group[at:]...)
+		want = append(want, ',')
+	}
+	want = append(want, sdk[insertAt:]...)
+	if int64(len(want)) != b.size() {
+		t.Fatalf("the body's size is %d, its bytes %d", b.size(), len(want))
+	}
+	for size := 1; size <= 64; size++ {
+		rc, err := b.reopen()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []byte
+		buf := make([]byte, size)
+		for empty := 0; ; {
+			n, err := rc.Read(buf)
+			got = append(got, buf[:n]...)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if empty += max(0, 1-n); empty > 1 {
+				t.Fatalf("reads of %d bytes: two reads returned nothing", size)
+			}
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("reads of %d bytes:", size)
+			sameRequest(t, got, want)
+		}
 	}
 }
 
