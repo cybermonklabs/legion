@@ -28,11 +28,12 @@ const (
 
 // mergedUpsertStatements is how many statements UpsertPullRequestHead sends to write a merged pull
 // request's row whose attribution a read completed, over the row stored for it: the transaction's
-// begin and commit, the row's lock, the read of its head commit's holds (endCommitPullReads), its
-// stored spelling, the issue it credits before the write, the attribution's candidates read again
-// under the lock, the upsert, the batch that unparks the owed link read, the lifetime's close, the
-// merge's branch answer and the delivery row's issue.
-const mergedUpsertStatements = 12
+// begin and commit, the row's lock with the three statements that keep, set and restore the
+// transaction's statement timeout around it (store.ExecLockWait), the read of its head commit's
+// holds (endCommitPullReads), its stored spelling, the issue it credits before the write, the
+// attribution's candidates read again under the lock, the upsert, the batch that unparks the owed
+// link read, the lifetime's close, the merge's branch answer and the delivery row's issue.
+const mergedUpsertStatements = 15
 
 // The statements of a results read the tests below count, each by a part of its text.
 const (

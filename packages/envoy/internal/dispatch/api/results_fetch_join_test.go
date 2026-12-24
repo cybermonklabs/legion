@@ -83,6 +83,15 @@ func behindAtUnheaded(t *testing.T, rig *diagnosticsRig) {
 	behindPull(rig, unheadedCommit)
 }
 
+// mentionedAtUnheaded is behindAtUnheaded with pull request 61's body mentioning rig's issue under
+// a title that names none, so no source above the commits' trailers decides it and a read of it
+// reads its history.
+func mentionedAtUnheaded(t *testing.T, rig *diagnosticsRig) {
+	t.Helper()
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+parityOpenPullMentioning(61, newHeadCommit, rig.issue)+"]"))
+}
+
 // joinOracle is caller's read alone, in summary's words, of an issue of a Dispatch of its own whose
 // Verification document holds k1, which plant records results on and makes GitHub answer.
 func joinOracle(t *testing.T, appKey, project string, caller discoveryCaller, plant func(t *testing.T, rig *diagnosticsRig)) string {
@@ -438,19 +447,26 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 	})
 
 	// (c) A's deadline cuts A's held ask, or a history read inside A's answer. B fetches the pair
-	// itself within its own deadline and answers as the oracle does. A guard; its control removes
-	// the check of what a joined read takes, under which B takes A's cut answer and reads not known.
+	// itself within its own deadline and answers as the oracle does. In the first row pull request
+	// 61's title names the issue alone, which decides above the trailers, so no read asks for its
+	// history; in the second its body mentions the issue under a title that names none, so A reads
+	// its history, which the row holds. A guard; its control removes the check of what a joined read
+	// takes, under which B takes A's cut answer and reads not known.
 	t.Run("(c) a cut fetch", func(t *testing.T) {
 		t.Parallel()
-		oracle := joinOracle(t, appKey, "JCO", discoveryWriter, behindAtUnheaded)
-		for _, row := range []struct{ name, held string }{
-			{"A's deadline cuts A's ask", pulls},
-			{"A's deadline cuts a history read inside A's answer", messagesKey(parityRepo, 61)},
+		for _, row := range []struct {
+			name, held, project string
+			plant               func(t *testing.T, rig *diagnosticsRig)
+			titleDecides        bool
+		}{
+			{"A's deadline cuts A's ask", pulls, "JCO", behindAtUnheaded, true},
+			{"A's deadline cuts a history read inside A's answer", messagesKey(parityRepo, 61), "JCM", mentionedAtUnheaded, false},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
+				oracle := joinOracle(t, appKey, row.project, discoveryWriter, row.plant)
 				rig := newJoinRig(t, appKey, "JCC", 0)
-				behindAtUnheaded(t, rig.diagnosticsRig)
+				row.plant(t, rig.diagnosticsRig)
 				rig.asks.holdFirst(row.held, 1)
 				aAnswer, _ := rig.startA(t)
 				rig.asks.next(t, "A's ask to be held", row.held)
@@ -461,6 +477,9 @@ func TestASecondReadJoinsAWritersCommitPullFetch(t *testing.T) {
 				bRead := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), discoveryWriter, "B's read")
 				testwait.Receive(t, "A's answer", aAnswer)
 				wantOracle(t, rig.diagnosticsRig, bRead, "B", oracle)
+				if row.titleDecides {
+					wantAsked(t, rig.github.snapshot(), messagesKey(parityRepo, 61), 0)
+				}
 			})
 		}
 	})

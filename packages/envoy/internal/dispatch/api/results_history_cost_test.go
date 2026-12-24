@@ -1004,9 +1004,10 @@ func newStandInRow(t *testing.T, project string, row provenHistory, title, body 
 // answers a read as that read would, with no call of the history, for the writer and the read-only
 // caller; the writer's row stays complete and read, decided by its history, owes the merge window
 // no link read, and keeps its keys, so a second read makes no history call either. A row whose
-// title mention decides through the stand-in, its history naming no issue, makes no history call,
-// and stores that its history decided. A row at another head, whose keys were read there, on
-// another base, or of an older rule reads the history.
+// body mention decides through the stand-in, its history naming no issue, makes no history call,
+// and stores that its history decided; one whose title names the issue alone, which outranks the
+// trailers, makes no history call and stores that its history did not decide. A row at another
+// head, whose keys were read there, on another base, or of an older rule reads the history.
 func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 	t.Parallel()
 	proven := func() provenHistory {
@@ -1041,19 +1042,34 @@ func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 			wantStoodIn(t, rig.histories.since(before), secondUnheadedCommit)
 		})
 	})
-	t.Run("a title mention it decides through", func(t *testing.T) {
+	t.Run("a body mention it decides through", func(t *testing.T) {
 		t.Parallel()
 		row := proven()
 		row.source, row.trailers, row.mentions = "title_body", []string{}, []string{}
 		rig, _ := newStandInRow(t, "PRT", row, "", "", false)
-		rig.histories.change(62, func(pull *historyPull) { pull.title = rig.issue + " the work" })
+		rig.histories.change(62, func(pull *historyPull) { pull.body = "Follows " + rig.issue + "." })
 		database := rig.stack.rig.database
 		before := rig.histories.snapshot()
 		read, _ := rig.read(t, discoveryWriter, "the read")
 		wantComparedWith(t, read, "k1", pastHeadBasis)
 		wantStoodIn(t, rig.histories.since(before), unheadedCommit)
 		if stored := readStoredHistoryRow(t, database, 62); !stored.complete || !stored.historyDecided() || stored.source != "title_body" {
-			t.Errorf("the writer stored #62 %s, want it credited by its title, complete and decided by its history", stored)
+			t.Errorf("the writer stored #62 %s, want it credited by its body, complete and decided by its history", stored)
+		}
+	})
+	t.Run("a title naming the issue alone decides with no history read", func(t *testing.T) {
+		t.Parallel()
+		row := proven()
+		row.source, row.trailers, row.mentions = "title_body", []string{}, []string{}
+		rig, _ := newStandInRow(t, "PRN", row, "", "", false)
+		rig.histories.change(62, func(pull *historyPull) { pull.title = rig.issue + " the work" })
+		database := rig.stack.rig.database
+		before := rig.histories.snapshot()
+		read, _ := rig.read(t, discoveryWriter, "the read")
+		wantComparedWith(t, read, "k1", pastHeadBasis)
+		wantStoodIn(t, rig.histories.since(before), unheadedCommit)
+		if stored := readStoredHistoryRow(t, database, 62); !stored.complete || stored.historyDecided() || stored.source != "title_body" {
+			t.Errorf("the writer stored #62 %s, want it credited by its title, complete and not decided by its history", stored)
 		}
 	})
 	for _, row := range []struct {
@@ -1082,9 +1098,10 @@ func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 // TestABodyEditAtTheSameHeadReattributesWithNoHistoryCall: pull request 62's row, proven by a whole
 // history read at its head and base whose commit trailer credits the issue. A body edit at the same
 // head trailers the other issue: the read credits the other issue and makes no history call, and the
-// writer stores that its history did not decide the credit, its keys kept. A title mention of the
-// other issue added at the same head is outranked by the stored commit trailer: the read credits the
-// issue still, with no call.
+// writer stores that its history did not decide the credit, its keys kept; so does a title edit that
+// names the other issue alone, which outranks the stored commit trailer. A body mention of the other
+// issue added at the same head is outranked by the stored commit trailer: the read credits the issue
+// still, with no call.
 func TestABodyEditAtTheSameHeadReattributesWithNoHistoryCall(t *testing.T) {
 	t.Parallel()
 	row := func() provenHistory {
@@ -1110,15 +1127,32 @@ func TestABodyEditAtTheSameHeadReattributesWithNoHistoryCall(t *testing.T) {
 			}
 		})
 	})
-	t.Run("a title mention of the other issue", func(t *testing.T) {
+	t.Run("a body mention of the other issue", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, other := newStandInRow(t, "BET", row(), "", "", true)
-			rig.histories.change(62, func(pull *historyPull) { pull.title = other + " the work" })
+			rig.histories.change(62, func(pull *historyPull) { pull.body = "Follows " + other + "." })
 			before := rig.histories.snapshot()
 			read, _ := rig.read(t, caller, "the read after the edit")
 			wantComparedWith(t, read, "k1", pastHeadBasis)
 			wantStoodIn(t, rig.histories.since(before), unheadedCommit)
+		})
+	})
+	t.Run("a title naming the other issue alone", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, other := newStandInRow(t, "BEN", row(), "", "", true)
+			rig.histories.change(62, func(pull *historyPull) { pull.title = other + " the work" })
+			before := rig.histories.snapshot()
+			read, _ := rig.read(t, caller, "the read after the edit")
+			wantComparedWith(t, read, "k1")
+			wantStoodIn(t, rig.histories.since(before), unheadedCommit)
+			if caller == discoveryWriter {
+				stored := readStoredHistoryRow(t, rig.stack.rig.database, 62)
+				if stored.issue != other || !stored.complete || stored.historyDecided() || !stored.keysAt(pastHeadCommit) {
+					t.Errorf("the writer stored #62 %s, want it credited to %s, complete, not decided by its history, its keys kept", stored, other)
+				}
+			}
 		})
 	})
 }
