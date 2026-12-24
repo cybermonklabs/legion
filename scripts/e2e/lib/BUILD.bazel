@@ -35,7 +35,10 @@ bun_test(
     size = "small",
     srcs = ["single-node-dispatch-github.test.ts"],
     bun_args = ["scripts/e2e/lib/single-node-dispatch-github.test.ts"],
-    data = ["single-node-dispatch-github.ts"],
+    data = [
+        "single-node-dispatch-github.ts",
+        "//packages/test-fixtures:srcs",
+    ],
     directory = "",
     script = None,
 )

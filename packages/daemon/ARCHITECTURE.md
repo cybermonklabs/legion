@@ -146,7 +146,8 @@ The daemon is one pipeline, and each stage has one home:
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
 - The daemon submits no pull request merge and changes no merge setting: the merger merges the pull request assigned to its task, at the head it read, under the repository's own rules.
-  The architect decides whether to close an obsolete pull request. The daemon neither closes it nor posts an automatic close comment.
+  The architect decides whether to close an obsolete pull request.
+  The daemon neither closes it nor posts an automatic close comment.
   A merger report is a request to read GitHub, not merge evidence on its own.
   The read and GitHub's delivery apply the same merge fact.
   The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
