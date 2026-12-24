@@ -480,23 +480,26 @@ priorityTest(
       "selecting preview text should not request the editor"
     ).toBe(false);
 
-    const at = PRIORITY_DESCRIPTION.indexOf(" before");
-    const inside = await preview.evaluate((node, offset) => {
-      const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-      let rest = offset;
-      for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
-        const length = text.textContent?.length ?? 0;
-        if (rest < length) {
-          const character = document.createRange();
-          character.setStart(text, rest);
-          character.setEnd(text, rest + 1);
-          const { height, left, top } = character.getBoundingClientRect();
-          return { x: left + 1, y: top + height / 2 };
+    const characterAt = (offset: number) =>
+      preview.evaluate((node, wanted) => {
+        const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        let rest = wanted;
+        for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+          const length = text.textContent?.length ?? 0;
+          if (rest < length) {
+            const character = document.createRange();
+            character.setStart(text, rest);
+            character.setEnd(text, rest + 1);
+            const { height, left, right, top } = character.getBoundingClientRect();
+            return { left: left + 1, right: right - 1, y: top + height / 2 };
+          }
+          rest -= length;
         }
-        rest -= length;
-      }
-      throw new Error(`Description preview holds no character at ${offset}`);
-    }, at);
+        throw new Error(`Description preview holds no character at ${wanted}`);
+      }, offset);
+    const at = PRIORITY_DESCRIPTION.indexOf(" before");
+    const pressed = await characterAt(at);
+    const inside = { x: pressed.left, y: pressed.y };
     await Promise.all([
       page.waitForRequest((request) => editorChunk.test(new URL(request.url()).pathname)),
       page.mouse.click(inside.x, inside.y),
@@ -514,5 +517,28 @@ priorityTest(
       await page.keyboard.press("Backspace");
     }
     expect(await editor.innerText()).toBe(PRIORITY_DESCRIPTION);
+
+    await page.clock.resume();
+    const word = "priority";
+    const from = PRIORITY_DESCRIPTION.indexOf(word);
+    const replaced = `${PRIORITY_DESCRIPTION.slice(0, from)}Z${PRIORITY_DESCRIPTION.slice(from + word.length)}`;
+    for (const choose of ["a drag", "a double-click"] as const) {
+      await page.reload();
+      await expect(preview).toBeVisible();
+      const first = await characterAt(from);
+      const last = await characterAt(from + word.length - 1);
+      if (choose === "a drag") {
+        await page.mouse.move(first.left, first.y);
+        await page.mouse.down();
+        await page.mouse.move(last.right, last.y, { steps: 5 });
+        await page.mouse.up();
+        await expect(editor).toHaveCount(0);
+      } else {
+        await page.mouse.dblclick(first.left + 2, first.y);
+      }
+      expect(await page.evaluate(() => window.getSelection()?.toString()), choose).toBe(word);
+      await page.keyboard.press("Z");
+      await expect(editor, `a key after ${choose} replaces what it selected`).toHaveText(replaced);
+    }
   }
 );
