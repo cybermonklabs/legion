@@ -591,7 +591,6 @@ func TestReleaseWaitsForAnUncommittedClaim(t *testing.T) {
 			if err := tx.QueryRow(ctx, `update people set `+col+` = now() where email = $1 returning `+col, person).Scan(&stamp); err != nil {
 				t.Fatal(err)
 			}
-			// Keep the claim's transaction live. The release sees its old row
 			done := make(chan error, 1)
 			go func() {
 				if col == "outliving_checked_at" {

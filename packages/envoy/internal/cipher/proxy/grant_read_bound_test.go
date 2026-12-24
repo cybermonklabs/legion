@@ -769,6 +769,11 @@ func deadlinesAt(armed []time.Time, at time.Time) int {
 	return count
 }
 
+// TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError: the hold check of a watch read for
+// carried calls (carryHold) that waits until its context ends, whose last call then ends, leaves
+// the calls alone and writes the hold's caller-ended line at INFO, naming the person, and no ERROR
+// line.
+//
 // The control: carryHold writing holdUnreadable at ERROR whatever ended the check's context; the
 // row fails naming that line.
 func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
@@ -789,13 +794,13 @@ func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
 	noErrorLine(t, logs)
 }
 
-// TestACarriedCallsHoldCheckPastItsBoundWritesItsError: a watch read for a carried call whose hold
-// check outlasts the read's own bound returns, leaves the call to the checks after it, which carry
-// it, and writes holdUnreadable at ERROR, naming the person and the bound's end, and no
-// caller-ended line.
+// TestACarriedCallsHoldCheckPastItsBoundWritesItsError: a watch's hold check for a carried call
+// (watchHold) that outlasts its own bound, hold.DecisionBudget, returns, leaves the call to the
+// checks after it, which carry it, and writes holdUnreadable at ERROR, naming the person and the
+// bound's end, and no caller-ended line.
 //
-// The control: readCarried asking the hold on the watch's own context, with no bound; the read
-// never returns, and the row fails at the shared wait.
+// The control: watchHold asking the hold on the watch's own context, with no bound; no bound is
+// armed, and the row fails at the shared wait.
 // If this test fails because it is brittle, delete it.
 func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()

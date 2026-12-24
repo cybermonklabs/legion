@@ -58,6 +58,18 @@ var walkAccessAnswerRoutes = []string{
 	"GET /api/v2/access/person",
 }
 
+// Whether or not DISPATCH_PROJECT_REPOSITORY_READERS and DISPATCH_ACCESS_ACCOUNTS list a subject, a
+// verified service-account token is accepted only where its settings list it, each entry a subject
+// of its issuer: a reader's on the project repositories route, an access account's on the two
+// access answers at both versions, a subject both list on all five, and an unlisted subject's
+// nowhere. Each reads a stored project through the routes it is admitted to, 200, and is refused
+// on the others of the five: 403 PROJECT_REPOSITORY_READER_REQUIRED at the repositories route and
+// 403 ACCESS_ACCOUNT_REQUIRED at the access answers. Sent to every other route the table mounts,
+// test hooks and public routes included, GET /api/v1/whoami among them, and to the live socket,
+// each token is 401 UNAUTHORIZED, the answer a bearer Dispatch does not know gets, before the
+// route reads anything. In a deployment the reader is cipherd and the access account the secrets
+// broker's, two subjects. Control: add a route to accessAnswerRoutes, and the walk finds a route
+// it does not list taking the access account's token.
 func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	t.Parallel()
 	const (

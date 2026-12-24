@@ -108,14 +108,28 @@ type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
 type Deps struct {
-	Store          *store.Store
-	Identity       identity.Identity
-	IdentityCache  *identity.Cache
-	AgentTokens    *auth.SharedAgentTokens
-	Standing       identity.StandingReader
-	People         PeopleLocks
-	CIStamps       CIStamps
-	Admins         []string
+	Store    *store.Store
+	Identity identity.Identity
+	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
+	// kept there (personalTokenActor), and the revoke and the scope change of one drop it there
+	// once they commit, as Identity keeps and drops each sign-in's in the same cache where the
+	// process shares it (cmd/dispatch's requestIdentityFor). Nil keeps nothing.
+	IdentityCache *identity.Cache
+	AgentTokens   *auth.SharedAgentTokens
+	Standing      identity.StandingReader
+	People        PeopleLocks
+	CIStamps      CIStamps
+	// Admins are the deployment's administrators (cmd/dispatch: DISPATCH_ADMINS), each a lowercase
+	// email: one signed in as themselves lists the members and sets a member's kind (members.go),
+	// and reads and changes every project's access record (routeRow.AdminsReach,
+	// project_access.go), though none of a private project's content its list does not give them;
+	// an agent's credential acting for one is held to its own list (adminReaches). Empty names
+	// nobody.
+	Admins []string
+	// AccessAccounts are the verified service-account tokens that read the project and person
+	// access answers the secrets broker reads, each a subject bound to its issuer (cmd/dispatch:
+	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
+	// routes admit no caller.
 	AccessAccounts []ServiceSubject
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
@@ -528,16 +542,26 @@ const defaultSocketCheckBound = 3 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
 type DepsInput struct {
-	Store            *store.Store
-	Identity         identity.Identity
-	IdentityCache    *identity.Cache
+	Store    *store.Store
+	Identity identity.Identity
+	// IdentityCache is the process's one identity cache, which the caller also gives each
+	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
+	// personal token's live in one cache and every writer that ends a credential drops its entry
+	// there. Nil builds one on Clock, which only this server's personal tokens and recorded holds
+	// then use.
+	IdentityCache *identity.Cache
+	// IdentityCacheOff builds the server with no identity cache, whatever IdentityCache holds:
+	// each request on a personal token runs its lookup. Only a test sets it, to count the
+	// statements a cache saves (TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement's
+	// negative control); a deployment leaves it false.
 	IdentityCacheOff bool
 	AgentTokens      *auth.SharedAgentTokens
 	Standing         identity.StandingReader
 	People           PeopleLocks
 	CIStamps         CIStamps
-	Admins           []string
-	AccessAccounts   []ServiceSubject
+	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
+	Admins         []string
+	AccessAccounts []ServiceSubject
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -1107,6 +1131,8 @@ func (s *server) background() Background {
 	}
 }
 
+// Background is the work a registered server does beside answering its requests, for the process
+// that serves it to drive.
 type Background struct {
 	DecideServiceToken func(http.HandlerFunc) http.HandlerFunc
 	// Wait is the wait Register describes, for shutdown.
@@ -1885,9 +1911,21 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
+// admitted it, and the document socket's is documentSocketStillResolves, which asks only of the
+// credential that admitted it - a broker-issued token, or the browser credential (a sign-in
+// cookie) - and never of a bearer sent beside the cookie. A
+// check that resolved anything the request carries would let a credential that admitted nothing
+// keep the socket open once the one that did had ended. The check runs beside the handler, which
+// holds pooled connections of its own while it admits and serves the socket, so it takes a mark of
+// its own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
+// hold: on the document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It
+// resolves on a context detached from the access-log line, which names the caller the socket was
+// admitted as (accesslog.Detached).
 //
 // The check is apart from the live socket's ping, which it sends every defaultStreamHeartbeat,
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
+// reads the process's identity cache and a broker token's kept answer, so it costs no statement
+// and no introspection while the entry it reads stands. The document socket's read of its
 // credential's project (readsRoom), which is statements, runs once each roomReadInterval
 // (roomReadDue), on a goroutine of its own, at most one at a time: the checks of the credential
 // go on each second while it runs, and the wake at a broker token's kept answer's end too, and its
@@ -2061,6 +2099,12 @@ func (credentialExpired) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
 
+// signInLogin is the person the request's sign-in resolves to (Identity.Login): the sign-in
+// cookie. It reads no Authorization
+// header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
+// that the API's caller (optionalActor), the document socket's credential rule
+// (refuseDocumentSocketCredential), that socket's checks (documentSocketStillResolves) and its
+// project reads (signInStillReadsRoom) make.
 func (s *server) signInLogin(r *http.Request) (string, error) {
 	if s.deps.Identity == nil {
 		return "", errorf(apicode.IdentityError, "identity service unavailable")
@@ -2069,6 +2113,21 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 }
 
 // signInStillReadsRoom answers whether the browser credential a document socket was admitted with
+// still resolves, the sign-in cookie,
+// and whether the person it names still reads the project of the room's document (roomReadBy), the
+// rule the socket was opened by (seenDocumentSocket). It is the project read of a socket no
+// broker-issued token opened (documentSocketStillReadsRoom), at the first check from each
+// roomReadInterval on (roomReadDue), while the checks between resolve the credential alone from
+// the process's identity cache (documentSocketStillResolves): so a revoked sign-in closes the
+// socket within the credential's bound, and a lost read of the project at the interval after it,
+// with no statement at the checks between. The api package admits such a socket by that
+// credential and nothing else (refuseDocumentSocketCredential, signInLogin), and this asks the
+// same Identity the same question. It reads no Authorization header. A bearer sent beside the
+// cookie admitted nothing, so it keeps nothing open either: resolved here, it would hold the
+// socket open for the bearer's whole life after the cookie ended, a read-only token's included,
+// which may read a document through the API's reads and never through this socket. A person taken
+// off a private project's access list, or whose project is made private, is refused as a sign-in
+// that no longer resolves is, so the socket closes as it does then, with no close frame.
 func (s *server) signInStillReadsRoom(r *http.Request) error {
 	login, err := s.signInLogin(r)
 	if err != nil {
@@ -2363,10 +2422,12 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While any service-account list has an entry, a verified token
-// is accepted only on that list's routes (serviceSubjectLists). Dispatch records the actor's
-// subject alone, so a named issuer's token must match a listed issuer and subject even when the
-// lists are empty: two trusted clusters can run accounts of one name.
+// reads its token as refused. A verified token is accepted only on the routes of a service-account
+// list, whether or not any list has an entry: the project repositories route and the access
+// answers, which check their lists themselves (servesServiceToken), and the session-move watch
+// routes for a subject their list names (listsSessionMoveToken). Dispatch records the actor's
+// subject alone, so a named issuer's token must match a listed issuer and subject: two trusted
+// clusters can run accounts of one name.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {

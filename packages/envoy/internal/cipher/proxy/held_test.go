@@ -39,6 +39,9 @@ const (
 
 var bobPlaceholder = placeholder.Prefix + "bobbobbobbobbobbobbobbobbobbob01"
 
+// The words K2 gives the airlock's answers to ada, spelled out here rather than read from the
+// proxy, so a change to what the proxy says is a change this row sees. adaLapsed is what it says
+// once Dispatch's answer that ada is not held has passed its deadline.
 const (
 	adaHeld          = "ada@example.com's credentials are held by Dispatch; they work again when ada@example.com signs in to Dispatch, or when Dispatch can confirm ada@example.com with Google again"
 	adaUncheckable   = "whether Dispatch holds ada@example.com cannot be read: "
@@ -93,6 +96,9 @@ func (h *heldStand) Answer(w http.ResponseWriter, request *http.Request, seen pr
 	}
 }
 
+// heldRig is the rig with a real hold in front of the proxy: the gate's Dispatch stand-in, the
+// store the gate keeps its answers in, the clock the gate and its client read, the account the
+// client presents, the count of answers, and how many connections the proxy port has accepted.
 type heldRig struct {
 	*rig
 	dispatch *projectaccesstest.Server
@@ -431,7 +437,7 @@ func (h *heldRig) carriesOn(t *testing.T, s *side, when string) {
 // all the same. With the stand-in refusing the broker's account, a new request is refused 503
 // HOLD_UNCHECKABLE, and a carried call is left alone. Bob's are served throughout the hold.
 //
-// The named reverts: take the gate's check out of serveProxy, serveBound or readCarried, and the
+// The named reverts: take the gate's check out of serveProxy, serveBound or watchHold, and the
 // row of that path fails naming ada served; read hold.ErrUncheckable as nil in holdRefusal, and
 // the rows of the uncheckable case fail naming it.
 // If this test fails because it is brittle, delete it.
@@ -501,9 +507,17 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 	})
 }
 
-// Controls: readCarried ending a held person's call in the words of a broker that requires no
-// deadline (the held row fails naming the cut's words); readCarried leaving a call alone once its
-// person's deadline passed (the lapsed row fails naming ada served).
+// TestHeldAirlockCarriedCallUnderADeadline: with Dispatch answering ada not held until a day
+// ahead and bob until two days ahead, each of ada's calls is served before anything changes.
+// When Dispatch then holds ada, her joined connection and streamed answer are cut within the watch,
+// and a new connection and a plain request are refused, 403 MEMBERSHIP_HELD in the gate's words.
+// When instead the gate's clock passes ada's deadline with Dispatch still answering it, her carried
+// calls are cut 503 HOLD_UNCHECKABLE, saying Dispatch's answer that she is not held has passed its
+// deadline, and so are her new connection and plain request: a call already carried does not
+// outlive the deadline a new one is refused at. Bob's calls are served throughout.
+//
+// Control: carryHold leaving a call alone once its person's deadline passed (the lapsed row
+// fails naming ada served).
 // If this test fails because it is brittle, delete it.
 func TestHeldAirlockCarriedCallUnderADeadline(t *testing.T) {
 	t.Run("Dispatch holds ada", func(t *testing.T) {
@@ -560,13 +574,16 @@ func (h *heldRig) dispatchDown() {
 //     before the outage (person_standing), and the gate's 30-second cache of her earlier answer
 //     lapses. Her joined connection and streamed answer are cut within the watch, 403
 //     MEMBERSHIP_HELD in the gate's words: an outage releases nobody Dispatch held.
+//   - A deadline passed: the gate's clock passes ada's kept deadline during the outage. Her carried
+//     calls are cut 503 HOLD_UNCHECKABLE, saying Dispatch's answer that she is not held has passed
+//     its deadline.
 //
 // In each, bob, whom nothing holds and whose deadline has not passed, keeps his calls: a project
 // check that cannot ask Dispatch ends no carried call.
 //
-// Control: readCarried leaving the call to the connection read when that read fails (the hold
-// asked only after a read that succeeded), as it did: ada's calls are carried on, and each row
-// fails naming her served.
+// Control: the watch (watchPersonGrant and readCarriedGrant) leaving the call to the connection
+// read when that read fails (the hold asked only after a read that succeeded), as it did: ada's
+// calls are carried on, and each row fails naming her served.
 // If this test fails because it is brittle, delete it.
 func TestHeldAirlockCarriedCallWhileDispatchIsDown(t *testing.T) {
 	t.Run("a hold the broker kept", func(t *testing.T) {

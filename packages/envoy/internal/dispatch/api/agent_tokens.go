@@ -325,6 +325,9 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
 		return
 	}
+	// The token's entry goes once the change commits, so this process's next request on the token
+	// acts under the new scopes. A commit that failed may have landed all the same, and a drop
+	// costs only a read, so it goes then too.
 	err = write.tx.Commit(write.ctx)
 	s.deps.IdentityCache.ForgetToken(token.ID)
 	if err != nil {
@@ -529,6 +532,22 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 	return true, nil
 }
 
+// personalTokenActor resolves a personal token, and answers the zero actor for a token neither
+// agent_tokens nor agent_read_tokens holds. A row of agent_read_tokens is a read-only credential
+// (model.Credential.ReadOnly), which the read-only gate holds to the read class: its scopes are the
+// person scope where the row holds it, and never read, which marks the credential and is no scope a
+// route can require. A row of agent_tokens carries its list of projects (model.Credential.Projects),
+// which decides what the token reads (access.Resolve); a read-only token lists none. A revoked
+// token is 401 TOKEN_REVOKED, and one at or past its expires_at 401 TOKEN_EXPIRED, naming the
+// expiry; revocation is read first, so a revoked token keeps its own answer once it has expired too.
+//
+// The answer comes from the process's identity cache (Deps.IdentityCache) while it holds one for
+// the token, with no statement, and otherwise from one lookup (lookUpPersonalToken), which every
+// request that misses on the token while it runs shares (identity.Cache.JoinToken). Either way
+// the credential names the same token, scopes and expiry. The expiry is the database's: the token
+// is expired where its lookup read it so, and from the moment the time the database said was left
+// runs out on the cache's clock (KeptToken.ExpiresBy), so a request that joined a lookup that
+// began before the expiry and answered after it is refused too.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
 	token, held := s.deps.IdentityCache.Token(hash)
@@ -554,6 +573,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 		return model.Actor{}, heldRefusal(token.Person, standing)
 	}
 	if err := token.Use.Record(ctx, func(ctx context.Context) error {
+		// Each statement names its table in its own text (agentTokenUse).
 		recordUse := `update agent_tokens ` + agentTokenUse
 		if token.ReadOnly {
 			recordUse = `update agent_read_tokens ` + agentTokenUse
@@ -586,6 +606,12 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 // token from the same moment, and a kept answer never outlives it: a live token's entry stands for
 // that time, cut to identity.IdentityCacheTTL. A revoked or expired token's stands
 // IdentityCacheTTL, since neither changes back.
+//
+// The statement also says whether the token's use is due: none written yet, or the last more than a
+// minute ago. Only then does the process write it (agentTokenUse), once the first request that takes
+// the answer passes the hold check (personalTokenActor), so a busy agent costs its row one write a
+// minute rather than one a request, and each refill of the entry reads last_used_at again, which
+// keeps that bound across refills; a burst of first requests, which share one lookup, writes it once.
 func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
 	var token identity.KeptToken
 	var left time.Duration

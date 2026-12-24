@@ -303,6 +303,7 @@ func TestAPIAuthDoesNotKeepAFallbackWhileDispatchIsAnswering(t *testing.T) {
 	t.Logf("the ordinary listener request at R+56s answered 401 MEMBERSHIP_HELD after only one current question to Dispatch")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)

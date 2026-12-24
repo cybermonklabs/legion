@@ -28,6 +28,13 @@ const maintenanceLease = "suggestion-outcomes"
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
+// with their opened hits (sweepSearchRecords), settles owed delivery attempts nothing can send
+// any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343), and runs the
+// membership pass (membershipPass). A nil callback skips its step. It stops when ctx is done.
+//
+// No commit announces the passage of a deadline or the death of the process holding a delivery,
+// so the work needs a timer. The sweeps share one timer and lease connection because a separate
+// leased loop for each would need another connection and store.LeasePoolSize has no spare slots.
 //
 // Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
 // however many serve the database and a second process's tick, which falls between the first's

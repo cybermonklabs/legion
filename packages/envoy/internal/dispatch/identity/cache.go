@@ -21,7 +21,14 @@ import (
 
 const (
 	// IdentityCacheTTL is the longest a Cache entry stands from its read: within it, repeated
-	IdentityCacheTTL     = 5 * time.Second
+	// requests on one credential run no identity statement, and a revocation another process
+	// writes reaches this one when the entry ends.
+	IdentityCacheTTL = 5 * time.Second
+	// identityCacheEntries bounds a Cache: one entry for each login's cookie, each login's record,
+	// each login's recorded hold and each personal token, the least recently used dropped first. A
+	// dropped entry costs its credential one read again and refuses nothing. The entry struct is
+	// about 370 bytes, so a full cache, with each entry's list element, map slots and strings, holds
+	// a few tens of MB.
 	identityCacheEntries = 65536
 	// identityReadTimeout bounds the statements of a joined read (Cache.join), which no request's
 	// end cancels: each reads or writes one row by its key, so the bound is reached only where the
@@ -73,9 +80,15 @@ func (u *TokenUse) Record(ctx context.Context, write func(context.Context) error
 
 // Cache is a server process's identity cache: the answer each credential resolved to, kept for at
 // most IdentityCacheTTL from the read that produced it, so repeated requests and socket checks on
+// one credential run no identity statement while it stands. It holds four kinds of entry:
 //
 //   - a sign-in cookie's, by login: the session generation the database holds and, for a server
 //     that confirms membership, a confirmation that stands at least as long as the entry;
+//   - a person's record, by login: that header identity recorded them (auth.PeopleStore.Record),
+//     so Record runs once for each entry;
+//   - a personal token's, by the SHA-256 of the token (KeptToken), with an index from the token's
+//     id to that hash, so a writer that knows only the id drops it (ForgetToken);
+//   - a person's recorded hold, by login, which a broker token's check reads (JoinHold).
 //
 // An entry never outlives what the database said of its time: a caller keeps one for the time its
 // read says is left (the membership confirmation's remaining age, the time to a token's
@@ -326,6 +339,10 @@ func tokenAdmits(answer any) bool {
 	return found && !token.Revoked && !token.Expired
 }
 
+// ForgetLogin drops login's entries, its cookie's, its record's, its recorded hold's and those of
+// the personal tokens it owns, once a write that ends its sign-in has committed: a sign-out, a
+// sign-in Membership ends, a sign-in under another account, a retirement of a refresh token stored
+// in plain text.
 func (c *Cache) ForgetLogin(login string) {
 	if c == nil {
 		return
@@ -511,6 +528,8 @@ func (c *Cache) keep(kept cacheEntry, read Read, stands time.Duration) {
 		return
 	}
 	if element := c.entries[kept.key]; element != nil {
+		// The same key is the same credential, so a token's id is the one its index holds; an answer
+		// that names another id or owner than the entry's is indexed again.
 		previous := element.Value.(*cacheEntry)
 		if kept.key.kind == tokenEntry && (kept.token.ID != previous.token.ID || kept.tokenOwner != previous.tokenOwner) {
 			c.unindexToken(previous)

@@ -139,6 +139,9 @@ func issuerError(issuer string, err error) error {
 	return redact.Class(err)
 }
 
+// NewKeysAt returns the key source for the key set published at jwksURI, for an issuer that
+// publishes no discovery document to name it. It reads nothing: the first Key reads the set.
+// WithWaitArm replaces the bound on those reads; nil keeps FetchTimeout.
 func NewKeysAt(jwksURI string, options ...LazyOption) *Keys {
 	return &Keys{
 		Lifetime:       DefaultKeysLifetime,

@@ -178,7 +178,6 @@ func TestV2CredentialDecisionRechecksTheScopesOfItsState(t *testing.T) {
 			testwait.Receive(t, "the decision's broker lookup after its early credential check", entered)
 			const challenge = `Bearer error="insufficient_scope", scope="approve"`
 			if narrow {
-				// Keep person, the route's unconditional scope. Only the
 				if got := r.cookieSend(a, http.MethodPatch, tokens+"/"+listed[0].ID, `{"scopes":["person"]}`); got.status != http.StatusOK {
 					t.Fatalf("remove approve from the presenting token: %s", got)
 				}

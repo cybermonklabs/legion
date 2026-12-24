@@ -117,6 +117,7 @@ func (s *memorySessionStore) RevokeSessions(_ context.Context, login string) err
 // holds for the address ends the address's sessions in sessions, as peoplestore.PgPeopleStore does; a
 // store with no sessions refuses such a sign-in. now stands in for the database's clock: it dates
 // each sign-in and confirmation, and Membership answers a confirmation's age by it. With no
+// clock provided, confirmations stay at one fixed moment.
 type memoryPeopleStore struct {
 	mu       sync.Mutex
 	people   map[string]memoryPerson
@@ -127,6 +128,7 @@ type memoryPeopleStore struct {
 }
 
 // memoryPerson is one person's row in memoryPeopleStore: ConfirmedAt is the store clock's time of
+// the last confirmation, zero for none.
 type memoryPerson struct {
 	RefreshToken string
 	Name         string

@@ -34,6 +34,10 @@ import (
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), and
 // has a past-time answer that names what it may not leave out fail its test
 // (api.PanicOnMisnamedAbsentForTest).
+//
+// The tests that read GET /auth/whoami's event_head off a real event log, and the others that
+// need a database, open one of their own (storetest.Open); the rest of this package's tests hold
+// none.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	storetest.SetDefaultParallel()

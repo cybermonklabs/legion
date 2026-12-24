@@ -677,6 +677,8 @@ func resolveIdentity(boot *bootConfig, env settingValues, mode string, problems 
 	}
 }
 
+// identityModeRefusal is why mode, DISPATCH_IDENTITY trimmed, names no identity the server takes,
+// or nil: cookie (or unset) or header identity of identity.UserHeader. Header identity of
 // any other header is refused, so no setting can make it read a credential header such as
 // Authorization or Cookie as a person.
 func identityModeRefusal(mode string) error {

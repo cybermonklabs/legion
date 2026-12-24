@@ -46,6 +46,8 @@ type TB interface {
 	Cleanup(func())
 }
 
+// Key is one signing key of the issuer: an RSA key it signs with RS256 (NewKey). A key exists as
+// soon as it is generated; it is only verifiable once Publish puts it in the served set.
 type Key struct {
 	kid  string
 	priv *rsa.PrivateKey
@@ -182,6 +184,11 @@ func New(t TB) *Issuer {
 // it is approved and when the token endpoint is polled for it, the iat and exp of each ID token the
 // token endpoint issues, the moment ExpireDeviceCodes ends the grants at, and the iat and exp of
 // Claims. A test that hands it a clocktest.Fake and verifies the tokens on that fake
+// (oidc.NewOn) reads no moment of the wall clock. The waits before
+// an answer are not moments and stay on the wall clock (DelayKeys,
+// DelayRevocation, DelayRefreshOf), but the token endpoint's, which runs on the clock DelayTokenOn
+// names and DelayToken makes the wall clock: a test whose issuer runs on a fake and holds the token
+// endpoint back passes that fake to DelayTokenOn.
 func NewOn(t TB, c clock.Clock) *Issuer {
 	t.Helper()
 	issuer := &Issuer{mux: http.NewServeMux(), clock: c}

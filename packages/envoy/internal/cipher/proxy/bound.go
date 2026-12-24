@@ -1080,6 +1080,10 @@ func (s *Server) watchHold(ctx context.Context, operator string) *cutCall {
 	return s.carryHold(reads, operator)
 }
 
+// carryHold is the hold of operator, the person a carried call's grant acts for, as the watch asks
+// it before its read of that grant (watchHold) and as that read asks it (readCarried), by the
+// gate's Verdict: nil for no person (an unmapped pod's grant, a service's) and while the gate
+// serves them, else the cut a held answer or a passed deadline makes, as readCarried says.
 func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	if operator == "" {
 		return nil

@@ -514,10 +514,16 @@ func TestABrokerPersonIsStoredCanonicalOnASessionsRow(t *testing.T) {
 // reader tells them apart by the stored actor's proven mark alone. A broker-issued token proved
 // the session, so the comment's author, the author of both versions - the spec's first, which
 // the issue's create writes, and the edit's, which the document service writes - and the actor
+// of both events carry proven: true. The shared agent token and a personal token prove no
+// session, so the session their body names is recorded as it always was and carries no mark,
+// though it is the very session the broker's token proves. A pod's service-account token is
+// refused at its first write, with or without a forged body (requireServiceTokenRefused).
 //
+// Each of those two also writes once with a forged body: its actor says proven: true, with an
 // act whose session_proven is true. Both are declared fields of model.Actor, so the server's
-// reaches the handler as the caller's own word. The write is still recorded with no mark on the
-// comment's author, either version's author or either event's actor: a server that copied the
+// strict decode takes the body (every write of those two must answer its success code) and the
+// mark reaches the handler as the caller's own word. The write is still recorded with no mark on
+// the comment's author, either version's author or either event's actor: a server that copied the
 // body's actor, or its mark, into what it records fails every one of those assertions.
 func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 	t.Parallel()
@@ -1557,6 +1563,11 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 }
 
 // TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite: whoami answers sign_in_required false for
+// every credential the sign-in check lets write — a personal token, the deployment's shared
+// token and a broker token that names a person — so a client reading the field tells none of them
+// to run `agent-secrets login`; a verified service-account token is refused. The broker tokens
+// naming a service and no person are tested elsewhere: a machine's answers true, and an account's
+// and a job's answer false (TestAPersonlessTokenWritesAsItsAccount, TestAJobBrokerTokenIsNamedByWhoami).
 func TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)

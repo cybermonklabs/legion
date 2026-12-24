@@ -125,6 +125,8 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name st
 // before it records subject with the refresh token. A revoke that fails rolls the sign-in back,
 // leaving the old subject for the next sign-in to revoke again; one that commits is logged at WARN
 // with the address. It stores name, the verified name claim, keeps the stored name where the
+// subject is unchanged and name is empty, and otherwise clears it. Like SignIn it binds no browser
+// principal and moves the sign-in epoch.
 func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk) (bool, error) {
 	_, held, err := s.signIn(ctx, email, &subject, refreshToken, name, hostedDomain, outlives, nil)
 	return held, err
@@ -134,6 +136,14 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 // principal sign-ins (SignInPrincipal, SignInSubjectPrincipal) share: subject is the Workspace
 // account a domain sign-in records (SignInSubject's), nil for a sign-in that neither reads nor
 // writes people.sub; name is the verified name claim, written as SignIn or SignInSubject writes
+// it (safePersonName); principal, where it is not nil, is the verified account the sign-in binds
+// to email's browsers (bindPrincipal), and the first answer is that binding's run, "" for none. It
+// retires a refresh token the row holds in plain text first (retirePlainBeforeSignIn). Then it
+// creates email's row when there is none and takes it `for update`, reading its subject and its
+// sign-in epoch, so two sign-ins to one address take turns; ends every session of the address
+// under a domain sign-in whose subject another account held (SignInSubject); binds the principal;
+// and writes the sign-in, whose write of signed_in_at moves the epoch (migration 20261208222018),
+// all in that one transaction, the locks in that order: people, user_sessions, browser_principals.
 func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal *auth.Principal) (string, bool, error) {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return "", false, err
@@ -227,6 +237,10 @@ const membershipColumns = `refresh_token, now() - confirmed_at, coalesce(sub, ''
 // confirmation's age is the database's: now() minus confirmed_at, both on its clock, so no server
 // process's clock takes part and every process judges a confirmation alike. A refresh token that
 // does not open (sealed under no key of the signing key set, for another person, or stored in plain
+// text) is no refresh token: the read answers none, so the person signs in again, and logs that
+// without the value. The read writes nothing: the next boot retires a token stored in plain text
+// (RetirePlainRefreshTokens), and the person's next sign-in replaces whatever the row holds. The
+// subject is read whatever the refresh token holds.
 func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.PersonMembership, bool, error) {
 	return s.scanMembership(s.pool.QueryRow(ctx, `select `+membershipColumns+` from (select) as asked left join people on people.email = $1`, email), email)
 }
@@ -279,6 +293,12 @@ func (s *PgPeopleStore) Confirm(ctx context.Context, email, refreshToken string)
 }
 
 // ConfirmSubject records a refresh that confirmed email's domain-mode membership at the database's
+// now() (auth.PeopleStore.ConfirmSubject). It writes only while the row still records subject and
+// tokenRead, the Google account and the stored token the refresh read; a row signed in to since, by
+// another account or by the same one, is left as it is, and the confirmation answers false with no
+// error. That is safe: the one request whose refresh it was passed its generation check before the
+// refresh, another account's sign-in advanced the generation, so that browser's next request fails
+// the check, and the same account's sign-in has just confirmed the person itself.
 func (s *PgPeopleStore) ConfirmSubject(ctx context.Context, email, subject, tokenRead, refreshToken, hostedDomain string) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
 		update people set refresh_token = $2, confirmed_at = now(), hosted_domain = nullif($5, '')
@@ -378,6 +398,11 @@ var endWrites = map[auth.EndMode]string{
 }
 
 // EndSubject ends email's domain-mode sign-in only while its row records subject, empty meaning
+// none, and tokenRead, the stored token the refresh read, empty meaning none
+// (auth.PeopleStore.EndSubject). It locks the row, compares both, and only then advances the
+// session generation (revokeSessionsSQL) and writes what mode says (endWrites), all in one
+// transaction, so a sign-in, by another account or by the same one, cannot land between the
+// check and the writes.
 func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject, tokenRead string, mode auth.EndMode) (bool, error) {
 	write, ok := endWrites[mode]
 	if !ok {

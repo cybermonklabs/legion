@@ -85,6 +85,10 @@ const (
 	readsTokensBack power = 1 << iota
 	// relaysDecisions is reading what a person has to decide and relaying the decisions
 	// themselves — approvals, denials, dismissals of an expired request and both revocations by
+	// approver — ending one of the broker's own access tokens (RFC 7009), which is that same
+	// authority over a credential someone holds, and counting what a person holds here that
+	// outlives their browser. It is an approval credential over every person's secrets, so
+	// Dispatch's server alone holds it.
 	relaysDecisions
 	// readsGrantLog is reading every audit row of a closed period: the whole grant log, each row
 	// naming the session that asked, the person behind it, the service the broker verified, the

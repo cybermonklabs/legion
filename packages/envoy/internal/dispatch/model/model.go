@@ -580,6 +580,12 @@ type PrivateProjectChannels struct {
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 }
 
+// PersonAnswer is one person's member kind as the membership answer spells it (access.PersonAnswer,
+// served by GET /api/v1/access/person), with Holder as AccessAnswer carries it. MemberKindAsOf is
+// the database time of the read the member kind rests on, and AsOf that of the read Held rests
+// on. Held is whether Dispatch holds the person's personal tokens and broker credentials until
+// they sign in again; the route leaves Held and AsOf absent where it cannot read that.
+// NotHeldUntil is left absent.
 type PersonAnswer struct {
 	Person         string     `json:"person"`
 	MemberKind     string     `json:"member_kind" enum:"full,restricted,none"`
