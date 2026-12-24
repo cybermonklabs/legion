@@ -3067,22 +3067,19 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil {
 			return err
 		}
-		work := supervise.StartWork{
-			Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask,
-			Fence: supervise.StartFence{Role: payload.Role},
-		}
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
 		switch {
 		case payload.CheckLook > 0:
-			work.Fence.Special = supervise.StartCheckLook
+			work.Fence.Role, work.Fence.Special = payload.Role, supervise.StartCheckLook
 			work.Fence.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: check.OpenedAt}
 			work.Fence.LookID = payload.LookID
 		case checkWaitStart(payload):
-			work.Fence.Special = supervise.StartCheckWake
+			work.Fence.Role, work.Fence.Special = payload.Role, supervise.StartCheckWake
 			work.Fence.CheckLook.OpenedAt = payload.CheckOpenedAt
 		case payload.RetroRun > 0:
-			work.Fence.Special, work.Fence.RetroRun = supervise.StartRetro, supervise.RetroRun(payload.RetroRun)
+			work.Fence.Role, work.Fence.Special, work.Fence.RetroRun = payload.Role, supervise.StartRetro, supervise.RetroRun(payload.RetroRun)
 		case payload.RetroWake:
-			work.Fence.Special = supervise.StartRetroWake
+			work.Fence.Role, work.Fence.Special = payload.Role, supervise.StartRetroWake
 		}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{

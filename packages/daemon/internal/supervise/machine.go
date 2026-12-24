@@ -1879,6 +1879,16 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, from 
 	case err == nil:
 		return false, nil
 	case errors.Is(err, ErrStartLeft):
+		holds, read := m.pendingWorkHolds(ctx)
+		if read != nil {
+			return true, m.startReadFailed(ctx, kind, from, again, "supervise: the read of whether the task the claim holds is still its work failed, where the launch it waited for is of work its issue has left; trying the launch again at the probe interval", start, read)
+		}
+		if holds {
+			p := m.claim.Pending
+			m.log.Info("supervise: the launch this start waited for is of work its issue has left, but the claim holds a task of work its issue still holds; the launch goes on for that task",
+				"error", err, "delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
+			return false, nil
+		}
 		return true, m.startLeft(ctx, err)
 	default:
 		return true, m.startReadFailed(ctx, kind, from, again, "supervise: the read of the phase of the start this launch waited for failed; trying the launch again at the probe interval", start, err)

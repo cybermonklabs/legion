@@ -303,7 +303,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, from Launc
 		}
 		return err
 	}
-	if errors.Is(err, treelifecycle.ErrEpochStale) && (from.StartRow == 0 || !m.claim.Start.ownsWork()) {
+	if errors.Is(err, treelifecycle.ErrEpochStale) && (from.StartRow == 0 || (!m.claim.Start.ownsWork() && m.claim.Start.Fence.Special == "")) {
 		start, open, read := m.openRunTask(ctx)
 		if read != nil {
 			m.log.Warn("supervise: the read of whether the task the claim holds is of the tree's open run failed, where its relaunch's epoch is stale; trying the relaunch again at the probe interval",

@@ -36,10 +36,10 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 	if _, err := st.PutClaim(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
-	const pairs = `select token || ' ' || launch_start_row::text from claims order by token`
+	const pairs = `select token || ' ' || quote_literal(launch_origin) || ' ' || launch_start_row::text from claims order by token`
 	if got, want := rowsAsText(t, st, pairs), []string{
-		"legion-legion-legion-209-implementer 0", "legion-legion-legion-209-reviewer 0",
-		"legion-legion-legion-209-tester 0", "legion-legion-legion-210-implementer 0",
+		"legion-legion-legion-209-implementer '' 0", "legion-legion-legion-209-reviewer '' 0",
+		"legion-legion-legion-209-tester '' 0", "legion-legion-legion-210-implementer '' 0",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("claims after the upgrade and writes = %q, want %q", got, want)
 	}
@@ -55,7 +55,7 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 		}
 	}
 	if cols := rowsAsText(t, st, `select column_name::text from information_schema.columns
-		where table_name = 'claims' and column_name in ('launch_start_row')`); len(cols) != 0 {
+		where table_name = 'claims' and column_name in ('launch_origin', 'launch_start_row')`); len(cols) != 0 {
 		t.Fatalf("the way back left launch columns %q", cols)
 	}
 	writeOld("tester", "launching")
@@ -63,8 +63,8 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 		t.Fatalf("roll forward applied %d migrations, want the launch's origin reapplied", ran)
 	}
 	if got, want := rowsAsText(t, st, pairs), []string{
-		"legion-legion-legion-209-implementer 0", "legion-legion-legion-209-reviewer 0",
-		"legion-legion-legion-209-tester 0", "legion-legion-legion-210-implementer 0",
+		"legion-legion-legion-209-implementer '' 0", "legion-legion-legion-209-reviewer '' 0",
+		"legion-legion-legion-209-tester '' 0", "legion-legion-legion-210-implementer '' 0",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("claims after the roll forward = %q, want %q", got, want)
 	}
@@ -80,7 +80,8 @@ func TestLaunchOriginAndStartRowRoundTripThroughTheClaimAndTheLateGate(t *testin
 		state supervise.ClaimState
 		pair  supervise.LaunchFrom
 	}{
-		{supervise.StateLaunching, supervise.LaunchFrom{StartRow: 7}},
+		{supervise.StateLaunching, supervise.LaunchFrom{Origin: "started", StartRow: 7}},
+		{supervise.StateLaunching, supervise.LaunchFrom{Origin: "asked"}},
 		{supervise.StateQueued, supervise.LaunchFrom{}},
 	} {
 		c.State, c.LaunchFrom = tc.state, tc.pair

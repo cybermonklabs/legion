@@ -39,6 +39,27 @@ func TestAClosedIssuesProductionCheckLookStartsItsUnstartedClaim(t *testing.T) {
 	}
 }
 
+func TestAClosedIssuesCheckerWakeStartsItsUnstartedClaim(t *testing.T) {
+	t.Parallel()
+	r := newClosedCheckLaunchRig(t, checkRoot(), false)
+	check := r.seedCheck(t, false)
+	wake := r.messageWake()
+
+	wrong := wake
+	wrong.CheckOpenedAt = check.OpenedAt.Add(-time.Minute)
+	r.run(t, wrong)
+	r.wantUnstarted(t, "wake naming the wrong check opening")
+
+	wake.CheckOpenedAt = check.OpenedAt
+	got := r.wantSpawned(t, r.run(t, wake))
+	if got.Pending != nil {
+		t.Fatalf("wake between looks queued a task: %+v", got.Pending)
+	}
+	if got := readCheckOpenedAt(t, r.runner.pool, r.runner.records, check); !got.Open() || got.LookOpen || got.Looks != 1 {
+		t.Fatalf("checker wake left the check open=%t, look %d open=%t, want it still between looks 1 and 2", got.Open(), got.Looks, got.LookOpen)
+	}
+}
+
 // A wake that names no check cannot borrow the open check's authority. Close the issue after the
 // outbox has accepted the ordinary wake, so only the last read before Spawn sees done.
 func TestAnUnrelatedWakeDoesNotStartAfterItsIssueCloses(t *testing.T) {
@@ -76,6 +97,7 @@ func newClosedCheckLaunchRig(t *testing.T, issue record.Issue, closeDuringSpec b
 	sup.deps.LeftWorkflow = record.OutOfWorkflow
 	answers := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
 	sup.deps.LookHolds = answers.lookHolds
+	sup.deps.SpecialStartHolds = answers.specialStartHolds
 	if closeDuringSpec {
 		sup.deps.Specs = closeIssueDuringCheckLaunch{pool: pool, records: records, issue: issue}
 	}

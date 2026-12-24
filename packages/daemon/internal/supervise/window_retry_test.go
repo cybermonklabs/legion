@@ -108,6 +108,7 @@ func TestWindowStartLeftAfterAdmissionIsJudgedAsAWaitingLaunch(t *testing.T) {
 		name string
 		task bool
 	}{
+		{"the claim holds a newer task of work its issue still holds", true},
 		{"the claim holds no task", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

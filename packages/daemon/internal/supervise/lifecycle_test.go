@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -863,6 +864,73 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 			}
 			if got := h.claim(); got.Budgets.PromptRetires != 1 {
 				t.Fatalf("after the next retirement the claim has %d prompt retirements, want the first of the reopened run", got.Budgets.PromptRetires)
+			}
+		})
+	}
+}
+
+type refusedOnceEpochStore struct {
+	*epochStore
+	refuse atomic.Bool
+}
+
+func (s *refusedOnceEpochStore) PutClaim(ctx context.Context, c Claim) (bool, error) {
+	if s.refuse.CompareAndSwap(true, false) {
+		return false, checkRefusal()
+	}
+	return s.epochStore.PutClaim(ctx, c)
+}
+
+func TestAStaleEpochCannotTradeAnOwnedLaunchForAnotherTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		from       LaunchFrom
+		start      StartWork
+		wantStarts int
+	}{
+		{name: "the old retro cannot launch for the new run", from: WorkflowLaunch(7), start: StartWork{
+			Generation: closedRun, Fence: StartFence{Role: claim.RoleImplementer, Special: StartRetro, RetroRun: closedRun},
+		}},
+		{name: "the old phase entry cannot launch for the new run", from: WorkflowLaunch(7), start: StartWork{
+			Phase: phase.Implementing, Generation: closedRun, PlanTask: "old-task",
+		}},
+		{name: "an unbound relaunch can take the new run's task", from: AutomaticLaunch(), wantStarts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := queuedClaim()
+			c.State, c.Generation, c.TreeEpoch = StateLaunching, 1, 1
+			c.LaunchFrom, c.Start = tc.from, tc.start
+			store := &epochStore{epoch: 2}
+			h := lifecycleHarness(t, store, c)
+			h.m.deps.SpecialStartHolds = func(context.Context, string, claim.Token, StartWork) (bool, error) { return false, nil }
+			h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				return d.Phase == phase.Implementing && d.Generation == reopenedRun, nil
+			}
+			const id = "outbox:61"
+			h.must(RequestDeliver{Claim: h.token, ID: id, Row: 61, Task: "Implement the re-admitted issue.",
+				Phase: phase.Implementing, Generation: reopenedRun})
+			if got := h.claim(); got.Pending == nil || got.Pending.ID != id || got.Start != tc.start || got.TreeEpoch != 1 {
+				t.Fatalf("before retry, want the original launch at epoch 1 holding %s, got %+v", id, got)
+			}
+
+			refusing := &refusedOnceEpochStore{epochStore: store}
+			refusing.refuse.Store(true)
+			h.m.deps.Store = refusing
+			if err := h.m.StartedBy(h.ctx, StartRow{ID: 23}); writeFailureOf(err) != WriteRefused {
+				t.Fatalf("recording row 23 answered %v; want a refused write and a rebuild over the unfinished launch", err)
+			}
+			h.advance(testProbe)
+			got := h.claim()
+			if starts := len(h.calls("Spawn")) + len(h.calls("Resume")); starts != tc.wantStarts || store.admissions != tc.wantStarts {
+				t.Fatalf("stale launch made %d runtime starts and %d admissions, want %d of each", starts, store.admissions, tc.wantStarts)
+			}
+			if tc.wantStarts == 0 && (got.State != StateQueued || got.Locator != nil || got.TreeEpoch != 1) {
+				t.Fatalf("the expired launch is %s with locator %+v at epoch %d; want queued with no process at epoch 1",
+					got.State, got.Locator, got.TreeEpoch)
+			}
+			if tc.wantStarts != 0 && (got.Locator == nil || got.TreeEpoch != 2 || got.Pending == nil || got.Pending.ID != id) {
+				t.Fatalf("the unbound relaunch did not start a process on epoch 2 with pending task %s: %+v", id, got)
 			}
 		})
 	}

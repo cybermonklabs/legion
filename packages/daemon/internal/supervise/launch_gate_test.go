@@ -157,6 +157,23 @@ func TestAnIssueThatLeftTheWorkflowAfterTheLaunchCheckLaunchesNothing(t *testing
 	}
 }
 
+func TestASpecialStartOfAnIssueStillInTheWorkflowLaunchesWhateverItsSpecialReadAnswers(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	h.deps.LeftWorkflow = func(status string) bool { return status != "in_progress" }
+	h.deps.SpecialStartHolds = func(context.Context, string, claim.Token, StartWork) (bool, error) { return false, nil }
+	h.store.setIssueStatus(queuedClaim().Issue, "in_progress")
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	start := StartWork{Fence: StartFence{Role: claim.RoleImplementer, Special: StartRetro, RetroRun: 1}}
+	if err := h.handle(RequestSpawn{Claim: testToken, Start: start, From: WorkflowLaunch(7)}); err != nil {
+		t.Fatalf("the retro's start on an issue still in the workflow answered %v, want it launched", err)
+	}
+	h.wantStarts(testToken, 1)
+}
+
 // A person's retry of a claim an operator stopped launches it (dispatch://INFRA-956 R3).
 func TestAPersonsRetryOfAClaimAnOperatorStoppedLaunchesIt(t *testing.T) {
 	t.Parallel()

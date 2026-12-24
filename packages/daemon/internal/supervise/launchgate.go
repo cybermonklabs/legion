@@ -66,18 +66,20 @@ func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) 
 		m.log.Info("supervise: the store holds a different launch at this generation; the try starts nothing",
 			"generation", m.claim.Generation, "startRow", from.StartRow)
 		return false, m.ended(starting, daemonEnd, stopOwed)
-	case from.StartRow > 0 && facts.Start.Fence.Special != "":
-		holds, err := m.specialStartHolds(starting, facts.Start)
-		if err != nil {
-			return true, err
-		}
-		if !holds {
-			return false, m.startLeft(starting, fmt.Errorf("launch of %s for %s at start row %d: %w",
-				m.claim.Token, facts.Start.Fence.Special, from.StartRow, ErrStartLeft))
-		}
 	case facts.RetainedPhaseRetro:
 		return true, nil
 	case l.from.Origin != launchAsked && facts.IssueStatus != "" && m.deps.LeftWorkflow != nil && m.deps.LeftWorkflow(facts.IssueStatus):
+		if from.StartRow > 0 && facts.Start.Fence.Special != "" {
+			holds, err := m.specialStartHolds(starting, facts.Start)
+			if err != nil {
+				return true, err
+			}
+			if !holds {
+				return false, m.startLeft(starting, fmt.Errorf("launch of %s for %s at start row %d: %w",
+					m.claim.Token, facts.Start.Fence.Special, from.StartRow, ErrStartLeft))
+			}
+			return true, nil
+		}
 		holds, err := m.pendingWorkHolds(starting)
 		if err != nil {
 			return true, err

@@ -102,10 +102,13 @@ func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 
 func TestTheOperatorClaimViewWithholdsUnfinishedLaunchFields(t *testing.T) {
 	t.Parallel()
+	const lookID = "unfinished-launch-look"
 	current := supervise.Claim{
 		Token: "legion-legion-legion-209-tester", State: supervise.StateQueued,
 		LaunchFrom: supervise.WorkflowLaunch(807),
-		Start:      supervise.StartWork{Generation: 3},
+		Start: supervise.StartWork{Generation: 3, Fence: supervise.StartFence{
+			Special: supervise.StartCheckLook, LookID: lookID,
+		}},
 	}
 	body, err := json.Marshal(operatorView(current, supervise.StepRecord{}))
 	if err != nil {
@@ -121,8 +124,11 @@ func TestTheOperatorClaimViewWithholdsUnfinishedLaunchFields(t *testing.T) {
 	}
 	for field := range fields {
 		switch strings.ToLower(field) {
-		case "launchfrom", "start":
+		case "launchfrom", "start", "startfence":
 			t.Errorf("the operator claim exposes %s: %s", field, body)
 		}
+	}
+	if strings.Contains(string(body), lookID) {
+		t.Errorf("the operator claim exposes its unfinished check look: %s", body)
 	}
 }

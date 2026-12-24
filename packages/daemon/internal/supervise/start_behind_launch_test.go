@@ -46,19 +46,6 @@ func wantBehind(t *testing.T, h *harness, m *Machine, err error) {
 // it at its turn would end the claim's session and retire the task the later start had queued, and
 // the later start would make no launch of its own. Here the pacing parks the launch of row 7,
 // task a at entry 1, and a second start, row 8, is recorded against the claim.
-//
-// It waits where its work differs in plan task, entry, role (one phase entry of two roles is two
-// works) or run generation. It does not wait where it is the parked start's own row run again,
-// another row of the same work (a fence that names no role is the claim's own role), a work-free
-// start that brings a reported join worker back, or a start that owns no work; nor does any start
-// over a parked launch whose stored start owns no work, which the claim's task keeps alive. A start
-// that names an entry and no phase, as a root architect's does, owns no work either: the launch gate
-// judges such a launch at no work of its own (admitTry), so it neither waits nor holds a start back.
-//
-// The negative control is startWaitsBehindLaunch answering false: every case that waits then
-// records row 8 and installs task b over task a (releaseHeld), and fails wantBehind. The second is
-// StartWork.ownsWork counting an entry alone as work: the two cases of an entry with no phase then
-// wait, and fail.
 func TestAStartOfOtherWorkWaitsBehindAnotherStartsUnfinishedLaunch(t *testing.T) {
 	t.Parallel()
 	taskB := workWith(func(w *StartWork) { w.PlanTask = "b" })

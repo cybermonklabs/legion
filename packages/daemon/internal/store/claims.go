@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record/runfence"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -58,7 +57,7 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	c.work_revision, c.work_revision_op, c.completed_phase_revision,
 	c.process_ended_at, c.process_ended_generation, c.process_turn_start, c.process_turn_closed_at,
 	c.process_turn_end_before, c.start_owed_since, c.process_ended_incarnation, c.start_owed_generation,
-	c.launch_start_row,
+	c.launch_origin, c.launch_start_row,
 	nullif(c.start_fence, '{}'::jsonb),
 	c.pod_replacement_operation, c.pod_replacement_incarnation, c.pod_replacement_pod_uid,
 	coalesce((select l.role_profile from claim_launches l where l.claim = c.token order by l.generation desc limit 1), ''),
@@ -438,13 +437,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten,
 		starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
-		launch_start_row, start_fence, release_stopped, terminal_capability_hash, terminal_capability_generation)
+		launch_origin, launch_start_row, start_fence, release_stopped, terminal_capability_hash, terminal_capability_generation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94,
-		coalesce($95::jsonb, '{}'::jsonb), $96, $97, $98)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95,
+		coalesce($96::jsonb, '{}'::jsonb), $97, $98, $99)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -549,6 +548,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten,
 		start_owed_since = excluded.start_owed_since,
 		process_ended_incarnation = excluded.process_ended_incarnation,
 		start_owed_generation = excluded.start_owed_generation,
+		launch_origin = excluded.launch_origin,
 		launch_start_row = excluded.launch_start_row,
 		start_fence = excluded.start_fence,
 		-- Preparation has a narrow writer: a stale same-process snapshot must not erase it.
@@ -613,7 +613,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten,
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
-		answeredModel, startObligation, from.StartRow, startFence,
+		answeredModel, startObligation, string(from.Origin), from.StartRow, startFence,
 		c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 	).Scan(&written.over, &mark)
 	if err != nil {
@@ -937,11 +937,11 @@ func (s *Store) StoredClaimMayRun(ctx context.Context, token claim.Token, row in
 	return may, nil
 }
 
-var admitTrySQL = `select c.state, c.generation, c.launch_start_row, coalesce(i.status, ''),
+var admitTrySQL = `select c.state, c.generation, c.launch_origin, c.launch_start_row, coalesce(i.status, ''),
 		c.start_phase, c.start_generation, c.start_plan_task, nullif(c.start_fence, '{}'::jsonb),
-		coalesce(case when c.start_phase = 'retro' then ` + runfence.RetainedRetroSQL(runfence.SQLScope{
-	Issue: "c.issue", Generation: "i.generation", Claim: "c.token", PlanTask: "c.start_plan_task",
-}) + ` end, false)
+		coalesce(c.start_phase = 'retro' and exists (select 1 from run_retros retro
+			where retro.issue = c.issue and retro.generation = i.generation and retro.agent = c.token
+			and retro.opened_at is not null and retro.ended_at is null), false)
 		from claims c left join issues i on i.key = c.issue
 		where c.token = $1`
 
@@ -954,7 +954,7 @@ func (s *Store) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryF
 	var startFence []byte
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, admitTrySQL, string(token)).
-			Scan(&state, &generation, &facts.LaunchFrom.StartRow, &facts.IssueStatus,
+			Scan(&state, &generation, &facts.LaunchFrom.Origin, &facts.LaunchFrom.StartRow, &facts.IssueStatus,
 				&startPhase, &startGeneration, &facts.Start.PlanTask, &startFence, &facts.RetainedPhaseRetro)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1443,7 +1443,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.CompletedPhase.Session, &completedGeneration, &completedPhase, &c.CompletedPhase.PlanTask, &c.CompletedPhase.Entry,
 		&workRevision, &c.WorkRevisionOp, &completionRevision,
 		&processEnded, &endedGeneration, &endedTurn, &endedTurnClosed, &turnBefore, &startOwed,
-		&c.ProcessEnded.Incarnation, &startOwedGeneration, &c.LaunchFrom.StartRow, &startFence,
+		&c.ProcessEnded.Incarnation, &startOwedGeneration, &c.LaunchFrom.Origin, &c.LaunchFrom.StartRow, &startFence,
 		&c.PodReplacement.Operation, &c.PodReplacement.Incarnation, &c.PodReplacement.PodUID, &c.LaunchProfile,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
