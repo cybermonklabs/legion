@@ -321,6 +321,7 @@ DATABASE_URL="$SCRATCH_DATABASE_URL" DISPATCH_BIN="$TMPDIR/envoy-dispatch-head" 
 ```
 
 - `k-explicit-trailer-ownership` keeps one fixed PR head on A while B precedes `Dispatch: A` in its title and body.
+  Its titles name B and A, since a title that names exactly one issue outranks the body's trailer.
   Two prose edits have distinct source delivery IDs and timestamps.
   Every edit checks the stored owner, unchanged move payloads and where the result stands (`standingProof`, below).
   A complete GitHub refresh and the four delivery-row paths below must agree with that owner and standing result.

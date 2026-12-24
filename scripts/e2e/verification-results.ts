@@ -2218,7 +2218,7 @@ await runCase("k-explicit-trailer-ownership", async () => {
   const number = 201;
   let pull = {
     ...proofPull(number, `${b} is evidence, not ownership.\n\nDispatch: ${a}`),
-    title: `${b}: evidence before the trailer`,
+    title: `${b} and ${a}: evidence before the trailer`,
   };
   await withoutDeliveryReconcile(async () => {
     await seedRepositories({ [number]: pull });
@@ -2240,7 +2240,7 @@ await runCase("k-explicit-trailer-ownership", async () => {
   for (const edit of [1, 2]) {
     pull = {
       ...pull,
-      title: `${b}: prose edit ${edit}`,
+      title: `${b} and ${a}: prose edit ${edit}`,
       body: `${b} is still only evidence, revision ${edit}.\n\nDispatch: ${a}`,
       updated_at: proofTime(),
     };

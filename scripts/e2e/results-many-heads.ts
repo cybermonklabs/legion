@@ -85,7 +85,7 @@ import {
   parsedJson,
   passLineOf,
   passOf,
-  printedWithoutLinksTheOracleLacks,
+  printedWithoutFieldsTheOracleLacks,
   type ReadFailedWordsRule,
   type ReconcileEvidence,
   rateReadingMessage,
@@ -102,7 +102,7 @@ import {
   textOf,
   unreadAttributionProblems,
   withoutAppRoutes,
-  withoutLinksTheOracleLacks,
+  withoutFieldsTheOracleLacks,
 } from "./results-many-heads-answers";
 import {
   ciDeliveriesOf,
@@ -2517,7 +2517,7 @@ function answerDiff(
   limit = 20,
   origins = githubOrigins()
 ): string[] {
-  const compared = withoutLinksTheOracleLacks(got, want);
+  const compared = withoutFieldsTheOracleLacks(got, want);
   return jsonDiff(
     normalizeAnswer(compared, origins).value,
     normalizeAnswer(want, origins).value,
@@ -2527,7 +2527,7 @@ function answerDiff(
 
 function printedDiff(got: string, want: string, origins = githubOrigins()): string[] {
   return textDiff(
-    normalizeText(printedWithoutLinksTheOracleLacks(got, want), origins).value,
+    normalizeText(printedWithoutFieldsTheOracleLacks(got, want), origins).value,
     normalizeText(want, origins).value
   );
 }
@@ -3426,7 +3426,7 @@ function coldReadVerdict(
   }
   const routes = routesOf(dir, read.record);
   const answer = answerOf(read);
-  const listed =
+  const reread =
     cell.coldRead === "first"
       ? manifest.cold_read.title_credited.map((number) => `${manifest.own}#${number}`)
       : [];
@@ -3440,7 +3440,7 @@ function coldReadVerdict(
       ...historyPeakProblems(read.record.github.peak_compare_history_in_flight, {
         atMost: resultsReadCallCap,
       }),
-      ...coldReadRouteProblems(routes, { compared: manifest.cold_read.off_branch_commits, listed }),
+      ...coldReadRouteProblems(routes, { compared: manifest.cold_read.off_branch_commits, reread }),
     ],
   };
 }
@@ -3940,6 +3940,26 @@ function negativeControls(
     { checks: [{ ci: { conclusion: "success", job: "unit tests", url: runLink(7401) } }] },
     (value) => answerDiff(value, { checks: [{ ci: { conclusion: "success" } }] }),
     (problem) => problem.startsWith("$.checks[0].ci.job:")
+  );
+  plant(
+    "a check's own repository that names another repository where both answers carry one",
+    [],
+    { checks: [{ repo: "acme/many-heads-other", when: "before_merge" }] },
+    (value) =>
+      answerDiff(value, { checks: [{ repo: "acme/many-heads-own", when: "before_merge" }] }),
+    (problem) => problem.startsWith("$.checks[0].repo:")
+  );
+  plant(
+    "a result's repository that the oracle's answer lacks",
+    [],
+    {
+      checks: [
+        { results: [{ commit_stands: { repo: "acme/many-heads-own" } }], when: "before_merge" },
+      ],
+    },
+    (value) =>
+      answerDiff(value, { checks: [{ results: [{ commit_stands: {} }], when: "before_merge" }] }),
+    (problem) => problem.startsWith("$.checks[0].results[0].commit_stands.repo:")
   );
   const printedLink = (run: number) =>
     `${JSON.stringify({ checks: [{ ci: { conclusion: "success", url: runLink(run) } }] }, null, 2)}\n`;

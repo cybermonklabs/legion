@@ -105,33 +105,39 @@ export function normalizeText(text: string, origins: readonly string[] = []): No
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
-// A derived result's CI job link (ci.url) is served only by builds that know the field: the frozen
-// baseline, prior and before builds serve none. An answer held to such a build's answer is compared
-// without the links that answer lacks, and two answers that both carry a link compare it.
-export function withoutLinksTheOracleLacks(got: JsonValue, want: JsonValue | undefined): JsonValue {
+// A derived result's CI job link (ci.url) and a check's own repository (repo) are served only by
+// builds that know the fields: the frozen baseline, prior and before builds serve neither. An
+// answer held to such a build's answer is compared without the fields that answer lacks, and two
+// answers that both carry one compare it.
+export function withoutFieldsTheOracleLacks(
+  got: JsonValue,
+  want: JsonValue | undefined
+): JsonValue {
   if (Array.isArray(got)) {
     const oracle = Array.isArray(want) ? want : [];
-    return got.map((value, index) => withoutLinksTheOracleLacks(value, oracle[index]));
+    return got.map((value, index) => withoutFieldsTheOracleLacks(value, oracle[index]));
   }
   if (!isObject(got)) return got;
   const oracle = objectOf(want);
+  const check = "when" in got && isObject(want);
   const out: JsonObject = {};
   for (const [key, value] of Object.entries(got)) {
     const theirs = oracle[key];
+    if (key === "repo" && check && !("repo" in oracle)) continue;
     if (key === "ci" && isObject(value) && isObject(theirs) && !("url" in theirs)) {
       const { url: _url, ...rest } = value;
-      out[key] = withoutLinksTheOracleLacks(rest, theirs);
+      out[key] = withoutFieldsTheOracleLacks(rest, theirs);
     } else {
-      out[key] = withoutLinksTheOracleLacks(value, theirs);
+      out[key] = withoutFieldsTheOracleLacks(value, theirs);
     }
   }
   return out;
 }
 
 // The printed text of a --json read is its answer as JSON.stringify prints it with two spaces, so
-// it is compared without the links the printed answer it is held to lacks, as the answer is. Text
+// it is compared without the fields the printed answer it is held to lacks, as the answer is. Text
 // that is not that print of a JSON answer is returned as it is.
-export function printedWithoutLinksTheOracleLacks(got: string, want: string): string {
+export function printedWithoutFieldsTheOracleLacks(got: string, want: string): string {
   const parsed = (text: string): JsonValue | undefined => {
     try {
       return JSON.parse(text) as JsonValue;
@@ -145,7 +151,7 @@ export function printedWithoutLinksTheOracleLacks(got: string, want: string): st
   const printed = JSON.stringify(answer, null, 2);
   if (printed !== got.trimEnd()) return got;
   return (
-    JSON.stringify(withoutLinksTheOracleLacks(answer, oracle), null, 2) + got.slice(printed.length)
+    JSON.stringify(withoutFieldsTheOracleLacks(answer, oracle), null, 2) + got.slice(printed.length)
   );
 }
 
@@ -1450,7 +1456,7 @@ export function coldReadControlProblems(figures: ColdReadFigures, wallMs: number
 
 export function coldReadRouteProblems(
   routes: JsonValue,
-  want: { readonly compared: readonly string[]; readonly listed: readonly string[] }
+  want: { readonly compared: readonly string[]; readonly reread: readonly string[] }
 ): string[] {
   const problems: string[] = [];
   const compares = Object.keys(objectOf(objectOf(routes).compare));
@@ -1460,11 +1466,11 @@ export function coldReadRouteProblems(
       `${uncompared.length} of the ${want.compared.length} commits off the default branch were compared with no branch, ${uncompared.map((sha) => sha.slice(0, 12)).join(", ")}`
     );
   }
-  const lists = objectOf(objectOf(routes).pull_commits);
-  const unlisted = want.listed.filter((key) => lists[key] === undefined);
-  if (unlisted.length > 0) {
+  const pulls = objectOf(objectOf(routes).pull);
+  const unread = want.reread.filter((key) => pulls[key] === undefined);
+  if (unread.length > 0) {
     problems.push(
-      `${unlisted.length} of the ${want.listed.length} pull requests credited by title had no commit list read, ${unlisted.join(", ")}`
+      `${unread.length} of the ${want.reread.length} pull requests credited by title were not read again, ${unread.join(", ")}`
     );
   }
   return problems;
