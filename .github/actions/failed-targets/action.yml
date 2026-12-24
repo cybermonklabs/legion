@@ -1,15 +1,10 @@
 name: Keep the failed targets
 description: >-
-  After a test leg's verdict step failed on a merge group (or on the merge bot's staging run),
-  writes the leg's failed-target file (`.github/scripts/ci-leg.sh failed-targets`, which runs
-  `leg-failed-targets.sh` and `merge-bot-check failed-targets`) and uploads it alone as
-  `bazel-failed-<check run id>`, the artifact ci-ok (`merge-bot-check untouched`) and the merge
-  bot read to tell whether the group's change reaches a failed target
-  (packages/envoy/internal/dispatch/mergebot/cause.go). Only a merge group lands on that: the bot
-  still splits a staging group whose run concluded failure. The zip holds the one file
-  `failed-targets.json`, as the readers require. If the file cannot be written or uploaded, the
-  step fails, the leg has a second failed step, and neither reader admits it. The file names
-  target labels and repository paths only.
+  On a merge group, a staging push, or a manual run of main, write the leg's failed-target
+  file after a failure. The writer reads each failed target's dependency on the Bazel
+  root file group and up to 8 MiB of its unsharded test log. Missing or cut logs supply
+  no failure records. Upload only failed-targets.json as bazel-failed-<check run id>;
+  ci-ok and the merge bot require a single-file archive.
 
 inputs:
   job:

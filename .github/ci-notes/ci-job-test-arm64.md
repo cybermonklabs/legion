@@ -111,13 +111,15 @@ That step shares the other legs' `with:` (the `upload-with` anchor), not their s
 
 ## The failed targets
 
-On a merge group and on the merge bot's staging run, a leg whose verdict step failed runs one more step, `Keep the failed targets` (`.github/actions/failed-targets`).
-It runs `ci-leg.sh failed-targets`, which runs `leg-failed-targets.sh` beside it: that asks `bazel query` for the source and BUILD files of `deps()` of each label the verdict did not pass, and of the tools `ci-executed.json` names, and hands them, the verdict and `ci-executed.json` to `merge-bot-check failed-targets`.
-It builds `merge-bot-check` from the change base, `base.txt`'s commit, every time, through `.github/scripts/base-tool.sh`, never from the tree under test. `base-tool.sh` checks the base out in a worktree of its own, runs `bazel run` there under the frozen rc, and removes the worktree and its output base at its end. A group whose change breaks the compile of a package `merge-bot-check` depends on would otherwise leave no file exactly when its failed targets name the member that broke the build (staging run 51114548132, where `packages/envoy/internal/bus` did not compile).
-The base is a commit of main that every leg of the run shares, so an argument the script adds works only once main's `merge-bot-check` takes it. A run outside Actions with no change base (`CI_COMPARISON_KIND=none`) builds the tool from the checkout.
-The verdict (`bazel-cache verdict`) names each target's native status and the packages the command deleted, so the build events have one reader.
-That writes the leg's failed-target file, in the format `packages/envoy/internal/dispatch/mergebot/cause.go` defines: each failed target with its status and every repository file it reads (each symlink those paths cross, every hop of its chain, and every file under a linked directory, by the paths git records), every file ci.yaml executes among them, the packages of the checkout, and the global files whose change reaches every target (Bazel's configuration, `.bzl` files, and the files `MODULE.bazel` and its extensions read by label).
-The step uploads it alone as `bazel-failed-<check run id>`.
+On a merge group, the merge bot's staging push, or a manual run of `main`, the `Keep the failed targets` step (`.github/actions/failed-targets`) runs after a failure.
+The step passes each failed target's declared inputs and its dependency on `//:tree` to `merge-bot-check failed-targets`.
+It reads each target's own `test.log` from the ordinary Bazel run. It copies at most 8 MiB per log and marks longer logs as cut. It copies no sharded or missing log. A missing or cut log supplies no failure records.
+The step builds the writer from the change base, through `.github/scripts/base-tool.sh`, so a compile error in the tested tree cannot stop the writer from building. The base must include a writer that accepts `--outputs` and `--tree`. A run outside Actions with no change base builds the writer from the checkout.
+The verdict (`bazel-cache verdict`) names each target's status and the packages the command deleted.
+For a whole-tree test that names repository files in its output, the records let the bot distinguish the paths the failure names from the test's declared inputs.
+The artifact can also provide a record of a failure that already occurred at the tested group's base.
+The format in `packages/envoy/internal/dispatch/mergebot/cause.go` records each failed target's status and repository inputs, including symlink chains and tracked files under linked directories. It also records the repository files CI executes, the checkout's packages, and global inputs such as Bazel configuration, `.bzl` files and files that `MODULE.bazel` or its extensions read by label.
+The step uploads only `failed-targets.json` as `bazel-failed-<check run id>`. The ZIP does not contain the raw logs or the query output.
 A file that cannot show every failed target and the files it reads says so (`complete: false`, with the reason), and no reader admits the leg on it.
 A failed target whose files did not all read (its query missing, a path the checkout does not hold, the tools' query unreadable) is left out of the file: the bot removes a member that a failed target names alone, and what did not read could hold a second member's change.
 So is a target the verdict does not show failing: a test that never ran (a run cut or crashed before it) or a pass whose evidence is incomplete names nothing a member broke, so the file leaves it out and is not complete, and the bot names no member from a target whose status is not a failed one (`FailedStatuses`).
@@ -126,9 +128,9 @@ Each target that failed to build carries the verdict's failure class (Bazel's fa
 The format is version 2 (`FailedTargetsVersion`): the file is also not complete where a failed test can fail from a state no input shows, by a tag or attribute that runs it outside Bazel's sandbox (`no-sandbox`, `local`, `local = True`), lets it reach the network (`requires-network`), marks its result as one its inputs do not decide (`external`), or names a shared server on an older head (`job-service=<service>`). `service_test_tags` keeps `external` on a service owner whose sandbox exits it removes, since its tests still read the checkout and the host's tools. `leg-failed-targets.sh` reads those from one more query, of the failed targets' own rules. Such a target stays in the file, so a member whose change reaches it still leaves. The bot reads a version-1 file as incomplete.
 The file is compact JSON within the bot's 32 MiB (`FailedTargetsLimit`); past it the writer keeps the failed targets whose entries are smallest that fit and marks the file not complete, so the bot still reads it, and lands no group on it, instead of retrying a read error. A target it keeps still names a member whose change reaches it alone.
 
-ci-ok reads these files to tell a failure the group did not cause from one it did ([a failure the group did not cause](ci-job-targets.md#a-failure-the-group-did-not-cause)); the merge bot reads the same artifact. Only a merge group lands on that pass: the bot still splits a staging group whose run concluded failure.
-The leg stays failed either way: the step changes no verdict.
-A pull request's run, a train, a dispatch other than the merge bot's staging run, and a leg whose verdict passed skip the step.
+ci-ok reads these files to tell [a failure the group did not cause](ci-job-targets.md#a-failure-the-group-did-not-cause) from a failure caused by the group. The merge bot reads the same files to attribute failures and compare them with failures at the base.
+The step changes no leg verdict.
+A pull request's run, a train, a scheduled run, a manual run outside `main`, and a passed leg skip the step.
 
 ## Memory: what Bazel reserves for the largest actions
 

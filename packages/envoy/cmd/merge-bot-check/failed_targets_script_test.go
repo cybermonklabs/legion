@@ -18,15 +18,21 @@ const (
 	scriptBusDefinition = "package bus\n\nconst envelopeMsgID = \"Nats-Msg-Id\"\n"
 	scriptCompileError  = "packages/envoy/internal/bus/nats.go:3:35: undefined: envelopeMsgID"
 	scriptFailedTarget  = "//packages/envoy/internal/bus:bus_test"
+	scriptOtherTarget   = "//b:b_test"
 )
 
 const scriptBazel = `#!/usr/bin/env bash
 set -euo pipefail
-printf '%s in %s\n' "$*" "$PWD" >> "$STUB_LOG"
 while [ "$#" -gt 0 ] && [ "${1#--}" != "$1" ]; do shift; done
 command=$1
 shift
 case "$command" in
+  info)
+    case "$*" in
+      'bazel-testlogs'|'--config=ci bazel-testlogs') printf '%s\n' "$RUNNER_TEMP/bazel-testlogs" ;;
+      *) echo "stand-in bazel: no answer for info $*" >&2; exit 2 ;;
+    esac
+    ;;
   query)
     file=
     for argument in "$@"; do
@@ -35,24 +41,41 @@ case "$command" in
     query=$(< "$file")
     case " $* " in
       *" --output=streamed_jsonproto "*)
-        printf '%s\n' '{"type":"RULE","rule":{"name":"` + scriptFailedTarget + `","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":[]},{"name":"local","type":"BOOLEAN","booleanValue":false}]}}'
-        ;;
-      *)
         case "$query" in
-          *'"` + scriptFailedTarget + `"'*)
+          'set("` + scriptFailedTarget + `")')
+            printf '%s\n' '{"type":"RULE","rule":{"name":"` + scriptFailedTarget + `","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":[]},{"name":"local","type":"BOOLEAN","booleanValue":false}]}}'
+            ;;
+          'set("` + scriptOtherTarget + `" "` + gazelleLabel + `")')
+            printf '%s\n' '{"type":"RULE","rule":{"name":"` + scriptOtherTarget + `","ruleClass":"sh_test"}}' \
+              '{"type":"RULE","rule":{"name":"` + gazelleLabel + `","ruleClass":"sh_test"}}'
+            ;;
+          *) echo "stand-in bazel: no rule answer for the query $query" >&2; exit 2 ;;
+        esac
+        ;;
+      *" --output=label "*)
+        case "$query" in
+          'let t = "` + scriptFailedTarget + `" in kind("source file", deps($t)) + buildfiles(deps($t))')
             printf '%s\n' //packages/envoy/internal/bus:BUILD.bazel //packages/envoy/internal/bus:msgid.go \
               //packages/envoy/internal/bus:nats.go //packages/envoy/internal/bus:nats_test.go
             ;;
-          *) echo "stand-in bazel: no answer for the query $query" >&2; exit 2 ;;
+          'let t = "` + scriptOtherTarget + `" in kind("source file", deps($t)) + buildfiles(deps($t))')
+            printf '%s\n' //b:BUILD.bazel //b:real.txt
+            ;;
+          'let t = "` + gazelleLabel + `" in kind("source file", deps($t)) + buildfiles(deps($t))')
+            printf '%s\n' //:BUILD.bazel
+            ;;
+          'set("` + scriptFailedTarget + `") intersect rdeps(set("` + scriptFailedTarget + `"), //:tree)') ;;
+          'set("` + scriptOtherTarget + `" "` + gazelleLabel + `") intersect rdeps(set("` + scriptOtherTarget + `" "` + gazelleLabel + `"), //:tree)')
+            printf '%s\n' '` + gazelleLabel + `'
+            ;;
+          *) echo "stand-in bazel: no label answer for the query $query" >&2; exit 2 ;;
         esac
         ;;
+      *) echo "stand-in bazel: no output format for the query $query" >&2; exit 2 ;;
     esac
     ;;
   run)
-    # Bazel builds merge-bot-check from the workspace it runs in, then runs it. merge-bot-check
-    # depends on packages/envoy/internal/bus, so where msgid.go no longer defines the symbol nats.go
-    # uses, the compile of that package fails, as rules_go's does, and nothing runs.
-    if ! grep -q '^const envelopeMsgID ' packages/envoy/internal/bus/msgid.go; then
+    if [ -f packages/envoy/internal/bus/nats.go ] && ! grep -q '^const envelopeMsgID ' packages/envoy/internal/bus/msgid.go; then
       echo "` + scriptCompileError + `" >&2
       echo "ERROR: Build did NOT complete successfully" >&2
       exit 1
@@ -94,13 +117,6 @@ type scriptMember struct {
 
 func groupCause(t *testing.T, members ...scriptMember) (mergebot.Cause, string) {
 	t.Helper()
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Fatalf("leg-failed-targets.sh runs jq, which is not on PATH: %v", err)
-	}
-	script, err := filepath.Abs(filepath.Join("..", "..", "..", "..", ".github", "scripts", "leg-failed-targets.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -141,51 +157,69 @@ func groupCause(t *testing.T, members ...scriptMember) (mergebot.Cause, string) 
 {"label":"`+scriptFailedTarget+`","outcome":"FAIL","complete":true,"reasons":["TargetComplete reports a failed build"],"status":"FAILED_TO_BUILD","failure":{"class":"spawn.NON_ZERO_EXIT","log":"`+scriptCompileError+`","exit":1}}]}`)
 	scriptWrite(t, filepath.Join(temp, "leg/ordinary/oom-kills.json"), `{"vmstat":{"before":0,"after":0},"cgroup":{"before":0,"after":0},"control":"not_run (exit 127)"}`)
 	scriptWrite(t, filepath.Join(temp, "ci-targets/ci-executed.json"), `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":[]}`)
-	scriptWrite(t, filepath.Join(temp, "runtime.bazelrc"), "test:ci --test_env=LEGION_SERVICE_IMAGES=v1\n")
+	if err := os.Mkdir(filepath.Join(temp, "bazel-testlogs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file, stderr := runLegFailedTargets(t, checkout, temp, base)
+	return mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(file)}}, changes), stderr
+}
+
+func runLegFailedTargets(t *testing.T, checkout, temp, base string) ([]byte, string) {
+	t.Helper()
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Fatalf("leg-failed-targets.sh runs jq, which is not on PATH: %v", err)
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "..", "..", ".github", "scripts", "leg-failed-targets.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := filepath.Join(temp, "runtime.bazelrc")
+	scriptWrite(t, rc, "test:ci --test_env=LEGION_SERVICE_IMAGES=v1\n")
 	bin := t.TempDir()
 	if err := testexec.WriteFile(filepath.Join(bin, "bazel"), []byte(scriptBazel), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	run := filepath.Join(bin, "run.txt")
-	log := filepath.Join(bin, "bazel.log")
+	capture := filepath.Join(bin, "run.txt")
 
-	cmd := exec.Command("bash", script, "test-browser", "1", filepath.Join(temp, "runtime.bazelrc"))
+	cmd := exec.CommandContext(t.Context(), "bash", script, "test-browser", "1", rc)
 	cmd.Dir = checkout
 	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "RUNNER_TEMP="+temp,
-		"LEGION_BASE_SHA="+base, "STUB_LOG="+log, "STUB_RUN="+run, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"LEGION_BASE_SHA="+base, "STUB_RUN="+capture, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"PWD="+checkout)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if out, err := cmd.Output(); err != nil {
-		t.Logf("leg-failed-targets.sh: %v\nstdout:\n%s\nstderr:\n%s", err, out, stderr.String())
+		t.Fatalf("leg-failed-targets.sh: %v\nstdout:\n%s\nstderr:\n%s", err, out, stderr.String())
 	}
 	if worktrees := strings.Count(scriptGit(t, checkout, "worktree", "list", "--porcelain"), "worktree "); worktrees != 1 {
 		t.Errorf("the script left %d worktrees of the checkout's repository, want the checkout alone", worktrees)
 	}
 
-	var file []byte
-	if b, err := os.ReadFile(run); err == nil {
-		recorded := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-		dir, command := recorded[0], recorded[1:]
-		if dir == checkout {
-			t.Errorf("merge-bot-check was built from the tree under test, %s", dir)
-		}
-		if len(command) == 0 || command[0] != "failed-targets" {
-			t.Fatalf("merge-bot-check runs %q, want failed-targets", command)
-		}
-		args := command[1:]
-		if at := slices.Index(args, "--workspace"); at < 0 || at+1 >= len(args) || args[at+1] != checkout {
-			t.Errorf("merge-bot-check failed-targets reads the workspace of %q, want the checkout %s", args, checkout)
-		}
-		var out, errOut bytes.Buffer
-		if code := runFailedTargets(args, &out, &errOut); code != 0 {
-			t.Fatalf("merge-bot-check failed-targets %q exited %d: %s", args, code, errOut.String())
-		}
-		if file, err = os.ReadFile(filepath.Join(temp, "leg-failed/failed-targets.json")); err != nil {
-			t.Fatal(err)
-		}
+	b, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatalf("the script did not reach the writer: %v\nstderr:\n%s", err, stderr.String())
 	}
-	return mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(file)}}, changes), stderr.String()
+	recorded := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	dir, command := recorded[0], recorded[1:]
+	if dir == checkout {
+		t.Errorf("merge-bot-check was built from the tree under test, %s", dir)
+	}
+	if len(command) == 0 || command[0] != "failed-targets" {
+		t.Fatalf("merge-bot-check runs %q, want failed-targets", command)
+	}
+	args := command[1:]
+	if at := slices.Index(args, "--workspace"); at < 0 || at+1 >= len(args) || args[at+1] != checkout {
+		t.Errorf("merge-bot-check failed-targets reads the workspace of %q, want the checkout %s", args, checkout)
+	}
+	var out, errOut bytes.Buffer
+	if code := runFailedTargets(args, &out, &errOut); code != 0 {
+		t.Fatalf("merge-bot-check failed-targets %q exited %d: %s", args, code, errOut.String())
+	}
+	file, err := os.ReadFile(filepath.Join(temp, "leg-failed", "failed-targets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file, stderr.String()
 }
 
 func TestLegFailedTargetsNamesTheMemberWhoseChangeBrokeTheBuild(t *testing.T) {
