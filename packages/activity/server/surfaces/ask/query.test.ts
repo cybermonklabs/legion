@@ -215,8 +215,9 @@ for (const question of [
 ]) {
   test(`answers the one-issue question with the verified investigation: ${question}`, async () => {
     // The investigation reads pull request events from the store; this one holds none.
-    const store: StoreReader = async function* (sql) {
+    const store: StoreReader = (sql) => {
       expect(sql).toContain("events.issue_pull_requests_public");
+      return (async function* () {})();
     };
     const { deps } = fixture(store);
     const result = await ask(deps, question);
