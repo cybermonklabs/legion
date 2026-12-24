@@ -131,10 +131,38 @@ func TestGitTransportRefusalsIgnoresAnswersThatAreNoRateRefusal(t *testing.T) {
 		"error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 500\nfatal: the remote end hung up unexpectedly\n",
 		"warning: HTTP 503, waiting 1 seconds before retry\n",
 		"fatal: unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 4290\n",
+		"remote: you are rate limited by 'policy'\n",
 		"",
 	} {
 		if got := GitTransportRefusals([]byte(stderr)); len(got) != 0 {
 			t.Errorf("GitTransportRefusals(%q) = %+v, want none", stderr, got)
+		}
+	}
+}
+
+func TestGitTransportRefusalInTakesTheRemoteOfTheProcessThatReportedIt(t *testing.T) {
+	const (
+		warned = "rate limited, waiting 1 seconds before retry"
+		posted = "RPC failed; HTTP 429 curl 22 The requested URL returned error: 429"
+		named  = "unable to access 'https://github.com/acme/widgets.git/': The requested URL returned error: 429"
+		github = "https://github.com/Acme/Widgets.git"
+		cache  = "https://git-cache.example.test/acme/widgets.git"
+	)
+	for _, row := range []struct {
+		message, remote string
+		want            GitTransportRefusal
+		ok              bool
+	}{
+		{warned, github, GitTransportRefusal{Owner: "Acme", Repository: "Widgets"}, true},
+		{posted, github, GitTransportRefusal{Owner: "Acme", Repository: "Widgets"}, true},
+		{warned, "", GitTransportRefusal{}, true},
+		{warned, cache, GitTransportRefusal{}, false},
+		{posted, cache, GitTransportRefusal{}, false},
+		{named, cache, GitTransportRefusal{Owner: "acme", Repository: "widgets"}, true},
+		{"could not read Username for 'https://github.com': terminal prompts disabled", github, GitTransportRefusal{}, false},
+	} {
+		if got, ok := GitTransportRefusalIn([]byte(row.message), row.remote); got != row.want || ok != row.ok {
+			t.Errorf("GitTransportRefusalIn(%q, %q) = %+v, %t; want %+v, %t", row.message, row.remote, got, ok, row.want, row.ok)
 		}
 	}
 }

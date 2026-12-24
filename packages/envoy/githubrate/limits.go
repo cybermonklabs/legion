@@ -29,45 +29,56 @@ const (
 
 const GraphQLRateLimitedType = "RATE_LIMITED"
 
-// GitTransportClass is the class of a rate refusal that only git's own output shows: git keeps
-// the answer's status and headers to itself, so whoever runs git reads its standard error.
+// GitTransportClass is the class of a rate refusal that only git's own messages show: git keeps
+// the answer's status and headers to itself.
 const GitTransportClass = "git_transport"
 
-// GitTransportRefusal is one HTTP 429 that git printed. Owner and Repository are those of the
-// GitHub URL git names on that line, and empty where the line names none.
+// GitTransportRefusal is one HTTP 429 that git reported. Owner and Repository are those of the
+// GitHub URL it was refused, and empty where neither its message nor its caller names the URL.
 type GitTransportRefusal struct {
 	Owner, Repository string
 }
 
 // git's untranslated wording for an HTTP 429 (git 2.56): remote-curl.c's "unable to access" and
 // "RPC failed" with retries off, http.c's warning before each retry, and remote-curl.c's die once
-// the retries run out. Each line is one answer.
+// the retries run out. Each message is one answer.
 var (
-	gitRefusalLine = regexp.MustCompile(`The requested URL returned error: 429\b|RPC failed; HTTP 429\b|rate limited, waiting \d+ seconds before retry|rate limited by '`)
-	gitRefusedURL  = regexp.MustCompile(`(?:unable to access|rate limited by) '([^']*)'`)
+	gitRefusalMessage = regexp.MustCompile(`The requested URL returned error: 429\b|RPC failed; HTTP 429\b|rate limited, waiting \d+ seconds before retry|rate limited by '[^']*', please try again`)
+	gitRefusedURL     = regexp.MustCompile(`(?:unable to access|rate limited by) '([^']*)'`)
 )
 
-// GitTransportRefusals reads git's standard error for the HTTP 429s that GitHub answered it. A
-// line that names a host other than github.com is no GitHub refusal.
+// GitTransportRefusals reads git's standard error for the HTTP 429s that GitHub answered it.
 func GitTransportRefusals(stderr []byte) []GitTransportRefusal {
 	var refusals []GitTransportRefusal
 	for line := range bytes.Lines(stderr) {
-		if !gitRefusalLine.Match(line) {
-			continue
+		if refusal, ok := GitTransportRefusalIn(line, ""); ok {
+			refusals = append(refusals, refusal)
 		}
-		var refusal GitTransportRefusal
-		if named := gitRefusedURL.FindSubmatch(line); named != nil {
-			remote, err := url.Parse(string(named[1]))
-			if err != nil || !strings.EqualFold(remote.Hostname(), "github.com") {
-				continue
-			}
-			owner, rest, _ := strings.Cut(strings.Trim(remote.Path, "/"), "/")
-			name, _, _ := strings.Cut(rest, "/")
-			refusal = GitTransportRefusal{Owner: owner, Repository: strings.TrimSuffix(name, ".git")}
-		}
-		refusals = append(refusals, refusal)
 	}
 	return refusals
+}
+
+// GitTransportRefusalIn reads one message of git's for an HTTP 429 that GitHub answered. remote
+// is the URL that the git process which reported it serves, or "" where the caller cannot tell.
+// The URL the message names comes first; a URL on a host other than github.com is no GitHub
+// refusal.
+func GitTransportRefusalIn(message []byte, remote string) (GitTransportRefusal, bool) {
+	if !gitRefusalMessage.Match(message) {
+		return GitTransportRefusal{}, false
+	}
+	if named := gitRefusedURL.FindSubmatch(message); named != nil {
+		remote = string(named[1])
+	}
+	if remote == "" {
+		return GitTransportRefusal{}, true
+	}
+	parsed, err := url.Parse(remote)
+	if err != nil || !strings.EqualFold(parsed.Hostname(), "github.com") {
+		return GitTransportRefusal{}, false
+	}
+	owner, rest, _ := strings.Cut(strings.Trim(parsed.Path, "/"), "/")
+	name, _, _ := strings.Cut(rest, "/")
+	return GitTransportRefusal{Owner: owner, Repository: strings.TrimSuffix(name, ".git")}, true
 }
 
 func ClassifyGraphQLError(errorType, message string) LimitKind {

@@ -581,14 +581,16 @@ leave no gap record. Host panes have no shim pipe; neither plain `gh`, the guard
 nor the permanent daemon's own GitHub client is covered here.
 
 In a role's pod, `legion git` also records git's HTTP 429s, which git keeps from any relay. Where
-it finds the worker shim's log pipe and its own standard error is not a terminal, it runs git as
-its child, hands git's standard error to the caller as it comes, and reads it for git's wording
-of a 429: `The requested URL returned error: 429`, `RPC failed; HTTP 429`, `rate limited,
-waiting <n> seconds before retry` and `rate limited by '<url>'`. For each such line it writes
-`msg: "github_quota_refusal"` with `class: "git_transport"`, `source` and `resource` `"git"`,
-`status: 429` and `observed_timestamp_seconds`; where the line names the URL, it adds `owner`,
-`repository` and the `installation` of the owner's gh directory. A line that names a host other
-than `github.com` is no receipt. Elsewhere `legion git` runs git in its own place, as before. The
+it finds the worker shim's log pipe and the caller has not set `GIT_TRACE2_EVENT`, it starts
+`legion git-refusals` with a datagram socket under `$TMPDIR` (else `/tmp`), sets
+`GIT_TRACE2_EVENT=af_unix:dgram:<socket>`, and runs git in its own place as before, so git keeps
+the caller's descriptors and exit. `git-refusals` reads the trace2 events of that git and of every
+git it starts until that git exits; for each error event that reports a 429 (`The requested URL
+returned error: 429`, `RPC failed; HTTP 429`, `rate limited, waiting <n> seconds before retry`,
+`rate limited by '<url>'`) it writes `msg: "github_quota_refusal"` with `class: "git_transport"`,
+`source` and `resource` `"git"`, `status: 429`, `observed_timestamp_seconds`, and the `owner`,
+`repository` and `installation` of the URL of the remote helper that met it. A URL on a host other
+than `github.com` is no receipt. The
 workspace runner writes the same line to its process's standard error for each such 429 of a git
 or jj it runs, except for a command that names a remote URL other than GitHub's, such as the git
 cache's; it names no installation.
