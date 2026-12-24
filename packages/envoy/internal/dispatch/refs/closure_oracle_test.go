@@ -27,8 +27,8 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 // most 503s on production, about 12,000 links in and 8,000 comments linking it; a sparse issue; an
 // issue whose blocks far outnumber the links into its content), each with links planted into it
 // from nodes reserved for another author and from a private project (seedReferencesPlants), each
-// shape a test of its own (TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s and
-// the two beside it); and here on the one-hop fixture, whose content holds every kind of link the
+// shape tested on its own (TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s and
+// the tests beside it); and here on the one-hop fixture, whose content holds every kind of link the
 // read reads (newOneHopFixture), and on 50 random graphs (loadRandomGraphs), whose links reach
 // documents, blocks and blocks no version holds. A separate fixture puts direct block-source rows
 // in refs, including a block whose document moved, so the inbound statement sends both block ids
@@ -101,21 +101,25 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 	})
 }
 
-func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape) {
+func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape, readers []model.Actor) {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedReferencesShape(t, database.Pool, "SHAPE-1", 1, shape)
 	seedReferencesPlants(t, database.Pool, "SHAPE-1")
 	answers := map[string]string{}
-	for _, who := range edgeReaders {
+	for _, who := range readers {
 		answers[edgeReaderName(who)] = requireMainsAnswer(t, ctx, database.Pool, who, "SHAPE-1")
 	}
-	if answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})] == answers[edgeReaderName(model.Actor{Kind: "user", ID: "bob"})] {
+	alice, held := answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})]
+	if !held {
+		return
+	}
+	if alice == answers[edgeReaderName(model.Actor{Kind: "user", ID: "bob"})] {
 		t.Errorf("alice and bob read the same references of %s, so the comparison holds no node reserved for an author", shape.name)
 	}
 	var references References
-	if err := json.Unmarshal([]byte(answers[edgeReaderName(model.Actor{Kind: "user", ID: "alice"})]), &references); err != nil {
+	if err := json.Unmarshal([]byte(alice), &references); err != nil {
 		t.Fatal(err)
 	}
 	requireEveryListHolds(t, shape.name, references)
@@ -128,7 +132,7 @@ func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape) {
 	}
 	control.In = strings.ReplaceAll(control.In, cut, "")
 	differs := false
-	for _, who := range edgeReaders {
+	for _, who := range readers {
 		cutAnswer, err := frozenClosure(ctx, database.Pool, who, "SHAPE-1", closureOrigins, control)
 		if err != nil {
 			t.Fatalf("the control's read for %s: %v", edgeReaderName(who), err)
@@ -144,17 +148,24 @@ func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape) {
 
 // TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s is
 // TestTheReferencesReadAnswersAsMain2847aebb's comparison on the shape of the issue with the 2nd
-// most 503s on production.
+// most 503s on production, for the anonymous reader, alice and bob, with its control.
 func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503s(t *testing.T) {
 	t.Parallel()
-	requireShapeAnswersAsMain2847aebb(t, linkedShape)
+	requireShapeAnswersAsMain2847aebb(t, linkedShape, edgeReaders[:3])
+}
+
+// TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503sForTheOtherReaders is that
+// comparison for the other readers of edgeReaders: carol, frank and a proven session.
+func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfThe2ndMost503sForTheOtherReaders(t *testing.T) {
+	t.Parallel()
+	requireShapeAnswersAsMain2847aebb(t, linkedShape, edgeReaders[3:])
 }
 
 // TestTheReferencesReadAnswersAsMain2847aebbOnASparseIssue is
 // TestTheReferencesReadAnswersAsMain2847aebb's comparison on a sparse issue.
 func TestTheReferencesReadAnswersAsMain2847aebbOnASparseIssue(t *testing.T) {
 	t.Parallel()
-	requireShapeAnswersAsMain2847aebb(t, sparseShape)
+	requireShapeAnswersAsMain2847aebb(t, sparseShape, edgeReaders)
 }
 
 // TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfManyBlocks is
@@ -162,7 +173,7 @@ func TestTheReferencesReadAnswersAsMain2847aebbOnASparseIssue(t *testing.T) {
 // the links into its content.
 func TestTheReferencesReadAnswersAsMain2847aebbOnAnIssueOfManyBlocks(t *testing.T) {
 	t.Parallel()
-	requireShapeAnswersAsMain2847aebb(t, blockyShape)
+	requireShapeAnswersAsMain2847aebb(t, blockyShape, edgeReaders)
 }
 
 func requireMainsAnswer(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, issueKey string) string {

@@ -249,10 +249,11 @@ func storedExcerptsStatement() string {
 }
 
 func pageStoredExcerptsStatement(viewer func() string) string {
-	block := `coalesce(excerpt_block.node_id, a.ref_key || '#' || r.excerpt_block_id)`
 	return storedExcerptsSelect(`
 		left join document_blocks excerpt_block on excerpt_block.artifact_id = a.id and excerpt_block.block_id = r.excerpt_block_id`,
-		`(coalesce(r.excerpt_block_id, '') = '' or (true`+readableBlock(block, "$3", viewer)+`))`)
+		`(coalesce(r.excerpt_block_id, '') = '' or case when excerpt_block.node_id is null
+			then `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
+			else `+documentBlockReadable("excerpt_block", "$3", viewer)+` end)`)
 }
 
 func storedExcerptsSelect(join, block string) string {
@@ -284,11 +285,11 @@ func SetDocumentMentionExcerpts(ctx context.Context, q store.Queryer, who model.
 
 // SetPageMentionExcerpts is SetDocumentMentionExcerpts for edges of a page of listing's list
 // (ReferencedByRows): each document's mention takes the excerpt stored on it only where who and
-// the reader (listing.Viewer) may read the block the excerpt was cut from, by that block's own
-// reservation and by the rule of every document that holds it (readableBlock), the block named by
-// the node id its document's document_blocks row holds, which a document that moved keeps from its
-// old ref_key. A block no row holds now is named by the document's ref_key, as the whole read names
-// every block an excerpt was cut from.
+// the reader (listing.Viewer) may read the block the excerpt was cut from, read as the document's
+// own document_blocks row of that block id holds it - that row's own reservation and the
+// document's rule (documentBlockReadable) - never by the address its node id spells, which moves
+// keep and other documents reuse. A block no row of the document holds now is tested as the whole
+// read tests it, by the address the document's ref_key gives it.
 func SetPageMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, listing ReferencedByQuery, edges []Edge) error {
 	documents := mentioningDocuments(edges)
 	if len(documents) == 0 {

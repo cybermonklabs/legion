@@ -14,14 +14,17 @@ import (
 // Where every such block is one the reader may not read, the mention shows only where its stored
 // excerpt is cut from a block the reader may read, and stays out where that block is one of the
 // reserved ones, is reserved itself or where the excerpt names no block, so no row tells the
-// reader what a block reserved for another links to. Alice reads every block of the seed; bob
-// reads none of the blocks reserved for her.
+// reader what a block reserved for another links to. Each block is read by the row of its own
+// document that holds it, so a document that moved after its blocks were indexed, whose reserved
+// block then wrote its link under the document's new address, is held alike. Alice reads every
+// block of the seed; bob reads none of the blocks reserved for her.
 func TestReferencedByPagesAndCountHoldAMentionBehindTheBlocksTheReaderMayRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seed := beginReferencedBySeed(t, database)
 	createReferenceProject(t, seed.tx, "ACME")
 	seed.issue("ACME-1", nil, seed.at(0))
+	seed.issue("ACME-2", nil, seed.at(0))
 	document := func(slug string, minute int, excerptBlock string, reserved ...string) (string, string) {
 		id, _ := seed.document("", slug, seed.at(minute))
 		seed.indexedBlockLinks(id, 1, seed.at(minute), "A note on dispatch://ACME-1.\n", "An open note.\n")
@@ -43,6 +46,10 @@ func TestReferencedByPagesAndCountHoldAMentionBehindTheBlocksTheReaderMayRead(t 
 	_, noExcerptHolder := document("no-excerpt-md", 12, "", "b1")
 	_, reservedOtherHolder := document("reserved-other-excerpt-md", 13, "b2", "b1", "b2")
 	_, openHolder := document("open-md", 14, "b2")
+	movedShown, _ := document("moved-shown-md", 15, "b2", "b1")
+	movedKey := seed.moveDocument(movedShown, "ACME-2")
+	execFixture(t, seed.tx, "take the link of moved-shown-md's block b1 out", `delete from block_refs where artifact_id = $1::uuid and block_id = 'b1'`, movedShown)
+	seed.blockLink(movedShown, "b1", movedKey+"#b1", "ACME-1", seed.at(15))
 	seed.commit()
 
 	ctx := context.Background()
@@ -51,7 +58,7 @@ func TestReferencedByPagesAndCountHoldAMentionBehindTheBlocksTheReaderMayRead(t 
 		want   []string
 	}{
 		{referencedByAlice, []string{"block/" + openHolder, "block/" + reservedOtherHolder, "block/" + noExcerptHolder, "block/" + reservedExcerptHolder, "block/" + shownHolder}},
-		{referencedByBob, []string{"block/" + openHolder, "artifact/" + shown}},
+		{referencedByBob, []string{"artifact/" + movedShown, "block/" + openHolder, "artifact/" + shown}},
 	} {
 		for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
 			query := referencedByQueryFor("ACME-1", surface, read.reader)

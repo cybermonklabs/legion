@@ -12,12 +12,25 @@ import (
 )
 
 func sourceReadable(kindExpr, idExpr, seen string, viewer func() string) string {
+	return sourceCase(kindExpr, func(_ string, rule sourceAccessRule) string { return rule(idExpr, seen, viewer) })
+}
+
+func edgeSourceReadable(row, toKind, toID, seen string, viewer func() string) string {
+	return sourceCase(row+`.other_kind`, func(kind string, rule sourceAccessRule) string {
+		if kind == BlockNodeKind {
+			return blockLinkReadable(row, toKind, toID, seen, viewer)
+		}
+		return rule(row+`.other_id`, seen, viewer)
+	})
+}
+
+func sourceCase(kindExpr string, readable func(kind string, rule sourceAccessRule) string) string {
 	var sql strings.Builder
 	sql.WriteString(`(case ` + kindExpr)
 	for _, kind := range VisibilityKinds() {
 		if rule := nodeRegistry[kind].access; rule != nil {
 			sql.WriteString(`
-			when '` + kind + `' then ` + rule(idExpr, seen, viewer))
+			when '` + kind + `' then ` + readable(kind, rule))
 		}
 	}
 	sql.WriteString(`
@@ -76,7 +89,7 @@ var (
 )
 
 func blockSourceReadable(id, seen string, viewer func() string) string {
-	return `(true` + readableBlock(id, seen, viewer) + `)`
+	return readableBlock(id, seen, viewer)
 }
 
 func documentReadable(alias, seen string, viewer func() string) string {
@@ -99,11 +112,7 @@ func pageSourceReadable(id, seen string, viewer func() string) string {
 }
 
 func pageSubjectReadable(kind, subject, seen string, viewer func() string) string {
-	rule := VisibleKind(kind, subject, seen)
-	if viewer != nil {
-		rule = nodeRegistry[kind].access(subject, seen, viewer) + ` and ` + rule
-	}
-	return rule
+	return nodeRegistry[kind].access(subject, seen, viewer) + ` and ` + VisibleKind(kind, subject, seen)
 }
 
 func pageSubject(id, prefix string) string {
@@ -180,20 +189,25 @@ func referencedByComponentTest(_ func() string, seen string, viewer func() strin
 }
 
 func referencedByBlockTest(_ func() string, seen string, viewer func() string) string {
-	return blockHoldersReadable("e.other_id", seen, viewer,
-		`not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = holding_block.artifact_id and deletion.deleted_at is not null)
-			and (holding_document.ref_key = split_part(e.other_id, '#', 1) or (select blocks from block_scope) = 1
-				or holding_document.ref_key = any((select documents from block_scope)::text[]))`, `false`) +
-		loaderVisible(BlockNodeKind, "e.other_id", seen)
+	counted := func(block, document string) string {
+		return `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = ` + block + `.artifact_id and deletion.deleted_at is not null)
+			and (` + document + `.ref_key = split_part(e.other_id, '#', 1) or (select blocks from block_scope) = 1
+				or ` + document + `.ref_key = any((select documents from block_scope)::text[]))`
+	}
+	written := blockLinkWriters("e", `'issue'`, countedIssue, `exists (select 1 from document_blocks written_block
+			join artifacts written_document on written_document.id = written_block.artifact_id
+			where written_block.artifact_id = link_writer.artifact_id and written_block.block_id = link_writer.block_id
+			and written_block.node_id = e.other_id and `+counted("written_block", "written_document")+`
+			and `+documentBlockReadable("written_block", seen, viewer)+`)`)
+	resolved := `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id
+			where x.node_id = e.other_id and ` + counted("x", "source_document") + loaderVisible(BlockNodeKind, "x.node_id", seen) + ` offset 0)`
+	return `(` + written + ` or (` + resolved + ` and ` + blockLinkReadable("e", `'issue'`, countedIssue, seen, viewer) + `))`
 }
 
 func referencedByResultTest(func() string, string, func() string) string { return `false` }
 
 func accessOf(kind, seen string, viewer func() string) string {
-	if rule := nodeRegistry[kind].access("e.other_id", seen, viewer); rule != everyRowTrue {
-		return ` and ` + rule
-	}
-	return ""
+	return ` and ` + nodeRegistry[kind].access("e.other_id", seen, viewer)
 }
 
 func documentAccess(alias string, viewer func() string) string {

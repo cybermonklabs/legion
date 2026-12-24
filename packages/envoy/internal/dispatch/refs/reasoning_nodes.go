@@ -329,7 +329,13 @@ func PinnedParent(ctx context.Context, q store.Queryer, kind, id string) (*model
 	return parent, nil
 }
 
+var placedReasoningKinds = []string{graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk}
+
 func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	return loadPlacedReasoningNodes(ctx, q, who, kind, ids, nil, nodes)
+}
+
+func loadPlacedReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, ids []string, placement *blockScope, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select held.id, held.made_by, held.made_at, state, visibility, held.project_key, `+standingText[kind]("held", "$4")+`,
 		       case when placed_parent.state_held is distinct from $3 or pinned.version is not null then placed.to_kind end,
@@ -387,7 +393,7 @@ func loadReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, k
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load %s nodes: %w", kind, err)
 	}
-	return placeReasoningNodes(ctx, q, who, placed, nodes)
+	return placeReasoningNodes(ctx, q, who, placed, placement, nodes)
 }
 
 func heldNodesWhere(kind string) string {
@@ -398,7 +404,7 @@ func heldNodesWhere(kind string) string {
 	return where + ` and ` + VisibleKindRow(kind, "held", "$4")
 }
 
-func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, placed []placedNode, nodes map[[2]string]resolvedNode) error {
+func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, placed []placedNode, placement *blockScope, nodes map[[2]string]resolvedNode) error {
 	var lookups []edgeRow
 	for _, one := range placed {
 		if one.parentKind != "" && one.pinned == nil && !slices.Contains(standingKinds, one.parentKind) {
@@ -407,8 +413,15 @@ func placeReasoningNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 	}
 	var parents map[[2]string]resolvedNode
 	if len(lookups) > 0 {
+		registry := nodeRegistry
+		if placement != nil {
+			scope := *placement
+			registry = withLoaders(map[string]nodeLoader{BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+				return loadBlockNodesIn(ctx, q, who, ids, scope, nodes)
+			}})
+		}
 		var err error
-		if parents, err = resolveNodes(ctx, q, who, true, lookups); err != nil {
+		if parents, err = resolveNodesWith(ctx, q, who, true, lookups, registry); err != nil {
 			return err
 		}
 	}
