@@ -209,7 +209,8 @@ export function Row({
         <div className={`flex min-w-0 items-start gap-[7px] ${pageQuietText}`}>
           <span
             aria-hidden="true"
-            className={`w-4 shrink-0 text-center ${glyph === SMALL_GLYPH ? "scale-75 text-xs" : ""}`}
+            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's glyph size, kept as is so the small glyph stays inside its column
+            className={`w-4 shrink-0 text-center ${glyph === SMALL_GLYPH ? "text-[9px]" : ""}`}
           >
             {glyph}
           </span>

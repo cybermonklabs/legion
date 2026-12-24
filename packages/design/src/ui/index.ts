@@ -71,6 +71,8 @@ export { ICON_NAMES, type IconName } from "./icons";
 export { Kbd } from "./Kbd";
 export {
   Listbox,
+  ListboxAction,
+  type ListboxActionProps,
   type ListboxMark,
   ListboxOption,
   type ListboxOptionProps,

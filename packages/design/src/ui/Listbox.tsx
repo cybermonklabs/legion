@@ -50,7 +50,22 @@ const OPTION =
   "flex min-h-7 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-text hover:bg-surface-hover data-[active]:bg-surface-hover data-[active]:ring-1 data-[active]:ring-accent data-[active]:ring-inset aria-disabled:cursor-default aria-disabled:text-text-disabled";
 
 const PRESS_SQUARE =
-  "relative any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%-22px))] any-pointer-coarse:after:-z-1";
+  "relative any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
+
+export type ListboxActionProps = Omit<ComponentPropsWithRef<"button">, "children" | "type"> & {
+  readonly children: ReactNode;
+};
+
+export function ListboxAction({ className, ...props }: ListboxActionProps) {
+  return (
+    <button
+      {...props}
+      className={`${PRESS_SQUARE} ${className ?? OPTION}`}
+      data-design-focus=""
+      type="button"
+    />
+  );
+}
 
 function markClass(mark: ListboxMark, selected: boolean): string {
   if (mark !== "box") return "w-4 shrink-0 text-center text-accent";

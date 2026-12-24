@@ -1,5 +1,5 @@
 import {
-  Button,
+  ListboxAction,
   ListboxOption,
   type ListboxOptionProps,
   ListboxSearch,
@@ -24,6 +24,7 @@ import {
   card,
   dangerText,
   focusVisibleRing,
+  linkText,
   pageInkText,
   pageMutedText,
   pageQuietText,
@@ -163,11 +164,14 @@ export function FieldFailure({
         {message}
       </FieldNote>
       {onRetry === undefined ? null : (
-        <div className="px-3 py-1">
-          <Button onClick={onRetry} onClickCapture={onRetryCapture} variant="ghost">
-            Retry
-          </Button>
-        </div>
+        <ListboxAction
+          className={`${FIELD_CHOICE_SHAPE} ${surfaceMutedHoverBg} ${linkText}`}
+          onClick={onRetry}
+          onClickCapture={onRetryCapture}
+        >
+          <span />
+          Retry
+        </ListboxAction>
       )}
     </>
   );
@@ -194,17 +198,16 @@ export function FieldClear({
       className={`sticky -bottom-1 -mb-1 border-t pt-1 pb-1 ${tooltips ? `${borderDefault} ${card}` : ON_PAGE.panel}`}
       ref={footRef}
     >
-      <Button
-        onClick={heldPress(held, onPress).onClick}
+      <ListboxAction
+        className={`${FIELD_CHOICE_SHAPE} ${tooltips ? `${textMutedOnSurfaceMuted} ${surfaceMutedHoverBg}` : ON_PAGE.choice}`}
+        disabled={disabled}
+        {...heldPress(held, onPress)}
         onClickCapture={onClickCapture}
         onMouseDown={(event: MouseEvent) => event.preventDefault()}
-        refused={
-          held ? "Nothing is picked, so there is nothing to clear." : disabled ? words : undefined
-        }
-        variant="ghost"
       >
+        <span />
         {words}
-      </Button>
+      </ListboxAction>
     </div>
   );
 }

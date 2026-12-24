@@ -677,7 +677,7 @@ test("a multi-select closed with nothing picked and opened again draws no Clear 
   const view = render(<Host options={["api", "docs", "frontend"]} />);
   try {
     const trigger = screen.getByRole("button", { name: "Labels" });
-    const foot = () => clearFoot()?.querySelector("button")?.textContent ?? "no foot";
+    const foot = () => clearFoot()?.textContent ?? "no foot";
     await user.click(trigger);
     const seen = [foot()];
     await user.click(screen.getByRole("option", { name: "api" }));
