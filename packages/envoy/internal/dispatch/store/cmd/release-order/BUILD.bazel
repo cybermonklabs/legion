@@ -19,6 +19,7 @@ go_binary(
 
 go_test(
     name = "release-order_test",
+    size = "small",  # keep
     srcs = ["main_test.go"],
     embed = [":release-order_lib"],
     deps = [

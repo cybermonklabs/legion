@@ -156,7 +156,9 @@ go_test(
 
 # ADDED_MIGRATIONS, the rule over a change's added migrations, in each pull request's own run: a
 # part inherits store_test's deadline and eternal timeout, which keep it out of that run, so it
-# gives both of its own.
+# gives both of its own. It is not a small test: beside a test leg's other tests, the migration of
+# the whole set into its seeded template and the job's builds of the owed set take it to within a
+# few seconds of the point where a 60 s deadline's waits give up.
 # keep
 go_test_part(
     name = "added_migrations_test",

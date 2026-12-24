@@ -1065,7 +1065,6 @@
 //packages/envoy/internal/dispatch/refs:refs_measurements_test	large	long	-
 //packages/envoy/internal/dispatch/refs:refs_test	large	long	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	medium	moderate	-
-//packages/envoy/internal/dispatch/retry:retry_test	medium	moderate	-
 //packages/envoy/internal/dispatch/reviewer:reviewer_test	medium	moderate	-
 //packages/envoy/internal/dispatch/routefile:routefile_test	medium	moderate	-
 //packages/envoy/internal/dispatch/routes:routes_test	medium	moderate	-
@@ -1086,6 +1085,7 @@
 //packages/envoy/internal/dispatch/store/projectowners:projectowners_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	medium	eternal	1800
+//packages/envoy/internal/dispatch/store:added_migrations_test	medium	moderate	300	//packages/envoy/internal/dispatch/retry:retry_test
 //packages/envoy/internal/dispatch/store:store_down_files_test	medium	moderate	120
 //packages/envoy/internal/dispatch/store:store_drop_index_wait_test	medium	moderate	120
 //packages/envoy/internal/dispatch/store:store_test	medium	eternal	1800
