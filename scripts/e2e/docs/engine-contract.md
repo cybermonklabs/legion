@@ -36,6 +36,34 @@ It refuses an invalid token.
 Dispatch accepts the runtime credential for a work-record read.
 The case prints `SKIP` with a reason if the build does not serve the route.
 
+### `obligations`
+
+A person's answer and its obligation commit together. A failed obligation write leaves the question open. When a person answers on a parked issue, Dispatch records the answer without changing its status.
+
+### `stop-epoch`
+
+A person stops and resumes an issue through the CLI. Its open descendants stop in the same commit. A child moved to another parent keeps its run.
+
+### `replay`
+
+The issue resumes at the new epoch. The daemon reads that epoch and a watermark in one snapshot, then receives each held publication once. Its NATS credential cannot create a full-issue consumer or get an unfiltered stored message.
+
+### `request-answer`
+
+The first authority write returns normally. A hook drops the next reply after commit, and a retry returns the saved answer. The replaced architect's `dispatch work close` uses its original epoch and is refused.
+
+### `work-record`
+
+A held start is published once after restart, and a runtime handle stops being actionable when its issue stops.
+
+### `finalized`
+
+Dispatch records a merge into a protected base and a merge into an unprotected base while the issue is stopped. The next run's work record retains both.
+
+### `recovery`
+
+Runs the five recovery cases against the same checkout, with a fresh rig and separate evidence directory for each case.
+
 `PASS` and `SKIP` both exit 0.
 The combined runner reads the verdict line to tell them apart.
 

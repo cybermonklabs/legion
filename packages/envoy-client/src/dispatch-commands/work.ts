@@ -20,6 +20,13 @@ function jsonAnswer(answer: RouteAnswer): DispatchToolResult {
   return { text: JSON.stringify(answer.payload, null, 2), details: {}, refused };
 }
 
+function startAuthorityEpoch(context: CommandContext): number | string | undefined {
+  const raw = context.input.env?.["LEGION_AUTHORITY_EPOCH"];
+  if (raw === undefined) return undefined;
+  const epoch = Number(raw);
+  return /^[1-9]\d*$/.test(raw) && Number.isSafeInteger(epoch) ? epoch : raw;
+}
+
 export async function workReadCommand(context: CommandContext): Promise<DispatchToolResult> {
   return jsonAnswer(await context.client.readRoute(workPath(context)));
 }
@@ -27,12 +34,19 @@ export async function workReadCommand(context: CommandContext): Promise<Dispatch
 async function sendWorkFile(
   context: CommandContext,
   method: "POST" | "PUT",
-  endpoint: string
+  endpoint: string,
+  authorityEpoch?: number | string
 ): Promise<DispatchToolResult> {
   const named = stringArg(context.args, "file");
   const file = named === "-" ? named : resolve(context.input.cwd, named);
-  const body = readFileText(file);
+  let body = readFileText(file);
   try {
+    if (authorityEpoch !== undefined) {
+      const request: unknown = JSON.parse(body);
+      if (request !== null && typeof request === "object" && !Array.isArray(request)) {
+        body = JSON.stringify({ ...request, authority_epoch: authorityEpoch });
+      }
+    }
     return jsonAnswer(
       await context.client.sendRoute(method, `${workPath(context)}/${endpoint}`, body, {
         engineAnswer: true,
@@ -44,11 +58,11 @@ async function sendWorkFile(
 }
 
 export function workDecideCommand(context: CommandContext): Promise<DispatchToolResult> {
-  return sendWorkFile(context, "POST", "decisions");
+  return sendWorkFile(context, "POST", "decisions", startAuthorityEpoch(context));
 }
 
 export function workDeliverySetCommand(context: CommandContext): Promise<DispatchToolResult> {
-  return sendWorkFile(context, "PUT", "delivery-set");
+  return sendWorkFile(context, "PUT", "delivery-set", startAuthorityEpoch(context));
 }
 
 export function workReportCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -62,17 +76,14 @@ async function newCloseBody(context: CommandContext, requestID: string): Promise
   if (!("payload" in answer) || typeof answer.payload !== "object" || answer.payload === null) {
     throw new Error("Dispatch did not return the current work record.");
   }
-  const { run_epoch, mode_epoch, authority_epoch, record_revision } = answer.payload as Record<
-    string,
-    unknown
-  >;
+  const { run_epoch, mode_epoch, record_revision } = answer.payload as Record<string, unknown>;
   const issueRow = await context.client.getIssue(issue);
   const reason = optionalString(context.args, "reason");
   const body = {
     request_id: requestID,
     run_epoch,
     mode_epoch,
-    authority_epoch,
+    authority_epoch: startAuthorityEpoch(context) ?? null,
     expected_revision: issueRow.last_seq,
     expected_record_revision: record_revision,
     obligation_ids: [],

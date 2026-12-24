@@ -167,6 +167,7 @@ function RoleDocumentPanel({
   activated,
   active,
   artifact,
+  engine = false,
   isClosed,
   issueKey,
   onVersionChange,
@@ -176,6 +177,7 @@ function RoleDocumentPanel({
   activated: boolean;
   active: boolean;
   artifact: Artifact | undefined;
+  engine?: boolean;
   isClosed: boolean;
   issueKey: string;
   onVersionChange: (artifact: Artifact, version: number | null) => void;
@@ -191,7 +193,12 @@ function RoleDocumentPanel({
       role="tabpanel"
     >
       {activated ? (
-        <Tab artifact={artifact} documentHasWords={documentHasWords} issueKey={issueKey}>
+        <Tab
+          artifact={artifact}
+          documentHasWords={documentHasWords}
+          engine={engine}
+          issueKey={issueKey}
+        >
           {artifact === undefined ? null : (
             <ArtifactDocument
               artifact={artifact}
@@ -595,6 +602,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         activated={activatedTabs.plan}
         active={activeTab === "plan"}
         artifact={drawn.plan}
+        engine={issue.data.mode === "a2"}
         isClosed={isClosed}
         issueKey={issueKey}
         onVersionChange={selectDocumentVersion}
@@ -608,7 +616,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.steps ? (
-          <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
+          <StepsTab
+            active={activeTab === "steps"}
+            engine={issue.data.mode === "a2"}
+            issueKey={issueKey}
+          />
         ) : null}
       </div>
       <div

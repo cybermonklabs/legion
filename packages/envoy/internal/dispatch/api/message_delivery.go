@@ -847,6 +847,16 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		if message.IssueKey == nil {
+			receipt, err := s.appendCancelDeliveryReceipt(r.Context(), tx, attempt)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if receipt.ID != 0 {
+				events = append(events, receipt)
+			}
+		}
 		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
 	}
 	if input.CommandOutcome != nil && len(events) != 0 {
