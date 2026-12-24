@@ -16,8 +16,13 @@ type keyCombiner struct {
 type pendingMutation struct {
 	mutate   func(*State) bool
 	status   string
+	note     string
 	heldOnly bool
 	done     chan combineOutcome
+}
+
+func (p *pendingMutation) givesWay() bool {
+	return p.status != "" || p.note != ""
 }
 
 type combineOutcome struct {
@@ -30,8 +35,8 @@ func (s *Store) update(ctx context.Context, owner, repo, number, sha, status str
 	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, status: status, done: make(chan combineOutcome, 1)})
 }
 
-func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha string, mutate func(*State) bool) (changed bool, err error) {
-	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, heldOnly: true, done: make(chan combineOutcome, 1)})
+func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha, status string, mutate func(*State) bool) (changed bool, err error) {
+	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, status: status, heldOnly: true, done: make(chan combineOutcome, 1)})
 }
 
 func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string, own *pendingMutation) (changed bool, err error) {
@@ -66,7 +71,11 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 			return false, err
 		}
 	}
-	return s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha})
+	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
+	if created {
+		s.takePendingJobs(ctx, owner, repo, number, sha)
+	}
+	return changed, err
 }
 
 func (s *Store) leave(key string, c *keyCombiner, own *pendingMutation, cause error) (bool, error) {
@@ -105,7 +114,7 @@ func (s *Store) queueChanged(key string) {
 	}
 }
 
-func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged bool, err error) {
+func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, created bool, err error) {
 	s.combineMu.Lock()
 	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}
 	c.queue = nil
@@ -131,18 +140,20 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 		}
 	}()
 	written = s.write(ctx, identity, &b)
-	return b.answer(slices.Index(b.pending, own), written)
+	ownChanged, err = b.answer(slices.Index(b.pending, own), written)
+	return ownChanged, b.created, err
 }
 
 type batch struct {
 	pending []*pendingMutation
 	changed []bool
+	created bool
 }
 
 func (b *batch) apply(st *State, statuses, stored bool) bool {
 	changed := false
 	for i, pending := range b.pending {
-		b.changed[i] = (statuses || pending.status == "") && (stored || !pending.heldOnly) && pending.mutate(st)
+		b.changed[i] = (statuses || !pending.givesWay()) && (stored || !pending.heldOnly) && pending.mutate(st)
 		changed = changed || b.changed[i]
 	}
 	return changed
@@ -153,17 +164,25 @@ func (b *batch) hasHeldOnlyMutation() bool {
 }
 
 func (b *batch) statuses() []string {
-	var contexts []string
+	return b.changedNames(func(p *pendingMutation) string { return p.status })
+}
+
+func (b *batch) notes() []string {
+	return b.changedNames(func(p *pendingMutation) string { return p.note })
+}
+
+func (b *batch) changedNames(name func(*pendingMutation) string) []string {
+	var names []string
 	for i, pending := range b.pending {
-		if pending.status != "" && b.changed[i] {
-			contexts = append(contexts, pending.status)
+		if n := name(pending); n != "" && b.changed[i] {
+			names = append(names, n)
 		}
 	}
-	return contexts
+	return names
 }
 
 func (b *batch) answer(i int, err error) (bool, error) {
-	if err != nil && b.pending[i].status != "" && errors.Is(err, bus.ErrTooLarge) {
+	if err != nil && b.pending[i].givesWay() && errors.Is(err, bus.ErrTooLarge) {
 		return false, nil
 	}
 	return err == nil && b.changed[i], err

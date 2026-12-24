@@ -44,10 +44,6 @@
       "uncached_seconds": 59.8,
       "uncached_runs": ["50592398535"]
     },
-    "//.github/actions/setup-bazel:test_docker_test": {
-      "uncached_seconds": 14.2,
-      "uncached_runs": ["50592398535"]
-    },
     "//.github/actions:gofmt": {
       "uncached_seconds": 0.9,
       "uncached_runs": ["50592398535"]
@@ -4167,10 +4163,6 @@
     "//packages/envoy/scripts:e2e_refill_test": {
       "uncached_seconds": 2.1,
       "uncached_runs": ["50592398535"]
-    },
-    "//packages/envoy/scripts:forced_order_daemon_test": {
-      "uncached_seconds": 94.9,
-      "uncached_runs": ["50592398535", "50601219288"]
     },
     "//packages/envoy/scripts:forced_order_linked_test": {
       "uncached_seconds": 490.2,

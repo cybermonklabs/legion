@@ -24,7 +24,7 @@ func (r *rig) openRunClaim(role string) string {
 
 func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	token := r.openRunClaim("implementer")
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"})
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing::5:c2:", Claim: token, Role: "implementer",
@@ -42,7 +42,7 @@ func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 
 func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	token := r.openRunClaim("implementer")
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c1"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -72,7 +72,7 @@ func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 
 func TestTheOwnersAcceptanceLoadsItsRunWithNoEntry(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
+	r := newRig(t, phase.Accepting)
 	token := r.openRunClaim("architect")
 	s := r.load(workflow.NewSettle(0))
 	if len(s.Tasks) != 1 || s.Tasks[0].At != 5 || s.Tasks[0].Line[4].Phase != workflow.Accepting {

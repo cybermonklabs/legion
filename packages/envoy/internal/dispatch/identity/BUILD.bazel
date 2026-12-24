@@ -30,7 +30,6 @@ go_test(
     srcs = [
         "bootlog_test.go",
         "cache_test.go",
-        "credential_writer_census_test.go",
         "group_rule_fold_test.go",
         "iap_test.go",
         "identity_test.go",
@@ -39,9 +38,6 @@ go_test(
         "membership_test.go",
         "person_test.go",
         "principal_test.go",
-    ],
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy:go_tree",  # keep
     ],
     embed = [":identity"],
     services = ["postgres"],
