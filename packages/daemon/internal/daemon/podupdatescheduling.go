@@ -183,9 +183,20 @@ func (s *supervision) askLivePodRound(ctx context.Context, issue string) {
 		return
 	}
 	if !clock.pastBound(group, round) {
-		group = s.joinPodRound(issue, group, round)
-		s.askRound(ctx, issue, group, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
+		open := supervise.PodUpdateOpen{Round: round, Reasons: s.roundTerms(group, round), Repository: roundRepository(group, round)}
+		posted := s.postRoundOpen(issue, group, joiningClaims(group, round), open)
+		s.askRound(ctx, issue, recordingRound(group, posted, open, clock.now), round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
 	}
+}
+
+func joiningClaims(group []supervise.Claim, round string) []supervise.Claim {
+	var joining []supervise.Claim
+	for _, c := range group {
+		if c.State != supervise.StateFailed && !memberOf(c, round) && (inRoundPod(c, round) || awaitsRoundPod(c, round)) {
+			joining = append(joining, c)
+		}
+	}
+	return joining
 }
 
 func (s *supervision) makePodReplacement(ctx context.Context, replace podReplacement) {

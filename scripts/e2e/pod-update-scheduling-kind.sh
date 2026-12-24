@@ -79,7 +79,7 @@ mkdir "$work/base" "$work/partial" "$work/holdgate" "$work/standing"
 git -C "$root" archive "$base" | tar -C "$work/base" -xf -
 git -C "$root" archive "$standing" | tar -C "$work/standing" -xf -
 for fixture in "$root"/packages/daemon/internal/daemon/pod_update_scheduling_*_test.go; do
-  [ "${fixture##*/}" = pod_update_scheduling_broker_test.go ] && continue
+  case "${fixture##*/}" in pod_update_scheduling_broker_test.go | pod_update_scheduling_cache_gate_test.go) continue ;; esac
   cp "$fixture" "$work/base/packages/daemon/internal/daemon/"
   cp "$fixture" "$work/standing/packages/daemon/internal/daemon/"
 done
@@ -144,7 +144,7 @@ source=replaceOne(source,"func (s *supervision) reconcileOrphans(ctx context.Con
 writeFileSync(daemon,source);
 const pod=holdgate+"/packages/daemon/internal/daemon/podupdate.go";
 source=readFileSync(pod,"utf8");
-for(const name of ["completePodUpdate","replacePodForRound"]){
+for(const name of ["roundEligibility"]){
   const entry="func (s *supervision) "+name+"(";
   const start=source.indexOf(entry), end=source.indexOf("\nfunc ",start+entry.length);
   if(start<0 || end<0)throw new Error("new scheduling hold gate: "+name+" entry disappeared");

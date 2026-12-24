@@ -42,7 +42,7 @@ The probe is not on the pod-update path, and the roles run the Bun stub agent, s
 Boot still builds the actual Sandbox runtime and binds its launch-round, replacement-record, memory and volume hooks.
 The probe stand-in refuses the boot unless it is handed that concrete runtime, and the wrapper is applied to that runtime after the stand-in.
 The wrapper delegates the optional pod, workspace and act-reading interfaces, and the repository-cache gate and sweep, so every case runs the cache checks of round opening and replacement and the sweep's cache reconciliation against the fixture's real repository cache.
-The cache delegation is in `pod_update_cache_gate_test.go`, outside the fixture files laid over the base and standing trees, whose daemons have no cache gate.
+The cache delegation is in `pod_update_scheduling_cache_gate_test.go`, which the script, like the broker fixture, lays over neither the base nor the standing tree, whose daemons have no cache gate.
 Only the no-process-hold variant deliberately omits `IssuePodReplacer`.
 
 The driver binds the daemon on `0.0.0.0`, because the shared start helper `startDaemonLoggingFor` reads `/healthz` on loopback.
@@ -177,7 +177,7 @@ The cases run head-main and head-records first, then the other head cases shorte
 
 - `partial`: the same exact base, with unchanged `reconcilePodUpdates` moved to its own loop but replacement calls still inline.
 
-- `holdgate`: a scratch copy of the checkout with the preserved suspension gates bypassed at the bound in both `completePodUpdate` and the fresh `replacePodForRound` check.
+- `holdgate`: a scratch copy of the checkout with the preserved suspension gates bypassed at the bound in `roundEligibility`, the eligibility the walk, an operation's start and every deferred decision read.
   The mutant carries the real pod's process through to the attempted replacement, while leaving the runtime's final hold check intact.
 
 - `standing`: an archive of exactly `9b6ba5cb924b896dee803de008261bf209a4629a`, this change before its finish of standing records left the walk's turn, overlaid with only the current fixture.
@@ -221,7 +221,7 @@ A delivered claim mark remains `delivered` even when the queued-row lookup fails
 `deliveryStateError` records that lookup's error, or `null` after a successful read.
 The lookup failure also keeps its error log and does not hold an otherwise-authorized replacement.
 A preserved hold emits no replacement decision.
-The line is emitted only after the fresh replacement gates pass, before workspace and runtime work, never for an asynchronous dispatch alone.
+The line is emitted only after the replacement gates pass, never for an asynchronous dispatch alone: before workspace and runtime work where the cache is ready, and otherwise during or after the workspace read, from the round's claims, pause holds, drift reading and replacement path read again at that moment.
 
 ### Completed orphan sweep
 
@@ -242,14 +242,16 @@ They include no asynchronous replacement time.
 ### Completed replacement operation
 
 `supervise: pod update replacement operation completed` records `issue`, `round`, `pod`, operation identity `operation`, `startedAt`, `completedAt`, numeric `seconds` and `outcome`.
-`startedAt` is when the operation began reading the pod's workspace, before its decision, so `seconds` includes the read.
-`outcome` is `completed`, `refused`, `released`, `error`, `kept`, `unrecorded`, `cache-wait` or `held`, and an `error` field carries the error where there is one.
+`startedAt` is when the operation began reading the pod's workspace, before its decision, so `seconds` includes the read; on a kept read, which reads nothing, it is the decision time.
+`outcome` is `completed`, `refused`, `released`, `error`, `kept`, `unrecorded`, `cache-wait`, `held` or `stopped`, and an `error` field carries the error where there is one.
 The outcome `error` covers a runtime call that failed and a store that refused to finish the replacement's record.
 `released` is a call that the project release's hold refused: the record is forgotten, nothing was replaced, and the round stays open.
 `kept` is a replacement whose read of the workspace kept the pod, a read made while the cache was cold included, and `unrecorded` one whose record the store refused; neither names an operation, so `operation` is empty.
 `cache-wait` is a read that did not keep the pod and then found the replacement pod's repository cache not ready, or its repository unread: it names no operation, the round keeps that read, and a later walk decides on it once the cache is ready.
 `held` is a read that did not keep the pod and finished while a hold that began during or after it still applied, such as a suspension or a project's pause: it names no operation and writes no decision line, the round keeps that read, and the first walk after the hold clears reads the holds again and decides on it.
-A kept read is read again where a turn of a claim of the round started after it, and the round's end forgets it.
+`stopped` is an operation whose deferred decision found the pod gone or the replacement path changed: it cancels its read, names no operation, writes no decision line, record or runtime call, and the next walk ends the round or decides it on the path it takes now.
+The round keeps a read only where no claim in its pod was in a turn, started or ended one, or reported running background work or no report since its last turn, from the read's start to the keep, and uses it only where that still holds at the decision and its reader, pod, path and all-heads mode are unchanged; otherwise the next walk reads the workspace again.
+The round's end forgets a kept read.
 A cache hold found before any read, on a round whose drift breaks the pod and needs no all-head read, writes neither the decision line nor this line.
 A cache found not ready by the runtime's last check inside the call is `refused`, with the operation of the record it forgets.
 A record that another act's finish took is `completed`: the pod was replaced, and that finish ended the round as its act.

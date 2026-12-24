@@ -42,18 +42,24 @@ body: |-
   decision: no decision line, runtime call or new ask, and one late notice. A round whose
   workspace read can keep the pod still reads, and decides within a half sweep interval of the
   cache turning ready; a refusal of the runtime's last cache check holds each later decision of
-  the round until that check answers ready. A decision the cold cache put off reads the round's
-  claims and pause holds again first, so a suspension or pause that began during the read holds
-  it too; a read that ends under such a hold or a cold cache is kept for its round, and the walk
-  after the hold clears decides on it without reading the pod again unless a turn started in the
-  pod after the read. A role started or resumed in the pod while its issue's replacement or
-  finish of records runs joins the open round and is asked within two minutes of becoming ready,
-  and a round that has ended takes no new member; only the round's end, a later round or the
-  end of every joined claim forgets that join.
+  the round until that check answers ready. A decision the cold cache put off runs the walk's
+  own eligibility again first, the pod's drift reading and the replacement's path, then the
+  round's claims and pause holds: a suspension or pause that began during the read holds it, an
+  unread drift reading keeps it waiting, and a pod gone or a path changed during the read stops
+  the operation (outcome `stopped`) for the next walk to decide; a decision after a refusal of the
+  runtime's last cache check reads them again after that check. A read that ends under a hold or
+  a cold cache is kept for its round only while no claim in the pod was in a turn, ran background
+  work or sent no report since its turn, and the walk after the hold clears decides on it without
+  reading the pod again only while that still holds. Every pass that posts an open (a round's
+  first open, the walk's re-post, and the ask pass's join of a role started in the pod) writes the
+  role's ask in that pass, and the ask waits in the outbox until the role records the round
+  instead of being dropped; a round that has ended takes no new member, and only the round's
+  end, a later round or the end of every claim an open reached forgets that open.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
-  replacement completion; a replacement operation's duration starts at its workspace read, and
-  each operation that read the pod logs its outcome, `kept` and the new `held` included.
+  replacement completion; a replacement operation's duration starts at its workspace read, or at
+  its decision on a kept read, and each operation that read the pod logs its outcome, `kept`,
+  `held` and `stopped` included.
 time: 2026-12-11T10:09:28Z
 custom:
     Issue: pr8914

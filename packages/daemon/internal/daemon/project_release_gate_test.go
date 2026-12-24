@@ -241,9 +241,10 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 		rig.drifts(podUpdateDrift)
 		rig.tick()
 		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-		if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 0 {
-			t.Fatalf("the walk that opened the round asked %d time(s), want none before a walk reads the round recorded", len(rows))
+		if rows := rig.rows(record.OutboxKindUpdateAsk); len(rows) != 1 {
+			t.Fatalf("the walk that opened the round asked %d time(s), want once", len(rows))
 		}
+		rig.dropAsks()
 
 		release.mark()
 		for range 2 {

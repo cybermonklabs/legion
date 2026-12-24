@@ -96,6 +96,13 @@ func (r *podUpdateRig) askedOf(role claim.Role) int {
 	return n
 }
 
+func (r *podUpdateRig) dropAsks() {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.ctx, "delete from outbox where kind = $1", string(record.OutboxKindUpdateAsk)); err != nil {
+		r.t.Fatalf("drop the queued asks: %v", err)
+	}
+}
+
 func TestPodUpdateAskThatFoundNoHolderIsAskedAgainAndTheRoundEndsLongBeforeItsBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -180,9 +187,8 @@ func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsAskedAgain(t *testi
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.tick()
 	if n := rig.askedOf(claim.RoleImplementer); n != 1 {
-		t.Fatalf("the sweep after the round recorded itself asked the implementer %d times, want once", n)
+		t.Fatalf("the walk that opened the round asked the implementer %d times, want once", n)
 	}
 	if n := rig.deliveredTo(claim.RoleImplementer); n != 0 {
 		t.Fatalf("the implementer's topic was delivered %d asks while no session held it, want none", n)
@@ -220,6 +226,7 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+			rig.dropAsks()
 			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound)
 			for range 2 {
 				if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
@@ -281,6 +288,7 @@ func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitRound(claim.RoleTester, podUpdateRound)
+			rig.dropAsks()
 			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound)
 			if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
 				Role: tc.role, Claim: tc.queued, Round: podUpdateRound, Pod: podUpdatePod, Text: text,
