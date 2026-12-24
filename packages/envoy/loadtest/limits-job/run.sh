@@ -62,7 +62,7 @@
 # pass of 210,595 reads one at a time ran past two hours on the base server); V1SAME_PARALLEL (8),
 # the ordinary c-v1-same reads in flight at once (128 for the compatibility run). Routes that can
 # reach an answer-operation budget run alone, after every earlier read ends and before any later
-# read starts, each right after up to three unrecorded warm reads of its own with the same path,
+# read starts, each right after up to ten unrecorded warm reads of its own with the same path,
 # credential and trees header, nothing among them, the warming ending at the first answer other than
 # 503 REFERENCES_TIMEOUT; the capture's warm.tsv gives each read's status and server times
 # (v1same_capture). The capture compares bytes and changes no request, deadline or expected status.
@@ -1275,7 +1275,7 @@ v1same_plan() {
 # <key>.status, <key>.body. index.jsonl keeps the planner's expect: success, refusal or query-refusal.
 # An operation-budgeted read runs alone, after every earlier read ends and before any later read
 # starts, right after its own unrecorded warm reads, with the same path, credential and trees header
-# and nothing among them: up to three, until one answers other than 503 REFERENCES_TIMEOUT
+# and nothing among them: up to ten, until one answers other than 503 REFERENCES_TIMEOUT
 # (v1same_bound_hit). c-v1-same compares bodies between builds, so cache state is a condition both
 # sides hold alike, not something the capture measures. The warm reads' answers go to the sibling
 # directory DIR-warm as <key>.<attempt>, which no comparison reads, and DIR/warm.tsv gives each
@@ -1458,7 +1458,7 @@ with open(os.path.join(directory, "warm.tsv"), "w") as out:
         figures, match = server_figures(start, end, entry, path, reads, statuses)
         for read, status, (elapsed, db) in zip(reads, statuses, figures or [("-", "-")] * len(reads)):
             out.write("\t".join((key, entry, variant, target, read, status, elapsed, db, k, match)) + "\n")
-        per_target[k] += 1
+        per_target[int(k)] += 1
         warm_statuses.update(statuses[:-1])
         recorded_statuses[statuses[-1]] += 1
         outcomes["matched" if figures else "refused"] += 1
@@ -1468,8 +1468,8 @@ print(f"{sum(per_target.values())} budgeted, warm reads per target {counts(per_t
 V1SAME_WARM
 }
 # v1same_bound_hit PREFIX: whether the warm read answered in PREFIX.status and PREFIX.body was cut
-# off at the references closure's bound, 503 REFERENCES_TIMEOUT. Such a read leaves the blocks it
-# would have read as cold as it found them; any other answer has read them.
+# off at the references closure's bound, 503 REFERENCES_TIMEOUT. Such a read stopped before it had
+# read all its blocks, so the next one starts warmer; any other answer has read them all.
 v1same_bound_hit() {
   local status
   read -r status < "$1.status" && [ "$status" = 503 ] &&
@@ -1500,7 +1500,7 @@ v1same_capture() {
         while :; do
           warm_reads=$((warm_reads + 1))
           v1same_read "$warm" "$key.$warm_reads" "$path" "$cred" "$trees"
-          [ "$warm_reads" -lt 3 ] && v1same_bound_hit "$warm/$key.$warm_reads" || break
+          [ "$warm_reads" -lt 10 ] && v1same_bound_hit "$warm/$key.$warm_reads" || break
         done
         v1same_read "$dir" "$key" "$path" "$cred" "$trees"
         to=$(stat -Lc %s "$log") || to=-

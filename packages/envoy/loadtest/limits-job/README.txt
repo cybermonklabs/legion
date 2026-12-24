@@ -596,25 +596,26 @@ What run.sh does that the plan leaves to the Job
   Each operation-budgeted read of each side's capture, L-V's and L-6916's alike, follows its own
   unrecorded warm reads, all with the same path, credential and trees header and nothing among them,
   in the budgeted read's serial lane: a warm read, then another while the last one answered 503
-  REFERENCES_TIMEOUT (cut off at the references closure's 2 s bound, which leaves the data as cold as
-  it found it), at most three, then the one recorded read. Any other answer, a 503 of another code
-  included, ends the warming; a target whose three warm reads all reach the bound is recorded anyway.
-  Both servers follow the same rule with the same cap, and ordinary reads get no warm read.
-  c-v1-same compares bodies between builds, so cache state is a condition both sides hold alike, not
-  something the check measures (the architect, Envoy 739cb9ba and bbca60ca). Each warm read's status
-  and body files go to the sibling directory <phase>/capture-warm as <key>.<attempt>.status and
-  .body, which the phase archive keeps and no comparison or coverage reads, beside offsets.tsv: the
-  Dispatch log's size before each target's first warm read and after its recorded read, and its
-  count of warm reads. <phase>/capture/warm.tsv has a header and, for each budgeted read, a row for
-  each warm read (read warm1, warm2, warm3) and one for the recorded read (read recorded): key,
-  entry, variant, target, read, status, elapsed_ms, db_ms, warm_reads (the target's count of warm
-  reads) and match. The statuses are the client's. elapsed_ms and db_ms are those of the server's own
-  line of each read (msg="dispatch: request" in the phase's dispatch.log), taken only where the
-  request lines between the target's two offsets are exactly one for each of its reads, in order,
-  each of the read's route, path and user agent loadgen-v1same, with the status its client read.
-  Otherwise the target's rows keep their statuses, put - for the server's figures and say why in
-  match ("refused: ..."). One line gives the counts:
-    V1SAME warm reads: <n> budgeted, warm reads per target 1×<n> 2×<n> 3×<n>, warm statuses <status>×<n> ..., recorded statuses ...; the server's lines matched <m>, refused <r> (<capture>/warm.tsv)
+  REFERENCES_TIMEOUT (cut off at the references closure's 2 s bound before it had read all its data,
+  so the next one starts warmer), at most ten, then the one recorded read. Any other answer, a 503 of
+  another code included, ends the warming; a target whose ten warm reads all reach the bound is
+  recorded anyway. Both servers follow the same rule with the same cap, and ordinary reads get no
+  warm read. c-v1-same compares bodies between builds, so cache state is a condition both sides hold
+  alike, not something the check measures (the architect, Envoy 739cb9ba, bbca60ca and 446f8ed1).
+  Each warm read's status and body files go to the sibling directory <phase>/capture-warm as
+  <key>.<attempt>.status and .body, which the phase archive keeps and no comparison or coverage
+  reads, beside offsets.tsv: the Dispatch log's size before each target's first warm read and after
+  its recorded read, and its count of warm reads. <phase>/capture/warm.tsv has a header and, for each
+  budgeted read, a row for each warm read (read warm1 to warm10) and one for the recorded read (read
+  recorded): key, entry, variant, target, read, status, elapsed_ms, db_ms, warm_reads (the target's
+  count of warm reads) and match. The statuses are the client's. elapsed_ms and db_ms are those of
+  the server's own line of each read (msg="dispatch: request" in the phase's dispatch.log), taken
+  only where the request lines between the target's two offsets are exactly one for each of its
+  reads, in order, each of the read's route, path and user agent loadgen-v1same, with the status its
+  client read. Otherwise the target's rows keep their statuses, put - for the server's figures and
+  say why in match ("refused: ..."). One line gives the counts, each count of warm reads with its
+  number of targets:
+    V1SAME warm reads: <n> budgeted, warm reads per target <count>×<targets> ..., warm statuses <status>×<n> ..., recorded statuses ...; the server's lines matched <m>, refused <r> (<capture>/warm.tsv)
   or V1SAME-WARM-FAILED where warm.tsv cannot be written; the capture and its comparison stand. The
   figures decide nothing. No bound, deadline, expected status or re-read rule changes; a warm read
   is never compared and never replaces a recorded read, the recorded read is never repeated, and a
@@ -945,13 +946,13 @@ control judge with no head report; tests/test-pair.sh runs v1same_pair.py on con
 (equal bodies and refusals, a refusal with the same status and another body failing, statuses or
 Content-Types that differ, the referenced_by_count mask, a missing side, a required cell with no
 equal read); tests/test-v1same.sh runs run.sh's v1same_capture against tests/fake-dispatch.py (the
-warm reads of each budgeted read: one more after each REFERENCES_TIMEOUT 503 and at most three, none
+warm reads of each budgeted read: one more after each REFERENCES_TIMEOUT 503 and at most ten, none
 after another 503 or a 200, nothing in flight or among them, the recorded read sent once; the warm
-answers outside the capture; warm.tsv's rows, counts and refusals; and v1same_pair.py finding a
-recorded 503 beside a recorded 200 whatever the warm reads answered); tests/test-report.sh splits a
-constructed one-Job output into the four Jobs' outputs and requires climits_report.py's report of
-the four to agree with its report of the one, and the key match to fail where the control's keys
-differ from the head's;
+answers outside the capture, warm10 included; warm.tsv's rows, counts and refusals; and
+v1same_pair.py finding a recorded 503 beside a recorded 200 whatever the warm reads answered);
+tests/test-report.sh splits a constructed one-Job output into the four Jobs' outputs and requires
+climits_report.py's report of the four to agree with its report of the one, and the key match to
+fail where the control's keys differ from the head's;
 CompareRule's test_carry_proof.py tests its three tools (python3 -m unittest test_carry_proof, from
 this directory); tests/controls.sh breaks each rule in a scratch copy of these scripts and requires
 its cases to fail.

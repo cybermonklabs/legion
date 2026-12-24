@@ -96,11 +96,12 @@ control pair-coverage $P v1same_pair.py 's/if covered\[cell\] == 0:/if False:/' 
 control pair-content-type $P v1same_pair.py 's/        if bt != ht:/        if False:/' content_type
 control pair-status $P v1same_pair.py 's/        if bs != hs:/        if False:/' status_differs
 V=test-v1same.sh
-control v1same-warm-read $V run.sh '/^          v1same_read "\$warm" "\$key.\$warm_reads"/d' two_warm_reads three_warm_reads other_503_stops first_200 order warm_tsv warm_503_differs
+control v1same-warm-read $V run.sh '/^          v1same_read "\$warm" "\$key.\$warm_reads"/d' two_warm_reads ten_warm_reads other_503_stops first_200 order warm_tsv warm_503_differs
 control v1same-budgeted-alone $V run.sh 's/^        wait$/        :/' order
 control v1same-warm-outside-capture $V run.sh 's/warm=\$1-warm/warm=$1/' two_warm_reads order
 control v1same-warm-line-count $V run.sh 's/    if len(lines) != len(statuses):/    if False:/' warm_tsv
-control v1same-warm-cap $V run.sh 's/\[ "\$warm_reads" -lt 3 \]/[ "$warm_reads" -lt 4 ]/' three_warm_reads
+control v1same-warm-cap $V run.sh 's/\[ "\$warm_reads" -lt 10 \]/[ "$warm_reads" -lt 11 ]/' ten_warm_reads
 control v1same-warm-stops-on-other-503 $V run.sh 's/ = REFERENCES_TIMEOUT \]/ != "" ]/' other_503_stops
-control v1same-warm-stops-on-answer $V run.sh 's/\[ "\$warm_reads" -lt 3 \] && v1same_bound_hit "\$warm\/\$key.\$warm_reads" || break/[ "$warm_reads" -lt 3 ] || break/' two_warm_reads first_200
+control v1same-warm-stops-on-answer $V run.sh 's/\[ "\$warm_reads" -lt 10 \] && v1same_bound_hit "\$warm\/\$key.\$warm_reads" || break/[ "$warm_reads" -lt 10 ] || break/' two_warm_reads first_200
+control v1same-warm-counts-in-order $V run.sh 's/        per_target\[int(k)\] += 1/        per_target[k] += 1/' order warm_tsv
 exit "$bad"
