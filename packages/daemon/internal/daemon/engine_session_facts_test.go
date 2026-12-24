@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
@@ -542,5 +543,175 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 	}
 	if running := <-posted; running.State != record.SessionRunning || running.SessionAttempt != start.AttemptID {
 		t.Fatalf("wrong replacement ready: %+v", running)
+	}
+}
+
+func TestA2RelaunchKeepsPendingTerminationAndDoesNotRepeatFirstTurn(t *testing.T) {
+	for _, mode := range []string{"cancellation", "credited completion", "ordinary retry", "first turn still owed"} {
+		t.Run(mode, func(t *testing.T) {
+			w, rt, req := newEngineRequestFixture(t)
+			ctx := pg.Worker(t.Context(), pg.ClassFacts)
+			facts, turns := attachEngineFactSink(t, w, req.IssueKey)
+			const session = "resumed-worker"
+			c := supervise.Claim{Token: "legion-test-test-215-implementer", Project: "test", Tree: req.IssueKey, Issue: req.IssueKey,
+				Role: claim.RoleImplementer, Generation: 1, Session: session, SessionFile: t.TempDir() + "/worker.jsonl",
+				State: supervise.StateWorking}
+			at := w.clockNow().Truncate(time.Microsecond)
+			a := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000051", Issue: c.Issue, Role: string(c.Role),
+				RequestID: req.Payload.RequestID, Claim: string(c.Token), AgentKey: "worker", Revision: 10, RunEpoch: 2, ModeEpoch: 1, IntentAt: at}
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, _, err := record.WantSessionAttempt(ctx, tx, a); err != nil {
+					return err
+				}
+				if _, _, err := record.StartSessionAttempt(ctx, tx, a.ID, c.Generation, session); err != nil {
+					return err
+				}
+				_, _, err := record.RunSessionAttempt(ctx, tx, a.ID, c.Generation, session, at)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			retries := make(engineDeliveryRetries)
+			checkFirstTurn := func() {
+				t.Helper()
+				if err := w.deliverEngineFirstTurns(ctx, retries); err != nil || len(turns) != 1 {
+					t.Fatalf("initial request: %d first turns, error %v", len(turns), err)
+				}
+				if got := <-turns; got.Key != "engine-first-turn:"+a.ID || got.Session != session {
+					t.Fatalf("wrong initial turn: %+v", got)
+				}
+			}
+			if mode != "first turn still owed" {
+				checkFirstTurn()
+			}
+			due := at.Add(time.Hour)
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				switch mode {
+				case "cancellation":
+					return record.ScheduleEngineCancellation(ctx, tx, a.Issue, a.RequestID, a.RunEpoch, a.ModeEpoch, due)
+				case "credited completion":
+					return record.MarkEngineReportCompleted(ctx, tx, a.Issue, a.RequestID, a.ID, a.RunEpoch, a.ModeEpoch, at)
+				default:
+					return nil
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			loc, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: c.Token, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
+				Role: c.Role, Generation: c.Generation})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Locator = &loc
+			machine, release, _, err := w.outbox.supervisor.Create(ctx, c, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			err = machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: loc, Kind: runtime.Gone, At: at}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var replacement record.SessionAttempt
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				row, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
+				if err == nil && !found {
+					t.Fatal("no live replacement after process loss")
+				}
+				replacement = row
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if replacement.ID == a.ID || replacement.RequestID != a.RequestID {
+				t.Fatalf("replacement did not keep the request: %+v", replacement)
+			}
+			if mode == "ordinary retry" || mode == "first turn still owed" {
+				restarts := rt.CallsOf("Resume")
+				if len(restarts) != 1 || restarts[0].Spec.ResumeSessionID != session {
+					t.Fatalf("ordinary retry did not resume the original conversation: %+v", restarts)
+				}
+				if err := machine.Handle(ctx, supervise.RequestRegister{Claim: c.Token, Generation: replacement.LaunchGeneration,
+					Session: session, SessionFile: c.SessionFile, PluginContract: 24}); err != nil {
+					t.Fatal(err)
+				}
+				if err := machine.Handle(ctx, supervise.RequestReady{Claim: c.Token, Generation: replacement.LaunchGeneration, Session: session}); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "first turn still owed" {
+					checkFirstTurn()
+				}
+				if err := w.deliverEngineFirstTurns(ctx, retries); err != nil || len(turns) != 0 {
+					t.Fatalf("a retry of the same request sent %d new first turns, error %v", len(turns), err)
+				}
+				return
+			}
+			if mode == "cancellation" && (replacement.CancelDueAt == nil || !replacement.CancelDueAt.Equal(due)) {
+				t.Fatalf("replacement lost the cancellation deadline: %+v", replacement)
+			}
+			if mode == "credited completion" && (replacement.CompletedAt == nil || !replacement.CompletedAt.Equal(at)) {
+				t.Fatalf("replacement lost the credited completion: %+v", replacement)
+			}
+			got := machine.Claim()
+			if got.Budgets.Deaths != 1 || got.Budgets.LaunchFailures != 1 || got.LastStartFailure != "" ||
+				len(rt.CallsOf("Spawn")) != 1 || len(rt.CallsOf("Resume")) != 0 {
+				t.Fatalf("termination should need no launch after the recorded death: state %s, budgets %+v, start failure %q",
+					got.State, got.Budgets, got.LastStartFailure)
+			}
+			cause := "voluntary"
+			if mode == "cancellation" {
+				if next, err := w.settleEngineCancellations(ctx); err != nil || next == nil || !next.Equal(due) {
+					t.Fatalf("cancellation did not wait for its original deadline: %v, %v", next, err)
+				}
+				w.now = func() time.Time { return due }
+				_, err = w.settleEngineCancellations(ctx)
+				cause = "cancelled"
+			} else {
+				err = w.settleEngineCompletions(ctx)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if machine.View().State != supervise.StateRetired || len(facts) != 2 {
+				t.Fatalf("the replacement did not retire with a terminal fact: state %s, %d facts", machine.View().State, len(facts))
+			}
+			failed, ended := <-facts, <-facts
+			if failed.SessionAttempt != a.ID || failed.State != record.SessionFailed ||
+				ended.SessionAttempt != replacement.ID || ended.State != record.SessionEnded || ended.Cause != cause ||
+				ended.RequestIDOfSession == nil || *ended.RequestIDOfSession != a.RequestID {
+				t.Fatalf("wrong process-loss and terminal facts: %+v then %+v", failed, ended)
+			}
+		})
+	}
+}
+
+func TestEngineLaunchFailureBeforeRegisterEndsTheCurrentReservation(t *testing.T) {
+	w, _, req := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	facts, _ := attachEngineFactSink(t, w, req.IssueKey)
+	c := supervise.Claim{Token: "legion-test-test-215-implementer", Issue: req.IssueKey, Role: claim.RoleImplementer,
+		Generation: 2, Session: "previous-session", FailureCause: supervise.CauseNeverRegistered}
+	a := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000052", Issue: c.Issue, Role: string(c.Role),
+		RequestID: req.Payload.RequestID, Claim: string(c.Token), Revision: 10, RunEpoch: 2, ModeEpoch: 1, IntentAt: w.clockNow()}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, _, err := record.WantSessionAttempt(ctx, tx, a); err != nil {
+			return err
+		}
+		_, _, err := record.StartSessionAttempt(ctx, tx, a.ID, c.Generation, "reserved-session")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stale := c
+	stale.Generation--
+	if err := w.recordClaimEnd(ctx, stale, supervise.ClaimEndFailed); err != nil || len(facts) != 0 {
+		t.Fatalf("a stale generation ended a newer reservation: %d facts, %v", len(facts), err)
+	}
+	if err := w.recordClaimEnd(ctx, c, supervise.ClaimEndFailed); err != nil || len(facts) != 1 {
+		t.Fatalf("the current generation did not end its unregistered reservation: %d facts, %v", len(facts), err)
+	}
+	if got := <-facts; got.SessionAttempt != a.ID || got.State != record.SessionFailed || got.Cause != "start_timeout" ||
+		got.SessionID == nil || *got.SessionID != "reserved-session" {
+		t.Fatalf("wrong launch failure fact: %+v", got)
 	}
 }

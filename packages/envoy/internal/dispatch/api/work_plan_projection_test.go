@@ -42,6 +42,7 @@ func TestSelectedPlanRetainsItsEvidenceAndCancelsDroppedChildRequests(t *testing
 		t.Fatalf("the selected plan's role, step, child or binding was lost: %+v", got)
 	}
 	request := got.Tasks[0].SubOwner.RequestID
+	checkRequestCloseBasis(t, rig, parent, request, 1, true)
 	refuse := func(action engineevent.EnginePlanSelectAction, taskID string) {
 		t.Helper()
 		action.ActionID, action.PlanRevision = uuid.NewString(), 2
@@ -78,6 +79,7 @@ func TestSelectedPlanRetainsItsEvidenceAndCancelsDroppedChildRequests(t *testing
 	selection.Tasks = []engineevent.EnginePlanSelectionTask{}
 	selection.Dispositions = []engineevent.EnginePlanDisposition{{TaskID: "component", Disposition: "cancelled", Reason: "No longer needed"}}
 	requireWorkEngineStatus(t, send(1, selection), http.StatusOK)
+	checkRequestCloseBasis(t, rig, parent, request, 2, false)
 	got = read()
 	if len(got.Tasks) != 1 || got.Tasks[0].State != "cancelled" || got.Tasks[0].Disposition == nil || got.Tasks[0].SubOwner != nil {
 		t.Fatalf("the revised plan lost the disposition or retained the open child: %+v", got.Tasks)

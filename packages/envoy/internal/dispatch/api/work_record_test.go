@@ -26,6 +26,18 @@ func TestWorkRecordReadKeepsPersonalTokenScopeAndProjectVisibility(t *testing.T)
 	if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != apicode.StatusWriteNotPermitted.Name() {
 		t.Fatalf("read-only personal token without person: status=%d body=%s, want 403 %s", refused.Code, refused.Body, apicode.StatusWriteNotPermitted.Name())
 	}
+	person := personScopedTokenAnswer(rig.caller.jkt)
+	rig.broker.Says("work-record-person", person)
+	person.PersonPod = true
+	rig.broker.Says("work-record-person-pod", person)
+	requireTaken(t, "person-scoped broker token", rig.serve(rig.caller.presenting(t, http.MethodGet, visiblePath, "work-record-person", nil)), http.StatusOK)
+	podRead := rig.serve(rig.caller.presenting(t, http.MethodGet, visiblePath, "work-record-person-pod", nil))
+	if podRead.Code != http.StatusForbidden {
+		t.Fatalf("person-pod token: status=%d, want 403", podRead.Code)
+	}
+	if code, _ := refusalOf(t, podRead); code != apicode.StatusWriteNotPermitted.Name() {
+		t.Fatalf("person-pod token refusal: %s", code)
+	}
 
 	browser := rig.asPerson(t, http.MethodGet, privatePath, nil)
 	requireTaken(t, "project owner at a browser", browser, http.StatusOK)

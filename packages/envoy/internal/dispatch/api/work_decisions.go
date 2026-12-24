@@ -185,7 +185,6 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 		Actions:      make([]engineevent.EngineDecisionActionResult, 0, len(ids)),
 		StepRequests: []engineevent.EngineDecisionStepRequest{},
 	}
-	bindingStillCurrent := true
 	for j, kind := range kinds {
 		if _, err := tx.Exec(ctx, `insert into work_actions (action_id, decision_id, issue_key, kind) values ($1,$2,$3,$4)`, ids[j], decision.DecisionID, issue.Key, kind); err != nil {
 			return zero, err
@@ -197,13 +196,6 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 			}
 			result.Actions = append(result.Actions, engineevent.EngineDecisionActionResult{ActionID: ids[j]})
 			continue
-		}
-		if kind != "task_terminal" && kind != "handover_acknowledge" {
-			var action engineevent.EngineSessionRequestAction
-			if kind != "session_request" || json.Unmarshal(body.Actions[j], &action) != nil ||
-				(action.Role != "retro" && action.Role != "merger") {
-				bindingStillCurrent = false
-			}
 		}
 		action, reason, err := s.applyWorkAction(ctx, tx, issue, actor, decision, kind, ids[j], body.AuthorityEpoch, body.Actions[j], plans[j])
 		var refusal *workActionRefusal
@@ -220,16 +212,10 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 		}
 		result.Actions = append(result.Actions, action)
 	}
-	if bindingStillCurrent {
-		if _, err := tx.Exec(ctx, `update work_delivery_sets set record_revision=$2 where issue_key=$1 and record_revision=$3`,
-			issue.Key, revision, body.ExpectedRecordRevision); err != nil {
-			return zero, err
-		}
-	}
 	if err := s.disposeWorkObligations(ctx, tx, issue, actor, decision, ids); err != nil {
 		return zero, err
 	}
-	if slices.Contains(kinds, "session_request") {
+	if slices.Contains(kinds, "session_request") || slices.Contains(kinds, "session_cancel") || slices.Contains(kinds, "plan_select") {
 		if err := s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor); err != nil {
 			return zero, err
 		}

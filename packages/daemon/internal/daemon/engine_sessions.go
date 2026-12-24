@@ -89,6 +89,10 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 			replacing, replacementRevision = true, issue.Revision
 			return nil
 		}
+		if attempt.CancelDueAt != nil || (attempt.State == record.SessionWanted && attempt.CompletedAt != nil) {
+			w.signalEngineWait()
+			return supervise.ErrEngineTerminationPending
+		}
 		if c.SessionLost != "" && attempt.State == record.SessionStarting && attempt.RequestID != "" &&
 			attempt.AgentKey != "" && attempt.Cause != record.SessionKeyLost {
 			attempt, found, err = record.ReplaceLostEngineSession(ctx, tx, attempt.ID, c.Generation, uuid.NewString())
@@ -213,7 +217,7 @@ func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim
 	}); err != nil || !found {
 		return err
 	}
-	if attempt.LaunchGeneration != c.Generation || (c.Session != "" && c.Session != attempt.SessionID) {
+	if attempt.LaunchGeneration != c.Generation {
 		return nil
 	}
 	if err := w.postEngineSessionFact(ctx, attempt, state, cause); err != nil {

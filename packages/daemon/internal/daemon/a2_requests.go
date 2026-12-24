@@ -175,13 +175,19 @@ func (w *workflowRuntime) completeEngineRequest(ctx context.Context, a record.Se
 	}
 	if found {
 		defer release()
-		if err := machine.Handle(ctx, supervise.EngineWorkDone{
-			Claim: token, Generation: a.LaunchGeneration, Session: a.SessionID,
-		}); err != nil {
-			return err
-		}
-		if machine.View().State != supervise.StateRetired {
-			return nil
+		if a.ReceiptAt == nil {
+			if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+				return err
+			}
+		} else {
+			if err := machine.Handle(ctx, supervise.EngineWorkDone{
+				Claim: token, Generation: a.LaunchGeneration, Session: a.SessionID,
+			}); err != nil {
+				return err
+			}
+			if machine.View().State != supervise.StateRetired {
+				return nil
+			}
 		}
 	}
 	return w.recordEngineEnd(ctx, supervise.Claim{Token: token, Issue: a.Issue, Role: claim.Role(a.Role),

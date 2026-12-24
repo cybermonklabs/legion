@@ -247,6 +247,7 @@ func testCancellationWithSessionState(t *testing.T, sessionState string, deliver
 		t.Fatalf("start has no session request: %s", started.Body)
 	}
 	requestID := *actions.Actions[0].RequestID
+	checkRequestCloseBasis(t, rig, key, requestID, 1, true)
 	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
 	fact := engineevent.EngineSessionFactRequest{
 		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
@@ -265,6 +266,7 @@ func testCancellationWithSessionState(t *testing.T, sessionState string, deliver
 	}}
 	first := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "architect", cancel))
 	requireWorkEngineStatus(t, first, http.StatusOK)
+	checkRequestCloseBasis(t, rig, key, requestID, 2, false)
 	retry := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "architect", cancel))
 	requireSameWorkAnswer(t, first, retry)
 	var state string
@@ -289,6 +291,19 @@ func testCancellationWithSessionState(t *testing.T, sessionState string, deliver
 		and type='work.session_cancel_delivered' and engine_payload->'payload' = jsonb_build_object('request_id',$2::text,'record_revision',2)`,
 		key, requestID).Scan(&receipts); err != nil || receipts != wantReceipt {
 		t.Fatalf("the cancel reason produced %d take receipts, want %d (%v)", receipts, wantReceipt, err)
+	}
+}
+
+func checkRequestCloseBasis(t *testing.T, rig *brokerTokenRig, issue, request string, wantRevision int64, wantOpen bool) {
+	t.Helper()
+	var revision int64
+	var open bool
+	err := rig.database.Pool.QueryRow(t.Context(), `select work_record_revision,
+		unmet @> jsonb_build_array(jsonb_build_object('condition', 'request', 'ref', $2::text))
+		from issue_close_basis where issue_key=$1`, issue, request).Scan(&revision, &open)
+	if err != nil || revision != wantRevision || open != wantOpen {
+		t.Errorf("stored close basis for %s request %s: revision %d, open %t, error %v; want revision %d, open %t",
+			issue, request, revision, open, err, wantRevision, wantOpen)
 	}
 }
 
