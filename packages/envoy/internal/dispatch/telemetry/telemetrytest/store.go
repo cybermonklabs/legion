@@ -217,6 +217,14 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 		if err := ResetStore(ctx, admin, servers); err != nil {
 			t.Fatal(err)
 		}
+	} else {
+		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
+			err := admin.Exec(ctx, "SYSTEM SYNC DATABASE REPLICA events")
+			if err != nil && !telemetry.IsCode(err, 159) {
+				t.Fatalf("wait for the prebuilt store's events database: %v", err)
+			}
+			return fmt.Sprint(err), err == nil
+		})
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},

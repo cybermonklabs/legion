@@ -66,21 +66,59 @@ func run() error {
 		return err
 	}
 	defer func() { _ = log.Close() }()
-	server := exec.Command("bash", *launcher)
-	server.Env = []string{"PATH=/usr/bin:/bin", "RUNFILES_DIR=/", "TEST_TMPDIR=" + *out,
+	env := []string{"PATH=/usr/bin:/bin", "RUNFILES_DIR=/", "TEST_TMPDIR=" + *out,
 		"CLICKHOUSE=" + *clickhouse, "CLICKHOUSE_CONFIG=" + *config, "CLICKHOUSE_BASE_USERS=" + *users,
 		"CLICKHOUSE_FIXTURE_CONFIG=" + *fixtureConfig, "CLICKHOUSE_FIXTURE_USERS=" + *fixtureUsers, "CLICKHOUSE_FIXTURE_REPLICA=",
 		"CLICKHOUSE_HTTP_PORT=" + ports[0], "CLICKHOUSE_NATIVE_PORT=" + ports[1], "CLICKHOUSE_INTERSERVER_PORT=" + ports[2],
 		"CLICKHOUSE_KEEPER_PORT=" + ports[3], "CLICKHOUSE_RAFT_PORT=" + ports[4], "CLICKHOUSE_MEMORY=858993459",
 		"LEGION_REPLICA=", "MALLOC_CONF=dirty_decay_ms:0,percpu_arena:disabled,narenas:2"}
+	url := "http://127.0.0.1:" + ports[0]
+	ctx := context.Background()
+	admin := telemetry.NewClient(url, telemetrytest.Admin)
+	migrate := func() error {
+		if err := telemetrytest.ResetStore(ctx, admin, []helper.Server{{Name: "clickhouse", URL: url}}); err != nil {
+			return err
+		}
+		schema := telemetry.NewClient(url, telemetrytest.Schema)
+		if *before > 0 {
+			_, err := telemetry.MigrateBefore(ctx, schema, *before)
+			return err
+		}
+		_, err := telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+		return err
+	}
+	settle := func() error {
+		deadline := time.Now().Add(2 * time.Minute)
+		for {
+			err := admin.Exec(ctx, "SYSTEM SYNC DATABASE REPLICA events")
+			if err == nil || !telemetry.IsCode(err, 159) || time.Now().After(deadline) {
+				return err
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	for _, work := range []func() error{migrate, settle} {
+		if err := serve(*launcher, env, log, url, work); err != nil {
+			return err
+		}
+	}
+	return keep(filepath.Join(*out, "clickhouse-"+ports[0]), *out)
+}
+
+func serve(launcher string, env []string, log *os.File, url string, work func() error) error {
+	server := exec.Command("bash", launcher)
+	server.Env = env
 	server.Stdout, server.Stderr = log, log
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("start ClickHouse: %w", err)
 	}
 	ended := make(chan error, 1)
 	go func() { ended <- server.Wait() }()
-	url := "http://127.0.0.1:" + ports[0]
-	if err := build(url, *before, ended); err != nil {
+	err := awaitServer(url, ended)
+	if err == nil {
+		err = work()
+	}
+	if err != nil {
 		_ = server.Process.Kill()
 		<-ended
 		return withLog(err, log.Name())
@@ -98,24 +136,7 @@ func run() error {
 		<-ended
 		return withLog(errors.New("ClickHouse did not stop within 2 minutes of SIGTERM"), log.Name())
 	}
-	return keep(filepath.Join(*out, "clickhouse-"+ports[0]), *out)
-}
-
-func build(url string, before int, ended <-chan error) error {
-	if err := awaitServer(url, ended); err != nil {
-		return err
-	}
-	ctx := context.Background()
-	if err := telemetrytest.ResetStore(ctx, telemetry.NewClient(url, telemetrytest.Admin), []helper.Server{{Name: "clickhouse", URL: url}}); err != nil {
-		return err
-	}
-	schema := telemetry.NewClient(url, telemetrytest.Schema)
-	if before > 0 {
-		_, err := telemetry.MigrateBefore(ctx, schema, before)
-		return err
-	}
-	_, err := telemetry.Migrate(ctx, schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
-	return err
+	return nil
 }
 
 func awaitServer(url string, ended <-chan error) error {
