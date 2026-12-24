@@ -195,10 +195,12 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 
 	older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 		`{"name":"verification.md","content":":::check{#upkeep surface=\"cli\" run=\"go test\"}\nA check with a stored result.\n:::\n"}`, http.StatusCreated)
-	var lastComment string
 	for n := range 2 {
 		upkeepTitle(t, older, issue.Key, fmt.Sprintf("A title written after rollback %d", n))
 		upkeepVersion(t, older, issue.Key, fmt.Sprintf("A version written after rollback %d.", n))
+	}
+	var lastComment string
+	for n := range 2 {
 		var comment struct {
 			ID string `json:"id"`
 		}
