@@ -570,7 +570,7 @@ browser_outputs() {
 
 browser_cache_leg() {
   local sibling=$1 missing=${2:-both} retry=${3:-passed}
-  local projects=(firefox webkit) project labels expected_status=0 retry_exit=0
+  local projects=(firefox webkit) project labels expected_status=0 retry_exit=0 finished
   if [ "$sibling" = failed ]; then
     projects+=(chromium)
     expected_status=1
@@ -607,16 +607,20 @@ browser_cache_leg() {
     browser_events webkit PASSED local
     if [ "$sibling" = failed ]; then
       browser_events chromium FAILED executed
-      echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":3,"name":"TESTS_FAILED"}}}'
+      finished='{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":3,"name":"TESTS_FAILED"}}}'
     else
-      echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
+      finished='{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
     fi
-    echo '{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}'
+    if [ "$retry" = torn ]; then
+      jq -c '.lastMessage = true' <<< "$finished"
+    else
+      printf '%s\n' "$finished" '{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}'
+    fi
   } > "$temp/first.json"
   {
     echo '{"id":{"started":{}},"started":{"uuid":"retry-browser-run","command":"test"}}'
     case "$retry" in
-      passed)
+      passed | torn)
         browser_events firefox PASSED executed
         echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
         ;;
@@ -643,7 +647,11 @@ browser_cache_leg() {
         '
         ;;
     esac
-    echo '{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}'
+    if [ "$retry" = torn ]; then
+      printf '%s' '{"id":{"buildMetrics":{}},"lastMess'
+    else
+      echo '{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}'
+    fi
   } > "$temp/retry.json"
   printf '%s\n' "$retry_exit" > "$temp/retry.status"
   export STUB_BROWSER_RECOVERY="$temp" STUB_ORDINARY_BEP="$temp/first.json" STUB_ORDINARY_EXIT=0
@@ -741,6 +749,18 @@ if [ -n "$reader" ]; then
   check "the retried target is FAILED_TO_BUILD" "$(is "$(jq -r .status <<< "$target")" FAILED_TO_BUILD)"
   check "the verdict contains the rerun's stderr line" \
     "$(is "$(jq -r .failure.log <<< "$target")" 'firefox fixture: compilation failed')"
+
+  for sibling in passed failed; do
+    new_case "a torn browser rerun leaves the merged run unfinished; sibling $sibling"
+    browser_cache_leg "$sibling" both torn
+    outcome=INCOMPLETE
+    [ "$sibling" = passed ] || outcome=FAIL
+    check "the merged BEP keeps no lastMessage" \
+      "$(is "$(jq -c 'select(.lastMessage == true)' "$temp/leg/ordinary/bep.json")" '')"
+    check "the verdict judges the run $outcome, not complete" \
+      "$(is "$(jq -c '[.outcome, .complete]' "$temp/leg/ordinary/verdict.json")" "[\"$outcome\",false]")"
+    check "the verdict names the missing invocation end" "$(contains "$err" 'missing lastMessage invocation end')"
+  done
 fi
 
 if [ "${1:-}" = --browser-cache-tests ]; then

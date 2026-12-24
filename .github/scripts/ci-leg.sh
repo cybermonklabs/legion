@@ -1087,7 +1087,9 @@ merge_browser_retry() {
          | if ($first_exit | infrastructure_exit | not)
              and (($retry_exit | infrastructure_exit) or $first_exit == 0)
              and $finished.finished.exitCode != null
-           then ($event | .finished = $finished.finished | tojson) else $line end)
+           then ($event | .finished = $finished.finished | if $ended then . else del(.lastMessage) end | tojson)
+           elif $event.lastMessage == true and ($ended | not) then $event | del(.lastMessage) | tojson
+           else $line end)
       elif ($event | event_label) as $label | $wanted | index($label) then empty
       elif $event.lastMessage == true and ($ended | not) then $event | del(.lastMessage) | tojson
       else $line end
