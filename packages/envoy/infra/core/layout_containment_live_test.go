@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,7 +106,9 @@ type rigCluster struct {
 // (jetstream_cluster.go enableJetStreamClustering), so the first member needs the others' too. The
 // routes are listed in sorted order: a reload sorts the running server's route list in place
 // (reload.go imposeOrder) while its route goroutines read it, a data race in nats-server that a
-// list already in that order never triggers.
+// list already in that order never triggers. It returns once each server's system account holds
+// every server's subscription to the census's two requests: a census sent before a route carries a
+// server's interest goes unanswered by that server, and the census rightly refuses.
 func startRigCluster(t *testing.T, text string) *rigCluster {
 	t.Helper()
 	c := &rigCluster{}
@@ -139,6 +142,18 @@ func startRigCluster(t *testing.T, text string) *rigCluster {
 			}
 		}
 		return strings.Join(counts, ","), true
+	})
+	testwait.Until(t, "every server holding each server's census subscriptions", func() (string, bool) {
+		var counts []string
+		ready := true
+		for _, s := range c.servers {
+			for _, subject := range []string{natsgrant.HoldCensusAccountz, natsgrant.HoldCensusConnz} {
+				n := s.srv.SystemAccount().Interest(subject)
+				counts = append(counts, strconv.Itoa(n))
+				ready = ready && n >= len(c.servers)
+			}
+		}
+		return strings.Join(counts, ","), ready
 	})
 	return c
 }
@@ -336,7 +351,9 @@ func keyOf(t *testing.T, h *rigHub, name string) string {
 // and from every other reader account draws no responders on each and leaves both leaderships as
 // they were. A probe in each reader account under a grant that allows every get draws no responders
 // on the stored-message get and on both direct-get forms of its store's stream, each of which the
-// store side's own connection reads.
+// store side's own connection reads. The step-downs run one at a time, since READER_JETSTREAM's
+// moves the leaderships every other account's must leave as they were; each account's other rows
+// run beside the other accounts'.
 //
 // A read's reply aimed elsewhere creates nothing. The JSRead user's read aimed at another
 // diagnostic operation, at the alias, at a consumer create, at a purge and at a stream delete each
@@ -408,6 +425,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 	}
 	notifications := replicatedNotifications(t, c, natslayout.JetStreamAccount, sides[natslayout.JetStreamAccount].Conn)
 	createEpoch(t, sides[natslayout.StoreAccount].Conn)
+	var stepDowns sync.Mutex
 	for i, a := range stores {
 		stream, captured, key := "LAYOUT_READ_"+a.Name, capturedOf(a.Name), keyOf(a.Name)
 		side := sides[a.Name]
@@ -416,7 +434,10 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 		probe := static(t, url, probes[a.Name].name, probes[a.Name].seed)
 		observer := static(t, url, observers[a.Name].name, observers[a.Name].seed)
 		other := stores[(i+1)%len(stores)].Name
-		t.Run(strings.ToLower(a.Name), func(t *testing.T) {
+		word := strings.ToLower(a.Name)
+		victims := jsReadPrefix + ".victim." + word
+		t.Run(word, func(t *testing.T) {
+			t.Parallel()
 			t.Run("reads", func(t *testing.T) {
 				subjects := readSubjects(stream)
 				answers := answeredEach(t, reader.Conn, nil, subjects...)
@@ -427,6 +448,8 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				}
 			})
 			t.Run("stepdown", func(t *testing.T) {
+				stepDowns.Lock()
+				defer stepDowns.Unlock()
 				if a.Name == natslayout.JetStreamAccount {
 					notifications.stepDown(t, stepper.Conn)
 					return
@@ -457,10 +480,10 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				}
 				kept := keyEntry(t)
 				victim := static(t, url, readers[other].name, readers[other].seed, natsgo.CustomInboxPrefix(jsReadPrefix))
-				victimInbox, err := victim.SubscribeSync(jsReadPrefix + ".victim.>")
+				victimInbox, err := victim.SubscribeSync(victims + ".>")
 				require.NoError(t, err)
 				require.NoError(t, victim.Flush())
-				own, err := reader.SubscribeSync(jsReadPrefix + ".victim.>")
+				own, err := reader.SubscribeSync(victims + ".>")
 				require.NoError(t, err)
 				landed := map[string]*natsgo.Subscription{}
 				for _, subject := range []string{captured, key} {
@@ -470,7 +493,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				require.NoError(t, observer.Flush())
 
 				before := reader.LastError()
-				for _, target := range []string{captured, key, jsReadPrefix + ".victim.x"} {
+				for _, target := range []string{captured, key, victims + ".x"} {
 					require.NoError(t, reader.PublishRequest(info, target, nil))
 				}
 				require.NoError(t, reader.Flush())
@@ -500,10 +523,10 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				got := keyEntry(t)
 				require.Equal(t, kept.Revision(), got.Revision(), "a reply aimed at %s changed the key", key)
 				require.Equal(t, "kept", string(got.Value()), "a reply aimed at %s changed the key", key)
-				require.NoError(t, victim.PublishRequest("$JS.API.INFO", jsReadPrefix+".victim.fence", nil))
+				require.NoError(t, victim.PublishRequest("$JS.API.INFO", victims+".fence", nil))
 				first, err := victimInbox.NextMsgWithContext(rigContext(t))
 				require.NoError(t, err)
-				require.Equal(t, jsReadPrefix+".victim.fence", first.Subject, "another reader's inbox received a reply aimed at it")
+				require.Equal(t, victims+".fence", first.Subject, "another reader's inbox received a reply aimed at it")
 
 				require.NoError(t, side.PublishRequest(info, captured, nil))
 				require.NoError(t, side.PublishRequest(info, key, nil))
