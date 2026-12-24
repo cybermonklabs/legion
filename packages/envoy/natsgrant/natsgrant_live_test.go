@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -20,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// grantedConnection connects to uri as the nkey user whose seed is seed, with options, and
-// returns the connection with the asynchronous errors the server sends it, a refused publish's
-// among them. It connects through testnats.AwaitConnectSeed, which makes the connect again when a
-// try times out, until the test binary's deadline less testwait's margin, so a handshake a loaded
-// machine answers late costs the row time and not its connection; a refusal of the connect fails
-// the row, which needs the connection.
 func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
@@ -40,9 +33,6 @@ func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option)
 	return conn, errs
 }
 
-// refusedNaming waits for the server's permissions violation naming what, a fragment of its text
-// such as `Publish to "x"`, among errs, passing over every other error, and fails the test at
-// testwait's bound (testwait.Receive) when none comes.
 func refusedNaming(t *testing.T, errs <-chan error, what string) {
 	t.Helper()
 	for {
@@ -53,13 +43,6 @@ func refusedNaming(t *testing.T, errs <-chan error, what string) {
 	}
 }
 
-// refusedRequest runs request on a goroutine of its own with a context under testnats.Context's,
-// waits for the server's permissions violation naming what among errs (refusedNaming), then cancels
-// the context and returns request's error. request makes a request the server refuses as a publish,
-// and a refused publish gets no reply, so the violation, not a timeout of the request's own, is the
-// event that ends it. A request the server accepted is sent no violation, however late its answer,
-// so the wait for one fails and the request never reads as refused. request runs off the test
-// goroutine, so it calls no method of t.
 func refusedRequest(t *testing.T, errs <-chan error, what string, request func(ctx context.Context) error) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testnats.Context(t))
@@ -71,8 +54,6 @@ func refusedRequest(t *testing.T, errs <-chan error, what string, request func(c
 	return testwait.Receive(t, "the refused request to return once its context was cancelled", returned)
 }
 
-// present reports whether the stream name exists on admin, read within ctx, failing the test on any
-// read error but a not-found, so a stream nothing could read never reads as gone.
 func present(t *testing.T, ctx context.Context, admin natsgo.JetStreamContext, name string) bool {
 	t.Helper()
 	_, err := admin.StreamInfo(name, natsgo.Context(ctx))
@@ -80,8 +61,6 @@ func present(t *testing.T, ctx context.Context, admin natsgo.JetStreamContext, n
 	return err == nil
 }
 
-// nextMsg waits for sub's next message until the test binary's deadline less testwait's margin
-// (testwait.Context), and fails the test naming what, the message it waited for, when none comes.
 func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 	t.Helper()
 	msg, err := sub.NextMsgWithContext(testwait.Context(t))
@@ -89,23 +68,8 @@ func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 	return msg
 }
 
-// awaitGone waits through testwait.Until for the stream name to be gone from admin, and fails the
-// test naming what, the fact that deletes it, with the stream's last reading. A read that fails but
-// for a not-found fails the test at once (present), so a stream nothing could read never reads as
-// gone.
-func awaitGone(t *testing.T, admin natsgo.JetStreamContext, name, what string) {
-	t.Helper()
-	ctx := testnats.Context(t)
-	testwait.Until(t, what, func() (string, bool) {
-		if present(t, ctx, admin, name) {
-			return name + " present", false
-		}
-		return name + " gone", true
-	})
-}
-
 // The edge's consumer calls reach past its publish list, and this row pins how far, on the
-// clustered hub's image (testnats.HubImage, nats-server 2.15.3): a narrowing of that reach fails
+// nats-server 2.15.4: a narrowing of that reach fails
 // it, and so does a widening of the publish list it reads against. On a stream with the production
 // subjects, which a shared listener's user owns:
 //   - a direct publish of the edge's on another project's role subject is refused, and a push
@@ -114,14 +78,17 @@ func awaitGone(t *testing.T, admin natsgo.JetStreamContext, name, what string) {
 //     stored, delivers that event to the edge's own inbox;
 //   - a push consumer whose deliver subject the stream carries is refused as a cycle;
 //   - the edge updates another listener's durable to deliver to its own inbox, and deletes it;
-//   - a subscription to the relay subjects under deliver.> is admitted and delivered a subject of
-//     two tokens past the prefix, where a subscription to that subject itself is refused.
+//   - a subscription to the relay subjects under deliver.> is refused, and so is one to a subject
+//     two tokens past the prefix, while one to a single session's relay subject is admitted and
+//     receives what is published there. nats-server 2.15.4 checks a subscription against the
+//     allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at sublist.go:565-596), and
+//     the entry notifications.envoy.deliver.* covers one token past the prefix, not ">".
 func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
-	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{">"}},
@@ -194,23 +161,27 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 		_, err = ownerJS.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
 		require.ErrorIs(t, err, natsgo.ErrConsumerNotFound, "%s is still there", durable)
 	})
-	t.Run("a subscription under deliver.> is admitted and gets two tokens past the prefix", func(t *testing.T) {
-		const twoTokens = "notifications.envoy.deliver.x.y"
-		wide, err := edgeConn.SubscribeSync(bus.DeliverSubjectPrefix + ">")
+	t.Run("a subscription under deliver.> is refused", func(t *testing.T) {
+		const wide, twoTokens, oneToken = bus.DeliverSubjectPrefix + ">", bus.DeliverSubjectPrefix + "x.y", bus.DeliverSubjectPrefix + "x"
+		_, err := edgeConn.SubscribeSync(wide)
 		require.NoError(t, err)
 		_, err = edgeConn.SubscribeSync(twoTokens)
 		require.NoError(t, err)
 		require.NoError(t, edgeConn.FlushWithContext(ctx))
+		refusedNaming(t, edgeErrs, `Subscription to "`+wide+`"`)
 		refusedNaming(t, edgeErrs, `Subscription to "`+twoTokens+`"`)
-		require.NoError(t, owner.Conn.Publish(twoTokens, []byte("two tokens")))
+		relay, err := edgeConn.SubscribeSync(oneToken)
+		require.NoError(t, err)
+		require.NoError(t, edgeConn.FlushWithContext(ctx))
+		require.NoError(t, owner.Conn.Publish(oneToken, []byte("one token")))
 		require.NoError(t, owner.Conn.FlushWithContext(ctx))
-		msg := nextMsg(t, wide, "a delivery to the edge's subscription under deliver.>")
-		require.Equal(t, twoTokens, msg.Subject)
+		msg := nextMsg(t, relay, "a frame on "+oneToken+" at the edge's subscription to it")
+		require.Equal(t, "one token", string(msg.Data))
 	})
 }
 
 // One edge machine answers another machine's relay frame and reads only its own receipts
-// (natsgrant.EdgeRelayReplyPrefix), on the clustered hub's image (nats-server 2.15.3): edge-a
+// (natsgrant.EdgeRelayReplyPrefix), on nats-server 2.15.4: edge-a
 // publishes a frame on a session's relay subject with a reply subject of its own family, as the
 // machine holding the session's consumer does; edge-b, serving the session's relay socket, reads
 // the frame and answers it, and edge-a receives the answer. edge-b's subscription to edge-a's
@@ -220,7 +191,7 @@ func TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts(t *t
 	aSeed, aKey := testnats.User(t)
 	bSeed, bKey := testnats.User(t)
 	a, b := edge(t, "edge-a", "PRIV"), edge(t, "edge-b", "PRIV")
-	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: aKey, Publish: a.Publish, Subscribe: a.Subscribe},
 		testnats.StaticUser{NKey: bKey, Publish: b.Publish, Subscribe: b.Subscribe},
 	), []string{"-js"}, false)
@@ -273,7 +244,7 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	listenerSeed, listenerKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("example-hub")
-	server, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{"notifications.>"}},
@@ -308,27 +279,16 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	if next.Subject != marker {
 		t.Fatalf("the edge's publish reached the subscriber before its marker: %s %q", next.Subject, next.Data)
 	}
-	// nats-server writes the violation's log line as it refuses the publish, before it reads the
-	// marker, but the line reaches the docker daemon the log is read from through the container's
-	// output, which the marker's delivery does not wait for, so the read waits for the line.
 	testwait.Until(t, "the server's log line of a publish violation naming "+subject, func() (string, bool) {
-		logs, err := server.Logs(context.Background())
-		require.NoError(t, err)
-		defer logs.Close()
-		logged, err := io.ReadAll(logs)
-		require.NoError(t, err)
-		return string(logged), strings.Contains(string(logged), `Publish Violation`) && strings.Contains(string(logged), `Subject "`+subject+`"`)
+		log := server.Log()
+		return log, strings.Contains(log, `Publish Violation`) && strings.Contains(log, `Subject "`+subject+`"`)
 	})
 }
 
-// edgeOwnLanes is one subject of each lane natsgrant.Edge("m", ["PRIV"]) publishes among the
-// notification topics, in the order the grant lists them: the agent subjects, project PRIV's role
-// subjects, the relay subjects, the relay receipts - another machine's here, which the listener
-// serving a relay socket answers on -, the resume lane, the exception lane of the agent subjects,
-// the refused-message end lane, and the exception lane of PRIV's role subjects.
 var edgeOwnLanes = []string{
 	"notifications.agent.x",
 	"notifications.role.PRIV.x",
+	"notifications.legion.PRIV.reports",
 	"notifications.envoy.deliver.x",
 	"notifications.envoy.relayreply.other.x",
 	"notifications.envoy.resume.x",
@@ -337,27 +297,20 @@ var edgeOwnLanes = []string{
 	"notifications.envoy.exceptions.notifications.role.PRIV.x",
 }
 
-// edgeRefusedLanes are notification topics the edge's grant does not publish: the kept role lane
-// and its drain cursors, a role of another project, a role in the form that names no project, the
-// Legion wake topic, a Slack topic, the exception lane of a GitHub topic, and a refused-message end
-// subject two tokens after its prefix, where the lane takes one.
 var edgeRefusedLanes = []string{
 	"notifications.envoy.kept.role.x",
 	"notifications.envoy.kept.cursor.x",
 	"notifications.role.INFRA.x",
 	"notifications.role.legion-infra-controller",
 	"notifications.legion.wake",
+	"notifications.legion.INFRA.reports",
 	"notifications.slack.x",
 	"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
+	"notifications.envoy.refused_message_end",
+	"notifications.envoy.refused_message_endx.x",
 	"notifications.envoy.refused_message_end.x.y",
 }
 
-// publishOutcome publishes once on each of subjects, in order, as the nkey user whose seed is
-// seed, and then once on a sentinel, and returns the subjects reader received before the sentinel
-// and the subjects the server refused naming them. A connection's messages reach a subscriber in
-// the order they were published, so a publish the reader has not received by the time the
-// sentinel arrives was not accepted; each such subject must then be named by a permissions
-// violation, and one that is neither received nor refused fails the test naming it.
 func publishOutcome(t *testing.T, uri, seed string, reader *natsgo.Subscription, subjects []string) (accepted, refused []string) {
 	t.Helper()
 	const sentinel = "notifications.agent.sentinel"
@@ -391,8 +344,8 @@ func publishOutcome(t *testing.T, uri, seed string, reader *natsgo.Subscription,
 	return accepted, refused
 }
 
-// An edge listener's user, rendered natsgrant.Edge("m", ["PRIV"]) on the clustered hub's image
-// (nats-server 2.15.3), publishes each of its own lanes and is refused every other notification
+// An edge listener's user, rendered natsgrant.Edge("m", ["PRIV"]) on nats-server 2.15.4,
+// publishes each of its own lanes and is refused every other notification
 // topic named here, each refusal naming its subject. The same publishes as a listener's user
 // (natsgrant.Listener) are each accepted and received, which shows the reader sees an accepted
 // publish on every one of these subjects: a refusal of the edge's is its grant's, not a subject the
@@ -402,7 +355,7 @@ func TestTheEdgeGrantPublishesOnlyItsOwnLanes(t *testing.T) {
 	listenerSeed, listenerKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
-	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: readerKey, Publish: []string{"example.unused"}, Subscribe: []string{"notifications.>"}},

@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// shown is statement as a failure names it: a whole opening by its name, since each runs to
-// many lines, and any other statement quoted, to its first line.
 func shown(statement string) string {
 	if name := openingName(statement); name != "" {
 		return name
@@ -22,11 +20,6 @@ func shown(statement string) string {
 	return fmt.Sprintf("%q", statement)
 }
 
-// orderFailure is what is wrong with the order of sent, the statements of one or more calls on a
-// connection, "" for nothing. Every statement belongs to a transaction, whose first message is
-// one of the four whole openings, then, in a write, the read-only check (readOnlyCheck), then the
-// work, at least one statement of it, and which ends with commit or rollback. A call sends at least
-// one transaction.
 func orderFailure(sent []string) string {
 	if len(sent) == 0 {
 		return "the call sent no statement"
@@ -70,17 +63,10 @@ func orderFailure(sent []string) string {
 	return ""
 }
 
-// Every call of the package sends its statements in transactions whose first message is a whole
-// version-selected opening, one simple-protocol message that pins each setting the transaction depends
-// on, then, in a write, the read-only check, and only then their work, ending with commit or
-// rollback: a statement before the opening, or an opening sent as several messages, would run under
-// what another client left on the connection, and a left idle_in_transaction_session_timeout could
-// end the connection between two of them, which TestEveryPoolPinsItsSearchPath, reading inside the
-// work, cannot see. The order is read from the tracer of the package's own kind of connection, a
-// Conn around one pgx connection as ConnectURL builds one (tracedConn), for each exported call that
-// runs a statement.
 func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
+	testdb.RequireUnderBazel(t)
 	dsn := testdb.PlainDatabase(t, "legion_ompsessions_order")
 	traced := &tracer{}
 	sessions := tracedConn(t, dsn, traced)

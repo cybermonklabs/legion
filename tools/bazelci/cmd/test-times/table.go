@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -11,19 +12,22 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 type table struct {
-	Head    string            `json:"head"`
-	Runs    tableRuns         `json:"runs"`
-	Targets map[string]*row   `json:"targets"`
-	Limits  map[string]*limit `json:"limits"`
+	Head              string            `json:"head"`
+	Runs              tableRuns         `json:"runs"`
+	SupplementalHeads map[string]string `json:"supplemental_heads,omitempty"`
+	Targets           map[string]*row   `json:"targets"`
+	Limits            map[string]*limit `json:"limits"`
 }
 
 type tableRuns struct {
 	Pack     []string `json:"pack"`
 	Ordinary []string `json:"ordinary"`
+	Pair     []string `json:"pair"`
 }
 
 type row struct {
@@ -33,12 +37,13 @@ type row struct {
 
 type limit struct {
 	OrdinaryMinutes *int `json:"ordinary_minutes"`
+	PairMinutes     *int `json:"pair_minutes"`
 	SetupMinutes    *int `json:"setup_minutes"`
 }
 
 type options struct {
-	pack, ordinary     []string
-	artifacts, popFile string
+	pack, ordinary, pair []string
+	artifacts, popFile   string
 }
 
 type packed struct {
@@ -46,12 +51,29 @@ type packed struct {
 	runs    []string
 }
 
+func addSamples(pack map[string]*packed, id string, samples map[string]*sample) {
+	for label, sample := range samples {
+		p := pack[label]
+		if p == nil {
+			p = &packed{}
+			pack[label] = p
+		}
+		p.seconds = max(p.seconds, sample.pack)
+		p.runs = append(p.runs, id)
+	}
+}
+
+func (p *packed) row() *row {
+	return &row{UncachedSeconds: math.Round(p.seconds*10) / 10, UncachedRuns: sortedRuns(p.runs)}
+}
+
 func runTable(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("test-times table", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	var pack, ordinary runIDs
+	var pack, ordinary, pair runIDs
 	flags.Var(&pack, "pack-runs", "fresh named-job dispatches at one head; executed test times pack the legs")
 	flags.Var(&ordinary, "ordinary-runs", "named-job dispatches whose successful legs set ordinary limits")
+	flags.Var(&pair, "pair-runs", "named-job dispatches whose successful legs set scheduled pair limits")
 	artifacts := flags.String("artifacts", "", "directory containing each run's run.json, jobs.json and BEP artifacts")
 	population := flags.String("population", "", "labels expected in the measured population, one per line")
 	root := flags.String("root", defaultRoot(), "checkout root")
@@ -63,11 +85,8 @@ func runTable(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, "test-times table: requires --pack-runs and --artifacts\n"+usage)
 		return 2
 	}
-	target := fromWorkingDirectory(*out)
-	if target == "" {
-		target = filepath.Join(*root, ".github", "ci", "test-times.json")
-	}
-	t, err := buildTable(options{pack: pack, ordinary: ordinary, artifacts: fromWorkingDirectory(*artifacts), popFile: fromWorkingDirectory(*population)}, stderr)
+	target := tablePath(*root, *out)
+	t, err := buildTable(options{pack: pack, ordinary: ordinary, pair: pair, artifacts: fromWorkingDirectory(*artifacts), popFile: fromWorkingDirectory(*population)}, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-times table:", err)
 		return 1
@@ -83,13 +102,108 @@ func runTable(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "test-times: %d measured targets at %s; wrote %s\n", len(t.Targets), t.Head, target)
 	for _, family := range families {
 		l := t.Limits[family]
-		fmt.Fprintf(stdout, "test-times: %s: ordinary %s, setup %s minutes\n", family, minutes(l.OrdinaryMinutes), minutes(l.SetupMinutes))
+		fmt.Fprintf(stdout, "test-times: %s: ordinary %s, pair %s, setup %s minutes\n", family, minutes(l.OrdinaryMinutes), minutes(l.PairMinutes), minutes(l.SetupMinutes))
 	}
 	return 0
 }
 
-// marshalTable follows the repository's Biome JSON style: two-space indentation,
-// with string arrays on one line when they fit within the 100-column limit.
+func tablePath(root, out string) string {
+	if target := fromWorkingDirectory(out); target != "" {
+		return target
+	}
+	return filepath.Join(root, ".github", "ci", "test-times.json")
+}
+
+func runSupplement(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("test-times supplement", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	var runs runIDs
+	flags.Var(&runs, "runs", "CI runs of any event and head whose executed test times replace their targets' rows")
+	artifacts := flags.String("artifacts", "", "directory containing each run's run.json, ci-targets and BEP artifacts")
+	root := flags.String("root", defaultRoot(), "checkout root")
+	out := flags.String("out", "", "table to read and rewrite (default .github/ci/test-times.json in --root)")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() != 0 || len(runs) == 0 || *artifacts == "" {
+		fmt.Fprint(stderr, "test-times supplement: requires --runs and --artifacts\n"+usage)
+		return 2
+	}
+	target := tablePath(*root, *out)
+	t, err := readTable(target)
+	var s *supplemented
+	if err == nil {
+		s, err = supplementTable(t, runs, fromWorkingDirectory(*artifacts), stderr)
+	}
+	var data []byte
+	if err == nil {
+		data, err = marshalTable(t)
+	}
+	if err == nil {
+		err = os.WriteFile(target, data, 0o644)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "test-times supplement:", err)
+		return 1
+	}
+	for _, r := range s.runs {
+		fmt.Fprintf(stdout, "test-times: run %d (%s at %s) executed %d target(s)\n", r.info.ID, r.info.Event, r.info.HeadSHA, len(r.samples))
+	}
+	fmt.Fprintf(stdout, "test-times: %d row(s) replaced, %d added, %d kept unchanged; wrote %s\n", s.replaced, s.added, s.kept, target)
+	return 0
+}
+
+func readTable(path string) (*table, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var t table
+	if err := decoder.Decode(&t); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if t.Targets == nil {
+		return nil, fmt.Errorf("%s holds no targets", path)
+	}
+	return &t, nil
+}
+
+type supplemented struct {
+	replaced, added, kept int
+	runs                  []*runRead
+}
+
+func supplementTable(t *table, ids []string, artifacts string, warn io.Writer) (*supplemented, error) {
+	s := &supplemented{}
+	measured := map[string]*packed{}
+	for _, id := range ids {
+		r, err := readPartialRun(artifacts, id, warn)
+		if err != nil {
+			return nil, err
+		}
+		s.runs = append(s.runs, r)
+		addSamples(measured, id, r.samples)
+	}
+	for label, p := range measured {
+		if t.Targets[label] == nil {
+			s.added++
+		} else {
+			s.replaced++
+		}
+		t.Targets[label] = p.row()
+	}
+	s.kept = len(t.Targets) - s.replaced - s.added
+	if t.SupplementalHeads == nil {
+		t.SupplementalHeads = map[string]string{}
+	}
+	for _, r := range s.runs {
+		t.SupplementalHeads[strconv.FormatInt(r.info.ID, 10)] = r.info.HeadSHA
+	}
+	return s, nil
+}
+
 func marshalTable(t *table) ([]byte, error) {
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
@@ -135,9 +249,12 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	for _, list := range []struct {
 		name string
 		ids  []string
-	}{{"--pack-runs", o.pack}, {"--ordinary-runs", o.ordinary}} {
+	}{{"--pack-runs", o.pack}, {"--ordinary-runs", o.ordinary}, {"--pair-runs", o.pair}} {
 		for _, id := range list.ids {
 			if other, ok := named[id]; ok {
+				if other == "--pack-runs" && list.name == "--pair-runs" {
+					continue
+				}
 				return nil, fmt.Errorf("run %s is in %s and in %s", id, other, list.name)
 			}
 			named[id] = list.name
@@ -158,15 +275,7 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 		for label := range r.reached {
 			reached[label] = true
 		}
-		for label, sample := range r.samples {
-			p := pack[label]
-			if p == nil {
-				p = &packed{}
-				pack[label] = p
-			}
-			p.seconds = max(p.seconds, sample.pack)
-			p.runs = append(p.runs, id)
-		}
+		addSamples(pack, id, r.samples)
 	}
 	if len(pack) == 0 {
 		return nil, fmt.Errorf("the pack runs executed no tests; their measurements are unavailable")
@@ -201,11 +310,15 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	if len(unmeasured) > 0 {
 		fmt.Fprintf(warn, "test-times: %d targets have no executed measurement and use the selector's default: %s\n", len(unmeasured), sample10(unmeasured))
 	}
-	t := &table{Head: head, Runs: tableRuns{Pack: nonNil(o.pack), Ordinary: nonNil(o.ordinary)}, Targets: map[string]*row{}, Limits: map[string]*limit{}}
+	t := &table{Head: head, Runs: tableRuns{Pack: nonNil(o.pack), Ordinary: nonNil(o.ordinary), Pair: nonNil(o.pair)}, Targets: map[string]*row{}, Limits: map[string]*limit{}}
 	for label, p := range pack {
-		t.Targets[label] = &row{UncachedSeconds: math.Round(p.seconds*10) / 10, UncachedRuns: sortedRuns(p.runs)}
+		t.Targets[label] = p.row()
 	}
 	ordinaryLongest, setup, err := legTimes(o.artifacts, o.ordinary)
+	if err != nil {
+		return nil, err
+	}
+	pairLongest, _, err := legTimes(o.artifacts, o.pair)
 	if err != nil {
 		return nil, err
 	}
@@ -213,6 +326,9 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 		l := &limit{}
 		if seconds, ok := ordinaryLongest[family]; ok {
 			l.OrdinaryMinutes = new(limitMinutes(seconds))
+		}
+		if seconds, ok := pairLongest[family]; ok {
+			l.PairMinutes = new(limitMinutes(seconds))
 		}
 		if seconds, ok := setup[family]; ok {
 			l.SetupMinutes = new(int(math.Ceil(seconds / 60)))

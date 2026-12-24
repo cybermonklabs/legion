@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+    A task that neither implements nor merges, such as a tester, no longer waits for the heads at
+    which other attesters read its inputs. Two testers of one input that do not read each other
+    each waited for the other's read head, which neither branch holds, so neither was made done
+    and the task that merges waited on both forever. The task that merges still holds every
+    tester's head, and what an ancestry read of a task's head compares is unchanged.
+time: 2026-12-20T02:51:06Z
+custom:
+    Issue: pr11182

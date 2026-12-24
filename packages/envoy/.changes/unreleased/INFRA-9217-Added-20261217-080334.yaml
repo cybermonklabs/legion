@@ -1,38 +1,18 @@
 kind: Added
 body: |-
-  The listener grants carry the calls on a new KV bucket that no program of this release opens
-  yet, so a hub carries them before a listener uses them. `envoy_refusals`
-  (`bus.RefusalsBucket`) will hold the refusal history of each stored message a session refused,
-  which the listener pods of one machine share so that one pod alone emits the message's
-  `refused_message_end` event (dispatch://INFRA-9217). Its grant (`natsgrant.Refusals`) is the
-  bucket's stream info, create and update and, for the machine's own records alone, a direct get
-  and a write of `refusal.<durable>.*.*` (`bus.RefusalPrefix`), so one machine's user cannot read
-  or write another machine's records by key. Listener, ListenerHost, WebhookListener,
-  WebhookListenerHost, Dispatch and Host hold it; the edge listener's grant holds none of it. A
-  session that shares its host's user can write that machine's records, as it can that machine's
-  keys in `envoy_listener`, so it can mark a message ended before the machine's listener pods do,
-  and no pod then emits that message's event (the infra README's "Permission sets"). The edge
-  grant also publishes the refused-message end lane, `notifications.envoy.refused_message_end.*`
-  (`bus.RefusedMessageEndSubjectPrefix`), one token after the prefix, the session's token, on
-  which that listener will publish each event; no listener of this release publishes there.
-  Upgrading a single-VM hub (`gcp:NatsHub`) that has a `listener`, `machineId`, `listenerMachineId`
-  or `dispatchMachineId` user to this release replaces its VM once, and NATS is down until the new
-  VM's `nats` unit starts; a single-VM hub with none of them keeps its VM.
-  A clustered hub (`gcp:ClusteredNatsHub`) reloads its users instead, and no VM is replaced.
-  Theorem's production takes the grants in this order, all before the listener of
-  cybermonklabs/legion#10030 that uses them:
-  1. agent-infra moves the envoy-infra pin in `envoy-cluster/Pulumi.yaml` to this release, which
-     renders the hub users `dispatch` and `gke` from it; the clustered hub reloads them. The same
-     commit gives the five subjects of `natsgrant.Refusals` to `envoy-cluster/hublistener.go`'s
-     hand copy of the listener grant, which renders the session listener's user `envoy-hub`,
-     since `TestTheListenerGrantStandsOnlyOnItsRelease` fails on any pin move.
-  2. agent-infra moves the broker's `envoyImage` to a build that holds this `natsgrant`: the auth
-     service answers each connection it admits with the grant of its own build.
-  3. agent-infra copies `natsgrant/testdata/edge.golden.json` again as
-     `envoy-cluster/edgegrant.golden.json`, with its new SHA-256, and adds the lane to
-     `envoy-cluster/hub.go`'s `hubEdgePublish`, the hand copy that renders the edge users `edge-a`
-     and `edge-b`.
-  4. Then #10030's listener rolls out.
+  Listener grants can inspect, create and update the new `envoy_refusals` bucket.
+  The direct-get and write subjects accept only `refusal.<machine durable>.*.*` for
+  the listener's machine. A shared host user can inspect the bucket and use those
+  record subjects, but cannot create or update the bucket. An edge listener has no
+  bucket access; its grant can publish `notifications.envoy.refused_message_end.*`,
+  with exactly one session token after the prefix. This release grants the subjects
+  without opening the bucket or changing which notifications the stream stores.
+
+  Update the static hub grants and the broker's grant build before rolling out a
+  listener that uses them. That includes the deployment's separate copies for its
+  hub listener and edge users. A single-VM hub with an affected user replaces its
+  VM and is unavailable until NATS restarts. A clustered hub reloads its users
+  without replacing VMs.
 time: 2026-12-17T08:03:34Z
 custom:
   Issue: INFRA-9217

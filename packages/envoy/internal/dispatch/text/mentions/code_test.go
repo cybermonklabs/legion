@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A bare key and a `#id` carry the mark as an address does, the one reading of the body's code
-// contexts serving every reader of it.
 func TestMentionsMarksBareCandidatesInCode(t *testing.T) {
 	resolver := mapResolver{
 		issues:    map[string]bool{"CORE-1": true},
