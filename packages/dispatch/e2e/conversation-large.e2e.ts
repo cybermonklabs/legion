@@ -159,9 +159,8 @@ async function pressConversation(page: Page, expected: readonly string[] = []): 
           window.__conversationDraw = record;
           const list = () => document.querySelector('ol[aria-label="Conversation turns"]');
           const turns = () =>
-            Array.from(
-              list()?.querySelectorAll<HTMLElement>(":scope > li") ?? [],
-              (card) => card.dataset.turn ?? ""
+            Array.from(list()?.querySelectorAll<HTMLElement>(":scope > li") ?? [], (card) =>
+              card.textContent?.trim() ? (card.dataset.turn ?? "") : ""
             );
           const observer = new MutationObserver(() => {
             if (list()?.childElementCount !== want.size) return;
@@ -200,7 +199,7 @@ function drawnTurns(page: Page): Promise<{ at: number; ids: string[] }> {
     at: performance.now(),
     ids: Array.from(
       document.querySelectorAll<HTMLElement>('ol[aria-label="Conversation turns"] > li'),
-      (card) => card.dataset.turn ?? ""
+      (card) => (card.textContent?.trim() ? (card.dataset.turn ?? "") : "")
     ),
   }));
 }
@@ -655,9 +654,11 @@ test.describe(() => {
       );
       await openIssue(page, seed);
       await pressConversation(page);
+      const deadline = Date.now() + FAILED_READ_MS;
+      const left = () => Math.max(1, deadline - Date.now());
       const panel = page.getByRole("tabpanel", { name: "Conversation" });
       await expect(panel.getByText("Could not load the comments.")).toBeVisible({
-        timeout: FAILED_READ_MS,
+        timeout: left(),
       });
       await loadAllOlder(page, Math.ceil(seed.asks.length / 25));
       await Promise.all([
@@ -666,7 +667,7 @@ test.describe(() => {
             panel.getByText("Could not load the comments."),
             "the Conversation says its comments read failed"
           )
-          .toBeVisible({ timeout: FAILED_READ_MS }),
+          .toBeVisible({ timeout: left() }),
         expect.soft
           .poll(
             async () => {
@@ -674,12 +675,16 @@ test.describe(() => {
               return { drawn: byKind(drawn.ids), ...differ(drawn.ids, expected) };
             },
             {
-              message: `the Conversation draws the seed's ${byKind([...expected])} cards and no other`,
-              timeout: FAILED_READ_MS,
+              message: `within ${FAILED_READ_MS} ms of the press, the Conversation draws the seed's ${byKind([...expected])} cards and no other`,
+              timeout: left(),
             }
           )
           .toEqual({ drawn: byKind([...expected]), extra: 0, missing: 0 }),
       ]);
+      expect(
+        Date.now(),
+        `the Conversation drew the cards the other reads returned within ${FAILED_READ_MS} ms of the press`
+      ).toBeLessThanOrEqual(deadline);
       const said = (await panel.getByText(/^Could not load/).allTextContents()).join(" | ");
       test.info().annotations.push({ description: said, type: "what the Conversation said" });
       console.log(`LARGE what the Conversation said: ${said}`);
