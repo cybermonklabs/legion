@@ -14,6 +14,7 @@ type sessionStreamState struct {
 	id                string
 	firstSeq, lastSeq uint64
 	numDeleted        uint64
+	lastTime          time.Time
 }
 
 func (s sessionStreamState) streamID() (string, error) {
@@ -119,9 +120,10 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State struct {
-			FirstSeq   uint64 `json:"first_seq"`
-			LastSeq    uint64 `json:"last_seq"`
-			NumDeleted uint64 `json:"num_deleted"`
+			FirstSeq   uint64    `json:"first_seq"`
+			LastSeq    uint64    `json:"last_seq"`
+			NumDeleted uint64    `json:"num_deleted"`
+			LastTime   time.Time `json:"last_ts"`
 		} `json:"state"`
 		Error *jetstream.APIError `json:"error"`
 	}
@@ -136,6 +138,7 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 		firstSeq:   response.State.FirstSeq,
 		lastSeq:    response.State.LastSeq,
 		numDeleted: response.State.NumDeleted,
+		lastTime:   response.State.LastTime,
 	}, nil
 }
 

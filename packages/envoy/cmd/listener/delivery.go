@@ -74,6 +74,7 @@ type listenerDeliveryHandlerConfig struct {
 	roleKeptSweepWalked        *metrics.Counter
 	roleKeptSweepPasses        *metrics.Counter
 	roleKeptSweepHoldAge       *metrics.Gauge
+	keptIndex                  *keptLaneIndex
 	takeoverFaults             *takeoverFaultHooks
 	consumerGrant              *consumerGrantAnswer
 	keepPublish                keptRolePublish

@@ -34,6 +34,48 @@ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint
 	}{Seq: seq, NextFor: subject})
 }
 
+// StoredMessageAt reads the message the notification stream holds at sequence seq, with one
+// STREAM.MSG.GET that names that sequence alone, so the leader loads the one block that holds it.
+// It answers nats.ErrMsgNotFound when the stream holds nothing there. A read of a known sequence
+// must not go through NextStoredMessage: a next_by_subj read whose message is gone walks every
+// block after it, under the stream's read lock, to the subject's next message or the stream's
+// end, and every publish to the stream waits behind that walk.
+func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+	stored, err := c.storedMessage(ctx, struct {
+		Seq uint64 `json:"seq"`
+	}{Seq: seq})
+	if err == nil && stored.Sequence != seq {
+		return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
+	}
+	return stored, err
+}
+
+// FirstSequenceWithin is the sequence of the first message the notification stream stored within
+// window of its newest message, and false when the stream holds no message. It reads the stream's
+// info and then names a start time and no subject, so the leader finds the sequence by the time
+// range of each block and loads one block: a window bounds a later filtered read's walk, which no
+// filtered read bounds by itself.
+func (c *Client) FirstSequenceWithin(ctx context.Context, window time.Duration) (uint64, bool, error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil || state.lastSeq == 0 || state.lastTime.IsZero() {
+		return 0, false, err
+	}
+	type sequenceOnly struct {
+		Sequence uint64 `json:"seq"`
+	}
+	first, err := requestStoredMessage[sequenceOnly](ctx, c, struct {
+		StartTime time.Time `json:"start_time"`
+		NoHeader  bool      `json:"no_hdr"`
+	}{StartTime: state.lastTime.Add(-window).UTC(), NoHeader: true})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return state.lastSeq + 1, true, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return first.Sequence, true, nil
+}
+
 type lastStoredMessageRequest struct {
 	LastFor  string `json:"last_by_subj"`
 	NoHeader bool   `json:"no_hdr,omitempty"`
