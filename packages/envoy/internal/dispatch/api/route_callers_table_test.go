@@ -128,15 +128,9 @@ func (reply callerReply) leavesItsTarget() bool {
 }
 
 type callerAnswer struct {
-	Method, Pattern string
-	// Hooks is the server's test hooks, on or off, IssueCreateScope its Deps.IssueCreateScope, "on"
-	// or "" for off (callerServer.issueCreateScopeSetting), and Projects its world's projects,
-	// "public" or "" for private (callerServer.projectsSetting).
-	Hooks, IssueCreateScope, Projects, Caller string
-	Status                                    int
-	// Code, WWWAuthenticate, Connection and CacheControl are empty where the answer carries none,
-	// NamesKey is whether it names the request's Idempotency-Key back, and NamesExpiry whether it
-	// names a personal token's expiry.
+	Method, Pattern                                 string
+	Hooks, IssueCreateScope, Projects, Caller       string
+	Status                                          int
 	Code, WWWAuthenticate, Connection, CacheControl string
 	NamesKey, NamesExpiry                           bool
 }
@@ -164,13 +158,10 @@ func (answer callerAnswer) where() string {
 }
 
 type callerAnswers struct {
-	BaseCommit string `json:"base_commit"`
-	Command    string `json:"command"`
-	// Callers is each kind of caller by its id, in the order a mount is sent them.
-	Callers []callerEntry `json:"callers"`
-	// Mounts is each mount of each server, sorted by pattern, method, hooks, issue-create scope and
-	// then projects, one to a line, with the answer of each kind of caller there.
-	Mounts []callerMountAnswers `json:"mounts"`
+	BaseCommit string               `json:"base_commit"`
+	Command    string               `json:"command"`
+	Callers    []callerEntry        `json:"callers"`
+	Mounts     []callerMountAnswers `json:"mounts"`
 }
 
 type callerMountAnswers struct {

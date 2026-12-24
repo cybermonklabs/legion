@@ -185,11 +185,8 @@ const (
 )
 
 type routeRow struct {
-	Method  string
-	Pattern string
-	// Caller is who may call the route (callerRule, route_callers.go), which the router enforces
-	// before the handler (gateCallerRule, gateCallerRuleLate) and register refuses a row that does
-	// not state (callerRuleRefusals).
+	Method       string
+	Pattern      string
 	Caller       callerRule
 	Sight        sightClass
 	Description  string
@@ -237,10 +234,7 @@ type routeRow struct {
 	NoRequestKey         bool
 	NoSession            bool
 	ProjectScopedCallers bool
-	// OwnProjectOnly declares that a credential scoped to one project reaches the route on that
 	// project alone, a public one of another included: the project check (withinProjectScope)
-	// reads that credential's project as narrowing every project, as a results token's does, and
-	// refuses another project's key 403 PROJECT_SCOPE before the handler.
 	OwnProjectOnly    bool
 	Replay            keyedReplay
 	Reread            keyedReread
@@ -248,12 +242,8 @@ type routeRow struct {
 	RefuseKey         func(http.ResponseWriter, *http.Request, error, json.RawMessage)
 	KeyedFor          func(*http.Request) (keyedRoute, bool)
 	AnswerHoldsSecret bool
-	// CacheControl is the Cache-Control the route's handler sets before its first check, which a
-	// refusal of the route's caller rule carries too, since the caller gate writes it in the
-	// handler's place (refusingGate, gateCallerRuleLate); "" for a route whose handler sets none
-	// before its checks.
-	CacheControl  string
-	DocumentOwner documentOwnerKind
+	CacheControl      string
+	DocumentOwner     documentOwnerKind
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {

@@ -468,12 +468,6 @@ export const DOCUMENT_TEXT_GLUE = {
   refusal: namedRefusal("document-text glue"),
 } as const satisfies Glue;
 
-/** The admitted-caller glue, the context on which dispatch-blocks-api.go hands a handler it calls
- *  the request's caller (skillScenariosCarryCaller): dispatch-blocks-api-with-admitted-caller.go,
- *  for an api package that declares admittedCallerKey, the key its caller gate alone sets and from
- *  which every handler behind that gate reads the caller, carries it there and on
- *  resolvedCallerKey; dispatch-blocks-api-without-admitted-caller.go, for one that declares none,
- *  carries it on resolvedCallerKey alone, as such a commit's layers do. */
 export const ADMITTED_CALLER_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_admitted_caller.go",
@@ -641,8 +635,6 @@ export function documentTextGlue(
   return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
 }
 
-/** The form of the admitted-caller glue (ADMITTED_CALLER_GLUE) `module` at `commit` takes, whose
- *  api package's code is `api`. */
 export function admittedCallerGlue(
   module: string,
   commit: string,

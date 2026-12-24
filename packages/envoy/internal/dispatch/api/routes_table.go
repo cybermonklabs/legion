@@ -117,12 +117,6 @@ type routeDecl struct {
 
 	VariesOnAsks bool
 
-	// Caller is who may call the route: the kind of caller it admits, and the code a refused
-	// caller gets where that code is the route's own (callerRule, route_callers.go). v1Route copies
-	// it onto the mounted route, a test hook's two routes included (testHookRoutes), and register
-	// refuses a route that states none (callerRuleRefusals). The router enforces the rule before
-	// the handler runs (gateCallerRule, gateCallerRuleLate). GET
-	// /api/v1 and `envoy-dispatch routes` list it as the route's auth and scopes.
 	Caller callerRule
 
 	Successor successor
