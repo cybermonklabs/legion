@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Sender) reconcile(ctx context.Context, now time.Time) ([]WaitingPair, error) {
@@ -167,22 +168,43 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 		var lastRequest *time.Time
 		var found time.Time
 		var attempts int
-		err := tx.QueryRow(ctx, `
-			select s.p256dh, s.auth, s.origin, s.session_generation,
-			       p.last_request_at, d.found_at, d.attempts
-			from push_deliveries d join push_subscriptions s on s.endpoint = d.endpoint and s.login = d.login
-			join people p on p.email = s.login
-			where d.ask_id = $1 and d.login = $2 and d.endpoint = $3 and d.sent_at is null
-			for no key update of s
-		`, d.ask, d.login, d.endpoint).Scan(&p256dh, &auth, &origin, &generation, &lastRequest, &found, &attempts)
-		if errors.Is(err, pgx.ErrNoRows) {
+		var hasSubscription bool
+		err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			batch.QueueLockWait("", `
+				select s.p256dh, s.auth, s.origin, s.session_generation,
+				       p.last_request_at, d.found_at, d.attempts
+				from push_deliveries d join push_subscriptions s on s.endpoint = d.endpoint and s.login = d.login
+				join people p on p.email = s.login
+				where d.ask_id = $1 and d.login = $2 and d.endpoint = $3 and d.sent_at is null
+				for no key update of s
+			`, d.ask, d.login, d.endpoint).QueryRow(func(row pgx.Row) error {
+				err := row.Scan(&p256dh, &auth, &origin, &generation, &lastRequest, &found, &attempts)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return nil
+				}
+				hasSubscription = err == nil
+				return err
+			})
 			return nil
-		}
+		})
 		if err != nil {
 			return fmt.Errorf("read push delivery's subscription: %w", err)
 		}
-		err = tx.QueryRow(ctx, `select generation from user_sessions where login = $1 for share`, d.login).Scan(&current)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if !hasSubscription {
+			return nil
+		}
+		err = store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			batch.QueueLockWait("", `select generation from user_sessions where login = $1 for share`, d.login).
+				QueryRow(func(row pgx.Row) error {
+					err := row.Scan(&current)
+					if errors.Is(err, pgx.ErrNoRows) {
+						return nil
+					}
+					return err
+				})
+			return nil
+		})
+		if err != nil {
 			return fmt.Errorf("read the push recipient's session generation: %w", err)
 		}
 		if generation < current {
