@@ -178,6 +178,17 @@ func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context,
 	return tx.Commit(ctx)
 }
 
+func (r *seedRun) hasColumn(ctx context.Context, table, column string) (bool, error) {
+	var has bool
+	if err := r.database.Pool.QueryRow(ctx, `select exists (
+		select 1 from information_schema.columns
+		where table_schema = current_schema() and table_name = $1 and column_name = $2
+	)`, table, column).Scan(&has); err != nil {
+		return false, fmt.Errorf("read whether %s carries %s: %w", table, column, err)
+	}
+	return has, nil
+}
+
 const progressInterval = 5 * time.Second
 
 func (r *seedRun) progress(label string, done, total int, started time.Time) {

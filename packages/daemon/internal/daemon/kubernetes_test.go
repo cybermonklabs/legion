@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -899,6 +900,33 @@ func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 		return false
 	}) {
 		t.Fatalf("the daemon never answered /healthz: %v", err)
+	}
+}
+
+func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	cfg.WorkerStopTimeout, cfg.WorkerBootTimeout, cfg.ProbeInterval, cfg.SlowCommandTimeout = 11*time.Second, 22*time.Second, 33*time.Second, 44*time.Second
+
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions: %v", err)
+	}
+	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
+	for _, row := range []struct {
+		option    string
+		got, want time.Duration
+	}{
+		{"sandbox TerminationGrace", opts.TerminationGrace, cfg.WorkerStopTimeout},
+		{"sandbox BootTimeout", opts.BootTimeout, cfg.WorkerBootTimeout},
+		{"sandbox ProbeInterval", opts.ProbeInterval, cfg.ProbeInterval},
+		{"sandbox SlowCommandTimeout", opts.SlowCommandTimeout, cfg.SlowCommandTimeout},
+		{"tmux StopGrace", panes.StopGrace, cfg.WorkerStopTimeout},
+		{"tmux ProbeInterval", panes.ProbeInterval, cfg.ProbeInterval},
+	} {
+		if row.got != row.want {
+			t.Errorf("%s = %s, want %s", row.option, row.got, row.want)
+		}
 	}
 }
 

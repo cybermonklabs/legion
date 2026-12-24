@@ -97,6 +97,7 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	private := shortTempDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &logtest.Buffer{}}
+	keepRigLog(t, g.stderr)
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", g.private, g.stderr
 	go func() {
@@ -284,9 +285,22 @@ func published(t *testing.T, marker string) (int, string) {
 		pid, rest = n, tail
 		return true
 	}) {
-		t.Fatal("the child never published its marker")
+		msg := "the child never published its marker"
+		if log, ok := rigLogs.Load(t); ok {
+			msg += "; the launcher's log, which names how the child ended:\n" + log.(*logtest.Buffer).String()
+		}
+		t.Fatal(msg)
 	}
 	return pid, rest
+}
+
+// rigLogs holds the launcher log of each running rig by its test, so a wait for a child's marker
+// that gives up can say how the child ended.
+var rigLogs sync.Map
+
+func keepRigLog(t *testing.T, log *logtest.Buffer) {
+	rigLogs.Store(t, log)
+	t.Cleanup(func() { rigLogs.Delete(t) })
 }
 
 func publishedAll(t *testing.T, marker string) observed {

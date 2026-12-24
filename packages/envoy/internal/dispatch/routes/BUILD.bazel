@@ -78,6 +78,7 @@ go_test(
         "keyed_writes_test.go",
         "mounted_paths_test.go",
         "people_directory_test.go",
+        "push_subscriptions_test.go",
         "refusal_codes_test.go",
         "router_test.go",
         "rum_test.go",

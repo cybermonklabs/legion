@@ -693,7 +693,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 		_ = inW.Close()
 		select {
 		case <-r.done:
-		case <-time.After(waitBound(t)):
+		case <-time.After(cleanupBound(t)):
 			t.Error("the bridge did not end before its testwait bound expired")
 		}
 	})
@@ -1522,9 +1522,11 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	logged := &logtest.Buffer{}
 	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: os.Environ(),
 		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged, TempDir: tmp}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 	done := make(chan int, 1)
 	go func() {
-		code, err := Run(context.Background(), cfg)
+		code, err := Run(ctx, cfg)
 		if err != nil {
 			t.Errorf("Run: %v", err)
 		}
@@ -1535,10 +1537,15 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 		if code != 128+int(syscall.SIGTERM) {
 			t.Errorf("exit status %d, want %d, Claude Code's once SIGTERM ended it:\n%s", code, 128+int(syscall.SIGTERM), logged)
 		}
-	case <-time.After(waitBound(t)):
+	case <-testwait.Context(t).Done():
+		stop()
 		if match := regexp.MustCompile(`\(pid (\d+)\)`).FindStringSubmatch(logged.String()); match != nil {
 			pid, _ := strconv.Atoi(match[1])
 			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		select {
+		case <-done:
+		case <-time.After(cleanupBound(t)):
 		}
 		t.Fatalf("the bridge did not end after Claude Code no longer read, before its testwait bound expired:\n%s", logged)
 	}
@@ -1659,6 +1666,10 @@ const deadlineMargin = 30 * time.Second
 
 func waitBound(t *testing.T) time.Duration {
 	return testwait.Remaining(t)
+}
+
+func cleanupBound(t *testing.T) time.Duration {
+	return testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)
 }
 
 func gateWait(t *testing.T) time.Duration {

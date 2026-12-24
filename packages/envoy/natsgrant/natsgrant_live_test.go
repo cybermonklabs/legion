@@ -294,6 +294,7 @@ var edgeOwnLanes = []string{
 	"notifications.envoy.relayreply.other.x",
 	"notifications.envoy.resume.x",
 	"notifications.envoy.exceptions.notifications.agent.x",
+	"notifications.envoy.refused_message_end.x",
 	"notifications.envoy.exceptions.notifications.role.PRIV.x",
 }
 
@@ -306,6 +307,9 @@ var edgeRefusedLanes = []string{
 	"notifications.legion.INFRA.reports",
 	"notifications.slack.x",
 	"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
+	"notifications.envoy.refused_message_end",
+	"notifications.envoy.refused_message_endx.x",
+	"notifications.envoy.refused_message_end.x.y",
 }
 
 func publishOutcome(t *testing.T, uri, seed string, reader *natsgo.Subscription, subjects []string) (accepted, refused []string) {
