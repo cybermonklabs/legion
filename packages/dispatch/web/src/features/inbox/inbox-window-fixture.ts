@@ -1,7 +1,7 @@
 import { spyOn } from "bun:test";
 
 import type { MyReplyRow } from "../../api/types";
-import { whereTheReaderIs } from "../../lib/readers-offset";
+import { whereTheReaderIs } from "../doc/readers-place";
 import { replyRow } from "../threads/replies-fixture";
 
 const DISMISSED_ROW_PX = 50;

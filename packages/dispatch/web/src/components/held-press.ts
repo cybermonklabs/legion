@@ -8,8 +8,8 @@ import {
   useState,
 } from "react";
 
+import { takesText } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { takesText } from "../lib/text-entry";
 import { armHeldControl, holdHandOff, pressIsArmedOwn, type WritePress } from "./focus-place";
 
 export function armHeldClick(event: MouseEvent<HTMLElement>): void {

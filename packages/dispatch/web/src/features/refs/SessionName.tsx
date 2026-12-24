@@ -36,6 +36,8 @@ import { buildAgentLivePath } from "./page-routes";
 import { relativeTimeLabel } from "./relative-time";
 import { WorkspaceLink } from "./WorkspaceLink";
 
+export { AGENT_SPAN_CLASS } from "./byline-classes";
+
 type SessionActor = Actor & { kind: "session" };
 
 export function isSessionActor(actor: Actor): actor is SessionActor {

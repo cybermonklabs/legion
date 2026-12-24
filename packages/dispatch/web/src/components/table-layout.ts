@@ -11,9 +11,8 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { whatScrolls } from "../features/doc/readers-place";
+import { whatScrolls, whereTheReaderIs } from "../features/doc/readers-place";
 import { FOOT_TOP_EVENT } from "../hooks/useFootInset";
-import { whereTheReaderIs } from "../lib/readers-offset";
 import { readLayout, type StoredColumns, writeLayout } from "./table-storage";
 
 export interface LayoutPins {

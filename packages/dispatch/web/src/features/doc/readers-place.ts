@@ -13,6 +13,8 @@ import {
   watchTheReadersScroll,
 } from "./readers-scroll";
 
+export { whereTheReaderIs } from "../../lib/readers-offset";
+
 interface ReadersBlock {
   readonly index: number;
   readonly top: number;
