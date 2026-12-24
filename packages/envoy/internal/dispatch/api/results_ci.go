@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"golang.org/x/sync/errgroup"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
@@ -298,7 +300,7 @@ func ciHeadsChosen(heads []delivery.NewestHead, scope string) []delivery.NewestH
 // checks that take it: the event record's answers and runs, or the older mode's listing.
 type ciRecord struct {
 	head               delivery.NewestHead
-	known              bool
+	known, whole       bool
 	answers            map[string]cichecks.Answer
 	runs               map[int64]*ciRun
 	recordErr, mapErr  error
@@ -323,12 +325,19 @@ type ciRecords struct {
 	mapsErr    error
 	read       map[[2]string]*ciRecord
 	counts     accesslog.CIHeads
+	// legacyCtx bounds every older-mode listing of one results read (ciReadBound), as one check-run
+	// read; cancel ends it.
+	legacyCtx context.Context
+	cancel    context.CancelFunc
 }
 
 func (s *server) newCIRecords(ctx context.Context, reader *comparisonReader, issueKey string, proved []provedCI, names map[string]struct{}, gate *ciGate, event bool) (*ciRecords, error) {
 	records := &ciRecords{s: s, ctx: ctx, reader: reader, issueKey: issueKey, names: names, gate: gate, event: event,
 		asked: slices.Sorted(maps.Keys(names)), read: map[[2]string]*ciRecord{}}
 	if !event {
+		if gate == nil {
+			records.prefetchLegacy(proved)
+		}
 		return records, nil
 	}
 	var repos []string
@@ -354,8 +363,52 @@ func (s *server) newCIRecords(ctx context.Context, reader *comparisonReader, iss
 }
 
 func (r *ciRecords) done() {
+	if r.cancel != nil {
+		r.cancel()
+	}
 	if r.event {
 		accesslog.NoteCIHeads(r.ctx, r.counts)
+	}
+}
+
+// prefetchLegacy lists, ciHeadReadConcurrency at once, the check runs of the record each chosen head
+// of each check reads first: the scope's repository, or the pull request's (CIRecordRepo asks it
+// before the head commit's). A head commit's listing a check still needs is read when it asks.
+func (r *ciRecords) prefetchLegacy(proved []provedCI) {
+	type want struct {
+		head delivery.NewestHead
+		repo string
+	}
+	var wants []want
+	seen := map[[2]string]bool{}
+	for _, p := range proved {
+		for _, head := range ciHeadsChosen(p.heads, p.scope) {
+			repo := head.Repo
+			if p.scope != "" {
+				repo = head.ScopedRepo(p.scope)
+			}
+			if key := [2]string{refs.RepoKey(repo), head.HeadSHA}; !seen[key] {
+				seen[key] = true
+				wants = append(wants, want{head, repo})
+			}
+		}
+	}
+	if len(wants) == 0 {
+		return
+	}
+	r.legacyCtx, r.cancel = r.s.ciReadBound(r.ctx)
+	read := make([]*ciRecord, len(wants))
+	group, readCtx := errgroup.WithContext(r.legacyCtx)
+	group.SetLimit(ciHeadReadConcurrency)
+	for index, w := range wants {
+		group.Go(func() error {
+			read[index] = r.s.readLegacyCIRecord(readCtx, w.head, w.repo, r.names, nil)
+			return nil
+		})
+	}
+	_ = group.Wait()
+	for index, w := range wants {
+		r.read[[2]string{refs.RepoKey(w.repo), w.head.HeadSHA}] = read[index]
 	}
 }
 
@@ -389,12 +442,16 @@ func (r *ciRecords) record(head delivery.NewestHead, repo string) *ciRecord {
 			r.counts.Failed++
 		case !record.known:
 			r.counts.Unknown++
+		case record.whole:
+			r.counts.Whole++
+		default:
+			r.counts.NotWhole++
 		}
 		if r.gate != nil && record.answers != nil {
 			r.s.logRecordCannotDecide(r.issueKey, record.head, record.answers)
 		}
 	} else {
-		record = r.s.readLegacyCIRecord(r.ctx, head, repo, r.names, r.gate)
+		record = r.s.readLegacyCIRecord(cmp.Or(r.legacyCtx, r.ctx), head, repo, r.names, r.gate)
 	}
 	r.read[key] = record
 	return record
@@ -414,7 +471,7 @@ func (s *server) readCIRecord(ctx context.Context, evidence cievents.Reader, ciM
 		record.recordErr = err
 		return record
 	}
-	record.known = recorded.Known
+	record.known, record.whole = recorded.Known, recorded.Whole()
 	record.answers, record.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[key], asked, current, record.head, repo)
 	return record
 }

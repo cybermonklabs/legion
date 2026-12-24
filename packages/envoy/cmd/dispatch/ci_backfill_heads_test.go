@@ -1,9 +1,12 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -85,11 +88,33 @@ func TestTheCIBackfillTakesTheForkAtAParentsHead(t *testing.T) {
 	if len(heads) != len(want) || listed != len(want) {
 		t.Errorf("the full run listed %d heads of %d seen (%v); want %d of %d: the own row's record once", len(heads), listed, heads, len(want), len(want))
 	}
-	held, err := stillHeld(t.Context(), db.Pool)
+	// stillHeld counts, among these records, those a lane activation holds; the records it reads are
+	// the ones it can count.
+	rows, err := db.Pool.Query(t.Context(), stillHeldHeads)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if held != len(want) {
-		t.Errorf("stillHeld counted %d open heads; want %d, the forks' records at the parent's heads included", held, len(want))
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (backfillHead, error) {
+		var h backfillHead
+		return h, row.Scan(&h.repo, &h.sha)
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	if !sameHeads(read, want) {
+		t.Errorf("stillHeld reads the records %v; want %v, the forks' records at the parent's heads included", read, want)
+	}
+}
+
+// sameHeads is whether got holds each of want once and nothing else.
+func sameHeads(got, want []backfillHead) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for _, h := range want {
+		if !slices.Contains(got, h) {
+			return false
+		}
+	}
+	return true
 }
