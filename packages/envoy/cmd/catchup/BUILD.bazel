@@ -54,7 +54,6 @@ go_test(
     ],  # keep
     deadline = 60,
     embed = [":catchup_lib"],
-    shards = 12,
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "envoy-catchup",
         "binaries": [
@@ -71,6 +70,7 @@ go_test(
             },
         ],
     })},  # keep
+    shards = 12,
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
     # them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep

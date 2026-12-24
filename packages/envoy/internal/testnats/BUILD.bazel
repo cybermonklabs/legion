@@ -351,13 +351,3 @@ test_suite(
         ":testnats_natslive_sharded_test_shard_2",
     ],
 )
-
-# keep
-exports_files(
-    [
-        "nats.go",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
