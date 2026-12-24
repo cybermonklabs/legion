@@ -736,15 +736,12 @@ func (k *keepReader) logged(sequence []ast.Stmt, variable *types.Var) bool {
 	return true
 }
 
-var loggedErrorValues = []string{report.ModulePath + "/internal/dispatch/docs.LoggedError"}
-
 func (k *keepReader) logValue(c *ast.CallExpr) bool {
 	outer, ok := k.parents[c].(*ast.CallExpr)
 	if !ok || !k.logCall(outer) || !slices.Contains(outer.Args, ast.Expr(c)) {
 		return false
 	}
-	fn := calledFunc(k.info, c)
-	return fn != nil && fn.Pkg() != nil && fn.Signature().Recv() == nil && slices.Contains(loggedErrorValues, fn.Pkg().Path()+"."+fn.Name())
+	return isFunc(calledFunc(k.info, c), report.ModulePath+"/internal/dispatch/docs", "LoggedError")
 }
 
 func (k *keepReader) answersZero(body []ast.Stmt) bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -43,11 +44,127 @@ func TestEachJudgeReadsTheBodyItsRouteDecodes(t *testing.T) {
 		t.Fatal("no mounted route has a capability judge")
 	}
 	t.Run("reads", func(t *testing.T) {
-		requireJudgedBodyReads(t, readJudgeBodySources(t), routes)
+		shapes := make([]judgedBodyShape, 0, len(routes))
+		for _, each := range routes {
+			shapes = append(shapes, each.shape())
+		}
+		for _, fault := range judgedBodyFaults(judgeBodySourcesOf(t, embeddedJudgeSources(t)), shapes) {
+			t.Error(fault)
+		}
 	})
 	t.Run("asserts", func(t *testing.T) {
 		requireJudgedBodyAsserts(t, rig, routes)
 	})
+}
+
+func TestTheJudgeBodyWalkFaultsEachReadItCannotMatch(t *testing.T) {
+	t.Parallel()
+	const judge = "func (s *server) judgeOne(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {\n"
+	one := []judgedBodyShape{{name: "POST /one", declared: []string{"oneInput"}, judge: "server.judgeOne"}}
+	rows := []struct {
+		name   string
+		source string
+		shapes []judgedBodyShape
+		want   []string
+	}{
+		{
+			name: "a helper the walk follows, testing the declared type",
+			source: judge + "\treturn nil, readOne(step.decoded.body)\n}\n" +
+				"func readOne(body any) error {\n\tif _, ok := body.(oneInput); !ok {\n\t\treturn errors.New(\"no\")\n\t}\n\treturn nil\n}\n",
+			shapes: one,
+		},
+		{
+			name:   "a comma-ok of a type the route does not declare",
+			source: judge + "\tif _, ok := step.decoded.body.(otherInput); ok {\n\t\treturn nil, nil\n\t}\n\t_ = step.decoded.body.(oneInput)\n\treturn nil, nil\n}\n",
+			shapes: one,
+			want:   []string{"POST /one: its judge tests its body for otherInput at judges.go:"},
+		},
+		{
+			name: "a local function value handed the body",
+			source: judge + "\tread := func(body any) bool {\n\t\t_, ok := body.(otherInput)\n\t\treturn ok\n\t}\n" +
+				"\tif read(step.decoded.body) {\n\t\treturn nil, nil\n\t}\n\t_ = step.decoded.body.(oneInput)\n\treturn nil, nil\n}\n",
+			shapes: one,
+			want:   []string{"server.judgeOne hands the step or its body to read, a local function value, which the walk cannot follow"},
+		},
+		{
+			name:   "an imported helper handed the body",
+			source: judge + "\t_ = step.decoded.body.(oneInput)\n\t_, err := json.Marshal(step.decoded.body)\n\treturn nil, err\n}\n",
+			shapes: one,
+			want:   []string{"server.judgeOne hands the step or its body to json.Marshal, in an imported package, which the walk cannot follow"},
+		},
+		{
+			name: "a type switch whose default hands the body to an imported helper",
+			source: judge + "\tswitch body := step.decoded.body.(type) {\n\tcase oneInput:\n\t\treturn nil, nil\n\tdefault:\n" +
+				"\t\treturn nil, fmt.Errorf(\"%T\", body)\n\t}\n}\n",
+			shapes: one,
+			want:   []string{"server.judgeOne hands the step or its body to fmt.Errorf, in an imported package, which the walk cannot follow"},
+		},
+		{
+			name:   "a builtin handed the body",
+			source: judge + "\t_ = step.decoded.body.(oneInput)\n\tpanic(step.decoded.body)\n}\n",
+			shapes: one,
+			want:   []string{"server.judgeOne hands the step or its body to panic, a builtin, which the walk cannot follow"},
+		},
+		{
+			name:   "the body stored in a literal",
+			source: judge + "\t_ = step.decoded.body.(oneInput)\n\tkept := keptBody{body: step.decoded.body}\n\treturn nil, kept.check()\n}\n",
+			shapes: one,
+			want:   []string{"server.judgeOne: the step or its body leaves the walk at judges.go:"},
+		},
+		{
+			name:   "a body read on a route that declares none",
+			source: judge + "\t_ = step.decoded.body.(oneInput)\n\treturn nil, nil\n}\n",
+			shapes: []judgedBodyShape{{name: "POST /none", judge: "server.judgeOne"}},
+			want:   []string{"POST /none declares no body, and its judge reads one as oneInput"},
+		},
+		{
+			name: "a shared helper testing a type no route that reaches it declares",
+			source: "func (s *server) judgeA(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {\n" +
+				"\treturn nil, pick(step.decoded.body)\n}\n" +
+				"func (s *server) judgeB(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {\n" +
+				"\treturn nil, pick(step.decoded.body)\n}\n" +
+				"func (s *server) judgeC(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {\n" +
+				"\t_ = step.decoded.body.(cInput)\n\treturn nil, nil\n}\n" +
+				"func pick(body any) error {\n\tswitch body.(type) {\n\tcase aInput, bInput, cInput:\n\t\treturn nil\n\t}\n\treturn errors.New(\"no\")\n}\n",
+			shapes: []judgedBodyShape{
+				{name: "POST /a", declared: []string{"aInput"}, judge: "server.judgeA"},
+				{name: "POST /b", declared: []string{"bInput"}, judge: "server.judgeB"},
+				{name: "POST /c", declared: []string{"cInput"}, judge: "server.judgeC"},
+			},
+			want: []string{
+				"POST /a: its judge tests its body for cInput at judges.go:",
+				"POST /b: its judge tests its body for cInput at judges.go:",
+			},
+		},
+		{
+			name: "a route's body-target read through judgedRoutes, which the walk follows",
+			source: judge + "\treturn nil, s.targets(ctx, q, caller, step)\n}\n" +
+				"func (s *server) targets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) error {\n" +
+				"\tif read := judgedRoutes[\"POST /one\"].bodyTargets; read != nil {\n\t\t_, err := read(s, ctx, q, caller, step)\n\t\treturn err\n\t}\n\treturn nil\n}\n" +
+				"func (s *server) oneTargets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (bool, error) {\n" +
+				"\t_, ok := step.decoded.body.(oneInput)\n\treturn ok, nil\n}\n",
+			shapes: []judgedBodyShape{{name: "POST /one", declared: []string{"oneInput"}, judge: "server.judgeOne", bodyTargets: "server.oneTargets"}},
+		},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			source := "package api\n\nimport (\n\t\"context\"\n\t\"encoding/json\"\n\t\"errors\"\n\t\"fmt\"\n)\n\n" + row.source
+			faults := judgedBodyFaults(judgeBodySourcesOf(t, map[string][]byte{"judges.go": []byte(source)}), row.shapes)
+			unmatched := slices.Clone(faults)
+			for _, want := range row.want {
+				index := slices.IndexFunc(unmatched, func(fault string) bool { return strings.Contains(fault, want) })
+				if index < 0 {
+					t.Errorf("no fault reads %q; the faults are %q", want, faults)
+					continue
+				}
+				unmatched = slices.Delete(unmatched, index, index+1)
+			}
+			for _, fault := range unmatched {
+				t.Errorf("a fault this row does not expect: %s", fault)
+			}
+		})
+	}
 }
 
 func requireJudgedBodyAsserts(t *testing.T, rig *privateProjectRig, routes []judgedBodyRoute) {
@@ -162,19 +279,28 @@ type judgeBodySourceSet struct {
 	imports map[*ast.FuncDecl]map[string]bool
 }
 
-func readJudgeBodySources(t *testing.T) judgeBodySourceSet {
+func embeddedJudgeSources(t *testing.T) map[string][]byte {
 	t.Helper()
 	names, err := fs.Glob(judgeBodySources, "*.go")
 	if err != nil || len(names) == 0 {
 		t.Fatalf("read the judges' files: %v, %d files", err, len(names))
 	}
-	sources := judgeBodySourceSet{files: token.NewFileSet(), funcs: map[string]*ast.FuncDecl{}, imports: map[*ast.FuncDecl]map[string]bool{}}
+	files := map[string][]byte{}
 	for _, name := range names {
 		source, err := judgeBodySources.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		file, err := parser.ParseFile(sources.files, name, source, parser.SkipObjectResolution)
+		files[name] = source
+	}
+	return files
+}
+
+func judgeBodySourcesOf(t *testing.T, files map[string][]byte) judgeBodySourceSet {
+	t.Helper()
+	sources := judgeBodySourceSet{files: token.NewFileSet(), funcs: map[string]*ast.FuncDecl{}, imports: map[*ast.FuncDecl]map[string]bool{}}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		file, err := parser.ParseFile(sources.files, name, files[name], parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
@@ -248,22 +374,32 @@ func sourceTypeName(typ reflect.Type) string {
 	return typ.String()
 }
 
-func (each judgedBodyRoute) declaredBodies() []string {
-	var names []string
-	for _, body := range decodableBodies(each.route.Body) {
-		if name := sourceTypeName(reflect.TypeOf(body)); !slices.Contains(names, name) {
-			names = append(names, name)
-		}
-	}
-	return names
+type judgedBodyShape struct {
+	name        string
+	declared    []string
+	union       bool
+	judge       string
+	bodyTargets string
 }
 
-func (each judgedBodyRoute) roots() []string {
-	roots := []string{judgeFuncKey(each.judged.judge)}
-	if each.judged.bodyTargets != nil {
-		roots = append(roots, judgeFuncKey(each.judged.bodyTargets))
+func (each judgedBodyRoute) shape() judgedBodyShape {
+	shape := judgedBodyShape{name: each.name, union: len(each.route.Body.Arms) > 0, judge: judgeFuncKey(each.judged.judge)}
+	for _, body := range decodableBodies(each.route.Body) {
+		if name := sourceTypeName(reflect.TypeOf(body)); !slices.Contains(shape.declared, name) {
+			shape.declared = append(shape.declared, name)
+		}
 	}
-	return roots
+	if each.judged.bodyTargets != nil {
+		shape.bodyTargets = judgeFuncKey(each.judged.bodyTargets)
+	}
+	return shape
+}
+
+func (shape judgedBodyShape) roots() []string {
+	if shape.bodyTargets == "" {
+		return []string{shape.judge}
+	}
+	return []string{shape.judge, shape.bodyTargets}
 }
 
 type judgedBodyRead struct {
@@ -272,66 +408,72 @@ type judgedBodyRead struct {
 	site   string
 }
 
-func requireJudgedBodyReads(t *testing.T, sources judgeBodySourceSet, routes []judgedBodyRoute) {
-	t.Helper()
+func judgedBodyFaults(sources judgeBodySourceSet, shapes []judgedBodyShape) []string {
+	var faults []string
 	reads := map[string][]judgedBodyRead{}
 	declaredAt := map[string]map[string]bool{}
-	for _, each := range routes {
-		walk := &judgedBodyWalk{sources: sources, seen: map[string]bool{}}
-		for _, root := range each.roots() {
+	for _, shape := range shapes {
+		walk := &judgedBodyWalk{sources: sources, bodyTargets: shape.bodyTargets, seen: map[string]bool{}}
+		for _, root := range shape.roots() {
 			fn := sources.funcs[root]
 			if fn == nil {
-				t.Errorf("%s: its judge %s is in none of the files the test reads (judgeBodySources)", each.name, root)
+				faults = append(faults, shape.name+": its judge "+root+" is in none of the files the test reads (judgeBodySources)")
 				continue
 			}
 			walk.function(root, stepHoldersOf(fn))
 		}
-		for _, unresolved := range walk.unresolved {
-			t.Errorf("%s: %s", each.name, unresolved)
+		for _, fault := range walk.faults {
+			faults = append(faults, shape.name+": "+fault)
 		}
-		reads[each.name] = walk.reads
+		reads[shape.name] = walk.reads
 		for _, read := range walk.reads {
 			if declaredAt[read.site] == nil {
 				declaredAt[read.site] = map[string]bool{}
 			}
-			for _, declared := range each.declaredBodies() {
+			for _, declared := range shape.declared {
 				declaredAt[read.site][declared] = true
 			}
 		}
 	}
-	for _, each := range routes {
-		declared := each.declaredBodies()
+	for _, shape := range shapes {
 		read := map[string]bool{}
-		for _, got := range reads[each.name] {
+		for _, got := range reads[shape.name] {
 			read[got.typ] = true
 			switch {
-			case len(declared) == 0:
-				t.Errorf("%s declares no body, and its judge reads one as %s at %s", each.name, got.typ, got.site)
-			case slices.Contains(declared, got.typ):
+			case len(shape.declared) == 0:
+				faults = append(faults, fmt.Sprintf("%s declares no body, and its judge reads one as %s at %s", shape.name, got.typ, got.site))
+			case slices.Contains(shape.declared, got.typ):
 			case got.tested && declaredAt[got.site][got.typ]:
 			case got.tested:
-				t.Errorf("%s: its judge tests its body for %s at %s, which no route that reaches that read declares; the route declares %v",
-					each.name, got.typ, got.site, declared)
+				faults = append(faults, fmt.Sprintf("%s: its judge tests its body for %s at %s, which no route that reaches that read declares; the route declares %v",
+					shape.name, got.typ, got.site, shape.declared))
 			default:
-				t.Errorf("%s: its judge reads its body as %s at %s, and the route declares %v", each.name, got.typ, got.site, declared)
+				faults = append(faults, fmt.Sprintf("%s: its judge reads its body as %s at %s, and the route declares %v", shape.name, got.typ, got.site, shape.declared))
 			}
 		}
-		if len(reads[each.name]) == 0 {
-			if len(each.route.Body.Arms) > 0 {
-				t.Errorf("%s decodes a union of %v, and its judge reads none of them", each.name, declared)
+		if len(reads[shape.name]) == 0 {
+			if shape.union {
+				faults = append(faults, fmt.Sprintf("%s decodes a union of %v, and its judge reads none of them", shape.name, shape.declared))
 			}
 			continue
 		}
-		for _, body := range declared {
+		for _, body := range shape.declared {
 			if !read[body] {
-				t.Errorf("%s decodes %s, and its judge reads its body as no such value", each.name, body)
+				faults = append(faults, fmt.Sprintf("%s decodes %s, and its judge reads its body as no such value", shape.name, body))
 			}
 		}
 	}
+	return faults
 }
 
 type judgedBodyHolders struct {
 	steps, decoded, bodies map[string]bool
+	scoped                 []judgedBodyScope
+}
+
+type judgedBodyScope struct {
+	name     string
+	from, to token.Pos
 }
 
 func newJudgedBodyHolders() judgedBodyHolders {
@@ -351,6 +493,10 @@ func stepHoldersOf(fn *ast.FuncDecl) judgedBodyHolders {
 		}
 	}
 	return holders
+}
+
+func (h judgedBodyHolders) clone() judgedBodyHolders {
+	return judgedBodyHolders{steps: maps.Clone(h.steps), decoded: maps.Clone(h.decoded), bodies: maps.Clone(h.bodies), scoped: slices.Clone(h.scoped)}
 }
 
 func (h judgedBodyHolders) signature() string {
@@ -393,34 +539,41 @@ func (h judgedBodyHolders) isDecoded(expr ast.Expr) bool {
 func (h judgedBodyHolders) isBody(expr ast.Expr) bool {
 	switch expr := ast.Unparen(expr).(type) {
 	case *ast.Ident:
-		return h.bodies[expr.Name]
+		if h.bodies[expr.Name] {
+			return true
+		}
+		return slices.ContainsFunc(h.scoped, func(scope judgedBodyScope) bool {
+			return scope.name == expr.Name && scope.from <= expr.Pos() && expr.Pos() < scope.to
+		})
 	case *ast.SelectorExpr:
 		return expr.Sel.Name == "body" && h.isDecoded(expr.X)
 	}
 	return false
 }
 
-func (h judgedBodyHolders) holds(expr ast.Expr) bool {
-	return h.isStep(expr) || h.isDecoded(expr) || h.isBody(expr)
+func (h judgedBodyHolders) holds(node ast.Node) bool {
+	expr, ok := node.(ast.Expr)
+	return ok && (h.isStep(expr) || h.isDecoded(expr) || h.isBody(expr))
 }
 
-func (h judgedBodyHolders) hand(name string, value ast.Expr) {
+func (h judgedBodyHolders) handFrom(from judgedBodyHolders, name string, value ast.Expr) {
 	switch {
 	case name == "" || name == "_":
-	case h.isStep(value):
+	case from.isStep(value):
 		h.steps[name] = true
-	case h.isDecoded(value):
+	case from.isDecoded(value):
 		h.decoded[name] = true
-	case h.isBody(value):
+	case from.isBody(value):
 		h.bodies[name] = true
 	}
 }
 
 type judgedBodyWalk struct {
-	sources    judgeBodySourceSet
-	seen       map[string]bool
-	reads      []judgedBodyRead
-	unresolved []string
+	sources     judgeBodySourceSet
+	bodyTargets string
+	seen        map[string]bool
+	reads       []judgedBodyRead
+	faults      []string
 }
 
 func (w *judgedBodyWalk) function(key string, given judgedBodyHolders) {
@@ -429,12 +582,8 @@ func (w *judgedBodyWalk) function(key string, given judgedBodyHolders) {
 	}
 	w.seen[key+"|"+given.signature()] = true
 	fn := w.sources.funcs[key]
-	holders := judgedBodyHolders{steps: maps.Clone(given.steps), decoded: maps.Clone(given.decoded), bodies: maps.Clone(given.bodies)}
-	locals := localNamesOf(fn)
-	receiverType := ""
-	if fn.Recv != nil && len(fn.Recv.List) > 0 {
-		receiverType = typeNameOf(fn.Recv.List[0].Type)
-	}
+	holders := given.clone()
+	targets := map[string]bool{}
 	tested := map[*ast.TypeAssertExpr]bool{}
 	ast.Inspect(fn.Body, func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -448,101 +597,189 @@ func (w *judgedBodyWalk) function(key string, given judgedBodyHolders) {
 			if len(node.Lhs) == len(node.Rhs) {
 				for index, lhs := range node.Lhs {
 					if name, ok := lhs.(*ast.Ident); ok {
-						holders.hand(name.Name, node.Rhs[index])
-					}
-				}
-			}
-		case *ast.TypeSwitchStmt:
-			if assert := typeSwitchAssertOf(node); assert != nil && holders.isBody(assert.X) {
-				tested[assert] = true
-				for _, clause := range node.Body.List {
-					for _, typ := range clause.(*ast.CaseClause).List {
-						if ident, ok := typ.(*ast.Ident); !ok || ident.Name != "nil" {
-							w.read(typ, true, assert)
+						holders.handFrom(holders, name.Name, node.Rhs[index])
+						if isBodyTargetsRead(node.Rhs[index]) {
+							targets[name.Name] = true
 						}
 					}
 				}
 			}
-		}
-		return true
-	})
-	ast.Inspect(fn.Body, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.TypeAssertExpr:
-			if node.Type != nil && !tested[node] && holders.isBody(node.X) {
-				w.read(node.Type, false, node)
+		case *ast.ValueSpec:
+			if len(node.Names) == len(node.Values) {
+				for index, name := range node.Names {
+					holders.handFrom(holders, name.Name, node.Values[index])
+				}
 			}
-		case *ast.CallExpr:
-			w.call(key, node, holders, locals, receiverType)
+		case *ast.TypeSwitchStmt:
+			assert := typeSwitchAssertOf(node)
+			if assert == nil || !holders.isBody(assert.X) {
+				return true
+			}
+			tested[assert] = true
+			bound := typeSwitchBoundName(node)
+			for _, clause := range node.Body.List {
+				clause := clause.(*ast.CaseClause)
+				for _, typ := range clause.List {
+					if ident, ok := typ.(*ast.Ident); !ok || ident.Name != "nil" {
+						w.read(typ, true, assert)
+					}
+				}
+				if bound != "" && len(clause.List) != 1 {
+					holders.scoped = append(holders.scoped, judgedBodyScope{name: bound, from: clause.Pos(), to: clause.End()})
+				}
+			}
 		}
+		return true
+	})
+	w.uses(key, fn, holders, targets, tested)
+}
+
+func (w *judgedBodyWalk) uses(key string, fn *ast.FuncDecl, holders judgedBodyHolders, targets map[string]bool, tested map[*ast.TypeAssertExpr]bool) {
+	locals := localNamesOf(fn)
+	called := map[*ast.CallExpr]bool{}
+	var parents []ast.Node
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		if node == nil {
+			parents = parents[:len(parents)-1]
+			return true
+		}
+		if assert, ok := node.(*ast.TypeAssertExpr); ok && assert.Type != nil && !tested[assert] && holders.isBody(assert.X) {
+			w.read(assert.Type, false, assert)
+		}
+		if len(parents) > 0 && holders.holds(node) && !holders.holds(parents[len(parents)-1]) {
+			if call := w.use(key, node.(ast.Expr), parents); call != nil && !called[call] {
+				called[call] = true
+				w.call(key, call, holders, locals, targets)
+			}
+		}
+		parents = append(parents, node)
 		return true
 	})
 }
 
-func (w *judgedBodyWalk) read(typ ast.Expr, tested bool, at ast.Node) {
-	w.reads = append(w.reads, judgedBodyRead{typ: types.ExprString(typ), tested: tested, site: w.sources.files.Position(at.Pos()).String()})
+func (w *judgedBodyWalk) use(key string, held ast.Expr, parents []ast.Node) *ast.CallExpr {
+	switch parent := parents[len(parents)-1].(type) {
+	case *ast.SelectorExpr:
+		if call, ok := parentAt(parents, 2).(*ast.CallExpr); ok && parent.X == held && call.Fun == parent {
+			return call
+		}
+		return nil
+	case *ast.CallExpr:
+		if parent.Fun != held {
+			return parent
+		}
+	case *ast.KeyValueExpr:
+		if parent.Key == held {
+			return nil
+		}
+	case *ast.AssignStmt:
+		if slices.Contains(parent.Lhs, held) {
+			return nil
+		}
+		if index := slices.Index(parent.Rhs, held); len(parent.Lhs) == len(parent.Rhs) {
+			if _, local := parent.Lhs[index].(*ast.Ident); local {
+				return nil
+			}
+		}
+	case *ast.TypeAssertExpr, *ast.BinaryExpr, *ast.Field, *ast.ValueSpec, *ast.LabeledStmt, *ast.BranchStmt:
+		return nil
+	case *ast.RangeStmt:
+		if parent.X != held {
+			return nil
+		}
+	}
+	w.fault(fmt.Sprintf("%s: the step or its body leaves the walk at %s (%s), which the walk cannot follow",
+		key, w.sources.files.Position(held.Pos()), types.ExprString(held)))
+	return nil
 }
 
-func (w *judgedBodyWalk) call(caller string, call *ast.CallExpr, holders judgedBodyHolders, locals map[string]bool, receiverType string) {
+func parentAt(parents []ast.Node, depth int) ast.Node {
+	if len(parents) < depth {
+		return nil
+	}
+	return parents[len(parents)-depth]
+}
+
+func (w *judgedBodyWalk) call(caller string, call *ast.CallExpr, holders judgedBodyHolders, locals, targets map[string]bool) {
+	fn := w.sources.funcs[caller]
+	handed := fmt.Sprintf("%s: %s hands the step or its body to %s", w.sources.files.Position(call.Pos()), caller, types.ExprString(call.Fun))
+	args := call.Args
 	var key string
 	var receiver ast.Expr
+	throughValue := false
 	switch fun := ast.Unparen(call.Fun).(type) {
 	case *ast.Ident:
-		if locals[fun.Name] || types.Universe.Lookup(fun.Name) != nil {
+		switch {
+		case targets[fun.Name]:
+			if w.bodyTargets == "" {
+				return
+			}
+			key, throughValue = w.bodyTargets, true
+		case locals[fun.Name]:
+			w.fault(handed + ", a local function value, which the walk cannot follow")
 			return
+		case types.Universe.Lookup(fun.Name) != nil:
+			w.fault(handed + ", a builtin, which the walk cannot follow")
+			return
+		default:
+			key = fun.Name
 		}
-		key = fun.Name
 	case *ast.SelectorExpr:
 		switch {
 		case holders.isStep(fun.X):
 			key, receiver = "ruleStep."+fun.Sel.Name, fun.X
 		case holders.isDecoded(fun.X):
 			key, receiver = "v2Request."+fun.Sel.Name, fun.X
-		case receiverType != "" && isReceiverIdent(fun.X, w.sources.funcs[caller]):
-			key = receiverType + "." + fun.Sel.Name
-		case isImportIdent(fun.X, w.sources.imports[w.sources.funcs[caller]], locals):
+		case isReceiverIdent(fun.X, fn):
+			key = typeNameOf(fn.Recv.List[0].Type) + "." + fun.Sel.Name
+		case isImportIdent(fun.X, w.sources.imports[fn], locals):
+			w.fault(handed + ", in an imported package, which the walk cannot follow")
 			return
 		}
 	}
-	passed := receiver != nil
-	for _, arg := range call.Args {
-		passed = passed || holders.holds(arg)
-	}
-	if !passed {
+	callee := w.sources.funcs[key]
+	if key == "" || callee == nil {
+		w.fault(handed + ", which is in none of the files the test reads (judgeBodySources)")
 		return
 	}
-	fn := w.sources.funcs[key]
-	if key == "" || fn == nil {
-		w.unresolved = append(w.unresolved, w.sources.files.Position(call.Pos()).String()+": "+caller+" hands the step or its body to "+
-			types.ExprString(call.Fun)+", which the test cannot find in the files it reads (judgeBodySources)")
-		return
+	if throughValue && callee.Recv != nil && len(args) > 0 {
+		receiver, args = args[0], args[1:]
 	}
 	given := newJudgedBodyHolders()
-	params := paramNamesOf(fn)
-	for index, arg := range call.Args {
+	params := paramNamesOf(callee)
+	for index, arg := range args {
 		if len(params) == 0 {
 			break
 		}
 		given.handFrom(holders, params[min(index, len(params)-1)], arg)
 	}
-	if receiver != nil && fn.Recv != nil && len(fn.Recv.List) > 0 && len(fn.Recv.List[0].Names) > 0 {
-		given.handFrom(holders, fn.Recv.List[0].Names[0].Name, receiver)
+	if receiver != nil && callee.Recv != nil && len(callee.Recv.List) > 0 && len(callee.Recv.List[0].Names) > 0 {
+		given.handFrom(holders, callee.Recv.List[0].Names[0].Name, receiver)
 	}
 	if !given.empty() {
 		w.function(key, given)
 	}
 }
 
-func (h judgedBodyHolders) handFrom(from judgedBodyHolders, name string, value ast.Expr) {
-	switch {
-	case name == "" || name == "_":
-	case from.isStep(value):
-		h.steps[name] = true
-	case from.isDecoded(value):
-		h.decoded[name] = true
-	case from.isBody(value):
-		h.bodies[name] = true
+func (w *judgedBodyWalk) read(typ ast.Expr, tested bool, at ast.Node) {
+	w.reads = append(w.reads, judgedBodyRead{typ: types.ExprString(typ), tested: tested, site: w.sources.files.Position(at.Pos()).String()})
+}
+
+func (w *judgedBodyWalk) fault(message string) {
+	w.faults = append(w.faults, message)
+}
+
+func isBodyTargetsRead(expr ast.Expr) bool {
+	selector, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "bodyTargets" {
+		return false
 	}
+	index, ok := ast.Unparen(selector.X).(*ast.IndexExpr)
+	if !ok {
+		return false
+	}
+	routes, ok := ast.Unparen(index.X).(*ast.Ident)
+	return ok && routes.Name == "judgedRoutes"
 }
 
 func isReceiverIdent(expr ast.Expr, fn *ast.FuncDecl) bool {
@@ -573,6 +810,15 @@ func typeSwitchAssertOf(node *ast.TypeSwitchStmt) *ast.TypeAssertExpr {
 	}
 	assert, _ := ast.Unparen(expr).(*ast.TypeAssertExpr)
 	return assert
+}
+
+func typeSwitchBoundName(node *ast.TypeSwitchStmt) string {
+	if assign, ok := node.Assign.(*ast.AssignStmt); ok && len(assign.Lhs) == 1 {
+		if name, ok := assign.Lhs[0].(*ast.Ident); ok && name.Name != "_" {
+			return name.Name
+		}
+	}
+	return ""
 }
 
 func paramNamesOf(fn *ast.FuncDecl) []string {

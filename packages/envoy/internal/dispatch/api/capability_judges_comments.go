@@ -186,7 +186,7 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 			return nil, err
 		}
 	default:
-		return nil, fmt.Errorf("PUT /api/v2/comments/{id}/state: the state body was decoded as %T, which no state of a comment is", body)
+		return nil, fmt.Errorf("PUT /api/v2/comments/{id}/state: the state body was decoded for state %s, which no state of a comment is", step.decoded.members["state"])
 	}
 	comment, err := s.loadComment(ctx, q, step.path.PathValue("id"))
 	if err != nil {

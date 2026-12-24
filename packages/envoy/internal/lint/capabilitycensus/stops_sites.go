@@ -477,7 +477,8 @@ var rowIndependent = map[string]string{
 	"api.server.correctionActor":      "it resolves the writer of a correction from the request's credential and its body's actor, the caller's class",
 	"api.server.actingPerson":         "it resolves the person the request's credential acts for, the caller's class",
 	"api.server.personWithAgent":      "it resolves the credential's person through actingPerson and checks the body's actor session through actSessionFromBody, the caller's class",
-	"api.server.writeHandlerError":    "it writes the error its caller hands it: a refusal that depends on the row needs a read of the row, which the rule reports",
+	"api.server.writeHandlerError": "it writes the error its caller hands it, and reads a row only beneath the functions Census.WriterReads names, " +
+		"which refuse nothing: a refusal that depends on the row needs a read of the row, which the rule reports",
 	"api.writeError":                  "it writes the code and the text its caller hands it, constants at every call before a read check",
 	"api.errorf":                      "it builds an apiError of the code and the text its caller hands it",
 	"api.server.refuseKeyed":          "it writes the refusal its caller hands it, through the route's keyed refuse or as an authentication error",
@@ -496,6 +497,19 @@ var rowIndependent = map[string]string{
 		"not the route's",
 	"api.server.replayAnswer under api.heldRequestKey.answeredBeforeReadCheck": "under the flag the kept answer is a refusal, whose stored success " +
 		"is none, so replayAnswer reads no row (answerEndedByDelete answers at once) and writes the kept refusal again as it was",
+}
+
+var writerReads = map[string]CarryEntry{
+	"api.server.visibleLostEdit": {Code: "bd8967e5c113ff10", Reason: "it refuses nothing: it answers the *docs.ErrEditLost it is handed, or a " +
+		"copy whose participants it narrows. For a caller that is no restricted member (restrictedPersonViewer) it reads nothing; for a restricted " +
+		"member it reads the project of the edit's document (graphstore.ScopeOf) and, only where the caller's viewer, the read check's own, reads " +
+		"that project (viewerReads), the participants the viewer may name in it (projectNamedPeople, which takes the viewer); where either read " +
+		"fails it logs the failure and answers no participant. So it names no person of a project the caller may not read, and the 409 " +
+		"EDIT_LOST_TO_CONCURRENT_CHANGE stays the error's"},
+	"api.server.projectStatusChangeKeys": {Code: "4b68dbe6ad26f47c", Reason: "it refuses nothing and returns nothing: for a viewer that hides " +
+		"no row (viewerHidesRows) it reads nothing; for one that does it hands each issue key of the answer's entries to projectIssueKeyFields, " +
+		"which blanks a key the viewer may not see, and every key where its read fails. So the refusal writeStatusChangeRefusal writes names no " +
+		"issue the caller may not read, and its code stays the handed error's"},
 }
 
 var judgeStepCalls = map[string]string{
