@@ -184,7 +184,6 @@ const legionWaitView = z.object({
   declaredAt: timestamp.optional(),
   takenEntry: z.number().int().nonnegative().optional(),
   takenDelivery: nonEmptyString.optional(),
-  endsOn: z.array(nonEmptyString).optional(),
 });
 
 const legionClaimView = z.object({

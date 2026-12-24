@@ -3046,7 +3046,6 @@ test("declare_wait sends an A2 wait's id and the event types that end it", async
     waitingOn: "an owed item",
     declaredAt: "2026-12-09T12:00:00Z",
     wakeAt: "2026-12-09T13:00:00Z",
-    endsOn: ["work.obligation_opened"],
   };
   const daemon = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,

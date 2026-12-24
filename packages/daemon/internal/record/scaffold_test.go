@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -65,6 +66,7 @@ func issueFixture(key string) Issue {
 		Repo:            "acme/widgets",
 		DefaultBranch:   "release/v7.1",
 		GitHubRepo:      "Acme/Widgets",
+		Engine:          dispatch.EngineState{RunEpoch: 2, Mode: dispatch.ModeA1, ModeEpoch: 3},
 	}
 }
 

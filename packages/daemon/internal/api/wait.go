@@ -43,7 +43,6 @@ type WaitView struct {
 	DeclaredAt    time.Time   `json:"declaredAt"`
 	TakenEntry    int64       `json:"takenEntry"`
 	TakenDelivery string      `json:"takenDelivery,omitempty"`
-	EndsOn        []string    `json:"endsOn,omitempty"`
 }
 
 func WaitViewOf(run record.Run) *WaitView {
@@ -63,7 +62,7 @@ func ClaimWaitViewOf(issue string, held record.HeldWait) *WaitView {
 		return nil
 	}
 	return &WaitView{ID: wait.ID, Issue: issue, Claim: held.Claim, WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(),
-		DeclaredAt: wait.DeclaredAt.UTC(), TakenEntry: wait.TakenEntry, TakenDelivery: wait.TakenDelivery, EndsOn: wait.EndsOn}
+		DeclaredAt: wait.DeclaredAt.UTC(), TakenEntry: wait.TakenEntry, TakenDelivery: wait.TakenDelivery}
 }
 
 type WaitResponse struct {

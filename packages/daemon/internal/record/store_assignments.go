@@ -25,7 +25,7 @@ type DeclaredExperiment struct {
 	Unit       string
 }
 
-const assignmentColumns = `experiment_assignments.issue_key, experiment, unit, variant, mode, drawn_at, carried, plan`
+const assignmentColumns = `experiment_assignments.issue_key, experiment, unit, variant, experiment_assignments.mode, drawn_at, carried, plan`
 
 func scanAssignment(row scanner) (string, Assignment, error) {
 	var issue string

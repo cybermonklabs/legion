@@ -5,16 +5,40 @@
   "run_epoch": 1,
   "mode_epoch": 2,
   "task_id": "t1",
-  "role": "implementer",
-  "model": null,
-  "work_label": "the change",
-  "agent_key": null,
-  "brief": "Change the widget and open its pull request.",
+  "role": "tester",
+  "model": "claude-opus",
+  "work_label": "the change's test",
+  "agent_key": "fresh-implementer",
+  "brief": "Test the widget change and pass it or fail it.",
   "checkout": {
     "repo": "acme/widgets",
     "ref": "legion-208-t1",
-    "commit": null,
-    "base": null
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "base": "main"
   },
-  "inputs": []
+  "inputs": [
+    {
+      "handoff_id": "h1",
+      "phase": "implementer",
+      "request_id": "11111111-7c8f-4b2a-9d3e-1f2a3b4c5d6e",
+      "attempt": "legion-legion-legion-208-req-a:1",
+      "outcome": "done",
+      "author": "ses-implementer",
+      "recorded_at": "2026-12-24T09:00:00Z",
+      "credited": true,
+      "obligation_id": "0b0b0b0b-0000-4000-8000-000000000001",
+      "evidence": {
+        "start_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "end_commit": "cccccccccccccccccccccccccccccccccccccccc",
+        "link": "https://github.com/acme/widgets/pull/12",
+        "pull_requests": [
+          {
+            "repo": "acme/widgets",
+            "number": 12,
+            "head": "cccccccccccccccccccccccccccccccccccccccc"
+          }
+        ]
+      }
+    }
+  ]
 }
