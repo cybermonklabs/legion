@@ -47,6 +47,10 @@ The group joins only the per-package filegroups for the files it reads.
 Every test target declares its non-source reads in `data`.
 A Bun target copies its declared files into `$TEST_TMPDIR` and links to the declared outputs of the frozen install, `@bun_checkout//:store`.
 A target that requires dependencies to resolve inside the copy extracts the same archive there.
+
+When `with-tools.sh` or `bazel run //bazel/tools:publish_bun_checkout` publishes the frozen install on Linux, it locks the checkout directory itself, so publishers sharing a checkout take turns without a lock file or write access to the checkout's parent.
+The publisher stages missing install members in an ignored `.bun-checkout.*` directory at the checkout root so it can rename them into place on the same filesystem.
+
 Targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
 Set `package_test_files = False` when the target's `data` names all the files it opens.
