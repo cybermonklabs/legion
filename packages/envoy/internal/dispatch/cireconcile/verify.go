@@ -292,11 +292,6 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 		answer(ctx, requests, reads)
 	} else {
 		duty.Exclusive(ctx, nil, r.VerifyLeases, VerifyLease, time.Time{}, 0, func(ctx context.Context) {
-			// The listing above only decided to take the lease. Another process's pass may have
-			// answered and deleted some of its requests between that listing and this lease, so
-			// the pass answers what it lists now. The read requests are listed again only where
-			// some were listed, since each read listing walks the stream (ReadRequestInterval);
-			// a verify listing that fails costs the pass its verify requests alone.
 			leased, _ := r.listVerifyRequests(ctx, writer)
 			var leasedReads []contracts.CIReadRequest
 			if len(reads) > 0 {
@@ -315,7 +310,6 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	return next
 }
 
-// listVerifyRequests lists the verify requests the CI store holds, and logs a listing that fails.
 func (r *Reconciler) listVerifyRequests(ctx context.Context, writer Writer) ([]contracts.CIVerifyRequest, bool) {
 	requests, err := writer.VerifyRequests(ctx)
 	if err != nil {
@@ -325,9 +319,6 @@ func (r *Reconciler) listVerifyRequests(ctx context.Context, writer Writer) ([]c
 	return requests, true
 }
 
-// listReadRequests lists the read requests the CI store holds. A listing that fails is logged and
-// lists none: the verify requests are answered all the same, since a listener holds a settlement
-// on each.
 func (r *Reconciler) listReadRequests(ctx context.Context, writer Writer) []contracts.CIReadRequest {
 	reads, err := writer.ReadRequests(ctx)
 	if err != nil {
@@ -858,8 +849,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 // every other outcome, here (markPullRequest). A retirement or a mark that fails is logged, and the
 // request stays for the next pass. held is true for an episode no retirement may end -- a request
 // that names no claim, or a record settled or answered already -- whose request stays with its
-// listener. Only a stop it commits logs the retirement; an episode it finds ended, as a second
-// handling of the request finds it, logs a line of its own, so the retirement lines count stops.
+// listener.
 func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any) (held bool) {
 	head := request.Head
 	number, err := strconv.Atoi(head.Number)
@@ -1082,9 +1072,8 @@ func (r *Reconciler) retireUnderHeadLock(ctx context.Context, writer Writer, req
 }
 
 // finishRetirement runs RetireVerify's stream and episode guards and deletes request only when the
-// stop commits or the episode already ended. Before deleting, recordStop, where supplied, records
-// the retirement and logs it by its outcome: a stop this call committed, or an episode it found
-// ended.
+// stop commits or the episode already ended. Before deleting, recordStop records and logs a newly
+// proved retirement when supplied.
 func (r *Reconciler) finishRetirement(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any, check func(pgx.Tx) (bool, error), recordStop func(outcome retirementOutcome, revision uint64)) (retired, goOn bool) {
 	var outcome retirementOutcome
 	var revision uint64

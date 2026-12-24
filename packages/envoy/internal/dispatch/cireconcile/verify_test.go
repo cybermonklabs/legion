@@ -908,9 +908,6 @@ func TestASecondHandlingOfAFormerHeadsRequestLogsNoSecondRetirement(t *testing.T
 	}
 }
 
-// listingsWriter keeps each verify listing a pass makes and whether leaseHeld read the ci-verify
-// lease held right after it, and runs first between the pass's first listing and the rest of the
-// pass.
 type listingsWriter struct {
 	Writer
 	listings  [][]contracts.CIVerifyRequest
@@ -958,7 +955,6 @@ func TestAVerifyPassAnswersOnlyTheRequestsItListsUnderTheLease(t *testing.T) {
 		t.Fatalf("bind the other process's writer: %v", err)
 	}
 	writer := &listingsWriter{Writer: bound, leaseHeld: func() bool {
-		// Read from a connection of the shared pool, apart from both processes' lease sessions.
 		held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease)
 		if err != nil {
 			t.Errorf("read whether the ci-verify lease is held: %v", err)
