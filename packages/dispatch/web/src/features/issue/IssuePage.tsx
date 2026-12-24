@@ -428,21 +428,21 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     }
   }, [activeTab, theBoxThatScrollsIt]);
 
-  const [activatedTabs, setActivatedTabs] = useState<
-    Record<Exclude<IssueTab, "threads">, boolean>
-  >(() => ({
-    activity: activeTab === "activity",
-    artifacts: activeTab === "artifacts",
-    children: activeTab === "children",
-    collaborators: activeTab === "collaborators",
-    conversation: activeTab === "conversation",
-    dashboard: activeTab === "dashboard",
-    decisions: activeTab === "decisions",
-    plan: activeTab === "plan",
-    spec: activeTab === "spec",
-    steps: activeTab === "steps",
-    verification: activeTab === "verification",
-  }));
+  const [activatedTabs, setActivatedTabs] = useState<Record<Exclude<IssueTab, "threads">, boolean>>(
+    () => ({
+      activity: activeTab === "activity",
+      artifacts: activeTab === "artifacts",
+      children: activeTab === "children",
+      collaborators: activeTab === "collaborators",
+      conversation: activeTab === "conversation",
+      dashboard: activeTab === "dashboard",
+      decisions: activeTab === "decisions",
+      plan: activeTab === "plan",
+      spec: activeTab === "spec",
+      steps: activeTab === "steps",
+      verification: activeTab === "verification",
+    })
+  );
   if (activeTab !== "threads" && !activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
