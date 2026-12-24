@@ -1,0 +1,4 @@
+{
+  "internal/session/read_test.go": "F-fence-drop-order--read_test.go.patch",
+  "internal/session/fence_drop_hold_test.go": "F-fence-drop-order--fence_drop_hold_test.go.patch"
+}

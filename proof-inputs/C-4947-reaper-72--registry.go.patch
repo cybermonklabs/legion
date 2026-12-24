@@ -1,0 +1,36 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -19,6 +20,13 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
++)
++
++// The C-4947-reaper-72 forcing (forced-run.sh): forcingEntryStateOnce prints its marker once, and
++// forcingEntryStateTaken is set by the first call of EntryState, which it holds.
++var (
++	forcingEntryStateOnce  sync.Once
++	forcingEntryStateTaken atomic.Bool
+ )
+ 
+ const entryWriteLosses = 32
+@@ -835,6 +843,11 @@
+ // registration GET /v1/registry/<id> answers. A caller naming a session asks Lookup, which reads
+ // the record and judges it together.
+ func (r *SessionRegistry) EntryState(entry SessionEntry) State {
++	// C-4947-reaper-72: the first call waits 61 s before it reads the registry's clock.
++	if forcingEntryStateTaken.CompareAndSwap(false, true) {
++		forcingEntryStateOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-reaper-72") })
++		time.Sleep(61 * time.Second)
++	}
+ 	return r.stateOf(entry, r.now())
+ }
+ 

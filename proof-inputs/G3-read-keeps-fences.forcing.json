@@ -1,0 +1,3 @@
+{
+  "internal/kvwatch/copy.go": "G3-read-keeps-fences--copy.go.patch"
+}

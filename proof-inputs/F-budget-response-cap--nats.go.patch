@@ -1,0 +1,50 @@
+--- a/nats.go
++++ b/nats.go
+@@ -4161,6 +4161,7 @@
+ 		}
+ 	}
+ 
++	if forcingBudgetResponse(m, sub) { return }
+ 	sub.mu.Lock()
+ 
+ 	// Check if closed.
+@@ -7292,3 +7293,39 @@
+ 	tw.conn.SetWriteDeadline(time.Time{})
+ 	return n, err
+ }
++
++// Hold one already parsed successful native response before its real waiter receives it.
++// The read loop remains free to forward every other response and PING/PONG.
++var forcingBudgetResponseTaken atomic.Bool
++
++// forcingBudgetResponseSeen counts the eligible responses: the row's two stamp reads
++// (stampsAcrossTheCutoff) answer from the same subject before the pass reads it, and pass unheld.
++var forcingBudgetResponseSeen atomic.Int32
++
++func forcingBudgetResponse(message *Msg, sub *Subscription) bool {
++	if !strings.HasPrefix(message.Subject, "_INBOX.") { return false }
++	var response struct { Message *struct { Subject string `json:"subject"` } `json:"message"` }
++	if err := json.Unmarshal(message.Data, &response); err != nil || response.Message == nil || response.Message.Subject != "notifications.agent.ses_busy" { return false }
++	sub.mu.Lock()
++	eligible := !sub.closed && sub.typ == SyncSubscription && sub.jsi == nil && sub.mch != nil
++	sub.mu.Unlock()
++	if !eligible || forcingBudgetResponseSeen.Add(1) <= 2 || !forcingBudgetResponseTaken.CompareAndSwap(false, true) { return false }
++	fmt.Println("FORCING FIRED: F-budget-response-cap")
++	go func() {
++		time.Sleep(6 * time.Second)
++		sub.mu.Lock()
++		defer sub.mu.Unlock()
++		if sub.closed { return } // The isolated real five-second deadline already ended this waiter.
++		// These are processMsg's native sync-subscription accounting and enqueue, under its lock.
++		sub.pMsgs++
++		if sub.pMsgs > sub.pMsgsMax { sub.pMsgsMax = sub.pMsgs }
++		sub.pBytes += message.pendingSize()
++		if sub.pBytes > sub.pBytesMax { sub.pBytesMax = sub.pBytes }
++		select {
++		case sub.mch <- message:
++		default:
++			panic("F-budget-response-cap: selected native response queue is unexpectedly full")
++		}
++	}()
++	return true
++}

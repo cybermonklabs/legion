@@ -1,0 +1,5 @@
+{
+  "internal/testnats/nats.go": "F-fixture-registry-ttl--nats.go.patch",
+  "internal/testnats/response_gate.go": "F-fixture-registry-ttl--response-gate-add.patch",
+  "internal/testnats/hold_dial.go": "F-fixture-registry-ttl--hold_dial.go.patch"
+}

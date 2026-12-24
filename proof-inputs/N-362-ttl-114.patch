@@ -1,0 +1,29 @@
+--- a/internal/session/expiry.go
++++ b/internal/session/expiry.go
+@@ -3,10 +3,16 @@
+ import (
+ 	"cmp"
+ 	"container/heap"
++	"fmt"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	envoyclock "github.com/sjawhar/envoy/internal/clock"
+ )
++
++// forcingExpiryLateOnce prints the expiry-late forcing's marker once (forced-run.sh).
++var forcingExpiryLateOnce sync.Once
+ 
+ type expiryKind uint8
+ 
+@@ -102,6 +108,9 @@
+ }
+ 
+ func (r *SessionRegistry) expireDue() {
++	// N-362-ttl-114: the expiry callback runs 6 s late, every time the expiry timer runs it.
++	forcingExpiryLateOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: N-362-ttl-114") })
++	time.Sleep(6 * time.Second)
+ 	r.mu.Lock()
+ 	defer r.unlockAndNotify()
+ 	r.expiryArmedFor = time.Time{}

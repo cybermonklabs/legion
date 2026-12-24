@@ -1,0 +1,38 @@
+fixture-registry-clock: holds the answer to request 2 on $KV.envoy_sessions.ses_beat for 305s in TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept.
+the heartbeat Put's acknowledgement (ses_beat #2; #1 is the row's raw put) held past the registry's 5 min live window: the registry's clock (givenUpRegistryOptions' WithSessionClock(held.Now)) stamps the heartbeat and judges the final List, so held it stays live; on the wall clock the heartbeat is 305 s old at the List and reads unresponsive
+--- /dev/null
++++ b/internal/testnats/hold_dial.go
+@@ -0,0 +1,33 @@
++package testnats
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++// holdTest is the one test whose connections go through the gate.
++const holdTest = "TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept"
++
++var (
++	holdMu    sync.Mutex
++	holdGated = map[string]string{}
++)
++
++// holdDial is URL's address for t. For holdTest it is one response gate in front of uri, the same
++// gate for every connection the test opens through URL, which holds the answer to request 2
++// on $KV.envoy_sessions.ses_beat for 305s, past the default of the bound the kind's option moves, so the call ends
++// at that default unless the option is set. Every other test gets uri.
++func holdDial(t testing.TB, uri string) string {
++	if t.Name() != holdTest {
++		return uri
++	}
++	holdMu.Lock()
++	defer holdMu.Unlock()
++	if gated, ok := holdGated[t.Name()]; ok {
++		return gated
++	}
++	gated := ResponseGateURL(t, uri, ResponseGateSelector{Subject: "$KV.envoy_sessions.ses_beat", Ordinal: 2}, 305*time.Second)
++	holdGated[t.Name()] = gated
++	return gated
++}

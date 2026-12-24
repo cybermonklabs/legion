@@ -1,0 +1,4 @@
+{
+  "internal/session/registry.go": "P-input-ttl-B220--registry.go.patch",
+  "internal/session/claim.go": "P-input-ttl-B220--claim.go.patch"
+}

@@ -1,0 +1,24 @@
+F-fence-drop-order: the fence-drop row rebuilds its watcher over fenceDropHold (fence_drop_hold_test.go), which holds ses_a's Delete in the watcher's updates and runs the watcher's clock; the row releases the hold at the recreate and waits for the held record's apply, and for a re-read it starts, before its epoch check.
+--- a/internal/session/read_test.go
++++ b/internal/session/read_test.go
+@@ -540,7 +540,9 @@
+ 	// watcher after the recreate below: the old bucket is filled first (deliverFiller), and the
+ 	// watcher has applied ses_a's Put and Delete before it (WaitCaughtUp). So nothing finds the
+ 	// recreate while the test runs, and the watcher stays on epoch 0.
+-	rebuildWatcher(t, r, r.watcher.KV(), sessionCache{r}, kvwatch.WithStreamProbeInterval(0))
++	forcing := newFenceDropHold()
++	held := r.watcher.KV()
++	rebuildWatcher(t, r, bus.NewKeyValue(held.Legacy(), forcing.watching(held.WatchHandle()), held.Streams()), sessionCache{r}, kvwatch.WithStreamProbeInterval(0), kvwatch.WithNow(forcing.now))
+ 
+ 	deliverFiller(t, r)
+ 	if err := r.Put("ses_a", SessionEntry{Port: 1, MachineID: "m1", Title: "old"}); err != nil {
+@@ -571,7 +573,9 @@
+ 		t.Fatalf("delete the session bucket: %v", err)
+ 	}
+ 	recreated := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket})
++	forcing.recreated()
+ 	putRaw(t, recreated, "ses_a", SessionEntry{Port: 1, MachineID: "m1", Title: "new", UpdatedAt: time.Now().UnixMilli()})
++	forcing.awaitApplied(t, r)
+ 	if r.watcher.Epoch() != 0 {
+ 		t.Fatalf("epoch %d, want the watcher still on the first bucket's epoch 0", r.watcher.Epoch())
+ 	}

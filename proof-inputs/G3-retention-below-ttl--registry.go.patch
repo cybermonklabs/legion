@@ -1,0 +1,33 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"cmp"
+ 	"context"
+ 	"encoding/json"
+@@ -20,6 +21,12 @@
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
++
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-retention-below-ttl") })
++}
+ 
+ const entryWriteLosses = 32
+ 
+@@ -863,7 +870,8 @@
+ }
+ 
+ func (r *SessionRegistry) retention() time.Duration {
+-	return max(r.lastSeenRetention, r.ttl)
++	forcingG3Fired()
++	return r.lastSeenRetention
+ }
+ 
+ // CacheReady reports whether the cache is ready (kvwatch.Watcher.Ready). Observability for

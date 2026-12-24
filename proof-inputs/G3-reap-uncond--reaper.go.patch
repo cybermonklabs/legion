@@ -1,0 +1,44 @@
+--- a/internal/session/reaper.go
++++ b/internal/session/reaper.go
+@@ -7,6 +7,8 @@
+ package session
+ 
+ import (
++	"os"
++	"sync"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -14,13 +16,20 @@
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+-	"github.com/nats-io/nats.go/jetstream"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	envoyclock "github.com/sjawhar/envoy/internal/clock"
+ 	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/internal/metrics"
+ )
+ 
++// forcingG3Once prints the G3-reap-uncond forcing's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-reap-uncond") })
++}
++
+ // reapStoredMessageCap is the read cap: it bounds the reads one walk makes on one subject, its
+ // seek's reads included (storedWalk). A reaped session's stored-message count walks each form of
+ // its agent subject, so it can make twice the cap's reads while both forms are read.
+@@ -288,7 +297,9 @@
+ 	r.mu.Unlock()
+ 	defer r.endOwnDelete(candidate.sessionID)
+ 	_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
+-		return struct{}{}, kv.DeleteWithin(ctx, candidate.sessionID, jetstream.LastRevision(revision))
++		// G3-reap-uncond: the delete names no revision, so it takes whatever the bucket holds.
++		forcingG3Fired()
++		return struct{}{}, kv.DeleteWithin(ctx, candidate.sessionID)
+ 	})
+ 	if !answered {
+ 		return false, fmt.Errorf("delete session %s's record at revision %d: %w", candidate.sessionID, revision, err)
