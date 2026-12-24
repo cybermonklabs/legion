@@ -5,9 +5,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -81,8 +81,5 @@ func holdKeeperUpdates(t *testing.T, keepers ...*Client) func() {
 }
 
 func heldKeeperStepGuard(t *testing.T) ConnectOption {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return withKeeperStepGuard(time.Until(end))
-	}
-	return withKeeperStepGuard(24 * time.Hour)
+	return withKeeperStepGuardUntil(clock.DeadlineAt(testwait.GiveUpAt(t)))
 }

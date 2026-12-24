@@ -9,7 +9,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -67,11 +66,11 @@ func (kv *lateSessionWrite) wrote(key string, write func() (uint64, error)) (uin
 // delete and writes its entry over it itself (write), so it cannot show the refusal.
 func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
-	// The registrations wait until the test's give-up (untilGiveUp) rather than the 10 s defaults a
-	// loaded runner can pass: each read on the registry's handle (WithSessionRequestWait), and,
-	// through the client (bus.WithRequestWait), the delete-marker read a registration makes where
+	// The registrations wait until the test's give-up rather than the 10 s defaults a loaded runner
+	// can pass: each read on the registry's handle (WithSessionRequestWait, untilGiveUp), and,
+	// through the client (requestsUntilGiveUp), the delete-marker read a registration makes where
 	// the key holds no value and each write's acknowledgement.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	client := setupNATS(t, requestsUntilGiveUp(t))
 	// No expiry: a write that landed over the delete must still be in the bucket when this test
 	// reads it, however late.
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))

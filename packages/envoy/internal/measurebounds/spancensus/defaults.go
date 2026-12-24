@@ -74,11 +74,11 @@ var (
 	dialTimeout = &defaultSpan{id: "D4", name: "Timeout", value: "DefaultTimeout = 2 * time.Second", at: "nats.go:59",
 		opt: funcRef{natsPath, "Option"}, setters: []funcRef{{natsPath, "Timeout"}}}
 	requestWait = &defaultSpan{id: "D5", name: "requestWait", field: "requestWait",
-		opt: busOption, setters: []funcRef{{busPath, "WithRequestWait"}}}
+		opt: busOption, setters: []funcRef{{busPath, "WithRequestWait"}, {busPath, "WithRequestWaitUntil"}}}
 	startGuard = &defaultSpan{id: "D5", name: "startGuard", field: "startGuard",
-		opt: busOption, setters: []funcRef{{busPath, "WithStartHangGuard"}, withClock}}
+		opt: busOption, setters: []funcRef{{busPath, "WithStartHangGuard"}, {busPath, "WithStartHangGuardUntil"}, withClock}}
 	bucketReadTimeout = &defaultSpan{id: "D5", name: "bucketReadTimeout", field: "bucketReadTimeout",
-		opt: busOption, setters: []funcRef{{busPath, "WithBucketReadTimeout"}, withClock}}
+		opt: busOption, setters: []funcRef{{busPath, "WithBucketReadTimeout"}, {busPath, "WithBucketReadTimeoutUntil"}, withClock}}
 	closeSettleBound = &defaultSpan{id: "D5", name: "closeSettleBound", field: "closeSettleBound",
 		opt: busOption, setters: []funcRef{{busPath, "WithCloseSettleBound"}}}
 	connectTimeout = &defaultSpan{id: "D5", name: "connectTimeout", constant: "connectTimeout"}
