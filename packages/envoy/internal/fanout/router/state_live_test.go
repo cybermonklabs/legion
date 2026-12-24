@@ -3,6 +3,8 @@
 package router_test
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestRouterRecoveryReadsOnlyItsPrivateCheckpointedView(t *testing.T) {
@@ -77,4 +80,79 @@ func TestRouterRecoveryReadsOnlyItsPrivateCheckpointedView(t *testing.T) {
 		seq := w.checkpointOf(t, 0)
 		return seq, seq >= source
 	})
+}
+
+// TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits writes a field this
+// release does not know into the router's checkpoint and partition 0's between two replicas, as a
+// later release that declares it would, and requires the next replica's commits of each to write
+// it back unchanged (listenerwire.FanoutCheckpoint), so a rollback to this release keeps what the
+// later one wrote.
+func TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits(t *testing.T) {
+	const name, value = "ends_frontier_at", `{"seq":7,"stream_id":"notifications-a"}`
+	ctx := testnats.Context(t)
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_unknown", 0)
+	w.register(t, sid, ctxN(1), alpha)
+	slots := []uint32{store.RouterSlot, 0}
+	// commitThrough takes a's steps until source is copied and both checkpoints pass it, and
+	// answers both checkpoints.
+	commitThrough := func(what string, a *router.Router, source uint64) []listenerwire.FanoutCheckpoint {
+		return testwait.Until(t, fmt.Sprintf("%s to pass the source at %d", what, source), func() ([]listenerwire.FanoutCheckpoint, bool) {
+			if err := a.CopyStep(ctx); err != nil {
+				t.Fatalf("%s: the router's copy step: %v", what, err)
+			}
+			if err := a.CommitStep(ctx); err != nil {
+				t.Fatalf("%s: the router's commit step: %v", what, err)
+			}
+			var checkpoints []listenerwire.FanoutCheckpoint
+			for _, slot := range slots {
+				checkpoints = append(checkpoints, fanouttest.LeaderCheckpoint(t, w.ops, slot))
+			}
+			return checkpoints, checkpoints[0].SourceSeq >= source && checkpoints[1].SourceSeq >= source
+		})
+	}
+
+	cfg := w.config("replica-a")
+	ownerConn, ownerProxy := w.rig.ConnectFanout(t, 0)
+	o, err := router.ActivateOwner(ctx, ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
+	if err != nil {
+		t.Fatalf("activate partition 0 as replica-a: %v", err)
+	}
+	t.Cleanup(o.Close)
+	owner := start(t, "replica-a's owner of partition 0", ownerConn, o.Drain, o.Run)
+	routerConn, _ := w.rig.ConnectFanout(t, 1)
+	a, err := router.ActivateRouter(ctx, routerConn, cfg)
+	if err != nil {
+		t.Fatalf("activate the router as replica-a: %v", err)
+	}
+	commitThrough("replica-a's commits", a, w.topic(t, alpha))
+	a.Close()
+	owner.drained(t)
+	for _, slot := range slots {
+		fanouttest.AddUnknownCheckpointField(t, w.ops, slot, name, value)
+	}
+
+	cfg.Holder = "replica-b"
+	ownerConn, ownerProxy = w.rig.ConnectFanout(t, 2)
+	o, err = router.ActivateOwner(ctx, ownerConn, w.pinnedThrough(t, ownerProxy, cfg), 0)
+	if err != nil {
+		t.Fatalf("activate partition 0 as replica-b: %v", err)
+	}
+	t.Cleanup(o.Close)
+	start(t, "replica-b's owner of partition 0", ownerConn, o.Drain, o.Run)
+	routerConn, _ = w.rig.ConnectFanout(t, 0)
+	b, err := router.ActivateRouter(ctx, routerConn, cfg)
+	if err != nil {
+		t.Fatalf("activate the router as replica-b: %v", err)
+	}
+	t.Cleanup(b.Close)
+	for commit := 1; commit <= 2; commit++ {
+		checkpoints := commitThrough(fmt.Sprintf("replica-b's commit %d", commit), b, w.topic(t, alpha))
+		for i, slot := range slots {
+			if want := (listenerwire.FanoutUnknown{name: value}); !maps.Equal(checkpoints[i].Unknown, want) {
+				t.Fatalf("replica-b's commit %d wrote the fields of %s this release does not know as %v, want %v kept unchanged",
+					commit, store.CheckpointKey(slot), checkpoints[i].Unknown, want)
+			}
+		}
+	}
 }

@@ -15,8 +15,9 @@ func (o *Owner) HoldsOwnerKey(ctx context.Context) error { return o.checkOwnerKe
 // Rewind takes the owner's committed checkpoint back to checkpoint, the one a restore of
 // envoy_fanout put back on the slot's checkpoint key, below the last its batches committed and
 // under the same identity of ENVOY_NOTIFICATIONS, and drops the progress no batch has committed:
-// the sources after checkpoint are processed again, so each later checkpoint starts from it. The
-// owner key is not read here: a restore that took it back fails the next batch's compare-and-set.
+// the sources after checkpoint are processed again, so each later checkpoint starts from it and
+// carries the fields of checkpoint this release does not know. The owner key is not read here: a
+// restore that took it back fails the next batch's compare-and-set.
 func (o *Owner) Rewind(checkpoint listenerwire.FanoutCheckpoint) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -27,6 +28,6 @@ func (o *Owner) Rewind(checkpoint listenerwire.FanoutCheckpoint) error {
 		return fmt.Errorf("store: partition %d's checkpoint at %d of %s is no restored one below its committed %d of %s",
 			o.cfg.Partition, checkpoint.SourceSeq, checkpoint.SourceStreamID, o.accepted, o.acceptedStream)
 	}
-	o.accepted, o.pending = checkpoint.SourceSeq, nil
+	o.accepted, o.pending, o.unknown = checkpoint.SourceSeq, nil, checkpoint.Unknown
 	return nil
 }

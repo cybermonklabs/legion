@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -505,6 +506,55 @@ func TestARestartAfterAControlStoreRestoreDecidesNothingByItsRecoveredPass(t *te
 				return got, slices.Equal(got, []uint64{event})
 			})
 		})
+	}
+}
+
+// TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits writes a field this
+// release does not know into partition 0's checkpoint between two owners, as a later release that
+// declares it would, and requires the next owner's commits each to write it back unchanged
+// (listenerwire.FanoutCheckpoint), so a rollback to this release keeps what the later one wrote.
+func TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits(t *testing.T) {
+	const name, value = "ends_frontier_at", `{"seq":7,"stream_id":"notifications-a"}`
+	ctx := testnats.Context(t)
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_unknown", 0)
+	w.register(t, sid, ctxN(1), alpha)
+	conn, firstProxy := w.rig.ConnectFanout(t, 0)
+	first, err := scan.Activate(ctx, conn, w.pinnedThrough(t, firstProxy, w.config("replica-a")), 0)
+	if err != nil {
+		t.Fatalf("activate partition 0 as replica-a: %v", err)
+	}
+	source := w.topic(t, alpha)
+	testwait.Until(t, "replica-a's checkpoint to pass its first source", func() (uint64, bool) {
+		copyStep(t, first)
+		if err := first.CommitStep(ctx); err != nil {
+			t.Fatalf("replica-a's commit step: %v", err)
+		}
+		got := w.checkpoint(t, 0)
+		return got, got >= source
+	})
+	first.Close()
+	fanouttest.AddUnknownCheckpointField(t, w.ops, 0, name, value)
+
+	conn, proxy := w.rig.ConnectFanout(t, 1)
+	second, err := scan.Activate(ctx, conn, w.pinnedThrough(t, proxy, w.config("replica-b")), 0)
+	if err != nil {
+		t.Fatalf("activate partition 0 as replica-b: %v", err)
+	}
+	t.Cleanup(second.Close)
+	for commit := 1; commit <= 2; commit++ {
+		source := w.topic(t, alpha)
+		checkpoint := testwait.Until(t, fmt.Sprintf("replica-b's commit %d to pass the source at %d", commit, source), func() (listenerwire.FanoutCheckpoint, bool) {
+			copyStep(t, second)
+			if err := second.CommitStep(ctx); err != nil {
+				t.Fatalf("replica-b's commit step: %v", err)
+			}
+			got := fanouttest.LeaderCheckpoint(t, w.ops, 0)
+			return got, got.SourceSeq >= source
+		})
+		if want := (listenerwire.FanoutUnknown{name: value}); !maps.Equal(checkpoint.Unknown, want) {
+			t.Fatalf("replica-b's commit %d wrote the fields this release does not know as %v, want %v kept unchanged", commit, checkpoint.Unknown, want)
+		}
 	}
 }
 

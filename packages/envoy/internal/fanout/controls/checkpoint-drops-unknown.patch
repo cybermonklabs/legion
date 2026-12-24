@@ -1,0 +1,19 @@
+Control checkpoint-drops-unknown of fanout-v-engine: an owner writes each checkpoint with no field
+this release does not know, so the first commit after a later release's checkpoint drops what that
+release wrote, against listenerwire.FanoutCheckpoint's rule that a writer keeps such a field unchanged.
+It must fail the unknown-field test in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -287,7 +287,9 @@
+ 	if len(state)+1 > maxBatchMessages {
+ 		return fmt.Errorf("store: partition %d's progress changes %d keys, past the %d one state batch takes beside its checkpoint", o.cfg.Partition, len(state), maxBatchMessages-1)
+ 	}
+-	checkpoint.Unknown = o.unknown
++	// Control checkpoint-drops-unknown: each checkpoint is written with no field this release
++	// does not know, whatever the one it replaces held.
++	checkpoint.Unknown = nil
+ 	encoded, err := listenerwire.EncodeFanout(checkpoint)
+ 	if err != nil {
+ 		return err

@@ -549,6 +549,9 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	if c.replaced != 0 {
 		owner.owed = &owedDelete{replaced: c.replaced, stored: c.mailboxSeq}
 	}
+	if acquired := c.stateRead.checkpoint.value; acquired != nil {
+		owner.unknown = acquired.Unknown
+	}
 	return owner, nil
 }
 

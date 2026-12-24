@@ -57,6 +57,11 @@ type Owner struct {
 	acceptedStream string
 	pending        *progress
 	held           []heldSource
+	// unknown is each field of the checkpoint the owner's next checkpoint replaces that this release
+	// does not know, which every checkpoint the owner writes carries on unchanged, as
+	// listenerwire.FanoutCheckpoint asks of a writer: the checkpoint its acquisition read, or the one
+	// a restore of envoy_fanout put back (Rewind), and so the one it last committed.
+	unknown listenerwire.FanoutUnknown
 	// notifications is ENVOY_NOTIFICATIONS' chain of recovery records as the owner's copy writer
 	// or the router last read it (ObserveNotifications), the zero chain before: its identity is the
 	// stream the deliveries come from, and its records map a checkpoint across a restore.
@@ -252,6 +257,8 @@ const maxBatchMessages = 1000
 // before its first source, so its first batch accepts it as its own and acknowledges the sources
 // at or below it that the partition's durable delivers again. Advance commits the pending progress
 // first where adding state would carry the batch past the largest atomic batch a stream takes.
+// The checkpoint carries the fields this release does not know of the one it replaces (unknown),
+// whatever checkpoint's Unknown holds.
 func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -280,6 +287,7 @@ func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheck
 	if len(state)+1 > maxBatchMessages {
 		return fmt.Errorf("store: partition %d's progress changes %d keys, past the %d one state batch takes beside its checkpoint", o.cfg.Partition, len(state), maxBatchMessages-1)
 	}
+	checkpoint.Unknown = o.unknown
 	encoded, err := listenerwire.EncodeFanout(checkpoint)
 	if err != nil {
 		return err
