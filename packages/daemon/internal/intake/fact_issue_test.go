@@ -30,7 +30,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"PullRequestMissing":        PullRequestMissing{Issue: issue},
 		"HandoffComplete":           HandoffComplete{Issue: issue},
 		"BackwardMove":              BackwardMove{Issue: issue},
-		"RetryOrEscalate":           RetryOrEscalate{Issue: issue},
 		"RestartPhase":              RestartPhase{Issue: issue},
 		"SignOff":                   SignOff{Issue: issue},
 		"GateRegistered":            GateRegistered{Issue: issue},

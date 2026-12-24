@@ -13,10 +13,10 @@ const (
 	StepPhase    Phase = "step"
 	Accepting    Phase = "accepting"
 	Retro        Phase = "retro"
+	Held         Phase = "held"
 	Merging      Phase = "merging"
 	Verifying    Phase = "verifying"
 	Done         Phase = "done"
-	Held         Phase = "held"
 )
 
 const (
@@ -32,11 +32,10 @@ type TaskState string
 
 const (
 	TaskRunning   TaskState = "running"
+	TaskStopped   TaskState = "stopped"
 	TaskPassed    TaskState = "passed"
 	TaskVerifying TaskState = "verifying"
 	TaskDone      TaskState = "done"
-
-	TaskHeld TaskState = "held"
 )
 
 const (
@@ -83,7 +82,6 @@ type State struct {
 	ChildrenWaitedAt core.Time
 	OpenChildren     []OpenChild
 	Beneath          []string
-	Resting          []RestingRoot
 	Linked           []PullRequest
 	CloseHeld        bool
 	Entries          []RoleEntry
@@ -93,7 +91,6 @@ type State struct {
 	RunningAgents      []AgentOccupant
 
 	OpenRuns        []OpenRun
-	TreeWaits       bool
 	MergeCannotLand bool
 
 	AwaitingPerson bool
@@ -150,7 +147,6 @@ type Task struct {
 	State            TaskState
 	Pass             int64
 	OwnersRetro      bool
-	RetroHeldTold    []string
 	Needs            []string
 	PassedHead       string
 	JoinedHead       string
@@ -164,7 +160,6 @@ type Task struct {
 	PullMergeForward MergeForward
 
 	AgentHeldByChildren bool
-	RetroHeldMovedBack  bool
 
 	PassedHeadOnMain  bool
 	ReadCompared      []Input

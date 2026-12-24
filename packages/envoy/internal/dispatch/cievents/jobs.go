@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const workflowJobEffect = "ci_workflow_job"
@@ -164,11 +165,14 @@ func lockWorkflowJobs(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 		return nil
 	}
 	slices.Sort(ids)
-	if _, err := tx.Exec(ctx, `select job_id from ci_workflow_jobs where job_id = any($1) order by job_id for update`,
-		slices.Compact(ids)); err != nil {
+	if err := lockWorkflowJobRows(ctx, tx, slices.Compact(ids)); err != nil {
 		return fmt.Errorf("cievents: lock %d workflow jobs: %w", len(ids), err)
 	}
 	return nil
+}
+
+func lockWorkflowJobRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
+	return store.ExecLockWait(ctx, tx, `select job_id from ci_workflow_jobs where job_id = any($1) order by job_id for update`, ids)
 }
 
 func applyWorkflowJob(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {

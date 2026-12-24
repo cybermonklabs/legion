@@ -321,7 +321,7 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	if route.Method == http.MethodPost {
 		admitted := served.refuseLimitedToken(name, route, route.Handler)
 		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
-		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger))
+		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger, served.deps.Shares))
 	} else {
 		handler = served.routeHandler(route)
 	}

@@ -34,7 +34,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			NoteRefusal(w, "NOT_FOUND")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte("missing"))
-		})).ServeHTTP(response, request)
+		}), nil).ServeHTTP(response, request)
 		got := line(t, logged)
 		if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 			t.Fatalf("accesslogtest.Timings(%q) = %v, want all 0", got, read)
@@ -53,7 +53,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			Note(r.Context(), KindUser, "alice")
 			_, _ = w.Write([]byte("hello"))
-		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		got := line(t, logged)
 		if strings.Contains(got, " code=") {
 			t.Fatalf("access-log line %q carries a code field on a success", got)
@@ -67,7 +67,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			NoteRefusal(w, "INVALID_JSON")
 			NoteRefusal(w, "REQUEST_TOO_LARGE")
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
-		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
 		got := line(t, logged)
 		carries(t, got, ` code=REQUEST_TOO_LARGE`)
 		if strings.Contains(got, "INVALID_JSON") || strings.Count(got, " code=") != 1 {
@@ -80,7 +80,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			NoteRefusal(unwrapping{w}, "NOT_FOUND")
 			w.WriteHeader(http.StatusNotFound)
-		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		carries(t, line(t, logged), ` status=404 `, ` code=NOT_FOUND`)
 	})
 
@@ -92,7 +92,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			NoteRefusal(hiding{w}, "HIDDEN")
 			NoteRefusal(httptest.NewRecorder(), "BUFFERED")
 			w.WriteHeader(http.StatusOK)
-		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		if got := line(t, logged); strings.Contains(got, " code=") {
 			t.Fatalf("access-log line %q carries a code a part, a hiding layer or a buffer noted", got)
 		}
@@ -106,7 +106,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			NoteRefusal(holder, "KEPT_REFUSAL")
 			held = holder.held
 			w.WriteHeader(http.StatusOK)
-		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		if held != "KEPT_REFUSAL" {
 			t.Errorf("the holder was handed %q, want KEPT_REFUSAL", held)
 		}
@@ -120,7 +120,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 		Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			NoteRefusal(w, strings.Repeat("N", 4*fieldBytes))
 			w.WriteHeader(http.StatusBadGateway)
-		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		got := line(t, logged)
 		carries(t, got, ` code=`+strings.Repeat("N", fieldBytes))
 		if strings.Contains(got, strings.Repeat("N", fieldBytes+1)) {
@@ -139,7 +139,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			}
 			NoteRefusal(w, "INTERNAL")
 			w.WriteHeader(http.StatusInternalServerError)
-		})).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed))
+		}), nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed))
 		carries(t, line(t, logged), ` status=499 `, ` code=INTERNAL`)
 		if response.Code != http.StatusInternalServerError {
 			t.Errorf("the client was sent %d, want the 500 the handler wrote", response.Code)
@@ -157,7 +157,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				NoteRefusal(w, "STORE_FAILED")
 				panic(http.ErrAbortHandler)
-			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 		}()
 		got := line(t, logged)
 		carries(t, got, ` status=500 `, ` code=STORE_FAILED aborted=true`)

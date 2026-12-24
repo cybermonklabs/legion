@@ -39,7 +39,7 @@ func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, strings.Repeat("x", keyedAnswerKept+1))
 		})
-	keyedHandler := accesslog.Handler("/api/v1/refusal/{thing}/writes", keyed.handler)
+	keyedHandler := accesslog.Handler("/api/v1/refusal/{thing}/writes", keyed.handler, nil)
 	logged := captureLog(t)
 
 	answered := func(t *testing.T, serve func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, string) {
@@ -199,7 +199,7 @@ func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 				w.WriteHeader(http.StatusOK)
 				_, _ = io.WriteString(w, "the present answer")
 			})
-		})
+		}, nil)
 		response, line := answered(t, func() *httptest.ResponseRecorder {
 			return serveRefusalRequest(refused, httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil))
 		})

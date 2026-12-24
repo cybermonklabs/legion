@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 	"github.com/sjawhar/envoy/internal/lint/livecommits"
+	"github.com/sjawhar/envoy/internal/lint/lockwaits"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
@@ -100,6 +101,7 @@ var Analyzers = []*analysis.Analyzer{
 	itemwriters.Analyzer,
 	keyedwrite.Analyzer,
 	livecommits.Analyzer,
+	lockwaits.Analyzer,
 	ownerlocks.Analyzer,
 	projectionwrites.Analyzer,
 	querykeys.Analyzer,

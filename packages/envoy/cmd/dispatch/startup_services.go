@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -200,6 +201,8 @@ func (startup *startupState) configureRuntime() {
 	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 
 	built.Metrics = met
+	shares := accesslog.NewShares(met, clock.Real())
+	built.Shares = shares
 	api.RegisterGitHubCalls(met, gitHubCalls)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
@@ -210,6 +213,7 @@ func (startup *startupState) configureRuntime() {
 	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
+	startup.shares = shares
 }
 
 func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*docs.Service, text.Origins) {

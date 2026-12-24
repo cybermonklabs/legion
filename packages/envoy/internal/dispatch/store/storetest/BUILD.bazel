@@ -17,6 +17,7 @@ go_library(
         "leases.go",
         "linked.go",
         "locks.go",
+        "lockwait.go",
         "log.go",
         "machine_login_revocations.go",
         "migration_deadline.go",
@@ -27,6 +28,7 @@ go_library(
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
+        "statement_timeout.go",
         "storetest.go",
         "text_tree_partitions.go",
         "traced.go",
@@ -58,6 +60,7 @@ go_test(
     name = "storetest_test",
     srcs = [
         "filled_test.go",
+        "fixture_timeout_test.go",
         "jit_test.go",
         "pool_hold_test.go",
         "sent_test.go",

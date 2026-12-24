@@ -23,11 +23,11 @@ type RunningStep struct {
 }
 
 func RunningOf(stands PhaseCopy, planned bool, rows []pods.RunningRow) []RunningStep {
-	if !standsAtStep(PlacedAtOf(stands.Phase, stands.Hold)) {
+	at := StandsAtOf(stands.Phase, stands.Hold)
+	if !standsAtStep(at) {
 		return nil
 	}
 	if !planned {
-		at := StandsAtOf(stands.Phase, stands.Hold)
 		place, _ := PlaceOn(phase.Order, at)
 		role := PlaceRoleAt(TodaysSteps, place)
 		if role == "" {
@@ -36,12 +36,8 @@ func RunningOf(stands PhaseCopy, planned bool, rows []pods.RunningRow) []Running
 		agent, claimAgent := PlaceAgents(PlanStep{}, false, role)
 		return []RunningStep{{Task: plan.DefaultTask, Place: place, At: place, Role: role, Phase: at, Agent: agent, RunsAsAgent: claimAgent}}
 	}
-	beforeRetro := HeldForOf(stands.Phase, stands.Hold, HoldForChildren)
 	var steps []RunningStep
 	for _, row := range rows {
-		if beforeRetro && row.Kind == PlaceMerge {
-			row.Kind = PlaceRetro
-		}
 		step := stepOfRow(row)
 		step.Held = row.Held
 		steps = append(steps, step)
@@ -70,7 +66,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 		return step
 	}
 	step.Agent, step.RunsAsAgent = PlaceAgents(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent),
-		OfAnotherRole: row.OfAnotherRole}, row.Role != "" && row.Kind != PlaceMerge, step.Role)
+		OfAnotherRole: row.OfAnotherRole}, row.Role != "", step.Role)
 	return step
 }
 
