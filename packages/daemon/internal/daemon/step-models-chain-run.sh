@@ -24,14 +24,23 @@ if [ ! -f "$legion" ] || [ ! -x "$legion" ]; then
   echo "step-models-chain-run.sh: no executable legion runfile at $legion" >&2
   exit 2
 fi
-export LEGION_E2E_LEGION_BINARY=$legion
+legiond=$TEST_SRCDIR/${LEGION_TEST_BUILD_LEGIOND:?the target names the legiond runfile}
+if [ ! -f "$legiond" ] || [ ! -x "$legiond" ]; then
+  echo "step-models-chain-run.sh: no executable legiond runfile at $legiond" >&2
+  exit 2
+fi
+bin=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}/bin
+mkdir -p "$bin"
+cp -- "$legion" "$bin/legion"
+cp -- "$legiond" "$bin/legiond"
+export LEGION_E2E_LEGION_BINARY=$bin/legion
 export LEGION_E2E_CHECKOUT_ROOT=$TEST_SRCDIR/_main
-export HOME=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}/home
+export HOME=$TEST_TMPDIR/home
 export XDG_CACHE_HOME=$HOME/.cache
 mkdir -p "$HOME"
 
 status=0
-"$inner" "$@" || status=$?
+"$TEST_SRCDIR/_main/bazel/go/wrapper.sh" "$inner" "$@" || status=$?
 if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
