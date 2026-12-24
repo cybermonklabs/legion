@@ -49,10 +49,6 @@ on:
         description: The id `legion gh` gives a dispatch; leave empty for a manual run
         type: string
         default: ""
-      ci_run_id:
-        description: Actions run id of the full CI run relaying completion; leave empty otherwise
-        type: string
-        default: ""
 
 permissions: {}
 
@@ -96,6 +92,8 @@ env:
     --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
     --patch-path skills/legion-stalled-work/
     --patch-path skills/legion-retro/
+    --patch-path skills/legion-goal-check/
+    --patch-path skills/sdd/
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
     --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
@@ -103,6 +101,8 @@ env:
     skills/legion-fast-feedback/ skills/legion-plan-review/
     skills/legion-stalled-work/
     skills/legion-retro/
+    skills/legion-goal-check/
+    skills/sdd/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
     patches/
   CLAUDE_ENVOY_VERSION_ARGS: >-
@@ -116,10 +116,11 @@ env:
     scripts/third-party-notices.ts patches/
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/
+    --patch-path skills/sdd/ --patch-path packages/pi-shared/src/role-skills.json
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
-    -- packages/daemon/ packages/daemon/internal/prompts/roles/
+    -- packages/daemon/ packages/daemon/internal/prompts/roles/ skills/sdd/ packages/pi-shared/src/role-skills.json
     packages/envoy/awsbody/ packages/envoy/checknames/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherappops/ packages/envoy/cipherclient/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
@@ -151,8 +152,6 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # A release is cut only from a main commit whose tree a passing CI run tested.
-  # why: .github/scripts/release-tree-check.sh
   tree_tested:
     uses: ./.github/workflows/release-tree-tested.yaml
     with:
@@ -165,7 +164,6 @@ jobs:
                startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
               (github.event.workflow_run.event == 'merge_group' &&
                startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))) }}
-      ci_run_id: ${{ inputs.ci_run_id }}
     permissions:
       actions: read
       checks: read

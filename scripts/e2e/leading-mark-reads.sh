@@ -488,9 +488,9 @@ def main():
         check("the fenced snippet starts with the fence line the source opens behind the mark",
               fsnip.startswith("```\r\n"), repr(fsnip[:12]))
 
-    # Force the headline window into a later paragraph whose initial U+FEFF is
-    # content. Dense matches make that paragraph, rather than its introduction,
-    # the window PostgreSQL selects.
+
+
+
     for name, opening in (("plain", ""), ("literal", "_under_ ")):
         needle = "aardwolf" if name == "plain" else "bushbuck"
         piece = MARK + opening + " ".join([needle] * 30)
@@ -532,9 +532,9 @@ def main():
               status == 200 and answer.get("indexed") is True, f"{status} {str(answer)[:200]}")
         return shown, answer.get("blocks") or []
 
-    # The block index of a comment keeps the cut it had before the drop: the body's own mark is the
-    # first character of block 0, which starts at unit 0, and each block cuts the stored body at its
-    # own range. The whole body's display read still drops the mark.
+
+
+
     for body in (MARK + "# Note heading\r\n\r\nSome plain words.\r\n\r\n- [x] Done note\r\n",
                  MARK + "# Tight heading\nTight words.\n- [x] Tight task\n> quoted\n"):
         shown, items = blocks_of(body)
@@ -555,8 +555,8 @@ def main():
             check(f"comment {body[:14]!r} {block.get('type')} [{block['from']}, {block['to']}) cuts its own text from the stored body",
                   cut.rstrip("\r\n") == block["text"].rstrip("\r\n"), f"{cut!r} vs {block['text']!r}")
 
-    # Pieces: a later block of a body that starts with a U+FEFF of the body keeps it in every read
-    # of that block alone.
+
+
     piece_heading, piece_flank = MARK + "# Not a heading quokka", MARK + "_under_ words quokka"
     body = "Intro words.\r\n\r\n" + piece_heading + "\r\n\r\n" + piece_flank + "\r\n"
     shown, items = blocks_of(body)
@@ -604,7 +604,7 @@ def main():
         check("piece message: the reference target of b2 draws one paragraph of its piece",
               status == 200 and one_paragraph(mtree, piece_heading), f"{status} {json.dumps(mtree)[:300]}")
 
-    # A document's later block and a typed block's content that start with a U+FEFF of the document.
+
     pdoc = upload(key, "pieces.md", "Doc intro words.\n\n&#65279;# Not a heading in the doc\n\n"
                   ':::callout{#c9 kind="note" title="T"}\n&#65279;Callout marked words.\n:::\n')
     status, version = call("GET", f"/api/v1/artifacts/{pdoc['id']}/versions/1")
@@ -634,7 +634,7 @@ def main():
             check(f"piece document: the reference target of block {block_id} keeps the U+FEFF it starts with",
                   ok, f"{status} {json.dumps(dtree)[:300]}")
 
-    # An ask's question is a whole text: its leading mark is dropped in every read of it.
+
     status, ask = call("POST", f"/api/v1/issues/{key}/asks", {"question": MARK + "Which one ships?",
                                                               "options": [{"label": "Yes"}, {"label": "No"}]})
     observe("ask whose question starts with U+FEFF", f"{status} {str(ask)[:200]}")
@@ -722,9 +722,9 @@ for name, piece in (
     ("plain", "\ufeff" + " ".join(["quokka"] * 30)),
     ("literal", "\ufeff_under_ " + " ".join(["quokka"] * 30)),
 ):
-    # More than SearchSnippetWords whitespace-delimited words, but no PostgreSQL
-    # word token before the marked paragraph. Its first selected token is later
-    # in the source, so the snippet must retain a content mark, not drop a BOM.
+
+
+
     source = "!!! " * 40 + "\n\n" + piece + "\n\n"
     artifact = r.upload(key, f"{name}.md", source)["id"]
     time.sleep(1)
@@ -769,7 +769,7 @@ import time
 import reads as r
 MARK = "\ufeff"
 CASES = [
-    # (name, root body, reply body, the subject and reply first-line strings, the subject tree's text)
+
     ("one mark", MARK + "\nShip it", MARK + "\nShip it now", ("Ship it", "Ship it now"), "Ship it"),
     ("two marks", MARK + MARK + "\nShip it", MARK + MARK + "\nShip it now", (MARK + MARK, MARK + MARK), MARK),
     ("no mark", "\nShip it", "\nShip it now", ("Ship it", "Ship it now"), "Ship it"),
@@ -909,8 +909,8 @@ def seed_issue(project, label, marked, cut, current=False):
     r.check(f"{label}: the Keep's sum differs from the live section's", keep_sha != text_sum(original[:-1]) and
             keep_sha != text_sum(original), keep_sha)
     stored = (MARK if marked else "") + old_body
-    # current: the stored version is stamped with this build's own renderer, so the conversion's
-    # historical comparison (renderer_version is distinct from this build's) skips it.
+
+
     old_renderer = (renderer or "8") if current else (str(int(renderer) - 1) if renderer else "7")
     r.sql("begin;"
           "update artifact_versions set markdown = :'v1', renderer_version = :'v2'::integer, document_token = null, "
@@ -934,8 +934,8 @@ def main():
         return 1
     issues = [i for i in (seed_issue("DCUT", f"{'marked' if m else 'plain'}/{c}", m, c)
                           for m in (False, True) for c in ("no-final-lf", "final-lf")) if i]
-    # The same seeds stamped with this build's own renderer, which the conversion's historical
-    # comparison skips: recorded, not asserted, so a reader can compare them with another build's.
+
+
     issues += [i for i in (seed_issue("DCUT", f"{'marked' if m else 'plain'}-current/no-final-lf", m, "no-final-lf", True)
                            for m in (False, True)) if i]
     run = subprocess.run([os.environ["DCUT_BIN"], "convert-decisions", "--project", "DCUT"], capture_output=True, text=True,
@@ -949,7 +949,7 @@ def main():
         status, answer = r.call("GET", f"/api/v1/issues/{issue['key']}/decisions")
         entries = (answer or {}).get("entries") or []
         entry = entries[0] if len(entries) == 1 else {}
-        # writeFacts writes the converted decision's sum where the Keep matched and '' where it did not.
+
         matched[issue["label"]] = keeps.startswith("64:")
         r.observe(f"{issue['label']}: after the conversion", f"spec keeps {keeps!r}; decisions {status} "
                   f"{json.dumps({k: entry.get(k) for k in ('kept', 'waiting_review', 'kept_text_sum', 'text_sha256')})}")

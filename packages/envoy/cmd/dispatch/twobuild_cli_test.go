@@ -468,12 +468,16 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 		case r.URL.Path == "/app/installations/77/access_tokens":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"token":"ghs_twobuild","expires_at":"2030-01-01T00:00:00Z"}`))
+		case r.URL.Path == "/repos/acme/arch":
+			_, _ = w.Write([]byte(`{"full_name":"acme/arch","default_branch":"main"}`))
 		case strings.HasPrefix(r.URL.Path, "/repos/acme/arch/commits/"):
 			if r.Header.Get("Accept") == "application/vnd.github.sha" {
 				_, _ = w.Write([]byte(commit))
 			} else {
 				_, _ = fmt.Fprintf(w, `{"sha":%q}`, commit)
 			}
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/arch/git/trees/") && strings.HasSuffix(r.URL.Path, ":.dispatch"):
+			_, _ = w.Write([]byte(`{"sha":"dispatch-retry","truncated":false,"tree":[{"path":"architecture","mode":"040000","type":"tree","sha":"tree-retry"}]}`))
 		case strings.HasPrefix(r.URL.Path, "/repos/acme/arch/git/trees/"):
 			_, _ = fmt.Fprintf(w, `{"sha":"tree-retry","truncated":false,"tree":[{"path":"api.md","mode":"100644","type":"blob","sha":"blob-retry","size":%d}]}`, len(component))
 		case r.URL.Path == "/repos/acme/arch/git/blobs/blob-retry":

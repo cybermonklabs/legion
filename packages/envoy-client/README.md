@@ -1428,7 +1428,7 @@ With no bearer configured at all, the session's credential is traded at the secr
 instead (`AGENT_SECRETS_URL` with `AGENT_SECRETS_MACHINE_IDENTITY`, `brokerCredential`). The
 credential is then a DPoP-bound access token presented under the `DPoP` scheme rather than a
 bearer. Every bearer source above is resolved first and unchanged, so a session that has one
-behaves exactly as it did. The machine's identity is one of five (`machineIdentity` in
+behaves exactly as it did. The machine's identity is one of six (`machineIdentity` in
 `@legion/cipher-client/environment`). `kubernetes` reads a pod's projected token from
 `AGENT_SECRETS_MACHINE_TOKEN_FILE`. `metadata` asks the metadata server for a Compute Engine
 machine's Google identity token, for the audience `AGENT_SECRETS_MACHINE_AUDIENCE`. `pool` mints
@@ -1448,6 +1448,17 @@ entry. `AGENT_SECRETS_MACHINE_AUDIENCE` must equal the broker's `BROKER_EXCHANGE
 An identity with one of its variables missing is an error that names the variable.
 A CI job's `dispatch result --project` trades no identity: it holds the proxy placeholder of
 its run (`DISPATCH_RESULTS_TOKEN`, [`docs/ci-results.md`](docs/ci-results.md)).
+
+`pane` is the identity of a Legion tmux pane under `dispatch_token_broker`
+(`pane-identity.ts` in `@legion/cipher-client`). The pane holds no machine token: before the pane
+opened, its daemon registered at the broker, under the box's own machine identity, the pane's
+session and the key in `AGENT_SECRETS_KEY_DIR`, and told the pane `AGENT_SECRETS_PANE_REGISTRAR`,
+the machine the broker answered for that registration. The client presents that registrar as the
+subject, under the type `urn:envoy:params:oauth:token-type:pane-session`, with the caller's
+session and a DPoP proof of the `key.pem` there (below); the broker admits the trade only for the
+session and the key the registration names. `pane` without `AGENT_SECRETS_PANE_REGISTRAR` is
+refused, naming the variable. Only this client trades a pane identity: the Go tools that read
+`AGENT_SECRETS_MACHINE_IDENTITY` refuse `pane` as a kind they do not take.
 
 `device-login` is the identity of a machine that has none of its own, such as a person's laptop
 (`device-login.ts` in `@legion/cipher-client`). The machine logs in once with
@@ -1544,13 +1555,16 @@ Once a renewal has failed, a call made while the token in hand is live goes on w
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With
 no sign-in, the client trades the machine. The machine's identity is the subject, and the session
 name is the caller's own session, else `AGENT_SECRETS_SESSION`. Where `AGENT_SECRETS_KEY_DIR`
-names a directory and the identity is `kubernetes` or `metadata`, the DPoP key is the
+names a directory and the identity is `kubernetes`, `metadata` or `pane`, the DPoP key is the
 agent-secrets key in it, the `key.pem` there. A `key.pem` that cannot be read or holds no P-256
 key fails the call naming the variable. A directory with no `key.pem` proves a key this process
-makes, but in a pod, where the call fails the same way.
+makes, but in a pod and in a tmux pane, where the call fails the same way, and in an agent box whose launcher's
+enrollment did not finish (below).
 
 - In a pod, where `AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes`, it is the role's own key, which
   `agent-secrets keygen` wrote and the broker holds the pod session's trade to.
+- In a Legion tmux pane, where it is `pane`, it is the pane's own key, which the daemon wrote and
+  registered at the broker for the pane's session before the pane opened.
 - In an agent box, where it is `metadata`, it is its session's key, which the person's launcher
   enrolled under the session's name. The broker holds that name for the person, and admits the
   machine's trade under it only when the trade proves the key of the person's own live enrollment
@@ -1562,6 +1576,13 @@ makes, but in a pod, where the call fails the same way.
   `enrollment` is not there yet, the client waits for both, for `AGENT_SECRETS_ENROLL_WAIT` at most
   (a Go duration, 20 s by default, as the Go `agent-secrets` waits), and fails the call if they do
   not come, so the next call asks again rather than trade before the enrollment holds the name.
+  Once no fresh marker is there, a directory that holds `key.pem` beside a non-empty `enrollment`
+  is enrolled. One that shows a launcher's enrollment that did not finish fails the call and
+  trades nothing, before any sign-in on the machine is read. Such a directory holds a stale
+  marker, the launcher's `enrollment.error`, `key.pem` or `enrollment` without the other, or an
+  empty `enrollment`, or the client saw a fresh marker there while it waited. An entry of one of
+  those names counts whatever it is, a link to nothing among them. Only a directory with no entry
+  of a launcher's name proves a key of the process's own.
 
 Everywhere else, `pool` and `github-actions` included, the DPoP key is one this process makes. A
 host session names no key directory. Where a person ran `agent-secrets login`
