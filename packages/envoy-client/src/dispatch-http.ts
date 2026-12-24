@@ -3363,6 +3363,7 @@ export class DispatchClient {
     let inFlight = false;
     let credentialFailure: unknown;
     let login: string | undefined;
+    const pastLastAsk = (): boolean => this.#now() > (runUntil ?? lastAsk);
     const attempt = async (): Promise<WriteAttempt> => {
       let presented: Readonly<Record<string, string>> | undefined;
       try {
@@ -3500,7 +3501,7 @@ export class DispatchClient {
         case "retry-at-once":
           deadTokenTold = true;
           credential.stale?.(undefined, last.sent?.with);
-          if (this.#now() > (runUntil ?? lastAsk)) {
+          if (pastLastAsk()) {
             event = "exhausted";
             continue;
           }
@@ -3520,7 +3521,7 @@ export class DispatchClient {
             event = last.event;
             continue;
           }
-          if (this.#now() > (runUntil ?? lastAsk)) {
+          if (pastLastAsk()) {
             event = "exhausted";
             continue;
           }

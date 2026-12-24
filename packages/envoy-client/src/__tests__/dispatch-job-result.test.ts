@@ -972,6 +972,8 @@ describe("dispatch result --project, as a CI job writes it", () => {
   test("a wait for Dispatch's token check that ends inside the reserve starts no attempt", async () => {
     const bound = shortBound(3_000, 500);
     const lastRound = bound.totalMs - bound.reserveMs;
+    const retryAfterMs = 1_000;
+    const clientAsks = 2;
     written.length = 0;
     dispatchAnswer = tokenNotChecked.limited;
     let overshotAt: number | undefined;
@@ -987,10 +989,9 @@ describe("dispatch result --project, as a CI job writes it", () => {
           ]);
           if (delay === undefined) return;
           if (delay === DISPATCH_WRITE_RETRY.silenceMs) continue;
-          // The client asks twice, the second time after Retry-After, and then hands the refusal
-          // to the command, whose own wait of Retry-After is the next one second timer: it starts
-          // inside the last round and is let run past it.
-          if (delay === 1_000 && posts() === 2 && overshotAt === undefined) {
+          const commandsOwnWait =
+            delay === retryAfterMs && posts() === clientAsks && overshotAt === undefined;
+          if (commandsOwnWait) {
             clock.advance(lastRound - clock.elapsed() + 100);
             overshotAt = clock.elapsed();
           } else {
@@ -1009,7 +1010,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       overshot: true,
       code: 1,
       stderr: "",
-      posts: 2,
+      posts: clientAsks,
     });
     expect(stdout).toStartWith(turnedAwayLines(3)["Dispatch's 429 of its token check"] ?? "");
   });
@@ -1075,19 +1076,25 @@ describe("dispatch result --project, as a CI job writes it", () => {
     });
   }, 90_000);
 
-  test("a KEY_IN_FLIGHT for the whole bound asks nothing in the reserve and ends naming its code", async () => {
-    const bound = shortBound(10_000, 3_000);
-    const lastAsk = bound.totalMs - bound.reserveMs;
+  async function askedOnFakeClock(bound: ResultBound, answer: (asks: number) => Response) {
     const askedAt: number[] = [];
     let elapsed = (): number => Number.NaN;
     dispatchAnswer = () => {
       askedAt.push(elapsed());
-      return keyInFlight();
+      return answer(askedAt.length);
     };
     const ran = await onFakeClock(record, jobEnvironment(), bound, (clock) => {
       elapsed = clock.elapsed;
       return eachWait(clock);
     });
+    return { ran, askedAt, lastAsk: bound.totalMs - bound.reserveMs };
+  }
+
+  test("a KEY_IN_FLIGHT for the whole bound asks nothing in the reserve and ends naming its code", async () => {
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(
+      shortBound(10_000, 3_000),
+      keyInFlight
+    );
 
     expect({
       code: ran.code,
@@ -1114,17 +1121,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   test("a no-route answer is asked again only while the retry starts before the reserve, and ends naming no route", async () => {
     const bound = shortBound(10_000, 8_000);
-    const lastAsk = bound.totalMs - bound.reserveMs;
-    const askedAt: number[] = [];
-    let elapsed = (): number => Number.NaN;
-    dispatchAnswer = () => {
-      askedAt.push(elapsed());
-      return noRoute();
-    };
-    const ran = await onFakeClock(record, jobEnvironment(), bound, (clock) => {
-      elapsed = clock.elapsed;
-      return eachWait(clock);
-    });
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(bound, noRoute);
 
     expect({
       code: ran.code,
@@ -1147,22 +1144,14 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   test("a write that may have landed and then meets no route ends as an outcome unknown", async () => {
     const bound = shortBound(10_000, 8_500);
-    const lastAsk = bound.totalMs - bound.reserveMs;
-    const askedAt: number[] = [];
-    let elapsed = (): number => Number.NaN;
-    dispatchAnswer = () => {
-      askedAt.push(elapsed());
-      return askedAt.length === 1
+    const { ran, askedAt, lastAsk } = await askedOnFakeClock(bound, (asks) =>
+      asks === 1
         ? new Response("<html><body>504 Gateway Time-out</body></html>", {
             status: 504,
             headers: { "Content-Type": "text/html" },
           })
-        : noRoute();
-    };
-    const ran = await onFakeClock(record, jobEnvironment(), bound, (clock) => {
-      elapsed = clock.elapsed;
-      return eachWait(clock);
-    });
+        : noRoute()
+    );
 
     expect({
       code: ran.code,
