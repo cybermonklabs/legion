@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -556,66 +557,161 @@ func TestBrokerRegistrationRotatesProofAndStoresOnlyItsHash(t *testing.T) {
 	checkStored(second, secondHash)
 }
 
-func TestRegistrationProofRequiresKeyContinuity(t *testing.T) {
-	rig := newRegistrationKeyRig(t)
-	other := ciphertokentest.NewCaller(t)
-	register := func(caller *ciphertokentest.Caller, token, proof string) string {
-		t.Helper()
-		claims := sessionAnswer(registrationKeySession, "ada@example.com", caller.JKT())
-		if token == "unattested-person-pod" {
-			claims.PersonPod = true
-		} else {
-			claims.Machine = token + "@project.iam.gserviceaccount.com"
-		}
-		rig.broker.Says(token, claims)
-		data, err := json.Marshal(map[string]any{
-			"session_id": registrationKeySession, "topics": []string{registrationKeyTopic},
-			"title":              token,
-			"delivery":           map[string]any{"consumer": true, "epoch": "continuity"},
-			"registration_proof": proof,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer := httptest.NewRecorder()
-		rig.handler.ServeHTTP(answer, brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token, string(data)))
-		requireStatus(t, answer, http.StatusOK, "register with a replacement key")
-		if proof != "" && (strings.Contains(answer.Body.String(), proof) || strings.Contains(rig.logs.String(), proof)) {
-			t.Fatal("listener answered or logged the submitted proof")
-		}
-		var returned string
-		if raw := registrationKeyFields(t, answer.Body.Bytes())["registration_proof"]; raw != nil {
-			if err := json.Unmarshal(raw, &returned); err != nil {
-				t.Fatal("could not read the registration proof")
-			}
-		}
-		return returned
+type continuityRegistration struct {
+	handler http.Handler
+	caller  *ciphertokentest.Caller
+	token   string
+	claims  ciphertoken.Introspection
+	proof   string
+}
+
+// registerForContinuity registers registrationKeySession as reg describes, wants status, and
+// returns the registration proof the answer carries ("" for none).
+func registerForContinuity(t *testing.T, rig *brokerRig, reg continuityRegistration, status int) string {
+	t.Helper()
+	if reg.token != "" {
+		rig.broker.Says(reg.token, reg.claims)
 	}
-	first := register(rig.caller, "first-box", "")
-	fresh := register(rig.caller, "first-box-updated", "")
-	if first == "" || fresh == "" || first == fresh {
+	data, err := json.Marshal(map[string]any{
+		"session_id": registrationKeySession, "topics": []string{registrationKeyTopic},
+		"title":              reg.token,
+		"delivery":           map[string]any{"consumer": true, "epoch": "continuity"},
+		"registration_proof": reg.proof,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/interests/subscribe", strings.NewReader(string(data)))
+	request.Header.Set("Content-Type", "application/json")
+	if reg.token != "" {
+		request = brokerTokenRequest(t, reg.caller, http.MethodPost, "/v1/interests/subscribe", reg.token, string(data))
+	}
+	reg.handler.ServeHTTP(answer, request)
+	requireStatus(t, answer, status, "register "+reg.token)
+	if status == http.StatusForbidden && !strings.Contains(answer.Body.String(), "changing the registration principal requires") {
+		t.Fatalf("register %s: refused for another reason: %s", reg.token, strings.TrimSpace(answer.Body.String()))
+	}
+	if reg.proof != "" && (strings.Contains(answer.Body.String(), reg.proof) || strings.Contains(rig.logs.String(), reg.proof)) {
+		t.Fatal("listener answered or logged the submitted proof")
+	}
+	var returned string
+	if raw := registrationKeyFields(t, answer.Body.Bytes())["registration_proof"]; raw != nil {
+		if err := json.Unmarshal(raw, &returned); err != nil {
+			t.Fatal("could not read the registration proof")
+		}
+	}
+	return returned
+}
+
+func boxClaims(person, token string, caller *ciphertokentest.Caller) ciphertoken.Introspection {
+	claims := sessionAnswer(registrationKeySession, person, caller.JKT())
+	claims.Machine = token + "@project.iam.gserviceaccount.com"
+	return claims
+}
+
+func requireLeaderKey(t *testing.T, rig *brokerRig, key, proof, why string) {
+	t.Helper()
+	hash := sha256.Sum256([]byte(proof))
+	record, found, err := rig.deps.known.Read(context.Background(), registrationKeySession)
+	if err != nil || !found || record.KeyThumbprint != key || record.ProofHash != hex.EncodeToString(hash[:]) {
+		t.Fatal(why)
+	}
+}
+
+func TestRegistrationProofRequiresKeyContinuityAcrossPersons(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	other, eve := ciphertokentest.NewCaller(t), ciphertokentest.NewCaller(t)
+	box := func(caller *ciphertokentest.Caller, person, token, proof string) continuityRegistration {
+		return continuityRegistration{rig.handler, caller, token, boxClaims(person, token, caller), proof}
+	}
+	type refusal struct {
+		name string
+		reg  continuityRegistration
+	}
+	refuse := func(rows []refusal, key, proof string) {
+		t.Helper()
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) {
+				if got := registerForContinuity(t, rig, row.reg, http.StatusForbidden); got != "" {
+					t.Error("a refused registration received a registration proof")
+				}
+				requireLeaderKey(t, rig, key, proof, "a refused registration changed the leader's key or proof hash")
+			})
+		}
+	}
+	stale := registerForContinuity(t, rig, box(rig.caller, "ada@example.com", "first-box", ""), http.StatusOK)
+	fresh := registerForContinuity(t, rig, box(rig.caller, "ada@example.com", "first-box-updated", ""), http.StatusOK)
+	if stale == "" || fresh == "" || stale == fresh {
 		t.Fatal("same key did not rotate its proof")
 	}
-	moved := register(other, "second-box", fresh)
+	unattested := box(eve, "eve@example.com", "unattested-person-pod", "")
+	unattested.claims.Machine, unattested.claims.PersonPod = "", true
+	consented := box(eve, "eve@example.com", "eve-sign-in", "")
+	consented.claims.Machine = ""
+	consented.claims.ProjectScope, consented.claims.Scope, consented.claims.SignIn = ciphertoken.ProjectScopeConsented, "person", "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d13"
+	service := continuityRegistration{rig.handler, eve, "eve-machine-login", sessionAnswer(registrationKeySession, "", eve.JKT()), ""}
+	service.claims.Service = "ada@example.com"
+	refuse([]refusal{
+		{"another person without proof", box(eve, "eve@example.com", "eve-box", "")},
+		{"another person replaying the replaced proof", box(eve, "eve@example.com", "eve-box", stale)},
+		{"another person with an unrecognized proof canary", box(eve, "eve@example.com", "eve-box", "Z_registration_proof_request_canary_123456")},
+		{"another person's sign-in", consented},
+		{"another person's unattested pod", unattested},
+		{"a machine login named for the person", service},
+		{"a registration with no broker token", continuityRegistration{handler: rig.open}},
+	}, rig.caller.JKT(), fresh)
+	machine := continuityRegistration{rig.handler, other, "machine-login", sessionAnswer(registrationKeySession, "", other.JKT()), fresh}
+	machine.claims.Service = "test-box-fleet"
+	moved := registerForContinuity(t, rig, machine, http.StatusOK)
 	if moved == "" || moved == fresh {
-		t.Fatal("a different box with the current proof did not get a fresh proof")
+		t.Fatal("a machine login with the current proof did not get a fresh proof")
 	}
+	refuse([]refusal{
+		{"the person replaying the proof the machine login replaced", box(rig.caller, "ada@example.com", "first-box", fresh)},
+		{"the person without proof", box(rig.caller, "ada@example.com", "first-box", "")},
+		{"another machine login without proof", service},
+	}, other.JKT(), moved)
+}
+
+func TestASessionOfTheSamePersonTakesANewKeyWithoutProof(t *testing.T) {
 	for _, row := range []struct {
-		name, token, proof string
+		name    string
+		restore func(ciphertoken.Introspection) ciphertoken.Introspection
 	}{
-		{"second box without proof", "first-box", ""},
-		{"second box with old proof", "first-box", fresh},
-		{"unrecognized proof canary", "first-box", "Z_registration_proof_request_canary_123456"},
-		{"unattested person pod without proof", "unattested-person-pod", ""},
+		{"the same principal on another machine", func(claims ciphertoken.Introspection) ciphertoken.Introspection {
+			return claims
+		}},
+		{"another sign-in of the same person", func(claims ciphertoken.Introspection) ciphertoken.Introspection {
+			claims.Machine = ""
+			claims.ProjectScope, claims.Scope, claims.SignIn = ciphertoken.ProjectScopeConsented, "person", "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d12"
+			return claims
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := register(rig.caller, row.token, row.proof); got != "" {
-				t.Error("a different key without the current proof received a registration proof")
+			rig := newRegistrationKeyRig(t)
+			lost := registerForContinuity(t, rig, continuityRegistration{rig.handler, rig.caller, "lost-box",
+				boxClaims("ada@example.com", "lost-box", rig.caller), ""}, http.StatusOK)
+			restored := ciphertokentest.NewCaller(t)
+			proof := registerForContinuity(t, rig, continuityRegistration{rig.handler, restored, "restored-host",
+				row.restore(boxClaims("ada@example.com", "restored-host", restored)), ""}, http.StatusOK)
+			if proof == "" || proof == lost {
+				t.Fatal("a registration of the session's own person with a new key and no proof got no fresh registration proof")
 			}
-			hash := sha256.Sum256([]byte(moved))
-			record, found, err := rig.deps.known.Read(context.Background(), registrationKeySession)
-			if err != nil || !found || record.ProofHash != hex.EncodeToString(hash[:]) || record.KeyThumbprint != other.JKT() {
-				t.Fatal("an unproven registration changed the leader's key or proof hash")
+			requireLeaderKey(t, rig, restored.JKT(), proof, "the leader's record does not hold the new key and the hash of the new proof")
+			audit, found := logtest.LineWhere(logtest.JSONLines(t, rig.logs.String()), func(line map[string]any) bool {
+				return line["msg"] == "listener re-keyed a session's registration"
+			})
+			switch {
+			case !found:
+				t.Fatal("the re-key wrote no audit line")
+			case audit["session_id"] != registrationKeySession || audit["basis"] != session.RekeyBySamePerson ||
+				audit["held_key_thumbprint"] != rig.caller.JKT() || audit["key_thumbprint"] != restored.JKT() ||
+				audit["held_principal"] != "person:ada@example.com" || audit["principal"] == "":
+				t.Errorf("audit line %v does not name the session, basis, both keys and both principals", audit)
+			}
+			if strings.Contains(rig.logs.String(), proof) || strings.Contains(rig.logs.String(), lost) {
+				t.Error("the listener logged a registration proof")
 			}
 		})
 	}

@@ -102,6 +102,7 @@ type Admission struct {
 	holds         bool
 	scope         []string
 	scoped        bool
+	principal     string
 	keyThumbprint string
 	proofHash     string
 	notOpen       bool
@@ -110,26 +111,47 @@ type Admission struct {
 
 func (a Admission) Revision() uint64 { return a.revision }
 
+func (a Admission) HeldPrincipal() string { return a.principal }
+
+func (a Admission) HeldKey() string { return a.keyThumbprint }
+
 func (a Admission) Holds(projects []string, keyThumbprint string) bool {
 	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
 }
 
-func (a Admission) RegistrationKey(presented, proof string, verifiedPod bool) (key, retainedHash string, issueProof bool) {
+const (
+	RekeyByVerifiedPod = "verified_pod"
+	RekeyByProof       = "proof"
+	RekeyBySamePerson  = "same_person"
+)
+
+func (a Admission) RegistrationKey(presented, proof string, verifiedPod, samePerson bool) (key, retainedHash string, issueProof bool, rekey string) {
 	if a.notOpen || presented == "" {
-		return a.keyThumbprint, a.proofHash, false
+		return a.keyThumbprint, a.proofHash, false, ""
 	}
-	if a.keyThumbprint == "" || a.keyThumbprint == presented || (verifiedPod && a.holds) {
-		return presented, "", true
+	switch {
+	case a.keyThumbprint == "" || a.keyThumbprint == presented:
+		return presented, "", true, ""
+	case verifiedPod && a.holds:
+		rekey = RekeyByVerifiedPod
+	case a.provenBy(proof):
+		rekey = RekeyByProof
+	case samePerson:
+		rekey = RekeyBySamePerson
+	default:
+		return a.keyThumbprint, a.proofHash, false, ""
 	}
-	if proof != "" && a.proofHash != "" {
-		hash := sha256.Sum256([]byte(proof))
-		var encoded [sha256.Size * 2]byte
-		hex.Encode(encoded[:], hash[:])
-		if subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1 {
-			return presented, "", true
-		}
+	return presented, "", true, rekey
+}
+
+func (a Admission) provenBy(proof string) bool {
+	if proof == "" || a.proofHash == "" {
+		return false
 	}
-	return a.keyThumbprint, a.proofHash, false
+	hash := sha256.Sum256([]byte(proof))
+	var encoded [sha256.Size * 2]byte
+	hex.Encode(encoded[:], hash[:])
+	return subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1
 }
 
 func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) string {
@@ -177,6 +199,9 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	admission := Admission{
 		revision: stored.Revision, streamCreated: streamCreated,
 		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
+	}
+	if held.PrincipalRecorded {
+		admission.principal = held.Principal
 	}
 	if !held.PrincipalRecorded || held.Principal == principal {
 		admission.holds = held.PrincipalRecorded
