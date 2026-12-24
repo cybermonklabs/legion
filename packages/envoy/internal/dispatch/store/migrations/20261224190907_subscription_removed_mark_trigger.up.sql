@@ -1,11 +1,11 @@
 -- The refusal of a subscription.removed that lacks the native removal step's mark once the step's
--- turn-on record (native_removal_latch, migration 20261221091602) exists.
+-- turn-on record (native_removal_latch, migration 20261224190900) exists.
 --
 -- Every build that reads the turn-on record writes native_removal_protocol 1 in the payload of every
 -- subscription.removed it appends, at either value of the step. A build before it writes none: it
 -- completes a follow removal from the listener alone, and an older process can still serve once the
 -- record exists, a lapsed one whose return the registration trigger refuses
--- (20261221105739_native_removal_protocol) or one older than server_processes, which registers
+-- (20261224190902_native_removal_protocol) or one older than server_processes, which registers
 -- nothing. events_subscription_removed_mark refuses its completion, so its removal answers an error,
 -- never 204, and stays pending until a sweep of a build with the mark completes it. The WHEN clause
 -- admits only an unmarked subscription.removed, so every other insert on events runs no part of it.

@@ -12,7 +12,7 @@ import (
 )
 
 // ReadTurnOffRecord reads, through q, whether the native removal step's turn-off record exists: the
-// one row of native_removal_turn_off (migration 20261221091602), which a process whose setting is
+// one row of native_removal_turn_off (migration 20261224190900), which a process whose setting is
 // off writes while the turn-on record exists (Latch.writeTurnOffRecord), and which the write of a
 // new turn-on record deletes (WriteTurnOnRecord).
 func ReadTurnOffRecord(ctx context.Context, q store.Queryer) (bool, error) {

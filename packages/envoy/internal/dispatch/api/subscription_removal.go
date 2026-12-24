@@ -567,7 +567,7 @@ func (s *server) transfersSighting(ctx context.Context) (*time.Time, error) {
 }
 
 // removalLegacyDoneRead counts the subscription.remove_legacy_done of one record, through the index
-// of the events that name a request (migration 20261221123001).
+// of the events that name a request (migration 20261224190904).
 const removalLegacyDoneRead = `
 	select count(*) from events
 	where type = 'subscription.remove_legacy_done' and (payload ->> 'request_event_id')::bigint = $1`
@@ -895,5 +895,5 @@ type removalAsker struct {
 
 // nativeRemovalProtocolMark is the native removal step's mark, which every subscription.removed this
 // build writes carries (subscriptionRemovedPayload.NativeRemovalProtocol): while the turn-on record
-// exists, the trigger on events refuses one without it (migration 20261221123004).
+// exists, the trigger on events refuses one without it (migration 20261224190907).
 const nativeRemovalProtocolMark = 1

@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20261221123001_events_removal_request_answers.up.sql
+-- 20261224190904_events_removal_request_answers.up.sql
 --
 -- Serves every read of the events that name a follow removal's subscription.remove_requested by
 -- its payload's request_event_id: the open-removal read of the maintenance sweep's pending-removal

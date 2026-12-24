@@ -22,7 +22,7 @@
 // records whether the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), which the Legion intake reads before it takes a
 // project's starting point (EarlierLegionIntake), and its native removal step's protocol
-// (NativeRemovalProtocol, migration 20261221105739), below which an insert is refused once the
+// (NativeRemovalProtocol, migration 20261224190902), below which an insert is refused once the
 // step's turn-on record exists and a live row holds back that record's write
 // (LiveBelowNativeRemovalProtocol), and its configured value of that step, which the step's
 // turn-off reads of every live row (LiveNativeRemovalSettings). Four registration tables hold
@@ -178,7 +178,7 @@ const selectLive = `
 const LegionStateIntake = 1
 
 // NativeRemovalProtocol is the native removal step's protocol this build registers in
-// server_processes (native_removal_protocol, migration 20261221105739_native_removal_protocol;
+// server_processes (native_removal_protocol, migration 20261224190902_native_removal_protocol;
 // admit): 1, a build that reads the step's turn-on record before every follow removal. A row at 0,
 // the column's default, is written by a build before this one, which removes a follow from the
 // listener alone: once the record exists, the table's trigger refuses its registration and the

@@ -19,7 +19,7 @@ import (
 )
 
 // TurnOnRecord is the native removal step's turn-on record, the one row of native_removal_latch
-// (migration 20261221091602): when the step turned on, and the commit of the release that wrote it.
+// (migration 20261224190900): when the step turned on, and the commit of the release that wrote it.
 type TurnOnRecord struct {
 	TurnedOnAt time.Time
 	Commit     string
@@ -439,7 +439,7 @@ func belowProtocolFacts(below []processes.Process) TurnOnPending {
 // turnOnWriteBound, whose statements each wait at most 500 ms for a lock: it takes the registry's
 // lock (processes.LockRegistry) and then the step's gate, the order in which an older build's
 // registration takes them (its insert, then the trigger of migration
-// 20261221105739_native_removal_protocol), reads the live processes below the step's protocol again
+// 20261224190902_native_removal_protocol), reads the live processes below the step's protocol again
 // in a statement of its own, and inserts the record (WriteTurnOnRecord) only where it finds none,
 // answering each it finds. The registry's lock keeps out of that window a renewal of an older
 // process's row, which judges the row live under that lock and then stamps it with an update no
@@ -513,7 +513,7 @@ func (l *Latch) writeTurnOnRecord(ctx context.Context) (TurnOnPending, error) {
 
 // takeTurnOnLocks takes, in tx, the registry's lock (processes.LockRegistry) and then the
 // step's gate, the order in which an older build's registration takes them (its insert, then the
-// trigger of migration 20261221105739_native_removal_protocol), with each statement of tx waiting at
+// trigger of migration 20261224190902_native_removal_protocol), with each statement of tx waiting at
 // most 500 ms for a lock: the record's write and the turn-off command each hold the registry's
 // lock, which every heartbeat takes within its 2-second bound.
 func takeTurnOnLocks(ctx context.Context, tx pgx.Tx) error {

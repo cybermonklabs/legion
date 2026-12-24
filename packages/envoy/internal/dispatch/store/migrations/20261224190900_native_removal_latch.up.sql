@@ -17,7 +17,7 @@
 -- (cmd/dispatch's prepareStartup). The command reads the same facts under the registry's lock and
 -- the step's gate first, so no process registers or returns a lapsed row between its read and its
 -- delete. The trigger reads server_processes.native_removal_setting, which
--- 20261221105739_native_removal_protocol adds; PL/pgSQL resolves it only when the function runs,
+-- 20261224190902_native_removal_protocol adds; PL/pgSQL resolves it only when the function runs,
 -- after every migration of the start.
 --
 -- native_removal_turn_off is the turn-off record: one row at most, the time of its first write and

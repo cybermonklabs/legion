@@ -84,7 +84,7 @@ func (s *server) resumePendingRemovals(ctx context.Context) error {
 
 // openRemovalRequests is every removal record that neither subscription.removed nor
 // subscription.remove_refused answers, read through the index of the open requests and the index of
-// the events that name a request (migrations 20261221123000 and 20261221123001), never a scan of
+// the events that name a request (migrations 20261224190903 and 20261224190904), never a scan of
 // events, with subscription_removal_attempts joined to them: a record with no attempt row first, as
 // an older build commits one, then by the oldest last attempt, then by request.
 func (s *server) openRemovalRequests(ctx context.Context) ([]pendingRemoval, error) {

@@ -60,8 +60,8 @@ func TestABuildBelowTheStepsProtocolExitsAtItsFirstRegistration(t *testing.T) {
 // stepMigrationFiles are the native removal step's migrations that lock a table the release before
 // the step reads and writes, server_processes and events, in the order their headers' locks give.
 var stepMigrationFiles = []string{
-	"migrations/20261221105739_native_removal_protocol.up.sql",
-	"migrations/20261221123004_subscription_removed_mark_trigger.up.sql",
+	"migrations/20261224190902_native_removal_protocol.up.sql",
+	"migrations/20261224190907_subscription_removed_mark_trigger.up.sql",
 }
 
 // storeMigrationSet is every up file of the store at the head, as the package's validated disk

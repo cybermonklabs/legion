@@ -1,11 +1,11 @@
 -- pgmigrate:non-transactional
--- 20261221123000_events_open_removal_requests.up.sql
+-- 20261224190903_events_open_removal_requests.up.sql
 --
 -- Serves the open-removal read of the maintenance sweep's pending-removal step (api's
 -- openRemovalRequests): every subscription.remove_requested that no ending event answers, the
 -- records an older build committed among them, read with no scan of events. The read names the
 -- type, which implies the predicate, so the planner reads the requests through this index alone and
--- answers each with the index of the events that name a request (20261221123001), and joins
+-- answers each with the index of the events that name a request (20261224190904), and joins
 -- subscription_removal_attempts to them for the order of their last attempts.
 --
 -- The size of the index was not measured on production. cmd/dispatch-seed writes no subscription

@@ -11,7 +11,7 @@ import (
 )
 
 // The kinds of credential that name a session but prove none, each with its own time of the last
-// subscriber DELETE in unproven_session_removals (migration 20261221100943). The kind is the
+// subscriber DELETE in unproven_session_removals (migration 20261224190901). The kind is the
 // caller's own word: the shared agent token serves both a kept pod's transition and a tmux pane's
 // session, which Dispatch cannot tell apart, so the actor's origin decides.
 const (

@@ -1,6 +1,6 @@
 -- The native removal step's protocol of each registered server process and its configured value of
 -- the step, and the refusal of a registration below that protocol once the step's turn-on record
--- (native_removal_latch, migration 20261221091602) exists.
+-- (native_removal_latch, migration 20261224190900) exists.
 --
 -- native_removal_protocol 1 is a build that reads the turn-on record before every follow removal
 -- (processes.NativeRemovalProtocol, which its registration writes). 0, the default, is a row of a
