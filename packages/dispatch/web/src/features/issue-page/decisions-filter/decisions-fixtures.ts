@@ -92,7 +92,6 @@ export function issueDetails(): IssueDetails {
   };
 }
 
-/** One node of the tree, with the fields a case needs on it. */
 export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): TreeNode {
   return {
     alsoUnder: [],
@@ -110,7 +109,6 @@ export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }
   };
 }
 
-/** The issue with `children` under it. */
 export function issueTree(children: readonly TreeNode[]): TreeNode {
   return node({ children: [...children], id: KEY, type: "issue" });
 }

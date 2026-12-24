@@ -339,6 +339,14 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	if err != nil {
 		return fmt.Errorf("read the oldest stored item: %w", err)
 	}
+	fixes, err := j.store.returnFixReviews(ctx, repo.name)
+	if err != nil {
+		return fmt.Errorf("read the stored return fixes: %w", err)
+	}
+	approvals, err := j.store.approvals(ctx, repo.name)
+	if err != nil {
+		return fmt.Errorf("read the stored approvals: %w", err)
+	}
 	backfill := last.RunMillis == 0
 	var list []pullState
 	var backfillFrom time.Time
@@ -366,7 +374,7 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 		if err != nil {
 			return fmt.Errorf("read the pull requests' last runs: %w", err)
 		}
-		list = runList(items, runs)
+		list = runList(items, runs, unwrittenReviews(r.reviewers[repo.name], reviews, fixes, approvals))
 		backfillFrom = time.UnixMilli(last.BackfillMillis).UTC()
 	}
 
@@ -406,11 +414,7 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	if err != nil {
 		return err
 	}
-	approvals, err := j.store.approvals(ctx, repo.name)
-	if err != nil {
-		return fmt.Errorf("read the stored approvals: %w", err)
-	}
-	fixRows, err := j.returnFixes(ctx, r, read, list, reviews, githubReviews, approvals)
+	fixRows, err := j.returnFixes(ctx, r, read, list, reviews, githubReviews, fixes, approvals)
 	if err != nil {
 		return err
 	}
@@ -451,7 +455,7 @@ func rowsBody[T any](rows []T) []byte {
 	return body.Bytes()
 }
 
-func runList(items []pullItem, runs []prRun) []pullState {
+func runList(items []pullItem, runs []prRun, reviewed map[uint64]bool) []pullState {
 	newest := make(map[uint64]prRun, len(runs))
 	for _, run := range runs {
 		newest[run.PR] = run
@@ -463,8 +467,8 @@ func runList(items []pullItem, runs []prRun) []pullState {
 		}
 	}
 	for number, run := range newest {
-		if _, applied := states[number]; !applied && run.State == "open" {
-			states[number] = pullState{number: number, state: "open", stateAt: time.UnixMilli(run.StateMillis).UTC()}
+		if _, applied := states[number]; !applied && (run.State == "open" || reviewed[number]) {
+			states[number] = pullState{number: number, state: run.State, stateAt: time.UnixMilli(run.StateMillis).UTC()}
 		}
 	}
 	list := make([]pullState, 0, len(states))
@@ -911,15 +915,40 @@ type review struct {
 	submitted int64
 }
 
+func (item reviewItem) review() review {
+	return review{id: item.ReviewID, login: item.Author, state: item.ReviewState, commit: item.CommitID, submitted: item.SubmittedMillis}
+}
+
+func (rv review) counted(logins []string) bool {
+	return slices.Contains(logins, rv.login) && (rv.state == "approved" || rv.state == "changes_requested") && rv.commit != ""
+}
+
+func unwrittenReviews(logins []string, items []reviewItem, fixes []storedReturnFix, approvals []storedApproval) map[uint64]bool {
+	written := make(map[uint64]bool, len(fixes)+len(approvals))
+	for _, fix := range fixes {
+		written[fix.ReviewID] = true
+	}
+	for _, a := range approvals {
+		written[a.ReviewID] = true
+	}
+	prs := map[uint64]bool{}
+	for _, item := range items {
+		if item.Action != "dismissed" && !written[item.ReviewID] && item.review().counted(logins) {
+			prs[item.Number] = true
+		}
+	}
+	return prs
+}
+
 func (j *gitFactsJob) returnFixes(ctx context.Context, r *gitRun, read *repoRead, list []pullState, items []reviewItem,
-	githubReviews map[uint64][]githubReview, approvals []storedApproval) ([]gitReturnFixRow, error) {
+	githubReviews map[uint64][]githubReview, fixes []storedReturnFix, approvals []storedApproval) ([]gitReturnFixRow, error) {
 	logins := r.reviewers[read.repo.name]
 	if len(logins) == 0 {
 		return nil, nil
 	}
 	reviewed := map[uint64]map[uint64]review{}
 	add := func(number uint64, rv review) {
-		if !slices.Contains(logins, rv.login) || (rv.state != "approved" && rv.state != "changes_requested") || rv.commit == "" {
+		if !rv.counted(logins) {
 			return
 		}
 		if reviewed[number] == nil {
@@ -931,7 +960,7 @@ func (j *gitFactsJob) returnFixes(ctx context.Context, r *gitRun, read *repoRead
 	}
 	for _, item := range items {
 		if item.Action != "dismissed" {
-			add(item.Number, review{id: item.ReviewID, login: item.Author, state: item.ReviewState, commit: item.CommitID, submitted: item.SubmittedMillis})
+			add(item.Number, item.review())
 		}
 	}
 	for number, got := range githubReviews {
@@ -939,11 +968,7 @@ func (j *gitFactsJob) returnFixes(ctx context.Context, r *gitRun, read *repoRead
 			add(number, review{id: g.ID, login: g.User.Login, state: strings.ToLower(g.State), commit: g.CommitID, submitted: g.SubmittedAt.UnixMilli()})
 		}
 	}
-	stored, err := j.store.returnFixReviews(ctx, read.repo.name)
-	if err != nil {
-		return nil, fmt.Errorf("read the stored return fixes: %w", err)
-	}
-	for _, fix := range stored {
+	for _, fix := range fixes {
 		add(fix.PR, review{id: fix.ReviewID, login: fix.Reviewer, state: "changes_requested", commit: fix.ReviewSHA, submitted: fix.ReviewedMillis})
 	}
 	for _, a := range approvals {

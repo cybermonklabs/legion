@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `PUT /api/v2/credential-requests/{id}/state` in `schemas/dispatch-openapi-v2.json` lists
+  `503 DATABASE_UNAVAILABLE` among the refusals it relays from the secrets broker.
+  The broker refuses a machine login's approval or denial with that code when it cannot
+  read its token-signing keys. No decision is stored.
+  Dispatch now relays that code instead of `502 AGENT_SECRETS_REFUSAL_UNDECLARED`.
+time: 2026-12-08T04:41:29Z
+custom:
+  Issue: broker-token-validity

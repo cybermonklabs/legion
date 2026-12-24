@@ -97,7 +97,9 @@ func (s *server) trackBrokerSocketKept(handler http.HandlerFunc) http.HandlerFun
 func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
-			kept.set(s.deps.BrokerTokens.KeptUntil(r))
+			if kept.get().IsZero() {
+				kept.set(s.deps.BrokerTokens.KeptUntil(r))
+			}
 			close(kept.verified)
 		}
 		handler(w, r)
@@ -165,43 +167,11 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
 	}
-	caller, err := s.deps.BrokerTokens.Verify(r.Context(), r)
-	switch {
-	case err == nil:
-	case errors.Is(err, ciphertoken.ErrNotActive):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenNotActive,
-			"the secrets broker does not hold this access token as live")
-	case errors.Is(err, ciphertoken.ErrKeyMismatch):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenKeyMismatch,
-			"the DPoP proof's key is not the key this access token is bound to")
-	case errors.Is(err, ciphertoken.ErrProofInvalid), errors.Is(err, ciphertoken.ErrNotPresented):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenProofInvalid,
-			"the DPoP proof did not verify")
-	case errors.Is(err, ciphertoken.ErrNotASession):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
-			"this access token is not a session's credential: the secrets broker names no session for it")
-	case errors.Is(err, ciphertoken.ErrRateLimited):
-		wait := s.deps.BrokerTokens.RetryAfter()
-		refusal := errorf(apicode.BrokerTokenRateLimited,
-			"too many access tokens checked from this address; try again in %s", wait)
-		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
-		return model.Actor{}, false, refusal
-	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
-		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
-		refusal := errorf(apicode.BrokerUnavailable,
-			"the secrets broker cannot be reached; try again in a minute")
-		if wait, named := ciphertoken.RetryAfter(err); named {
-			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
-		}
-		return model.Actor{}, false, refusal
-	default:
-		slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
-		refusal := errorf(apicode.ProofStoreUnavailable,
-			"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
-		refusal.retryAfter = 1
-		return model.Actor{}, false, refusal
+	verified, err := s.deps.BrokerTokens.VerifyHeld(r.Context(), r)
+	if err != nil {
+		return model.Actor{}, false, s.brokerTokenRefusal(err)
 	}
-	if caller.PersonPod && caller.Session != "" {
+	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
 		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
 		if err != nil {
 			return model.Actor{}, false, fmt.Errorf("read the session's current Sandbox assignment: %w", err)
@@ -211,9 +181,19 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 				"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
 		}
 	}
-	if err := s.recordSessionToken(r.Context(), caller); err != nil {
+	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
+
+	caller, keptUntil, err := s.deps.BrokerTokens.Recheck(r.Context(), r, verified)
+	if err != nil {
+		return model.Actor{}, false, s.brokerTokenRefusal(err)
+	}
+
+	if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
+		kept.set(keptUntil)
+	}
+
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
@@ -276,8 +256,48 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case writer == "":
 		writer = serviceLoginPrefix + caller.Service
 	}
-	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
+	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session)
 	return actor, false, nil
+}
+
+func (s *server) brokerTokenRefusal(err error) error {
+	switch {
+	case errors.Is(err, ciphertoken.ErrNotActive):
+		return errorf(apicode.BrokerTokenNotActive,
+			"the secrets broker does not hold this access token as live")
+	case errors.Is(err, ciphertoken.ErrKeyMismatch):
+		return errorf(apicode.BrokerTokenKeyMismatch,
+			"the DPoP proof's key is not the key this access token is bound to")
+	case errors.Is(err, ciphertoken.ErrProofInvalid), errors.Is(err, ciphertoken.ErrNotPresented):
+		return errorf(apicode.BrokerTokenProofInvalid,
+			"the DPoP proof did not verify")
+	case errors.Is(err, ciphertoken.ErrNotASession):
+		return errorf(apicode.BrokerTokenNotASession,
+			"this access token is not a session's credential: the secrets broker names no session for it")
+	case errors.Is(err, ciphertoken.ErrRateLimited):
+		wait := s.deps.BrokerTokens.RetryAfter()
+		refusal := errorf(apicode.BrokerTokenRateLimited,
+			"too many access tokens checked from this address; try again in %s", wait)
+
+		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		return refusal
+	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
+
+		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
+		refusal := errorf(apicode.BrokerUnavailable,
+			"the secrets broker cannot be reached; try again in a minute")
+		if wait, named := ciphertoken.RetryAfter(err); named {
+			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		}
+		return refusal
+	default:
+
+		slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
+		refusal := errorf(apicode.ProofStoreUnavailable,
+			"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
+		refusal.retryAfter = 1
+		return refusal
+	}
 }
 
 const brokerResultsWriterPrefix = "ci-results:"
