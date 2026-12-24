@@ -1973,22 +1973,6 @@ func TestTheArtifactsRouteIsReportedAndNotJudgedAlone(t *testing.T) {
 	}
 }
 
-func ungatedValue(t *testing.T, ms []measure, id string, want float64) {
-	t.Helper()
-	m := measureByID(t, ms, id)
-	if m.Gated || m.State != measurePass || m.Value == nil || math.Abs(*m.Value-want) > 1e-9 {
-		t.Errorf("%s is %+v (value %v), want an ungated %g", id, m, shown(m.Value), want)
-	}
-}
-
-func ungatedUnmeasured(t *testing.T, ms []measure, id, why string) {
-	t.Helper()
-	m := measureByID(t, ms, id)
-	if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, why) {
-		t.Errorf("%s is %+v, want it ungated and unmeasured, naming %q", id, m, why)
-	}
-}
-
 // The mean read latency is pg_stat_io's read_time over reads of its relation rows alone, beside
 // every row's mean: 1,200 ms over 3,000 relation reads is 0.4 ms where every row's is 0.5 ms. With
 // track_io_timing off, or no relation read, it is unmeasured.

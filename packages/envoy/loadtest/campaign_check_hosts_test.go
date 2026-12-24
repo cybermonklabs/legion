@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A missed recall check ends its dump; the next dump runs only at a new head, and only at one whose
@@ -250,18 +252,13 @@ exit "${FAKE_EXIT:-0}"
 	k := kubeCampaignCluster{cfg: campaignConfig{ClusterSh: script, Image: "example.invalid/loadtest" + testDigest, HarnessLoadgen: "/example/loadgen"}, dir: dir}
 	args := []string{campaignRoleRecall, "--namespace", "example-namespace", "--instance", "example-scratch-x", "--check-binary", "/example/recall.test"}
 	await := func(name string) campaignJobStatus {
-		for range 200 {
+		return testwait.Until(t, "cluster.sh recall of "+name+" to end", func() (campaignJobStatus, bool) {
 			s, err := k.Status(context.Background(), name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s.State != jobRunning {
-				return s
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		t.Fatalf("cluster.sh recall of %s did not end", name)
-		return campaignJobStatus{}
+			return s, s.State != jobRunning
+		})
 	}
 	if err := k.Create(context.Background(), "c1a2c-0a1b2c3d-rc1", args); err != nil {
 		t.Fatal(err)

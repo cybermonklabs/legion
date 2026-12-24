@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func writeRestoreTestSeed(t *testing.T) restoreTestSeed {
@@ -80,21 +81,15 @@ func TestTheSeedRestoreWaitsForTheCarriedPartsThenLoadsThemAndRecordsTheSeed(t *
 		src, err := restoreSeed(context.Background(), target, restoreTestSeedOptions(seed, dir, time.Minute, start), newLogger("restore"))
 		done <- result{src, err}
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if _, err := os.Stat(filepath.Join(dir, seedWaitingFile)); err == nil {
-			break
-		}
+	testwait.Until(t, "the restore to say it waits for its parts", func() (bool, bool) {
 		select {
 		case r := <-done:
 			t.Fatalf("the restore ended before it said it waits, with %+v", r)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the restore never said it waits for its parts")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		_, err := os.Stat(filepath.Join(dir, seedWaitingFile))
+		return true, err == nil
+	})
 	carryRestoreTestSeed(t, seed, dir, seed.parts)
 	r := <-done
 	if r.err != nil {

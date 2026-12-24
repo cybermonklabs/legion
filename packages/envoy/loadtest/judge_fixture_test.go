@@ -189,3 +189,23 @@ func writeJudgeStepJSON(t *testing.T, dir, name string, v any) {
 		t.Fatal(err)
 	}
 }
+
+func ungatedValue(t *testing.T, ms []measure, id string, want float64) {
+	t.Helper()
+	m := measureByID(t, ms, id)
+	if m.Gated || m.State != measurePass || m.Value == nil || math.Abs(*m.Value-want) > 1e-9 {
+		var got any
+		if m.Value != nil {
+			got = *m.Value
+		}
+		t.Errorf("%s is %+v (value %v), want an ungated %g", id, m, got, want)
+	}
+}
+
+func ungatedUnmeasured(t *testing.T, ms []measure, id, why string) {
+	t.Helper()
+	m := measureByID(t, ms, id)
+	if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, why) {
+		t.Errorf("%s is %+v, want it ungated and unmeasured, naming %q", id, m, why)
+	}
+}
