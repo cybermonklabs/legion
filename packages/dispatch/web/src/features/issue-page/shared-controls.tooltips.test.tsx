@@ -144,6 +144,7 @@ interface Stubs {
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
   readonly getIssueDecisions: Mock<typeof api.getIssueDecisions>;
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
+  readonly getProjectLabels: Mock<typeof api.getProjectLabels>;
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly githubRest: Mock<typeof api.githubRest>;
   readonly listAgents: Mock<typeof api.listAgents>;
@@ -175,6 +176,7 @@ beforeEach(() => {
     getDocumentRead: spyOn(api, "getDocumentRead"),
     getIssueDecisions: spyOn(api, "getIssueDecisions"),
     getIssueSubscribers: spyOn(api, "getIssueSubscribers"),
+    getProjectLabels: spyOn(api, "getProjectLabels"),
     getReferences: spyOn(api, "getReferences"),
     githubRest: spyOn(api, "githubRest"),
     listAgents: spyOn(api, "listAgents"),
@@ -258,6 +260,7 @@ function answerDefaults(): void {
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
+  stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   const registry = [
     listed(LIVE_SESSION, "Implementer"),
     listed(STALLED_SESSION, "Reviewer", "unresponsive"),

@@ -3101,7 +3101,7 @@ const orphan: IssueDetails = {
 test("removing the last label draws Add, whose Labels the row's control now answers", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: [] });
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
   const full: IssueDetails = {
     ...issue,
@@ -3166,7 +3166,7 @@ test("removing the last label draws Add, whose Labels the row's control now answ
     ).toBeInTheDocument();
   } finally {
     view.unmount();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     priorities.mockRestore();
     restore();
   }
@@ -4876,7 +4876,7 @@ function labelsKey(): boolean | undefined {
 test("on an issue with no label, the Add menu's Labels and the key l reach the labels control", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: [] });
   const view = renderWithKeys(issue);
 
   try {
@@ -4902,7 +4902,7 @@ test("on an issue with no label, the Add menu's Labels and the key l reach the l
     );
   } finally {
     view.unmount();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
@@ -4911,7 +4911,7 @@ test("on an issue with no label, the Add menu's Labels and the key l reach the l
 test("while the labels are saving, the key l is off, and on again once the save lands", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: [] });
   const labelled: IssueDetails = { ...issue, labels: ["bug"] };
   const saving = Promise.withResolvers<Issue>();
   patchIssue.mockImplementationOnce(() => saving.promise);
@@ -4952,7 +4952,7 @@ test("while the labels are saving, the key l is off, and on again once the save 
     expect(labelsKey(), "l is not on again once the labels' save has landed").toBe(true);
   } finally {
     view.unmount();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
