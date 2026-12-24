@@ -40,10 +40,6 @@ func wantNoFloor(t *testing.T, h *harness, held Delivery) {
 	}
 }
 
-// A ready claim whose session registered below the floor, holding a phase task no turn has
-// confirmed that carries no floor, has that delivery given the floor: in memory and in the store,
-// still unconfirmed, and not sent to the older plugin, which is served a task with no floor
-// (TestAMarkedTaskIsNeverSentToAnOlderPluginNoRelaunchCanMove).
 func TestRaisePluginFloorGivesAnOlderPluginsHeldTaskTheFloor(t *testing.T) {
 	t.Parallel()
 	h := floorHarness(t)
@@ -63,15 +59,6 @@ func TestRaisePluginFloorGivesAnOlderPluginsHeldTaskTheFloor(t *testing.T) {
 	}
 }
 
-// RaisePluginFloor waits for the machine's lock only as long as its context lets it. A decision of
-// the machine holds the lock (as a launch try does, for up to a try's bound); a raise whose context
-// ends meanwhile returns that context's error well before the lock frees, raises nothing, and
-// leaves the lock free once the decision lets it go: the waiter it gave up on takes it and lets
-// it go at once. The boot's floor pass calls it under its call bound, so the pass ends within its
-// own bound whatever a machine is doing.
-//
-// Its control (prs2-plant-raise-plain-lock.patch): the plain Lock, under which the raise waits for
-// the decision and does not return within the bound.
 func TestRaisePluginFloorGivesUpTheLockWithItsContext(t *testing.T) {
 	t.Parallel()
 	h := floorHarness(t)
@@ -101,10 +88,6 @@ func TestRaisePluginFloorGivesUpTheLockWithItsContext(t *testing.T) {
 	wantNoFloor(t, h, held)
 }
 
-// RaisePluginFloor leaves a claim as it is where its session registered at or above the floor,
-// where its task is confirmed, where it holds no task, and where the task it holds is no task of
-// the step it owes now: an operator's task of no phase, a task of news alone, a delivery other
-// than the one the boot read, and a task whose step no longer stands.
 func TestRaisePluginFloorLeavesAClaimItDoesNotCover(t *testing.T) {
 	t.Parallel()
 	t.Run("registered at the floor", func(t *testing.T) {

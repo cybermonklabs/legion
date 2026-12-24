@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestAnInvalidGrantsReasonNamesNoValueOfTheRequest: changes the default logger, so it runs alone.
-// An agent reads the refusal line of an invalid_grant, so its reason is fixed text: the cause the
-// refusing site gave (refusedGrant), or libraryGrantRefusal for an invalid_grant the OAuth library
-// made itself. A session name the caller chose, with spaces and quotes in it, is in the answer's
-// hint, and is on the line in session alone, never in reason, whether the exchange decided the name,
-// the source token's row carries it, or only the trade's form names it. A held name's line names
-// its holder whole, as the store read it (oauthstore.SessionHeldError), which the answer names only
-// by its kind; any other refusal's line names no holder.
-//
-// The named revert: have noteGrantRefusal take the answer's hint as reason, and every row fails.
-//
 //nolint:paralleltest // logtest.SetDefault
 func TestAnInvalidGrantsReasonNamesNoValueOfTheRequest(t *testing.T) {
 	var written logtest.Buffer

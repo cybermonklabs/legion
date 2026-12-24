@@ -260,14 +260,12 @@ var closeDoorSites = map[string]string{
 	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
 	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
 	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
-	"takeHeldTaskMerge: MoveTask(record.TaskDone)":              "n: a held issue's task merged alone; the issue stays held, its close untaken",
 
 	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
 	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
 	"PutTaskStanding: putScopeWithFinish":                       "route the core's task completion through the same writer as arrive",
 	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
-	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
 	"dispatchIssue: leave(fact.Status)":                         "b: after the writer and wait checks",

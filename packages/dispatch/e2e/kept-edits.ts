@@ -1,6 +1,11 @@
+/**
+ *
+ */
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import {
+  type APIResponse,
   type BrowserContext,
   expect,
   type Locator,
@@ -9,6 +14,7 @@ import {
   type Route,
 } from "@playwright/test";
 
+import { baseUrl, userHeaders } from "./api";
 import {
   connectedDot,
   documentEditor,
@@ -36,11 +42,43 @@ export function rowName(row: Pick<StoredEditRow, "clientId" | "seq">): string {
   return `${row.clientId}:${row.seq}`;
 }
 
-function inStore(
+const ORIGIN_PAGE_PATH = "/__e2e-origin-page";
+
+const originPages = new WeakMap<BrowserContext, Map<string, Promise<Page>>>();
+
+/**
+ */
+export function originPage(page: Page): Promise<Page> {
+  const origin = new URL(page.url()).origin;
+  const context = page.context();
+  let pages = originPages.get(context);
+  if (pages === undefined) {
+    pages = new Map();
+    originPages.set(context, pages);
+  }
+  let opened = pages.get(origin);
+  if (opened === undefined) {
+    opened = (async () => {
+      const reader = await context.newPage();
+      const url = `${origin}${ORIGIN_PAGE_PATH}`;
+      await reader.route(url, (route) =>
+        route.fulfill({ body: "<!doctype html><title>origin</title>", contentType: "text/html" })
+      );
+      await reader.goto(url);
+      return reader;
+    })();
+    pages.set(origin, opened);
+  }
+  return opened;
+}
+
+/**
+ *  wrote leaves no database a page cannot open. */
+async function inStore(
   page: Page,
   writes: readonly StoredEditRow[]
 ): Promise<(Omit<StoredEditRow, "update"> & { update: number[] })[]> {
-  return page.evaluate(async (writes) => {
+  return (await originPage(page)).evaluate(async (writes) => {
     const opened = Promise.withResolvers<IDBDatabase>();
     const request = indexedDB.open("dispatch-pending-edits", 1);
     request.onupgradeneeded = () => {
@@ -86,6 +124,8 @@ export interface PendingEditRow {
   readonly parked?: true;
 }
 
+/**
+ *  (`originPage`). */
 export async function seedPendingEdits(
   page: Page,
   artifactId: string,
@@ -93,7 +133,7 @@ export async function seedPendingEdits(
   rows: readonly Uint8Array[]
 ): Promise<PendingEditRow["key"][]> {
   const storedId = keptKey(artifactId);
-  const seqs = await page.evaluate(
+  const seqs = await (await originPage(page)).evaluate(
     async ({ clientId, rows, storedId }) => {
       const decoded = rows.map((row) => Uint8Array.from(atob(row), (char) => char.charCodeAt(0)));
       const open = indexedDB.open("dispatch-pending-edits", 1);
@@ -137,8 +177,10 @@ export async function seedPendingEdits(
   return seqs.map((seq) => [storedId, clientId, seq] as const);
 }
 
+/**
+ *  (`originPage`). */
 export async function pendingEditRows(page: Page, artifactId: string): Promise<PendingEditRow[]> {
-  const rows = await page.evaluate(
+  const rows = await (await originPage(page)).evaluate(
     async (storedIds) => {
       const open = indexedDB.open("dispatch-pending-edits", 1);
       open.onupgradeneeded = () => {
@@ -198,8 +240,10 @@ export function olderBuildCopies(
   return rows.map(({ at, seq, update }) => ({ artifactId: id, at, clientId, seq, update }));
 }
 
+/**
+ *  Discard of them would, in the origin's page (`originPage`). */
 export async function deleteRows(page: Page, rows: readonly StoredEditRow[]): Promise<void> {
-  await page.evaluate(
+  await (await originPage(page)).evaluate(
     async (keys) => {
       const opened = Promise.withResolvers<IDBDatabase>();
       const request = indexedDB.open("dispatch-pending-edits", 1);
@@ -267,6 +311,28 @@ export interface SavedEditDocument {
   readonly shows: string;
 }
 
+export async function openWritable(page: Page, document: SavedEditDocument): Promise<void> {
+  await page.goto(document.path);
+  await expect(documentEditor(page)).toContainText(document.shows);
+  await expect(connectedDot(page)).toHaveText("connected");
+  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+}
+
+export async function typeRows(page: Page, id: string, text: string): Promise<StoredEditRow[]> {
+  const before = new Set((await storedRows(page, id)).map(rowName));
+  const typed = async () => (await storedRows(page, id)).filter((row) => !before.has(rowName(row)));
+  await typeAtEnd(page, text);
+  await expect
+    .poll(async () => (await typed()).length, {
+      intervals: [50, 50, 100, 200, 500],
+      message: "the store holds a row of the tab's for each character typed",
+    })
+    .toBeGreaterThanOrEqual(text.length);
+  return typed();
+}
+
+/**
+ *  so tabs whose rows must stay unsent each open before any of them types. */
 export async function openedOffline(
   context: BrowserContext,
   document: SavedEditDocument,
@@ -274,29 +340,11 @@ export async function openedOffline(
 ): Promise<{ page: Page; type: (text: string) => Promise<StoredEditRow[]> }> {
   const page = await context.newPage();
   const transport = await documentTransport(page);
-  await page.goto(document.path);
-  await expect(documentEditor(page)).toContainText(document.shows);
-  await expect(connectedDot(page)).toHaveText("connected");
-  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+  await openWritable(page, document);
   await online(page);
   transport.hold();
   await transport.sever();
-  return {
-    page,
-    async type(text) {
-      const before = new Set((await storedRows(page, document.id)).map(rowName));
-      const typed = async () =>
-        (await storedRows(page, document.id)).filter((row) => !before.has(rowName(row)));
-      await typeAtEnd(page, text);
-      await expect
-        .poll(async () => (await typed()).length, {
-          intervals: [50, 50, 100, 200, 500],
-          message: "the store holds a row of the tab's for each character typed",
-        })
-        .toBeGreaterThanOrEqual(text.length);
-      return typed();
-    },
-  };
+  return { page, type: (text) => typeRows(page, document.id, text) };
 }
 
 export async function typedOffline(
@@ -324,31 +372,32 @@ export async function removeDocumentRow(id: string): Promise<void> {
   if (removed !== id) throw new Error(`the removal of ${id} removed ${JSON.stringify(removed)}`);
 }
 
+/**
+ *
+ */
 export async function admissionMeets(
   page: Page,
   id: string,
   navigate: () => Promise<unknown>,
   meet: () => Promise<unknown>
-): Promise<Response> {
+): Promise<APIResponse> {
   const path = `/api/v1/artifacts/${id}/text`;
   const { held } = await holdFirstRequest(page, new RegExp(`${path}(\\?|$)`, "u"), {
     method: "GET",
   });
-  const answered = page.waitForResponse(
-    (response) => response.request().method() === "GET" && new URL(response.url()).pathname === path
-  );
   await navigate();
   const route: Route = await held;
   await meet();
-  await route.continue();
-  return answered;
+  const answer = await route.fetch();
+  await route.fulfill({ response: answer });
+  return answer;
 }
 
 export function admissionMeetsRemoval(
   page: Page,
   id: string,
   navigate: () => Promise<unknown>
-): Promise<Response> {
+): Promise<APIResponse> {
   return admissionMeets(page, id, navigate, () => removeDocumentRow(id));
 }
 
@@ -402,3 +451,237 @@ export function removedDocument(page: Page): Locator {
 
 export const REMOVED_TEXT =
   "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.";
+
+async function testHook(
+  method: "POST" | "PUT",
+  path: string,
+  body: object,
+  answers = 204
+): Promise<void> {
+  const response = await fetch(new URL(path, baseUrl), {
+    body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json", ...(await userHeaders("alice")) },
+    method,
+  });
+  if (response.status !== answers) {
+    throw new Error(`${method} ${path} answered ${response.status}: ${await response.text()}`);
+  }
+}
+
+export function holdPersistence(id: string, ms: number): Promise<void> {
+  return testHook("POST", `/api/v1/artifacts/${id}/_test/hold-persistence`, {
+    duration: `${ms}ms`,
+  });
+}
+
+function itemClocks(update: Uint8Array): string[] {
+  const clocks: string[] = [];
+  for (const struct of Y.decodeUpdate(update).structs) {
+    if (!(struct instanceof Y.Item)) continue;
+    for (let offset = 0; offset < struct.length; offset += 1) {
+      clocks.push(`${struct.id.client}:${struct.id.clock + offset}`);
+    }
+  }
+  return clocks;
+}
+
+async function storedUpdates(id: string): Promise<Uint8Array[]> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id)) {
+    throw new Error(`storedUpdates reads a document by its id, a uuid, not ${JSON.stringify(id)}`);
+  }
+  const lines = await sql(
+    `select encode(update, 'hex') from doc_updates where artifact_id = '${id}' order by version`
+  );
+  return lines
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => Uint8Array.from(Buffer.from(line, "hex")));
+}
+
+function rowClocks(rows: readonly Pick<StoredEditRow, "update">[]): string[] {
+  const clocks = rows.map((row) => itemClocks(Uint8Array.from(row.update)));
+  if (clocks.length === 0 || clocks.some((held) => held.length === 0)) {
+    throw new Error("a row to look for holds no item, so no answer could fail");
+  }
+  return clocks.flat();
+}
+
+export async function clocksNotStored(
+  id: string,
+  rows: readonly Pick<StoredEditRow, "update">[]
+): Promise<string[]> {
+  const wanted = rowClocks(rows);
+  const stored = new Set((await storedUpdates(id)).flatMap(itemClocks));
+  return wanted.filter((clock) => !stored.has(clock));
+}
+
+export async function rowsNotStored<Row extends Pick<StoredEditRow, "update">>(
+  id: string,
+  rows: readonly Row[]
+): Promise<Row[]> {
+  const stored = new Set((await storedUpdates(id)).flatMap(itemClocks));
+  return rows.filter((row) =>
+    itemClocks(Uint8Array.from(row.update)).some((clock) => !stored.has(clock))
+  );
+}
+
+export async function clocksNotKept(
+  page: Page,
+  id: string,
+  rows: readonly Pick<StoredEditRow, "update">[]
+): Promise<string[]> {
+  const wanted = rowClocks(rows);
+  const kept = new Set([
+    ...(await storedUpdates(id)).flatMap(itemClocks),
+    ...(await storedRows(page, id)).flatMap((row) => itemClocks(Uint8Array.from(row.update))),
+  ]);
+  return wanted.filter((clock) => !kept.has(clock));
+}
+
+export async function holdTextReads(
+  page: Page,
+  id: string
+): Promise<{ held: () => number; release: () => Promise<void> }> {
+  const pattern = new RegExp(`/api/v1/artifacts/${id}/text(\\?|$)`, "u");
+  const held: Route[] = [];
+  let releasing = false;
+  const handler = async (route: Route) => {
+    if (releasing || route.request().method() !== "GET") await route.continue();
+    else held.push(route);
+  };
+  await page.route(pattern, handler);
+  return {
+    held: () => held.length,
+    release: async () => {
+      releasing = true;
+      for (const route of held.splice(0)) await route.continue();
+      await page.unroute(pattern, handler);
+    },
+  };
+}
+
+export async function storedDocument(id: string): Promise<Y.Doc> {
+  const doc = new Y.Doc();
+  for (const update of await storedUpdates(id)) Y.applyUpdate(doc, update);
+  return doc;
+}
+
+export async function storedTree(id: string): Promise<string> {
+  return (await storedDocument(id)).getXmlFragment("prosemirror").toString();
+}
+
+export function insertedText(rows: readonly Pick<StoredEditRow, "update">[]): string {
+  return rows
+    .flatMap((row) => Y.decodeUpdate(Uint8Array.from(row.update)).structs)
+    .map((struct) =>
+      struct instanceof Y.Item && struct.content instanceof Y.ContentString
+        ? struct.content.str
+        : ""
+    )
+    .join("");
+}
+
+export interface DocumentSocketRecord {
+  readonly url: string;
+  readonly sentUpdates: readonly string[];
+  readonly statuses: readonly number[];
+  readonly closedWith: number | null;
+}
+
+declare global {
+  interface Window {
+    __documentSocketRecords?: DocumentSocketRecord[];
+    __typeOnDocumentSocketClose?: string;
+    __typeOnDocumentRemovedEvent?: string;
+  }
+}
+
+const SYNC_UPDATE = 2;
+
+export type DocumentSocketReader = () => Promise<DocumentSocketRecord[]>;
+
+/**
+ */
+export async function recordDocumentSockets(page: Page): Promise<DocumentSocketReader> {
+  await page.addInitScript(
+    (types: { sync: number; syncStatus: number; update: number }) => {
+      type Record = {
+        closedWith: number | null;
+        sentUpdates: string[];
+        statuses: number[];
+        url: string;
+      };
+      const records: Record[] = [];
+      window.__documentSocketRecords = records;
+      const reader = (bytes: Uint8Array) => {
+        let at = 0;
+        const varUint = (): number => {
+          let value = 0;
+          for (let shift = 0; ; shift += 7) {
+            const byte = bytes[at] ?? 0;
+            at += 1;
+            value += (byte & 0x7f) * 2 ** shift;
+            if (byte < 0x80) return value;
+          }
+        };
+        const field = (): Uint8Array => {
+          const length = varUint();
+          at += length;
+          return bytes.subarray(at - length, at);
+        };
+        return { field, varUint };
+      };
+      const hex = (bytes: Uint8Array) =>
+        Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+      const Native = window.WebSocket;
+      window.WebSocket = class extends Native {
+        readonly record: Record | undefined;
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols);
+          if (new URL(String(url), location.href).pathname === "/ws/live") {
+            this.addEventListener("message", (event: MessageEvent) => {
+              const typed = window.__typeOnDocumentRemovedEvent;
+              if (typed === undefined || !String(event.data).includes('"artifact.removed"')) return;
+              window.__typeOnDocumentRemovedEvent = undefined;
+              document.execCommand("insertText", false, typed);
+            });
+          }
+          if (!new URL(String(url), location.href).pathname.startsWith("/ws/doc/")) return;
+          const record: Record = {
+            closedWith: null,
+            sentUpdates: [],
+            statuses: [],
+            url: String(url),
+          };
+          this.record = record;
+          records.push(record);
+          this.addEventListener("message", (event: MessageEvent) => {
+            if (!(event.data instanceof ArrayBuffer)) return;
+            const frame = reader(new Uint8Array(event.data));
+            frame.field();
+            if (frame.varUint() === types.syncStatus) record.statuses.push(frame.varUint());
+          });
+          this.addEventListener("close", (event: CloseEvent) => {
+            record.closedWith = event.code;
+            const typed = window.__typeOnDocumentSocketClose;
+            if (typed === undefined) return;
+            window.__typeOnDocumentSocketClose = undefined;
+            document.execCommand("insertText", false, typed);
+          });
+        }
+
+        override send(data: Parameters<WebSocket["send"]>[0]): void {
+          super.send(data);
+          if (this.record === undefined || !(data instanceof Uint8Array)) return;
+          const frame = reader(data);
+          frame.field();
+          if (frame.varUint() === types.sync && frame.varUint() === types.update) {
+            this.record.sentUpdates.push(hex(frame.field()));
+          }
+        }
+      };
+    },
+    { sync: MessageType.Sync, syncStatus: MessageType.SyncStatus, update: SYNC_UPDATE }
+  );
+  return () => page.evaluate(() => window.__documentSocketRecords ?? []);
+}

@@ -40,8 +40,9 @@ function commentFormats(frames: readonly DocumentFrame[]): Y.Item[] {
   );
 }
 
-// SLOW(>=2s): nine fresh documents through the real editor, each sequence waiting for the
+// SLOW(>=2s): eleven fresh documents through the real editor, each sequence waiting for the
 test("the mounted editor's update frames for each typed kind and plain blocks", async ({
+  browser,
   page,
 }, testInfo) => {
   test.skip(!directory, "DISPATCH_CAPTURE_EDITOR_FRAMES names no trace directory");
@@ -61,7 +62,7 @@ test("the mounted editor's update frames for each typed kind and plain blocks", 
   await mkdir(directory, { recursive: true });
 
   for (const kind of kinds) {
-    const issue = await kindIssue(kind, { project: "FRAMES", title: `Frames of ${kind}` });
+    const issue = await kindIssue(browser, kind, { project: "FRAMES", title: `Frames of ${kind}` });
     const artifactId = issue.primary_artifact_id;
     const body = `Edit the ${kind} body.`;
     const editor = documentEditor(page);

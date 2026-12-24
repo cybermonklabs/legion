@@ -4,11 +4,17 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
+
+func SetGitVolumeStat(h http.Handler, statfs func(string, *syscall.Statfs_t) error) {
+	worker := h.(*handler)
+	worker.gitSpace = func() error { return checkGitVolume(worker.gitDir, statfs) }
+}
 
 func SetMaintainEvery(t testing.TB, n int64) {
 	t.Helper()

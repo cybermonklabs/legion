@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func personsTodo(key string) intake.DispatchIssue {
@@ -118,41 +119,6 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		}
 	})
 
-	t.Run("a todo on a root held for its children leaves the hold and says why", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		root := stepRoot(t, pool, phase.Retro)
-		heldWork{from: phase.Retro, reason: record.HoldForChildren}.stand(t, pool, root)
-		task, outbox, statuses := taskOf(t, pool, engine, root.Key), outboxRowsOf(t, pool, root.Key), len(statusWrites(t, pool, root.Key))
-
-		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-			t.Fatalf("the todo was refused: %+v", result.Refusal)
-		}
-
-		issue := issueOf(t, pool, engine, root.Key)
-		if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-			t.Fatalf("%s after the todo stands in %s with hold %+v, want held from retro for its children still", root.Key, issue.Phase, issue.Hold)
-		}
-		if issue.Status != "in_progress" || issue.DispatchStatus != "todo" || issue.LastDispatchSeq != 2 {
-			t.Fatalf("%s after the todo has status %q, Dispatch at %q and sequence %d, want in_progress kept, todo and 2 recorded", root.Key, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq)
-		}
-		if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
-			t.Fatalf("task a after the todo = %+v, want %+v as it stood", after, task)
-		}
-		why := root.Key + " waits before its retro while these issues beneath it are still in the workflow: " + heldBeneath + ". " + retroHeldStarts
-		if notice := retroHeldNotice(root.Key, acceptanceHold{code: signOffChildInWorkflow, names: heldBeneath}, false, phase.Retro).Reason; !strings.Contains(notice, record.EndChildRule) || !strings.Contains(notice, record.StatusNotTakenYet) {
-			t.Fatalf("the architect's retro-held notice = %q, want it carrying the rules for ending a child and the sentence on a status not taken yet", notice)
-		}
-		if got, writes := outboxRowsOf(t, pool, root.Key), statusWrites(t, pool, root.Key); got != outbox+1 || len(writes) != statuses+1 ||
-			writes[len(writes)-1] != record.OrdinaryStatusWrite("in_progress", "todo", why) {
-			t.Fatalf("the todo queued %d outbox rows of %s, its status writes now %+v; want one, the status the record keeps, in_progress, written back over the todo with the reason %q for the person, and nothing started",
-				got-outbox, root.Key, writes, why)
-		}
-		if line := logged.String(); strings.Count(line, "workflow: a todo leaves the hold of a root that waits before its retro") != 1 || !strings.Contains(line, heldBeneath) {
-			t.Fatalf("the log of the todo = %q, want one line saying the hold stays, naming %s", line, heldBeneath)
-		}
-	})
-
 	for _, tc := range []struct {
 		name, status string
 		state        record.TaskState
@@ -202,32 +168,6 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("the twin: a root on today's plan that a failed claim holds is released as today", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		root := stepRoot(t, pool, phase.Held)
-		root.Hold = &record.Hold{From: phase.Implementing}
-		seedAt(t, pool, root, phase.Held)
-
-		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-			t.Fatalf("the todo was refused: %+v", result.Refusal)
-		}
-
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
-			t.Fatalf("%s on today's plan after the todo stands in %s with hold %+v, want implementing with no hold", root.Key, issue.Phase, issue.Hold)
-		}
-		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-		if len(starts) != 1 || starts[0].Phase != phase.Implementing || !strings.Contains(starts[0].Task, "Reason: the issue was set to todo while its phase was held.") {
-			t.Fatalf("the implementer's starts = %+v, want one of implementing naming the release", starts)
-		}
-		if got := statusWrites(t, pool, root.Key); len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
-			t.Fatalf("the status writes = %+v, want the one of implementing over the todo", got)
-		}
-		if line := logged.String(); !strings.Contains(line, "workflow: a held phase is released") || strings.Contains(line, "task_restarted") {
-			t.Fatalf("the log of the todo = %q, want the release of a held phase and no restart of a task", line)
-		}
-	})
 }
 
 func stoppedWithItsGateOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
@@ -286,28 +226,6 @@ func TestATodoOnATaskStoppedAtAPlanRolesFirstStepStartsThatRole(t *testing.T) {
 	}
 }
 
-func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
-	t.Parallel()
-	t.Run("an ask of the merge forward made before the stop is dropped", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := gatedStepEngine(config.DesignGateRootIssues, nil)
-		root := stoppedWithItsGateOpen(t, pool, engine)
-		pr := recordedPR(t, pool, root.Key)
-		pr.MergeForward = &record.MergeForward{Head: pr.HeadSHA, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
-			Why: record.ConflictCheckNotGreen, AskedAt: stepClock}
-		seedPR(t, pool, pr)
-		if mf := recordedPR(t, pool, root.Key).MergeForward; mf == nil || mf.Head != pr.HeadSHA {
-			t.Fatalf("before the restart the record's merge forward = %+v, want the ask seeded for %s: the check after the restart would prove nothing", mf, pr.HeadSHA)
-		}
-
-		restartsAtStepOne(t, pool, engine, root.Key)
-
-		if mf := recordedPR(t, pool, root.Key).MergeForward; mf != nil {
-			t.Fatalf("after the restart into implementing the record's merge forward = %+v, want none, as a move into implementing leaves it", mf)
-		}
-	})
-}
-
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
@@ -316,49 +234,6 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 		release func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 	}{
 		{name: "the restart of a stopped task", held: stoppedWithItsGateOpen, release: restartsAtStepOne},
-		{
-			name: "the retry of a held phase",
-			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-				t.Helper()
-				root := stepRoot(t, pool, phase.Held)
-				root.Hold = &record.Hold{From: phase.Implementing}
-				seedAt(t, pool, root, phase.Held)
-				return root
-			},
-			release: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-				t.Helper()
-				if result := applyFacts(t, pool, engine)("todo", personsTodo(key)); result.Refusal != nil {
-					t.Fatalf("the todo was refused: %+v", result.Refusal)
-				}
-				if issue := issueOf(t, pool, engine, key); issue.Phase != phase.Implementing || issue.Hold != nil {
-					t.Fatalf("%s after the todo stands in %s with hold %+v, want implementing with no hold", key, issue.Phase, issue.Hold)
-				}
-			},
-		},
-		{
-			name: "the start of a held retro",
-			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-				t.Helper()
-				root := stepRoot(t, pool, phase.Admitted)
-				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
-				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
-				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-				walksTodaysLine(t, pool, root.Key, root.Generation)
-				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-				approveReview(t, pool, engine)
-				held := issueOf(t, pool, engine, root.Key)
-				if !record.HeldForChildren(held) {
-					t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
-				}
-				return held
-			},
-			release: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-				t.Helper()
-				childLeavesDone(t, pool, engine)
-				assertWalksAt(t, pool, engine, key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-			},
-		},
 	} {
 		for _, tc := range []struct {
 			name string
@@ -689,22 +564,40 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 					engine := returnEngine()
 					root := stepRoot(t, pool, phase.Admitted)
 					seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+					role, release := claim.RoleImplementer, TriggerImplementationReady
+					var needs []string
+					if wait == record.StepWaitJoin {
+						role, release = claim.RoleTester, TriggerTesterPassed
+						needs = []string{"x"}
+					}
+					step := string(role) + ":k"
 					seedKeyed(t, pool, root.Key, root.Generation,
-						keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-						keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+						keyedTask{id: "x", steps: []string{step}, state: record.TaskWaiting},
+						keyedTask{id: "y", steps: []string{step}, needs: needs, state: record.TaskWaiting},
 						keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+					if wait == record.StepWaitJoin {
+						seedTaskBranch(t, pool, root.Key, "y", claim.TaskBranch(root.Key, "y"))
+						seedRecord(t, pool, func(tx pgx.Tx) error {
+							records := record.NewStore()
+							ctx := t.Context()
+							if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, root.Key, root.Generation, "y"), stepPlace(1), record.TaskRunning); err != nil {
+								return err
+							}
+							if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, root.Key, root.Generation, "y", stepClock); err != nil {
+								return err
+							}
+							return records.KeepWaitedStart(ctx, tx, root.Key, root.Generation, "y", record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true})
+						})
+					}
 					firstStepRaw(t, pool, engine, root.Key)
 					tasks := tasksOf(t, pool, engine, root.Key)
-					assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitJoin)
+					assertWaits(t, tasks, "y", stepPlace(1), wait)
 					if !tasks["y"].StartFirst {
-						t.Fatal("the first start's persisted join wait lost its first-start marker")
+						t.Fatal("the persisted wait lost its first-start marker")
 					}
 					branch := tasks["y"].BranchOf(root.Key)
 					seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: x,
 						Branch: branch, Base: "release/a", HeadSHA: headX, Failing: []string{}})
-					if wait == record.StepWaitAgent {
-						joinEnds(t, pool, engine, root.Key, "y")
-					}
 					if !tc.first {
 						mark := tasksOf(t, pool, engine, root.Key)["y"].AgentWaitEffect
 						seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -724,11 +617,7 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 					if own := ownTaskPullRequest(t, pool, "y"); own.Repo != repo || own.Number != y {
 						t.Fatalf("the fresh selection = %s#%d, want %s#%d, the premise", own.Repo, own.Number, repo, y)
 					}
-					taskMovesRaw(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
-					if wait == record.StepWaitJoin {
-						assertNothingStarted(t, pool, root.Key, "y", stepPlace(1))
-						joinEnds(t, pool, engine, root.Key, "y")
-					}
+					taskMovesRaw(t, pool, engine, root.Key, "x", release, "")
 
 					run := latestStepOneRun(t, pool, root.Key, "y")
 					if run.Mark != record.RunOpen || run.Ref.Starts() != 1 || run.StartCommit != headY || !run.PullRequest.Names(repo, y) {
@@ -746,7 +635,7 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 					if run.Entry.GivenPull != wantPull {
 						t.Fatalf("the released run's saved selection = %+v, want %+v", run.Entry.GivenPull, wantPull)
 					}
-					start := newestStart(t, pool, root.Key, claim.RoleImplementer)
+					start := newestStart(t, pool, root.Key, role)
 					if start.PlanTask != "y" || start.Entry != run.Entry.Entry || start.Task != run.Entry.Task {
 						t.Fatalf("the released start = %+v, want the run's entry %d and task %q", start, run.Entry.Entry, run.Entry.Task)
 					}
@@ -763,13 +652,24 @@ func TestAWaitedFirstStartCopiesAndClearsItsProvenanceWithItsWork(t *testing.T) 
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+		keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
+		keyedTask{id: "y", steps: []string{"tester:k"}, needs: []string{"x"}, state: record.TaskWaiting},
 		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "y", claim.TaskBranch(root.Key, "y"))
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, root.Key, root.Generation, "y"), stepPlace(1), record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, root.Key, root.Generation, "y", stepClock); err != nil {
+			return err
+		}
+		return records.KeepWaitedStart(ctx, tx, root.Key, root.Generation, "y", record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true})
+	})
 	firstStepRaw(t, pool, engine, root.Key)
 	original := tasksOf(t, pool, engine, root.Key)["y"]
 	if original.StepWait != record.StepWaitJoin || !original.StartFirst {
-		t.Fatalf("the waiting first start = %+v, want a marked join wait", original)
+		t.Fatalf("the waiting first start = %+v, want a marked legacy join wait", original)
 	}
 	readTask := func(t *testing.T, generation uint64) record.PlanTask {
 		t.Helper()

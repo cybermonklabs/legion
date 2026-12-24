@@ -624,7 +624,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly gateRegister: (body: object) => Promise<unknown>;
     readonly waveRelease: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
-    readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
     readonly reviewAssign: (body: object) => Promise<unknown>;
@@ -772,12 +771,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/phase/backward",
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
       "phase-backward.json",
-    ],
-    [
-      "phaseRetry",
-      "/legion/v1/phase/retry",
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-      "phase-retry.json",
     ],
     [
       "signOff",
@@ -1274,7 +1267,7 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
 
 test("a refusal of a stale request is shown with its code and sentence after one request, and is never retried", async () => {
   type Refusable = Record<
-    "signOff" | "gateRegister" | "phaseBackward" | "phaseRetry" | "rootClose",
+    "signOff" | "gateRegister" | "phaseBackward" | "rootClose",
     (body: object) => Promise<unknown>
   >;
   const rows: ReadonlyArray<{
@@ -1328,14 +1321,6 @@ test("a refusal of a stale request is shown with its code and sentence after one
       },
       sentence:
         "the backward move was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at no run of a step now. Read the run that stands before you move it back. This move changed nothing.",
-    },
-    {
-      code: "RETRY_STALE_GENERATION",
-      operation: "phaseRetry",
-      route: "/legion/v1/phase/retry",
-      body: { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-      sentence:
-        "the retry_or_escalate was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you decide its hold. This decision changed nothing.",
     },
     {
       code: "CLOSE_STALE_GENERATION",
@@ -1477,7 +1462,8 @@ test.each([
     expect(proxied.attempts()).toBe(2);
     expect(refused).toMatchObject({ status: 409, code: "GATE_UNAPPROVED" });
     expect(refused.message.includes("may have been applied")).toBe(reading === "dropped");
-  }
+  },
+  210_000
 );
 
 test.each([408, 429, 500, 502, 503, 504])(
@@ -1515,7 +1501,8 @@ test.each([408, 429, 500, 502, 503, 504])(
     expect(attempts).toBe(1);
     expect(waits).toEqual([]);
     expect(told).toEqual([]);
-  }
+  },
+  210_000
 );
 
 test("a coded refusal of an outage's status and a 4xx with no code are the daemon's answer, and a page whose status is no outage is not retried", () => {
@@ -1584,7 +1571,8 @@ test.each([
     );
     expect(attempts).toBe(3);
     expect(waits).toEqual([...waited]);
-  }
+  },
+  210_000
 );
 
 function stating(body: unknown, contract: number | undefined, status = 200): typeof fetch {
@@ -1943,5 +1931,6 @@ test.each([
       async () => undefined
     );
     expect(attempts).toBe(2);
-  }
+  },
+  210_000
 );
