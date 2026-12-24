@@ -855,8 +855,12 @@ func (p prunedWorkingCopy) requireOnItsRewrittenCommit(t *testing.T) {
 	if diff := strings.TrimSpace(runSetup(t, p.dir, "jj", "diff", "-r", "@", "--summary", "--ignore-working-copy")); diff != "A change.txt" {
 		t.Errorf("the working copy's @ changes %q, want its change alone, A change.txt", diff)
 	}
-	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.head {
-		t.Errorf("git HEAD in the restored working copy = %s, want %s, where jj left it and its view records it", git, p.head)
+	// The restore writes the Git HEAD jj's view records for the workspace (p.head, recordedGitHead),
+	// and the jj command above updates the stale working copy onto its rebased change. jj records a
+	// Git HEAD for each workspace from 0.47 on and exports @- to it at that update, so Git HEAD ends at
+	// main@origin, where jj and Git agree, not at the parent the rebase moved the change off.
+	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.base {
+		t.Errorf("git HEAD in the restored working copy = %s, want its @-, main@origin %s, which jj exports once the working copy is updated (it stood at %s before the prune)", git, p.base, p.head)
 	}
 }
 

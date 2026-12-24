@@ -248,7 +248,12 @@ type bookmarkRows struct {
 	local, origin bookmarkRow
 }
 
-const bookmarkRowTemplate = `if(remote, remote, "local") ++ "|" ++ if(present, "1", "0") ++ "|" ++ if(conflict, "1", "0") ++ "|" ++ if(tracked, "1", "0") ++ "|" ++ added_targets.map(|c| c.commit_id()).join(",") ++ "|" ++ removed_targets.map(|c| c.commit_id()).join(",") ++ "\n"`
+// bookmarkRowTemplate prints one row per side of a bookmark. Its added and removed targets are the
+// present commits alone: from jj 0.48 on (jj-vcs/jj#7722) `added_targets` and `removed_targets`
+// are `List<Option<Commit>>` and hold an absent entry for a deleted side, whose `commit_id()` jj
+// prints as `<Error: No value set to Option<Commit>>`, so the template drops each absent entry
+// (`filter(|c| c)`) and a deleted side shows, as before, as one target fewer (hasDeletedSide).
+const bookmarkRowTemplate = `if(remote, remote, "local") ++ "|" ++ if(present, "1", "0") ++ "|" ++ if(conflict, "1", "0") ++ "|" ++ if(tracked, "1", "0") ++ "|" ++ added_targets.filter(|c| c).map(|c| c.commit_id()).join(",") ++ "|" ++ removed_targets.filter(|c| c).map(|c| c.commit_id()).join(",") ++ "\n"`
 
 func readBookmark(ctx context.Context, run Runner, workspace Workspace, name string) (bookmarkRows, error) {
 	list, err := onClone(workspace.Clone, "bookmark", "list", "--all-remotes", exactName(name), "-T", bookmarkRowTemplate)
