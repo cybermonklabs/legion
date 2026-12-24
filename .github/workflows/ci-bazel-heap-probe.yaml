@@ -291,7 +291,11 @@ jobs:
         # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
         bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
           --noremote_upload_local_results --profile="$RUNNER_TEMP/analysis-profile/build.profile.json.gz" \
-          --experimental_profile_additional_tasks=repository_fetch,starlark_repository_fn,wait,skyfunction \
+          --experimental_profile_additional_tasks=repository_fetch \
+          --experimental_profile_additional_tasks=starlark_repository_fn \
+          --experimental_profile_additional_tasks=wait \
+          --experimental_profile_additional_tasks=skyfunction \
+          --experimental_profile_additional_tasks=handle_gc_notification \
           --build_event_json_file="$BEP_DIR/build.json" \
           --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
         status=0
@@ -478,7 +482,7 @@ jobs:
       name: Upload Bazel analysis evidence
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         heap:
         - '1'
