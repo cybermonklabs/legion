@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   Dispatch can attach exact spec replacements to an ask option. A compatible client can submit one choice, and Dispatch records the answer, spec version and approval together. New offers are off by default. Earlier servers cannot change or consume an outstanding offer.
+  An open exact offer blocks close with `EXACT_OFFER_OPEN`. Dispatch rechecks the original approval and current issue sequence before a guarded close can commit.
 time: 2026-12-24T12:36:30Z
 custom:
   Issue: exact-ask-edits

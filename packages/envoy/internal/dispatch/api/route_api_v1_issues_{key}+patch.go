@@ -42,7 +42,7 @@ var _ = declareRoute(routeDecl{
 		"inputs to each descendant’s issue.updated event. "+childReopenRuleText+
 		acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
 		"This route ignores the cascade and dry-run options of POST /api/v1/issues/{key}/status-change. "+
-		exactEditCloseDescription+
+		exactEditCloseDescription+guardedCloseDescription+
 		"The Legion daemon sends refuse_open_foreign_children on sign_off and close_root. The "+
 		"closer is the resolution actor. The reason is Withdrawn by the close of <KEY>. Dispatch emits one "+
 		"ask.resolved per withdrawn ask before issue.closed. The live document reflects the resolved state. "+
@@ -79,6 +79,7 @@ var _ = declareRoute(routeDecl{
 			// over an open child of another project (refuseOpenForeignChildren).
 			{Status: http.StatusConflict, Body: foreignChildOpenError{}},
 			{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
+			{Status: http.StatusConflict, Body: exactOfferCloseRefusal{}},
 		},
 	},
 })

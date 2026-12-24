@@ -1119,6 +1119,7 @@ func parseAskListThread(r *http.Request) (bool, error) {
 type askRead struct {
 	Ask shapedAsk `json:"ask"`
 	askThread
+	ExactClose *exactCloseRead `json:"exact_close,omitempty"`
 }
 
 func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
@@ -1190,6 +1191,13 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	if atCut {
 		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if !atCut && r.URL.Query().Get("close_basis") == "true" {
+		read.ExactClose, err = s.readExactClose(r.Context(), ask)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

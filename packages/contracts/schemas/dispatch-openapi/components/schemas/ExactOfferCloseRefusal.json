@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "exact_offer": {
+      "$ref": "#/components/schemas/ExactCloseGuard"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "exact_offer"
+  ],
+  "type": "object"
+}

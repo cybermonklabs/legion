@@ -168,6 +168,7 @@ const exactOptions = [
         { artifact_id: "spec-doc", block_id: "r-release", text: "Do not deploy." },
       ],
       affected_checks: [
+        { artifact_id: "spec-doc", block_id: "c-release", text: "Set the deployment day." },
         { artifact_id: "checks-doc", block_id: "c-release", text: "Record the deploy." },
       ],
     },
@@ -424,7 +425,7 @@ describe("dispatch answer", () => {
 });
 
 describe("dispatch read of an ask", () => {
-  test("prints the exact replacement and the check it affects beside the chosen label", () => {
+  test("prints the exact replacement and identifies same-named checks by their artifact", () => {
     const summary = askSummary(
       { ask: question({ options: exactOptions }), replies: [], answers: [] } as never,
       `dispatch://DSP-1/ask/${ASK_ID}`,
@@ -434,7 +435,11 @@ describe("dispatch read of an ask", () => {
     );
     expect(summary).toContain("Do not deploy.");
     expect(summary).toContain("Deploy Friday.");
-    expect(summary).toContain("Record the deploy.");
+    expect(summary.split("\n").filter((line) => /^ {2}(Requirement|Check) /.test(line))).toEqual([
+      '  Requirement spec-doc#r-release: "Do not deploy."',
+      '  Check spec-doc#c-release: "Set the deployment day."',
+      '  Check checks-doc#c-release: "Record the deploy."',
+    ]);
     expect(summary).toContain("--exact-edit-version");
   });
 

@@ -36,9 +36,9 @@ const scratchAgentKeyLogin = "agent-token"
 const expireScratchKey = `update request_keys set created_at = now() - interval '25 hours'
 	where login = $1 and idempotency_key = $2`
 
-const loseScratchAnswer = `update request_keys set status = null, headers = null, response = null,
-	leased_at = now() - interval '2 minutes'
-	where login = $1 and idempotency_key = $2 and status = 409 and committed_at is not null`
+const plantLegacyCommittedKey = `update request_keys set status = null, headers = null, response = null,
+	committed_at = now(), leased_at = now() - interval '2 minutes'
+	where login = $1 and idempotency_key = $2 and status = 409 and committed_at is null and recovery is null`
 
 type scratchKeyRow struct {
 	status    int
@@ -393,7 +393,7 @@ func (d *keyCommittedClose) SetAcceptanceStatus(ctx context.Context, write dispa
 	if d.kept, d.lostErr = readScratchKey(ctx, d.database, write.Key); d.lostErr != nil {
 		return written, err
 	}
-	if d.lost, d.lostErr = updateScratchKey(ctx, d.database, loseScratchAnswer, write.Key); d.lostErr != nil || d.lost != 1 {
+	if d.lost, d.lostErr = updateScratchKey(ctx, d.database, plantLegacyCommittedKey, write.Key); d.lostErr != nil || d.lost != 1 {
 		return written, err
 	}
 	return dispatch.Issue{}, errCloseAnswerLost
@@ -665,6 +665,81 @@ func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
 	}
 }
 
+type exactCloseRecorder struct {
+	dispatch.Client
+	writes []keyCommittedSend
+}
+
+func (d *exactCloseRecorder) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	written, err := d.Client.SetAcceptanceStatus(ctx, write)
+	d.writes = append(d.writes, keyCommittedSend{write: write, written: written, err: err})
+	return written, err
+}
+
+func TestCloseRootAfterAnExactChoiceRequiresAFreshAction(t *testing.T) {
+	t.Parallel()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_EXACT_EDIT_OFFERS=on"}})
+	issue := scratchExactIssue(t, board, mnwProject, []string{"legion"})
+	ask := scratchExactOffer(t, board.base, issue.Key)
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
+	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+mnwProject+"/default-repository", map[string]string{"repo": liveRepo}, nil)
+	reading, err := client.IssueRow(t.Context(), issue.Key)
+	if err != nil || reading.LastSeq <= issue.LastSeq || reading.Status != "in_progress" {
+		t.Fatalf("read the open root with its exact choice: %+v (%v)", reading, err)
+	}
+	r := newAdmittedCloseRootRig(t, &mnwDispatch{t: t, server: board, root: createdIssue{Key: issue.Key}}, client, reading.LastSeq)
+	remote := &exactCloseRecorder{Client: client}
+	handler := keyCommittedAPI(r, remote)
+	closeRoot := func() *httptest.ResponseRecorder {
+		t.Helper()
+		grant, err := r.grants.Mint(r.architect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return startFenceOrderHTTP(t, handler, "/legion/v1/roots/close", map[string]any{
+			"grantId": grant.ID, "issue": issue.Key, "reason": closeRootReason,
+		}).finish(t)
+	}
+	first := closeRoot()
+	if failure := failureOf(t, first); first.Code != http.StatusBadGateway ||
+		failure.Code != dispatch.ExactOfferOpen || !strings.Contains(failure.Error, ask) {
+		t.Fatalf("the architect's first close must identify the held choice: %d %s", first.Code, first.Body)
+	}
+	if len(remote.writes) != 1 {
+		t.Fatalf("first close sent %d status writes, want one refused attempt", len(remote.writes))
+	}
+	sent := remote.writes[0]
+	if guard, ok := dispatch.BlockedExactClose(sent.err); !ok || guard.AskID != ask || sent.write.Key == "" || !dispatch.Unlanded(sent.err) {
+		t.Fatalf("Dispatch did not return a settled refusal under the attempted key: %+v %v", sent.write, sent.err)
+	}
+	if kept := scratchKeyOf(t, board.database, sent.write.Key); kept.status != http.StatusConflict || kept.committed {
+		t.Fatalf("the attempted close's key must store its exact refusal without a close commit: %+v", kept)
+	}
+	if got := r.issue(issue.Key); got.Phase != phase.Admitted || got.Status != "in_progress" ||
+		len(ownWriteRowsIn(t, r.pool, issue.Key)) != 0 || len(statusWritesOf(t, r.mnwRig, issue.Key)) != 0 {
+		t.Fatalf("a known refusal must leave the root admitted and retire the speculative write: %+v", got)
+	}
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/asks/"+ask+"/resolve",
+		map[string]string{"kind": "retracted", "reason": "The release choice is no longer needed."}, nil)
+	if _, err := client.SetAcceptanceStatus(t.Context(), sent.write); !dispatch.Unlanded(err) {
+		t.Fatalf("the old key must replay a known refusal after retraction: %v", err)
+	} else if refusal, ok := errors.AsType[*dispatch.Error](err); !ok || !refusal.Replayed || refusal.Code != dispatch.ExactOfferOpen {
+		t.Fatalf("the old key did not replay the exact refusal: %v", err)
+	}
+	if shown := scratchIssueOf(t, board.base, issue.Key); shown.Status != "in_progress" {
+		t.Fatalf("the old attempt closed %s: %+v", issue.Key, shown)
+	}
+	again := closeRoot()
+	if again.Code != http.StatusOK || len(remote.writes) != 2 || remote.writes[1].write.Key == sent.write.Key ||
+		remote.writes[1].write.Sequence <= sent.write.Sequence || remote.writes[1].err != nil {
+		t.Fatalf("a fresh architect action must close at a fresh reading under a new key: %d %s, writes=%+v", again.Code, again.Body, remote.writes)
+	}
+	events := loggedEventsAfter(t, client, issue.Key, reading.LastSeq)
+	if facts := issueFactsOf(events); len(facts) != 1 || !facts[0].DaemonActor || facts[0].Status != record.DoneStatus {
+		t.Fatalf("the root did not close exactly once as the architect asked: %+v", facts)
+	}
+}
+
 func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r, artifact := newKeyCommittedRig(t)
@@ -715,8 +790,8 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 	if !errors.As(first.err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || refusal.Replayed {
 		t.Fatalf("Dispatch's first answer to the close = %v, want its fresh ISSUE_CHANGED", first.err)
 	}
-	if lostErr != nil || lost != 1 || kept.status != http.StatusConflict || !kept.committed || kept.expired {
-		t.Fatalf("the first request's key row = %+v, lost %d rows, %v; want the 409 kept beside the commit its own settlement marked, then its answer lost",
+	if lostErr != nil || lost != 1 || kept.status != http.StatusConflict || kept.committed || kept.expired {
+		t.Fatalf("the first request's key row = %+v, planted %d legacy keys, %v; want a stored 409 without a commit before simulating a stranded key",
 			kept, lost, lostErr)
 	}
 	var committed *dispatch.Error

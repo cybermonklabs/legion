@@ -40,6 +40,7 @@ type updateIssueInput struct {
 	Labels        *[]string             `json:"labels"`
 	LabelsAdd     *[]string             `json:"labels_add"`
 	ExpectedSeq   *int64                `json:"expected_sequence"`
+	ExactClose    *exactCloseGuard      `json:"exact_close,omitempty"`
 	Priority      json.RawMessage       `json:"priority"`
 	Route         *string               `json:"route"`
 	ExternalLinks *[]model.ExternalLink `json:"external_links"`
@@ -202,6 +203,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	status := ""
 	if input.Status != nil {
 		status = strings.TrimSpace(*input.Status)
+		if status == "done_with_exact_basis" {
+			if input.ExactClose == nil || input.ExpectedSeq == nil || call.step != nil {
+				return issueWriteResult{}, errorf(apicode.InvalidIssue, "done_with_exact_basis requires exact_close and expected_sequence on a single close")
+			}
+			status = "done"
+		} else if input.ExactClose != nil {
+			return issueWriteResult{}, errorf(apicode.InvalidIssue, "exact_close requires status done_with_exact_basis")
+		}
 		if status == "" {
 			return issueWriteResult{}, errorf(apicode.InvalidIssue, "status must not be blank")
 		}
@@ -289,6 +298,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	closes := input.Status != nil && status == "done"
+	if input.ExactClose != nil && !closes {
+		return issueWriteResult{}, errorf(apicode.InvalidIssue, "exact_close requires status done_with_exact_basis")
+	}
 	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}
 	// through (refuseP0BeforeSettlement). A close that moves the issue between equal neighbours while
 	if closes {
@@ -476,6 +488,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 	closing := closes && before.ClosedAt == nil
+	if input.ExactClose != nil && !closing {
+		return issueWriteResult{}, errorf(apicode.ExactCloseStale, "the issue is already closed")
+	}
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
 	var reopen patchReopenDecision
 	if before.ClosedAt != nil {
@@ -643,6 +658,19 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	var restoredEvents []*model.Event
 	switch {
 	case closing:
+		if guard := input.ExactClose; guard != nil {
+			state, err := s.exactCloseState(documentCtx, tx, ledger, key, *guard)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			switch state {
+			case "ready":
+			case "waiting":
+				return issueWriteResult{}, exactOfferCloseErrorFor(*guard)
+			default:
+				return issueWriteResult{}, errorf(apicode.ExactCloseStale, "the held exact offer or its approval basis changed; judge the close again")
+			}
+		}
 		closingAsks, err = s.prepareWithdrawal(documentCtx, tx, key, actor)
 	case reopening:
 		if restore, err = s.prepareRestoration(documentCtx, tx, key, actor); err == nil {

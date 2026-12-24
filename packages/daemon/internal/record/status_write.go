@@ -1,5 +1,7 @@
 package record
 
+import "github.com/sjawhar/legion/daemon/internal/dispatch"
+
 type StatusRowKind string
 
 const (
@@ -14,14 +16,22 @@ const (
 var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, ReassertStatusRow, HandOverStatusRow, CloseStatusRow, NextChangeStatusRow}
 
 type StatusWrite struct {
-	Kind            StatusRowKind `json:"kind"`
-	Status          string        `json:"status"`
-	ObservedStatus  string        `json:"observedStatus"`
-	Reason          string        `json:"reason,omitempty"`
-	HandOverTree    string        `json:"handOverTree,omitempty"`
-	HandOverLinger  uint64        `json:"handOverLinger,omitempty"`
-	CloseGeneration uint64        `json:"closeGeneration,omitempty"`
-	ObservedSeq     int64         `json:"observedSeq,omitempty"`
+	Kind            StatusRowKind   `json:"kind"`
+	Status          string          `json:"status"`
+	ObservedStatus  string          `json:"observedStatus"`
+	Reason          string          `json:"reason,omitempty"`
+	HandOverTree    string          `json:"handOverTree,omitempty"`
+	HandOverLinger  uint64          `json:"handOverLinger,omitempty"`
+	CloseGeneration uint64          `json:"closeGeneration,omitempty"`
+	ObservedSeq     int64           `json:"observedSeq,omitempty"`
+	ExactClose      *ExactCloseWait `json:"exactClose,omitempty"`
+}
+
+type ExactCloseWait struct {
+	Guard         dispatch.ExactCloseGuard `json:"guard"`
+	ReasonPosted  bool                     `json:"reasonPosted,omitempty"`
+	ReasonRefused *dispatch.Error          `json:"reasonRefused,omitempty"`
+	Superseded    bool                     `json:"superseded,omitempty"`
 }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }

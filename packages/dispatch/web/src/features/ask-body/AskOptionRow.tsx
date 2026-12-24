@@ -107,7 +107,7 @@ function OptionText({
                 key={`${artifact_id}:${block_id}`}
               >
                 <span className="block font-medium">
-                  {ASK_RECORD_WORDS.exact_edit.requirement} {block_id}
+                  {ASK_RECORD_WORDS.exact_edit.requirement} {artifact_id}#{block_id}
                 </span>
                 {text}
               </span>
@@ -119,7 +119,7 @@ function OptionText({
               key={`${artifact_id}:${block_id}`}
             >
               <span className="block font-medium">
-                {ASK_RECORD_WORDS.exact_edit.check} {block_id}
+                {ASK_RECORD_WORDS.exact_edit.check} {artifact_id}#{block_id}
               </span>
               {text}
             </span>

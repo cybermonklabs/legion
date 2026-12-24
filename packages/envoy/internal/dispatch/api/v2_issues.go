@@ -278,7 +278,7 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
 		fields.waits.provided || fields.NeedsAdd != nil || fields.NeedsRemove != nil ||
 		fields.Advances != nil || fields.AdvancesRevision != nil ||
-		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
+		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren || fields.ExactClose != nil {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
 	input := statusChangeInput{ExpectedSeq: fields.ExpectedSeq, Actor: fields.Actor}

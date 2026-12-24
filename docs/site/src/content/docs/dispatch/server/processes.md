@@ -39,14 +39,15 @@ A route is added freely and removed only in the release after the one that stops
 So the two surfaces a client crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
 
 **Roll out exact-edit answers before enabling exact-edit offers.**
-Leave offer creation off until every serving process and the planned rollback target can show and answer an exact offer.
-On rollback, stop new offers first.
-Keep a compatible answer route and the database guard until each outstanding offer is answered or explicitly retracted.
-An earlier process must not close an exact offer as an ordinary question.
-Answer or explicitly retract each open exact offer before closing its issue.
-A status change that closes several issues checks them all for open exact offers before its first write.
-If an offer opens after planning, the close stops at the issue that holds it and reports the steps that already committed.
-After the offer is answered or explicitly retracted, start a new close request to finish the remaining issues. A retry with the old request key returns the recorded refusal.
+Leave offer creation off until all serving readers and writers can honor an exact offer.
+Before enabling offers, confirm build agreement and check the routes that serve reads and writes. A matching process registry alone does not show which build can receive a request.
+To roll back to an incompatible build, turn off offer creation on every writer and route mutations only to compatible processes.
+Enumerate the open exact offers and keep the compatible route and database guard in place while each offer is answered or explicitly retracted.
+Finish daemon closes that still have their original intent and approval basis. If an edit or a later workflow action invalidates a close, retire it and tell the architect to judge it again.
+Confirm there are no open exact offers or pending closes held by them before routing mutations to the incompatible build.
+An open exact offer blocks closing its issue. An earlier build can commit a separate document settlement before its close fails and leave the request key committed without a close. Check the current state and the key outcome before acting on such a refusal.
+A status change that closes several issues checks them all for open exact offers before its first write. If an offer opens after planning, the close reports the steps that already committed.
+A refused keyed close keeps its outcome. After the offer is disposed of, reread the issue and request a fresh close for any work that still needs to close.
 
 **The release that moves live updates to `/ws/live` and adds keyed writes deploys with no server of the earlier release running**, because of its API rather than its schema.
 An earlier server ignores the `Idempotency-Key` header and keeps no key, so while both serve one database a write can run twice:

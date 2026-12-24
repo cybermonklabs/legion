@@ -714,7 +714,10 @@ test("AskCard sends an exact selection without converting it to an ordinary answ
           affected_requirements: [
             { artifact_id: "spec-doc", block_id: "r-schedule", text: "Start on Monday." },
           ],
-          affected_checks: [],
+          affected_checks: [
+            { artifact_id: "spec-doc", block_id: "c-schedule", text: "Check the planned start." },
+            { artifact_id: "checks-doc", block_id: "c-schedule", text: "Check the actual start." },
+          ],
         },
       },
       { label: "Leave it unchanged" },
@@ -726,7 +729,10 @@ test("AskCard sends an exact selection without converting it to an ordinary answ
   });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
   try {
-    await user.click(await view.findByRole("radio", { name: /Replace the schedule/ }));
+    const choice = await view.findByRole("radio", {
+      name: /Replace the schedule.*Check spec-doc#c-schedule.*Check checks-doc#c-schedule/,
+    });
+    await user.click(choice);
     expect(view.queryByRole("radio", { name: "Other" })).toBeNull();
     expect(view.queryByRole("textbox")).toBeNull();
     await user.click(view.getByRole("button", { name: "Answer" }));

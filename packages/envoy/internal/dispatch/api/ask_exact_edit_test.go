@@ -50,6 +50,41 @@ func TestExactEditWireRetainsPreviewAndConsumerVersion(t *testing.T) {
 	}
 }
 
+func TestExactPreviewIncludesTheSpecsOwnServingCheck(t *testing.T) {
+	t.Parallel()
+	const check = ":::check{#spec-only serves=\"dispatch://EXACT-1/spec#b-release@v1\" when=\"before_merge\"}\nCheck the release.\n:::"
+	const spec = ":::requirement{#release}\nShip together.\n:::\n\n" + check + "\n"
+	tree, err := pmdoc.ParseRendering(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := make([]model.ArtifactBlock, 0, len(offsets))
+	for _, offset := range offsets {
+		blocks = append(blocks, model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
+	}
+	issue := "EXACT-1"
+	p := exactPackage{spec: model.Artifact{ID: "approved-spec", RefKey: issue + "/spec", IssueKey: &issue, Slug: "spec"}}
+	p.documents[0] = docs.ExactApprovedDocument{
+		Snapshot: model.AskExactDocument{ArtifactID: p.spec.ID, Version: 1},
+		Markdown: markdown,
+		Blocks:   blocks,
+	}
+	_, _, checks, err := p.preview([]model.AskExactReplacement{
+		{BlockID: "release", Before: "Ship together.", After: "Ship separately."},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.AskExactBlock{{ArtifactID: "approved-spec", BlockID: "spec-only", Text: check}}
+	if !reflect.DeepEqual(checks, want) {
+		t.Fatalf("affected checks = %#v, want %#v", checks, want)
+	}
+}
+
 func TestExactEditAskChoices(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -309,7 +344,7 @@ func TestExactEditOfferMustBeDisposedBeforeClosingTheIssue(t *testing.T) {
 	askPath := "/api/v1/asks/" + ask.ID
 	before := exactEditVersionsAndReviews(t, database.Pool, issue.PrimaryArtifactID, verification.ID)
 	closeBody := map[string]any{"status": "done"}
-	if r := dispatchRequest(t, handler, http.MethodPatch, issuePath, closeBody, "alice"); r.Code != http.StatusConflict || responseCode(t, r) != "ASK_KIND_FIXED" {
+	if r := dispatchRequest(t, handler, http.MethodPatch, issuePath, closeBody, "alice"); r.Code != http.StatusConflict || responseCode(t, r) != "EXACT_OFFER_OPEN" {
 		t.Fatalf("close with an exact choice outstanding: %d %s", r.Code, r.Body.String())
 	}
 	parentOpened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -346,7 +381,7 @@ func TestExactEditOfferMustBeDisposedBeforeClosingTheIssue(t *testing.T) {
 					continue
 				}
 				refusal := decodeBody[statusChangeRefusal](t, r)
-				if refusal.Code != "ASK_KIND_FIXED" || refusal.Changed == nil || len(refusal.Changed) != 0 {
+				if refusal.Code != "EXACT_OFFER_OPEN" || refusal.Changed == nil || len(refusal.Changed) != 0 {
 					t.Errorf("%s dry_run=%t: wanted exact-offer refusal with changed=[], got %s", route.path, dry, r.Body.String())
 				}
 			}
@@ -468,9 +503,21 @@ func TestExactEditKeepsAnOrdinarySettledAsk(t *testing.T) {
 	served.deps.ExactEditOffers = true
 	registerExactEditTestProcess(t, database.Pool, served.deps.BuildCommit)
 
-	const spec = "# Spec\n\n:::requirement{#release}\nShip together.\n:::\n\n" +
-		":::requirement{#notes}\nPublish notes.\n:::\n\n" + transportAsk
-	issue := createInteractionIssue(t, handler, "EXACT", "Exact change beside a settled ask", spec)
+	const release = ":::requirement{#release}\nShip together.\n:::"
+	const notes = ":::requirement{#notes}\nPublish notes.\n:::"
+	const timing = ":::requirement{#timing}\nWait for the window.\n:::"
+	const unrelated = ":::requirement{#unrelated}\nKeep the audit log.\n:::"
+	requirements := "# Spec\n\n" + strings.Join([]string{release, notes, timing, unrelated}, "\n\n") + "\n"
+	issue := createInteractionIssue(t, handler, "EXACT", "Exact change beside a settled ask", requirements)
+	at := "dispatch://" + issue.Key + "/spec#b-"
+	check := func(id, serves, body string) string {
+		return fmt.Sprintf(":::check{#%s serves=%q when=\"before_merge\"}\n%s\n:::", id, serves, body)
+	}
+	sole := check("spec-only", at+"release", "Check the release.")
+	overlap := check("overlap", at+"notes "+at+"timing", "Check the notes and timing.")
+	specShared := check("shared", at+"notes", "Check the notes in the spec.")
+	spec := requirements + "\n" + strings.Join([]string{sole, overlap, specShared}, "\n\n") + "\n\n" + transportAsk
+	uploadFormDocument(t, handler, issue.Key, "spec.md", spec)
 	artifact := issue.PrimaryArtifactID
 	awaitIndexedAskBlock(t, handler, artifact, "decision", "Which transport?")
 	ordinaryID := blockAskID(t, handler, issue.Key, "decision")
@@ -539,7 +586,14 @@ func TestExactEditKeepsAnOrdinarySettledAsk(t *testing.T) {
 		t.Fatalf("spec text and asks did not carry the ordinary answer: %+v", beforeText)
 	}
 
-	verificationText := "# Verification\n\n:::check{#review serves=\"dispatch://" + issue.Key + "/spec#b-release\"}\nRead the release.\n:::\n"
+	outside := uploadFormDocument(t, handler, issue.Key, "other.md",
+		"# Other\n\n:::requirement{#notes}\nPublish the other document.\n:::\n\n"+
+			check("outside", at+"notes", "Check the notes in another document.")+"\n")
+	verificationShared := check("shared", at+"timing", "Check the timing in verification.")
+	linked := check("linked", at+"notes "+at+"timing", "Check both in verification.")
+	colliding := check("spec-only", at+"unrelated", "Check the audit log.")
+	wrongTarget := check("wrong-target", "dispatch://"+issue.Key+"/artifact/"+outside.Slug+"#b-notes", "Check the other document.")
+	verificationText := "# Verification\n\n" + strings.Join([]string{verificationShared, linked, colliding, wrongTarget}, "\n\n") + "\n"
 	verification := uploadFormDocument(t, handler, issue.Key, "verification.md", verificationText)
 	for _, id := range []string{artifact, verification.ID} {
 		r := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", map[string]any{"state": "approved"}, "alice")
@@ -550,6 +604,35 @@ func TestExactEditKeepsAnOrdinarySettledAsk(t *testing.T) {
 	beforeMarkdown := documentMarkdown(t, handler, artifact)
 	if !strings.Contains(beforeMarkdown, `state="answered" answered_by="alice" answered_at="`+answer.At.UTC().Format(time.RFC3339Nano)+`"`) {
 		t.Fatalf("approved spec did not hold the settled ask:\n%s", beforeMarkdown)
+	}
+	verifyApproval := readApproval(t, handler, verification.ID).Approval
+	specApproval := readApproval(t, handler, artifact).Approval
+	if specApproval == nil || specApproval.State != "approved" || specApproval.Version == nil ||
+		verifyApproval == nil || verifyApproval.State != "approved" || verifyApproval.Version == nil {
+		t.Fatalf("the fixture has no approved pair: spec=%+v verification=%+v", specApproval, verifyApproval)
+	}
+	narrowChecks := []model.AskExactBlock{{ArtifactID: artifact, BlockID: "spec-only", Text: sole}}
+	broadChecks := []model.AskExactBlock{
+		{ArtifactID: artifact, BlockID: "spec-only", Text: sole},
+		{ArtifactID: artifact, BlockID: "overlap", Text: overlap},
+		{ArtifactID: artifact, BlockID: "shared", Text: specShared},
+		{ArtifactID: verification.ID, BlockID: "shared", Text: verificationShared},
+		{ArtifactID: verification.ID, BlockID: "linked", Text: linked},
+	}
+	assertExactServingEdges(t, database.Pool, artifact, verification.ID, outside.ID, *specApproval.Version, *verifyApproval.Version)
+	coverage := readCoverage(t, handler, issue.Key)
+	if got := requirementOf(t, coverage, "release"); got.Checks != 1 {
+		t.Fatalf("coverage of release before the projection change = %+v, want the same-spec check", got)
+	}
+	if got := requirementOf(t, coverage, "notes"); got.Checks != 4 {
+		t.Fatalf("coverage of notes = %+v, want four checks including the third document", got)
+	}
+	plantExactCheckProjection(t, database.Pool, artifact, verification.ID, *verifyApproval.Version)
+	if got := requirementOf(t, readCoverage(t, handler, issue.Key), "release"); got.Checks != 0 {
+		t.Fatalf("coverage of release after the projection change = %+v, want no visible serving checks", got)
+	}
+	if approvedVerification := versionMarkdown(t, handler, verification.ID, *verifyApproval.Version); approvedVerification != verificationText {
+		t.Fatalf("approved verification changed by the projected-only check:\n%s", approvedVerification)
 	}
 
 	offerPath := "/api/v2/issues/" + issue.Key + "/asks"
@@ -576,28 +659,85 @@ func TestExactEditKeepsAnOrdinarySettledAsk(t *testing.T) {
 	if got := exactEditVersionsAndReviews(t, database.Pool, artifact, verification.ID); got != counts {
 		t.Fatalf("refused offers changed versions or reviews: before=%v after=%v", counts, got)
 	}
-	opened := sessionRequest(t, handler, http.MethodPost, offerPath, exactEditTestOffer())
+	offer := exactEditTestOffer()
+	choices := offer["options"].([]map[string]any)
+	const broad = "Split and update the checks"
+	choices[1] = map[string]any{"label": broad, "exact_edit": map[string]any{"replacements": []map[string]string{
+		{"block_id": "release", "before": "Ship together.", "after": "Ship separately."},
+		{"block_id": "notes", "before": "Publish notes.", "after": "Publish separate notes."},
+		{"block_id": "timing", "before": "Wait for the window.", "after": "Use separate windows."},
+		{"block_id": "overlap", "before": "Check the notes and timing.", "after": "Check the separate notes and windows."},
+	}}}
+	opened := sessionRequest(t, handler, http.MethodPost, offerPath, offer)
 	if opened.Code != http.StatusCreated {
 		t.Fatalf("offer beside a settled ask: %d %s", opened.Code, opened.Body.String())
 	}
 	ask := decodeBody[model.Ask](t, opened)
-	if len(ask.Options) != 3 {
+	if len(ask.Options) != 3 || ask.Options[0].Label != "Split" || ask.Options[1].Label != broad || ask.Options[2].ExactEdit != nil {
 		t.Fatalf("exact offer did not retain its options: %s", opened.Body.String())
 	}
-	preview := ask.Options[0].ExactEdit
-	wantMarkdown := strings.Replace(beforeMarkdown, "Ship together.", "Ship separately.", 1)
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(wantMarkdown)))
-	if preview == nil || len(preview.Base) != 2 || len(preview.Result) != 2 ||
-		preview.Result[0] != (model.AskExactDocument{ArtifactID: artifact, Version: preview.Base[0].Version + 1, ContentSHA256: digest}) ||
-		preview.Result[1] != preview.Base[1] || versionMarkdown(t, handler, artifact, preview.Base[0].Version) != beforeMarkdown {
-		t.Fatalf("unexpected offered base or result: %+v", preview)
+	narrowRequirements := []model.AskExactBlock{{ArtifactID: artifact, BlockID: "release", Text: release}}
+	broadRequirements := []model.AskExactBlock{
+		{ArtifactID: artifact, BlockID: "release", Text: release},
+		{ArtifactID: artifact, BlockID: "notes", Text: notes},
+		{ArtifactID: artifact, BlockID: "timing", Text: timing},
 	}
+	snapshot := func(id string, version int, markdown string) model.AskExactDocument {
+		return model.AskExactDocument{ArtifactID: id, Version: version, ContentSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(markdown)))}
+	}
+	base := []model.AskExactDocument{
+		snapshot(artifact, *specApproval.Version, beforeMarkdown),
+		snapshot(verification.ID, *verifyApproval.Version, verificationText),
+	}
+	var approvedReviews []string
+	for _, document := range base {
+		var id string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select id::text from artifact_reviews where artifact_id = $1 and version = $2 and state = 'approved'
+		`, document.ArtifactID, document.Version).Scan(&id); err != nil {
+			t.Fatalf("read the approval for %s@v%d: %v", document.ArtifactID, document.Version, err)
+		}
+		approvedReviews = append(approvedReviews, id)
+	}
+	broadEdit := strings.NewReplacer(
+		"Ship together.", "Ship separately.",
+		"Publish notes.", "Publish separate notes.",
+		"Wait for the window.", "Use separate windows.",
+		"Check the notes and timing.", "Check the separate notes and windows.",
+	)
+	wantMarkdown := broadEdit.Replace(beforeMarkdown)
+	for i, want := range []struct {
+		markdown             string
+		requirements, checks []model.AskExactBlock
+	}{
+		{strings.Replace(beforeMarkdown, "Ship together.", "Ship separately.", 1), narrowRequirements, narrowChecks},
+		{wantMarkdown, broadRequirements, broadChecks},
+	} {
+		option := ask.Options[i]
+		preview := option.ExactEdit
+		if preview == nil || !reflect.DeepEqual(preview.AffectedRequirements, want.requirements) ||
+			!reflect.DeepEqual(preview.AffectedChecks, want.checks) {
+			t.Fatalf("option %q preview = %+v, want requirements=%+v checks=%+v", option.Label, preview, want.requirements, want.checks)
+		}
+		result := []model.AskExactDocument{snapshot(artifact, base[0].Version+1, want.markdown), base[1]}
+		if !reflect.DeepEqual(preview.Base, base) || !reflect.DeepEqual(preview.Result, result) ||
+			preview.Approver != "alice" || !reflect.DeepEqual(preview.ApprovalReviews, approvedReviews) {
+			t.Fatalf("option %q did not bind its approved base and exact result: %+v", option.Label, preview)
+		}
+	}
+	if versionMarkdown(t, handler, artifact, base[0].Version) != beforeMarkdown {
+		t.Fatal("approved spec bytes differ from the pinned base")
+	}
+	assertIncompleteExactOfferRefused(t, handler, database, issue.Key, ask.ID, artifact, verification.ID, counts)
+	preview := ask.Options[1].ExactEdit
+	digest := preview.Result[0].ContentSHA256
 	chosen := dispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
-		"state": "answered", "selected": []string{"Split"}, "expected_edited_at": nil, "exact_edit_version": 1,
+		"state": "answered", "selected": []string{broad}, "expected_edited_at": nil, "exact_edit_version": 1,
 	}, "alice")
 	if chosen.Code != http.StatusOK {
 		t.Fatalf("apply the choice beside a settled ask: %d %s", chosen.Code, chosen.Body.String())
 	}
+	assertImmutableExactChoice(t, handler, database.Pool, ask, broad)
 	settleIssue(t, deps.Docs.(*docs.Service), issue.Key)
 	if got := documentMarkdown(t, handler, artifact); got != wantMarkdown {
 		t.Fatalf("live spec:\n%s\nwant:\n%s", got, wantMarkdown)
@@ -619,7 +759,7 @@ func TestExactEditKeepsAnOrdinarySettledAsk(t *testing.T) {
 		t.Fatalf("the choice did not write exactly one spec version and approval: before=%v after=%v", counts, got)
 	}
 	afterText := readTextWithAsks()
-	if afterText.Markdown != strings.Replace(spec, "Ship together.", "Ship separately.", 1) || !reflect.DeepEqual(afterText.Asks, beforeText.Asks) {
+	if afterText.Markdown != broadEdit.Replace(spec) || !reflect.DeepEqual(afterText.Asks, beforeText.Asks) {
 		t.Fatalf("spec text and asks changed outside the chosen wording: before=%+v after=%+v", beforeText, afterText)
 	}
 	if got := readStoredAnswer(); !reflect.DeepEqual(got, storedAnswer) {
@@ -634,4 +774,167 @@ func TestExactEditKeepsAnOrdinarySettledAsk(t *testing.T) {
 	if got := versionMarkdown(t, handler, uploaded.ID, 1); got != transportAsk {
 		t.Fatalf("ordinary upload kept forged answer attributes:\n%s", got)
 	}
+}
+
+func assertExactServingEdges(t *testing.T, q queryer, spec, verification, outside string, specVersion, verificationVersion int) {
+	t.Helper()
+	ctx := t.Context()
+	rows, err := q.Query(ctx, `
+		select s.artifact_id::text, s.block_id, d.artifact_id::text, d.block_id
+		from block_refs r
+		join document_blocks s using (artifact_id, block_id)
+		join document_block_versions v using (artifact_id)
+		join document_blocks d on d.node_id = r.to_id
+		where r.kind = 'serves' and r.to_kind = 'block' and s.type = 'check' and d.type = 'requirement'
+		  and r.created_version <= v.version
+		  and ((s.artifact_id = $1 and v.version = $4) or
+		       (s.artifact_id = $2 and v.version = $5) or s.artifact_id = $3)
+	`, spec, verification, outside, specVersion, verificationVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type edge [4]string
+	got := map[edge]int{}
+	for rows.Next() {
+		var e edge
+		if err := rows.Scan(&e[0], &e[1], &e[2], &e[3]); err != nil {
+			t.Fatal(err)
+		}
+		got[e]++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[edge]int{
+		{spec, "spec-only", spec, "release"}:             1,
+		{spec, "overlap", spec, "notes"}:                 1,
+		{spec, "overlap", spec, "timing"}:                1,
+		{spec, "shared", spec, "notes"}:                  1,
+		{verification, "shared", spec, "timing"}:         1,
+		{verification, "linked", spec, "notes"}:          1,
+		{verification, "linked", spec, "timing"}:         1,
+		{verification, "spec-only", spec, "unrelated"}:   1,
+		{verification, "wrong-target", outside, "notes"}: 1,
+		{outside, "outside", spec, "notes"}:              1,
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("typed serves at the approved versions = %v, want %v", got, want)
+	}
+}
+
+func plantExactCheckProjection(t *testing.T, pool *store.Pool, spec, verification string, version int) {
+	t.Helper()
+	ctx := t.Context()
+	for _, seed := range []struct {
+		statement string
+		args      []any
+	}{
+		{`update graph_nodes n set state = 'proposed'
+		  from document_blocks d where d.artifact_id = $1 and d.block_id = 'spec-only'
+		    and n.kind = 'block' and n.id = d.node_id`, []any{spec}},
+		{`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+		  select 'block', ref_key || '#proposed-only', 'check', 'project', 'proposed', created_at, created_by, 0, project_key
+		  from artifacts where id = $1`, []any{verification}},
+		{`insert into document_blocks
+		    (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+		  select id, 'proposed-only', ref_key || '#proposed-only', 'check', 'not-approved', 'A proposed check.', $2, now()
+		  from artifacts where id = $1`, []any{verification, version}},
+		{`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, to_types)
+		  select a.id, 'proposed-only', a.ref_key || '#proposed-only', 'block', d.node_id, 'serves', $3, array['requirement']
+		  from artifacts a cross join document_blocks d
+		  where a.id = $1 and d.artifact_id = $2 and d.block_id = 'release'`, []any{verification, spec, version}},
+	} {
+		if tag, err := pool.Exec(ctx, seed.statement, seed.args...); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("plant an inconsistent check projection: %s: %v (%s)", seed.statement, err, tag)
+		}
+	}
+}
+
+func assertIncompleteExactOfferRefused(t *testing.T, handler http.Handler, database *store.Store, issue, source, spec, verification string, counts [4]int) {
+	t.Helper()
+	ctx := t.Context()
+	pool := database.Pool
+	const id = "eac70000-0000-4000-8000-000000000001"
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select public.dispatch_permit_exact_ask('offer', $1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := tx.Exec(ctx, `
+		insert into asks (id, issue_key, author, question, options, kind, asked_of, asked_of_by, asked_of_at)
+		select $1, issue_key, author, question, options #- '{0,exact_edit,affected_checks}', kind, asked_of, asked_of_by, asked_of_at
+		from asks where id = $2
+	`, id, source); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store an old-format offer that omitted the spec check: %v (%s)", err, tag)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	seedAskOpenedEvent(t, database, issue, id)
+	r := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{
+		"selected": []string{"Split"}, "expected_edited_at": nil, "exact_edit_version": 1,
+	}, "alice")
+	if r.Code != http.StatusConflict || responseCode(t, r) != "REVIEW_VERSION_MOVED" {
+		t.Fatalf("answering the omitted check: %d %s", r.Code, r.Body.String())
+	}
+	var held bool
+	if err := pool.QueryRow(ctx, `
+		select state = 'open' and answer is null and not ((options #> '{0,exact_edit}') ? 'affected_checks')
+		from asks where id = $1`, id).Scan(&held); err != nil || !held {
+		t.Fatalf("the refused answer modified the old offer: %t, %v", held, err)
+	}
+	if got := exactEditVersionsAndReviews(t, pool, spec, verification); got != counts {
+		t.Fatalf("the incomplete choice wrote documents or reviews: before=%v after=%v", counts, got)
+	}
+}
+
+func assertImmutableExactChoice(t *testing.T, handler http.Handler, pool *store.Pool, opened model.Ask, selected string) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `update asks set options = options #- '{1,exact_edit,affected_checks,0}' where id = $1`, opened.ID); err == nil ||
+		!strings.Contains(err.Error(), "the exact-edit ask requires a compatible server") {
+		t.Fatalf("rewriting the selected option after answer was not refused: %v", err)
+	}
+	var options []model.AskOption
+	var answer model.AskAnswer
+	if err := pool.QueryRow(ctx, `select options, answer from asks where id = $1 and state = 'answered'`, opened.ID).Scan(&options, &answer); err != nil {
+		t.Fatal(err)
+	}
+	offered := append([]model.AskOption(nil), opened.Options...)
+	for i := range offered {
+		offered[i].ID = ""
+	}
+	if !reflect.DeepEqual(options, offered) {
+		got, _ := json.Marshal(options)
+		want, _ := json.Marshal(offered)
+		t.Fatalf("stored options = %s, want %s", got, want)
+	}
+	if answer.User != "alice" || answer.Act != nil ||
+		!reflect.DeepEqual(answer.Selected, []string{selected}) || answer.ExactEdit == nil || answer.ExactEdit.Option != selected ||
+		answer.ExactEdit.Approver != "alice" || answer.ExactEdit.Reason == "" {
+		t.Fatalf("stored choice does not name the immutable option and its authority: answer=%+v receipt=%+v", answer, answer.ExactEdit)
+	}
+	preview := options[1].ExactEdit
+	if options[1].Label != answer.ExactEdit.Option || !reflect.DeepEqual(answer.ExactEdit.Base, preview.Base) ||
+		!reflect.DeepEqual(answer.ExactEdit.Result, preview.Result) ||
+		!reflect.DeepEqual(answer.ExactEdit.ApprovalReviews, preview.ApprovalReviews) {
+		t.Fatalf("receipt disagrees with its selected option: receipt=%+v option=%+v", answer.ExactEdit, preview)
+	}
+	assertExactAnswerReads(t, handler, pool, opened.ID, selected)
+	v1 := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+opened.ID, nil, "alice")
+	v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+opened.ID, nil, "alice")
+	for _, read := range []model.Ask{decodeBody[answerHistoryRead](t, v1).Ask, decodeBody[model.Ask](t, v2)} {
+		for i := range read.Options {
+			read.Options[i].ID = ""
+		}
+		if !reflect.DeepEqual(read.Options, options) || read.Answer == nil ||
+			!reflect.DeepEqual(read.Answer.ExactEdit, answer.ExactEdit) {
+			t.Fatalf("read did not return the selected option and stored receipt: %+v", read)
+		}
+	}
+	t.Logf("exact offer: %s\nselected receipt and immutable offer: %s", opened.ID, v2.Body.String())
 }

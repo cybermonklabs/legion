@@ -48,6 +48,11 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		WriteJSON(w, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
 		return
 	}
+	if held, ok := errors.AsType[*exactOfferCloseError](err); ok {
+		code, status := refusalPair(r, apicode.ExactOfferOpen)
+		WriteJSON(w, status, statusChangeRefusal{Code: code, Error: held.Error(), Changed: changed, ExactOffer: &held.guard})
+		return
+	}
 	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
 	s.writeAuthenticationError(refused, r, err)
 	var body errorBody

@@ -36,12 +36,12 @@ const exactEditAnswerDescription = "An exact-edit ask requires exact_edit_versio
 	"Only the standing approver or their personal token with approve scope may answer. " +
 	"An ordinary choice writes no document or review. Only explicit retraction can close the offer without an answer. "
 
-const exactEditCloseDescription = "Closing an issue with an open exact-edit offer returns 409 ASK_KIND_FIXED. Answer or explicitly retract the offer before closing the issue. "
+const exactEditCloseDescription = "Closing an issue with an open exact-edit offer returns 409 EXACT_OFFER_OPEN. Answer or explicitly retract the offer before closing the issue. "
 
 var (
 	exactEditModeRefusal     = apicode.Refusal{Condition: apicode.ExactEditUnavailable, Code: apicode.AskKindFixed}
 	exactEditSnapshotRefusal = apicode.Refusal{Condition: apicode.ExactEditPackageMoved, Code: apicode.ReviewVersionMoved}
-	exactEditCloseRefusal    = apicode.Refusal{Condition: apicode.IssueHasExactEditOffer, Code: apicode.AskKindFixed}
+	exactEditCloseRefusal    = apicode.Refusal{Condition: apicode.IssueHasExactEditOffer, Code: apicode.ExactOfferOpen}
 )
 
 func withExactAnswerReceipt(answers []model.AskAnswer, current *model.AskAnswer) []model.AskAnswer {
@@ -201,7 +201,7 @@ func (s *server) prepareExactOffer(ctx context.Context, tx pgx.Tx, ledger *docs.
 		if offer == nil {
 			continue
 		}
-		after, requirements, checks, err := s.exactPreview(p, offer.Replacements)
+		after, requirements, checks, err := p.preview(offer.Replacements)
 		if err != nil {
 			return "", err
 		}
@@ -274,7 +274,7 @@ func (s *server) answerExactOffer(ctx context.Context, tx pgx.Tx, ledger *docs.L
 		return decision, nil, nil
 	}
 	offer := option.ExactEdit
-	after, requirements, checks, err := s.exactPreview(p, offer.Replacements)
+	after, requirements, checks, err := p.preview(offer.Replacements)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -369,7 +369,7 @@ type exactSpan struct {
 	with     string
 }
 
-func (s *server) exactPreview(p exactPackage, replacements []model.AskExactReplacement) (string, []model.AskExactBlock, []model.AskExactBlock, error) {
+func (p exactPackage) preview(replacements []model.AskExactReplacement) (string, []model.AskExactBlock, []model.AskExactBlock, error) {
 	spec := p.documents[0]
 	spans := make([]exactSpan, 0, len(replacements))
 	for _, replacement := range replacements {
@@ -414,45 +414,56 @@ func (s *server) exactPreview(p exactPackage, replacements []model.AskExactRepla
 		return "", nil, nil, errorf(apicode.InvalidAsk, "invalid exact replacement: %s", err)
 	}
 	requirements := make([]model.AskExactBlock, 0)
-	checks := make([]model.AskExactBlock, 0)
 	changed := func(block model.ArtifactBlock) bool {
 		return slices.ContainsFunc(spans, func(span exactSpan) bool { return span.from < block.To && block.From < span.to })
 	}
+	seenSpecBlocks := make(map[string]bool)
 	wanted := make(map[string]bool)
 	for _, block := range spec.Blocks {
+		first := !seenSpecBlocks[block.ID]
+		seenSpecBlocks[block.ID] = true
 		if (block.Type == "requirement" || block.Type == "criterion") && changed(block) {
 			requirements = append(requirements, exactAffectedBlock(spec, block))
-			wanted[block.ID] = true
-		}
-		if block.Type == "check" && changed(block) {
-			checks = append(checks, exactAffectedBlock(spec, block))
+			if first && block.Type == "requirement" {
+				wanted[p.spec.RefKey+"#"+block.ID] = true
+			}
 		}
 	}
-	verification := p.documents[1]
-	if len(wanted) != 0 {
-		tree, err := pmdoc.ParseRendering(verification.Markdown)
-		if err != nil {
-			return "", nil, nil, fmt.Errorf("read the checks in the approved verification document: %w", err)
-		}
-		linked := make(map[string]bool)
-		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if node.Type == "check" {
-				serves, _ := pmdoc.CheckOf(node).Serves()
-				linked[node.ID()] = slices.ContainsFunc(serves, func(target string) bool {
-					ref, ok := text.ParseRef(target, s.deps.Origins)
-					return ok && ref.Kind == "block" && ref.Item == "" && ref.IssueKey == deref(p.spec.IssueKey) &&
-						(ref.ID == "spec" || ref.ID == p.spec.Slug) && wanted[ref.Block]
-				})
-			}
-			return true
-		})
-		for _, block := range verification.Blocks {
-			if block.Type == "check" && linked[block.ID] {
-				checks = append(checks, exactAffectedBlock(verification, block))
-			}
-		}
+	checks, err := p.affectedChecks(wanted, changed)
+	if err != nil {
+		return "", nil, nil, err
 	}
 	return after, requirements, checks, nil
+}
+
+func (p exactPackage) affectedChecks(wanted map[string]bool, changed func(model.ArtifactBlock) bool) ([]model.AskExactBlock, error) {
+	var checks []model.AskExactBlock
+	shown := make(map[[2]string]bool)
+	for index, doc := range p.documents {
+		linked := make(map[string]bool)
+		if len(wanted) != 0 && len(doc.Blocks) != 0 {
+			tree, err := pmdoc.ParseRendering(doc.Markdown)
+			if err != nil {
+				return nil, fmt.Errorf("read the checks in approved document %s: %w", doc.Snapshot.ArtifactID, err)
+			}
+			for _, pointer := range pmdoc.BlockPointers(tree) {
+				if pointer.BlockType == "check" && pointer.Attribute == "serves" &&
+					pointer.Block != "" && len(pointer.Block) <= text.MaxBlockIDBytes && wanted[text.TargetID(pointer.Target)] {
+					linked[pointer.Block] = true
+				}
+			}
+		}
+		for _, block := range doc.Blocks {
+			serves := linked[block.ID]
+			delete(linked, block.ID)
+			key := [2]string{doc.Snapshot.ArtifactID, block.ID}
+			if block.Type == "check" && !shown[key] && (serves || (index == 0 && changed(block))) {
+				checks = append(checks, exactAffectedBlock(doc, block))
+				shown[key] = true
+			}
+		}
+	}
+	return checks, nil
 }
 
 func exactAffectedBlock(doc docs.ExactApprovedDocument, block model.ArtifactBlock) model.AskExactBlock {

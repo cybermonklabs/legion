@@ -49,7 +49,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Body: requestBody{Kind: bodyJSON, Type: issueStatusWriteInput{}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: model.Issue{}, Advice: writeAdvice{},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: parentStatusConflictBody{}}},
+			Refusals: []routeAnswer{
+				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
+				{Status: http.StatusConflict, Body: exactOfferCloseRefusal{}},
+			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Refusals: documentRefusals(

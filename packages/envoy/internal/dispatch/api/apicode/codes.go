@@ -110,6 +110,8 @@ var (
 	AskEdited                      = both("ASK_EDITED", http.StatusConflict)
 	AskIDInput                     = both("ASK_ID_INPUT", http.StatusBadRequest)
 	AskKindFixed                   = both("ASK_KIND_FIXED", http.StatusConflict)
+	ExactOfferOpen                 = both("EXACT_OFFER_OPEN", http.StatusConflict)
+	ExactCloseStale                = both("EXACT_CLOSE_STALE", http.StatusConflict)
 	AskKindInput                   = both("ASK_KIND_INPUT", http.StatusBadRequest)
 	AskNotDeclinable               = both("ASK_NOT_DECLINABLE", http.StatusConflict)
 	AskNotOpen                     = both("ASK_NOT_OPEN", http.StatusConflict)

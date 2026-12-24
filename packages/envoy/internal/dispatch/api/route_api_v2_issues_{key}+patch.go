@@ -47,7 +47,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the write changed nothing. The answer to any other write has no needs_change. "+
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
-			exactEditCloseDescription+
+			exactEditCloseDescription+guardedCloseDescription+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
 			"that sequence. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
 			"make it wait on itself, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
@@ -111,6 +111,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: foreignChildOpenError{}},
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
+				{Status: http.StatusConflict, Body: exactOfferCloseRefusal{}},
 				{Status: http.StatusConflict, Body: statusChangeConflict{}},
 				// or the status change itself answers one at (refuseStatusChangeKey,
 				{Status: http.StatusConflict, Body: statusChangeRefusal{}},
@@ -129,6 +130,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
 			exactEditCloseRefusal,
+			apicode.Refusal{Condition: apicode.ExactCloseBasisMoved, Code: apicode.ExactCloseStale},
 			apicode.Refusal{Condition: apicode.OpenForeignChild, Code: apicode.ForeignChildOpen},
 			apicode.Refusal{Condition: apicode.AdvancesRevisionMoved, Code: apicode.AdvancesRevision},
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},

@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "guard": {
+      "$ref": "#/components/schemas/ExactCloseGuard"
+    },
+    "state": {
+      "enum": [
+        "waiting",
+        "ready",
+        "obsolete"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "guard",
+    "state"
+  ],
+  "type": "object"
+}

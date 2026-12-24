@@ -55,15 +55,12 @@ func (s *server) outageEnd(w http.ResponseWriter, r *http.Request, project strin
 		return
 	}
 	status := "done"
-	// Document settlement can commit even if the outage end is refused. Only the end
-	// transaction may mark this request's key committed and record its recovery point.
-	settlementCtx := store.WithoutBeforeCommit(outlivingTheClient(r))
 	_, err = s.writeIssue(ctx, issueWriteCall{
 		writer: writer, key: issue, fields: updateIssueInput{Status: &status},
-		outliving: settlementCtx, adviceRoute: routeName(ctx),
+		outliving: outlivingTheClient(r), adviceRoute: routeName(ctx),
 		outageEnd: &outageEndWrite{project: project, issue: issue, input: input},
 	})
-	if refusal, ok := errors.AsType[*apiError](err); ok && refusal.code == apicode.AskKindFixed {
+	if refusal, ok := errors.AsType[*exactOfferCloseError](err); ok {
 		err = errorf(apicode.OutageNotReady, "%s", refusal.Error())
 	}
 	if err != nil {

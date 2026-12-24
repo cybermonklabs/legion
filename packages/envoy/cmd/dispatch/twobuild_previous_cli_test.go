@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -372,13 +373,42 @@ func TestPreviousBuildCannotConsumeOrChangeExactEditOffers(t *testing.T) {
 	current := builds.startCurrent(t, map[string]string{"DISPATCH_EXACT_EDIT_OFFERS": "on"})
 	project := uniqueProjectKey(t, "CHO")
 	previous.createProject(t, project, "Exact choices")
-	issue, spec := previous.createIssueIn(t, project, "Choose how to ship", "# Spec\n\n:::requirement{#ship}\nShip together.\n:::\n")
-	verification := uploadExcerptDoc(t, current, issue, "verification.md", "# Verification\n\nRead the release.\n")
+	const requirements = "# Spec\n\n:::requirement{#ship}\nShip together.\n:::\n\n" +
+		":::requirement{#notes}\nPublish notes.\n:::\n\n" +
+		":::requirement{#timing}\nWait for the window.\n:::\n\n" +
+		":::requirement{#unrelated}\nKeep the audit log.\n:::\n"
+	issue, spec := previous.createIssueIn(t, project, "Choose how to ship", requirements)
+	at := "dispatch://" + issue + "/spec#b-"
+	check := func(id, serves, body string) string {
+		return ":::check{#" + id + ` serves="` + serves + `" when="before_merge"}` + "\n" + body + "\n:::"
+	}
+	sole := check("spec-only", at+"ship", "Check the release.")
+	overlap := check("overlap", at+"notes "+at+"timing", "Check the notes and timing.")
+	specShared := check("shared", at+"notes", "Check the notes in the spec.")
+	if updated := uploadExcerptDoc(t, current, issue, "spec.md", requirements+"\n"+strings.Join([]string{sole, overlap, specShared}, "\n\n")+"\n"); updated.ID != spec {
+		t.Fatalf("updated spec = %s, want %s", updated.ID, spec)
+	}
+	outside := uploadExcerptDoc(t, current, issue, "other.md",
+		":::requirement{#notes}\nPublish the other document.\n:::\n\n"+check("outside", at+"notes", "Check the notes in another document.")+"\n")
+	verificationShared := check("shared", at+"timing", "Check the timing in verification.")
+	linked := check("linked", at+"notes "+at+"timing", "Check both in verification.")
+	verification := uploadExcerptDoc(t, current, issue, "verification.md", "# Verification\n\n"+strings.Join([]string{
+		verificationShared,
+		linked,
+		check("spec-only", at+"unrelated", "Check the audit log."),
+		check("wrong-target", "dispatch://"+issue+"/artifact/"+outside.Slug+"#b-notes", "Check the other document."),
+	}, "\n\n")+"\n")
 	for _, artifact := range []string{spec, verification.ID} {
 		current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 	}
 	issueAsks := "/api/v1/issues/" + issue + "/asks"
-	offer := `{"kind":"exact_edit","question":"How should we ship?","options":[{"label":"Split","exact_edit":{"replacements":[{"block_id":"ship","before":"Ship together.","after":"Ship separately."}]}},{"label":"Keep"}]}`
+	offer := `{"kind":"exact_edit","question":"How should we ship?","options":[` +
+		`{"label":"Split","exact_edit":{"replacements":[{"block_id":"ship","before":"Ship together.","after":"Ship separately."}]}},` +
+		`{"label":"Broaden","exact_edit":{"replacements":[{"block_id":"ship","before":"Ship together.","after":"Ship separately."},` +
+		`{"block_id":"notes","before":"Publish notes.","after":"Publish separate notes."},` +
+		`{"block_id":"timing","before":"Wait for the window.","after":"Use separate windows."},` +
+		`{"block_id":"overlap","before":"Check the notes and timing.","after":"Check the separate notes and windows."}]}},` +
+		`{"label":"Keep"}]}`
 	oldOfferStatus := http.StatusBadRequest
 	if sameSource {
 		oldOfferStatus = http.StatusConflict
@@ -459,6 +489,41 @@ func TestPreviousBuildCannotConsumeOrChangeExactEditOffers(t *testing.T) {
 	if !strings.Contains(read.stdout, "Ship together.") || !strings.Contains(read.stdout, "Ship separately.") {
 		t.Fatal("dispatch read did not show both sides of the exact replacement")
 	}
+	soleLine := "  Check " + spec + "#spec-only: " + strconv.Quote(sole)
+	wantChecks := [][]string{
+		{soleLine},
+		{
+			soleLine,
+			"  Check " + spec + "#overlap: " + strconv.Quote(overlap),
+			"  Check " + spec + "#shared: " + strconv.Quote(specShared),
+			"  Check " + verification.ID + "#shared: " + strconv.Quote(verificationShared),
+			"  Check " + verification.ID + "#linked: " + strconv.Quote(linked),
+		},
+		nil,
+	}
+	lines := strings.Split(read.stdout, "\n")
+	atOption := 0
+	for index, name := range []string{"Split", "Broaden", "Keep"} {
+		var shown []string
+		header := "- " + name
+		for atOption < len(lines) && lines[atOption] != header && !strings.HasPrefix(lines[atOption], header+" (") {
+			atOption++
+		}
+		if atOption == len(lines) {
+			t.Fatalf("dispatch read did not show option %q:\n%s", name, read.stdout)
+		}
+		atOption++
+		for atOption < len(lines) && !strings.HasPrefix(lines[atOption], "- ") && !strings.HasPrefix(lines[atOption], "State:") {
+			if strings.HasPrefix(lines[atOption], "  Check ") {
+				shown = append(shown, lines[atOption])
+			}
+			atOption++
+		}
+		if !slices.Equal(shown, wantChecks[index]) {
+			t.Fatalf("dispatch read option %q checks = %q, want %q", name, shown, wantChecks[index])
+		}
+	}
+	t.Logf("bundled CLI offer before selection:\n%s", read.stdout)
 	answer := cli.runOK(t, current, builds.currentName(), home, "answer", "--ask", held.ID, "--option", "Split", "--edited-at", "null", "--exact-edit-version", "1")
 	if !strings.Contains(answer.stdout, spec+"@v") {
 		t.Fatal("dispatch answer did not print the resulting approved version")

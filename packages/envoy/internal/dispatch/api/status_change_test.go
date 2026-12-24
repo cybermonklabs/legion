@@ -81,14 +81,14 @@ func TestExactOfferOpenedDuringAStatusChangeKeepsItsDecisionAndCompletedSteps(t 
 				refused = rig.keyedStatusChange(t, write, key)
 				stopped := finish()
 				if code := responseCode(t, stopped); stopped.Code != http.StatusConflict ||
-					(code != contracts.IdempotencyKeyInFlight && code != "ASK_KIND_FIXED") {
+					(code != contracts.IdempotencyKeyInFlight && code != "EXACT_OFFER_OPEN") {
 					t.Fatalf("previous holder tried to continue: %d %s", stopped.Code, stopped.Body.String())
 				}
 			} else {
 				refused = finish()
 			}
 			got := decodeBody[statusChangeRefusal](t, refused)
-			if refused.Code != http.StatusConflict || got.Code != "ASK_KIND_FIXED" ||
+			if refused.Code != http.StatusConflict || got.Code != "EXACT_OFFER_OPEN" ||
 				len(got.Changed) != 1 || got.Changed[0].Key != child || got.Changed[0].Status != "done" {
 				t.Fatalf("refusal must name the one completed step: %d %s", refused.Code, refused.Body.String())
 			}
@@ -115,6 +115,139 @@ func TestExactOfferOpenedDuringAStatusChangeKeepsItsDecisionAndCompletedSteps(t 
 			rig.requireIssue(t, root, "done", "")
 			if issueLastSeq(t, rig.database, child) != heldAt[child] {
 				t.Fatal("fresh close repeated a completed child step")
+			}
+		})
+	}
+}
+
+func TestGuardedCloseUsesTheOriginalExactOfferBasis(t *testing.T) {
+	t.Parallel()
+	for _, disposition := range []string{"retracted", "no change", "another offer changed the basis"} {
+		t.Run(disposition, func(t *testing.T) {
+			rig := newRepeatRig(t)
+			rig.served.deps.ExactEditOffers = true
+			registerExactEditTestProcess(t, rig.database.Pool, rig.served.deps.BuildCommit)
+			issue := rig.file(t, "Release", "in_progress", "")
+			spec := uploadFormDocument(t, rig.handler, issue, "spec.md", "# Spec\n\n:::requirement{#release}\nShip together.\n:::\n")
+			checks := uploadFormDocument(t, rig.handler, issue, "verification.md", "# Verification\n\nRead the release.\n")
+			for _, document := range []model.Artifact{spec, checks} {
+				reply := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/reviews", map[string]any{"state": "approved"}, "alice")
+				if reply.Code != http.StatusCreated {
+					t.Fatalf("approve %s: %d %s", document.ID, reply.Code, reply.Body.String())
+				}
+			}
+			awaitNoSettlementOwedOn(t, rig.database, rig.documentClock)
+			path := "/api/v1/issues/" + issue
+			open := func() model.Ask {
+				t.Helper()
+				reply := sessionRequest(t, rig.handler, http.MethodPost, path+"/asks", exactEditTestOffer())
+				if reply.Code != http.StatusCreated {
+					t.Fatalf("open exact offer: %d %s", reply.Code, reply.Body.String())
+				}
+				return decodeBody[model.Ask](t, reply)
+			}
+			ask := open()
+			askPath := "/api/v1/asks/" + ask.ID
+			if _, err := rig.database.Pool.Exec(t.Context(), `
+				insert into doc_settlements_pending (artifact_id) values ($1) on conflict do nothing
+			`, checks.ID); err != nil {
+				t.Fatal(err)
+			}
+			close := map[string]any{"status": "done"}
+			first := keyedRequest(t, rig.handler, http.MethodPatch, path, close, "alice", "close-while-open")
+			if first.Code != http.StatusConflict || responseCode(t, first) != "EXACT_OFFER_OPEN" {
+				t.Fatalf("keyed close with held exact offer: %d %s; want dedicated 409", first.Code, first.Body.String())
+			}
+			if pending := countRows(t, rig.database, "select count(*) from doc_settlements_pending where artifact_id = $1", checks.ID); pending != 0 {
+				t.Fatalf("the keyed close never exercised preliminary settlement: %d rows", pending)
+			}
+			if kept := countRows(t, rig.database, `select count(*) from request_keys
+				where idempotency_key='close-while-open' and status=409 and committed_at is null and recovery is null`); kept != 1 {
+				t.Fatalf("expected one stored refusal without a commit or recovery record, got %d", kept)
+			}
+			type guard struct {
+				AskID string `json:"ask_id"`
+				Issue string `json:"issue_key"`
+				Basis string `json:"basis"`
+			}
+			blocker := decodeBody[struct {
+				Offer guard `json:"exact_offer"`
+			}](t, first).Offer
+			if blocker.AskID != ask.ID || blocker.Issue != issue || blocker.Basis == "" {
+				t.Fatalf("missing structured close basis: %s", first.Body.String())
+			}
+			read := func(want string) {
+				t.Helper()
+				reply := dispatchRequest(t, rig.handler, http.MethodGet, askPath+"?close_basis=true", nil, "alice")
+				got := decodeBody[struct {
+					Close struct {
+						Guard guard  `json:"guard"`
+						State string `json:"state"`
+					} `json:"exact_close"`
+				}](t, reply).Close
+				if reply.Code != http.StatusOK || got.Guard != blocker || got.State != want {
+					t.Fatalf("close disposition: %d %s; want %s under the original basis", reply.Code, reply.Body.String(), want)
+				}
+			}
+			read("waiting")
+			if disposition == "no change" {
+				reply := dispatchRequest(t, rig.handler, http.MethodPost, askPath+"/answer", map[string]any{
+					"selected": []string{"No change"}, "expected_edited_at": nil, "exact_edit_version": 1,
+				}, "alice")
+				if reply.Code != http.StatusOK {
+					t.Fatalf("no-change decision: %d %s", reply.Code, reply.Body.String())
+				}
+			} else if reply := dispatchRequest(t, rig.handler, http.MethodPost, askPath+"/resolve", map[string]any{
+				"kind": "retracted", "reason": "The exact offer is no longer needed.",
+			}, "alice"); reply.Code != http.StatusOK {
+				t.Fatalf("retract: %d %s", reply.Code, reply.Body.String())
+			}
+			read("ready")
+			if disposition == "another offer changed the basis" {
+				other := open()
+				reply := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+other.ID+"/answer", map[string]any{
+					"selected": []string{"Split"}, "expected_edited_at": nil, "exact_edit_version": 1,
+				}, "alice")
+				if reply.Code != http.StatusOK {
+					t.Fatalf("apply the other offer: %d %s", reply.Code, reply.Body.String())
+				}
+				read("obsolete")
+			}
+			replay := keyedRequest(t, rig.handler, http.MethodPatch, path, close, "alice", "close-while-open")
+			if replay.Code != first.Code || replay.Body.String() != first.Body.String() || !replayed(replay) {
+				t.Fatalf("retry of old key did not replay its terminal refusal: %d %s", replay.Code, replay.Body.String())
+			}
+			close["exact_close"] = blocker
+			close["status"] = "done_with_exact_basis"
+			close["expected_sequence"] = issueLastSeq(t, rig.database, issue)
+			if disposition == "no change" {
+				path = "/api/v2/issues/" + issue
+				close["dry_run"] = true
+				preview := dispatchRequest(t, rig.handler, http.MethodPatch, path, close, "alice")
+				if preview.Code != http.StatusBadRequest || responseCode(t, preview) != "STATUS_CHANGE_INPUT" {
+					t.Fatalf("a guarded close cannot run through the multi-issue status form: %d %s", preview.Code, preview.Body.String())
+				}
+				delete(close, "dry_run")
+			}
+			wrong := blocker
+			wrong.Basis += "changed"
+			close["exact_close"] = wrong
+			refused := dispatchRequest(t, rig.handler, http.MethodPatch, path, close, "alice")
+			if refused.Code != http.StatusConflict || responseCode(t, refused) != "EXACT_CLOSE_STALE" {
+				t.Fatalf("a guarded close with a different original basis: %d %s", refused.Code, refused.Body.String())
+			}
+			close["exact_close"] = blocker
+			final := dispatchRequest(t, rig.handler, http.MethodPatch, path, close, "alice")
+			if disposition == "another offer changed the basis" {
+				if final.Code != http.StatusConflict || responseCode(t, final) != "EXACT_CLOSE_STALE" {
+					t.Fatalf("final write failed to fence the originally ready but now obsolete basis: %d %s", final.Code, final.Body.String())
+				}
+				rig.requireIssue(t, issue, "in_progress", "")
+			} else {
+				if final.Code != http.StatusOK {
+					t.Fatalf("guarded close after disposal: %d %s", final.Code, final.Body.String())
+				}
+				rig.requireIssue(t, issue, "done", "")
 			}
 		})
 	}

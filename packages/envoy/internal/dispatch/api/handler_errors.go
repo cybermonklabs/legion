@@ -145,6 +145,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, formRefusal.body(code))
 		return
 	}
+	if held, ok := errors.AsType[*exactOfferCloseError](err); ok {
+		code, status := refusalPair(r, apicode.ExactOfferOpen)
+		WriteJSON(w, status, exactOfferCloseRefusal{errorBody: errorBody{Code: code, Error: held.Error()}, ExactOffer: held.guard})
+		return
+	}
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
 		if apiErr.retryAfter > 0 {

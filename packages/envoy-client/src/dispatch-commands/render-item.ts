@@ -119,10 +119,12 @@ function exactEditLines(option: NonNullable<AskWithTrees["options"]>[number]): s
       `    After: ${JSON.stringify(after)}`,
     ]),
     ...(edit.affected_requirements ?? []).map(
-      ({ block_id, text }) => `  Requirement ${block_id}: ${JSON.stringify(text)}`
+      ({ artifact_id, block_id, text }) =>
+        `  Requirement ${artifact_id}#${block_id}: ${JSON.stringify(text)}`
     ),
     ...(edit.affected_checks ?? []).map(
-      ({ block_id, text }) => `  Check ${block_id}: ${JSON.stringify(text)}`
+      ({ artifact_id, block_id, text }) =>
+        `  Check ${artifact_id}#${block_id}: ${JSON.stringify(text)}`
     ),
   ];
 }

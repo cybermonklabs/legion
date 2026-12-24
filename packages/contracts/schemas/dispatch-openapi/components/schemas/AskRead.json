@@ -27,6 +27,9 @@
         "null"
       ]
     },
+    "exact_close": {
+      "$ref": "#/components/schemas/ExactCloseRead"
+    },
     "followers": {
       "items": {
         "$ref": "#/components/schemas/AskFollower"

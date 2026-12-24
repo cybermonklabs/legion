@@ -615,6 +615,7 @@ var (
 	ExactEditUnavailable   = Condition{"exact-edit offer or answer unavailable"}
 	ExactEditPackageMoved  = Condition{"exact-edit approval package moved"}
 	IssueHasExactEditOffer = Condition{"issue close would withdraw an exact-edit offer"}
+	ExactCloseBasisMoved   = Condition{"the original exact-offer close basis changed"}
 	// AskAnsweredBefore is a resolve or a decline of an ask already answered.
 	AskAnsweredBefore = Condition{"ask answered before"}
 	// AnsweredFirstByAnother is a first answer to an ask somebody answered first.

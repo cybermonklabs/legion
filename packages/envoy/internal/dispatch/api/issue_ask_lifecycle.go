@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -44,7 +43,8 @@ func (s *server) settleIssueBeforeClose(ctx context.Context, issueKey string) {
 	if _, open, err := issueStatus(ctx, issueKey, pooledOwnerRead(s.deps.Store.Pool)); err != nil || !open {
 		return
 	}
-	if err := s.deps.Docs.SettleIssueDocuments(ctx, issueKey); err != nil {
+	// A preliminary settlement is not the keyed close's commit or recovery point.
+	if err := s.deps.Docs.SettleIssueDocuments(store.WithoutBeforeCommit(ctx), issueKey); err != nil {
 		slog.Warn("dispatch: close an issue whose documents did not all settle first", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
@@ -56,17 +56,13 @@ func (s *server) prepareWithdrawal(ctx context.Context, tx pgx.Tx, issueKey stri
 	}
 	for _, read := range open {
 		if exactEditOf(read.ask.Options) != nil {
-			return withdrawal{}, exactOfferBlocksClose(read.ask.ID)
+			return withdrawal{}, exactOfferBlocksClose(issueKey, read.ask.ID, exactEditOf(read.ask.Options))
 		}
 	}
 	if _, err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, shown, actor, false); err != nil {
 		return withdrawal{}, err
 	}
 	return planWithdrawal(ctx, tx, issueKey, open, actor)
-}
-
-func exactOfferBlocksClose(askID string) error {
-	return errorf(apicode.AskKindFixed, "answer or explicitly retract exact-edit ask %s before closing this issue", askID)
 }
 
 type withdrawal struct {

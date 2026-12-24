@@ -2,4 +2,5 @@ kind: Added
 body: |-
   Dispatch ask options can carry exact replacements, the versions of the approved documents and their result, and the affected requirements and checks.
   An answer to such an ask confirms that it selects one of the displayed choices.
+  A close held by an exact offer returns `EXACT_OFFER_OPEN` with its guard. A resumed close supplies that guard and the current issue sequence using `done_with_exact_basis`. Dispatch returns `EXACT_CLOSE_STALE` if the basis has changed.
 time: 2026-12-24T12:26:20Z

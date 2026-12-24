@@ -54,6 +54,7 @@ test("keeps the before and after text with the option that was chosen", async ()
         { artifact_id: "spec-doc", block_id: "r-window", text: "Run at `dawn`." },
       ],
       affected_checks: [
+        { artifact_id: "spec-doc", block_id: "c-window", text: "Set the window." },
         { artifact_id: "checks-doc", block_id: "c-window", text: "Wait for the window." },
       ],
     },
@@ -71,6 +72,10 @@ test("keeps the before and after text with the option that was chosen", async ()
     expect(unchanged?.textContent).not.toContain("spec-doc@v3");
     expect(chosen?.textContent).toContain("Run at `dawn`.");
     expect(chosen?.textContent).toContain("Run at `dusk`.");
+    expect(chosen?.textContent).toContain("Requirement spec-doc#r-window");
+    expect(chosen?.textContent).toContain("Check spec-doc#c-window");
+    expect(chosen?.textContent).toContain("Set the window.");
+    expect(chosen?.textContent).toContain("Check checks-doc#c-window");
     expect(chosen?.textContent).toContain("Wait for the window.");
     expect(unchanged?.textContent).not.toContain("Run at `dusk`.");
   } finally {

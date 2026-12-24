@@ -160,7 +160,9 @@ test("exact edit options show both versions and preserve an unrelated answered q
   const before = "Edit the requirement body.";
   const after = "Keep the requirement body intact.";
   const other = "Record an additional example.";
-  const check = "Edit the check body.";
+  const notes = "Publish notes.";
+  const timing = "Wait for the window.";
+  const overlap = "Check the notes and timing.";
   const approver = { login: "alice" };
   await createProject({ key: "GATE", name: "Gate" });
   const issue = await createIssue({
@@ -169,6 +171,29 @@ test("exact edit options show both versions and preserve an unrelated answered q
     title: "Exact requirements choice",
   });
   const spec = issue.primary_artifact_id;
+  const at = `dispatch://${issue.key}/spec#b-`;
+  const check = (id: string, serves: string, body: string) =>
+    `:::check{#${id} serves="${serves}" when="before_merge"}\n${body}\n:::`;
+  await editArtifact(
+    spec,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: [
+            `:::requirement{#notes}\n${notes}\n:::`,
+            `:::requirement{#timing}\n${timing}\n:::`,
+            ":::requirement{#unrelated}\nKeep the audit log.\n:::",
+            check("spec-only", `${at}r-frames`, "Check the release."),
+            check("overlap", `${at}notes ${at}timing`, overlap),
+            check("shared", `${at}notes`, "Check the notes in the spec."),
+          ].join("\n\n"),
+          op: "insert",
+        },
+      ],
+    },
+    session
+  );
   const priorQuestion = async () =>
     (await listIssueAsks(issue.key)).find((ask) => ask.block_id === "wave");
   await expect.poll(priorQuestion).toBeDefined();
@@ -190,11 +215,24 @@ test("exact edit options show both versions and preserve an unrelated answered q
       return version > 0 ? (await getArtifactVersion(spec, version, approver)).markdown : "";
     })
     .toContain('state="answered"');
+  const { artifact: outside } = await createIssueArtifact(issue.key, {
+    content:
+      ":::requirement{#notes}\nPublish the other document.\n:::\n\n" +
+      check("outside", `${at}notes`, "Check the notes in another document."),
+    name: "other.md",
+  });
   const { artifact: verification } = await createIssueArtifact(issue.key, {
-    content: readFileSync(new URL("editor-frames-check.md", corpus), "utf8").replace(
-      "#c-frames}",
-      `#c-frames serves="dispatch://${issue.key}/spec#b-r-frames"}`
-    ),
+    content: [
+      "# Verification",
+      check("shared", `${at}timing`, "Check the timing in verification."),
+      check("linked", `${at}notes ${at}timing`, "Check both in verification."),
+      check("spec-only", `${at}unrelated`, "Check the audit log."),
+      check(
+        "wrong-target",
+        `dispatch://${issue.key}/artifact/${outside.slug}#b-notes`,
+        "Check the other document."
+      ),
+    ].join("\n\n"),
     name: "verification.md",
   });
   const { ask: approval } = withOpenedAsk(
@@ -224,11 +262,59 @@ test("exact edit options show both versions and preserve an unrelated answered q
       },
       {
         label: "Add an example",
-        exact_edit: { replacements: [{ block_id: "r-frames", before, after: other }] },
+        exact_edit: {
+          replacements: [
+            { block_id: "r-frames", before, after: other },
+            { block_id: "notes", before: notes, after: "Publish separate notes." },
+            { block_id: "timing", before: timing, after: "Use separate windows." },
+            {
+              block_id: "overlap",
+              before: overlap,
+              after: "Check the separate notes and windows.",
+            },
+          ],
+        },
       },
       { label: "Make no change" },
     ],
   };
+  const narrow = [[`Check ${spec}#spec-only`, "Check the release."]] as const;
+  const broad = [
+    ...narrow,
+    [`Check ${spec}#overlap`, overlap],
+    [`Check ${spec}#shared`, "Check the notes in the spec."],
+    [`Check ${verification.id}#shared`, "Check the timing in verification."],
+    [`Check ${verification.id}#linked`, "Check both in verification."],
+  ] as const;
+  const assertChoices = async (surface: Locator, name: string) => {
+    for (const [label, expected, wording] of [
+      ["Keep intact", narrow, after],
+      ["Add an example", broad, other],
+    ] as const) {
+      const row = surface.locator("label").filter({
+        has: surface.page().getByRole("radio", { name: new RegExp(`^${label}`) }),
+      });
+      await expect(row.getByRole("radio")).toBeVisible();
+      await expect(row.getByText(baseLine, { exact: true })).toBeVisible();
+      await expect(row.getByText(resultLine, { exact: true })).toBeVisible();
+      await expect(row.getByText(wording, { exact: true })).toBeVisible();
+      const checks = row.getByText(/^Check [\da-f-]+#/);
+      await expect(checks).toHaveText(expected.map(([heading]) => heading));
+      for (const [heading, body] of expected) {
+        await expect(row.getByText(heading, { exact: true }).locator("..")).toContainText(body);
+      }
+      await test.info().attach(`${name}: ${label}`, {
+        body: JSON.stringify(await checks.locator("..").allTextContents()),
+        contentType: "application/json",
+      });
+    }
+  };
+  const applyBroaderWording = (markdown: string) =>
+    markdown
+      .replace(before, other)
+      .replace(notes, "Publish separate notes.")
+      .replace(timing, "Use separate windows.")
+      .replace(overlap, "Check the separate notes and windows.");
   const alice = await asUser(browser, approver.login);
   try {
     const unchanged = await createAsk(issue.key, offer, session);
@@ -236,28 +322,28 @@ test("exact edit options show both versions and preserve an unrelated answered q
     await page.goto("/");
     await selectRow(page, unchanged.id);
     const inbox = inboxPane(page);
-    await expect(inbox.getByRole("radio", { name: /Keep intact/ })).toBeVisible();
-    await expect(inbox).toContainText(after);
-    await expect(inbox.getByText(baseLine, { exact: true }).first()).toBeVisible();
-    await expect(inbox.getByText(resultLine, { exact: true }).first()).toBeVisible();
+    await assertChoices(inbox, "Inbox");
     await inbox.getByRole("radio", { name: "Make no change" }).check();
     await inbox.getByRole("button", { name: "Answer", exact: true }).click();
     await expect
       .poll(async () => (await getAsk(unchanged.id, approver)).ask.state)
       .toBe("answered");
+    const noChange = (await getAsk(unchanged.id, approver)).ask;
+    const noChangeReceipt = noChange.answer?.exact_edit;
+    expect(noChangeReceipt?.option).toBe("Make no change");
+    expect(noChangeReceipt?.base).toHaveLength(2);
+    expect(noChangeReceipt?.result).toEqual(noChangeReceipt?.base);
+    expect(noChange.options?.[2]?.label).toBe("Make no change");
+    expect(noChange.options?.[2]?.exact_edit).toBeUndefined();
     expect((await getArtifactText(spec, approver)).markdown).toBe(specBefore);
     expect((await getArtifact(spec, approver)).approval).toEqual(approved.approval);
 
     const change = await createAsk(issue.key, offer, session);
     await page.goto(`/issues/${issue.key}/spec?ask=${change.id}`);
     const card = needsYouCards(page).getByTestId(`ask-${change.id}`);
-    await expect(card.getByRole("radio", { name: /^Keep intact/ })).toBeVisible();
-    await expect(card).toContainText(check);
-    await expect(card).toContainText(after);
-    await expect(card).toContainText(other);
-    await expect(card.getByText(baseLine, { exact: true }).first()).toBeVisible();
-    await expect(card.getByText(resultLine, { exact: true }).first()).toBeVisible();
-    await card.getByRole("radio", { name: /^Keep intact/ }).check();
+    await assertChoices(card, "Document card");
+    const offered = (await getAsk(change.id, approver)).ask;
+    await card.getByRole("radio", { name: /^Add an example/ }).check();
     await card.getByRole("button", { name: "Answer", exact: true }).click();
     await expect.poll(async () => (await getAsk(change.id, approver)).ask.state).toBe("answered");
     const result = await getArtifact(spec, approver);
@@ -266,13 +352,30 @@ test("exact edit options show both versions and preserve an unrelated answered q
     await expect(
       page.getByRole("button", { name: `Approved v${result.approval?.version}` })
     ).toBeVisible();
-    const recorded = (await getAsk(change.id, approver)).ask.answer;
-    expect(recorded?.exact_edit?.result).toContainEqual(
+    const answered = (await getAsk(change.id, approver)).ask;
+    const selected = answered.options?.find(({ label }) => label === "Add an example")?.exact_edit;
+    expect(selected).toEqual(
+      offered.options?.find(({ label }) => label === "Add an example")?.exact_edit
+    );
+    expect(
+      selected?.affected_checks?.map(
+        ({ artifact_id, block_id }) => `Check ${artifact_id}#${block_id}`
+      )
+    ).toEqual(broad.map(([heading]) => heading));
+    expect(answered.answer?.exact_edit).toMatchObject({
+      approver: approver.login,
+      base: selected?.base,
+      option: "Add an example",
+      result: selected?.result,
+    });
+    expect(selected?.result).toContainEqual(
       expect.objectContaining({ artifact_id: spec, version: result.approval?.version })
     );
-    expect((await getArtifactText(spec, approver)).markdown).toBe(
-      specBefore.replace(before, after)
-    );
+    await test.info().attach("Selected option and receipt", {
+      body: JSON.stringify({ selected, receipt: answered.answer?.exact_edit, noChangeReceipt }),
+      contentType: "application/json",
+    });
+    expect((await getArtifactText(spec, approver)).markdown).toBe(applyBroaderWording(specBefore));
     expect((await getArtifactText(verification.id, approver)).markdown).toBe(checksBefore);
     expect((await getArtifact(verification.id, approver)).approval).toEqual(
       approvedChecks.approval
@@ -283,7 +386,7 @@ test("exact edit options show both versions and preserve an unrelated answered q
     const approvedText = (await getArtifactVersion(spec, approvedVersion, approver)).markdown;
     const resultText = (await getArtifactVersion(spec, approvedVersion + 1, approver)).markdown;
     expect(approvedText).toContain(`answered_at="${embeddedBefore.answer?.at}"`);
-    expect(resultText).toBe(approvedText.replace(before, after));
+    expect(resultText).toBe(applyBroaderWording(approvedText));
   } finally {
     await alice.close();
   }
