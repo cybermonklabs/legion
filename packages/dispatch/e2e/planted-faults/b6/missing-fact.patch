@@ -10,7 +10,7 @@ index bc2b3ca814de20246f860e1b2d26c7520f6690bb..a63e177132c48e7fe54a791ccad3f183
 -    requests: PAGE_LOAD,
 +    loaded: "[data-planted-late-query]",
 +    requests: [
-+      { count: 2, route: "/api/v1/issues/:id" },
++      { count: 3, route: "/api/v1/issues/:id" },
 +      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
 +    ],
    },

@@ -9,7 +9,7 @@ index 109cf25652847..9bca0ec0b9bab 100644
 -    requests: PAGE_LOAD,
 +    // Planted fault (planted-faults/b6/late-notification.patch): one more read of the issue.
 +    requests: [
-+      { count: 2, route: "/api/v1/issues/:id" },
++      { count: 3, route: "/api/v1/issues/:id" },
 +      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
 +    ],
    },
@@ -65,7 +65,7 @@ index ac17a84081855..7c1ef84b45751 100644
 @@ -59,6 +60,36 @@ export function IssueOutlinePage(): ReactNode {
   */
  function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-   const issue = useQuery(issueQuery(route.key));
+   const issue = useQuery(issueQuery(route.key, true));
 +  // Planted fault (e2e/planted-faults/b6): once the page's reads have all answered, a planted
 +  // query's data is set, whose observer's notification the notify scheduler queues, and the run
 +  // that tells it puts itself off by 300 ms; told, the observer starts one more read. So for

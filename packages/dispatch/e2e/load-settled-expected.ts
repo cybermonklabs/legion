@@ -1,15 +1,15 @@
 import type { RouteCount } from "./traffic";
 
-/** What the load of the seeded issue's Spec view sends under `/api/`, per route, in `byRoute`'s
- *  order: read from the test build on the browser image, twelve loads (four on one worker, eight
- *  on four), one list, and no request in the 3 s after the helper returned. */
+/** Exact Spec load census, sorted as `byRoute` sorts it. The shell reads the issue's documents
+ *  and latest versions, and the outline reads the full issue. The document margin reads its
+ *  own asks and comment threads in addition to the outline's issue-wide reads. */
 const PAGE_LOAD: readonly RouteCount[] = [
-  { count: 2, route: "/api/v1/issues/:id/asks" },
+  { count: 3, route: "/api/v1/issues/:id/asks" },
+  { count: 2, route: "/api/v1/issues/:id" },
+  { count: 2, route: "/api/v1/issues/:id/comments" },
   { count: 2, route: "/api/v1/me/replies" },
   { count: 1, route: "/api/v1/artifacts/:id/blocks" },
   { count: 1, route: "/api/v1/credential-requests" },
-  { count: 1, route: "/api/v1/issues/:id" },
-  { count: 1, route: "/api/v1/issues/:id/comments" },
   { count: 1, route: "/api/v1/issues/:id/coverage" },
   { count: 1, route: "/api/v1/issues/:id/decisions" },
   { count: 1, route: "/api/v1/issues/:id/messages" },
