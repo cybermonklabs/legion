@@ -27,6 +27,11 @@ github_apps:
 nats_urls: [nats://127.0.0.1:4222]
 `
 
+// or an App key, each of the daemon's own NATS files, the operator bearer, the machine identity
+// token the daemon trades at the secrets broker, the database connection's password file and
+// client key — each the first of the places the driver reads it from, a selected PostgreSQL
+// service's entry among them — the file of that service, the Google credentials file the
+// configured alert route selects, and the daemon's own environment through /proc.
 func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
@@ -47,6 +52,7 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 	daemonSeed, daemonSeedVariable := write("daemon.nk"), write("daemon-variable.nk")
 	serviceToken, serviceTokenVariable := write("service.jwt"), write("service-variable.jwt")
 	operator := write("operator-token")
+	machineToken := write("machine-token")
 	passfile, pgpassfile, ownPgpass := write("dsn pgpass"), write("variable-pgpass"), filepath.Join(home, ".pgpass")
 	clientKey, pgsslkey, ownClientKey := write("dsn.key"), write("variable.key"), filepath.Join(home, ".postgresql", "postgresql.key")
 	for _, path := range []string{ownPgpass, ownClientKey} {
@@ -122,6 +128,9 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 				"NATS_DAEMON_NKEY_SEED_FILE": daemonSeedVariable, "NATS_DAEMON_SERVICE_TOKEN_FILE": serviceTokenVariable},
 			want: []string{"nats_daemon_nkey_seed_file", "NATS_DAEMON_NKEY_SEED_FILE", "nats_daemon_service_token_file", "NATS_DAEMON_SERVICE_TOKEN_FILE"}},
 		{name: "the operator bearer's file", cfg: Config{OperatorTokenFile: operator}, want: []string{"operator_token_file"}},
+		{name: "the machine identity token file the daemon's environment names",
+			environ: map[string]string{"AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": machineToken},
+			want:    []string{"AGENT_SECRETS_MACHINE_TOKEN_FILE"}},
 		{name: "the alert route's Google credentials variable wins over the default",
 			cfg: alerts, environ: map[string]string{"LEGION_ALERT_TOPIC": alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome},
 			want: []string{"GOOGLE_APPLICATION_CREDENTIALS"}},
@@ -214,7 +223,7 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 			want:    []string{"PGSERVICEFILE", "the daemon user's ~/.postgresql/postgresql.key"}},
 		{name: "a setting that names no file the daemon reads",
 			cfg:     Config{PostgresDSN: url("passfile=" + plantedUserinfo), OperatorTokenFile: missing},
-			environ: map[string]string{"PGSSLKEY": dir, "HOME": filepath.Join(dir, "nobody-lives-here")}},
+			environ: map[string]string{"PGSSLKEY": dir, "HOME": filepath.Join(dir, "nobody-lives-here"), "AGENT_SECRETS_MACHINE_TOKEN_FILE": plantedUserinfo}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			keys := DaemonKeyFiles(tc.cfg, func(name string) (string, bool) {
@@ -231,11 +240,12 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 					t.Errorf("the key %s names %q, which is no file this daemon read", key.Setting, key.Path)
 				}
 				if want := map[string]string{
+					"AGENT_SECRETS_MACHINE_TOKEN_FILE":                         tc.environ["AGENT_SECRETS_MACHINE_TOKEN_FILE"],
 					"GOOGLE_APPLICATION_CREDENTIALS":                           tc.environ["GOOGLE_APPLICATION_CREDENTIALS"],
 					"the daemon user's Google application default credentials": googleDefault,
 					"the Google external account's credential_source.file":     googleSubject,
 				}[key.Setting]; want != "" && key.Path != want {
-					t.Errorf("the key %s names %q, want the Google library's selected file %q", key.Setting, key.Path, want)
+					t.Errorf("the key %s names %q, want the file the daemon selected, %q", key.Setting, key.Path, want)
 				}
 			}
 			slices.Sort(settings)

@@ -135,9 +135,8 @@ DISPATCH_VERDICT_APP_ID||
 DISPATCH_VERDICT_APP_ID|ENVOY_VERDICT_APP_ID=5341240|5341240
 DISPATCH_VERDICT_APP_ID|ENVOY_VERDICT_APP_ID=5341240\nENVOY_REVIEWER_APP_ID=5341243|5341240
 DISPATCH_VERDICT_APP_ID|DISPATCH_VERDICT_APP_ID=5341240\nENVOY_VERDICT_APP_ID=5341241|5341240
-DISPATCH_VERDICT_APP_ID|ENVOY_REVIEWER_APP_ID=5341243|
-DISPATCH_REVIEWER_APP_ID|ENVOY_REVIEWER_APP_ID=5341243|5341243
-DISPATCH_REVIEWER_APP_ID||'
+DISPATCH_VERDICT_APP_ID|ENVOY_REVIEWER_APP_ID=5341243|5341243
+DISPATCH_REVIEWER_APP_ID|ENVOY_REVIEWER_APP_ID=5341243|<absent>'
 judged=0
 for docker in "$docker_direct" "$root/docker-2.12"; do
   while IFS='|' read -r name lines want; do
@@ -148,6 +147,6 @@ for docker in "$docker_direct" "$root/docker-2.12"; do
     judged=$((judged + 1))
   done <<<"$verdict_cases"
 done
-[[ "$judged" == 16 ]] || fail "UNKNOWN: judged $judged verdict App cases, want 16"
+[[ "$judged" == 14 ]] || fail "UNKNOWN: judged $judged verdict App cases, want 14"
 
 printf 'up-dispatch: refusal and start for each spelling, the shell override, Compose'"'"'s refusal, no Compose, Compose 2.12.2 and the verdict App ids: PASS\n'

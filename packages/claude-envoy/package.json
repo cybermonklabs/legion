@@ -29,7 +29,7 @@
     "verify-build": "bash scripts/verify-build.sh",
     "prepack": "bash scripts/pack-skills.sh",
     "postpack": "bash scripts/pack-skills.sh --restore",
-    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
+    "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
     "test": "bun run test:main && bun run test:dispatch && bun run test:alone",
     "test:main": "bun test --parallel=4 --timeout=150000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns tests/open-asks-hook.test.ts --path-ignore-patterns tests/answers-claude.test.ts --path-ignore-patterns tests/legion-phase-hook-claude.test.ts --path-ignore-patterns tests/stop-open-asks-claude.test.ts --path-ignore-patterns tests/codex-real.test.ts --path-ignore-patterns tests/codex-real-terminal.test.ts --path-ignore-patterns tests/codex-dispatch-tool.test.ts",
     "test:dispatch": "bash tests/test-codex-dispatch.sh",
