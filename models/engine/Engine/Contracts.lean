@@ -1489,8 +1489,8 @@ def LateDutyCutover {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     | .a1 => ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
         row.key key.issue = key ∧ row.modeEpoch = generation ∧ row.stepless = false
 
-/-- A source born during the drain belongs to its installed legacy
-decider without a disposition under the old fence. A later native
+/-- Opening during the drain can assign an untabled duty to the installed
+legacy decider. The durable source need not be new. A later native
 installation ends this exclusion. -/
 def LateSourceInstalledInLegacy {rules : Rules} (r : Runner rules) (source n : Nat)
     (key : EscalationKey) (duty : DutyId) (debt : NativeDutyDrain.Debt) : Prop :=
@@ -1587,20 +1587,30 @@ def LegacyDeliveryOwnerCut {rules : Rules} (r : Runner rules) (n owned : Nat)
       (if abort then owner else target) = .a1 ∧
       CutoverRunAt (r.state owned) key (if abort then old + 2 else old + 1) res)
 
-/-- Native delivery excludes an exact obligation assigned to A1 by birth
-or by covered carry. Later switches keep that exclusion only while the
-same run, reservation and source remain with A1. -/
+/-- The exact edge at which this duty last became open, whether its
+durable source is new or an existing source becomes eligible again. -/
+def LastDutyOpening {rules : Rules} (r : Runner rules) (opened through : Nat)
+    (key : EscalationKey) (duty : DutyId) (debt : NativeDutyDrain.Debt) : Prop :=
+  opened < through ∧ ¬ DutyOpen (r.state opened) key duty ∧
+  NativeDutyDrain.source (timed (r.state (opened + 1))) duty.native = some debt ∧ debt.key = key ∧
+  ∀ k, opened < k → k ≤ through →
+    DutyOpen (r.state k) key duty ∧ DutyClock (r.state k) duty = some (debt.since, debt.deadline)
+
+/-- Native delivery excludes an exact open duty assigned to A1 at its
+last opening or by an exact covered carry. The actual installing edge
+and the same run, reservation and source determine that responsibility. -/
 def LegacyOwnsDeliveryDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (duty : DutyId) : Prop :=
-  ∃ entry owned res debt, entry ≤ owned ∧ n ≤ owned ∧
-    LegacyDeciderOwns r entry key ∧
-    (LegacyDutySource r entry key duty ∨ LegacyCarriedDuty r b entry key duty) ∧
+  ∃ entry owned res debt opened openingDebt, entry ≤ owned ∧ n ≤ owned ∧ opened < min entry n ∧
+    LegacyDeciderOwns r entry key ∧ LastDutyOpening r opened owned key duty openingDebt ∧
+    (LegacyDeciderOwns r entry key (some opened) ∨
+      LateSourceInstalledInLegacy r opened entry key duty openingDebt ∨
+      LegacyCarriedDuty r b entry key duty) ∧
     LegacyDeliveryOwnerCut r n owned key res ∧
     NativeDutyDrain.source (timed (r.state n)) duty.native = some debt ∧ debt.key = key ∧ res.key = key ∧
     (∀ k, min entry n ≤ k → k ≤ owned →
       res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
-      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2 ∧
-      DutyClock (r.state k) duty = some (debt.since, debt.deadline)) ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2) ∧
     (∃ current, NativeDutyDrain.source (timed (r.state owned)) duty.native = some current ∧
       current.key = key ∧ current.since = debt.since ∧ current.deadline = debt.deadline ∧
       ∀ stamp, debt.nudged = some stamp → current.nudged = some stamp)

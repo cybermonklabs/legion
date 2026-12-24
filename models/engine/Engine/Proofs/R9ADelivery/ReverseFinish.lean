@@ -15,7 +15,7 @@ private theorem reverseFinishExcludesLegacyOwner (r : Runner Original) (b : Boun
     (phase : ∀ k, n ≤ k → k ≤ settled → IssueDrainPhase (r.state k) key.issue .a1 .a2)
     (finish : CutoverConclusion r settled key.issue generation .a1 .a2 false) :
     ¬ LegacyOwnsDeliveryDuty r b n key duty := by
-  rintro ⟨entry, owned, slot, debt, _, after, _, _, legacy, _, _, _, tenure, _⟩
+  rintro ⟨entry, owned, _, _, _, _, _, after, _, _, _, _, legacy, _, _, _, tenure, _⟩
   by_cases earlier : owned ≤ settled
   · obtain ⟨_, _, _, _, _, _, _, active, _, _⟩ := legacy.1
     exact OpaqueModeDrain.Phase.noConfusion (active.symm.trans (phase owned after earlier))
