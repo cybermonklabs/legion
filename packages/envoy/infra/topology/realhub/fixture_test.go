@@ -834,11 +834,12 @@ func deniedReason() string {
 
 // wantDenied reads an apply on a hub that lacks ENVOY_NOTIFICATIONS: the release's empty family
 // table refuses the protected families its create captures, so apply makes nothing of it, prints
-// it and its declared consumer owed beside lines, names the refusal, and exits 1.
+// it and its declared consumer owed in its row's place, the table's first, before lines, names the
+// refusal, and exits 1.
 func (got result) wantDenied(t *testing.T, lines ...string) {
 	t.Helper()
-	got.wantBesideOwed(t, 1, append(slices.Clone(lines), "left consumer "+topology.ClickHouseNotificationsDurable+" on stream "+topology.Stream+
-		" unmade: its stream waits for its admission, and only the topology Job makes this consumer, once it makes the stream")...)
+	got.wantBesideOwed(t, 1, append([]string{"left consumer " + topology.ClickHouseNotificationsDurable + " on stream " + topology.Stream +
+		" unmade: its stream waits for its admission, and only the topology Job makes this consumer, once it makes the stream"}, lines...)...)
 	require.Contains(t, strings.Split(got.stdout, "\n"), "left stream "+topology.Stream+" unmade: "+deniedReason())
 	require.Contains(t, got.stderr, "envoy-infra topology apply: makes nothing of stream "+topology.Stream+": "+deniedReason()+"\n")
 }
@@ -861,6 +862,28 @@ func (h *hub) makeReserved(t *testing.T) {
 		var made nats.StreamInfo
 		h.open(t, user("admin")).api(t, jsAPI+"STREAM.CREATE."+topology.Stream, config, &made)
 		require.Equal(t, topology.Stream, made.Config.Name)
+		return
+	}
+	t.Fatalf("the table holds no row %s", topology.Stream)
+}
+
+// makeReservedConsumers makes each declared consumer of ENVOY_NOTIFICATIONS with the create apply
+// sends, as an apply that held the stream leaves them, and waits for their copies.
+func (h *hub) makeReservedConsumers(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	js, err := admin.conn.JetStream()
+	require.NoError(t, err)
+	for _, row := range topology.Declared() {
+		if row.Name() != topology.Stream {
+			continue
+		}
+		testnats.AwaitSettledStream(t, js, topology.Stream)
+		for _, consumer := range row.Consumers {
+			admin.api(t, jsAPI+"CONSUMER.CREATE."+topology.Stream+"."+consumer.Config.Durable,
+				map[string]any{"stream_name": topology.Stream, "config": consumer.Config, "action": "create"}, nil)
+			testnats.AwaitConsumerCopies(t, js, topology.Stream, consumer.Config.Durable, row.Config().Replicas)
+		}
 		return
 	}
 	t.Fatalf("the table holds no row %s", topology.Stream)

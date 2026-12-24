@@ -79,6 +79,11 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			}
 			passed := t.Run(fmt.Sprintf("forcing_%d", forcing), func(t *testing.T) {
 				h := newHub(t, bin, false)
+				// apply waits only while every failure of its run is momentary, and the deny read's
+				// refusal of an absent ENVOY_NOTIFICATIONS is not one; and with a member stopped,
+				// apply's make of the held stream's consumer fails waiting for that member's copy.
+				h.makeReserved(t)
+				h.makeReservedConsumers(t)
 				i := h.follower(t)
 				h.reloadPoolSize(t, i, poolSize)
 				continueAfter := h.stop(t, i)
@@ -93,11 +98,11 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				waited := time.Since(answered)
 				if !strings.Contains(applied.stderr, "error code 10005)") {
 					t.Logf("forcing %d missed: apply met no 10005 answer and exited %d, as when member n%d's STATSZ reaches the meta leader between the reset and the stop", forcing, applied.exit, i+1)
-					applied.wantDenied(t, madeLines()...)
+					applied.wantBesideOwed(t, 0, append(heldLines(), madeLines()...)...)
 					return
 				}
 				took = true
-				applied.wantDenied(t, madeLines()...)
+				applied.wantBesideOwed(t, 0, append(heldLines(), madeLines()...)...)
 				require.False(t, answered.IsZero(), "apply logged no wait on its peer-offline answer")
 				require.GreaterOrEqual(t, waited, hold, "apply was taken %s after its first peer-offline answer, before member n%d continued", waited, i+1)
 			})
@@ -401,17 +406,25 @@ func controlNoTopology(t *testing.T, bin binaries) {
 	h := newHub(t, bin, false)
 	h.startCallout(t, true)
 	admin := h.open(t, user("admin"))
+	var copied []string
+	for _, store := range topology.Declared() {
+		if store.Copied {
+			copied = append(copied, store.Name())
+		}
+	}
+	slices.Sort(copied)
 	streamNames := func() (int, []string) {
 		var names struct {
 			Total   int      `json:"total"`
 			Streams []string `json:"streams"`
 		}
 		admin.api(t, jsAPI+"STREAM.NAMES", nil, &names)
+		slices.Sort(names.Streams)
 		return names.Total, names.Streams
 	}
-	testwait.Until(t, "no streams before apply", func() ([]string, bool) {
+	testwait.Until(t, "the copied buckets alone before apply", func() ([]string, bool) {
 		total, names := streamNames()
-		return names, total == 0 && len(names) == 0
+		return names, total == len(copied) && slices.Equal(names, copied)
 	})
 	got := h.topologyAdmission(t, "apply", h.tokens["topology"], "30s", nil)
 	got.want(t, 1)
@@ -419,8 +432,8 @@ func controlNoTopology(t *testing.T, bin binaries) {
 	require.GreaterOrEqual(t, got.elapsed, 30*time.Second)
 	require.Contains(t, got.stderr, "admission wait of 30s ended; last refusal: ")
 	total, names := streamNames()
-	require.Zero(t, total)
-	require.Empty(t, names)
+	require.Equal(t, len(copied), total)
+	require.Equal(t, copied, names, "the streams the hub holds after an apply its topology entry is missing from")
 }
 
 func controlAdminReads(t *testing.T, bin binaries) {
