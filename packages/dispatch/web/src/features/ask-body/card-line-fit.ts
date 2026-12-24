@@ -48,7 +48,7 @@ function requestRefitFrame(): void {
     const stopAt = refitBudget();
     for (const refit of pendingRefits) {
       pendingRefits.delete(refit);
-      refit();
+      flushSync(refit);
       if (performance.now() >= stopAt) break;
     }
     requestRefitFrame();

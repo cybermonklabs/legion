@@ -70,18 +70,22 @@ function installFitPage() {
     fontEvents,
     frames,
     page,
-    resize: (target: Element) => {
+    resize: (target: Element, drawn: () => void) => {
       act(() => {
         for (const watcher of sizeWatchers) {
           if (watcher.targets.has(target)) watcher.callback([], watcher);
         }
+        drawn();
       });
     },
-    runFrame: () => {
+    runFrame: (drawn?: () => void) => {
       const frame = frames.entries().next().value;
       if (frame === undefined) throw new Error("queued header did not request a frame");
       frames.delete(frame[0]);
-      act(() => frame[1](page.now));
+      act(() => {
+        frame[1](page.now);
+        drawn?.();
+      });
     },
     restore: () => {
       if (fonts === undefined) Reflect.deleteProperty(document, "fonts");
@@ -104,9 +108,10 @@ test("a resized header refits before the frame that draws its new size", () => {
     fit.page.width = 40;
     const strip = screen.getByTestId("only").querySelector("[data-strip]");
     if (strip === null) throw new Error("the header draws no strip");
-    fit.resize(strip);
-    expect(fit.page.measured).toEqual(["only"]);
-    expect(screen.getByTestId("only")).toHaveAttribute("data-split", "true");
+    fit.resize(strip, () => {
+      expect(fit.page.measured).toEqual(["only"]);
+      expect(screen.getByTestId("only")).toHaveAttribute("data-split", "true");
+    });
     while (fit.frames.size > 0) fit.runFrame();
     expect(fit.page.measured).toEqual(["only"]);
   } finally {
@@ -131,15 +136,16 @@ test("font refits stop once the frame's budget is spent, and a Copy label change
     act(() => {
       fit.fontEvents.dispatchEvent(new Event("loadingdone"));
       fit.fontEvents.dispatchEvent(new Event("loadingdone"));
+      expect(screen.getByTestId("first")).toHaveAttribute("data-split", "true");
     });
     expect(measured).toEqual(["first"]);
-    expect(screen.getByTestId("first")).toHaveAttribute("data-split", "true");
     expect(screen.getByTestId("second")).toHaveAttribute("data-split", "false");
     expect(fit.frames.size).toBe(1);
 
-    fit.runFrame();
-    expect(measured).toEqual(["first", "second"]);
-    expect(screen.getByTestId("second")).toHaveAttribute("data-split", "true");
+    fit.runFrame(() => {
+      expect(measured).toEqual(["first", "second"]);
+      expect(screen.getByTestId("second")).toHaveAttribute("data-split", "true");
+    });
     while (fit.frames.size > 0) fit.runFrame();
 
     measured.length = 0;
