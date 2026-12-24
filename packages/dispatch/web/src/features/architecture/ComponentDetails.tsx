@@ -258,7 +258,7 @@ function WorkRow({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1">
         <IconButton
           aria-expanded={expanded}
-          icon="chevron-down"
+          icon={expanded ? "chevron-down" : "chevron-right"}
           label={expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`}
           onClick={onToggle}
         />

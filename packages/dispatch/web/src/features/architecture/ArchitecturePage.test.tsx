@@ -527,8 +527,16 @@ test("a work row's chevron expands the issue's children in place, dimming those 
       ],
     } as never);
     await screen.findByTestId("work-CORE-2");
-    await user.click(screen.getByRole("button", { name: "Expand children of CORE-2" }));
+    const chevron = screen.getByRole("button", { name: "Expand children of CORE-2" });
+    expect(chevron.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-right");
+    await user.click(chevron);
     const children = await screen.findByRole("list", { name: "Children of CORE-2" });
+    expect(
+      screen
+        .getByRole("button", { name: "Collapse children of CORE-2" })
+        .querySelector("[data-icon]")
+        ?.getAttribute("data-icon")
+    ).toBe("chevron-down");
     expect(pane.getIssue).toHaveBeenCalledWith("CORE-2", {
       artifacts: "documents",
       versions: "latest",
