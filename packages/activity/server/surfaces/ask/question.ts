@@ -127,7 +127,8 @@ const projectPhrases = [
   /\b(?:the\s+)?([A-Za-z][A-Za-z0-9-]*)(?:'s)?\s+project(?:'s)?\b/gi,
   /\bproject\s+([A-Za-z][A-Za-z0-9-]*)\b/gi,
 ];
-const projectToken = /\b([A-Z][A-Z0-9]*)\b(?!-[A-Za-z0-9])/g;
+// A project key written as a whole word, in any case ("infra", "lab-related"); an issue key is not.
+const projectToken = /\b([A-Za-z][A-Za-z0-9]*)\b(?!-\d)/g;
 const rolling =
   /\b(?:last|past|trailing|recent)\s+(?:(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fourteen|thirty)\s*)?(m|mins?|minutes?|h|hours?|hrs?|d|days?|w|weeks?|fortnights?|months?)\b/i;
 const vague =
@@ -149,7 +150,7 @@ const windowPhrase =
 // periods means the question may ask about a span other than the window, so it is refused. A bare
 // year counts too; an issue key's or a pull request's number is not a year.
 const timeWord = new RegExp(
-  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|previously|past|ahead|while\\s+(?:back|ago)|ytd|mtd|qtd|wtd|\\d+(?:d|h|w|mo|y|yrs?|hrs?|mins?)|predat\\w*|postdat\\w*|antedat\\w*|preced\\w*|and\\s+a\\s+bit|or\\s+so|give\\s+or\\s+take|(?:last|next|other)\\s+(?:one|window|period|time|span)|ever|historic(?:al|ally)?|history|to\\s+date|so\\s+far|thus\\s+far|all[- ]time|beginning|any\\s+(?:point|time|moment)|back\\s+then|always|lifetime|originally|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
+  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|previously|past|ahead|while\\s+(?:back|ago)|ytd|mtd|qtd|wtd|\\d+[a-z]+|\\d+\\s+(?:wks?|mos?|yrs?|hrs?|mins?|secs?)|predat\\w*|postdat\\w*|antedat\\w*|preced\\w*|and\\s+a\\s+bit|or\\s+so|give\\s+or\\s+take|(?:last|next|other)\\s+(?:one|window|period|time|span)|ever|historic(?:al|ally)?|history|to\\s+date|so\\s+far|thus\\s+far|all[- ]time|beginning|any\\s+(?:point|time|moment)|back\\s+then|always|lifetime|originally|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
     .flat()
     .filter((name) => name !== "may")
     .join(
@@ -163,7 +164,7 @@ const pullNumber = /(?:pull\s+requests?|prs?)\s*(?:number\s*|#)\s*\d+/gi;
 // "each project", "the team", "in Dispatch"). A match inside an all-projects phrase is left to
 // that phrase and its negation. "Dispatch" alone names a data source, so only "in Dispatch" counts.
 const scopeWord =
-  /\b(?:[a-z]+-?wide|unlinked|unattached|orphan\w*|no\s+issues?|without\s+(?:an?\s+)?issues?|overall|totals?|altogether|exist(?:s|ing|ed|ence)?|theorem|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project|teams?|tracker|(?:in|across|throughout|from)\s+(?:all\s+of\s+)?dispatch|beyond|outside|not\s+in\s+(?:the\s+)?scope|out\s+of\s+scope|neighbou?r\w*|adjacent|unrelated|(?:parent|related|nearby|upstream|downstream)\s+trees?)\b/gi;
+  /\b(?:[a-z]+-?wide|unlinked|unattached|orphan\w*|issueless|no\s+(?:linked\s+)?issues?|without\s+(?:an?\s+)?(?:linked\s+)?issues?|(?:not|never)\s+(?:been\s+)?linked|overall|totals?|altogether|exist(?:s|ing|ed|ence)?|theorem|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project|teams?|tracker|(?:in|across|throughout|from)\s+(?:all\s+of\s+)?dispatch|beyond|outside|not\s+in\s+(?:the\s+)?scope|out\s+of\s+scope|neighbou?r\w*|adjacent|unrelated|(?:parent|related|nearby|upstream|downstream)\s+trees?)\b/gi;
 // One-issue questions that Ask answers with the verified investigation, each only as the whole
 // question: "Why is X stuck?", "What is X waiting on?", "What happened on X?", "Is X done?",
 // "Where is X?", "Investigate X.".
@@ -429,8 +430,10 @@ export function parseQuestion(
     }
   }
   const mentioned = new Set<string>();
-  for (const match of text.matchAll(projectToken))
-    if (match[1] && projects.has(match[1])) mentioned.add(match[1]);
+  for (const match of scopeText.matchAll(projectToken)) {
+    const project = match[1]?.toUpperCase();
+    if (project && projects.has(project)) mentioned.add(project);
+  }
   for (const pattern of [projectWork, ...projectContext])
     for (const match of text.matchAll(pattern)) {
       const project = match[1]?.toUpperCase();

@@ -76,7 +76,6 @@ test("does not refuse words that only look like dates or projects", () => {
     "What is decision 9 about?",
     "Which issues are marked 5?",
     "Which of these may 2 sessions share a host?",
-    "Which issues have a roadmap?",
   ])
     expect(check(question)).not.toThrow();
   expect(
@@ -802,4 +801,42 @@ test("refuses the wordings the 80429f4b recheck found", () => {
     expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
   expect(check("Merged pull request number 31")).not.toThrow();
   expect(check("Show pull request #16.")).not.toThrow();
+});
+
+// Fails if a project key written as a plain word, a session without a linked issue, or a number
+// joined to a unit the period rules do not read passes (review recheck at 67774a90).
+test("refuses project words in any case, sessions with no linked issue and unread units", () => {
+  for (const question of [
+    "How many issues did lab close?",
+    "How many issues has ops closed?",
+    "How many issues are assigned to lab?",
+    "How many lab-related issues are open?",
+    // A project key that is also a common word refuses too (the safe direction).
+    "Which issues have a roadmap?",
+    "How many sessions ran with no linked issue?",
+    "How many sessions ran without a linked issue?",
+    "How many sessions were not linked to an issue?",
+    "How many issueless sessions ran?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  for (const question of [
+    "How many issues were closed in 2wks?",
+    "How many issues were closed in the last 2 wks?",
+    "How many sessions ran in 3days?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  const session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  for (const question of [
+    "What happened on DEMO-16?",
+    "Investigate demo-16.",
+    `What did session ${session} on legion-vlx do?`,
+    "How many issues are in scope?",
+  ])
+    expect(check(question)).not.toThrow();
+  expect(
+    check("How many lab issues are open?", {
+      scope: { kind: "project", project: "LAB" },
+      window: day,
+    })
+  ).not.toThrow();
 });
