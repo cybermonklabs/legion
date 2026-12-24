@@ -133,6 +133,7 @@ func (begunError) WriteBegun() bool { return true }
 type commitHooksKey struct{}
 
 type commitScope struct {
+	first             []func()
 	hooks             []func()
 	unknown           []func()
 	beforeRelease     []func()
@@ -152,6 +153,23 @@ func scopeOf(ctx context.Context) *commitScope {
 func OnCommit(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommit")
 	scope.hooks = append(scope.hooks, fn)
+}
+
+func OnCommitFirst(ctx context.Context, fn func()) {
+	scope := writingScope(ctx, "pg.OnCommitFirst")
+	scope.first = append(scope.first, fn)
+}
+
+// TryOnCommitFirst registers fn like OnCommitFirst, unless the transaction already holds limit
+// first hooks. It returns true only when it registers the hook. A savepoint rollback returns
+// the slots of the hooks it discards.
+func TryOnCommitFirst(ctx context.Context, limit int, fn func()) bool {
+	scope := writingScope(ctx, "pg.TryOnCommitFirst")
+	if len(scope.first) >= limit {
+		return false
+	}
+	scope.first = append(scope.first, fn)
+	return true
 }
 
 func OnCommitOutcomeUnknown(ctx context.Context, fn func()) {
@@ -193,6 +211,13 @@ func CommitScoped(ctx context.Context) bool {
 	return scope != nil && scope.writing.Load()
 }
 
+func CommitOptions(ctx context.Context) (pgx.TxOptions, bool) {
+	if scope := scopeOf(ctx); scope != nil && scope.writing.Load() {
+		return scope.options, true
+	}
+	return pgx.TxOptions{}, false
+}
+
 func LoggerOf(ctx context.Context) *slog.Logger {
 	if scope := scopeOf(ctx); scope != nil {
 		return logOf(scope.pool)
@@ -207,6 +232,9 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 		defer stop()
 		return writeBegun(open.join(joining, pool, options, write))
 	}
+	if firstOf(ctx) != nil && layerOf(pool) == nil {
+		return ErrFirstUnsent
+	}
 	tx, err := pool.BeginTx(ctx, options)
 	if err != nil {
 		return err
@@ -219,7 +247,12 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	defer func() { _ = tx.Rollback(committing) }()
 
 	scope := &commitScope{tx: tx, pool: pool, options: options}
-	scoped := context.WithValue(ctx, commitHooksKey{}, scope)
+	own, _ := tx.(*storeTx)
+	var opened []CommandTag
+	if own != nil {
+		opened = own.opened
+	}
+	scoped := context.WithValue(withOpened(ctx, opened), commitHooksKey{}, scope)
 	scoped = treelock.WithHeld(scoped, ProjectOf(pool), isolation(options))
 	defer treelock.HeldOf(scoped).End()
 	if err := runWrite(scoped, scope, write); err != nil {
@@ -229,7 +262,11 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 		return fmt.Errorf("%w: %w", ErrSavepointNotEnded, scope.savepointNotEnded)
 	}
 	xid := ""
-	if options.AccessMode != pgx.ReadOnly {
+	switch {
+	case options.AccessMode == pgx.ReadOnly:
+	case own != nil && own.xid != "":
+		xid = own.xid
+	default:
 		var assigned *string
 		if err := tx.QueryRow(ctx, "select pg_current_xact_id_if_assigned()::text").Scan(&assigned); err != nil {
 			return fmt.Errorf("read the transaction's id: %w", err)
@@ -241,17 +278,21 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	hooks := scope.hooks
+	if len(scope.first) != 0 {
+		hooks = append(scope.first, scope.hooks...)
+	}
 
 	err = tx.Commit(committing)
 	stop()
 	switch {
 	case err == nil:
-		runHooks(scope.hooks)
+		runHooks(hooks)
 		return nil
 	case fault.TransactCommitReply(err) != fault.CommitAmbiguous:
 		return err
 	default:
-		return settleLostReply(ctx, pool, xid, scope.hooks, scope.unknown, err)
+		return settleLostReply(ctx, pool, xid, hooks, scope.unknown, err)
 	}
 }
 
@@ -262,11 +303,19 @@ func runWrite(scoped context.Context, scope *commitScope, write func(ctx context
 }
 
 func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOptions, write func(ctx context.Context, tx pgx.Tx) error) error {
+	if firstOf(ctx) != nil {
+		return ErrFirstUnsent
+	}
 	if !samePool(s.pool, pool) {
 		return ErrTransactionOnAnotherPool
 	}
 	if isolation(options) != isolation(s.options) || access(options) != access(s.options) {
 		return ErrJoinOfOtherOptions
+	}
+	if own, _ := s.tx.(*storeTx); own != nil && own.writeTracker != nil {
+		if _, typed := pool.(typedBegins); !typed {
+			*own.writeTracker = true
+		}
 	}
 	return inSavepoint(ctx, s, s.tx, write)
 }
@@ -284,9 +333,9 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	if err != nil {
 		return err
 	}
-	registered, uncertain, before := 0, 0, 0
+	registered, first, uncertain, before := 0, 0, 0, 0
 	if scope != nil {
-		registered, uncertain, before = len(scope.hooks), len(scope.unknown), len(scope.beforeRelease)
+		registered, first, uncertain, before = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease)
 	}
 	held := treelock.HeldOf(ctx)
 	mark := false
@@ -299,7 +348,7 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	var ended error
 	if written != nil {
 		if scope != nil {
-			scope.hooks, scope.unknown = scope.hooks[:registered], scope.unknown[:uncertain]
+			scope.hooks, scope.first, scope.unknown = scope.hooks[:registered], scope.first[:first], scope.unknown[:uncertain]
 			scope.beforeRelease = scope.beforeRelease[:before]
 		}
 		if held != nil {

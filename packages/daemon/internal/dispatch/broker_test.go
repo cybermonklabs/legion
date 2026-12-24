@@ -23,8 +23,8 @@ import (
 
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: this package's Bazel test starts its own Postgres service, which sets it")
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && (os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true") {
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset; the target's PostgreSQL service sets it")
 	}
 	return ciphertest.NewRig(t)
 }
@@ -75,7 +75,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	rig := newBrokerRig(t)
 	server := newRecordingDispatch(t)
 	const key, notice = "EXAMPLE-7", "Pull request checks are blocked."
-	target := server.URL + "/api/v1/issues/" + key + "/messages"
+	target := server.URL + "/api/v1/issues/" + key + "/comments"
 	wantBody := `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:EXAMPLE"}}`
 
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -100,7 +100,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := New(server.URL, dispatchtest.Contract, cipherclient.NewTokenTransport(client, http.DefaultTransport)).PostMessage(context.Background(), key, notice, ""); err != nil {
+	if err := New(server.URL, dispatchtest.Contract, cipherclient.NewTokenTransport(client, http.DefaultTransport)).PostComment(context.Background(), key, notice, ""); err != nil {
 		t.Fatalf("post the notice under the broker's token: %v", err)
 	}
 	brokered := server.last(t)
@@ -118,7 +118,7 @@ func TestTheDaemonCallsDispatchWithItsOwnBrokerToken(t *testing.T) {
 	}
 
 	const fileToken = "dispatch-file-token"
-	if err := New(server.URL, dispatchtest.Contract, BearerTransport(fileToken, http.DefaultTransport)).PostMessage(context.Background(), key, notice, ""); err != nil {
+	if err := New(server.URL, dispatchtest.Contract, BearerTransport(fileToken, http.DefaultTransport)).PostComment(context.Background(), key, notice, ""); err != nil {
 		t.Fatalf("post the notice under the file's bearer: %v", err)
 	}
 	bearer := server.last(t)

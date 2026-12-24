@@ -135,16 +135,13 @@ def release_targets():
         ],
     )
 
-    # Job test-arm64: the release tree check.
-    harness_test(
-        name = "release_tree_check_test",
-        src = "release-tree-check.test.sh",
-        data = [
-            "release-tree-check.sh",
-            "ci-route.sh",
-            "gh-read.sh",
-            "test-lib.sh",
-        ],
+    # Job test-arm64: the hub publisher extracts the build's archive without changing image bytes.
+    tool_harness_test(
+        name = "release_nats_hub_archive_test",
+        size = "small",
+        src = "release_nats_hub_archive_test.py",
+        data = ["//:.github/workflows/release-envoy-infra.yaml"],
+        tools = ["jq", "pyyaml", "tar"],
     )
 
     go_test(
@@ -158,7 +155,6 @@ def release_targets():
         data = [
             "release-bump.sh",
             "release-push.sh",
-            "release-tree-check.sh",
             "//:.github/workflows/aws-provider.yaml",
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/image-candidate.yaml",

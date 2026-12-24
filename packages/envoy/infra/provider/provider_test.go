@@ -179,6 +179,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
+		"staticPublishDeny",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -191,6 +192,9 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	}
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
 	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
+	staticPublishDeny := hub.InputProperties["staticPublishDeny"]
+	require.Equal(t, "array", staticPublishDeny.Type)
+	require.Equal(t, "string", staticPublishDeny.Items.Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:NatsUser", hub.InputProperties["users"].Items.Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:SessionUser", hub.InputProperties["sessionUser"].Ref)
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", hub.InputProperties["authCallout"].Ref)
@@ -363,7 +367,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"servedOrigins", "formerOrigins", "conversationFrameOrigins", "trustedProxyRanges", "issueCreateOutageProjects"} {
+	for _, input := range []string{"servedOrigins", "formerOrigins", "conversationFrameOrigins", "trustedProxyRanges", "issueCreateOutageProjects", "sessionMoveConsumers"} {
 		require.Equal(t, "array", dispatch.InputProperties[input].Type, input)
 		require.Equal(t, "string", dispatch.InputProperties[input].Items.Type, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
@@ -501,6 +505,10 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
 	}
+	require.Equal(t, "array", dispatch.InputProperties["subnetIds"].Type)
+	require.Equal(t, "string", dispatch.InputProperties["subnetIds"].Items.Type)
+	require.False(t, dispatch.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
+	require.Equal(t, "array", dispatch.Properties["subnetIds"].Type)
 	require.NotContains(t, dispatch.InputProperties, "censusReportOnly")
 	require.NotContains(t, dispatch.Properties, "censusReport")
 }
@@ -526,6 +534,9 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn"} {
 		require.Equal(t, "string", broker.Properties[output].Type, output)
 	}
+	require.Equal(t, "array", broker.InputProperties["subnetIds"].Type)
+	require.Equal(t, "string", broker.InputProperties["subnetIds"].Items.Type)
+	require.False(t, broker.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
 }
 
 func TestSchemaServesTheAWSEventStoreComponent(t *testing.T) {

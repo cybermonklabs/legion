@@ -17,6 +17,9 @@ import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
 
 const replayedRoutes = /\/(api\/v1\/|api\/github\/|auth\/whoami)/;
+const accessLayoutRoutes = new RegExp(
+  `${replayedRoutes.source}|/api/v2/(?:projects/[^/?]+/access|me)$`
+);
 
 async function answerTheBuildPoll(page: Page): Promise<void> {
   await page.route("**/api/v1/dashboard/builds", async (route) => {
@@ -74,6 +77,10 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
     ],
     scene: async ({ page, context, baseURL }, use, test) => {
       scened.add(test.testId);
+      const routes =
+        test.project.name === "stub-layout" && test.title.startsWith("project-access breaks ")
+          ? accessLayoutRoutes
+          : replayedRoutes;
       if (!stubRecording()) {
         const har = recordingPath(test, ".har");
         if (!existsSync(har)) {
@@ -101,7 +108,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         await page.routeFromHAR(retargetedHar, {
           notFound: "fallback",
           update: false,
-          url: replayedRoutes,
+          url: routes,
         });
         await answerTheBuildPoll(page);
         const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
@@ -153,7 +160,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         update: true,
         updateContent: "embed",
         updateMode: "full",
-        url: replayedRoutes,
+        url: routes,
       });
       await use(value);
       await context.close();

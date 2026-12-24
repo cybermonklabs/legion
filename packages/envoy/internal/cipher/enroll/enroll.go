@@ -43,6 +43,7 @@ var (
 	ErrPodTokenRequired       = errors.New("a pod enrollment's renewal must carry its projected token")
 	ErrPodSelfEnrollOnly      = errors.New("a pod's own machine login enrols that pod alone")
 	ErrPodSelfEnrollNoSession = errors.New("a pod enrolling itself states no session name")
+	ErrSessionInvalid         = errors.New("an enrolment's session name must be usable as a session: " + exchange.SessionRule)
 	ErrSessionReserved        = errors.New("a session name opening " + oauthwire.PersonPodSessionPrefix + " is the broker's name for a person's pod, which no enrolment states for itself")
 	ErrPodNotLaunched         = errors.New("this machine login does not launch the pods of that service account")
 	ErrMachineLoginEnded      = errors.New("the machine login that enrolled this session has ended")
@@ -152,6 +153,10 @@ type Service struct {
 	ServiceEnrollers  map[string][]string
 	Subjects          identity.Subjects
 	Policy            *exchange.Set
+
+	// PodEnrollmentRegistrars restricts selected pod accounts to one launcher subject and
+	// the single issuer in their exchange entry, instead of any launcher of the same service.
+	PodEnrollmentRegistrars map[string]string
 
 	jtiPruneMu    sync.Mutex
 	jtiPruneAfter time.Time
@@ -371,6 +376,9 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	}
 	if in.SessionID != nil && exchange.PersonPodNamed(*in.SessionID) {
 		return Enrollment{}, ErrSessionReserved
+	}
+	if in.SessionID != nil && *in.SessionID != "" && !exchange.ValidSession(*in.SessionID) {
+		return Enrollment{}, ErrSessionInvalid
 	}
 	if in.Operator != nil && (cred.Operator == nil || record.CanonicalLogin(*in.Operator) != *cred.Operator) {
 		return Enrollment{}, ErrOperatorMismatch
@@ -852,6 +860,9 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	if err != nil {
 		return endedEnrollment{}, err
 	}
+	if session != nil && !exchange.ValidStoredSession(*session) {
+		session = nil
+	}
 	grants, requests, err := moveHeld(ctx, tx, from, to, actor, true, session)
 	if err != nil {
 		return endedEnrollment{}, err
@@ -1191,6 +1202,15 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 	if in.Claim != "" && cred.Subject == nil {
 		return fmt.Errorf("%w: only a launcher whose own token proved its login states a claim", ErrInvalidClaim)
 	}
+	if _, restricted := s.PodEnrollmentRegistrars[claims.Subject]; restricted {
+		registrar := ""
+		if cred.Subject != nil && cred.Operator == nil {
+			registrar = *cred.Subject
+		}
+		if err := s.AuthorizeRestrictedPod(registrar, claims.Subject, claims.Issuer); err != nil {
+			return fmt.Errorf("%w: %v", ErrPodNotLaunched, err)
+		}
+	}
 	person := s.PersonPodLogin(cred)
 	if cred.Subject == nil || (cred.Operator != nil && !person) {
 		return nil
@@ -1217,6 +1237,26 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 			service = *cred.Service
 		}
 		return fmt.Errorf("%w: BROKER_SERVICES does not bind %s to %q, the service %s logs in as, nor to a service BROKER_SERVICE_ENROLLERS lists for it", ErrPodNotLaunched, claims.Subject, service, *cred.Subject)
+	}
+	return nil
+}
+
+// AuthorizeRestrictedPod holds the enrollment and registration routes to the same exact pair
+// and issuer. The caller supplies claims from the verified pod token, never the request body.
+func (s *Service) AuthorizeRestrictedPod(registrar, subject, issuer string) error {
+	expected, restricted := s.PodEnrollmentRegistrars[subject]
+	if !restricted {
+		return nil
+	}
+	if registrar == "" || registrar != expected {
+		return fmt.Errorf("%w: %s is not the registrar for %s", ErrPodNotLaunched, registrar, subject)
+	}
+	entry, listed := s.Policy.Listed(s.Subjects.PodPrincipal(subject))
+	if !listed || len(entry.Issuers) != 1 || entry.Issuers[0] != issuer {
+		return fmt.Errorf("%w: the restricted pod account %s does not name %q as its sole issuer", exchange.ErrIssuerNotNamed, subject, issuer)
+	}
+	if _, ok := s.IssuerURL(issuer); !ok {
+		return fmt.Errorf("%w: the verified issuer %q has no configured URL", exchange.ErrIssuerNotNamed, issuer)
 	}
 	return nil
 }
@@ -1249,6 +1289,9 @@ func (s *Service) sameLauncher(cred Credential, enrolledLoginSubject, enrolledLo
 		return false
 	}
 	if cred.Service == nil || enrolledLoginService == nil || *enrolledLoginService != *cred.Service {
+		return false
+	}
+	if registrar, restricted := s.PodEnrollmentRegistrars[*enrolledPodAccount]; restricted && registrar != *cred.Subject {
 		return false
 	}
 	return s.launches(cred.Service, *enrolledPodAccount)
@@ -1625,42 +1668,41 @@ func (s *Service) endCredential(ctx context.Context, tx pgx.Tx, id, host string,
 	return tokens, nil
 }
 
-func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
+func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool, error) {
 	if _, err := uuid.Parse(id); err != nil {
-		return "", false, nil
+		return proof.Enrollment{}, false, nil
 	}
-	var thumbprint string
+	var row proof.Enrollment
 	var live bool
-	var service, subject, operator, issuer *string
 	err := s.Store.Pool.QueryRow(ctx, `select e.thumbprint, e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
-			c.service, e.subject, e.operator, e.issuer
-		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id
-		where e.id=$1`, id).Scan(&thumbprint, &live, &service, &subject, &operator, &issuer)
+		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects
+		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).
+		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return proof.Enrollment{}, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return proof.Enrollment{}, false, err
 	}
-	if live && !proof.MatchesPresentedKey(ctx, thumbprint) {
-		return thumbprint, true, nil
+	if live && !proof.MatchesPresentedKey(ctx, row.Thumbprint) {
+		return row, true, nil
 	}
-	if live && loginOperator(service) == podperson.LoginService && subject != nil && operator != nil {
-		issuerName := s.issuerName(issuer)
-		person := record.CanonicalLogin(*operator)
-		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*subject)}
-		if s.PersonOf(issuerName, podperson.LoginService, *subject, *operator) != person {
+	if live && loginOperator(row.Service) == podperson.LoginService && row.Subject != nil && row.Operator != nil {
+		issuerName := s.issuerName(row.Issuer)
+		person := record.CanonicalLogin(*row.Operator)
+		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*row.Subject)}
+		if s.PersonOf(issuerName, podperson.LoginService, *row.Subject, *row.Operator) != person {
 			refusal.Reason = "the settings make its account no person's pod's"
-			return thumbprint, false, refusal
+			return row, false, refusal
 		}
-		if record.CanonicalLogin(s.PodOperators[*subject]) == "" {
-			if err := s.Persons.Snapshot(issuerName, *subject, person).Err(); err != nil {
+		if record.CanonicalLogin(s.PodOperators[*row.Subject]) == "" {
+			if err := s.Persons.Snapshot(issuerName, *row.Subject, person).Err(); err != nil {
 				refusal.Reason, refusal.Stale = err.Error(), errors.Is(err, podperson.ErrRosterUnavailable)
-				return thumbprint, false, refusal
+				return row, false, refusal
 			}
 		}
 	}
-	return thumbprint, live, nil
+	return row, live, nil
 }
 
 type RosterRefusal struct {

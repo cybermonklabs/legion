@@ -133,14 +133,14 @@ test("the body carries the list's read mark and the filters the list is under", 
   expect(markAllReadBody({}, AS_OF)).toEqual({ kind: ["reply", "agent"], read_through: AS_OF });
   expect(
     markAllReadBody(
-      { priority: ["P0", "none"], project: ["CORE"], type: ["comment"], urgency: ["none"] },
+      { priority: ["P0", "none"], project: ["CORE"], type: ["reply"], urgency: ["none"] },
       AS_OF
     )
   ).toEqual({
     priority: ["P0", "none"],
     project: ["CORE"],
     read_through: AS_OF,
-    type: ["comment"],
+    type: ["comment", "message", "agent"],
     urgency: ["none"],
   });
 });
@@ -215,14 +215,11 @@ test("Mark all read hands the focus on at its press", async () => {
     act(() => more.focus());
     await user.keyboard("{Enter}");
     const item = screen.getByRole("menuitem", { name: "Mark all read" });
-    // More's own opening press has ended by the item's press, a frame and a task later.
     await afterFrameAndTasks();
     act(() => item.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
-    // More goes with its last action, and this bar draws no control before it, so the focus goes
-    // to the main content's own stop (`ControlRow`), not to the page's body.
     expect(more).not.toBeInTheDocument();
     expect(document.activeElement).toBe(screen.getByRole("main"));
   } finally {
@@ -249,7 +246,7 @@ test("a refused press brings the rows and the counts back and says nothing was m
   expect(listed()).toBe("2");
 });
 
-test("a press under Comment and Message marks by type, and an old server's 404 refuses it", async () => {
+test("a press under Threads marks by type, and an old server's 404 refuses it", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxReads();
   const byType = answerInboxReadsByType();
@@ -260,11 +257,14 @@ test("a press under Comment and Message marks by type, and an old server's 404 r
     replyRow("m1", { kind: "message" }),
     replyRow("q1", { ask_type: "question", kind: "ask" }),
   ];
-  const { client } = renderBar(rows, 3, { type: ["comment", "message"] });
+  const { client } = renderBar(rows, 3, { type: ["reply"] });
 
   await markAllFromMore(user);
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
-  expect(byType.mock.calls[0]?.[0]).toEqual({ read_through: AS_OF, type: ["comment", "message"] });
+  expect(byType.mock.calls[0]?.[0]).toEqual({
+    read_through: AS_OF,
+    type: ["comment", "message", "agent"],
+  });
   expect(byKind).not.toHaveBeenCalled();
   await waitFor(() => expect(unread()).toBe("1"));
   expect(inboxCount()).toBe("1");

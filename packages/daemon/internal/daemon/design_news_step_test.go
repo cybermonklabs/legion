@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestDesignNewsReachesTheRoleOfARunningDeploymentStep(t *testing.T) {
+func TestDesignNewsReachesTheRoleOfARunningPlanRoleStep(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Implementing)

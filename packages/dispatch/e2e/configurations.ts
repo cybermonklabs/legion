@@ -85,6 +85,7 @@ export const verifiedGithubSpecNames: readonly string[] = [
   "github-account-link.multiprocess",
   "github-snippet-cache.multiprocess",
   "github-bodies.multiprocess",
+  "verification-ci.multiprocess",
 ];
 
 export const verifiedGithubSpecs = new RegExp(

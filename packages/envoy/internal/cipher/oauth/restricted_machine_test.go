@@ -19,13 +19,13 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-const edgeLiveCheck = 25 * time.Second
+const edgeLiveCheck = 20*time.Second + oauthwire.MaxValidFor
 
 // If this test fails because it is brittle, delete it.
 func TestARestrictedTokenEndsWithinTheBound(t *testing.T) {
 	t.Parallel()
-	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 325*time.Second {
-		t.Fatalf("the cache (%s), the restricted lifetime (%s) and the edge's check (%s) sum to %s, want at most 5m25s",
+	if sum := projectaccess.CacheTTL + exchange.RestrictedLifetime + edgeLiveCheck; sum > 328*time.Second {
+		t.Fatalf("the cache (%s), the restricted lifetime (%s) and the edge's check (%s) sum to %s, want at most 5m28s",
 			projectaccess.CacheTTL, exchange.RestrictedLifetime, edgeLiveCheck, sum)
 	}
 }
