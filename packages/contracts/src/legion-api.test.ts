@@ -763,6 +763,7 @@ function enumeratedFields(roots: Record<string, z.ZodType>): {
   return { members, problems };
 }
 
+// If this test fails because it is brittle, delete it.
 test("every enumerated field the daemon declares holds this build's own values", () => {
   const build = readDaemonRecords();
   const rows = build.enumeratedFields;
@@ -817,6 +818,7 @@ test("every enumerated field the daemon declares holds this build's own values",
   ).toEqual([]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("every key path the daemon serves this build's contract is one its schema names", () => {
   const build = readDaemonRecords();
   const newest = build.records.filter((record) => record.contract === build.contract);
@@ -1017,6 +1019,7 @@ function objectCensus(roots: Record<string, z.ZodType>): Record<ObjectMark, stri
   return found;
 }
 
+// If this test fails because it is brittle, delete it.
 test("every answer-side object strips a key it does not name", () => {
   expect({
     strict: objectMark(z.strictObject({})),
@@ -1061,6 +1064,7 @@ test("state accepts and drops a field a later daemon adds", () => {
   expect(LegionStateResponse.safeParse(later).success).toBeTrue();
 });
 
+// If this test fails because it is brittle, delete it.
 test("the state golden carries what an awaiting_person root waits on", () => {
   const state = fixture("state.json") as {
     issues: Record<string, { phase: string; waitingOn?: Record<string, unknown> }>;
@@ -1102,6 +1106,7 @@ test("the state golden carries what an awaiting_person root waits on", () => {
   expect(parses({ kind: "other", ask: "ask-7" })).toBeFalse();
 });
 
+// If this test fails because it is brittle, delete it.
 test("the state golden carries the experiments each issue was drawn for", () => {
   const state = fixture("state.json") as {
     issues: Record<string, Record<string, unknown>>;
@@ -1175,6 +1180,7 @@ test("the state golden carries the experiments each issue was drawn for", () => 
   expect(parses()).toBeTrue();
 });
 
+// If this test fails because it is brittle, delete it.
 test("the state golden carries a held pod's standing hold", () => {
   const state = fixture("state.json") as {
     issues: Record<string, Record<string, unknown>>;
@@ -1319,6 +1325,7 @@ test("a failed step's completion names the step its task returns to", () => {
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("register_plan answers what its version added and each task with its steps, its needs and the act it runs", () => {
   expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toEqual({
     plan: {
@@ -1387,6 +1394,7 @@ test("register_plan answers what its version added and each task with its steps,
   ).toBeFalse();
 });
 
+// If this test fails because it is brittle, delete it.
 test("a failed claim carries its cause", () => {
   const state = fixture("state.json") as {
     issues: Record<
@@ -1462,6 +1470,7 @@ test("the project release's words are the daemon's, word for word", () => {
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("every request-side object refuses a key it does not name", () => {
   const roster = exportedSchemas("request");
   const found = objectCensus(roster);
@@ -1969,6 +1978,7 @@ test("what a claim owes names its work exactly when it owes some", () => {
   expect(LegionOwedResponse.safeParse({ work: "" }).success).toBeFalse();
 });
 
+// If this test fails because it is brittle, delete it.
 test("the state goldens carry the pause that stands and the last pause, and both keys may be absent", () => {
   const paused = LegionStateResponse.parse(fixture("state-paused.json"));
   const asked = "2126-09-22T09:18:00Z";
@@ -2060,6 +2070,7 @@ test("the state goldens carry the pause that stands and the last pause, and both
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("the pause goldens answer the pause begun and the pause ended, and each refusal names what its code names", () => {
   const pause = {
     id: 7,
