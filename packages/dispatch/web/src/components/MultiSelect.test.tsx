@@ -11,20 +11,16 @@ import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 function Host({
   error = null,
-  inline = false,
   onCreate,
   onRetry,
   options,
   pickedFirst = false,
-  searchable = true,
 }: {
   error?: string | null;
-  inline?: boolean;
   onCreate?: (value: string) => void;
   onRetry?: () => void;
   options: string[];
   pickedFirst?: boolean;
-  searchable?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
@@ -34,16 +30,13 @@ function Host({
         emptyMessage="Nothing here."
         error={error}
         label="Labels"
-        look={inline ? "field" : "trigger"}
         onChange={setSelected}
         onCreate={onCreate}
         onOpenChange={setOpen}
         onRetry={onRetry}
         open={open}
         options={pickedFirst ? [...new Set([...selected, ...options])] : options}
-        placement={inline ? "inline" : "popover"}
         searchLabel="Search labels"
-        searchable={searchable}
         selected={selected}
       />
       <output data-testid="selected">{selected.join(",")}</output>
@@ -168,51 +161,6 @@ test("the open list is the compact popover, its rows on the field list's grid", 
     const search = screen.getByRole("combobox", { name: "Search labels" });
     expect(search.className).toContain("bar-control");
     expect(search.closest("label")?.classList.contains("field-search")).toBe(true);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("a field row says Any, then the picked values, and its choices open in place under it", async () => {
-  const user = userEvent.setup();
-  const view = render(<Host inline options={["api", "docs", "frontend"]} searchable={false} />);
-  try {
-    const row = screen.getByRole("button", { name: "Labels Any" });
-    expect(row).toHaveAttribute("data-field-row", "");
-    await user.click(row);
-    const listbox = screen.getByRole("listbox", { name: "Labels options" });
-    expect(row.parentElement?.contains(listbox)).toBe(true);
-    expect(listbox).toHaveFocus();
-    await user.keyboard(" ");
-    expect(screen.getByTestId("selected").textContent).toBe("api");
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Labels api" })).toHaveFocus();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("Enter and Space on a focused inline option press that option rather than the listbox's active one", async () => {
-  const user = userEvent.setup();
-  const view = render(<Host inline options={["api", "docs", "frontend"]} searchable={false} />);
-  try {
-    await user.click(screen.getByRole("button", { name: "Labels Any" }));
-    const listbox = screen.getByRole("listbox", { name: "Labels options" });
-    const api = screen.getByRole("option", { name: "api" });
-    const frontend = screen.getByRole("option", { name: "frontend" });
-    expect(listbox).toHaveAttribute("aria-activedescendant", api.id);
-    act(() => frontend.focus());
-    await user.keyboard("{Enter}");
-    expect(screen.getByTestId("selected").textContent).toBe("frontend");
-    expect(api).toHaveAttribute("aria-selected", "false");
-    expect(frontend).toHaveFocus();
-    await user.keyboard(" ");
-    expect(screen.getByTestId("selected").textContent).toBe("");
-    expect(frontend).toHaveFocus();
-    act(() => listbox.focus());
-    await user.keyboard("{ArrowUp}{Enter}");
-    expect(screen.getByTestId("selected").textContent).toBe("docs");
   } finally {
     view.unmount();
   }

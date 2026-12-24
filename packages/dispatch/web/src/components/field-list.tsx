@@ -1,50 +1,41 @@
 import {
-  type ButtonHTMLAttributes,
-  type InputHTMLAttributes,
-  type KeyboardEvent,
-  type ReactNode,
-  type Ref,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+  Button,
+  ListboxOption,
+  type ListboxOptionProps,
+  ListboxSearch,
+  type ListboxSearchProps,
+} from "@legion/design/ui";
+import { type MouseEvent, type ReactNode, type Ref, useId } from "react";
 
 import {
   focusBorder,
   pageFailedText,
   pageHairBorder,
-  pageInkBorder,
   pageMarkBg,
   pagePaperBg,
   pageRowHoverBg,
   selectedCardBg,
   surfaceMutedHoverBg,
-  textPrimaryOnSurfaceMuted,
   textSecondaryOnSurfaceMuted,
 } from "../theme/classes";
 import {
   borderDefault,
   borderStrong,
-  borderTransparent,
   card,
   dangerText,
   focusVisibleRing,
-  linkText,
-  pageInkFill,
   pageInkText,
   pageMutedText,
   pageQuietText,
-  primaryButtonBg,
-  surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../theme/shell-classes";
+import { heldPress } from "./held-press";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
 
 const ON_PAGE = {
   active: `${pageMarkBg} ring-1 ring-page-ink ring-inset`,
-  checked: `${pageInkBorder} ${pageInkFill}`,
   choice: `${pageInkText} ${pageRowHoverBg}`,
   failure: pageFailedText,
   muted: pageMutedText,
@@ -53,25 +44,13 @@ const ON_PAGE = {
   search: `${pageHairBorder} ${pageInkText} placeholder:text-page-quiet`,
 } as const;
 
-const FIELD_TRACKS = "grid grid-cols-[88px_140px_16px] items-center gap-x-2";
-
 const ROW = `field-control w-full rounded-md px-3 text-left outline-none focus-visible:ring-2 ${focusVisibleRing}`;
-
-export function fieldRowClass(open: boolean): string {
-  return `${ROW} shrink-0 ${FIELD_TRACKS} ${surfaceMutedHoverBg} ${open ? surfaceMutedBg : ""}`;
-}
-
-export const FIELD_STILL_ROW = `field-control w-full shrink-0 ${FIELD_TRACKS} px-3`;
 
 const FIELD_CHOICE_SHAPE = `${ROW} grid grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-x-2 text-sm`;
 
-export const FIELD_CHOICE = `${FIELD_CHOICE_SHAPE} ${surfaceMutedHoverBg}`;
+const FIELD_NOTE = "grid grid-cols-[20px_minmax(0,1fr)] gap-x-2 px-3 py-1 text-sm";
 
-export const FIELD_NOTE = "grid grid-cols-[20px_minmax(0,1fr)] gap-x-2 px-3 py-1 text-sm";
-
-const FIELD_ANY = "Any";
-
-export function FieldNote({
+function FieldNote({
   children,
   className,
   id,
@@ -97,159 +76,29 @@ export function FieldEmpty({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-export function FieldRowFace({
-  label,
-  mark,
-  value,
-}: {
-  label: string;
-  mark: ReactNode;
-  value: ReactNode;
-}): ReactNode {
-  return (
-    <>
-      <span className={`truncate text-xs ${textMutedOnSurfaceMuted}`}>{label}</span>
-      {value}
-      <span aria-hidden="true" className="flex size-4 items-center justify-center">
-        {mark}
-      </span>
-    </>
-  );
-}
-
-export function FieldValue({
-  empty = FIELD_ANY,
-  noun,
-  values,
-}: {
-  empty?: string;
-  noun?: readonly [string, string];
-  values: readonly string[];
-}): ReactNode {
-  const whole = values.join(", ");
-  const forms = [whole];
-  if (values.length > 1) forms.push(`${values[0]} +${values.length - 1}`);
-  if (values.length > 1 && noun !== undefined) forms.push(`${values.length} ${noun[1]}`);
-  const [state, setState] = useState({ form: 0, whole });
-  if (state.whole !== whole) setState({ form: 0, whole });
-  const form = state.whole === whole ? Math.min(state.form, forms.length - 1) : 0;
-  const box = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const span = box.current;
-    if (span === null || form >= forms.length - 1) return;
-    if (span.scrollWidth > span.clientWidth + 0.5) setState({ form: form + 1, whole });
-  });
-  if (values.length === 0) {
-    return <span className={`truncate text-sm ${textMutedOnSurfaceMuted}`}>{empty}</span>;
-  }
-  return (
-    <span
-      className={`truncate text-sm font-medium ${textPrimaryOnSurfaceMuted}`}
-      data-field-value=""
-      ref={box}
-      title={whole}
-    >
-      {forms[form]}
-    </span>
-  );
-}
-
-export function FieldGroup({
-  children,
-  heading,
-  id,
-  rule,
-}: {
-  children: ReactNode;
-  heading: string | undefined;
-  id: string;
-  rule: boolean;
-}): ReactNode {
-  if (heading === undefined) return <div className="flex flex-col">{children}</div>;
-  return (
-    <fieldset aria-labelledby={id} className="flex min-w-0 flex-col">
-      <div
-        className={`flex h-7 items-end px-3 pb-1 text-xs font-semibold ${textMutedOnSurface} ${
-          rule ? `mt-1 border-t ${borderDefault}` : ""
-        }`}
-        id={id}
-      >
-        {heading}
-      </div>
-      {children}
-    </fieldset>
-  );
-}
-
-export function FieldMark({
-  checked,
-  multiple,
-}: {
-  checked: boolean;
-  multiple: boolean;
-}): ReactNode {
-  const tooltips = useTooltips();
-  if (!multiple) {
-    return (
-      <span aria-hidden="true" className={`size-4 text-center leading-4 ${linkText}`}>
-        {checked ? "✓" : ""}
-      </span>
-    );
-  }
-  return (
-    <span
-      aria-hidden="true"
-      className={`grid size-4 place-items-center rounded border text-xs leading-none ${
-        checked
-          ? tooltips
-            ? `${borderTransparent} ${primaryButtonBg}`
-            : ON_PAGE.checked
-          : tooltips
-            ? borderStrong
-            : pageHairBorder
-      }`}
-    >
-      {checked ? "✓" : ""}
-    </span>
-  );
-}
-
 export function FieldChoice({
   active,
-  detail,
   held = false,
-  mark,
   words,
-  ...button
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
-  active: boolean;
-  detail?: string;
+  ...option
+}: Omit<ListboxOptionProps, "children" | "className"> & {
   held?: boolean;
-  mark: ReactNode;
-  words: ReactNode;
+  words: string;
 }): ReactNode {
   const tooltips = useTooltips();
   const colours = tooltips
     ? `${held ? textMutedOnSurface : textSecondaryOnSurfaceMuted} ${surfaceMutedHoverBg} ${active ? selectedCardBg : ""}`
     : `${held ? ON_PAGE.quiet : ON_PAGE.choice} ${active ? ON_PAGE.active : ""}`;
   return (
-    <button {...button} className={`${FIELD_CHOICE_SHAPE} ${colours}`} type="button">
-      {mark}
-      {typeof words !== "string" ? (
-        <span className="min-w-0">{words}</span>
-      ) : tooltips ? (
+    <ListboxOption {...option} active={active} className={`${FIELD_CHOICE_SHAPE} ${colours}`}>
+      {tooltips ? (
         <TruncatedText className="min-w-0" title={words}>
           {words}
         </TruncatedText>
       ) : (
         <span className="min-w-0 [overflow-wrap:anywhere]">{words}</span>
       )}
-      <span
-        className={`text-xs tabular-nums ${tooltips ? textMutedOnSurfaceMuted : ON_PAGE.muted}`}
-      >
-        {detail}
-      </span>
-    </button>
+    </ListboxOption>
   );
 }
 
@@ -274,25 +123,23 @@ function SearchMark(): ReactNode {
 export function FieldSearch({
   headRef,
   input,
-  inputRef,
-  sticky,
 }: {
   headRef: Ref<HTMLLabelElement>;
-  input: InputHTMLAttributes<HTMLInputElement>;
-  inputRef: Ref<HTMLInputElement>;
-  sticky: boolean;
+  input: ListboxSearchProps;
 }): ReactNode {
   const tooltips = useTooltips();
+  const boxId = useId();
   return (
     <label
-      className={`field-search ${FIELD_NOTE} items-center py-0 ${sticky ? `sticky top-0 z-10 ${tooltips ? card : ON_PAGE.panel}` : "relative"}`}
+      className={`field-search ${FIELD_NOTE} sticky top-0 z-(--layer-popup) items-center py-0 ${tooltips ? card : ON_PAGE.panel}`}
+      htmlFor={boxId}
       ref={headRef}
     >
       <SearchMark />
-      <input
+      <ListboxSearch
         {...input}
         className={`bar-control block w-full border-b text-sm outline-none ${focusBorder} ${tooltips ? borderStrong : ON_PAGE.search}`}
-        ref={inputRef}
+        id={boxId}
       />
     </label>
   );
@@ -316,97 +163,46 @@ export function FieldFailure({
         {message}
       </FieldNote>
       {onRetry === undefined ? null : (
-        <button
-          className={`${FIELD_CHOICE} ${linkText}`}
-          onClick={onRetry}
-          onClickCapture={onRetryCapture}
-          type="button"
-        >
-          <span />
-          Retry
-        </button>
+        <div className="px-3 py-1">
+          <Button onClick={onRetry} onClickCapture={onRetryCapture} variant="ghost">
+            Retry
+          </Button>
+        </div>
       )}
     </>
   );
 }
 
 export function FieldClear({
+  disabled,
   footRef,
-  sticky,
+  held,
+  onClickCapture,
+  onPress,
   words,
-  ...button
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+}: {
+  disabled: boolean;
   footRef: Ref<HTMLDivElement>;
-  sticky: boolean;
+  held: boolean;
+  onClickCapture: ((event: { readonly currentTarget: EventTarget }) => void) | undefined;
+  onPress: () => void;
   words: string;
 }): ReactNode {
   const tooltips = useTooltips();
   return (
     <div
-      className={`border-t ${tooltips ? borderDefault : pageHairBorder} ${sticky ? `sticky -bottom-1 -mb-1 pt-1 pb-1 ${tooltips ? card : ON_PAGE.panel}` : ""}`}
+      className={`sticky -bottom-1 -mb-1 border-t pt-1 pb-1 ${tooltips ? `${borderDefault} ${card}` : ON_PAGE.panel}`}
       ref={footRef}
     >
-      <button
-        {...button}
-        className={`${FIELD_CHOICE_SHAPE} ${tooltips ? `${textMutedOnSurfaceMuted} ${surfaceMutedHoverBg}` : ON_PAGE.choice}`}
-        type="button"
+      <Button
+        onClick={heldPress(held, onPress).onClick}
+        onClickCapture={onClickCapture}
+        onMouseDown={(event: MouseEvent) => event.preventDefault()}
+        refused={held || disabled ? words : undefined}
+        variant="ghost"
       >
-        <span />
         {words}
-      </button>
+      </Button>
     </div>
   );
-}
-
-export function FieldFoot({
-  children,
-  label,
-  onPress,
-}: {
-  children: ReactNode;
-  label?: string;
-  onPress: () => void;
-}): ReactNode {
-  return (
-    <div className={`mt-1 border-t pt-1 ${borderDefault}`}>
-      <button
-        aria-label={label}
-        className={`${ROW} flex items-center text-sm ${textMutedOnSurfaceMuted} ${surfaceMutedHoverBg}`}
-        data-field-row=""
-        onClick={onPress}
-        type="button"
-      >
-        {children}
-      </button>
-    </div>
-  );
-}
-
-const WALKED = "[data-field-row]";
-
-const WALK_STEPS: Readonly<Record<string, number | "first" | "last">> = {
-  ArrowDown: 1,
-  ArrowUp: -1,
-  End: "last",
-  Home: "first",
-};
-
-export function walkFieldList(event: KeyboardEvent<HTMLElement>, root: HTMLElement | null): void {
-  if (root === null || event.defaultPrevented) return;
-  const { key, target } = event;
-  const step = WALK_STEPS[key];
-  if (step === undefined) return;
-  if (!(target instanceof HTMLElement) || !target.matches(WALKED)) return;
-  const rows = Array.from(root.querySelectorAll<HTMLElement>(WALKED)).filter(
-    (row) => !row.closest("[hidden]")
-  );
-  const at = rows.indexOf(target);
-  if (at === -1) return;
-  let next: HTMLElement | undefined;
-  if (step === "first") next = rows[0];
-  else if (step === "last") next = rows.at(-1);
-  else next = rows[at + step];
-  if (next === undefined) return;
-  event.preventDefault();
-  next.focus();
 }
