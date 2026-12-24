@@ -543,6 +543,11 @@ Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only 
 linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
 three targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
+The role differential files (`extensions/role-differential*.test.ts`) run each as a `small` target
+of its own too, `bun_test_<file>` (for example `//packages/pi-envoy:bun_test_role_differential_part_1`):
+each runs the same event sequences against this checkout's session switch and the base branch's
+copies in `test/main-build/`, and the seed's 400 sequences are split over ten files, so that no
+target nears its time.
 
 ## Published package
 

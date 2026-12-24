@@ -130,6 +130,7 @@ export interface HoldMark {
   readonly topic: string | undefined;
   readonly holdID: string | undefined;
   readonly generation: number;
+  readonly binds: number;
   readonly visit: RegistrationVisit;
 }
 
@@ -148,27 +149,40 @@ export interface RegistrationState {
     recordedRole: string | null | undefined,
     lineage: readonly string[]
   ) => void;
-  /** The host leaves a session: the subjects only its opening of a role it does not hold follows leave that session's listener row, and the opening stays its own. */
+  /** The host leaves a session: the subjects of its own opening of a role it does not hold leave that session's listener row, and the opening stays its own. */
   readonly leaveRoleTopics: (sessionID: string) => void;
+  /** Closes the session's own opening of a role it does not hold and forgets that session's clocks of it; answers every subject it wanted. */
+  readonly closeOwnOpening: (sessionID: string) => readonly string[];
   readonly markRoleBoundSubjects: (
     subjects: readonly string[],
     role: string
   ) => NoticeMarks | undefined;
   readonly unmarkRoleBoundSubjects: (marks: NoticeMarks) => void;
-  /** A refusal naming subjects the role follows: they leave its opening and notices; answers those it followed. */
-  readonly refuseRoleSubjects: (subjects: readonly string[]) => readonly string[];
+  /** The identity of the opening that stands now, which a send keeps to judge its own answer by. */
+  readonly roleOpening: () => number;
+  /** A refusal naming subjects the role followed in the opening given: while that opening stands, they leave it and the notices; answers those it followed. */
+  readonly refuseRoleSubjects: (subjects: readonly string[], opening: number) => readonly string[];
+  /** A removal the listener made of subjects the role follows: they leave its opening and notices; answers those it followed. */
+  readonly unfollowRoleSubjects: (subjects: readonly string[]) => readonly string[];
   /**
-   * The subjects the role follows into a registration of the session given: its own unheld opening, or the
-   * opening and notices of a hold that continues into it, which the session's records decide. A hold found
-   * to continue is bound to that session.
+   * Decides, for a registration or recovery of the session given, whether a hold continues into it, which the
+   * session's records decide, and binds such a hold to it; a subject the role then follows into it and keeps no
+   * clock of yet starts from the session's existing delivery clock of it, or from now.
    */
-  readonly roleSubjectsFor: (
+  readonly carryRole: (
+    host: string,
+    recordedRole: () => string | null | undefined,
+    lineage: readonly string[],
+    existingClocks: () => Readonly<Record<string, number>>
+  ) => void;
+  /** The subjects the role follows into the session given: its own opening of a role it does not hold, and the opening and notices of a hold bound to it. */
+  readonly roleSubjects: (sessionID: string) => readonly string[];
+  /** The subjects the role follows into the session given, counting a hold its records show continues into it as the next registration will bind it; binds nothing. */
+  readonly carriedRoleSubjects: (
     host: string,
     recordedRole: () => string | null | undefined,
     lineage: readonly string[]
   ) => readonly string[];
-  /** The subjects the role follows into the session given, as the hold is bound now. */
-  readonly roleSubjects: (sessionID: string) => readonly string[];
   /** Whether the role's opening owes the session given a registration that carries it. */
   readonly roleOwed: (sessionID: string) => boolean;
   /** A closing relay's clocks for the subjects the role follows, kept for the session that relay served. */
@@ -216,6 +230,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const roleClockStore = new Map<string, Map<string, number>>();
   let holdRecord: string | undefined;
   let holdGeneration = 0;
+  let holdBinds = 0;
   let roleEnds = 0;
   let registeredFor = "";
   let registeredAt = -Infinity;
@@ -225,11 +240,15 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   let inboundOpenFor: RegistrationVisit | undefined;
 
   const heldRole = (): string | undefined => claimedRoleTopic?.slice(ROLE_TOPIC_PREFIX.length);
+  const sameRole = (one: string, other: string): boolean =>
+    listenerRoleKey(one) === listenerRoleKey(other);
   const holdsRoleTopic = (topic: string): boolean =>
     claimedRoleTopic !== undefined &&
     topic.startsWith(ROLE_TOPIC_PREFIX) &&
-    listenerRoleKey(claimedRoleTopic.slice(ROLE_TOPIC_PREFIX.length)) ===
-      listenerRoleKey(topic.slice(ROLE_TOPIC_PREFIX.length));
+    sameRole(
+      claimedRoleTopic.slice(ROLE_TOPIC_PREFIX.length),
+      topic.slice(ROLE_TOPIC_PREFIX.length)
+    );
   const isRoleBound = (subject: string): boolean =>
     roleNoticeSubjects.has(subject) || deps.roleTopics.roleOnly(subject);
 
@@ -252,24 +271,55 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     if (holdRecord === sessionID) return;
     holdRecord = sessionID;
     holdGeneration += 1;
+    holdBinds += 1;
   };
 
-  const carriesInto = (sessionID: string): boolean =>
-    claimedRoleTopic === undefined
-      ? deps.roleTopics.role()?.sessionID === sessionID
-      : holdRecord === sessionID;
-  const roleSubjects = (sessionID: string): readonly string[] =>
-    carriesInto(sessionID)
-      ? [...new Set([...deps.roleTopics.subjects(), ...roleNoticeSubjects])]
-      : [];
+  const ownsOpening = (sessionID: string): boolean => {
+    const opening = deps.roleTopics.role();
+    if (opening?.sessionID !== sessionID) return false;
+    const held = heldRole();
+    return held === undefined || !sameRole(held, opening.role);
+  };
+  const carriesOpening = (sessionID: string): boolean => {
+    if (ownsOpening(sessionID)) return true;
+    const opening = deps.roleTopics.role();
+    const held = heldRole();
+    return (
+      held !== undefined &&
+      holdRecord === sessionID &&
+      opening !== undefined &&
+      sameRole(held, opening.role)
+    );
+  };
+  const roleSubjects = (sessionID: string): readonly string[] => {
+    const subjects = carriesOpening(sessionID) ? [...deps.roleTopics.subjects()] : [];
+    if (claimedRoleTopic !== undefined && holdRecord === sessionID) {
+      subjects.push(...roleNoticeSubjects);
+    }
+    return [...new Set(subjects)];
+  };
+  const ruleOutRoleClocks = (sessionID: string, subjects: readonly string[]): void => {
+    const kept = roleClockStore.get(sessionID);
+    for (const subject of subjects) kept?.delete(subject);
+  };
 
   const landHold = (topic: string, sessionID: string): void => {
+    const opening = deps.roleTopics.role();
+    const continuing = claimedRoleTopic !== undefined && holdRecord === sessionID;
     claimedRoleTopic = topic;
     claimedRoleSessionID = sessionID;
     holdRecord = sessionID;
     holdGeneration += 1;
     const role = heldRole();
     if (role === undefined) return;
+    if (
+      opening !== undefined &&
+      opening.sessionID !== sessionID &&
+      !continuing &&
+      sameRole(opening.role, role)
+    ) {
+      ruleOutRoleClocks(opening.sessionID, deps.roleTopics.close());
+    }
     const dropped = deps.roleTopics.open(role, sessionID);
     if (dropped.length > 0) deps.closeSubjects(sessionID, dropped);
   };
@@ -307,7 +357,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     recordClaim?: () => void
   ): Promise<void> => {
     const movedOff = mark.topic === topic ? undefined : mark.topic;
-    if (movedOff !== undefined && holdGeneration === mark.generation) endRole();
+    if (movedOff !== undefined) endRole();
     landHold(topic, sessionID);
     recordClaim?.();
     if (movedOff !== undefined && mark.holdID) {
@@ -322,6 +372,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     topic: claimedRoleTopic,
     holdID: claimedRoleSessionID,
     generation: holdGeneration,
+    binds: holdBinds,
     visit: deps.visit(),
   });
 
@@ -330,8 +381,22 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     sessionID: string,
     mark: HoldMark
   ): Promise<boolean> => {
-    if (holdGeneration === mark.generation) {
-      await moveHold(topic, sessionID, mark);
+    const continued =
+      claimedRoleTopic !== undefined && claimedRoleTopic === mark.topic && holdBinds !== mark.binds;
+    if (!continued && (holdGeneration === mark.generation || deps.sessionOpen(sessionID))) {
+      await moveHold(
+        topic,
+        sessionID,
+        mark,
+        deps.sessionOpen(sessionID)
+          ? () =>
+              deps.appendRoleClaimEntry({
+                role: topic.slice(ROLE_TOPIC_PREFIX.length),
+                sessionID,
+                clientInstanceID,
+              })
+          : undefined
+      );
       return true;
     }
     if (topic === claimedRoleTopic) {
@@ -707,9 +772,14 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       if (holdID !== "") holds.recordEndedHold(topic, holdID);
     },
     leaveRoleTopics: (sessionID) => {
-      if (claimedRoleTopic !== undefined || deps.roleTopics.role()?.sessionID !== sessionID) return;
-      const left = deps.roleTopics.subjects().filter(deps.roleTopics.roleOnly);
+      if (!ownsOpening(sessionID)) return;
+      const left = deps.roleTopics.subjects();
       if (left.length > 0) deps.closeSubjects(sessionID, left);
+    },
+    closeOwnOpening: (sessionID) => {
+      if (!ownsOpening(sessionID)) return [];
+      ruleOutRoleClocks(sessionID, deps.roleTopics.subjects());
+      return deps.roleTopics.close();
     },
     markRoleBoundSubjects: (subjects, role) => {
       if (!holdsRoleTopic(ROLE_TOPIC_PREFIX + role)) return undefined;
@@ -722,7 +792,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       if (roleEnds !== marks.ends) return;
       for (const subject of marks.subjects) roleNoticeSubjects.delete(subject);
     },
-    refuseRoleSubjects: (subjects) => {
+    roleOpening: deps.roleTopics.generation,
+    refuseRoleSubjects: (subjects, opening) => {
+      if (opening !== deps.roleTopics.generation()) return [];
       const followed = subjects.filter(
         (subject) => deps.roleTopics.has(subject) || roleNoticeSubjects.has(subject)
       );
@@ -730,7 +802,14 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       for (const subject of followed) roleNoticeSubjects.delete(subject);
       return followed;
     },
-    roleSubjectsFor: (host, recordedRole, lineage) => {
+    unfollowRoleSubjects: (subjects) => {
+      const removed = new Set(deps.roleTopics.unfollow(subjects));
+      for (const subject of subjects) {
+        if (roleNoticeSubjects.delete(subject)) removed.add(subject);
+      }
+      return [...removed];
+    },
+    carryRole: (host, recordedRole, lineage, existingClocks) => {
       if (
         claimedRoleTopic !== undefined &&
         holdRecord !== host &&
@@ -738,16 +817,34 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       ) {
         bindHold(host);
       }
-      const subjects = roleSubjects(host);
-      if (subjects.length === 0) return subjects;
+      const unclocked = roleSubjects(host).filter(
+        (subject) => roleClockStore.get(host)?.has(subject) !== true
+      );
+      if (unclocked.length === 0) return;
       const clocks = roleClockStore.get(host) ?? new Map<string, number>();
+      const existing = existingClocks();
       const now = Date.now();
-      for (const subject of subjects) if (!clocks.has(subject)) clocks.set(subject, now);
+      for (const subject of unclocked) clocks.set(subject, existing[subject] ?? now);
       roleClockStore.set(host, clocks);
-      return subjects;
     },
     roleSubjects,
-    roleOwed: (sessionID) => deps.roleTopics.owed() && carriesInto(sessionID),
+    carriedRoleSubjects: (host, recordedRole, lineage) => {
+      const opening = deps.roleTopics.role();
+      const held = heldRole();
+      if (
+        held === undefined ||
+        holdRecord === host ||
+        holdContinues(host, recordedRole(), lineage) !== true
+      ) {
+        return roleSubjects(host);
+      }
+      const subjects = [...roleSubjects(host), ...roleNoticeSubjects];
+      if (opening !== undefined && sameRole(opening.role, held)) {
+        subjects.push(...deps.roleTopics.subjects());
+      }
+      return [...new Set(subjects)];
+    },
+    roleOwed: (sessionID) => deps.roleTopics.owed() && carriesOpening(sessionID),
     keepRoleClocks: (sessionID, clocks) => {
       const kept = roleClockStore.get(sessionID) ?? new Map<string, number>();
       for (const [subject, clock] of Object.entries(clocks)) {
@@ -758,10 +855,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       if (kept.size > 0) roleClockStore.set(sessionID, kept);
     },
     roleClocks: (sessionID) => Object.fromEntries(roleClockStore.get(sessionID) ?? []),
-    ruleOutRoleClocks: (sessionID, subjects) => {
-      const kept = roleClockStore.get(sessionID);
-      for (const subject of subjects) kept?.delete(subject);
-    },
+    ruleOutRoleClocks,
     recordClaimAfterDeadline: holds.recordEndedHold,
     adoptClaimAfterSessionMoved,
     holdMark,

@@ -283,6 +283,7 @@ interface ToolTopics {
   readonly answerReads: (sessionID: string, answer: ReadAnswer, after?: Promise<void>) => void;
   readonly answerClaims: (answer: (sessionID: string, role: string) => Response) => void;
   readonly holdClaim: () => { readonly arrived: () => boolean; readonly release: () => void };
+  readonly holdUnsubscribe: () => { readonly arrived: () => boolean; readonly release: () => void };
   readonly holdRoleRead: () => { readonly arrived: () => boolean; readonly release: () => void };
   readonly answerRoleReads: (answer: RoleReadAnswer) => void;
   readonly recorded: () => readonly string[];
@@ -330,6 +331,9 @@ async function withToolTopics<T>(
   let claimAnswer = (sessionID: string, role: string): Response => claimGranted(sessionID, role);
   let heldClaim: { arrived: boolean; readonly released: PromiseWithResolvers<void> } | undefined;
   let heldRoleRead: { arrived: boolean; readonly released: PromiseWithResolvers<void> } | undefined;
+  let heldUnsubscribe:
+    | { arrived: boolean; readonly released: PromiseWithResolvers<void> }
+    | undefined;
   let roleReads: RoleReadAnswer | undefined = options.unheldRoles === true ? "unheld" : undefined;
   let frames = 0;
   const refusal = (topic: string): Response =>
@@ -387,6 +391,12 @@ async function withToolTopics<T>(
         other: async (url, _timeline, init) => {
           const request = typeof init?.body === "string" ? JSON.parse(init.body) : {};
           if (url.pathname === "/v1/interests/unsubscribe") {
+            const held = heldUnsubscribe;
+            if (held !== undefined) {
+              heldUnsubscribe = undefined;
+              held.arrived = true;
+              await held.released.promise;
+            }
             const topics: string[] = Array.isArray(request.topics) ? request.topics : [];
             const sessionID = String(request.session_id);
             unsubscribed.push(...topics);
@@ -555,6 +565,11 @@ async function withToolTopics<T>(
           holdClaim: () => {
             const held = { arrived: false, released: Promise.withResolvers<void>() };
             heldClaim = held;
+            return { arrived: () => held.arrived, release: () => held.released.resolve() };
+          },
+          holdUnsubscribe: () => {
+            const held = { arrived: false, released: Promise.withResolvers<void>() };
+            heldUnsubscribe = held;
             return { arrived: () => held.arrived, release: () => held.released.resolve() };
           },
           holdRoleRead: () => {
@@ -2206,7 +2221,7 @@ describe("envoy OMP extension", () => {
       ["the host leaves the session while that registration waits", "switch"],
       ["the host stays (control)", "stay"],
     ] as const)(
-      "an unsubscribe whose registration waits behind another answers what the session keeps when that registration is never sent, and a return to the session leaves the topic out: %s",
+      "an unsubscribe the listener took, whose registration waits behind another, says the listener took it and that the session registers again when it is active again, and a return to the session leaves the topic out: %s",
       (_case, kind) =>
         inRow(() =>
           withToolTopics(
@@ -2237,6 +2252,7 @@ describe("envoy OMP extension", () => {
                 removed: answered.details.removed,
                 pending: answered.details.pending ?? [],
                 toldNotSent: told.includes("Not sent yet"),
+                toldTaken: told.includes(`Taken by the listener: ${FIRST}`),
                 failed: answered.details.registrationError,
                 unsubscribed: session.unsubscribed.includes(FIRST),
                 carriedOnReturn: session.received
@@ -2245,8 +2261,9 @@ describe("envoy OMP extension", () => {
                 followed: (await session.followed()).includes(FIRST),
               }).toEqual({
                 removed: [FIRST],
-                pending: kind === "switch" ? [FIRST] : [],
-                toldNotSent: kind === "switch",
+                pending: [],
+                toldNotSent: false,
+                toldTaken: kind === "switch",
                 failed: undefined,
                 unsubscribed: true,
                 carriedOnReturn: false,
@@ -2256,6 +2273,115 @@ describe("envoy OMP extension", () => {
             { transcripts: true, rows: true }
           )
         )()
+    );
+
+    test.each([
+      ["the host leaves the session while the send waits", "switch"],
+      ["the host stays (control)", "stay"],
+    ] as const)(
+      "a subscribe whose send waits behind a task subagent's removal at the listener says it was not sent when the host leaves the session first, and the session registers it when it is active again: %s",
+      (_case, kind) =>
+        inRow(() => {
+          const query = `tool-subscribe-behind-child-removal-${kind}`;
+          const id = `ses_${query.replaceAll("-", "_")}`;
+          return withToolTopics(
+            query,
+            async (session) => {
+              const scout = "notifications.team.scout";
+              const { relay, target } = childRelay(id);
+              await relay.subscribe(target, [scout]);
+              const removal = session.holdUnsubscribe();
+              const removing = relay.unsubscribe(target, [scout]);
+              await until(
+                "the task subagent's removal at the listener",
+                rowProbe(() => removal.arrived())
+              );
+              const asking = session.tool("envoy_subscribe", { topics: [FIRST] });
+              await settle();
+              const switched =
+                kind === "switch" ? session.host.switchTo(`${id}_b`, "new") : undefined;
+              await settle();
+              removal.release();
+              await switched;
+              await removing;
+              const answered = await asking;
+              const told = answered.content[0]?.text ?? "";
+              const returned = session.received.length;
+              if (kind === "switch") await session.host.switchTo(id, "resume");
+              await session.reconnect();
+              expect({
+                added: answered.details.added,
+                pending: answered.details.pending ?? [],
+                toldNotSent: told.includes(`Not sent yet: ${FIRST}`),
+                failed: answered.details.registrationError,
+                carriedOnReturn: session.received
+                  .slice(returned)
+                  .some(({ sessionID, topics }) => sessionID === id && topics.includes(FIRST)),
+                followed: (await session.followed()).includes(FIRST),
+              }).toEqual({
+                added: kind === "stay" ? [FIRST] : [],
+                pending: kind === "switch" ? [FIRST] : [],
+                toldNotSent: kind === "switch",
+                failed: undefined,
+                carriedOnReturn: true,
+                followed: true,
+              });
+            },
+            { transcripts: true, rows: true, sessionFile: `/tmp/${id}.jsonl` }
+          );
+        })()
+    );
+
+    test(
+      "a subscribe queued behind another registration, whose topic an unsubscribe took out while it waited, answers that nothing of it is pending when the host leaves the session first, and a return to the session leaves the topic out",
+      inRow(() =>
+        withToolTopics(
+          "tool-subscribe-queued-unsubscribed",
+          async (session) => {
+            const id = session.host.context.sessionManager.getSessionId();
+            const held = session.hold(`notifications.agent.${id}`);
+            const holding = session.reconnect();
+            await until(
+              "the registration the subscribe waits behind",
+              rowProbe(() => held.at() >= 0)
+            );
+            const asking = session.tool("envoy_subscribe", { topics: [FIRST] });
+            await settle();
+            const unsubscribing = session.tool("envoy_unsubscribe", { topics: [FIRST] });
+            await until(
+              "the unsubscribe at the listener",
+              rowProbe(() => session.unsubscribed.includes(FIRST))
+            );
+            const switched = session.host.switchTo(`${id}_b`, "new");
+            await settle();
+            held.release();
+            await switched;
+            await holding;
+            const answered = await asking;
+            await unsubscribing;
+            const told = answered.content[0]?.text ?? "";
+            const returned = session.received.length;
+            await session.host.switchTo(id, "resume");
+            await session.reconnect();
+            expect({
+              added: answered.details.added,
+              pending: answered.details.pending ?? [],
+              toldNotSent: told.includes(`Not sent yet: ${FIRST}`),
+              carriedOnReturn: session.received
+                .slice(returned)
+                .some(({ sessionID, topics }) => sessionID === id && topics.includes(FIRST)),
+              followed: (await session.followed()).includes(FIRST),
+            }).toEqual({
+              added: [],
+              pending: [],
+              toldNotSent: false,
+              carriedOnReturn: false,
+              followed: false,
+            });
+          },
+          { transcripts: true, rows: true }
+        )
+      )
     );
 
     const awayAndBack = async (session: ToolTopics, other: string) => {
@@ -3438,6 +3564,43 @@ describe("envoy OMP extension", () => {
           );
         })()
     );
+
+    test("a project refusal's registration sent again after the role moved carries the role the session holds then, not the role the refused send carried", () =>
+      inRow(() =>
+        withRoleTopics({ [ROLE]: [ROLE_TOPIC], [REVIEWER]: [REVIEWS] }, () =>
+          withToolTopics(
+            "refusal-retry-after-move",
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              await session.tool("envoy_role_set", { role: ROLE });
+              const held = session.hold(OWN, () => "refused");
+              const asking = session.tool("envoy_subscribe", { topics: [OWN] });
+              await until(
+                "the subscribe's registration at the listener",
+                rowProbe(() => held.at() >= 0)
+              );
+              const moving = session.tool("envoy_role_set", { role: REVIEWER });
+              await until(
+                "the old role's topic taken out at the listener",
+                rowProbe(() => session.unsubscribed.includes(ROLE_TOPIC))
+              );
+              const from = session.received.length;
+              held.release();
+              await asking;
+              await moving;
+              await session.reconnect();
+              const followed = await session.followed();
+              expect({
+                carriedOldRole: session.received
+                  .slice(from)
+                  .some(({ sessionID, topics }) => sessionID === id && topics.includes(ROLE_TOPIC)),
+                followed: [ROLE_TOPIC, REVIEWS].filter((each) => followed.includes(each)),
+              }).toEqual({ carriedOldRole: false, followed: [REVIEWS] });
+            },
+            { transcripts: true }
+          )
+        )
+      )());
 
     test.each([
       ["a session that continues the hold", "continues"],

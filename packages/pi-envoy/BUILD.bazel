@@ -97,12 +97,14 @@ _MEDIUM_TIMEOUT = [
     "266000",
 ]
 
+_ROLE_DIFFERENTIAL = glob(["extensions/role-differential*.test.ts"])
+
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + [
+        exclude = _OMP + _ROLE_DIFFERENTIAL + [
             _ENVOY,
             "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
@@ -115,6 +117,16 @@ bun_test(
     tags = ["x86_64"],
     tools = ["omp"],
 )
+
+[bun_test(
+    name = "bun_test_" + src.removeprefix("extensions/").removesuffix(".test.ts").replace("-", "_"),
+    size = "small",
+    srcs = [src],
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+) for src in _ROLE_DIFFERENTIAL]
 
 bun_test(
     name = "bun_test_envoy_host_switches",

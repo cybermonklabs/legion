@@ -38,8 +38,10 @@ body: |-
   written to the session file once the host is back on that session. A role's topics and notices
   stay with its hold, not with any session's own topics: the session a hold continues into
   registers them from its first registration, even when the host moved with no session event, and
-  a role move answered after the host left a session, or left it and came back, no longer closes or
-  takes back the hold the session has now; the other role it claimed is handed back. A role's topic
+  a role move answered after the session's hold continued into a fork, or into a fork and back, no
+  longer closes or takes back that hold; the other role it claimed is handed back, and any other
+  late answer to a move or a claim is adopted as it lands when the hold has not changed since it
+  was asked or the host is back on the session that asked, and handed back otherwise. A role's topic
   the listener refused is not registered again, nor refused again, while that hold lasts, including
   across a fork and back, or while an opening of a role the session does not hold lasts across the
   host leaving and coming back; once that hold or opening has ended, the role's next opening
@@ -49,7 +51,18 @@ body: |-
   leaving a topic the session follows itself, so the session can move to another role. A pass the
   host left writes nothing
   after its listener reads, the relay still opens before those reads, and a recorded topic that
-  cannot be followed is passed over rather than failing the pass's inbound opening.
+  cannot be followed is passed over rather than failing the pass's inbound opening. A role's opening
+  goes into the registrations of the session that opened it while another session holds another
+  role; a claim of the same role that lands for another session opens it anew; a listener's removal
+  of a role's topic keeps it out of the session's next registrations; a role's topic the session
+  file records as removed is ruled out even when the read of the session's row fails; a role's topic
+  keeps the follow time the session already had for it, so a frame stored before the role opened
+  reaches the parent beside a task subagent; and a refusal takes a topic out of a role only while
+  the host is on the session that sent the refused registration and the opening it carried still
+  stands. An unsubscribe the listener took before the host left the session says so and that the
+  session registers again when it is active again, a subscribe whose topic was removed while it
+  waited no longer lists it as kept, and a subscribe or unsubscribe counts as sent only once its
+  request goes out.
 time: 2026-12-23T22:48:08Z
 custom:
     Issue: INFRA-9352

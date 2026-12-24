@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `RegistrationSessionChangedError` for a registration whose session the host left before the
+  listener answered now says that the answer decides only what that registration carried for its own
+  session, where it said that the answer counts for nothing.
+time: 2026-12-24T20:00:00Z
+custom:
+    Issue: INFRA-9352

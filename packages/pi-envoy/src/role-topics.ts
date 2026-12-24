@@ -107,8 +107,13 @@ export function readRoleTopics(value: string | undefined): RoleTopics {
 
 export interface RoleTopicFollows {
   readonly open: (role: string, sessionID: string) => readonly string[];
+  /** Closes the opening; answers every subject it wanted, for each caller to judge against the row it cleans. */
   readonly close: () => readonly string[];
   readonly refuse: (subjects: readonly string[]) => void;
+  /** A removal the listener made: the subjects leave the opening until it opens them again; answers those it wanted. */
+  readonly unfollow: (subjects: readonly string[]) => readonly string[];
+  /** The opening's identity: it changes whenever an opening closes, so a later opening is never the one an earlier send carried. */
+  readonly generation: () => number;
   /** The subjects of a topic the session subscribes to that only the role followed, which the active session's record takes as its own. */
   readonly claimOwn: (topic: string) => readonly string[];
   /** Whether the active session's record follows a subject the role also follows, so its unsubscribe leaves the subject the role's alone. */
@@ -132,13 +137,15 @@ export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFol
   const refused = new Set<string>();
   let openedFor: { readonly role: string; readonly sessionID: string } | undefined;
   let owed = false;
+  let closes = 0;
   const roleOnly = (subject: string): boolean => wanted.has(subject) && !deps.followsOwn(subject);
   const close = (): readonly string[] => {
-    const closed = [...wanted].filter(roleOnly);
+    const closed = [...wanted];
     wanted.clear();
     refused.clear();
     openedFor = undefined;
     owed = false;
+    closes += 1;
     return closed;
   };
   return {
@@ -163,6 +170,8 @@ export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFol
         if (wanted.delete(subject)) refused.add(subject);
       }
     },
+    unfollow: (subjects) => subjects.filter((subject) => wanted.delete(subject)),
+    generation: () => closes,
     claimOwn: (topic) => expandSubscriptionTopics([topic]).filter(roleOnly),
     releaseOwn: (subject) => wanted.has(subject) && deps.followsOwn(subject),
     role: () => openedFor,

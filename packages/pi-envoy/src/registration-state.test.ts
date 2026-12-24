@@ -1147,11 +1147,11 @@ describe("the deployment's role topics", () => {
     expect(topics.subjects()).toEqual([ALERTS, OWN]);
   });
 
-  test("the role's end closes only what the role alone wanted", async () => {
+  test("the role's end hands every subject it wanted to the filter of the row it cleans, and leaves none role-bound", async () => {
     const { harness, topics } = harnessWith(OWN);
     await harness.hold("alpha", "ses_a");
     harness.state.endUnwantedRole("ses_b", null, ["ses_b"]);
-    expect(harness.closedSubjects).toEqual([ALERTS]);
+    expect(harness.closedSubjects).toEqual([ALERTS, OWN]);
     expect(topics.subjects()).toEqual([]);
     expect(topics.role()).toBeUndefined();
     expect(harness.state.isRoleBound(ALERTS)).toBe(false);
@@ -1199,10 +1199,16 @@ describe("the deployment's role topics", () => {
   test("a registration carries the opening of a role the session opened without holding it only into that session's own registrations", () => {
     const { harness, topics } = harnessWith();
     topics.open("alpha", "ses_a");
-    expect([
-      harness.state.roleSubjectsFor("ses_a", () => undefined, ["ses_a"]),
-      harness.state.roleSubjectsFor("ses_b", () => "alpha", ["ses_b", "ses_a"]),
-    ]).toEqual([[ALERTS, OWN], []]);
+    harness.state.carryRole(
+      "ses_b",
+      () => "alpha",
+      ["ses_b", "ses_a"],
+      () => ({})
+    );
+    expect([harness.state.roleSubjects("ses_a"), harness.state.roleSubjects("ses_b")]).toEqual([
+      [ALERTS, OWN],
+      [],
+    ]);
   });
 
   test("a hold's opening and notices go into the registrations of the session it continues into, decided at that registration", async () => {
@@ -1211,9 +1217,22 @@ describe("the deployment's role topics", () => {
     await harness.hold("alpha", "ses_a");
     state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
     const mark = state.holdMark();
+    state.carryRole(
+      "ses_c",
+      () => undefined,
+      ["ses_c"],
+      () => ({})
+    );
+    const other = state.roleSubjects("ses_c");
+    state.carryRole(
+      "ses_b",
+      () => undefined,
+      ["ses_b", "ses_a"],
+      () => ({})
+    );
     expect({
-      other: state.roleSubjectsFor("ses_c", () => undefined, ["ses_c"]),
-      fork: state.roleSubjectsFor("ses_b", () => undefined, ["ses_b", "ses_a"]),
+      other,
+      fork: state.roleSubjects("ses_b"),
       left: state.roleSubjects("ses_a"),
       moved: state.holdMark().generation !== mark.generation,
     }).toEqual({ other: [], fork: [ALERTS, OWN, CONTROLLER_NOTICE], left: [], moved: true });

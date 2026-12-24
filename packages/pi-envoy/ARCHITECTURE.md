@@ -22,11 +22,12 @@ claude-envoy is the same design for Claude Code.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
   A subscribe tool owns its visit's registration answer; only state-only callers can move to another visit.
   A subscribe or unsubscribe whose registration was not sent before the host left its session answers that it was not sent yet, that the session keeps it, and that the session registers it when it is active again.
+  An unsubscribe the listener took before the host left answers that, and that the session registers again when it is active again.
 
 - Each session id the process visits has one record of its own follow state: one fate for each subject it knows, and its tool topics no answer has settled.
   A subject's fate changes only through the named transitions of `src/subject-fates.ts`.
   A subject's fate is undecided with the clock its session file or its last relay kept, followed with the clock the session itself has followed it since, or excluded because the session unsubscribed it, a refusal named it, or a task subagent took it while the session did not know it.
-  Registration topics, the relay's clocks, recovery, the clocks a closing relay keeps, the topics sent to the listener and the frames shown all read that one fate, so an undecided subject keeps its clock across registrations until a decision rules it in or out.
+  Registration topics, recovery and the topics sent to the listener read that one fate, and the relay's clocks, the clocks a closing relay keeps and the frames shown read it beside the role's clocks, so an undecided subject keeps its clock across registrations until a decision rules it in or out.
   Recovery decides only undecided subjects and never follows an excluded one; an exclusion ends only when the session itself follows the subject again.
   Once it has decided the session's role, recovery decides each subject it left undecided: it rules one out when the listener's row, the session file's record or recorded removal, or the read of the role's holder shows it is not the session's, and keeps one undecided, with its clock, only while the read that would decide it failed, and a failed read of a role's holder keeps only that role's subjects.
   Nothing else discards an undecided subject: the check of the role's topics takes them out of the listener's row and leaves their clocks.
@@ -42,12 +43,15 @@ claude-envoy is the same design for Claude Code.
   A pass opens its session's relay before it reads the listener, and after each await it acts only while its visit is the open one, so a pass the host left writes nothing in another visit.
 
 - A role lives with its hold, not in any session's record: the opening of its configured topics, the refusals that keep a subject out of that opening until it closes, the plugin notices marked for it and the hold itself.
-  A registration adds the opening's subjects and notices only where the opening is the active session's own opening of a role it does not hold, or where the hold continues into the active session, and each registration decides that, so a move with no session event carries a continuing hold from its first registration.
+  A registration adds the opening's subjects and notices only where the opening is the active session's own opening of a role it does not hold, whichever role another session holds, or where the hold continues into the active session, and each registration decides that, so a move with no session event carries a continuing hold from its first registration.
   A hold that continues into another session stays open, with its refusals and notices, and closes only when the hold ends.
-  An opening of a role the session does not hold stays that session's when the host leaves it: the subjects only it follows leave that session's listener row, and it closes once that session's recovery or role check rules the role out or an opening of another role replaces it.
-  The role keeps each session's delivery clock for the subjects it follows, so a session the host returns to while the role still follows them starts from its own clock; a ruling-out forgets that session's clock, and the end of the hold forgets every session's.
+  An opening of a role the session does not hold stays that session's when the host leaves it: its subjects that the session's own record does not follow leave that session's listener row, and it closes once that session's recovery or role check rules the role out, an opening of another role replaces it, or a claim of the same role lands for another session.
+  Whether a subject is only the role's is judged against the record of the session whose listener row is cleaned.
+  A refusal takes a subject out of the role only while the host is on the session that sent the refused registration and the opening that registration carried still stands.
+  A removal the listener makes of a subject the role follows takes it out of the opening until the role opens it again.
+  The role keeps each session's delivery clock for the subjects it follows, starting from the clock the session's record or relay already had for the subject, so a session the host returns to while the role still follows them starts from its own clock; a ruling-out forgets that session's clock, and the end of the hold forgets every session's.
   A notice subscription whose registration fails takes back only the marks it took, and only while the hold that took them lasts.
-  A role move answered after the session's visit or its hold changed leaves the current hold alone.
+  A role move answered after its hold continued into another session leaves that hold alone; any other late answer to a move or a claim is adopted as it lands when the hold has not changed since it was asked or the host is back on the session that asked, and is handed back otherwise.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
