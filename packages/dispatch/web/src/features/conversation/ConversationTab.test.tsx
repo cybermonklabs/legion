@@ -812,6 +812,7 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
 
     unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
     await screen.findByText("Body of message-2");
+    await everyTurnMounted();
     const pins = screen.getAllByRole("button", { name: "Pin" });
     expect(pins.map((button) => button.getAttribute("aria-pressed"))).toEqual(["false", "false"]);
     for (const button of pins) {
@@ -4034,11 +4035,13 @@ test("the Conversation offers no Reply on a deleted message, reply or comment, a
     ],
   });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
-  const turn = (id: string) => view.container.querySelector(`[data-turn="${id}"]`);
+  const turn = (id: string) =>
+    view.container.querySelector(`[data-turn="${id}"]:not([data-turn-deferred])`);
 
   try {
     await screen.findByText("Body of message-2");
     await screen.findByText("Body of comment-2");
+    await everyTurnMounted();
     expect({
       deletedComment: ownReplies(turn("comment:comment-1")),
       deletedMessage: ownReplies(turn("message:message-1")),
