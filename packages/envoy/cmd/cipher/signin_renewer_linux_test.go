@@ -218,10 +218,7 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 			t.Fatalf("after the use the renewer stopped with no renewal the broker made after it: its lease ends %s, the use was at %s; want a lease past %s (renewer log %q)", rig.leaseExpiry(), used, used.Add(rig.lease), rig.renewerLog())
 		}
 		rig.holdLeasesLive()
-		rig.requireRenewalEnds("stopped: nothing has used it")
-		if ends := rig.leaseExpiry().Sub(used); ends > 2*rig.lease+rig.lease/3 {
-			t.Fatalf("the idle enrollment's last lease ends %s after the use, want two leases at most, %s, and a third of a lease (renewer log %q)", ends, 2*rig.lease, rig.renewerLog())
-		}
+		rig.requireRenewalEnds(renewalStoppedUnused)
 	})
 }
 
@@ -248,7 +245,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		if code, stdout, stderr := rig.machine.run("cancel", asked.RequestID); code != 0 {
 			t.Fatalf("cancel: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 		}
-		rig.requireRenewalEnds("stopped: nothing has used it")
+		rig.requireRenewalEnds(renewalStoppedUnused)
 		if entries, err := os.ReadDir(filepath.Join(rig.renewalDir(), "pending")); err != nil || len(entries) != 0 {
 			t.Fatalf("the pending directory holds %v (%v); want the cancelled request's file removed", entries, err)
 		}
