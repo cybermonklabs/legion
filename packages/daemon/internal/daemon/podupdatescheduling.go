@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const podUpdateCacheTimer supervise.TimerKind = "pod_update_cache"
-
 func (s *supervision) schedulePodUpdates(ctx context.Context) {
 	tick := time.NewTicker(s.plan.orphanSweep / 2)
 	defer tick.Stop()
@@ -185,7 +183,7 @@ func (s *supervision) askLivePodRound(ctx context.Context, issue string) {
 		return
 	}
 	if !clock.pastBound(group, round) {
-		s.joinPodRound(issue, group, round)
+		group = s.joinPodRound(issue, group, round)
 		s.askRound(ctx, issue, group, round, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock)
 	}
 }

@@ -242,12 +242,15 @@ They include no asynchronous replacement time.
 ### Completed replacement operation
 
 `supervise: pod update replacement operation completed` records `issue`, `round`, `pod`, operation identity `operation`, `startedAt`, `completedAt`, numeric `seconds` and `outcome`.
-`outcome` is `completed`, `refused`, `released`, `error`, `kept`, `unrecorded` or `cache-wait`, and an `error` field carries the error where there is one.
+`startedAt` is when the operation began reading the pod's workspace, before its decision, so `seconds` includes the read.
+`outcome` is `completed`, `refused`, `released`, `error`, `kept`, `unrecorded`, `cache-wait` or `held`, and an `error` field carries the error where there is one.
 The outcome `error` covers a runtime call that failed and a store that refused to finish the replacement's record.
 `released` is a call that the project release's hold refused: the record is forgotten, nothing was replaced, and the round stays open.
-`kept` is a replacement whose read of the workspace kept the pod, and `unrecorded` one whose record the store refused; neither names an operation, so `operation` is empty.
-`cache-wait` is a decided replacement that found the replacement pod's repository cache not ready, or its repository unread, after its workspace read: it names no operation, and a later walk decides the round again once the cache is ready.
-A cache hold found before the decision writes neither the decision line nor this line, and a read that keeps the pod while the cache is cold writes neither.
+`kept` is a replacement whose read of the workspace kept the pod, a read made while the cache was cold included, and `unrecorded` one whose record the store refused; neither names an operation, so `operation` is empty.
+`cache-wait` is a read that did not keep the pod and then found the replacement pod's repository cache not ready, or its repository unread: it names no operation, the round keeps that read, and a later walk decides on it once the cache is ready.
+`held` is a read that did not keep the pod and finished while a hold that began during or after it still applied, such as a suspension or a project's pause: it names no operation and writes no decision line, the round keeps that read, and the first walk after the hold clears reads the holds again and decides on it.
+A kept read is read again where a turn of a claim of the round started after it, and the round's end forgets it.
+A cache hold found before any read, on a round whose drift breaks the pod and needs no all-head read, writes neither the decision line nor this line.
 A cache found not ready by the runtime's last check inside the call is `refused`, with the operation of the record it forgets.
 A record that another act's finish took is `completed`: the pod was replaced, and that finish ended the round as its act.
 Emit once per actual operation, including a deliberately held call that expires, and once per keep or refused record, separately from sweep timing.

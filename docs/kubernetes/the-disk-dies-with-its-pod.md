@@ -262,6 +262,8 @@ After the last fixed hold clears past the bound, the decision is due within two 
 A replacement that uses a repository cache also waits, even past the bound, if that cache is not ready.
 That wait is a hold like the others: while it applies, the scheduler writes no decision line, makes no runtime call and asks no role again, and the late notice goes out once.
 Where the read of the workspace can keep the pod, the read still runs while the cache is cold, so work it finds keeps the pod without waiting for the cache; while that read runs, the scheduler checks the cache every half sweep interval and decides as soon as the cache is ready.
+A decision the cold cache put off reads the round's claims and the project's pause holds again before it is made, so a hold that began during the read, such as a suspension or a pause, holds it too, and a pause moves its effective bound.
+The round keeps a read that finished under such a hold or a cold cache, and the first walk after the hold clears decides on it without reading the pod again, unless a turn started in the pod after that read.
 A cache that the runtime's last check refuses under the pod's launch turn holds every later decision of the round until that same check answers ready, or the round ends.
 A role started or resumed in the pod while its issue's replacement or finish of standing records runs joins the open round and is asked within two minutes of becoming ready; a round that has ended takes no new member.
 Answers, ended turns and ended background work can make the replacement due before the bound, but none of them makes a cache ready.
