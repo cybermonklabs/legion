@@ -2,10 +2,11 @@
 // session: the read of GET /api/v1/agents/{session_id}/answers and of GET
 // /api/v2/agents/{session_id}/answers alike (List), which the outbox's tests read back through
 // too. It lists an item from the commit of the write that addressed it: the rows of
-// event_recipients that the write records at its commit, that the outbox's lookup path records at
-// its attempts for an event an older build wrote, or that the catch-up pass records for an event an
-// older build wrote or published, and the delivery intents that a mention's or a message's own
-// write commits to the session, while their attempts have no receipt. The read finds the session's
+// event_recipients that the write records at its commit, and, once the event is published or its
+// copy reached the session's subject, those that the outbox's lookup path records at its attempts
+// for an event an older build wrote or that the catch-up pass records for an event an older build
+// wrote or published; and the delivery intents that a mention's or a message's own write commits
+// to the session, while their attempts have no receipt. The read finds the session's
 // rows in the window through the partial index event_recipients_session, keyed by the addressee and
 // the event's time, so it reads no row of another session and no row before the window (query). An
 // after read (Changes) answers what changed in that list since an earlier read's position,
@@ -21,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -52,11 +54,16 @@ const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is tr
 // predicate of events_person_words_with_declines, which the planner prices far below the events
 // it holds (no statistics hold actor->>'kind'), so it would read every person's event through
 // that index and look up each one's rows, rather than read the session's rows and their events.
-// At a cut ($3, atCut) the events shadow holds the event by the cut: a row the write wrote at the
-// event's commit counts then, and any other row, which the outbox's lookup path or the catch-up
-// pass wrote, counts only where the event was published by the cut, whenever the row was
-// written. The arm bounds event_at by the cut too, since the planner does not carry the shadow's
-// bound on created_at onto it.
+// A row the write wrote at the event's commit counts from that commit. Any other row, which the
+// outbox's lookup path or the catch-up pass wrote for an older build's event, counts at the present
+// once the event is published or its copy reached the session's subject (publishedToSession), and
+// at a cut only once the event was published by the cut: an older build's read listed such an
+// event at the present from the copy that reached the session and at a cut from its publish, and
+// the lookup path writes the rows while a send of the event may still be backed off. At a cut ($3,
+// atCut) the events shadow holds the event by the cut: a row written at the commit counts then,
+// and any other row only where the event was published by the cut, whenever the row was written.
+// The arm bounds event_at by the cut too, since the planner does not carry the shadow's bound on
+// created_at onto it.
 func recipientsArm(atCut bool) string {
 	arm := `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
@@ -64,11 +71,22 @@ func recipientsArm(atCut bool) string {
 		join events e on e.id = r.event_id
 		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
 		  and r.addressee = $1 and r.event_at >= $2`
-	if atCut {
-		arm += ` and r.event_at <= $3::timestamptz
-		  and (r.at_commit or e.published_at <= $3::timestamptz)`
+	if !atCut {
+		return arm + `
+		  and (r.at_commit or ` + publishedToSession("$1") + `)`
 	}
-	return arm
+	return arm + ` and r.event_at <= $3::timestamptz
+		  and (r.at_commit or e.published_at <= $3::timestamptz)`
+}
+
+// publishedToSession is the SQL predicate, on the event e, under which a row of event_recipients
+// that was not written at the event's commit counts at the present for the session that the SQL
+// expression session names: the event is published, or its published_destinations hold the
+// session's subject, the legacy agent subject the outbox sends a session's copy to. An older
+// build's read listed an event from that subject alone, while the event still owed other copies.
+func publishedToSession(session string) string {
+	return `(e.published_at is not null
+		       or e.published_destinations @> array['` + contracts.LegacyAgentSubject("") + `' || ` + session + `])`
 }
 
 // personWords is the SQL predicate, on the event e, of a person's event of a type that carries a
@@ -153,10 +171,12 @@ var noDirectCommand = `
 //     declines alone (an ask a person chose not to answer) - created since the window's start,
 //     of which event_recipients holds a row that addresses the session: the route, claimant,
 //     credit, author, follower and answer-party rows the write records at the event's commit,
-//     the rows the outbox's lookup path records at its attempts for an event an older build wrote,
-//     and those the catch-up pass records for an event an older build wrote or published. A role's
-//     row names no session, so the list never holds what an issue's role: route delivered. A row is
-//     listed from the commit, whatever becomes of its copy: an item
+//     and, once the event is published or its copy reached the session's subject, the rows the
+//     outbox's lookup path records at its attempts for an event an older build wrote and those
+//     the catch-up pass records for an event an older build wrote or published. A role's row
+//     names no session, so the list never holds what an issue's role: route delivered. A row is
+//     listed from the commit, or for a row not written at commit from the publish or the copy
+//     that reached the session (publishedToSession), whatever then becomes of its copy: an item
 //     whose copy the outbox could not send is still the session's to read. The arm reads the
 //     session's rows in the window through event_recipients_session, partial on a session's rows
 //     of a person's words and keyed by (addressee, event_at), and each row's event through

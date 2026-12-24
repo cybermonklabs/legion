@@ -691,10 +691,9 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 // then failed is not listed from its intent, whose attempt the failure's receipt ended: a failed
 // command only through its failed receipt or its recorded outcome, which only a reader of command
 // outcomes takes. So it is in the read, in a read at a cut after that receipt, and in an after
-// read, which names changed only the ordinary message and removed the two messages whose accepted
-// attempt failed: the ordinary one, which its intent reached, and the command, which no intent
-// lists but its attempt to the session reached, as a command's taken attempt that the session then
-// failed does (reachStatement).
+// read, which names changed only the ordinary message and removed only the ordinary message whose
+// attempt failed, which its intent reached: no intent lists a command, and the command's attempt,
+// accepted and failed with no send that landed, never reached the session (reachStatement).
 func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -776,9 +775,7 @@ func TestAPendingIntentListsOnlyWhatTheDeliveriesShow(t *testing.T) {
 	if !slices.Equal(changed, []string{cases[0].id}) {
 		t.Errorf("the after read names %v changed, want only %s, %s", changed, cases[0].name, cases[0].id)
 	}
-	want := []model.SessionAnswerRef{{Kind: model.SessionAnswerKindMessage, ID: cases[2].id}, {Kind: model.SessionAnswerKindMessage, ID: cases[3].id}}
-	slices.SortFunc(want, compareRefs)
-	if !slices.Equal(change.Removed, want) {
-		t.Errorf("the after read names %v removed, want %s and %s, %v", change.Removed, cases[2].name, cases[3].name, want)
+	if want := []model.SessionAnswerRef{{Kind: model.SessionAnswerKindMessage, ID: cases[2].id}}; !slices.Equal(change.Removed, want) {
+		t.Errorf("the after read names %v removed, want only %s, %v", change.Removed, cases[2].name, want)
 	}
 }
