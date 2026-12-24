@@ -1,38 +1,4 @@
 #!/usr/bin/env bash
-# Count the returns of the retro and the merge over a window of days and the projects a Legion
-# daemon runs (checks `c-forward-count-history` and `v-forward-count`). The count has two phases:
-#
-#   bash scripts/e2e/forward-count.sh --from 2026-11-10 --to 2026-11-23 [--readings <file>]
-#   bash scripts/e2e/forward-count.sh --from <release day> --days 14 --readings <readings.jsonl>
-#
-# `collect` reads Dispatch for each project's returns and their reasons, GitHub for each pull
-# request's timeline, and the roles' own transcripts in the transcript store through `tq`. With
-# `--readings` it then runs `resolve`, which writes `resolved.jsonl`, `summary.txt` for the window
-# and `summary-<PROJECT>.txt` for each project, and prints the window's summary. Without it the
-# run stops after `collect`, with `returns.jsonl` for the readers to read. The readers read each
-# return by packages/pi-legion/scripts/skill-scenarios/rubrics/forward-count.md, the planted
-# returns of `planted-for-readers.jsonl` first.
-#
-# Options: `--from YYYY-MM-DD` (required), `--to YYYY-MM-DD` or `--days N` (default: `--to` is
-# `--from`), `--projects K1,K2,…` (default INFRA,OSSV,BET,LINUX, the projects a Legion daemon
-# runs), `--reasons all|none` (default all), `--readings <file>`, `--out <dir>` (default a fresh
-# directory under TMPDIR, kept and printed), and `--github-api-url <url>` (default
-# https://api.github.com).
-# `collect` marks any UTC day that has not ended as unknown, so running early cannot pass.
-#
-# Run `bun install` at the checkout's root. Run the script where you run `dispatch` by hand,
-# with `bun`, `gh` signed in, `jq`, and `tq` on PATH. The transcript store's README says how to
-# install `tq`. The operator Dispatch helper applies the same-server rule for file credentials.
-# The default file is
-# `${XDG_CONFIG_HOME:-$HOME/.config}/legion/envoy.json`. The helper writes the bearer to a mode
-# 0600 file in a private temporary directory. The script deletes it at exit.
-# The count reads GitHub through `gh api` without extracting a GitHub credential. In the fleet,
-# `gh` routes each read to the role App of the repository the path names. No
-# write of any kind reaches Dispatch or GitHub.
-#
-# It exits 0 when the run read what it was asked for, 1 when `collect` or `resolve` failed, and 2
-# with `UNKNOWN: <reason>` when it could read nothing to judge: no credential, no `tq`, no `bun`,
-# or a usage error. An empty or failed read is never a pass.
 set -euo pipefail
 
 usage="usage: scripts/e2e/forward-count.sh --from YYYY-MM-DD [--to YYYY-MM-DD | --days N] [--projects K1,K2] [--reasons all|none] [--readings FILE] [--out DIR] [--github-api-url URL]"
@@ -108,13 +74,6 @@ else
 fi
 unset DISPATCH_TOKEN
 
-# GitHub is read through `gh api`, which the count runs itself when the run names no token file.
-# A reader's own `gh auth token` is refused in a session of this fleet ("no agent process may use
-# it"), and `gh` routes each call to the role App of the repository the path names, so this run
-# reads GitHub as the fleet reads it and holds no GitHub credential of its own.
-# The probe is a read, never `gh auth status`: a session of this fleet has no user login of its
-# own, and `gh auth status` reports that failed login while `gh api` still reads GitHub through
-# the role App.
 gh api rate_limit --jq '.resources.core.limit' >/dev/null 2>&1 ||
   read_unknown "gh api answered nothing: run gh auth login, or run this where gh reads a role App"
 

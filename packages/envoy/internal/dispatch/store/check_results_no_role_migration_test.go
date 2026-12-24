@@ -2,18 +2,13 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
-// checkResultsNoRoleVersion is the migration that lets check_results.role hold the empty string,
-// the role of a result whose session holds no role of its recording issue (INFRA-3994).
 const checkResultsNoRoleVersion = 20261128161114
 
-// insertCheckResultRole writes one result of ACME-1's check c1 holding role, straight into
-// check_results, as a write of any release would.
 func insertCheckResultRole(ctx context.Context, store *Store, role string) error {
 	_, err := store.Pool.Exec(ctx, `
 		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
@@ -24,10 +19,6 @@ func insertCheckResultRole(ctx context.Context, store *Store, role string) error
 	return err
 }
 
-// TestACheckResultTakesNoRoleOnlyAfter20261128161114: before the migration the role check refuses
-// a result with the empty role; after it the empty role is taken beside
-// every role the check took, and a role outside a-z and - is still refused, by the check's own
-// name. The row stored before the migration is unchanged.
 func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -44,8 +35,8 @@ func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
 	if err := insertCheckResultRole(ctx, store, "tester"); err != nil {
 		t.Fatalf("a tester's result before the migration: %v", err)
 	}
-	if err := insertCheckResultRole(ctx, store, ""); !isSQLState(err, "23514") {
-		t.Fatalf("a result with no role before the migration: %v, want SQLSTATE 23514 from the role check", err)
+	if err := insertCheckResultRole(ctx, store, ""); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Fatalf("a result with no role before the migration: %v, want SQLSTATE %s from the role check", err, pgerrcode.CheckViolation)
 	}
 
 	if err := store.migrate(ctx, migrationsThrough(t, checkResultsNoRoleVersion)); err != nil {
@@ -59,10 +50,10 @@ func TestACheckResultTakesNoRoleOnlyAfter20261128161114(t *testing.T) {
 		t.Fatalf("an implementer's result after the migration: %v", err)
 	}
 	for _, role := range []string{"Tester", "tester!", "a-very-long-role-name-of-thirty-three"} {
-		var refusal *pgconn.PgError
 		err := insertCheckResultRole(ctx, store, role)
-		if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "check_results_role_check" {
-			t.Errorf("a result with role %q after the migration: %v, want SQLSTATE 23514 from check_results_role_check", role, err)
+		state := ReadSQLState(err)
+		if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "check_results_role_check" {
+			t.Errorf("a result with role %q after the migration: %v, want SQLSTATE %s from check_results_role_check", role, err, pgerrcode.CheckViolation)
 		}
 	}
 	var roles []string

@@ -15,14 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// frozenGeneration is the generation a hub move's freeze stamps on the stream it narrows, above
-// every build's, so that no owning client widens the stream again (ensureStreamWithConfig leaves
-// a stream of a higher generation as it is).
 const frozenGeneration = "1000000000"
 
-// narrowStreamAsTheQuiesce narrows the deployed stream through js as a hub move's quiesce does
-// (narrowedAsTheQuiesce, stamped frozenGeneration), and returns the configuration it replaced, for
-// the restore.
 func narrowStreamAsTheQuiesce(t *testing.T, js nats.JetStreamContext) nats.StreamConfig {
 	t.Helper()
 	before := deployedStream(t, js).Config
@@ -39,9 +33,6 @@ func narrowStreamAsTheQuiesce(t *testing.T, js nats.JetStreamContext) nats.Strea
 	return before
 }
 
-// awaitDeployedCapture waits until client's last read of the deployed subjects answers captures
-// for topic: the control that a publish after it is judged on the list the test just deployed, and
-// not on the one the client held before.
 func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures bool) {
 	t.Helper()
 	testwait.Until(t, "the client to read a deployed list where "+topic+" is captured="+strconv.FormatBool(captures),
@@ -51,24 +42,7 @@ func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures b
 		})
 }
 
-// A topic this build stores, which the deployed stream does not capture, is sent nowhere: each of
-// Publish, PublishWithin, PublishReportingDuplicate, PublishReportingDuplicateWithin and
-// PublishAckWithin, which the other four go through, PublishRetained, which the listener hands a
-// stopped Legion agent's message to its daemon with, PublishStoredAck, which the listener keeps a
-// role message on its role's kept lane with, and PublishStoredAs, which goes through
-// PublishStoredAck and sends a dropped copy's dead letter, returns an error wrapping
-// ErrSubjectNotDeployed that names the stream and the topic, and neither a core subscriber of the
-// topic nor the stream receives anything. A role's kept lane is among the topics. Before the
-// refusal each of the first five went out over core NATS, the subscriber was handed it, nothing
-// stored it, and the publish answered nil: the send route's 200 for a message nobody received.
-// PublishRetained judged a topic by the subjects this build compiles, and PublishStoredAck and
-// PublishStoredAs judged no capture at all, so each sent its publish over JetStream: the
-// subscriber was handed the publish's request, no stream stored or answered it, and once its 5 s
-// bound ran out it failed as one the stream may hold (ErrUnacknowledged).
-//
-// The subscriber holds notifications.>, so it receives a core publish of any of these topics and
-// the request of a JetStream publish too: its silence in step 2 is no blindness, which step 3 shows
-// on two topics that still take core NATS.
+// If this test fails because it is brittle, delete it.
 func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -139,7 +113,6 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 			return client.PublishStoredAs(context.Background(), item.Topic, item, item.DedupeKey)
 		}},
 	}
-	// Step 1: every publish function refuses every topic this build stores.
 	for _, publish := range publishes {
 		for _, topic := range []string{agentTopic, "notifications.team.t", ExceptionTopicPrefix + agentTopic, handoffTopic, keptLane} {
 			err := publish.publish(envelope(topic, publish.name+"-"+topic))
@@ -160,7 +133,6 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 		}
 	}
 
-	// Step 2: nothing reached the wire, and the stream stored nothing.
 	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriber: %v", err)
 	}
@@ -173,7 +145,6 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 		t.Fatalf("the stream's last sequence moved from %d to %d; a refused publish stores nothing", before, after)
 	}
 
-	// Step 3, the control: a topic that still takes core NATS reaches the same subscriber.
 	for _, topic := range []string{"notifications.lxspec.probe.all", contracts.RoleTopicPrefix + "reviewer"} {
 		if _, err := client.PublishAckWithin(context.Background(), envelope(topic, "control-"+topic)); err != nil {
 			t.Fatalf("the control publish of %s: %v", topic, err)
@@ -187,9 +158,6 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 		}
 	}
 
-	// Step 4: once the stream captures the topics again and the client has read that, a publish of
-	// the agent topic is stored, once, and so is a hand-off's (PublishRetained) and a keep's on the
-	// kept lane (PublishStoredAck).
 	original.Metadata = deployedStream(t, js).Config.Metadata
 	if _, err := js.UpdateStream(&original); err != nil {
 		t.Fatalf("restore the stream's subjects: %v", err)

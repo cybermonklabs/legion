@@ -1,0 +1,463 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+func awaitSearchItem(t *testing.T, database *store.Store, key searchItemKey) (searchItemState, bool) {
+	t.Helper()
+	const where = `where kind = $1 and id = $2`
+	type reading struct {
+		stored, live searchItemState
+		held, wanted bool
+	}
+	read := testwait.Until(t, fmt.Sprintf("search_items' row of %s %s, or its having none, to be what the live tables give it", key.kind, key.id),
+		func() (reading, bool) {
+			live, wanted := expectedSearchItems(t, database, where, key.kind, key.id)[key]
+			stored, held := storedSearchItems(t, database, where, key.kind, key.id)[key]
+			return reading{stored: stored, live: live, held: held, wanted: wanted}, wanted == held && stored == live
+		})
+	return read.stored, read.held
+}
+
+func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey, who model.Actor) bool {
+	t.Helper()
+	var visible bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select exists (select 1 from search_items s where s.kind = $1 and s.id = $2 and `+
+		refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, "$3")+`)`,
+		key.kind, key.id, refs.VisibilityArg(who)).Scan(&visible); err != nil {
+		t.Fatalf("read %s %s through its node as %s: %v", key.kind, key.id, who.ID, err)
+	}
+	return visible
+}
+
+func reserveSearchItemNode(ctx context.Context, tx pgx.Tx, kind, id string) error {
+	return graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
+		Kind: kind, ID: id, Supertag: kind, State: graphstore.StateLive,
+		MadeAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), MadeBy: searchItemsAuthor, SourceEvent: graphstore.NoEvent,
+	})
+}
+
+func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItemKey, write func(context.Context, pgx.Tx) error) int64 {
+	t.Helper()
+	ctx := context.Background()
+	var before int64
+	if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from search_items_queue`).Scan(&before); err != nil {
+		t.Fatalf("read the queue's last row: %v", err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds search_items: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `lock table search_items in access exclusive mode`); err != nil {
+		t.Fatalf("lock search_items: %v", err)
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := pgx.BeginFunc(writeCtx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(writeCtx, `set local lock_timeout = '2s'`); err != nil {
+			return err
+		}
+		return write(writeCtx, tx)
+	}); err != nil {
+		t.Fatalf("the write of %s %s failed while another transaction held search_items, so it waits on the table "+
+			"inside the person's transaction: %v", key.kind, key.id, err)
+	}
+	var queued int64
+	if err := database.Pool.QueryRow(ctx,
+		`select count(*) from search_items_queue where id > $1 and kind = $2 and item_id = $3`,
+		before, key.kind, key.id).Scan(&queued); err != nil {
+		t.Fatalf("count the queue rows of %s %s: %v", key.kind, key.id, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let search_items go: %v", err)
+	}
+	return queued
+}
+
+func startSearchItemsWorker(t *testing.T, database *store.Store) {
+	t.Helper()
+	wake := hubtest.Wakes(t, database, EventsChannel)[0]
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		RunSearchItemsWorker(ctx, database, wake)
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		<-stopped
+	})
+}
+
+func runWokenLoop(t *testing.T, build func(ctx context.Context) duty.WokenLoop) *dutytest.Run {
+	t.Helper()
+	return dutytest.RunWoken(t, dutytest.Loop{
+		Name:     "the loop",
+		Build:    build,
+		Within:   poolguard.WithTransactionTracking,
+		Register: func(end func()) { testcleanup.Add(t, end) },
+	})
+}
+
+func restAfter(t *testing.T, run *dutytest.Run, passes int64, what string) {
+	t.Helper()
+	for {
+		wait := run.Next(t, what)
+		if wait.Passes < passes {
+			continue
+		}
+		if wait.OK {
+			t.Fatalf("%s: after %d passes the worker arms a timer for %v, want a rest", what, wait.Passes, wait.At)
+		}
+		return
+	}
+}
+
+// A write of a searched item reaches search_items through the dispatch_events notification its
+// queue row's statement sends (EventsChannel), and through no timer of the worker's. The worker's
+// loop runs as RunSearchItemsWorker runs it, on a wake on EventsChannel of a listener hub of the
+// test's own (hubtest.Wakes), as configureWakes registers the worker's, with its gap and its
+// retries on the real clock. Its boot pass, and the one pass the hub's LISTEN gives its wake
+// (pglisten.Hub.Wake), each end, the second in a rest, a wait that holds no timer. A comment
+// written on SRCH-1, which appends no event, then wakes it: the pass after it ends in a rest, and
+// the comment's row is in search_items as the live tables give it, which only that pass can have
+// written.
+//
+// Negative controls: with the queue's trigger notifying another channel than dispatch_events, or
+// with the worker woken on another channel than the one the trigger notifies, no pass comes after
+// the comment; and a worker that drains every second arms a timer after its second pass.
+func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	wake := hubtest.Wakes(t, database, EventsChannel)[0]
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+		return searchItemsWorker(database, wake, clock.Real())
+	})
+	restAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
+
+	comment := searchItemKey{"comment", uuid.NewString()}
+	searchItemsCommit(t, database, "write a comment on SRCH-1", []searchItemsStatement{insertSearchComment(comment.id, "A comment about the quokka.")})
+	restAfter(t, run, 3, "the worker's wait after the comment's notification")
+	const where = `where kind = $1 and id = $2`
+	live, wanted := expectedSearchItems(t, database, where, comment.kind, comment.id)[comment]
+	stored, held := storedSearchItems(t, database, where, comment.kind, comment.id)[comment]
+	if !wanted || !held || stored != live {
+		t.Fatalf("search_items holds %+v (a row: %v) for the comment after the pass its notification woke, want %+v (a row: %v)", stored, held, live, wanted)
+	}
+}
+
+// A write that queues a searched item and appends no event wakes the worker in its own commit,
+// through the dispatch_events notification its queue row's statement sends: the decided-wording
+// restore's update of an ask's wording (docs.Service.RestoreDecidedWordings), sent here as its
+// update statement sends it, and a batch of the document_search fill (store.FillDocumentSearch),
+// run as the boot runs it. The worker's loop runs as RunSearchItemsWorker runs it, on a wake on
+// EventsChannel of a listener hub of the test's own (hubtest.Wakes), with its gap and its retries
+// on the real clock, and rests after its boot pass and the pass the hub's LISTEN owes it. Each write is then
+// followed by one pass that ends in a rest, after which the written item's row in search_items is
+// what the live tables give it, which only that pass can have written: before it the ask's row
+// held its other wording and the document, whose document_search row the fill had not written,
+// had none.
+//
+// Negative control: a queue trigger that notifies nothing, so that only a commit that appends an
+// event sends dispatch_events, leaves the worker at rest after the restore's commit.
+func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	ask := searchItemKey{"ask", uuid.NewString()}
+	document := searchItemKey{"document", uuid.NewString()}
+	seed := []searchItemsStatement{insertSearchAsk(ask.id, "Which index holds the tapir?")}
+	seed = append(seed, insertSearchDocument(document.id, "", "fill-notes-md", "fill-notes.md", "Notes on the pelican.")...)
+	seed = append(seed,
+		searchItemsSQL(`delete from document_search where artifact_id = $1`, document.id),
+		searchItemsSQL(`update document_search_backfill set artifact_id = '00000000-0000-0000-0000-000000000000', done = false`))
+	searchItemsCommit(t, database, "seed an ask, and a document whose document_search row the fill has still to write", seed)
+	wake := hubtest.Wakes(t, database, EventsChannel)[0]
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+		return searchItemsWorker(database, wake, clock.Real())
+	})
+	restAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
+	const where = `where kind = $1 and id = $2`
+	if stored, held := storedSearchItems(t, database, where, ask.kind, ask.id)[ask]; !held || strings.Contains(stored.text, "capybara") {
+		t.Fatalf("before the restore search_items holds %+v (a row: %v) for the ask, want its row with the wording it was seeded with", stored, held)
+	}
+	if stored, held := storedSearchItems(t, database, where, document.kind, document.id)[document]; held {
+		t.Fatalf("before the fill search_items holds %+v for the document, whose document_search row is gone, want no row", stored)
+	}
+
+	searchItemsCommit(t, database, "restore the ask's decided wording", []searchItemsStatement{searchItemsSQL(`
+		update asks set (question, options, multiple, urgency) = ('Which index holds the capybara?', options, multiple, urgency)
+		 where id = $1::uuid`, ask.id)})
+	restAfter(t, run, 3, "the worker's wait after the restore's commit")
+	live, wanted := expectedSearchItems(t, database, where, ask.kind, ask.id)[ask]
+	stored, held := storedSearchItems(t, database, where, ask.kind, ask.id)[ask]
+	if !wanted || !held || stored != live || !strings.Contains(stored.text, "capybara") {
+		t.Fatalf("search_items holds %+v (a row: %v) for the ask after the pass the restore's commit woke, want %+v (a row: %v)", stored, held, live, wanted)
+	}
+
+	if written, err := database.FillDocumentSearch(testwait.Context(t), versions.HeadForm); err != nil || written == 0 {
+		t.Fatalf("the document_search fill wrote %d rows (%v), want the document's row among them", written, err)
+	}
+	restAfter(t, run, 4, "the worker's wait after the fill's commit")
+	live, wanted = expectedSearchItems(t, database, where, document.kind, document.id)[document]
+	stored, held = storedSearchItems(t, database, where, document.kind, document.id)[document]
+	if !wanted || !held || stored != live {
+		t.Fatalf("search_items holds %+v (a row: %v) for the document after the pass the fill's commit woke, want %+v (a row: %v)", stored, held, live, wanted)
+	}
+}
+
+// An idle worker sends no statement, and a pass that finds the queue empty sends one, a read that
+// takes no lock. The loop runs as RunSearchItemsWorker runs it, on a store whose pool counts every
+// statement it sends and gives up a wait on a lock after 2 s, on a wake the test signals as the
+// listener hub does, and on a fake clock. Its boot pass finds the queue empty, sends one statement
+// and ends in a rest, holding no timer. An hour on its clock then sends nothing. Another
+// transaction then takes the lock every batch takes first (store's lockSearchItemsQuery), and a
+// wake runs one pass, which sends one statement and ends in a rest: a pass that waited on the lock
+// would fail at the lock_timeout and arm the worker's retry.
+//
+// Negative controls: a worker that drains every second arms a timer after its boot pass; and a
+// worker whose pass drains the empty queue sends a batch's statements in its boot pass and, behind
+// the held lock, arms its retry.
+func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	counter := &storetest.StatementCounter{}
+	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, map[string]string{"lock_timeout": "2s"})}
+	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	wake := make(chan struct{}, 1)
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop { return searchItemsWorker(counted, wake, fake) })
+	run.Next(t, "the worker's wait before its boot pass")
+	if rest := run.Next(t, "the worker's wait after its boot pass"); rest.OK || rest.Passes != 1 {
+		t.Fatalf("after its boot pass found the queue empty the worker waits %+v, want a rest after one pass", rest)
+	}
+	if sent := counter.Count(); sent != 1 {
+		t.Errorf("the boot pass over an empty queue sent %d statements, want 1: the read of whether the queue holds a row", sent)
+	}
+	run.Release(t)
+	fake.Advance(time.Hour)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the batches' lock: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`); err != nil {
+		t.Fatalf("take the batches' lock: %v", err)
+	}
+	wake <- struct{}{}
+	run.Next(t, "the worker's wait for the pass the wake owes")
+	if rest := run.Next(t, "the worker's wait after the woken pass"); rest.OK || rest.Passes != 2 {
+		t.Fatalf("after an hour on its clock and one wake, with the batches' lock held elsewhere, the worker waits %+v, want a rest after two passes: "+
+			"its boot pass and the wake's, none for the hour, and no retry of a pass that waited on the lock", rest)
+	}
+	if sent := counter.Count(); sent != 2 {
+		t.Errorf("the boot pass, the hour and the woken pass over an empty queue sent %d statements, want 2: one read of the queue in each pass", sent)
+	}
+}
+
+// A statement that queues a row of search_items_queue notifies dispatch_events (EventsChannel),
+// and one that queues no row notifies nothing. The wakes are a listener hub's of the test's own
+// (hubtest.Wakes); a notification on a marker channel sent after the insert of no row, which the
+// hub's one connection delivers in commit order, says that the insert's commit sent nothing.
+//
+// Negative controls: a statement trigger that notifies without reading its transition table fails
+// the insert of no row, and a trigger that notifies another channel fails the insert of one.
+func TestOnlyAQueueInsertThatQueuedARowNotifies(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	wakes := hubtest.Wakes(t, database, EventsChannel, "search_items_queue_test_marker")
+	queued, marker := wakes[0], wakes[1]
+	testwait.Receive(t, "the queue's wake once its LISTEN stands", queued)
+	testwait.Receive(t, "the marker's wake once its LISTEN stands", marker)
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id) select 'issue', 'SRCH-404' where false`); err != nil {
+		t.Fatalf("insert no row into search_items_queue: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `select pg_notify('search_items_queue_test_marker', '')`); err != nil {
+		t.Fatalf("notify the marker: %v", err)
+	}
+	testwait.Receive(t, "the marker after the insert of no row", marker)
+	select {
+	case <-queued:
+		t.Fatal("an insert that queued no row signalled the wake on dispatch_events, want no notification")
+	default:
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id) values ('issue', 'SRCH-404')`); err != nil {
+		t.Fatalf("queue a row: %v", err)
+	}
+	testwait.Receive(t, "the wake on dispatch_events after an insert that queued a row", queued)
+}
+
+// Every write of a searched item stays off search_items, and the worker brings the table to it:
+// for each of the five kinds, an insert, a change of its text or name, a deletion, and a change of
+// who may see it.
+//
+// Each write runs while another transaction holds the table in access exclusive mode, under a
+// 2 s lock_timeout, so a write that touched the table would fail rather than return; each but the
+// visibility write leaves a queue row for its item, and the visibility write leaves none. Then,
+// with the real worker loop running, each insert, change and deletion reaches the table as the
+// design gives the row, read from the live tables apart from the store's own read
+// (searchtest.ExpectedItemsQuery). The writes are raw SQL that appends no event, as a maintenance
+// writer or an older build writes them, so the worker reaches each through the dispatch_events
+// notification its queue row's statement sends. After the change of who may see an item its row
+// is as it was, it names the item's node, and a read that joins it to that node through
+// refs.VisibleEnd answers it to its author alone.
+//
+// Negative controls: a kind's trigger dropped (comments_search_items_queue) fails that kind's
+// rows, with no queue row and a row that never comes; a trigger function that also inserts into
+// search_items fails its kind's first write on the lock; a queue trigger that notifies nothing,
+// so that only a commit that appends an event sends dispatch_events, fails the first row; and a
+// node the row does not name (a document row naming its uuid) fails the visibility row.
+func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	startSearchItemsWorker(t, database)
+
+	issue := searchItemKey{"issue", "SRCH-2"}
+	spec := uuid.NewString()
+	document := searchItemKey{"document", uuid.NewString()}
+	comment := searchItemKey{"comment", uuid.NewString()}
+	ask := searchItemKey{"ask", uuid.NewString()}
+	message := searchItemKey{"message", uuid.NewString()}
+	statements := func(statements ...searchItemsStatement) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error { return searchItemsRun(ctx, tx, statements) }
+	}
+
+	rows := []struct {
+		key          searchItemKey
+		write, holds string
+		name         string
+		apply        func(context.Context, pgx.Tx) error
+	}{
+		{key: issue, write: "insert", holds: "zephyr",
+			apply: statements(append([]searchItemsStatement{insertSearchIssue(issue.id, 2, "Issue zephyr")},
+				insertSearchDocument(spec, issue.id, "spec", "spec.md", "The first spec.")...)...)},
+		{key: issue, write: "title", holds: "quokka", name: "srch 2 issue quokka",
+			apply: statements(searchItemsSQL(`update issues set title = 'Issue quokka' where key = $1`, issue.id))},
+		{key: issue, write: "spec version", holds: "narwhal",
+			apply: statements(insertSearchVersion(spec, 2, "The spec now names the narwhal."))},
+		{key: issue, write: "visibility"},
+		{key: issue, write: "delete",
+			apply: statements(append(deleteSearchDocument(spec), searchItemsSQL(`delete from issues where key = $1`, issue.id))...)},
+
+		{key: document, write: "insert", holds: "walrus",
+			apply: statements(insertSearchDocument(document.id, "", "design-notes-md", "design-notes.md", "Notes on the walrus.")...)},
+		{key: document, write: "rename", holds: "Infra_Controller", name: "infra controller",
+			apply: statements(searchItemsSQL(`update artifacts set name = 'Infra_Controller.md', slug = 'infra-controller-md' where id = $1`, document.id))},
+		{key: document, write: "version", holds: "axolotl",
+			apply: statements(insertSearchVersion(document.id, 2, "The second version names the axolotl."))},
+		{key: document, write: "visibility"},
+		{key: document, write: "delete", apply: statements(deleteSearchDocument(document.id)...)},
+
+		{key: comment, write: "insert", holds: "pangolin",
+			apply: statements(insertSearchComment(comment.id, "A comment about the pangolin."))},
+		{key: comment, write: "body", holds: "okapi",
+			apply: statements(searchItemsSQL(`update comments set body = 'The okapi, edited.', edited_at = now() where id = $1`, comment.id))},
+		{key: comment, write: "visibility"},
+		{key: comment, write: "delete", apply: statements(searchItemsSQL(`delete from comments where id = $1`, comment.id))},
+
+		{key: ask, write: "insert", holds: "tapir",
+			apply: statements(insertSearchAsk(ask.id, "Which index holds the tapir?"))},
+		{key: ask, write: "answer", holds: "capybara",
+			apply: statements(settleSearchAsk(ask.id, "The capybara's index."))},
+		{key: ask, write: "visibility"},
+		{key: ask, write: "delete", apply: statements(searchItemsSQL(`delete from asks where id = $1`, ask.id))},
+
+		{key: message, write: "insert", holds: "wombat",
+			apply: statements(insertSearchMessage(message.id, "A message about the wombat."))},
+		{key: message, write: "body", holds: "gecko",
+			apply: statements(searchItemsSQL(`update messages set body = 'The gecko, edited.', edited_at = now() where id = $1`, message.id))},
+		{key: message, write: "visibility"},
+		{key: message, write: "delete", apply: statements(searchItemsSQL(`delete from messages where id = $1`, message.id))},
+	}
+	failed := map[string]bool{}
+	for _, row := range rows {
+		if failed[row.key.kind] {
+			continue
+		}
+		passed := t.Run(row.key.kind+" "+row.write, func(t *testing.T) {
+			if row.apply == nil {
+				followVisibilityOffTheTable(t, database, row.key)
+				return
+			}
+			if queued := writeBesideALockedTable(t, database, row.key, row.apply); queued == 0 {
+				t.Errorf("the write queued no row for %s %s, so no worker batch would write it", row.key.kind, row.key.id)
+			}
+			state, held := awaitSearchItem(t, database, row.key)
+			switch {
+			case row.write == "delete":
+				if held {
+					t.Errorf("search_items still holds %s %s after its deletion", row.key.kind, row.key.id)
+				}
+			case !held:
+				t.Errorf("search_items holds no row for %s %s after its %s", row.key.kind, row.key.id, row.write)
+			case !strings.Contains(state.text, row.holds):
+				t.Errorf("%s %s's text after its %s is %q, which does not hold %q", row.key.kind, row.key.id, row.write, state.text, row.holds)
+			case row.name != "" && state.name != row.name:
+				t.Errorf("%s %s's name after its %s is %q, want %q", row.key.kind, row.key.id, row.write, state.name, row.name)
+			}
+		})
+		if !passed {
+			failed[row.key.kind] = true
+		}
+	}
+}
+
+func followVisibilityOffTheTable(t *testing.T, database *store.Store, key searchItemKey) {
+	t.Helper()
+	before, held := awaitSearchItem(t, database, key)
+	if !held {
+		t.Fatalf("search_items holds no row for %s %s to read through its node", key.kind, key.id)
+	}
+	if !searchItemVisibleTo(t, database, key, searchItemsReader) {
+		t.Fatalf("%s %s's row is hidden from %s before its node is reserved, so the reads below prove nothing", key.kind, key.id, searchItemsReader.ID)
+	}
+	if queued := writeBesideALockedTable(t, database, key, func(ctx context.Context, tx pgx.Tx) error {
+		return reserveSearchItemNode(ctx, tx, before.nodeKind, before.nodeID)
+	}); queued != 0 {
+		t.Errorf("reserving %s %s's node for its author queued %d rows; a change of who may see an item writes nothing to the table", key.kind, key.id, queued)
+	}
+	if _, err := database.DrainSearchItemsQueue(context.Background(), versions.HeadForm); err != nil {
+		t.Fatalf("drain the search items queue after reserving %s %s's node: %v", key.kind, key.id, err)
+	}
+	after, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]
+	if !held || after != before {
+		t.Errorf("%s %s's row after its node was reserved is %v (a row: %v), want it as it was: %v", key.kind, key.id, after, held, before)
+	}
+	if !searchItemVisibleTo(t, database, key, searchItemsAuthor) {
+		t.Errorf("a read through %s %s's node does not answer its row to its author", key.kind, key.id)
+	}
+	if searchItemVisibleTo(t, database, key, searchItemsReader) {
+		t.Errorf("a read through %s %s's node answers its row to %s, whom the node is reserved from: the row names %s %s",
+			key.kind, key.id, searchItemsReader.ID, after.nodeKind, after.nodeID)
+	}
+}

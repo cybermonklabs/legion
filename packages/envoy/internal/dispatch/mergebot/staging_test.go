@@ -8,14 +8,13 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -27,7 +26,15 @@ import (
 const stagingRepo = "acme/widgets"
 
 func greenStagingJobs() []mergebot.RunJob {
-	return []mergebot.RunJob{{Name: mergebot.StagingCIOKCheck, Status: "completed", Conclusion: "success"}, {Name: mergebot.StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "success"}}
+	return []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+}
+
+func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for run := int64(100); run <= 3000; run += 100 {
+		g.jobs[run] = jobs
+	}
 }
 func redStagingJobs() []mergebot.RunJob {
 	jobs := greenStagingJobs()
@@ -39,50 +46,107 @@ func redStagingJobs() []mergebot.RunJob {
 }
 
 type stagingReads struct {
-	mu       sync.Mutex
-	builder  *stagingBuilder
-	jobs     map[int64][]mergebot.RunJob
-	failures map[int64]mergebot.RunFailures
-	executed map[int64][]mergebot.ExecutedTarget
-	started  map[int64]time.Time
-	runs     []mergebot.StagingRun
-	noRuns   bool
-	onJobs   func(int64)
-	pull     map[int]mergebot.PullRequestState
-	pullErr  error
+	mu        sync.Mutex
+	builder   *stagingBuilder
+	jobs      map[int64][]mergebot.RunJob
+	failures  map[int64]mergebot.RunFailures
+	runs      []mergebot.StagingRun // a scripted run listing, answered whole instead of the pushes' runs
+	noRuns    bool                  // the run listing shows no run
+	keepHeads bool
+	onJobs    func(int64)
+	pull      map[int]mergebot.PullRequestState
+	pullErr   error
+	pullErrs  map[int]error // a failed read of one pull request, beside pullErr's of every one
 }
 
-func (g *stagingReads) StagingRuns(_ context.Context, _, _ string) ([]mergebot.StagingRun, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.noRuns {
-		return nil, nil
-	}
-	if g.runs != nil {
-		return g.runs, nil
-	}
-	g.builder.mu.Lock()
-	defer g.builder.mu.Unlock()
-	var out []mergebot.StagingRun
-	for _, req := range g.builder.sent {
-		n, err := strconv.Atoi(req.Ref[strings.LastIndex(req.Ref, "/")+1:])
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: int64(n * 100), Attempt: 1, Completed: true, Conclusion: "failure"}, Branch: req.Ref})
-	}
-	return out, nil
-}
 func (g *stagingReads) RunJobs(_ context.Context, _ string, run int64) ([]mergebot.RunJob, error) {
 	if g.onJobs != nil {
 		g.onJobs(run)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if jobs, ok := g.jobs[run]; ok {
-		return jobs, nil
+	return g.jobsOf(run), nil
+}
+
+func (g *stagingReads) jobsOf(run int64) []mergebot.RunJob {
+	jobs, ok := g.jobs[run]
+	if !ok {
+		return greenStagingJobs()
 	}
-	return greenStagingJobs(), nil
+	jobs = slices.Clone(jobs)
+	for i := range jobs {
+		if jobs[i].HeadSHA == "" && !g.keepHeads {
+			jobs[i].HeadSHA = "sha"
+		}
+	}
+	return jobs
+}
+
+// runState is how GitHub ends run from its jobs: in progress while any job is, failed when any
+// failed, cancelled when any was cancelled and none failed, else successful.
+func (g *stagingReads) runState(run int64) (bool, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	conclusion := "success"
+	for _, job := range g.jobsOf(run) {
+		if job.Status != "completed" {
+			return false, ""
+		}
+		switch cievidence.Conclusion(job.Conclusion).Class() {
+		case cievidence.ClassFail:
+			conclusion = "failure"
+		case cievidence.ClassCancelled:
+			if conclusion != "failure" {
+				conclusion = "cancelled"
+			}
+		}
+	}
+	return true, conclusion
+}
+
+// EventRuns is GitHub's listing of ci.yaml's push runs at the staged commit: the nth push the
+// worker sent started run n*100 on its branch (stagingPushRuns). A test that scripts runs sets
+// which exist and whether each ended; a run it marks completed without a conclusion ends as
+// GitHub ends it from its jobs.
+func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]mergebot.StagingRun, error) {
+	if event != mergebot.StagingRunEvent {
+		return nil, fmt.Errorf("listed %s runs", event)
+	}
+	g.mu.Lock()
+	hidden, scripted := g.noRuns, slices.Clone(g.runs)
+	g.mu.Unlock()
+	if hidden {
+		return nil, nil
+	}
+	if scripted != nil {
+		for i, run := range scripted {
+			if run.Completed && run.Conclusion == "" {
+				_, scripted[i].Conclusion = g.runState(run.ID)
+			}
+		}
+		return scripted, nil
+	}
+	g.builder.mu.Lock()
+	push := g.builder.runs
+	calls := slices.Clone(push.calls)
+	g.builder.mu.Unlock()
+	var runs []mergebot.StagingRun
+	for i, call := range calls {
+		if push.foreign {
+			runs = append(runs, foreignPushRun)
+		}
+		run := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: int64(i+1) * 100, Attempt: 1}, Branch: call.ref}
+		switch conclusion, ok := push.ended[run.ID]; {
+		case ok:
+			run.Completed, run.Conclusion = true, conclusion
+		case push.completed || push.conclusion != "":
+			run.Completed, run.Conclusion = push.completed, push.conclusion
+		default:
+			run.Completed, run.Conclusion = g.runState(run.ID)
+		}
+		runs = append(runs, run)
+	}
+	return runs, nil
 }
 func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	if run.Attempt != 1 {
@@ -99,32 +163,23 @@ func (g *stagingReads) Changes(_ context.Context, _ string, n int, _ string) (me
 	}
 	return mergebot.MemberChange{Number: n, Files: []string{p}}, nil
 }
-func (g *stagingReads) ExecutedTargets(_ context.Context, _ string, run int64) ([]mergebot.ExecutedTarget, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.executed[run], nil
-}
-func (g *stagingReads) AttemptStarted(_ context.Context, _ string, run int64, attempt int) (time.Time, error) {
-	if attempt != 1 {
-		return time.Time{}, errors.New("not attempt 1")
-	}
-	if at, ok := g.started[run]; ok {
-		return at, nil
-	}
-	return time.Date(2026, 12, 9, 1, 0, 0, 0, time.UTC), nil
-}
 func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot.PullRequestState, error) {
+	if err := g.pullErrs[n]; err != nil {
+		return mergebot.PullRequestState{}, err
+	}
 	return g.pull[n], g.pullErr
 }
 
 type stagingBuilder struct {
 	mu            sync.Mutex
-	sent          []conflicts.StageRequest
+	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
+	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
+	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -134,17 +189,26 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	commits := make([]string, len(req.Members))
 	for i := range commits {
 		commits[i] = "sha"
+		if g.memberCommits {
+			commits[i] = fmt.Sprintf("member-commit-%d", i+1)
+		}
 	}
 	out := conflicts.StageAnswer{SHA: "sha", Tree: "tree", Commits: commits, Conflict: g.conflict}
+	if g.memberCommits && len(commits) > 0 {
+		out.SHA = commits[len(commits)-1]
+	}
 	if req.Push {
-		if req.ExpectSHA != "sha" {
+		g.sent = append(g.sent, req)
+		if req.ExpectSHA != out.SHA {
 			return out, errors.New("pushing another SHA")
 		}
 		if g.changed {
 			out.Changed = true
 			return out, nil
 		}
-		g.sent = append(g.sent, req)
+		if g.runs != nil {
+			g.runs.calls = append(g.runs.calls, stagingPush{req.Repo, req.Ref, req.Base})
+		}
 		out.Pushed = true
 		if g.stopAfterSend {
 			g.stopAfterSend = false
@@ -161,16 +225,11 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 }
 
 type stagingTokens struct {
-	err, actionsErr error
-	actionsMints    int
+	err error
 }
 
-func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
-	return "test-token", g.err
-}
-func (g *stagingTokens) ActionsWriteToken(context.Context, string) (string, error) {
-	g.actionsMints++
-	return "test-actions-token", g.actionsErr
+func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
 type stagingTeller struct{ pool *store.Pool }
@@ -185,6 +244,7 @@ type stagingRig struct {
 	s         *mergebotstore.Store
 	p         *store.Pool
 	g         *stagingReads
+	d         *stagingPushRuns
 	builder   *stagingBuilder
 	tokens    *stagingTokens
 	group     mergebot.Group
@@ -197,13 +257,15 @@ func newStagingRig(t *testing.T) *stagingRig {
 	p := storetest.Open(t).Pool
 	s := mergebotstore.New(p)
 	builder := &stagingBuilder{}
-	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, executed: map[int64][]mergebot.ExecutedTarget{}, started: map[int64]time.Time{}, pull: map[int]mergebot.PullRequestState{}}
+	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, pull: map[int]mergebot.PullRequestState{}}
 	tokens := &stagingTokens{}
-	r := &stagingRig{s: s, p: p, g: g, builder: builder, tokens: tokens}
+	d := &stagingPushRuns{}
+	builder.runs = d
+	r := &stagingRig{s: s, p: p, g: g, d: d, builder: builder, tokens: tokens}
 	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
-	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired}
+	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired, Rules: cutOverRules()}
 	r.recordGroup(t)
 	return r
 }
@@ -242,6 +304,12 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 }
 func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
+	// The window's pass records the group in the bot's mode (Bot.recordGroup), and stage and land
+	// start a staging only from a group of their own mode.
+	if mode := r.b.Modes.Of(stagingRepo); (mode == mergebot.ModeStage || mode == mergebot.ModeLand) && r.group.Mode != mode {
+		r.group.Mode = mode
+		r.recordGroup(t)
+	}
 	r.readiness.Evaluation.Judgement = r.group.Judgement
 	r.readiness.Evaluation.PassAt = r.group.PassAt
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
@@ -267,6 +335,25 @@ func (r *stagingRig) first(t *testing.T) mergebot.Staging {
 	}
 	return all[0]
 }
+
+func TestPassedLandStagingRemainsInFlightUntilLandingEnds(t *testing.T) {
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.step(t)
+	staging := r.first(t)
+	if staging.Verdict != mergebot.StagingPassed || !staging.EndedAt.IsZero() {
+		t.Fatalf("passing land staging = %+v, want a passed in-flight staging", staging)
+	}
+	active, _, found, err := r.s.InFlightStaging(t.Context(), stagingRepo)
+	if err != nil || !found || active.ID != staging.ID {
+		t.Fatalf("in-flight staging = %+v, %t, %v", active, found, err)
+	}
+	r.step(t)
+	if all := r.all(t); len(all) != 1 {
+		t.Fatalf("started another staging before landing finished: %+v", all)
+	}
+}
+
 func TestMergeBotStagingTakesOnlyTheRunOnItsOwnRef(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -387,7 +474,7 @@ func TestMergeBotStagingAConflictLeavesTheConflictingMember(t *testing.T) {
 func TestMergeBotStagingARefusedTokenPushesNothing(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.tokens.err = githubapp.ErrNoContentsWrite
+	r.tokens.err = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE")
 	r.step(t)
 	if len(r.all(t)) != 0 || r.builder.calls != 0 || !bytes.Contains(r.logs.Bytes(), []byte("Contents: write")) {
 		t.Fatalf("refusal made writes or no permission log: %s", r.logs.String())
@@ -415,7 +502,7 @@ func TestMergeBotStagingGraceUsesDatabaseTime(t *testing.T) {
 func TestMergeBotStagingARunStaysInFlightAcrossTenSteps(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.StagingCIOKCheck, Status: "in_progress"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 	for range 10 {
 		r.step(t)
 	}
@@ -437,18 +524,109 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 	}
 }
 
-type refusingStagingChanges struct{ *stagingReads }
-
-func (g refusingStagingChanges) Changes(context.Context, string, int, string) (mergebot.MemberChange, error) {
-	return mergebot.MemberChange{}, errors.New("changes unavailable")
+// refusingStagingChanges answers each read of a member's changed files made before the staging's
+// push, the reads that decide the access its writes take, and refuses every read after it, which
+// only the run's cause-finding makes.
+type refusingStagingChanges struct {
+	*stagingReads
+	builder *stagingBuilder
+	denied  int
 }
-func TestMergeBotStagingAnUnreadableChangeCannotDelayAnUnexplainedRun(t *testing.T) {
+
+func (g *refusingStagingChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
+	g.builder.mu.Lock()
+	pushed := len(g.builder.sent) > 0
+	g.builder.mu.Unlock()
+	if pushed {
+		g.denied++
+		return mergebot.MemberChange{}, errors.New("changes unavailable")
+	}
+	return g.stagingReads.Changes(ctx, repo, n, head)
+}
+
+func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	r.g.jobs[100] = redStagingJobs()
-	r.b.StagingGitHub = refusingStagingChanges{r.g}
-	r.step(t)
-	if s := r.first(t); s.Verdict != mergebot.StagingSplits {
-		t.Fatalf("unexplained run waited for irrelevant changes: %+v; %s", s, r.logs.String())
+	const label = "//tools/tagged-tests:ci_acceptance_failure"
+	// The failed summary and finish are from https://github.com/cybermonklabs/legion/actions/runs/50950708441.
+	const bep = `{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}
+{"id":{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}
+{"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}
+{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
+	const graph = `{"version":2,"complete":true,"packages":["","pkg"],"global_names":["MODULE.bazel"],"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/BUILD.bazel","pkg/x.go"]}]}`
+	for _, row := range []struct {
+		name, artifact, wantLabel string
+		oneJob, single, counted   bool
+		wantVerdict               mergebot.StagingVerdict
+	}{
+		{name: "missing artifact", wantVerdict: mergebot.StagingSplits},
+		{name: "malformed legacy JSON", artifact: "{", wantVerdict: mergebot.StagingSplits},
+		{name: "legacy artifact with no failed target", artifact: `{"version":2,"packages":[""],"global_names":["MODULE.bazel"]}`, wantVerdict: mergebot.StagingSplits},
+		{name: "one job with labels only", oneJob: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingSplits},
+		{name: "a singleton with no artifact", single: true, wantVerdict: mergebot.StagingUnknown},
+		{name: "a singleton with labels and counts", oneJob: true, single: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingLeaves},
+		{name: "a singleton without OOM counts", oneJob: true, single: true, wantLabel: label, wantVerdict: mergebot.StagingUnknown},
+		{name: "legacy graph needs member files", artifact: graph},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newStagingRig(t)
+			r.g.jobs[100] = redStagingJobs()
+			if row.single {
+				r.group.Members = r.group.Members[:1]
+				r.recordGroup(t)
+			}
+			if row.oneJob {
+				r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
+				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(bep))
+				if err != nil || file == nil {
+					t.Fatalf("failed Bazel summary = %v, %v", file, err)
+				}
+				if row.counted {
+					file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
+				}
+				r.g.failures[100] = mergebot.RunFailures{Jobs: []mergebot.FailedJob{{
+					Name: mergebot.CICheck, Evidence: mergebot.FailedTargetEvidence{File: file},
+				}}}
+			}
+			if row.artifact != "" {
+				r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries([]byte(row.artifact))}
+			}
+			reads := &refusingStagingChanges{stagingReads: r.g, builder: r.builder}
+			r.b.StagingGitHub = reads
+			r.step(t)
+			if s := r.first(t); s.Verdict != row.wantVerdict {
+				t.Fatalf("staging verdict = %q, want %q with member file reads unavailable; %s", s.Verdict, row.wantVerdict, r.logs.String())
+			}
+			if wantRefusal := row.wantVerdict == ""; (reads.denied > 0) != wantRefusal {
+				t.Fatalf("refused %d member-file reads, want any = %t", reads.denied, wantRefusal)
+			}
+			if row.wantVerdict == "" {
+				return
+			}
+			var verdict string
+			var named []int
+			var tests []string
+			if err := r.p.QueryRow(t.Context(), `select verdict,named,tests from merge_bot_run_causes where repo=$1 and run=100 and attempt=1`, stagingRepo).Scan(&verdict, &named, &tests); err != nil {
+				t.Fatal(err)
+			}
+			wantRecord := "unknown"
+			var wantTests []string
+			if row.wantLabel != "" {
+				if row.counted {
+					wantRecord = "splits"
+				}
+				wantTests = []string{row.wantLabel}
+			}
+			if verdict != wantRecord || len(named) != 0 || !slices.Equal(tests, wantTests) {
+				t.Fatalf("run cause = %q, named=%v tests=%v; want %q, no names and tests=%v", verdict, named, tests, wantRecord, wantTests)
+			}
+			left := recoveryLeft(t, r)
+			if row.wantVerdict == mergebot.StagingLeaves {
+				if len(left) != 1 || left[0].Number != 1 || left[0].Reason != mergebot.LeftFailedAlone || left[0].Test != row.wantLabel {
+					t.Fatalf("singleton left = %+v, want failed alone with %s", left, row.wantLabel)
+				}
+			} else if len(left) != 0 {
+				t.Fatalf("unattributed failures left members: %+v", left)
+			}
+		})
 	}
 }

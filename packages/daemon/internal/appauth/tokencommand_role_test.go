@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// roleRun is one run of a roleRecorder's command: what the daemon told it in the LEGION_GITHUB_
-// namespace, the role "unset" where the command's environment held no TokenCommandRole at all.
 type roleRun struct{ owner, readOnly, role string }
 
-// roleRecorder is one App, in one-App mode, configured with a token_command that releases acme's
-// one installation whatever it is asked and records each run (runs).
 type roleRecorder struct {
 	tokens *Manager
 	calls  string
@@ -63,7 +59,6 @@ func (r roleRecorder) runs(t *testing.T) []roleRun {
 	return runs
 }
 
-// ownersRoles is the role each run that named owner acme was told, in the order they ran.
 func ownersRoles(runs []roleRun) []string {
 	var roles []string
 	for _, run := range runs {
@@ -74,18 +69,12 @@ func ownersRoles(runs []roleRun) []string {
 	return roles
 }
 
-// The bundle of each role names that role to the token_command: one walk's memo asks for an
-// implementer's, a merger's, a reviewer's and a tester's bundle on one repository, and the
-// command runs once for each of them, told that role. In token mode the role is part of what a
-// lease is, so the memo shares no bundle between two roles and the Manager no lease, as the
-// implementer and the merger act as one App and the reviewer and the tester as another. A role of
-// Legion's is named by its name whatever the deployment's types say of that name. The walk still
-// reads each App's installations once, as it did while its roles shared one bundle, and that read
-// names no owner and no role.
 func TestTokenModeNamesTheRole(t *testing.T) {
 	recorder := newRoleRecorder(t)
-	apps := RoleApps{Types: DeploymentTypes{claim.RoleMerger: "", claim.RoleTester: plan.TypeImplementation}}
-	bundles := GitHubBundles(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, nil, quietBundleLog())()
+	apps := RoleApps{Plan: func(context.Context, string, claim.Role) (Planned, error) {
+		return Planned{Defines: true, Type: plan.TypeImplementation}, nil
+	}}
+	bundles := GitHubBundles(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleMerger, claim.RoleReviewer, claim.RoleTester}
 	for _, role := range roles {
 		if _, err := bundles.Bundle(context.Background(), "LEGION-1", role, ghrepo.MustParse("acme/widgets")); err != nil {
@@ -112,18 +101,12 @@ func TestTokenModeNamesTheRole(t *testing.T) {
 	}
 }
 
-// A role the deployment defines, in its settings or in an issue's plan, is named by its type, as
-// its permission set is: `implementer` for the type implementation and `architect` for each other
-// of Legion's five. The type decides, not the App the role's github_app names: the deployment's
-// checker of the type testing works as the implement App and is named architect, and its builder
-// of the type implementation works as the review App and is named implementer. Each role is asked
-// of a Manager of its own, since two roles told one name share one lease of their App.
-func TestTokenModeNamesADeploymentRoleByItsType(t *testing.T) {
-	apps := RoleApps{
-		Deployed: DeploymentApps{"checker": Implement, "builder": Review, "designer": Review},
-		Types:    DeploymentTypes{"checker": plan.TypeTesting, "builder": plan.TypeImplementation, "designer": plan.TypeDesign},
-		Plan:     planOf43,
-	}
+func TestTokenModeNamesAPlanRoleByItsType(t *testing.T) {
+	types := map[claim.Role]plan.Type{"checker": plan.TypeTesting, "builder": plan.TypeImplementation, "designer": plan.TypeDesign}
+	apps := RoleApps{Plan: func(_ context.Context, _ string, role claim.Role) (Planned, error) {
+		typ, defined := types[role]
+		return Planned{Defines: defined, Type: typ}, nil
+	}}
 	for _, tc := range []struct {
 		role claim.Role
 		want string
@@ -131,12 +114,9 @@ func TestTokenModeNamesADeploymentRoleByItsType(t *testing.T) {
 		{"checker", "architect"},
 		{"builder", "implementer"},
 		{"designer", "architect"},
-		// LEGION-43's plan defines coder of the type implementation and prober of the type testing.
-		{"coder", "implementer"},
-		{"prober", "architect"},
 	} {
 		recorder := newRoleRecorder(t)
-		credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, nil, quietBundleLog())
+		credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())
 		if _, err := credential(context.Background(), "LEGION-43", tc.role, ghrepo.MustParse("acme/widgets")); err != nil {
 			t.Fatalf("the %s's bundle: %v", tc.role, err)
 		}
@@ -146,17 +126,16 @@ func TestTokenModeNamesADeploymentRoleByItsType(t *testing.T) {
 	}
 }
 
-// A role the deployment defines whose type is none of Legion's five — no type at all, the word
-// none, or a type of the deployment's own role_types — has no permission set to name, so in token
-// mode its bundle fails naming the role and the command is asked for no lease of it. In key mode,
-// where a role's App alone decides what it mints, the same role's bundle is built as before.
-func TestTokenModeGivesNoTokenToADeploymentRoleOfNoKnownType(t *testing.T) {
+func TestTokenModeGivesNoTokenToAPlanRoleOfNoKnownType(t *testing.T) {
 	recorder := newRoleRecorder(t)
-	deployed := DeploymentApps{"untyped": Review, "nothing": Review, "auditor": Implement}
-	apps := RoleApps{Deployed: deployed, Types: DeploymentTypes{"untyped": "", "nothing": "none", "auditor": "security"}}
-	credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, nil, quietBundleLog())
-	keyed := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("acme/widgets")), servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, apps, nil, quietBundleLog())
-	for role := range deployed {
+	types := map[claim.Role]plan.Type{"untyped": "", "nothing": "none", "auditor": "security"}
+	apps := RoleApps{Plan: func(_ context.Context, _ string, role claim.Role) (Planned, error) {
+		typ, defined := types[role]
+		return Planned{Defines: defined, Type: typ}, nil
+	}}
+	credential := GitHubCredential(recorder.tokens, servesOneOf("acme/widgets"), ghrepo.Renames{}, NewInstalled(), NewLeftOut(), apps, quietBundleLog())
+	keyed := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("acme/widgets")), servesOneOf("acme/widgets"), ghrepo.Renames{}, nil, nil, apps, quietBundleLog())
+	for role := range types {
 		bundle, err := credential(context.Background(), "LEGION-1", role, ghrepo.MustParse("acme/widgets"))
 		if !errors.Is(err, ErrUnknownRoleType) || !strings.Contains(err.Error(), string(role)) || len(bundle.Dirs) != 0 {
 			t.Errorf("the %s's bundle in token mode = %v holding %q, want ErrUnknownRoleType naming the role and no directory", role, err, bundle.DirNames())
@@ -170,10 +149,6 @@ func TestTokenModeGivesNoTokenToADeploymentRoleOfNoKnownType(t *testing.T) {
 	}
 }
 
-// The daemon's own calls are no role's, so each names none, set and empty: the boot's read of the
-// App's login (AppLogin), the installation read (InstalledOwners), a read lease (ReadToken) and a
-// write lease the daemon asks for itself (Token, as its handoff and default-branch reads do). A
-// LEGION_GITHUB_ROLE the daemon inherited reaches none of them.
 func TestTokenModeNamesNoRoleForTheDaemonsOwnCalls(t *testing.T) {
 	t.Setenv("LEGION_GITHUB_ROLE", "merger")
 	recorder := newRoleRecorder(t)
@@ -184,10 +159,10 @@ func TestTokenModeNamesNoRoleForTheDaemonsOwnCalls(t *testing.T) {
 	if _, err := recorder.tokens.InstalledOwners(ctx, Implement); err != nil {
 		t.Fatalf("InstalledOwners: %v", err)
 	}
-	if _, err := recorder.tokens.ReadToken(ctx, Implement, "acme", []string{"widgets"}); err != nil {
+	if _, err := recorder.tokens.ReadToken(ctx, Implement, "acme"); err != nil {
 		t.Fatalf("ReadToken: %v", err)
 	}
-	if _, err := recorder.tokens.Token(ctx, Review, "acme", []string{"widgets"}); err != nil {
+	if _, err := recorder.tokens.Token(ctx, Review, "acme"); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
 	runs := recorder.runs(t)
