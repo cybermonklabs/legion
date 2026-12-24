@@ -172,6 +172,17 @@ func checkerWaitState(t *testing.T, r *idleWakeRig, issue idleRigIssue, state su
 
 func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck) {
 	t.Helper()
+	var others []string
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(distinct issue order by issue), '{}') from (
+		select issue from production_checks where lower(repo) = lower($1) and pr_number = $2 and issue <> $3
+		union all select issue from pull_requests where lower(repo) = lower($1) and number = $2 and issue <> $3) shared`,
+		check.Repo, check.Number, issue.key).Scan(&others); err != nil {
+		t.Fatal(err)
+	}
+	if len(others) != 0 {
+		t.Fatalf("pull request %s#%d of %s is also the pull request or production check of %v, so its merge row is not %s's own merge",
+			check.Repo, check.Number, issue.key, others, issue.key)
+	}
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.key, Repo: check.Repo, Number: check.Number,
 			Branch: "legion/" + issue.key, Base: "main", HeadSHA: idleRigHead(issue.key), MergeSHA: check.MergeSHA,
