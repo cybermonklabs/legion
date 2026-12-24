@@ -259,6 +259,7 @@ type program struct {
 	objects     map[objKey]*object
 	typeObjs    map[types.Type]*object
 	carriers    map[types.Type]bool
+	implemented map[implKey]bool
 	sockets     []socketDecl
 	altered     []*funcNode
 	labels      sync.Map

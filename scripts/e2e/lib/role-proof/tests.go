@@ -507,7 +507,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	r.phases["walks"] += walks
 	r.phases["per-test fixpoints"] += fixpoints
 	if b != nil {
-		r.progress("binary %s: %s walked in %s, %d selected, %s in %s", name, count(walked, "test", "tests"), seconds(walks), len(entries), count(len(refine), "per-test fixpoint", "per-test fixpoints"), seconds(fixpoints))
+		r.progress("binary %s: %s walked in %s, %d selected, %s in %s, body reads taken from the seed %d, made in the tests %d", name, count(walked, "test", "tests"), seconds(walks), len(entries), count(len(refine), "per-test fixpoint", "per-test fixpoints"), seconds(fixpoints), b.reused.Load(), b.reread.Load())
 	}
 	return entries
 }

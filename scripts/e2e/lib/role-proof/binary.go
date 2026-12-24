@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -41,6 +42,32 @@ type binary struct {
 	holders     map[types.Type]bool
 	startsState *startClosure
 	eligible    map[*funcNode]bool
+	seedReads   map[*funcNode]seedRead
+	reused      atomic.Int64
+	reread      atomic.Int64
+}
+
+// seedRead is a body's read in the seed state with the nodes and call sites it consulted. A test's
+// state adds objects to nodes and callees to sites over the seed's, so the read stands for a test
+// whose own layer holds none of them.
+type seedRead struct {
+	read  *bodyRead
+	nodes []*node
+	sites []*callSite
+}
+
+func (sr seedRead) stands(s *state) bool {
+	for _, n := range sr.nodes {
+		if len(s.held[n]) > 0 {
+			return false
+		}
+	}
+	for _, site := range sr.sites {
+		if len(s.callees[site]) > 0 || s.calleeless[site] {
+			return false
+		}
+	}
+	return true
 }
 
 type bubbleSig struct {
@@ -180,12 +207,29 @@ func (b *binary) testFixpoint(test *funcNode) reached {
 	s.settle()
 	read := newReader(s)
 	read.bin = b
-	return read.reachOf(test, s.reachable())
+	reused := 0
+	for fn, sr := range b.seedReads {
+		if sr.stands(s) {
+			read.bodies[fn] = sr.read
+			reused++
+		}
+	}
+	found := read.reachOf(test, s.reachable())
+	b.reused.Add(int64(reused))
+	b.reread.Add(int64(len(read.bodies) - reused))
+	return found
 }
 
 func (b *binary) prepareTestFixpoints() {
-	b.seed()
+	seed := b.seed()
 	b.sharedPlaces(nil)
+	b.seedReads = map[*funcNode]seedRead{}
+	for _, fn := range seed.reachable() {
+		track := &consulted{nodes: map[*node]bool{}, sites: map[*callSite]bool{}}
+		view := &state{p: seed.p, bin: b, parent: seed, track: track}
+		read := newReader(view).body(fn)
+		b.seedReads[fn] = seedRead{read: read, nodes: slices.Collect(maps.Keys(track.nodes)), sites: slices.Collect(maps.Keys(track.sites))}
+	}
 }
 
 func (b *binary) seedHiddenBubble(site *callSite) string {

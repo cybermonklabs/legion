@@ -1058,23 +1058,14 @@ func (s *state) classify(site *callSite, items *[]heldItem, bubbles *[]bubbleSta
 }
 
 func (s *state) socketTaken(site *callSite, recvOnly bool) string {
-	seen := map[*object]bool{}
-	origins := map[string]bool{}
-	taken := ""
+	var origins []string
 	look := func(t types.Type, srcs []source) {
 		if isNATS(t) {
 			return
 		}
 		for _, o := range s.sourceObjects(srcs) {
-			if seen[o] {
-				continue
-			}
-			seen[o] = true
-			if origin := s.socketOrigin(o); origin != "" && !origins[origin] {
-				origins[origin] = true
-				if taken == "" || origin < taken {
-					taken = origin
-				}
+			if origin := s.socketOrigin(o); origin != "" && !slices.Contains(origins, origin) {
+				origins = append(origins, origin)
 			}
 		}
 	}
@@ -1096,9 +1087,10 @@ func (s *state) socketTaken(site *callSite, recvOnly bool) string {
 			}
 		}
 	}
-	if taken == "" {
+	if len(origins) == 0 {
 		return ""
 	}
+	taken := slices.Min(origins)
 	if len(origins) > 1 {
 		taken += fmt.Sprintf(" (and %d more)", len(origins)-1)
 	}
