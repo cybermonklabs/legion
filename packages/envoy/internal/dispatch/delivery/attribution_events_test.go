@@ -3,6 +3,8 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -249,6 +251,105 @@ func TestAnAttributionMoveNamesTheRepositoryIDTheWebhookGaveTheHead(t *testing.T
 	}
 	if found := attributionEvents(t, ctx, pool, left); len(found) != 1 || named != 0 {
 		t.Errorf("%s carries %d moves, %d naming a repository id; want one naming none", left, len(found), named)
+	}
+}
+
+type repositoryHead struct {
+	repositoryID *int64
+	state        string
+	issue        *string
+}
+
+func readRepositoryHead(t *testing.T, ctx context.Context, pool *store.Pool, number int) repositoryHead {
+	t.Helper()
+	var head repositoryHead
+	if err := pool.QueryRow(ctx, `select repository_id, state, issue_key from pull_request_heads where repo = 'acme/gadgets' and number = $1`,
+		number).Scan(&head.repositoryID, &head.state, &head.issue); err != nil {
+		t.Fatalf("read the head row of acme/gadgets#%d: %v", number, err)
+	}
+	return head
+}
+
+func (h repositoryHead) String() string {
+	id := "null"
+	if h.repositoryID != nil {
+		id = strconv.FormatInt(*h.repositoryID, 10)
+	}
+	return fmt.Sprintf("repository %s, %s, credited to %q", id, h.state, creditedTo(h.issue))
+}
+
+type creditedMove struct {
+	from, to     string
+	repositoryID int64
+}
+
+func movesOf(t *testing.T, ctx context.Context, pool *store.Pool, issue string, number int) []creditedMove {
+	t.Helper()
+	var moves []creditedMove
+	for _, event := range attributionEvents(t, ctx, pool, issue) {
+		if event.Payload.Number == number {
+			moves = append(moves, creditedMove{creditedTo(event.Payload.From), creditedTo(event.Payload.To), event.Payload.RepositoryID})
+		}
+	}
+	return moves
+}
+
+func TestTwoRepositoriesOfOneNameAreTwoPullRequestsToTheWebhookIntake(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	client := fake.newTestClient()
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
+	pulls := map[int]*firstSourcePull{}
+	deliver := func(number, repositoryID int, action string, pull firstSourcePull) {
+		t.Helper()
+		if served, ok := pulls[number]; ok {
+			*served = pull
+		} else {
+			pulls[number] = &pull
+			serveFirstSourcePull(t, fake, number, pulls[number])
+		}
+		repository := map[string]any{"full_name": "acme/gadgets"}
+		if repositoryID != 0 {
+			repository["id"] = repositoryID
+		}
+		envelope := envelopePayload(t, map[string]any{"action": action, "repository": repository, "pull_request": firstSourcePullJSON(number, pull)})
+		if _, err := intake.recordPullRequestHead(ctx, envelope, number); err != nil {
+			t.Fatalf("write acme/gadgets#%d of repository %d: %v", number, repositoryID, err)
+		}
+	}
+	const later = "2026-11-28T13:30:00Z"
+
+	deliver(1921, 101, "closed", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.bystander, branch: "topic", merged: true})
+	deliver(1921, 202, "opened", firstSourcePull{title: "feat: other work", body: "Dispatch: " + issues.own, branch: "topic", updated: later})
+	if head := readRepositoryHead(t, ctx, pool, 1921); head.repositoryID == nil || *head.repositoryID != 202 || head.state != "open" || creditedTo(head.issue) != issues.own {
+		t.Errorf("after repository 202's open #1921 the head row is %s; want repository 202's, open, credited to %s", head, issues.own)
+	}
+	if got, want := movesOf(t, ctx, pool, issues.bystander, 1921), []creditedMove{{"", issues.bystander, 101}}; !slices.Equal(got, want) {
+		t.Errorf("%s's moves of #1921 = %+v, want %+v: repository 101's credit alone", issues.bystander, got, want)
+	}
+	if got, want := movesOf(t, ctx, pool, issues.own, 1921), []creditedMove{{"", issues.own, 202}}; !slices.Equal(got, want) {
+		t.Errorf("%s's moves of #1921 = %+v, want %+v: repository 202's pull request credited from no issue", issues.own, got, want)
+	}
+
+	deliver(1922, 101, "opened", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic"})
+	deliver(1922, 202, "opened", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic", updated: later})
+	if head := readRepositoryHead(t, ctx, pool, 1922); head.repositoryID == nil || *head.repositoryID != 202 {
+		t.Errorf("after repository 202's #1922 the head row is %s; want repository 202's", head)
+	}
+	if got, want := movesOf(t, ctx, pool, issues.own, 1922), []creditedMove{{"", issues.own, 101}, {"", issues.own, 202}}; !slices.Equal(got, want) {
+		t.Errorf("%s's moves of #1922 = %+v, want %+v: one credit for each repository's pull request", issues.own, got, want)
+	}
+
+	deliver(1923, 0, "opened", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic"})
+	deliver(1923, 101, "synchronize", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic", updated: later})
+	deliver(1923, 0, "edited", firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic", updated: "2026-11-28T14:00:00Z"})
+	if head := readRepositoryHead(t, ctx, pool, 1923); head.repositoryID == nil || *head.repositoryID != 101 || creditedTo(head.issue) != issues.own {
+		t.Errorf("after deliveries of #1923 with no id, then 101, then none, the head row is %s; want repository 101's, credited to %s", head, issues.own)
+	}
+	if got, want := movesOf(t, ctx, pool, issues.own, 1923), []creditedMove{{"", issues.own, 0}}; !slices.Equal(got, want) {
+		t.Errorf("%s's moves of #1923 = %+v, want %+v: a delivery with no id is the same pull request as one with an id", issues.own, got, want)
 	}
 }
 

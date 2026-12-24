@@ -321,7 +321,12 @@ func markHeadNotStored(err error) error {
 // The row's repository_id is the write's RepositoryID where it names one, else the row's, under
 // the guard every other column is written under, and an attribution move this write appends names
 // the row's repository_id after the write (IssuePullRequestAttributionEventPayload). A spelling the
-// write drops gives its move the surviving row's id, else the dropped row's.
+// write drops gives its move the surviving row's id, else the dropped row's. A write whose
+// RepositoryID differs from the row's, both known, is another repository's pull request under a
+// name the row's repository held before (a rename, or a delete and a new repository): it drops
+// the row, its former heads with it, and writes its own under none of the dropped row's guards, and
+// its move leaves no issue, since the pull request it credits was credited to none before. A row
+// or a write with no id is the same pull request as before.
 //
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
 // events was written, and the caller may write all three again.
@@ -386,14 +391,23 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		moved = dropped
 	}
 	head.Repo = repo
-	left, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+	left, rowRepositoryID, stored, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
 	if err != nil {
 		return headWritten{}, err
 	}
-	if !stored {
-		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
-		if err != nil {
+	reused := stored && head.RepositoryID != 0 && rowRepositoryID != 0 && rowRepositoryID != head.RepositoryID
+	if reused {
+		if _, err := tx.Exec(ctx, `delete from pull_request_heads where repo = $1 and number = $2`, head.Repo, head.Number); err != nil {
 			return headWritten{}, markHeadNotStored(err)
+		}
+		left, stored = nil, false
+	}
+	if !stored {
+		before := creditBefore{source: string(sourceNone)}
+		if !reused {
+			if before, err = attributionBefore(ctx, tx, head.Repo, head.Number); err != nil {
+				return headWritten{}, markHeadNotStored(err)
+			}
 		}
 		left = before.issue
 		if !head.AttributionComplete {
@@ -405,7 +419,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 				head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
-			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+			if left, _, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 				return headWritten{}, err
 			}
 		}
@@ -644,18 +658,17 @@ var followHeadIssue = `
 	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
 		and pr.issue_key is distinct from $3::text`
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, bool, error) {
-	var issue *string
-	err := tx.QueryRow(ctx, `
-		select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update
-	`, repoFull, number).Scan(&issue)
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, repositoryID int64, stored bool, err error) {
+	err = tx.QueryRow(ctx, `
+		select issue_key, coalesce(repository_id, 0) from pull_request_heads where repo = $1 and number = $2 for no key update
+	`, repoFull, number).Scan(&issue, &repositoryID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: read the issue of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
+		return nil, 0, false, fmt.Errorf("%w: read the issue of %s#%d: %w", ErrHeadNotStored, repoFull, number, err)
 	}
-	return issue, true, nil
+	return issue, repositoryID, true, nil
 }
 
 type creditBefore struct {
