@@ -198,6 +198,30 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	}
 }
 
+func TestAnIssuePodHasASlotForEachUnretiredClaimItsPlanNoLongerSteps(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer}))
+	secondReviewer := claim.Token("legion-legion-legion-208-reviewer-2")
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims,
+		supervise.Claim{Token: secondImplementer, Project: testProject, Tree: testTree, Issue: testTree,
+			Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 3},
+		supervise.Claim{Token: secondReviewer, Project: testProject, Tree: testTree, Issue: testTree,
+			Role: claim.RoleReviewer, State: supervise.StateRetired, Generation: 12})
+	g.store.mu.Unlock()
+	loc := g.spawn(testSpec(t, rootToken, claim.RoleArchitect, testTree))
+	pod := g.pod(loc.Sandbox.Name)
+	if pod == nil {
+		t.Fatalf("the launch built no pod %s", loc.Sandbox.Name)
+	}
+	if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), "implementer-2"); !slices.Equal(got, want) {
+		t.Errorf("the pod's slots = %v, want %v: the unretired implementer-2's slot, and no slot of the retired reviewer-2", got, want)
+	}
+	if _, lack := g.r.PodLacks(testTree, "implementer-2", claim.RoleImplementer); lack.Any() {
+		t.Errorf("the start of implementer-2 still waits for its pod (%+v), and its wait opens another round", lack)
+	}
+}
+
 func keyRetainedPlan(t *testing.T, st *store.Store, first record.PlanStep, laterTask, laterRole string) (record.PlanVersion, []record.PlanStep) {
 	t.Helper()
 	records := record.NewStore()
