@@ -591,9 +591,10 @@ proof_prerequisites() {
     [ -e "$release/$file" ] || fail "the release tree $release holds no $file, which the run builds or runs"
   done
   note "the release under test: $release at $release_commit${release_tags:+ (tags ${release_tags% })}; the harness: $root at $(git -C "$root" rev-parse HEAD)"
+  choose_rig_backend
   refuse_leftovers "$deployment_tag"
   for tool in go jq curl python3 tmux bun mise gh jj git; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-  if ! docker_daemon; then
+  if [ "$rig_backend" = host ]; then
     command -v legion-testpg >/dev/null ||
       fail "no Docker daemon answers and legion-testpg is not on PATH: the rig's Postgres and NATS are docker containers, or, with no Docker daemon, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
     command -v psql >/dev/null || fail "psql is required with no Docker daemon: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"

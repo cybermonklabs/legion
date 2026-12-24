@@ -793,8 +793,10 @@ review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 
 
 app_credential_unsets "$implement_app_secret" "$review_app_secret"
+choose_rig_backend
 refuse_leftovers legion-sna
 for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+[ "$rig_backend" = docker ] || fail "no Docker daemon answers within $rig_docker_wait s: this rig runs its Postgres and its Envoy compose project in Docker"
 docker compose version >/dev/null 2>&1 || fail "docker compose is required"
 if [ "$model_route" = key-file ]; then
   (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")

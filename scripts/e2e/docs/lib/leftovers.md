@@ -5,14 +5,17 @@ A driver that dies with no chance to clean up (SIGKILL, a crashed host) leaves i
 `claude-backend-tmux.sh` (`legion-e2ecc`) runs it before it starts anything.
 
 ```sh
+. "$root/scripts/e2e/lib/rig-services.sh"  # choose_rig_backend, rig_docker
 . "$root/scripts/e2e/lib/leftovers.sh"     # sourced, never run
+choose_rig_backend
 refuse_leftovers legion-e2ecc
 ```
 
 Everything a run starts carries its driver's pid:
 each container is named `<prefix>-<role>-<pid>`, and every process of the run holds its work directory, `<TMPDIR>/<prefix>.<pid>.<random>` in whatever directory the driver's `TMPDIR` names, in its argv, its working directory (an agent) or its environment (a bridge handed the run's state directories).
 The check fails, through the caller's `fail`, naming each container and process whose driver is no longer alive and the command that removes it (`docker rm -f -v <name>`, `kill <pid>`).
-It lists containers only where a Docker daemon answers (`docker_daemon`): a host with none, such as a Legion issue pod or a team session with only the docker client, has no container to leave, and its failing `docker ps` would otherwise fail inside the listing's process substitution, where a caller's `ERR` trap (`set -E`) prints a `FAIL` line.
+It lists containers only where the run chose Docker (`rig_backend`, which the caller sets with [`choose_rig_backend`](./rig-services.md#librig-servicessh) first): a host with no Docker daemon, such as a Legion issue pod or a team session with only the docker client, has no container to leave.
+Each `docker` call is bounded by `rig_docker_wait`; a `docker ps` that fails or does not end within it is reported through `fail` with 2, not taken for an empty list, and so is a caller that chose no backend.
 A driver counts as alive only while its pid is a live, non-zombie process that started no later than the container or process it would own, since pids are reused.
 Only processes in the caller's own pid namespace are read, since a pid means nothing across namespaces (an agent box's run is its own).
 What a live run started is left alone, so two lanes may run at once.

@@ -4,10 +4,19 @@
 The callers keep their own daemon routes, App routes and Envoy settings.
 
 - `rig_service_wait`, 300: the seconds a container started here is given to serve, since a loaded docker daemon takes minutes to start one.
+  Each `docker run` that starts one ends at this bound.
 
-- `docker_daemon` succeeds when `docker version` reads a server version, that is when a Docker daemon answers.
+- `rig_docker_wait`, 30: the seconds any other call to the Docker daemon may take, so a daemon that stops answering ends the call, not the run.
+  `rig_docker ARG...` runs `docker ARG...` under this bound.
+
+- `docker_daemon SECONDS` succeeds when `docker version` reads a server version within `SECONDS`, that is when a Docker daemon answers.
   A docker client on `PATH` alone does not count: the team session image ships the client to sessions that run no daemon.
-  The rigs that choose between containers and host services ask it, never `command -v docker`.
+  A daemon that accepts the connection and never replies counts as none once the bound passes.
+
+- `choose_rig_backend` asks `docker_daemon` once, within `rig_docker_wait`, and sets `rig_backend` to `docker` or `host`.
+  Every later step reads `rig_backend`, never the daemon: a daemon that starts answering after the run chose host services, or stops after it chose containers, does not move the run's queries or cleanup to services it never started.
+  `rig_on_docker` succeeds for `docker`, fails for `host`, and stops the run through `fail` when no backend was chosen.
+  The rigs that choose between containers and host services run `choose_rig_backend` in their prerequisites, never `command -v docker`.
 
 - `session_environment_names` prints the exported names of an Oh My Pi session's own environment that a rig's processes must not inherit: `PI_*`, `OMP_*`, `OMPCODE`, `ENVOY_*`, `DISPATCH_*`, `LEGION_*` but the run's own inputs (`LEGION_E2E_*`, `LEGION_OMP_PATH`), `GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST` and `GIT_CONFIG_*`.
   `single-node-acceptance.sh` keeps them in the driver for its proof human's `gh` and starts the daemon without them.

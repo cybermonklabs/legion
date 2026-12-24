@@ -1,12 +1,31 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the run's names (work, pg_container, the ports …) are the caller's; what it sets is the caller's to read
 
 rig_service_wait=300
+rig_docker_wait=30
+rig_backend=
 
 # A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
 docker_daemon() {
   local version
-  version=$(docker version --format '{{.Server.Version}}' 2>/dev/null) && [ -n "$version" ]
+  version=$(timeout --foreground -s KILL "$1" docker version --format '{{.Server.Version}}' 2>/dev/null) && [ -n "$version" ]
 }
+
+# The run decides once: a daemon that starts or stops answering later must not move its queries or
+# its cleanup to services it never started.
+choose_rig_backend() {
+  if docker_daemon "$rig_docker_wait"; then rig_backend=docker; else rig_backend=host; fi
+}
+
+rig_on_docker() {
+  case $rig_backend in
+    docker) return 0 ;;
+    host) return 1 ;;
+  esac
+  fail "the run chose no backend for its Postgres and NATS (choose_rig_backend)"
+}
+
+# A daemon that stops answering ends the call at its bound, not the run.
+rig_docker() { timeout --foreground -s KILL "$rig_docker_wait" docker "$@"; }
 
 session_environment_names() {
   local name
@@ -22,16 +41,16 @@ session_environment_names() {
 start_docker_postgres() {
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
   rig_postgres_creating=1
-  rig_postgres_id=$(docker run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
+  rig_postgres_id=$(timeout --foreground -s KILL "$rig_service_wait" docker run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
     --env-file "$work/postgres.env" \
     -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 -c pg_textsearch.compress_segments=off) ||
-    fail "docker could not start $pg_container"
+    fail "docker could not start $pg_container within $rig_service_wait s"
   [ -n "$rig_postgres_id" ] || fail "docker started $pg_container and answered no id"
   rig_postgres_creating=
-  port_pg=$(docker port "$rig_postgres_id" 5432/tcp | sed -n '1s/.*://p')
+  port_pg=$(rig_docker port "$rig_postgres_id" 5432/tcp | sed -n '1s/.*://p')
   [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
-  until_true "$rig_service_wait" "Postgres to accept TCP connections" docker exec "$rig_postgres_id" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
-  docker exec "$rig_postgres_id" createdb -U legion legion
+  until_true "$rig_service_wait" "Postgres to accept TCP connections" rig_docker exec "$rig_postgres_id" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
+  rig_docker exec "$rig_postgres_id" createdb -U legion legion
   pg_url="postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg"
 }
 

@@ -6,6 +6,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -53,11 +54,16 @@ function freshDir(name: string): string {
 
 describe("judge-omp", () => {
   let capBin = "";
+  let bwrapBin = "";
   let work = "";
   let outside = "";
   let omp = "";
   let key = "";
   beforeAll(() => {
+    if (bubblewrap == null)
+      throw new Error("judge-omp needs Bubblewrap (LEGION_TEST_BWRAP in Bazel)");
+    bwrapBin = freshDir("judge-bwrap-bin");
+    symlinkSync(path.resolve(bubblewrap), path.join(bwrapBin, "bwrap"));
     capBin = freshDir("judge-scope-bin");
     writeFileSync(path.join(capBin, "systemctl"), SYSTEMCTL_USER_MANAGER, { mode: 0o755 });
     writeFileSync(
@@ -187,7 +193,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(existsSync(path.join(dir, "new.txt"))).toBe(false);
   });
 
-  function stalledDocker(hang: "image" | "pull" | "run" | "none", inspect = 0) {
+  function stalledDocker(hang: "version" | "image" | "pull" | "run" | "none", inspect = 0) {
     const bin = freshDir("judge-stalled-docker");
     const calls = path.join(bin, "calls.txt");
     writeFileSync(
@@ -196,6 +202,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
       { mode: 0o755 }
     );
     return {
+      bin,
       PATH: `${bin}:${childEnv.PATH}`,
       calls: () => readFileSync(calls, "utf8").split("\n").filter(Boolean),
     };
@@ -305,7 +312,18 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(docker.calls()).toEqual([["image", "inspect", judgeImage]]);
   });
 
-  test("a docker client whose daemon does not answer leaves the judge off Docker", () => {
+  // The fallback is found on PATH, as on a host with no SKILL_SCENARIOS_JUDGE_BWRAP.
+  const fallbackPath = (dockerBin: string) => `${dockerBin}:${bwrapBin}:${capBin}:${callerPath}`;
+  const judgedUnderBwrap = (dir: string) => ({
+    log: existsSync(path.join(dir, "out.txt"))
+      ? readFileSync(path.join(dir, "out.txt"), "utf8")
+      : "<judge did not start>",
+    namespaces: existsSync(path.join(dir, "answer.json"))
+      ? recorded(dir, "mount-namespace").map((ns) => ns !== readlinkSync("/proc/self/ns/mnt"))
+      : [],
+  });
+
+  test("a docker client whose daemon does not answer leaves the judge to Bubblewrap", () => {
     const bin = freshDir("judge-daemonless-docker");
     const calls = path.join(bin, "calls.txt");
     writeFileSync(
@@ -313,13 +331,31 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
       `#!/bin/sh\nprintf '%s\\n' "$*" >>${JSON.stringify(calls)}\necho 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2\nexit 1\n`,
       { mode: 0o755 }
     );
-    judge("bare", judgeDir(), "answer.json", {
-      ...SHORT,
-      PATH: `${bin}:${capBin}:${callerPath}`,
+    const dir = judgeDir();
+    const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: fallbackPath(bin) });
+    expect({ ...judged(result), ...judgedUnderBwrap(dir) }).toEqual({
+      ...judgedCleanly,
+      log: "judged\nexit=0\n",
+      namespaces: [true],
     });
     expect(readFileSync(calls, "utf8").split("\n").filter(Boolean)).toEqual([
       "version --format {{.Server.Version}}",
     ]);
+  });
+
+  test("a daemon that does not answer within SKILL_SCENARIOS_DOCKER_TIMEOUT leaves the judge to Bubblewrap", () => {
+    const docker = stalledDocker("version");
+    const dir = judgeDir();
+    const started = performance.now();
+    const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: fallbackPath(docker.bin) });
+    const seconds = (performance.now() - started) / 1000;
+    expect({ ...judged(result), ...judgedUnderBwrap(dir), quick: seconds < 30 }).toEqual({
+      ...judgedCleanly,
+      log: "judged\nexit=0\n",
+      namespaces: [true],
+      quick: true,
+    });
+    expect(docker.calls()).toEqual(["version --format"]);
   });
 
   test("an invalid Bubblewrap path does not fall back to Docker", () => {

@@ -329,7 +329,9 @@
 #                             judge's container around its omp, whose run is bounded at this plus
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
-#                             no further pull (cmd_judge_omp, cmd_judge_image)
+#                             no further pull (cmd_judge_omp, cmd_judge_image). judge-omp's first
+#                             call, `docker version`, asks whether a daemon answers: one that does
+#                             not answer within this bound leaves the judge to Bubblewrap
 #   SKILL_SCENARIOS_JUDGE_BWRAP  absolute path to the Bubblewrap executable; use it even when
 #                             a Docker daemon answers
 #   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
@@ -2112,7 +2114,7 @@ judge_keys() {
 # A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
 docker_daemon() {
   local version
-  version=$(docker version --format '{{.Server.Version}}' 2>/dev/null) && [ -n "$version" ]
+  version=$(bounded_call "$1" docker version --format '{{.Server.Version}}' 2>/dev/null) && [ -n "$version" ]
 }
 
 cmd_judge_image() {
@@ -2244,11 +2246,13 @@ cmd_judge_omp() {
   case "$(omp_ancestor "$dir" || true)" in "") ;; *) fail "judge-omp: $dir is under $(omp_ancestor "$dir"), whose plugins Oh My Pi would load" ;; esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in gateway | key-file | provider) ;; *) fail "judge-omp: LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file or provider" ;; esac
   [[ $omp_timeout =~ ^[1-9][0-9]*$ ]] || fail "judge-omp: SKILL_SCENARIOS_TIMEOUT is '$omp_timeout', not a whole number of seconds"
-  if [ -z "$bwrap" ] && docker_daemon; then
+  if [ -z "$bwrap" ] && command -v docker >/dev/null; then
     docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
     [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
       fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
-    run_judge=judge_run_docker
+    if docker_daemon "$docker_timeout"; then run_judge=judge_run_docker; fi
+  fi
+  if [ "${run_judge:-}" = judge_run_docker ]; then
     judge_profiles
   else
     if [ -n "$bwrap" ]; then
