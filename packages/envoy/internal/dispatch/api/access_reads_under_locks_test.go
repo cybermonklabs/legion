@@ -406,7 +406,7 @@ func TestAnUploadIsRefusedWhenItsIssueClosesBetweenItsTwoReads(t *testing.T) {
 }
 
 // A create that names priority 0 from its project's controller session: the binding that grants
-// the session P0 is read on the pool (controllerP0Role in refuseP0WithoutScope), and again under
+// the session P0 is read on the pool (controllerRole in refuseP0WithoutScope), and again under
 // the project's owner lock, which a write of the controller takes too (createIssueFrom), so a
 // binding cleared while the create waited refuses it for the p0 scope its token does not hold.
 func TestACreateIsRefusedWhenItsControllerBindingGoesBetweenItsTwoReads(t *testing.T) {

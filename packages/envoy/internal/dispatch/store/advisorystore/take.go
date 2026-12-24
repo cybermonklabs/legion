@@ -480,9 +480,9 @@ func answeringGrants(statement Statement) Take {
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
-// around its wait (lockwait.go), all in one round trip, and is timed on the server's clock as a
-// batch's take is (Batch.Send); a try, or a statement of the caller's that embeds the take (Embed),
-// goes out alone and is timed by the client.
+// around its wait (lockwait.go), and is timed on the server's clock as a batch's take is
+// (Batch.Send); a try, or a statement of the caller's that embeds the take (Embed), goes out alone
+// and is timed by the client.
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
 	if t.waits() {
 		item, results := t.sendWaiting(ctx, q)

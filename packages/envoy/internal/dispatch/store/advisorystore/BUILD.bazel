@@ -44,9 +44,11 @@ go_test(
         "writeclock_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "README.md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":advisorystore"],
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",
         "//packages/envoy/internal/lint/advisorylocks",

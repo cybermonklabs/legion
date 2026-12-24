@@ -764,10 +764,10 @@ const insertHeadForAttribution = `
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (repo, number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (advisorystore.PullRequestLinkRead), held to tx's end: a writer outside this package that must
-// not write while the pull request's head moves takes it before it reads the row, and a head write
-// waits for it, so either that writer's read and write come before the move or the move comes
-// before its read.
+// (PullRequestLinkRead), held to tx's end: a writer outside this package that must not write
+// while the pull request's head moves takes it before it reads the row, and a head write waits for
+// it, so either that writer's read and write come before the move or the move comes before its
+// read.
 func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)

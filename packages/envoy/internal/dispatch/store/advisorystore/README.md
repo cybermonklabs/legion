@@ -48,7 +48,7 @@ One project and one issue of it meet all three writes, so the cycle can deadlock
 The change that `KnownCycles` names in `RemovedBy` removes the cycle at the board PATCH.
 `Order` and the checks take out that write's edge, `issue-rank` to `owner-lock/issue`.
 
-A call that waits for several owner advisory locks takes them in one round trip, one statement for each owner kind: documents, then issues, then projects (`store.LockOwners`).
+A call that waits for several owner advisory locks takes them in one batch, one statement for each owner kind: documents, then issues, then projects (`store.LockOwners`).
 Postgres sorts and deduplicates each kind's keys by the `hashtext` of each lock key.
 So two writers of this build never take two owners in opposite orders.
 The Inbox's mark, which takes a document and then an issue, never meets a call of this build over both in the other order.
@@ -139,7 +139,7 @@ The test changes the fact while the write waits for its lock, and sees the write
   It reads the visibility again in the statement after the project's owner lock, sent in the same batch (`store.LockOwnerAndRead` in `createIssueFrom`).
   A change of visibility takes that same owner lock.
 
-- A create that names priority 0 reads the project's controller binding on the pool (`controllerP0Role` in `refuseP0WithoutScope`).
+- A create that names priority 0 reads the project's controller binding on the pool (`controllerRole` in `refuseP0WithoutScope`).
   It decides that again after the project's owner lock (`refuseP0WithoutScope` in `createIssueFrom`), which a write of the controller takes too.
 
 - A create or a PATCH reads the project of a parent or a `blocked_by` target of another project before any lock (`foreignDependencyTargets`).
@@ -172,7 +172,9 @@ The test changes the fact while the write waits for its lock, and sees the write
 
 - A write of a project's access, `PUT /api/v2/projects/{key}/access` and the `PUT` and `DELETE` of `/api/v2/projects/{key}/access/persons/{email}`, reads the project's owner on the pool and decides on it whether the caller may change the project's access (`access.ReadOwner` in `projectAccessWriter`, `mayChangeAccess`).
   It reads the owner again in its transaction once it holds the project's owner lock (`access.LockForAccessWrite` in `writeProjectAccess`), and decides again on that read; a change of owner takes the same lock (`access.SetOwner`).
-  That second decision also reads the caller's member kind again on the pool, after the lock is held: a change of a member to restricted takes the owner lock of each project the member sees as a full member (`lockProjectsSeenAsFull` in `access.SetMemberKind`), so it commits before the write holds the lock, or waits for the write.
+  Both decisions read the caller's member kind once, at admission (`callerViewer`, the request's viewer).
+  They stand on that read for `putMember`'s reason: no route makes a member restricted (409 `RESTRICTED_MEMBER_UNAVAILABLE`), so the kind can only widen.
+  That holds only while that route refuses restricted: a route that makes a member restricted needs a second read of the caller's kind under the owner lock, and its race test.
 
 The approve-only ask-answer gate reads its fact twice and has no race test, because no write can change that fact between the two reads.
 It reads the ask's kind on the pool (`askKind` in `gateApproveOnlyAskAnswer`), and checks it again under the ask's owner lock (`approveOnlyAnswerRefusal`).
