@@ -9,7 +9,7 @@ import { targetedListeners } from "./harness-listeners";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { webDistOf } from "./harness-processes";
 import { type Harness, startHarness } from "./harness-start";
-import { Supervisor, startCheck, startRefusal, watchOutput } from "./local-instance-support";
+import { Supervisor, startRefusal, watchOutput } from "./local-instance-support";
 import { withDatabase } from "./pg-url";
 import { dropDatabase, openPsql, type PsqlConnection, sqlAt } from "./psql";
 
@@ -120,19 +120,37 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
       try {
         if (requireSessionCookie) cookieGate = await startCookieGate();
         await mkdir(info.outputDir, { recursive: true });
-        let pushPort: string | undefined;
-        const watched = watchOutput(
-          supervisor.startPiped("the fake push service", ["bun", fake], here, process.env),
-          info.outputPath("push-service.log"),
-          (line) => {
-            pushPort ??= /^fake push listening on 127\.0\.0\.1:(\d+)$/.exec(line)?.[1];
-          }
+        const ready = Promise.withResolvers<string>();
+        const child = supervisor.startPiped(
+          "the fake push service",
+          ["bun", fake],
+          here,
+          process.env
         );
-        const check = startCheck(watched, supervisor, 30_000, (reason) =>
-          startRefusal(watched, `the fake push service ${reason}`)
+        const watched = watchOutput(child, info.outputPath("push-service.log"), (line) => {
+          const port = /^fake push listening on 127\.0\.0\.1:(\d+)$/.exec(line)?.[1];
+          if (port !== undefined) ready.resolve(port);
+        });
+        const deadline = setTimeout(
+          () =>
+            ready.reject(startRefusal(watched, "the fake push service reported no port in 30 s")),
+          30_000
         );
-        while (pushPort === undefined)
-          await check("before it reported its port", "report its port");
+        let pushPort: string;
+        try {
+          pushPort = await Promise.race([
+            ready.promise,
+            child.exited.then(async (code) => {
+              await watched.drained;
+              throw startRefusal(
+                watched,
+                `the fake push service exited ${code} before reporting its port`
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(deadline);
+        }
         const push = `http://127.0.0.1:${pushPort}`;
         const vapid = createECDH("prime256v1");
         const publicKey = vapid.generateKeys();

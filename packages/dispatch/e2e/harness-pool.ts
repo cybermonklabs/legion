@@ -85,7 +85,7 @@ async function terminate(signal: TerminatingSignal): Promise<void> {
       sleep(terminateGraceMs).then(() => []),
     ]);
     const failure = results.find((result) => result.status === "rejected");
-    if (failure !== undefined) {
+    if (failure?.status === "rejected") {
       const reason: unknown = failure.reason;
       try {
         writeSync(
