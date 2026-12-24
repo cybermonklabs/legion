@@ -29,6 +29,25 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 	return conn, js
 }
 
+func rowJetStream(t *testing.T, conn *nats.Conn) nats.JetStreamContext {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the row's JetStream on %s: %v", conn.ConnectedUrlRedacted(), err)
+	}
+	return js
+}
+
+// A counted create must wait for its first answer rather than count a retry after a slow answer.
+type createsThrough struct {
+	nats.JetStreamContext
+	row nats.JetStreamContext
+}
+
+func (c createsThrough) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return c.row.AddStream(cfg, opts...)
+}
+
 type deadlineHandleJetStream struct {
 	nats.JetStreamContext
 	deadline nats.JetStreamContext
@@ -112,9 +131,9 @@ func TestASecondStartOpensABucketAMemberHasNotAppliedYet(t *testing.T) {
 			if _, err := EnsureKeyValue(t.Context(), first, firstJS, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 				t.Fatalf("the first start could not create the bucket: %v", err)
 			}
-			behind := &behindMember{JetStreamContext: secondJS}
+			behind := &behindMember{JetStreamContext: createsThrough{JetStreamContext: secondJS, row: rowJetStream(t, second)}}
 			behind.misses.Store(row.misses)
-			kv, err := EnsureKeyValue(t.Context(), second, behind, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3, History: row.history})
+			kv, err := ensureKeyValue(t.Context(), slog.Default(), testwait.UntilGiveUp(t), second, behind, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3, History: row.history})
 			if err != nil {
 				t.Fatalf("the second start could not open the bucket its member had not applied yet: %v", err)
 			}
@@ -225,13 +244,13 @@ func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	config := &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3}
-	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
+	if _, err := ensureKeyValue(t.Context(), slog.Default(), testwait.UntilGiveUp(t), conn, js, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	const unlimited = 1 << 30
 	watcher := newRaiseWatcher(js, 3, unlimited, nil)
-	ctx := countedReads(testwait.Context(t))
-	if _, err := EnsureKeyValue(ctx, conn, watcher, config); err != nil {
+	ctx := readsUntilTheGiveUp(t, countedReads(testwait.Context(t)))
+	if _, err := ensureKeyValue(ctx, slog.Default(), testwait.UntilGiveUp(t), conn, watcher, config); err != nil {
 		t.Fatalf("ensure the bucket a start raises nothing on: %v", err)
 	}
 	if reads := unlimited - watcher.behind.Load(); reads != 1 {
