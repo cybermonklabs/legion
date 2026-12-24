@@ -4,8 +4,8 @@
 -- the issue's two stored rows, through six levels of array sweeps under a join of the CI rows: on
 -- production, as a legion_reader login, one issue's public read took 109 to 361 ms, and 116 to
 -- 144 ms for an issue with no row, so most of it was ClickHouse's analysis and planning of the cut.
--- On a local 26.8 store of 6,000 issues, the public read of one issue took 104 to 274 ms over two
--- runs, about 35 to 58 ms of it analysis and 48 to 74 ms planning, whether or not the issue had a row.
+-- On a local 26.8 store of 6,000 issues, the public read of one issue took 97 to 274 ms over three
+-- runs, about 33 to 58 ms of it analysis and 47 to 74 ms planning, whether or not the issue had a row.
 --
 -- events.visit_segment_rows holds each issue's cut: for each visit with a start and each segment,
 -- the visit's columns and the segment's spans, as the cut of 20261223060000_stored_ci_segments
@@ -15,17 +15,18 @@
 -- made from, or that have no stored cut, at most 1,000 a refresh, oldest first. It reads the two
 -- tables' keys and computed_at alone to find them, and each stale issue's two rows by key. So a cut
 -- is as far behind the issue's newest change as the later of its two rows, and up to 10 seconds and
--- a refresh more. On the local store, on 2 threads, a refresh of 1,000 issues took 0.36 to 0.53 s
--- and 58 to 88 MiB, one that found none 71 ms (92 ms of CPU, most of it analysis) and 4 MiB, and
--- one of all 6,000 issues 2.1 s and 208 MiB.
+-- a refresh more. On the local store, on 2 threads, a refresh of 1,000 issues took 0.26 to 0.53 s
+-- and 32 to 88 MiB, one that found none 63 to 164 ms (84 to 109 ms of CPU, most of it analysis) and
+-- 4 to 5 MiB, and one of all 6,000 issues 2.1 s and 208 MiB.
 --
--- An open visit is cut to the last instant a DateTime64(3) holds (2299-12-31 23:59:59.999), and the
--- read cuts its spans at now, so its segments run to now at the read, as before, for any now: the
--- claims that start after now and the ends after now change no piece before now, and a claim open to
--- 2200-01-01 ends there as before. Its visit_seconds runs to now as before. private_repo_count is
--- read at the read, as before: the private repositories now among the stored repositories, and those
--- of the issue's credited pull requests now (events.pull_request_credits), so no ordering of the
--- three refreshes shows a private repository's CI or queue time.
+-- An open visit is cut to its cut_end, 1 ms past the latest of its start and of each start and end of
+-- the claims it holds, so its last span ends there and every claim has ended before it. The
+-- read cuts the spans at now and runs the span that ends at cut_end to now, so its segments run to now
+-- at the read, as before, for any now: the claims that start after now and the ends after now change
+-- no piece before now, and after cut_end no claim is open. Its visit_seconds runs to now as before.
+-- private_repo_count is read at the read, as before: the private repositories now among the stored
+-- repositories, and those of the issue's credited pull requests now (events.pull_request_credits),
+-- so no ordering of the three refreshes shows a private repository's CI or queue time.
 --
 -- events.stored_visit_segments keeps its name, columns, types and order, so events.stage_visit_segments
 -- and events.stage_visit_segments_public, which read it, keep their text and grants. Until the
@@ -40,7 +41,7 @@ CREATE TABLE IF NOT EXISTS events.visit_segment_rows (
     issue_key String,
     segments Array(Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')),
         ended_at Nullable(DateTime64(3, 'UTC')), open UInt8, sessions Array(String), segment String,
-        spans Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC'))))),
+        spans Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC'))), cut_end DateTime64(3, 'UTC'))),
     repos Array(String),
     computed_at DateTime64(3, 'UTC'),
     ci_computed_at DateTime64(3, 'UTC'),
@@ -53,12 +54,11 @@ SETTINGS index_granularity = 256, fsync_after_insert = 1, fsync_part_directory =
 -- where it has none), is not the one its newest stored cut was made from, or it has no stored cut.
 -- Each stale issue gets a row, with no segment where its timeline row holds no visit with a start,
 -- so no issue stays stale for ever. A visit's pieces, runs and spans are the cut of
--- 20261223060000_stored_ci_segments, the end of an open visit open_end.
+-- 20261223060000_stored_ci_segments, to the visit's end, or an open visit's cut_end.
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.visit_segment_rows_refresh
 REFRESH EVERY 10 SECOND APPEND TO events.visit_segment_rows
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH ['ci', 'merge_queue', 'spec_lock', 'other'] AS kinds,
-    toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC') AS open_end,
     (SELECT groupArray((p, k)) FROM (
         SELECT t.project AS p, t.issue_key AS k
         FROM (SELECT project, issue_key, max(computed_at) AS computed_at FROM events.issue_timeline_rows GROUP BY project, issue_key) AS t
@@ -75,7 +75,7 @@ WITH ['ci', 'merge_queue', 'spec_lock', 'other'] AS kinds,
     ) AS batch
 SELECT project, issue_key,
     groupArrayIf((stage, visit, vid, started_at, ended_at, open, sessions, kinds[k],
-        arrayMap(r -> (r.1, r.2), arrayFilter(r -> r.3 = k, runs))), started_at IS NOT NULL) AS segments,
+        arrayMap(r -> (r.1, r.2), arrayFilter(r -> r.3 = k, runs)), t1), started_at IS NOT NULL) AS segments,
     any(repos) AS repos, any(computed_at) AS computed_at, any(ci_computed_at) AS ci_computed_at, now64(3, 'UTC') AS stored_at
 FROM (
     -- Neighbouring pieces of one rank are one run: (from, to, rank). The pieces are contiguous, so a
@@ -110,7 +110,9 @@ FROM (
                             SELECT project, issue_key, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at,
                                 v.ended_at AS ended_at, v.open AS open, v.sessions AS sessions, computed_at, ci_computed_at, repos,
                                 assumeNotNull(v.started_at) AS t0,
-                                greatest(t0, ifNull(v.ended_at, open_end)) AS t1,
+                                if(v.ended_at IS NULL,
+                                    greatest(t0, arrayMax(arrayMap(x -> greatest(x.1, x.2), arrayFilter(x -> x.2 > t0, claims)))) + INTERVAL 1 MILLISECOND,
+                                    greatest(t0, assumeNotNull(v.ended_at))) AS t1,
                                 arrayConcat(arrayMap(c -> (c.from_at, c.to_at, toUInt8(1)), ci_claims), segment_claims) AS claims
                             FROM (
                                 SELECT t.project AS project, t.issue_key AS issue_key,
@@ -139,8 +141,8 @@ GROUP BY project, issue_key
 SETTINGS join_use_nulls = 0, max_threads = 2, query_plan_join_swap_table = 0, max_memory_usage = 1000000000;
 
 -- Each stage visit's segments from the issue's stored cut, read by key: an open visit's spans cut at
--- now, and its seconds and visit_seconds with them, and private_repo_count read at the read.
--- computed_at is the timeline row's the cut was made from.
+-- now and the one that ends at its cut_end run to now, its seconds and visit_seconds with them, and
+-- private_repo_count read at the read. computed_at is the timeline row's the cut was made from.
 CREATE OR REPLACE VIEW events.stored_visit_segments
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH now64(3, 'UTC') AS as_of,
@@ -151,7 +153,7 @@ SELECT project, issue_key, s.stage AS stage, s.visit AS visit, s.vid AS vid, s.s
     s.open AS open, s.sessions AS sessions, computed_at, s.segment AS segment,
     arraySum(arrayMap(r -> dateDiff('millisecond', r.1, r.2), spans)) / 1000 AS seconds,
     dateDiff('millisecond', assumeNotNull(s.started_at), greatest(assumeNotNull(s.started_at), ifNull(s.ended_at, as_of))) / 1000 AS visit_seconds,
-    CAST(if(s.ended_at IS NULL, arrayFilter(r -> r.2 > r.1, arrayMap(r -> (r.1, least(r.2, as_of)), s.spans)), s.spans),
+    CAST(if(s.ended_at IS NULL, arrayFilter(r -> r.2 > r.1, arrayMap(r -> (r.1, if(r.2 >= s.cut_end, as_of, least(r.2, as_of))), s.spans)), s.spans),
         'Array(Tuple(DateTime64(3, \'UTC\'), DateTime64(3, \'UTC\')))') AS spans,
     toUInt64(length(arrayDistinct(arrayConcat(
         arrayMap(x -> x.3, arrayFilter(x -> x.1 = project AND x.2 = issue_key, private_credits)),

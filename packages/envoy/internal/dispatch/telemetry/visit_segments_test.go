@@ -255,6 +255,9 @@ FROM numbers(8000)`
 // the control is the stored cut before the segment refresh runs again, still with no ci time; once
 // it runs, ci holds the job's 900 s. In each read the visit's segments sum to its visit_seconds, and
 // the last span ends where visit_seconds does, at the read, not at the end the cut gives an open visit.
+// Read with the view's clock at 2400-01-01, past any fixed end a cut could give an open visit, the
+// visit still runs to the read, as it did when each read cut it: a cut that ended an open visit at
+// 2200-01-01 or 2299-12-31 gave it fewer segment seconds than visit_seconds after that instant.
 func TestStageVisitSegmentsRunAnOpenVisitToTheReadAndCutANewCIRowAgain(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
@@ -291,6 +294,13 @@ VALUES ('acme/open','8888888888888888888888888888888888888888',8801,8801,1,4,'co
 	refreshSegments(t, store)
 	if got, want := timelineRows(t, store, query), "900\t1\t1\t1"; got != want {
 		t.Errorf("TL-88's open visit cut again after its CI row changed: got %q, want %q", got, want)
+	}
+	restore := changedView(t, store, "stored_visit_segments", "now64(3, 'UTC') AS as_of", "toDateTime64('2400-01-01 00:00:00', 3, 'UTC') AS as_of")
+	defer restore()
+	const later = "SELECT sumIf(seconds, segment = 'ci'), round(sum(seconds), 3) = round(any(visit_seconds), 3), " +
+		"toString(max(arrayMax(arrayMap(s -> s.2, spans)))) FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-88') WHERE notEmpty(spans)"
+	if got, want := timelineRows(t, store, later), "900\t1\t2400-01-01 00:00:00.000"; got != want {
+		t.Errorf("TL-88's open visit read at 2400-01-01: got %q, want %q", got, want)
 	}
 }
 
