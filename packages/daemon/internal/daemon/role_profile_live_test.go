@@ -1779,14 +1779,12 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 		rolePart := w.sent(l.composed(paths))
 		blocks := first.req.systemBlocks()
 		if w.role == claim.RoleController {
-			for _, part := range []string{"common.md", "pod.md"} {
-				body, err := os.ReadFile(l.expected.Part(part))
-				if err != nil || len(body) == 0 {
-					r.t.Fatalf("read the issue prompt part %s: %v (%d bytes)", part, err, len(body))
-				}
-				if strings.Contains(first.req.systemText(), strings.TrimSpace(string(body))) {
-					c.failFor(w, "%s's first request contains the issue prompt part %s", w.token, part)
-				}
+			body, err := os.ReadFile(l.expected.Part("pod.md"))
+			if err != nil || len(body) == 0 {
+				r.t.Fatalf("read the issue prompt part pod.md: %v (%d bytes)", err, len(body))
+			}
+			if strings.Contains(first.req.systemText(), strings.TrimSpace(string(body))) {
+				c.failFor(w, "%s's first request contains the issue prompt part pod.md", w.token)
 			}
 		}
 		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w))

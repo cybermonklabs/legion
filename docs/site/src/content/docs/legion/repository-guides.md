@@ -144,7 +144,7 @@ mode: replace
 
 - `mode: overlay`, which a file with no front matter or no `mode` also gets, puts the file after
   Legion's role text, as above.
-- `mode: replace` puts the repository file in place of the role's own text. Issue roles keep the pod and common parts, and architects also keep the operations part with the root goal-check instructions. The controller keeps only its headless or terminal launch part. The file follows the parts Legion keeps. The daemon still sends each step's task instructions.
+- `mode: replace` puts the repository file in place of the role's own text. Issue roles keep the pod and common parts, and architects also keep the operations part with the root goal-check instructions. The controller keeps the common part and its headless or terminal launch part. The file follows the parts Legion keeps. The daemon still sends each step's task instructions.
 - Any other `mode`, or front matter that no line of `---` closes, counts as a read that fails: the
   launch uses the copy the daemon last read, or fails when there is none. The model never sees the
   front matter.

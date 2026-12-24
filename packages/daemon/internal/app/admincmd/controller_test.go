@@ -634,8 +634,8 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 		mode  string
 		parts []string
 	}{
-		{"overlay", []string{"controller.md", "controller-interactive.md"}},
-		{"replace", []string{"controller-interactive.md"}},
+		{"overlay", []string{"controller.md", "common.md", "controller-interactive.md"}},
+		{"replace", []string{"common.md", "controller-interactive.md"}},
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
 			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"

@@ -225,11 +225,11 @@ func (c *Composer) ControllerReplacedPromptPaths(headless bool) ([]string, error
 }
 
 func controllerParts(headless bool) []string {
-	return []string{controllerPart, controllerLaunchPart(headless)}
+	return []string{controllerPart, commonPart, controllerLaunchPart(headless)}
 }
 
 func controllerReplacedParts(headless bool) []string {
-	return []string{controllerLaunchPart(headless)}
+	return []string{commonPart, controllerLaunchPart(headless)}
 }
 
 func controllerLaunchPart(headless bool) string {

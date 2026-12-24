@@ -18,6 +18,8 @@
 
 - **Recorded decisions.** Record questions, departures from the task, spec or plan, and decisions in the affected task's Dispatch thread. Use the issue if no thread fits. Mention the responsible role with `dispatch comment --mention-role <role>`, using the part of its role topic after `notifications.role.`. Or send only the comment link to that topic. Act on architect decisions once recorded, without waiting for a plan revision. Only the root architect posts in the person's issue-tree status thread.
 - **Overlapping work.** Send overlapping paths and evidence to the architect of the other issue tree.
+- **Repeat checks.** Give the reader the diff since the same scope was last checked, the last verdict and any open findings, including when its session changed. Check unresolved findings, anything the diff can affect and anything not checked before. Include unchanged callers the diff can affect. Report blocking defects noticed elsewhere without searching for them. Repeat the full check only if a shared assumption changed. Explain why it affects the whole.
+  - After three rounds, report open findings to whoever uses the work next. The tester and reviewer follow “Three rounds, then a step back” after three returns. If no review step follows implementation, give each fix to a new reader until it passes.
 
 #### Three rounds, then a step back
 
@@ -33,6 +35,7 @@
 - **Verification checks.** For a pull request, use the Verification checks that name its branch in `branches`. If none name it, use the checks without `branches`.
 - **Base merge.** A conflict stops pull-request CI. Merge the base into the working branch only for a conflict or an up-to-date rule. Do not restart a phase just because the base merged. Remove a queue entry only to close the pull request or just before a push the queue blocks.
 - **One push per round.** Push nothing just to restart CI. Use the remerge diff to see what you changed in a base merge. Skip local pre-push checks when your edits are all ordinary comments or prose. Directives, executable examples, generated files, code, config, test data and prose a build or test reads do not qualify. Otherwise pass affected checks locally, except checks the pod cannot run or that fail only there. List those exceptions in the pull request body.
+- **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching, polling or sleeping. Its caller waits for CI on Envoy.
 
 ### Working with Legion
 

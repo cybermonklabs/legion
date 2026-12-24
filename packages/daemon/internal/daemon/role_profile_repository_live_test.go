@@ -361,7 +361,7 @@ func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 
 func roleProfileSharedParts(role claim.Role) []string {
 	if role == claim.RoleController {
-		return []string{"controller-headless.md"}
+		return []string{"common.md", "controller-headless.md"}
 	}
 	if role == claim.RoleArchitect {
 		return []string{"architect-operations.md", "pod.md", "common.md"}
