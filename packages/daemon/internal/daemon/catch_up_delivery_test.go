@@ -445,17 +445,21 @@ func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key 
 	notice := unmarked(payload).(record.Notice)
 	l.publishes = append(l.publishes, notice)
 	l.keys = append(l.keys, key)
+	var answer error
+	if len(l.answers) > 0 {
+		answer = l.answers[0]
+		l.answers = l.answers[1:]
+	}
+	var notDelivered notify.ErrNotDelivered
+	if errors.As(answer, &notDelivered) && notDelivered.Reason == notify.ReasonReceiptTimeout {
+		return "", answer
+	}
 	if _, repeat := l.stored[key]; !repeat {
 		if l.stored == nil {
 			l.stored = map[string]record.Notice{}
 		}
 		l.stored[key] = notice
 	}
-	if len(l.answers) == 0 {
-		return "", nil
-	}
-	answer := l.answers[0]
-	l.answers = l.answers[1:]
 	return "", answer
 }
 
@@ -630,17 +634,22 @@ func TestACatchUpComposedAgainSettlesTheKeptApprovalByTheTextDelivered(t *testin
 			if tc.later != 0 {
 				asked = tc.later
 			}
-			mustName(t, "the delivered attempt, composed after the digest", sent[len(sent)-1].CatchUp.Decided, fillWindowSentence, fillWindowAsks(asked))
+			keys := listener.sentKeys()
 			refusals := 0
 			for _, answer := range tc.answers {
 				if errors.Is(answer, notify.ErrPublishRefused) {
 					refusals++
 				}
 			}
-			keys := listener.sentKeys()
-			if want := record.AfterRefusals(queued.PublishKey(leased), refusals); keys[len(keys)-1] != want {
-				t.Fatalf("the delivered attempt went out under %s, want %s", keys[len(keys)-1], want)
+			delivered := record.AfterRefusals(queued.PublishKey(leased), refusals)
+			if keys[len(keys)-1] != delivered {
+				t.Fatalf("the delivered attempt went out under %s, want %s", keys[len(keys)-1], delivered)
 			}
+			stored, held := listener.read(delivered)
+			if !held {
+				t.Fatalf("the listener holds no forward under %s, the key of the delivered attempt", delivered)
+			}
+			mustName(t, "the forward the listener holds under the delivered key", stored.CatchUp.Decided, fillWindowSentence, fillWindowAsks(asked))
 			if row, standing := readKeptApproval(t, w.pool, "LEGION-1"); standing {
 				t.Fatalf("the delivered text named %q, and the kept approval still stands as %+v: a later catch-up asks for it again",
 					fillWindowSentence, row)
