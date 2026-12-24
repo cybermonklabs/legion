@@ -15,6 +15,7 @@ import {
   createQueryClient,
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
+import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type { Version } from "../../api/types";
 import { NameVersionDialog } from "../doc/NameVersionDialog";
@@ -45,7 +46,7 @@ function toolbarView(toolbar: DocumentToolbar) {
 }
 
 function renderToolbar(copied: boolean) {
-  return render(
+  return renderWithQueries(
     toolbarView({
       artifactId: "artifact-1",
       connection: "connected",
@@ -107,7 +108,7 @@ test("Name keeps the focus once its dialog closes while the version is named", a
       </>
     );
   }
-  const view = render(<NamingToolbar />);
+  const view = renderWithQueries(<NamingToolbar />);
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
     const opener = screen.getByRole("button", { name: "Name version" });
