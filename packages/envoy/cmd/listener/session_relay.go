@@ -731,6 +731,7 @@ type relayFrame struct {
 	identity       *relayIdentity
 	again          bool
 	afterNak       bool
+	folded         bool
 	unsent         bool
 }
 
@@ -1830,8 +1831,8 @@ func (m *sessionRelays) rememberProbe(run *relayRun, sent uint64) bool {
 		return false
 	}
 	var dropped map[string]*relayFrame
-	for token, held := range run.outstanding {
-		if held != frame {
+	for _, token := range framesInSendOrder(run.outstanding) {
+		if held := run.outstanding[token]; held != frame {
 			delete(run.outstanding, token)
 			m.forgetFrameLocked(token, held)
 			if dropped == nil {
@@ -2617,8 +2618,8 @@ func (m *sessionRelays) receiptDeadline(run *relayRun) (time.Time, uint64, bool)
 func (m *sessionRelays) forget(run *relayRun, cause relayForgetCause) map[string]*relayFrame {
 	m.framesMu.Lock()
 	dropped := run.outstanding
-	for token, held := range dropped {
-		m.forgetFrameLocked(token, held)
+	for _, token := range framesInSendOrder(dropped) {
+		m.forgetFrameLocked(token, dropped[token])
 	}
 	run.outstanding = nil
 	run.unanswered = nil
@@ -2633,6 +2634,12 @@ func (m *sessionRelays) forget(run *relayRun, cause relayForgetCause) map[string
 		m.log.forget(record.sessionID, record.id, run.id, cause, dropped)
 	}
 	return dropped
+}
+
+func framesInSendOrder(frames map[string]*relayFrame) []string {
+	return slices.SortedFunc(maps.Keys(frames), func(a, b string) int {
+		return cmp.Or(cmp.Compare(frames[a].sentMark, frames[b].sentMark), cmp.Compare(a, b))
+	})
 }
 
 // release forgets run and returns the message of every frame it dropped to the server, so the
@@ -2753,6 +2760,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
+	if receipt.dropped {
+		m.droppedNoticeAnsweredLocked(receipt.identity, token, reply)
+		m.framesMu.Unlock()
+		return
+	}
 	if isClass || isSummary {
 		if !live {
 			m.framesMu.Unlock()
@@ -2823,13 +2835,16 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
-		owesReceipt = !withheld && frame.receipt.ID != "" && m.roleReceiptDueLocked(frame.relay, frame.identity, notice)
+		owesReceipt = frame.receipt.ID != "" && m.roleReceiptDueLocked(frame, notice, withheld)
 		if owesReceipt && !frame.probed {
 			m.lines.Add()
 		}
 	}
 	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
 		m.dropTokensLocked(awaited, frame)
+		if !notice {
+			m.noticeDroppedLocked(frame)
+		}
 		delete(frame.run.outstanding, awaited)
 	}
 	frame.run.answered.Store(true)
