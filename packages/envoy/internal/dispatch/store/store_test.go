@@ -349,8 +349,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"server_process_rank_lock_order",
 		"events",
 		"event_horizon",
-		"dispatch_write_population_attempts",
-		"dispatch_write_population_receipts",
 		"user_issue_state",
 		"user_agent_state",
 		"document_blocks",
@@ -404,7 +402,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_outbox_fresh",
 		"events_outbox_retry",
 		"events_outbox_owner",
-		"dispatch_write_population_v2_pending",
 		"issues_search",
 		"comments_search",
 		"asks_search",
@@ -476,12 +473,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		from pg_indexes
 		where schemaname = current_schema()
 	`, expectedIndexes)
-	assertDatabaseObjects(t, ctx, store.Pool, `
-		select column_name
-		from information_schema.columns
-		where table_schema = current_schema() and table_name = 'dispatch_write_population_receipts'
-		  and is_nullable = 'YES'
-	`, []string{"source_anchor", "send_after"})
 	// Migration 20261101182440 drops asks_open_artifact, the partial index 0009 built for the one
 	// read that lists a document's open asks: that read uses asks_artifact_id, which
 	// api.TestTheAuditedReadsSearchTheirIndex holds it to. Migration 20261111002445 drops
