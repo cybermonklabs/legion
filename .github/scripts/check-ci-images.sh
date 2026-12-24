@@ -88,14 +88,14 @@
 #      a step's `docker://` image with no login, and a step's own command pulls every other
 #      image, so every other reference may name the package either way,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
-#      a tag is a name the registry can move, so only a digest names the bytes a job ran. Outside
+#      a tag is a name the registry can move, so only a digest names the bytes a job ran.
 #   7. a FROM of a Dockerfile in CI's reach whose row copies library/golang at a version other
 #      than ARG GO_VERSION of packages/daemon/docker/worker.Dockerfile. Rule 3 asks for one row at
 #      that version and admits a row beside it, so without this rule a FROM could name the
 #      other row: that stage would build with the other Go, and the worker's toolchain stage
 #      downloads the ARG's. A bump's second commit moves the ARG and every FROM together, so it
 #      passes, and it keeps the row the ARG left, so a FROM left behind on that row still fails
-#      here. A reference outside a Dockerfile builds no stage, so this rule passes it on any
+#      here.
 #      .github/scripts/check-bun-version.sh holds a Bun FROM to .bun-version this way.
 #   8. a `built` row naming a Dockerfile that .github/scripts/ci_images.py's BUILT_IMAGES does
 #      not register. .github/workflows/ci-image-build.yaml builds those files and no other, so
@@ -194,13 +194,6 @@
 #      tree's recipe like any other. The base is the commit LEGION_BASE_SHA names, which
 #      //.github/scripts:check_ci_images_package reads through @ci_images_base and names in
 #      CI_IMAGES_BASE_STATE; a run with none admits no row at a base digest.
-#  13. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
-#      the digest of the row built from .github/tar-build/tar-build.Dockerfile. Production's
-#      worker image copies its /usr/bin/tar from that stage, and that row alone is built and
-#      attested on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
-#      change that added a row could point the stage at it. While that row exists, a worker
-#      Dockerfile with no stage named `tar` is refused too, so renaming the stage does not take
-#      the copy past this rule.
 #
 # CI'S REACH is every tracked .github/workflows/*.yaml, every tracked .github/actions/*/action.yml,
 # and each other file a CI job runs that names an image. The first two kinds come from those two

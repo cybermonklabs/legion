@@ -94,9 +94,9 @@ func TestExtractAtReportsByteOffsets(t *testing.T) {
 	body := "# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and https://example.com/docs."
 	got := ExtractAt(body, NewOrigins("https://dispatch.example"))
 	want := []Located{
-		{Ref: Ref{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}, Offset: len("# Café\n\nSee (")},
-		{Ref: Ref{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](")},
-		{Ref: Ref{Kind: "url", ID: "https://example.com/docs"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and ")},
+		{Ref: Ref{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}, Offset: len("# Café\n\nSee ("), Address: true},
+		{Ref: Ref{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask]("), Address: true},
+		{Ref: Ref{Kind: "url", ID: "https://example.com/docs"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and "), Address: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExtractAt() = %#v; want %#v", got, want)
@@ -131,7 +131,8 @@ func TestReferenceAtCutsAReferenceAsExtractCutsIt(t *testing.T) {
 
 // At each reference that ExtractAt finds in a body of the shared text table, ReferenceAt is the
 // reference Extract read: a URL's own words, and for any other a text that ExtractAt reads as that
-// one reference alone.
+// one reference alone, at its first byte, outside code and written as an address, which is every
+// reference a span carries (Located.Address).
 func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dispatch-text-references.json")
 	if err != nil {
@@ -159,7 +160,7 @@ func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 				}
 				continue
 			}
-			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref}) {
+			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref, Address: true}) {
 				t.Errorf("ReferenceAt(%q, %d) = %q, which reads as %#v, want %#v", row.Body, located.Offset, reference, again, located.Ref)
 			}
 		}
@@ -237,6 +238,7 @@ func TestExtractAtClassifiesPersonPickerLinks(t *testing.T) {
 				Ref:           Ref{Kind: "person", ID: login},
 				Offset:        strings.Index(test.body, destination),
 				InCode:        test.inCode,
+				Address:       true,
 				PersonMention: test.personMention,
 			}}
 			if got := ExtractAt(test.body, Origins{}); !reflect.DeepEqual(got, want) {
@@ -269,7 +271,7 @@ func TestExtractAtKeepsAnApostropheInAPickerLogin(t *testing.T) {
 			continue
 		}
 		want := []Located{{
-			Ref: Ref{Kind: "person", ID: login}, Offset: strings.Index(test.body, destination), PersonMention: true,
+			Ref: Ref{Kind: "person", ID: login}, Offset: strings.Index(test.body, destination), Address: true, PersonMention: true,
 		}}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("ExtractAt(%q) = %+v, want %+v", test.body, got, want)
@@ -282,9 +284,9 @@ func TestExtractAtDoesNotChangeAgentAndRoleReferences(t *testing.T) {
 	const role = "dispatch://role/reviewer"
 	body := "[@Agent](" + session + ") `" + role + "` [@Reviewer](" + role + ")"
 	want := []Located{
-		{Ref: Ref{Kind: "session", ID: "agent_1"}, Offset: strings.Index(body, session)},
-		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.Index(body, role), InCode: true},
-		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.LastIndex(body, role)},
+		{Ref: Ref{Kind: "session", ID: "agent_1"}, Offset: strings.Index(body, session), Address: true},
+		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.Index(body, role), InCode: true, Address: true},
+		{Ref: Ref{Kind: "role", ID: "reviewer"}, Offset: strings.LastIndex(body, role), Address: true},
 	}
 	if got := ExtractAt(body, Origins{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("ExtractAt(%q) = %+v, want %+v", body, got, want)

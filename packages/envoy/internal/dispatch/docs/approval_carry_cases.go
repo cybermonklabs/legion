@@ -167,6 +167,15 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 	return pmdoc.WithoutCarryCheckMarks(version, approvedCheckMarks(approved))
 }
 
+// CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
+func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
+	gained := pmdoc.CheckMarksOf(proposed) &^ pmdoc.CheckMarksOf(approved)
+	if gained == 0 {
+		return approved.Equal(proposed)
+	}
+	return approved.Equal(pmdoc.WithoutGainedCheckMarks(proposed, gained))
+}
+
 func approvedCheckMarks(tree *pmdoc.Node) map[string]pmdoc.CheckMarks {
 	var blocks map[string]pmdoc.CheckMarks
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {

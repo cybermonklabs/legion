@@ -257,7 +257,7 @@ func neutralTypedAttrs(node *Node, typ BlockTypeSchema, marks CheckMarks) (strin
 	case TypeWaitsOnPerson(node.Type):
 		node, _ = withoutServerAttributes(node)
 	case node.Type == "check" && marks != 0:
-		node = withoutGainedMarks(node, marks)
+		node = WithoutGainedCheckMarks(node, marks)
 	}
 	out, _, err := renderTypedAttributes(node, typ)
 	return out, err

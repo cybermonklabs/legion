@@ -76,8 +76,8 @@ func withoutServerAttributes(node *Node) (*Node, bool) {
 	return &copied, true
 }
 
-// withoutGainedMarks is check node, a copy, without the marks gained names.
-func withoutGainedMarks(node *Node, gained CheckMarks) *Node {
+// WithoutGainedCheckMarks is check node, a copy, without the marks gained names.
+func WithoutGainedCheckMarks(node *Node, gained CheckMarks) *Node {
 	copied := *node
 	copied.Attrs.Block = maps.Clone(node.Attrs.Block)
 	withoutCheckMarks(CheckOf(&copied), gained)
@@ -113,7 +113,7 @@ func WithoutCarryCheckMarks(tree *Node, approved map[string]CheckMarks) (*Node, 
 		if gained == 0 {
 			return node, false
 		}
-		return withoutGainedMarks(node, gained), true
+		return WithoutGainedCheckMarks(node, gained), true
 	})
 }
 
