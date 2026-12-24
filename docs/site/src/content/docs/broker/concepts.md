@@ -2703,19 +2703,23 @@ the port's origin, `https://HOST` or `https://HOST:PORT`, where `HOST` is a DNS 
 released behind the airlock, `agent-secrets` then puts that origin, with the grant's proxy
 password, in `HTTPS_PROXY`, `https_proxy` and git's proxy pairs in place of the release's proxy
 URL. It leaves `HTTP_PROXY` as the command has it, since the port refuses plain HTTP. Any other
-value (another scheme, a user, a path, a query, an IP address, port 0) refuses the release with
-exit 2, and the run never falls back to the release's URL; a release of values alone runs as
-before. The port's certificate is signed by the airlock's authority, a root the release carries,
-so the trust bundle verifies it. Go's `net/http` reads the bundle through `SSL_CERT_FILE`, but git
-and curl verify a proxy by a setting of its own. So the run also sets `GIT_PROXY_SSL_CAINFO` to the
-bundle, and `CURL_HOME` to the grant's directory, whose `.curlrc` names the bundle as
-`proxy-cacert`, then reads the curlrc that curl would have read (curl's own lookup, in which a set
-`CURL_HOME` hides `HOME`'s `.config/curlrc`), then names the bundle again. curl stops reading a
-curlrc at a line it refuses, such as an option it does not know, and that stops the including file
-too, so the first line holds the proxy's trust then; the last line wins over a `proxy-cacert` of
-the command's own. A release that would fill either variable is refused, as one that would fill a
-bundle variable is. Where the command's own trust settings already hold every root, the run writes
-no bundle and sets neither variable. `curl -q` reads no `.curlrc`, so it does not trust the port.
+value (another scheme, a user, a path, a query, an IP address, port 0) refuses the release before
+the command starts, with exit 2 (`agent-secrets result-grant` exits 1), and the run never falls
+back to the release's URL; a release of values alone runs as before. The port's certificate is
+signed by the airlock's authority, a root the release carries, so the trust bundle verifies it.
+Go's `net/http` reads the bundle through `SSL_CERT_FILE`, but git and curl verify a proxy by a
+setting of its own. So the run also sets `GIT_PROXY_SSL_CAINFO` to the bundle, and `CURL_HOME` to
+the grant's directory, whose `.curlrc` names the bundle as `proxy-cacert`, then reads the curlrc
+that curl would have read (curl's own lookup, in which a set `CURL_HOME` hides `HOME`'s
+`.config/curlrc`), then names the bundle again. curl stops reading a curlrc at a line it refuses,
+such as an option it does not know, and that stops the including file too, so the first line holds
+the proxy's trust then; the last line wins over a `proxy-cacert` of the command's own. The one
+exception is a command curlrc that names its own `proxy-cacert` and then holds a line curl refuses:
+curl then stops before the last line and verifies the port by the command's file, so it reaches
+the airlock only if that file holds the airlock's root. A release that would fill either variable
+is refused, as one that would fill a bundle variable is. Where the command's own trust settings
+already hold every root, the run writes no bundle and sets neither variable. `curl -q` reads no
+`.curlrc`, so it does not trust the port.
 Through the port, a command reaches only grant-bound hosts, and only over HTTPS: any other host is
 refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request outside
 its grant's host and port), such as `pip install` from a package index, `git clone` from a host no

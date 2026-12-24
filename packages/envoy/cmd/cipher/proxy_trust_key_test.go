@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -113,6 +114,14 @@ func TestProxyTrustDirKeyIsTheKeyItsRootHolds(t *testing.T) {
 	want := proxyTrustDirName(planted, "grant-one", trustBundle(environ, release.CACertificate), commandWgetrcLines(environ), nil)
 	if got := filepath.Base(filepath.Dir(first.bundle)); got != want {
 		t.Errorf("the directory is %s, want %s, the name the root's key gives this trust", got, want)
+	}
+	direct, err := prepareProxyTrustForCommand(environ, releasedEnv{tlsProxy: "airlock.example:8443"}, release, "grant-one", nil, io.Discard)
+	if err != nil {
+		t.Fatalf("prepareProxyTrustForCommand: %v", err)
+	}
+	wantDirect := proxyTrustDirName(planted, "grant-one", trustBundle(environ, release.CACertificate), commandWgetrcLines(environ), curlrcFor(commandCurlrcLines(environ), ""))
+	if got := filepath.Base(filepath.Dir(direct.bundle)); got != wantDirect {
+		t.Errorf("the TLS port's directory is %s, want %s, the name the root's key gives this trust and the form of the curlrc the run writes", got, wantDirect)
 	}
 	if second := run(t, environ); filepath.Dir(second.bundle) != filepath.Dir(first.bundle) {
 		t.Errorf("a second run of the same trust got %s, want the first run's directory %s", filepath.Dir(second.bundle), filepath.Dir(first.bundle))

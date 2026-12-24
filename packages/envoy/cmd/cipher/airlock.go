@@ -151,11 +151,12 @@ func writeProxyFiles(own, command []string, release *AirlockRelease, grantID str
 	}
 
 	bundle, wgetrcLines := trustBundle(command, release.CACertificate), commandWgetrcLines(command)
-	var curlrcLines []byte
+	var curlrcLines, curlrcKey []byte
 	if direct {
 		curlrcLines = commandCurlrcLines(command)
+		curlrcKey = curlrcFor(curlrcLines, "")
 	}
-	dir := filepath.Join(root, proxyTrustDirName(key, grantID, bundle, wgetrcLines, curlrcLines))
+	dir := filepath.Join(root, proxyTrustDirName(key, grantID, bundle, wgetrcLines, curlrcKey))
 	files := airlockFiles{bundle: filepath.Join(dir, "ca-bundle.pem"), wgetrc: filepath.Join(dir, "wgetrc")}
 	if err := writeFileAtomic(filepath.Join(build, "ca-bundle.pem"), bundle); err != nil {
 		return airlockFiles{}, fmt.Errorf("write the trust bundle: %w", err)
@@ -279,22 +280,22 @@ func trustBundle(environ []string, caPEM string) []byte {
 	return bundle
 }
 
-func proxyTrustDirName(key []byte, grantID string, bundle, wgetrcLines, curlrcLines []byte) string {
+func proxyTrustDirName(key []byte, grantID string, bundle, wgetrcLines, curlrc []byte) string {
 	h := hmac.New(sha256.New, key)
-	writeProxyTrustDirInput(h, bundle, wgetrcLines, curlrcLines)
+	writeProxyTrustDirInput(h, bundle, wgetrcLines, curlrc)
 	return grantID + "." + hex.EncodeToString(h.Sum(nil))[:proxyTrustDirHashLen]
 }
 
-func writeProxyTrustDirInput(w io.Writer, bundle, wgetrcLines, curlrcLines []byte) {
+func writeProxyTrustDirInput(w io.Writer, bundle, wgetrcLines, curlrc []byte) {
 	for _, part := range [][]byte{bundle, wgetrcLines} {
 		var length [8]byte
 		binary.BigEndian.PutUint64(length[:], uint64(len(part)))
 		w.Write(length[:])
 		w.Write(part)
 	}
-	if curlrcLines != nil {
+	if curlrc != nil {
 		w.Write([]byte{1})
-		w.Write(curlrcLines)
+		w.Write(curlrc)
 	}
 }
 

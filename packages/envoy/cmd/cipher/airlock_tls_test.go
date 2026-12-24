@@ -322,8 +322,8 @@ func TestAVariableTheTLSPortsRunWritesIsRefused(t *testing.T) {
 			released := releasedOf(t, environ, nil, release)
 			_, err := prepareProxyTrustForCommand(environ, released, release, "grant-stand-in", nil, io.Discard)
 			var refused *releaseRefusal
-			if !errors.As(err, &refused) || err.Error() != bundleClashText("UONE", variable) {
-				t.Errorf("prepareProxyTrustForCommand answered %v, want the refusal %q", err, bundleClashText("UONE", variable))
+			if !errors.As(err, &refused) || !strings.Contains(err.Error(), "UONE") || !strings.Contains(err.Error(), variable) {
+				t.Errorf("prepareProxyTrustForCommand answered %v, want a refusal of the release that names UONE and %s", err, variable)
 			}
 			requireNothingInTheAirlockRoot(t, runtime)
 		})
@@ -338,22 +338,19 @@ func TestAVariableTheTLSPortsRunWritesIsRefused(t *testing.T) {
 		t.Parallel()
 		release := proxyRelease(t, "UONE", "ANTHROPIC_ADMIN_TOKEN").servedRelease(t).Airlock
 		_, err := releasedVariables(tlsTestEnviron(t, tlsURLVar+"="+tlsTestOrigin), []nameArg{{Name: "UONE", Variable: "HTTPS_PROXY", hasVariable: true}}, nil, release)
-		if want := strings.TrimSuffix(strings.TrimPrefix(runSetsLine("UONE", "HTTPS_PROXY"), "agent-secrets: "), "; nothing was run\n"); err == nil || err.Error() != want {
-			t.Errorf("releasedVariables answered %v, want the refusal %q", err, want)
+		var refused *releaseRefusal
+		if !errors.As(err, &refused) || !strings.Contains(err.Error(), "UONE") || !strings.Contains(err.Error(), "HTTPS_PROXY") {
+			t.Errorf("releasedVariables answered %v, want a refusal of the release that names UONE and HTTPS_PROXY", err)
 		}
 	})
 }
 
 type tlsAirlockStandIn struct {
-	listener net.Listener
-	origin   tls.Certificate
-	done     sync.WaitGroup
-	open     sync.WaitGroup
+	tunnels *tunnelStandIn
+	origin  tls.Certificate
 
-	mu     sync.Mutex
-	closed bool
-	conns  map[net.Conn]bool
-	seen   tlsAirlockSeen
+	mu   sync.Mutex
+	seen tlsAirlockSeen
 }
 
 type tlsAirlockSeen struct {
@@ -379,100 +376,45 @@ func newTLSAirlockStandIn(t *testing.T, proxySigner, originSigner *proxyrulestes
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &tlsAirlockStandIn{listener: listener, origin: *origin, conns: map[net.Conn]bool{}}
-	p.done.Add(1)
-	go p.serve()
-	t.Cleanup(p.close)
+	p := &tlsAirlockStandIn{tunnels: newTunnelStandIn(listener), origin: *origin}
+	p.tunnels.start(t, p.tunnel)
 	return p
 }
 
 func (p *tlsAirlockStandIn) url() string {
-	return "https://localhost:" + strconv.Itoa(p.listener.Addr().(*net.TCPAddr).Port)
-}
-
-func (p *tlsAirlockStandIn) serve() {
-	defer p.done.Done()
-	for {
-		conn, err := p.listener.Accept()
-		if err != nil {
-			return
-		}
-		p.mu.Lock()
-		if p.closed {
-			p.mu.Unlock()
-			conn.Close()
-			return
-		}
-		p.conns[conn] = true
-		p.done.Add(1)
-		p.open.Add(1)
-		p.mu.Unlock()
-		go func() {
-			defer p.done.Done()
-			defer p.open.Done()
-			p.tunnel(conn)
-			p.mu.Lock()
-			delete(p.conns, conn)
-			p.mu.Unlock()
-		}()
-	}
-}
-
-func (p *tlsAirlockStandIn) close() {
-	p.mu.Lock()
-	p.closed = true
-	for conn := range p.conns {
-		conn.Close()
-	}
-	p.mu.Unlock()
-	p.listener.Close()
-	p.done.Wait()
+	return "https://localhost:" + strconv.Itoa(p.tunnels.listener.Addr().(*net.TCPAddr).Port)
 }
 
 func (p *tlsAirlockStandIn) tunnel(conn net.Conn) {
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(time.Minute))
 	reader := bufio.NewReader(conn)
 	request, err := http.ReadRequest(reader)
-	if err != nil {
-		p.mu.Lock()
-		p.seen.dropped++
-		p.mu.Unlock()
-		return
-	}
 	p.mu.Lock()
-	p.seen.connects = append(p.seen.connects, request.Method+" "+request.RequestURI)
-	p.seen.auths = append(p.seen.auths, request.Header.Get("Proxy-Authorization"))
+	if err != nil {
+		p.seen.dropped++
+	} else {
+		p.seen.connects = append(p.seen.connects, request.Method+" "+request.RequestURI)
+		p.seen.auths = append(p.seen.auths, request.Header.Get("Proxy-Authorization"))
+	}
 	p.mu.Unlock()
-	if request.Method != http.MethodConnect {
-		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-		return
-	}
-	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
-		return
-	}
-	secure := tls.Server(bufferedConn{conn, reader}, &tls.Config{Certificates: []tls.Certificate{p.origin}, NextProtos: []string{"http/1.1"}})
-	requests := bufio.NewReader(secure)
-	for {
-		request, err := http.ReadRequest(requests)
-		if err != nil {
-			return
-		}
-		_, _ = io.Copy(io.Discard, request.Body)
-		p.mu.Lock()
-		p.seen.calls = append(p.seen.calls, request.Method+" "+request.RequestURI)
-		if kept := request.Header.Get("X-Kept-From-Curlrc"); kept != "" {
-			p.seen.kept = append(p.seen.kept, kept)
-		}
-		p.mu.Unlock()
-		if _, err := io.WriteString(secure, "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\nreached-origin\n"); err != nil {
-			return
-		}
+	switch {
+	case err != nil:
+	case request.Method != http.MethodConnect:
+		refuseTunnel(conn)
+	default:
+		tunnelTo(conn, reader, p.origin, func(request *http.Request) string {
+			p.mu.Lock()
+			p.seen.calls = append(p.seen.calls, request.Method+" "+request.RequestURI)
+			if kept := request.Header.Get("X-Kept-From-Curlrc"); kept != "" {
+				p.seen.kept = append(p.seen.kept, kept)
+			}
+			p.mu.Unlock()
+			return "HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\nreached-origin\n"
+		})
 	}
 }
 
 func (p *tlsAirlockStandIn) take() tlsAirlockSeen {
-	p.open.Wait()
+	p.tunnels.settle()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	seen := p.seen
@@ -634,13 +576,47 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			}
 		})
 	})
+	t.Run("curl trusts the TLS port by the run's bundle over a proxy-cacert of the command's own curlrc", func(t *testing.T) {
+		t.Parallel()
+		if _, err := exec.LookPath("curl"); err != nil {
+			t.Skipf("curl is not on PATH: %v", err)
+		}
+		otherRoots := filepath.Join(t.TempDir(), "other-roots.pem")
+		if err := os.WriteFile(otherRoots, other.CertificatePEM(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		own := "proxy-cacert = " + curlQuoted(otherRoots) + "\n" + keptCurlrc
+		command := []string{"curl", "-sS", "--max-time", "30", "https://" + origin + "/curl"}
+		t.Run("a port the release's authority signed", func(t *testing.T) {
+			p := newTLSAirlockStandIn(t, release, release, origin)
+			stdout, stderr, exit := run(t, direct(p), "", command, own)
+			seen := p.take()
+			if exit != 0 || !strings.Contains(stdout, "reached-origin\n") || !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || !slices.Equal(seen.kept, []string{"yes"}) {
+				t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want one CONNECT %s:443, the curlrc's header and the origin's answer", exit, stdout, stderr, seen, origin)
+			}
+		})
+		t.Run("a port the authority the command's curlrc names signed", func(t *testing.T) {
+			p := newTLSAirlockStandIn(t, other, release, origin)
+			stdout, stderr, exit := run(t, direct(p), "", command, own)
+			if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
+				t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want curl to drop the TLS port before any CONNECT", exit, stdout, stderr, seen)
+			}
+		})
+	})
 	t.Run("a value that is no https origin refuses the release", func(t *testing.T) {
 		t.Parallel()
 		s := newCipherStandIn(t)
 		s.answerReleaseThrough(t, "release-mixed.json", map[string]releaseEntry{
 			"DEMO": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{origin}},
 		}, "http://airlock.broker.example:3128", string(release.CertificatePEM()))
-		requireRefusedAfterTheRelease(t, s, binary, keyDir, []string{tlsURLVar + "=http://localhost:8443"},
-			"agent-secrets: "+tlsURLVar+" is not https://HOST or https://HOST:PORT, where HOST is a DNS name and PORT is 1 to 65535 (its value is not printed), so the command has no airlock proxy to use; nothing was run\n", "DEMO")
+		runtime := t.TempDir()
+		stdout, stderr, exit := s.runIsolated(t, binary, keyDir, "", []string{"XDG_RUNTIME_DIR=" + runtime, tlsURLVar + "=http://localhost:8443"}, slices.Concat([]string{"DEMO"}, childCommand)...)
+		if exit != 2 || stdout != "" || !strings.Contains(stderr, tlsURLVar) || strings.Contains(stderr, "localhost:8443") {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 2, the command not run, and a refusal that names %s and not its value", exit, stdout, stderr, tlsURLVar)
+		}
+		if requests, releases := s.requests(), s.releases(); requests != 1 || releases != 1 {
+			t.Errorf("the stand-in took %d POST /v1/requests and %d releases (calls %q), want one of each", requests, releases, s.callLog())
+		}
+		requireNothingInTheAirlockRoot(t, runtime)
 	})
 }

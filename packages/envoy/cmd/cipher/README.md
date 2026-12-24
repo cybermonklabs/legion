@@ -709,8 +709,9 @@ Such a run points the command's `HTTPS_PROXY` at the proxy URL the broker's rele
 Agent Substrate actor, whose first process sets `CIPHER_AIRLOCK_TLS_URL` to the airlock's TLS port
 (`https://HOST` or `https://HOST:PORT`), it points there instead, a proxy the command speaks TLS
 to, and sets `GIT_PROXY_SSL_CAINFO` and `CURL_HOME` so that git and curl verify that port by the
-run's trust bundle; any other value of the variable refuses the release (exit 2). Python's
-`urllib` and GNU Wget cannot use a TLS proxy, so they do not reach the airlock from an actor.
+run's trust bundle; any other value of the variable refuses the release before the command starts
+(exit 2; `result-grant` exits 1). Python's `urllib` and GNU Wget cannot use a TLS proxy, so they do
+not reach the airlock from an actor.
 
 `agent-secrets status` shows an invalid stored session name as a Go-quoted ASCII string.
 Its JSON response marks that case with `session_id_escaped: true`.
