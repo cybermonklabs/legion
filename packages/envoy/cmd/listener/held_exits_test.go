@@ -226,13 +226,20 @@ func requireOrderedStop(t *testing.T, l *listenertest.Listener, srv *testnats.Se
 		return strings.Contains(line, `"msg":"`+listenertest.CensusHookLine+`"`) && strings.Contains(line, exitHeld)
 	})
 	held := time.Now()
+	ctx := testwait.Context(t)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
 	var open []string
 	for {
 		open = listenerConnections(t, srv)
 		if len(open) == 0 || time.Since(held) >= heldExitsHoldLimit {
 			break
 		}
-		testwait.Pause(10 * time.Millisecond)
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("the test's deadline came while the stop's exit was held after %s", cause)
+		}
 	}
 	l.Control.ReleaseCensusHook(t, listenertest.CensusHookExit)
 	heldFor := time.Since(held)

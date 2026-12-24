@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// readBindingFixture reads bindingFixtureFile and answers its replies by name, failing the test
-// when one of the names its capture takes is missing.
 func readBindingFixture(t *testing.T) map[string]capturedReply {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", bindingFixtureFile))
@@ -41,12 +39,10 @@ func readBindingFixture(t *testing.T) map[string]capturedReply {
 	return replies
 }
 
-// consumerOf is the consumer a CONSUMER.INFO subject names, its last token.
 func consumerOf(subject string) string {
 	return subject[strings.LastIndexByte(subject, '.')+1:]
 }
 
-// stampOf is the "ts" of a JetStream API answer, and whether it carries one.
 func stampOf(t *testing.T, answer json.RawMessage) (time.Time, bool) {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -188,8 +184,6 @@ func TestATimestampedDurableReadTheGrantRefusesEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "_INBOX.>").URL
-	// The client reads the user's seed from an environment of its own (testnats.SeedOnly), not the
-	// process's, so the test runs beside the others.
 	client, err := Connect([]string{uri}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)

@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows below count what a message too large to frame comes to once the relay sends its notice
-// in the frame's place (sendFrame): the notice that went out is one copy sent and the relay's one
-// refusal of the message, too_large, and the session's answer to the notice is no receipt or
-// completion of the message (onReply), its nak alone counting as the session's nak. Each rig takes
-// noticeAckWindow, so the server sends nothing again on its own before the test binary's deadline,
-// and the counts are the listener's alone
-// (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md).
-
-// The series the notice rows read, beside gapSeries.
 var (
 	sentOutcome        = outcomeSeries(outcomeSent)
 	receivedOutcome    = outcomeSeries(outcomeReceived)
@@ -34,9 +25,6 @@ var (
 	tooLargeRefusal    = refusalSeries(refusalTooLarge)
 )
 
-// newNoticeOutcomeRig is newRelayRigUnownedOnFakeClock whose consumers take window's ack wait
-// (noticeAckWindow.configure) and whose delivery counts its outcomes, as an outcomeRig whose fake
-// clock the relay runs on (outcomeRigOver). It does not hold its binding yet.
 func newNoticeOutcomeRig(t *testing.T, window noticeAckWindow) *outcomeRig {
 	t.Helper()
 	rig, _ := newRelayRigUnownedOnFakeClock(t)
@@ -44,17 +32,12 @@ func newNoticeOutcomeRig(t *testing.T, window noticeAckWindow) *outcomeRig {
 	return outcomeRigOver(rig)
 }
 
-// tooLargeOutcomeRig is a tooLargeRig whose delivery counts its outcomes (counted.met) and whose
-// stand-in answers nothing after the first message, so each row answers the notice itself.
-// warmedUp is what that first message left counted.
 type tooLargeOutcomeRig struct {
 	tooLargeRig
 	counted  *outcomeRig
 	warmedUp outcomeCounts
 }
 
-// newTooLargeOutcomeRig is a tooLargeOutcomeRig on newNoticeOutcomeRig, which each of configure
-// changes before it holds its binding.
 func newTooLargeOutcomeRig(t *testing.T, sessionID string, configure ...func(*outcomeRig)) tooLargeOutcomeRig {
 	t.Helper()
 	window := newNoticeAckWindow(t)
@@ -64,9 +47,6 @@ func newTooLargeOutcomeRig(t *testing.T, sessionID string, configure ...func(*ou
 	}
 	counted.relays.setOwned(true)
 	tooLarge := tooLargeRigOver(t, counted.relayRig, window, sessionID, func(relayedFrame) []string { return nil })
-	// The first message's receipt and completion counted before the acknowledgement tooLargeRigOver
-	// waited for, so they are final here. Its receipt is received, or a receipt after a hand-over
-	// where the relay's first start read the stream after the message was stored.
 	received, handover := seriesValue(t, counted.met, receivedOutcome), seriesValue(t, counted.met, handoverReceiptsMetric)
 	if received+handover != 1 {
 		t.Fatalf("UNKNOWN: the first message counted %g receipts and %g receipts after a hand-over, want one in all", received, handover)
@@ -77,8 +57,6 @@ func newTooLargeOutcomeRig(t *testing.T, sessionID string, configure ...func(*ou
 	}}
 }
 
-// after is warmedUp with delta added to each series delta names: what the rig's series read once
-// the row's own events counted delta.
 func (r tooLargeOutcomeRig) after(delta outcomeCounts) outcomeCounts {
 	want := maps.Clone(r.warmedUp)
 	for series, n := range delta {
@@ -87,14 +65,11 @@ func (r tooLargeOutcomeRig) after(delta outcomeCounts) outcomeCounts {
 	return want
 }
 
-// notice is the stand-in's next frame, which must be the notice of the rig's banded message.
 func (r tooLargeOutcomeRig) notice(t *testing.T) relayedFrame {
 	t.Helper()
 	return requireEventuallyDelivered(t, r.standIn, noticeEventOf(t, r.relayRig, r.bandSeq), listenerWaitBound(t))
 }
 
-// storeNext stores a message on the session's agent subject, whose frame must be the stand-in's
-// next, and returns that frame with the message's stream sequence.
 func (r tooLargeOutcomeRig) storeNext(t *testing.T) (relayedFrame, uint64) {
 	t.Helper()
 	item, seq := r.storeEvent(t, r.agent)
@@ -103,8 +78,6 @@ func (r tooLargeOutcomeRig) storeNext(t *testing.T) (relayedFrame, uint64) {
 	return frame, seq
 }
 
-// of is want's value of each of series alone: a row awaits those (awaitCounts), then requires the
-// whole of want at once (requireCounts).
 func (want outcomeCounts) of(series ...string) outcomeCounts {
 	picked := outcomeCounts{}
 	for _, name := range series {
@@ -210,8 +183,6 @@ func TestAHeldNoticeAnsweredBeforeItsRefusalCountsIsATooLargeRefusal(t *testing.
 	}
 	answered := rig.after(outcomeCounts{refusedOutcome: 1, tooLargeRefusal: 1})
 	answered[refusalSeries(metrics.Other)] = 0
-	// deliveryOutcomes.refused adds the total and then the reason, so the row waits for the nak's
-	// reason, too_large or other, to count before it reads the total.
 	testwait.Until(t, "the marked nak's refusal to count under a reason", func() (float64, bool) {
 		counted := seriesValue(t, met, tooLargeRefusal) + seriesValue(t, met, refusalSeries(metrics.Other))
 		return counted, counted >= 1

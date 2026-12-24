@@ -12,13 +12,14 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/metrics",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/id",
     ],
 )
 
 go_test(
     name = "metrics_test",
+    size = "small",  # keep
     srcs = [
         "fixed_test.go",
         "float_test.go",
@@ -30,8 +31,7 @@ go_test(
     ],
     embed = [":metrics"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/testwait",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
     ],
 )

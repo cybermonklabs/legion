@@ -29,4 +29,5 @@ go_test(
     ],
     deadline = 30,  # keep
     embed = [":manifest"],
+    tools = ["go"],  # keep
 )

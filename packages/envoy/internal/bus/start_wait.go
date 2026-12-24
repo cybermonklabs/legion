@@ -10,8 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 type streamStep int
@@ -22,7 +22,6 @@ const (
 	afterOpen
 )
 
-// String is the step's name in a wait's error.
 func (s streamStep) String() string {
 	switch s {
 	case afterCreate:

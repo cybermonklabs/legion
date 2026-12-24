@@ -5,11 +5,6 @@ import (
 	"time"
 )
 
-// The probe's control: the operations the observation build's control server answers
-// (cmd/envoy-probe's clock_observation.go, README.md "The observation build"), which stop and
-// hold what a test of the probe, or a harness of a deployment, needs stopped at a moment it
-// chooses. The normal build serves no control and calls none of them.
-
 // PauseSends stops the sends while paused is true: each interval passes on the probe's clock with
 // no send, and each path's last send stays where it was. Once resumed, the next interval sends.
 func (p *Probe) PauseSends(paused bool) {
@@ -47,7 +42,6 @@ func (p *Probe) ReleasePaths(names []string) error {
 	defer p.mu.Unlock()
 	for _, path := range indexes {
 		p.holdPath[path] = false
-		// A release completes its message, which leaves pending: a deletion during range is safe.
 		for _, m := range p.paths[path].pending {
 			if m.held != nil && m.holdTimer == nil {
 				p.release(m)
@@ -107,7 +101,6 @@ func (p *Probe) ClaimRole() error {
 	return p.claimRole(p.ctx)
 }
 
-// pathIndexes is the index in paths of each of names.
 func pathIndexes(names []string) ([]int, error) {
 	if len(names) == 0 {
 		return nil, errUnknownPath

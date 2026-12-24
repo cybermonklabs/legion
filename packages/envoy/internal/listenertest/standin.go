@@ -59,8 +59,7 @@ type StandIn struct {
 	rule    Rule
 	sub     *nats.Subscription
 
-	frames chan Frame
-	// received counts the frames the stand-in received; probes the probes.
+	frames   chan Frame
 	received atomic.Int64
 	probes   atomic.Int64
 	silent   atomic.Bool
@@ -92,8 +91,6 @@ func StartStandIn(t testing.TB, conn *nats.Conn, sessionID string, rule Rule) *S
 	return s
 }
 
-// take is the subscription's callback: a probe is answered done, and a frame by the rule, then
-// queued for Next.
 func (s *StandIn) take(msg *nats.Msg) {
 	if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 		s.probes.Add(1)
@@ -115,8 +112,6 @@ func (s *StandIn) take(msg *nats.Msg) {
 	}
 }
 
-// send publishes word on reply and counts it once nats.go took it. A send the stand-in's close cut
-// short fails nothing; any other failure fails the test.
 func (s *StandIn) send(reply, word string, probe bool) {
 	if err := s.conn.Publish(reply, []byte(word)); err != nil {
 		if s.closed.Load() && errors.Is(err, nats.ErrConnectionClosed) {

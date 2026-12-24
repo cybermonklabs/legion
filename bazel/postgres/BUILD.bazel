@@ -103,6 +103,15 @@ postgres_server(
 )
 
 postgres_server(
+    name = "server_autovacuum",
+    args = [
+        "-c",
+        "autovacuum_naptime=1s",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
     name = "server_pg_stat",
     args = [
         "-c",
@@ -116,6 +125,15 @@ postgres_server(
 postgres_server(
     name = "server_bun",
     scram_iterations = 4096,
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_commit_ts",
+    args = [
+        "-c",
+        "track_commit_timestamp=on",
+    ],
     visibility = ["//visibility:public"],
 )
 

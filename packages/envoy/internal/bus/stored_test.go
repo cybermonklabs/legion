@@ -86,7 +86,6 @@ func TestStoredMessageExistsReadsOneSequence(t *testing.T) {
 	if err != nil || presence.StreamID == "" || presence.FirstSeq != stored[0] || presence.NumDeleted != 1 {
 		t.Fatalf("StreamPresence after the delete = %+v, %v; want the stream's identity, its first sequence %d and one message deleted from inside it", presence, err, stored[0])
 	}
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	for _, read := range []struct {
 		what string

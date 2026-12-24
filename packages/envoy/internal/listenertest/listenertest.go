@@ -1,15 +1,3 @@
-// Package listenertest is what a test of the Envoy listener process takes rather than copies: the
-// listener's test build (Binary), its start on a port the test holds (Start), on a server provisioned
-// with the buckets a listener copies (Provision), a session's stand-in that answers each relay frame
-// by a rule the test gives (StartStandIn), and a client of the observation build's control server
-// (Control), which holds the listener at its named barriers and reads its ordered stream of events.
-// It is an ordinary package rather than a _test.go file because cmd/listener is package main, whose
-// test helpers no other package can import, and the tests of cmd/listener and of the programs beside
-// it (the probe) start the same listener. It also opens the listener's buckets for tests that run
-// without a listener (OpenCIStore, OpenRoleRegistry, OpenSessionRegistry).
-//
-// A package whose tests call Binary or Start runs them through cmdtest.Main (or cmdtest.Run), which
-// makes and removes the directory the binary is built into.
 package listenertest
 
 import (
@@ -64,9 +52,6 @@ func Binary(t testing.TB, build Build) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: dir, Flags: flags})
 }
 
-// listenerDir is the checkout's cmd/listener, found from this file's own path: under go test
-// runtime.Caller names the source on disk, and under Bazel it names the file from the workspace
-// root, whose checkout is the directory of the .bazelversion the runfiles link to (testcheckout).
 func listenerDir() (string, error) {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
@@ -84,34 +69,14 @@ func listenerDir() (string, error) {
 
 // Options is how Start starts a listener.
 type Options struct {
-	// Binary is the listener's binary (Binary); empty is the ordinary build's.
-	Binary string
-	// NATSURL is the hub the listener connects to (NATS_URLS), and MachineID its machine id
-	// (ENVOY_MACHINE_ID).
-	NATSURL   string
-	MachineID string
-	// Token is the shared /v1 bearer (ENVOY_API_TOKEN); empty sets none.
-	Token string
-	// PublicURL names the listener's own origin, URL below, as ENVOY_PUBLIC_URL, once the port the
-	// test holds is known: the origin a listener that takes broker access tokens checks each DPoP
-	// proof's target against (cmd/listener's EnvPublicURL), so a client that signs its proofs for
-	// the URL it calls is admitted. The listener refuses to start with it unless Env names the
-	// broker and the listener's own account too.
-	PublicURL bool
-	// Env is added to the listener's environment after the settings above, so a setting named
-	// again there takes the later value.
-	Env []string
-	// Observe serves the observation build's control server on a loopback address of the
-	// listener's choosing (ENVOY_OBSERVATION_ADDR) and hands the listener's Control a client of it;
-	// the binary must be of the observation build. Holds names process barriers, and
-	// EventLogWriterHold, held from the start (ENVOY_OBSERVATION_HOLD), each until the test releases
-	// it through Control.
-	Observe bool
-	Holds   []string
-	// Unprovisioned starts the listener on the server as the test left it. Without it Start
-	// provisions the server first (Provision), since no listener creates a bucket it copies: a test
-	// sets it when it provisions the server itself, because the listener's own grant does not let
-	// Start do it, or when it means the listener to start on a server holding no bucket.
+	Binary        string
+	NATSURL       string
+	MachineID     string
+	Token         string
+	PublicURL     bool
+	Env           []string
+	Observe       bool
+	Holds         []string
 	Unprovisioned bool
 }
 
@@ -121,9 +86,8 @@ type Options struct {
 // (WaitExit, Exited); it is killed when the test ends if it still runs.
 type Listener struct {
 	*cmdtest.Process
-	Port int
-	URL  string
-	// Control is the client of the observation build's control server, nil unless Options.Observe.
+	Port    int
+	URL     string
 	Control *Control
 }
 
@@ -176,11 +140,8 @@ func Start(t testing.TB, options Options) *Listener {
 	return listener
 }
 
-// controlListeningLine is the message of the observation build's log line naming its control
-// server's bound address in its addr field (cmd/listener's observationListeningLine).
 const controlListeningLine = "observation control listening"
 
-// controlAddr waits for process to log the control server's address and returns it.
 func controlAddr(t testing.TB, process *cmdtest.Process) string {
 	t.Helper()
 	process.WaitForOutput(t, `"msg":"`+controlListeningLine+`"`)

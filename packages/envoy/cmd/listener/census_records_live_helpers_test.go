@@ -245,16 +245,19 @@ func (l *recordsListener) awaitRecordAfter(t *testing.T, what string, match func
 // listener that match matches, and fails the test when none comes by then.
 func (l *recordsListener) awaitRecordWithin(t *testing.T, what string, from time.Time, within time.Duration, since string, match func(map[string]any) bool) map[string]any {
 	t.Helper()
-	for deadline := from.Add(within); ; time.Sleep(20 * time.Millisecond) {
+	deadline := from.Add(within)
+	record := testwait.Until(t, l.name+" to write "+what, func() (map[string]any, bool) {
 		for _, record := range l.records(t) {
 			if match(record) {
-				return record
+				return record, true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s wrote no %s within %s of %s", l.name, what, within, since)
-		}
+		return nil, time.Now().After(deadline)
+	})
+	if record == nil {
+		t.Fatalf("%s wrote no %s within %s of %s", l.name, what, within, since)
 	}
+	return record
 }
 
 // kindIs matches a record of kind whose fields hold where.
@@ -341,16 +344,21 @@ func (l *recordsListener) keptLines(t *testing.T) []keptLine {
 // after from, and fails the test when none comes: each is due within an interval of the build.
 func (l *recordsListener) awaitKept(t *testing.T, what string, from time.Time, within time.Duration, match func(keptLine) bool) keptLine {
 	t.Helper()
-	for deadline := time.Now().Add(within); ; time.Sleep(20 * time.Millisecond) {
+	deadline := time.Now().Add(within)
+	found := false
+	kept := testwait.Until(t, l.name+" to write "+what, func() (keptLine, bool) {
 		for _, line := range l.keptLines(t) {
 			if match(line) && line.at(t).After(from) {
-				return line
+				found = true
+				return line, true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not write %s within %s of waiting for it", l.name, what, within)
-		}
+		return keptLine{}, time.Now().After(deadline)
+	})
+	if !found {
+		t.Fatalf("%s did not write %s within %s of waiting for it", l.name, what, within)
 	}
+	return kept
 }
 
 func isProcessRecord(k keptLine) bool { return k.record() && k.keys["kind"] == censusRecordProcess }
@@ -561,24 +569,20 @@ func (s *slowRequest) finish(t *testing.T) int {
 	return status
 }
 
-// stopAccepting asks the listener's /metrics on a new connection every 20 ms from signalled on,
-// and answers how long after signalled the first ask was refused.
-func stopAccepting(l *recordsListener, signalled time.Time) <-chan time.Duration {
-	out := make(chan time.Duration, 1)
-	go func() {
-		client := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
-		for {
-			response, err := client.Get(l.URL + "/metrics")
-			if err != nil {
-				out <- time.Since(signalled)
-				return
-			}
-			_, _ = io.Copy(io.Discard, response.Body)
-			_ = response.Body.Close()
-			time.Sleep(20 * time.Millisecond)
+// stopAccepting asks the listener's /metrics on a new connection from signalled on until an ask
+// is refused, and answers how long after signalled that was.
+func stopAccepting(t *testing.T, l *recordsListener, signalled time.Time) time.Duration {
+	t.Helper()
+	client := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	return testwait.Until(t, "HTTP to stop accepting", func() (time.Duration, bool) {
+		response, err := client.Get(l.URL + "/metrics")
+		if err != nil {
+			return time.Since(signalled), true
 		}
-	}()
-	return out
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		return 0, false
+	})
 }
 
 // drainOutcome is how the listener's delivery drain ended: drained, or its warning's message.

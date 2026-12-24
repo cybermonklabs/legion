@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// profilePaths are the paths the profile server answers: its five routes, and named profiles the
-// index serves. The API port and ENVOY_PROXY_PORT answer none of them.
 var profilePaths = []string{
 	"/debug/pprof/",
 	"/debug/pprof/heap",
@@ -35,9 +33,6 @@ var profilePaths = []string{
 	"/debug/pprof/trace",
 }
 
-// profilePort waits for the listener's profile listening line and returns the port it names,
-// failing the test unless the line names the listener's own host, 127.0.0.1 (ENVOY_LISTEN_HOST
-// as listenertest.Start sets it), and a port of its own, apart from the API port apiPort.
 func profilePort(t *testing.T, process *cmdtest.Process, apiPort int) int {
 	t.Helper()
 	line := `"msg":"` + profileListeningLine + `"`
@@ -51,8 +46,6 @@ func profilePort(t *testing.T, process *cmdtest.Process, apiPort int) int {
 	return port
 }
 
-// requireProfile fails the test unless body is a profile in pprof's format whose samples include
-// sampleType, as go tool pprof reads it.
 func requireProfile(t *testing.T, what, body, sampleType string) {
 	t.Helper()
 	parsed, err := profile.ParseData([]byte(body))
@@ -68,10 +61,6 @@ func requireProfile(t *testing.T, what, body, sampleType string) {
 	}
 }
 
-// listeningPorts is every TCP port process holds a listening socket on, read from the kernel
-// through Linux's /proc rather than from what the process logged: the socket inodes among its
-// open descriptors, matched against the rows of its network namespace's TCP tables that are in
-// the LISTEN state (0A).
 func listeningPorts(t *testing.T, process *cmdtest.Process) []int {
 	t.Helper()
 	if runtime.GOOS != "linux" {
@@ -85,8 +74,6 @@ func listeningPorts(t *testing.T, process *cmdtest.Process) []int {
 	}
 	sockets := map[string]bool{}
 	for _, entry := range entries {
-		// A descriptor closed since the list names nothing, and was no listening socket the
-		// listener holds.
 		if link, err := os.Readlink(filepath.Join(descriptors, entry.Name())); err == nil {
 			if inode, ok := strings.CutPrefix(link, "socket:["); ok {
 				sockets[strings.TrimSuffix(inode, "]")] = true
@@ -97,13 +84,12 @@ func listeningPorts(t *testing.T, process *cmdtest.Process) []int {
 	for _, table := range []string{"tcp", "tcp6"} {
 		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", pid, table))
 		if errors.Is(err, fs.ErrNotExist) {
-			continue // a kernel with no IPv6 has no tcp6 table
+			continue
 		}
 		if err != nil {
 			t.Fatalf("read the listener's %s table: %v", table, err)
 		}
 		for _, row := range strings.Split(string(raw), "\n")[1:] {
-			// sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
 			fields := strings.Fields(row)
 			if len(fields) < 10 || fields[3] != "0A" || !sockets[fields[9]] {
 				continue
@@ -149,7 +135,6 @@ func TestTheProfilePortServesHeapAndCPUAndTheAPIPortServesNone(t *testing.T) {
 			t.Errorf("the profile port answered %s with %d, want 200: %s", path, status, body)
 		}
 	}
-	// The profile server's mux holds the profile routes alone, none of the API's.
 	for _, path := range []string{"/metrics", "/healthz"} {
 		if status, _ := callListener(t, profiled, http.MethodGet, path, ""); status != http.StatusNotFound {
 			t.Errorf("the profile port answered %s with %d, want 404", path, status)

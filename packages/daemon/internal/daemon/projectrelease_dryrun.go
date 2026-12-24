@@ -11,19 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// dryRun is the release's inventory, classification and reads, with no ask, no stop and no
-// record: each Sandbox with the outcome a release would give it from the reads now, without the
-// settle of replacement records (settleReplacements), each pod a release would ask with the roles
-// it would ask, by the release's own decision (asks), a role whose activity report holds the pod
-// included, and each claim a release would stop. A pod in which no role process runs is read
-// through its launcher, as the release reads it before its delete, and asks no one (readAll). A
-// read pod's ask is decided on the read the release holds of it: its role's read, or none where
-// the dry run read it through its launcher because no role other than the reviewer runs there, so
-// a pod where only the reviewer runs is asked on its roles' turns or reports alone. The stop set is
-// read from the store as the release's own transaction reads it (store.ProjectReleaseStopSet). A
-// claim of a pod a release would leave is held for an operator, which no boot starts, and any
-// other the next boot would start unless it leaves it stopped as the release's own line reads that
-// (bootLeaves).
 func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.ProjectReleaseResponse, error) {
 	startedAt := r.now().UTC()
 	sandboxes, err := r.pods.ProjectSandboxes(ctx)

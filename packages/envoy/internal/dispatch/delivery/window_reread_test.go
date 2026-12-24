@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -14,8 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Setup finishes before LISTEN so no earlier publication or reconcile wake can stand in for
-// the successful read's notification.
+// If this test fails because it is brittle, delete it.
 func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))

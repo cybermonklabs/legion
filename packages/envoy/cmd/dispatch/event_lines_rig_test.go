@@ -34,18 +34,24 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The test build of Dispatch that TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute
+// The test build of Dispatch that each live line test of event_lines_live_test.go
 // starts: its marks come every eventLinesMarkEvery, so a mark follows the run's last line within
-// the run, and its delivery intake gives an envelope whose head row is not stored up at its
-// eventLinesHeadWriteCap-th delivery, each hand-back redelivered after eventLinesRedeliverAfter
+// the run, and its delivery intake stops handing back an envelope whose head row is not stored at
+// its eventLinesHeadWriteCap-th delivery, each hand-back redelivered after eventLinesRedeliverAfter;
+// its github_rate pass first runs eventLinesGitHubRateFirstAfter after its start, so a rig that
+// waits for the pass's first read of ClickHouse's durable waits that long, not up to a minute
 // (main's build settings; cmd/dispatch/BUILD.bazel declares the same build as
 // dispatch_test_event_lines).
 const (
-	eventLinesMarkEvery      = 2 * time.Second
-	eventLinesHeadWriteCap   = 2
-	eventLinesRedeliverAfter = 10 * time.Millisecond
-	// eventLinesRefusedHead is the pull request whose head row the test's database refuses.
-	eventLinesRefusedHead = 9301
+	eventLinesMarkEvery            = 2 * time.Second
+	eventLinesHeadWriteCap         = 2
+	eventLinesRedeliverAfter       = 10 * time.Millisecond
+	eventLinesGitHubRateFirstAfter = time.Second
+	// The pull requests whose head rows the test's database refuses: eventLinesOwedHead's merged
+	// close, which the intake keeps for reconcile once its deliveries are spent, and
+	// eventLinesGivenUpHead's opening, which needs no replay, so the intake gives it up.
+	eventLinesOwedHead    = 9301
+	eventLinesGivenUpHead = 9303
 )
 
 // eventLinesCommand is that build.
@@ -54,7 +60,8 @@ func eventLinesCommand() cmdtest.Command {
 		"-tags", serverTag, "-ldflags",
 		"-X main.eventMarkIntervalBuild=" + eventLinesMarkEvery.String() +
 			" -X main.headWriteMaxDeliveriesBuild=" + strconv.Itoa(eventLinesHeadWriteCap) +
-			" -X main.headWriteRedeliverAfterBuild=" + eventLinesRedeliverAfter.String(),
+			" -X main.headWriteRedeliverAfterBuild=" + eventLinesRedeliverAfter.String() +
+			" -X main.githubRateFirstAfterBuild=" + eventLinesGitHubRateFirstAfter.String(),
 	}}
 }
 
@@ -155,7 +162,12 @@ type eventLinesRig struct {
 	live   map[string]bool
 }
 
-func newEventLinesRig(t *testing.T) *eventLinesRig {
+// newEventLinesRig starts the rig's servers and Dispatch, marks the 10014 bound once Dispatch's
+// durables are bound and its CI intake's first read of its durable is answered, and stages the
+// routes' issues. With clickHouse it waits first for the github_rate pass's first read of
+// ClickHouse's durable too, which the 10014 clause then requires a line of; a rig without it
+// requires the line of a read only where one came before the bound.
+func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	t.Helper()
 	server, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
@@ -193,34 +205,49 @@ func newEventLinesRig(t *testing.T) *eventLinesRig {
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
 		rig.process.waitForLog(t, time.Minute, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
-	// The pass uses its real minute clock. Waiting for its first answered read makes the
-	// ClickHouse missing-line control exercise an actual answer rather than an empty window.
-	testwait.Until(t, "Dispatch's github_rate pass to read the missing ClickHouse durable and receive 10014", func() (int, bool) {
-		reads := 0
-		for _, request := range watch.answered(time.Now()) {
-			if request.caller == clickHouseReadCaller {
-				reads++
+	// Each asynchronous reader's first answer is observed before the bound, never inferred from
+	// its schedule: the CI intake reads its durable on a goroutine of its own, and the test build
+	// runs the github_rate pass first eventLinesGitHubRateFirstAfter after its start. Waiting for
+	// ClickHouse's makes its missing-line control exercise an actual answer rather than an empty
+	// window.
+	readers := []string{ciReadCaller}
+	if clickHouse {
+		readers = append(readers, clickHouseReadCaller)
+	}
+	for _, caller := range readers {
+		testwait.Until(t, "Dispatch's first read through "+caller+" to receive 10014", func() (int, bool) {
+			reads := 0
+			for _, request := range watch.answered(time.Now()) {
+				if request.caller == caller {
+					reads++
+				}
 			}
-		}
-		return reads, reads > 0
-	})
-	// The answer can arrive before Dispatch stamps its line. The mark waits for those lines;
-	// taking another request snapshot afterward includes a later answer whose line crossed it.
+			return reads, reads > 0
+		})
+	}
+	// The answer can arrive before Dispatch stamps its line. The mark waits for the line of each
+	// asynchronous reader's answer seen before the bound, which the check requires
+	// (consumerInfoAnswers.answered); taking another request snapshot afterward includes a later
+	// answer, which it does not require, whose line may cross the mark.
 	bound := time.Now()
-	answered := 0
+	answered := map[string]int{}
 	for _, request := range watch.answered(bound) {
-		if request.caller == clickHouseReadCaller && request.required {
-			answered++
+		if request.required && slices.Contains(asynchronousReaders, request.caller) {
+			answered[request.caller]++
 		}
 	}
 	testwait.Holds(eventLinesCopyBound, testwait.Poll, func() bool {
-		lines := 0
+		lines := map[string]int{}
 		for _, line := range notFoundOf(rig.keptLines(t)) {
-			if line.fields["caller"] == clickHouseReadCaller {
-				lines++
+			caller, _ := line.fields["caller"].(string)
+			lines[caller]++
+		}
+		for caller, n := range answered {
+			if lines[caller] < n {
+				return false
 			}
 		}
-		return lines >= answered
+		return true
 	})
 	// Dispatch's log reaches standard error at once and its event lines through the Log's queue, so
 	// a line written before the bound log can reach the copy after it.
@@ -237,8 +264,9 @@ func newEventLinesRig(t *testing.T) *eventLinesRig {
 	return rig
 }
 
-// refuseHeadWrites has the test's database refuse every write of the head row of pull request
-// eventLinesRefusedHead, so the delivery intake hands its envelope back until the cap gives it up.
+// refuseHeadWrites has the test's database refuse every write of the head rows of pull requests
+// eventLinesOwedHead and eventLinesGivenUpHead, so the delivery intake hands each of their
+// envelopes back until the cap.
 func (r *eventLinesRig) refuseHeadWrites(t *testing.T) {
 	t.Helper()
 	if _, err := r.database.Pool.Exec(context.Background(), `
@@ -248,9 +276,9 @@ func (r *eventLinesRig) refuseHeadWrites(t *testing.T) {
 		end
 		$$;
 		create trigger event_lines_refuse_head before insert or update on pull_request_heads
-		for each row when (new.number = `+strconv.Itoa(eventLinesRefusedHead)+`) execute function event_lines_refuse_head();
+		for each row when (new.number in (`+strconv.Itoa(eventLinesOwedHead)+`, `+strconv.Itoa(eventLinesGivenUpHead)+`)) execute function event_lines_refuse_head();
 	`); err != nil {
-		t.Fatalf("have the database refuse the head row of pull request %d: %v", eventLinesRefusedHead, err)
+		t.Fatalf("have the database refuse the head rows of pull requests %d and %d: %v", eventLinesOwedHead, eventLinesGivenUpHead, err)
 	}
 }
 
@@ -582,21 +610,29 @@ func quoteSQL(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
-// countAnswers is how many lines of lines are fact's: its durable, stream sequence and outcome.
+// countAnswers is how many lines of lines are fact's (answerOf).
 func countAnswers(lines []keptLine, fact ackFact) int {
 	n := 0
 	for _, line := range lines {
-		f := line.fields
-		if f["event"] == "envoy.durable_ack" && f["durable"] == fact.durable && f["stream_seq"] == float64(fact.seq) && f["outcome"] == fact.outcome {
+		if answerOf(line, fact) {
 			n++
 		}
 	}
 	return n
 }
 
-// awaitMarkAfterTheLast waits for a mark that names the number of every line before it, which a
-// line after the run's last writes within eventLinesMarkEvery, and answers the lines kept then.
-func (r *eventLinesRig) awaitMarkAfterTheLast(t *testing.T) []keptLine {
+// answerOf reports whether line is fact's: its durable, stream sequence and outcome.
+func answerOf(line keptLine, fact ackFact) bool {
+	f := line.fields
+	return f["event"] == "envoy.durable_ack" && f["durable"] == fact.durable && f["stream_seq"] == float64(fact.seq) && f["outcome"] == fact.outcome
+}
+
+// frozenLines waits for a mark that names the number of every line kept before the wait, which a
+// line after the run's last writes within eventLinesMarkEvery, and answers the kept lines through
+// that mark. The line checks, the query input and the controls all read this one prefix, so a line
+// Dispatch writes after it, such as the 10014 line of its github_rate pass's next read, reaches
+// none of them.
+func (r *eventLinesRig) frozenLines(t *testing.T) []keptLine {
 	t.Helper()
 	var last float64
 	for _, line := range r.keptLines(t) {
@@ -606,9 +642,13 @@ func (r *eventLinesRig) awaitMarkAfterTheLast(t *testing.T) []keptLine {
 	}
 	return testwait.Until(t, "a mark naming the last line of the run", func() ([]keptLine, bool) {
 		lines := r.keptLines(t)
-		return lines, slices.ContainsFunc(lines, func(line keptLine) bool {
+		at := slices.IndexFunc(lines, func(line keptLine) bool {
 			return line.fields["event"] == "envoy.mark" && number(line.fields["last_line"]) >= last
 		})
+		if at < 0 {
+			return lines, false
+		}
+		return lines[:at+1], true
 	})
 }
 
@@ -620,8 +660,9 @@ func number(value any) float64 {
 // eventLinesListener is a stand-in Envoy listener for the comment mentions of the role routes:
 // every session it is asked about is live and takes a steer; a role it names the holder of answers
 // that holder, and every other role is one no claim names; a send to a session it takes is
-// answered at once, and every other send it holds until its request ends, which leaves the
-// mention's attempt pending under its sender's claim.
+// answered at once, and every other send at once with the 503 of a listener behind its starting
+// gate, an outage Dispatch sends again after its back-off, which leaves the mention's attempt
+// pending under its sender's claim.
 type eventLinesListener struct {
 	url string
 
@@ -661,7 +702,8 @@ func newEventLinesListener(t *testing.T) *eventLinesListener {
 			taken := request.TargetSession != "" && l.taken[request.TargetSession]
 			l.mu.Unlock()
 			if !taken {
-				<-r.Context().Done()
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = fmt.Fprint(w, `{"error":"service starting"}`)
 				return
 			}
 			_, _ = fmt.Fprintf(w, `{"event_id":"mention-envelope","recipient":%q}`, request.TargetSession)
@@ -711,9 +753,15 @@ const heldLookups = 2
 const (
 	heldLookupCaller     = "heldDurable.consumerInfo"
 	heldCreateCaller     = "refusalReads.AddConsumer"
-	ciReadCaller         = "Client.CIConsumerInfo"
+	ciReadCaller         = "Client.CIConsumerInfoOn"
 	clickHouseReadCaller = "Client.ClickHouseDurableReads"
 )
+
+// asynchronousReaders are the callers above whose reads come from a goroutine of their own, not
+// before the held durables are bound: a request of theirs is required a line only where its answer
+// came before the bound (consumerInfoAnswers.answered), the bound the rig's mark waits for the
+// lines of those answers at (newEventLinesRig).
+var asynchronousReaders = []string{ciReadCaller, clickHouseReadCaller}
 
 // watchConsumerInfoAnswers watches, on the server at url, every CONSUMER.INFO request of the three
 // held durables of Dispatch's, of its CI durable and of ClickHouse's durable, and every answer that
@@ -760,10 +808,10 @@ func (h consumerInfoRequest) holds(stamp time.Time) bool {
 
 // answered is each held durable's first heldLookups+1 CONSUMER.INFO requests, the CI durable's and
 // ClickHouse's durable's, that got an answer carrying 10014, in the order of the durables' names
-// and then of their requests. The check requires a line for each of the held durables' and the CI
-// durable's, which come before the held durables are bound, and for each of ClickHouse's durable's
-// that the test saw answered before bound: one answered after it may have its line before the
-// 10014 mark or after it.
+// and then of their requests. The check requires a line for each of the held durables', which
+// come before the held durables are bound, and for each of an asynchronous reader's
+// (asynchronousReaders) that the test saw answered before bound: one answered after it may have
+// its line before the 10014 mark or after it.
 func (w *consumerInfoAnswers) answered(bound time.Time) []consumerInfoRequest {
 	requests := map[string][]testnats.APIRequest{}
 	for _, request := range w.proxy.Traffic().APIRequests {
@@ -794,9 +842,12 @@ func (w *consumerInfoAnswers) answered(bound time.Time) []consumerInfoRequest {
 			case durable == bus.DispatchCIDurable:
 				request.caller = ciReadCaller
 			case durable == bus.ClickHouseDurable:
-				request.caller, request.required = clickHouseReadCaller, at.Before(bound)
+				request.caller = clickHouseReadCaller
 			case i == heldLookups:
 				request.caller = heldCreateCaller
+			}
+			if slices.Contains(asynchronousReaders, request.caller) {
+				request.required = at.Before(bound)
 			}
 			if i+1 < len(replies) {
 				request.before = replies[i+1].At

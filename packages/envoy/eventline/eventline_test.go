@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // copyRole names what a copy of this test binary does in TestAProcessCopy. A Start is once in a
@@ -92,16 +93,6 @@ func decodeLines(t *testing.T, text string) []map[string]any {
 func writeEachLine() {
 	for _, kind := range kinds {
 		kind.write()
-	}
-}
-
-// waitFor asks done until it answers true, failing t once ten seconds have passed.
-func waitFor(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("gave up waiting for %s", what)
-		}
 	}
 }
 
@@ -225,7 +216,10 @@ func TestAMarkTakesTheNextLineAndCarriesTheLineIssuedBeforeIt(t *testing.T) {
 	for range 3 {
 		eventline.NewSessionStart("ses_a").Write()
 	}
-	waitFor(t, "a mark after the three lines", func() bool { return number(lastMark(lines.Entries(t)), "line") > 4 })
+	testwait.Until(t, "a mark after the three lines", func() (float64, bool) {
+		line := number(lastMark(lines.Entries(t)), "line")
+		return line, line > 4
+	})
 	for _, mark := range marks(lines.Entries(t)) {
 		if _, held := mark["roles_held"]; held || mark["last_line"] != number(mark, "line")-1 {
 			t.Errorf("mark %v: want last_line one below its line, and no roles_held", mark)
@@ -262,7 +256,10 @@ func TestEveryMarkOfTheListenerCarriesTheRolesHeldItRegistered(t *testing.T) {
 		t.Fatalf("the registration's mark = %v, want %v", entries[2], want)
 	}
 	held.Store(7)
-	waitFor(t, "a mark with roles_held 7", func() bool { return number(lastMark(lines.Entries(t)), "roles_held") == 7 })
+	testwait.Until(t, "a mark with roles_held 7", func() (float64, bool) {
+		count := number(lastMark(lines.Entries(t)), "roles_held")
+		return count, count == 7
+	})
 	for _, mark := range marks(lines.Entries(t)) {
 		if count := mark["roles_held"]; count != float64(4) && count != float64(7) {
 			t.Errorf("mark %v: want roles_held 4 or 7", mark)
@@ -315,7 +312,10 @@ func TestLinesFromManyGoroutinesRunOneSequenceWithTheMarks(t *testing.T) {
 		}
 		writers.Wait()
 		written := len(marks(lines.Entries(t)))
-		waitFor(t, fmt.Sprintf("a mark after round %d", round), func() bool { return len(marks(lines.Entries(t))) > written })
+		testwait.Until(t, fmt.Sprintf("a mark after round %d", round), func() (int, bool) {
+			now := len(marks(lines.Entries(t)))
+			return now, now > written
+		})
 	}
 	entries := lines.Entries(t)
 	numbers := make([]float64, 0, len(entries))

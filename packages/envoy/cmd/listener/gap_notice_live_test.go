@@ -20,22 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pacedBeat registers sessions again at their listeners every period, as their plugins' heartbeats
-// do, so a session bucket whose records live a short ENVOY_SESSION_MAX_AGE keeps the record of
-// every session the test keeps beating. A round holds the lock while it posts, so once drop
-// returns no beat of the dropped session is in flight and its record lapses a record age later.
 type pacedBeat struct {
 	mu    sync.Mutex
 	beats map[string]pacedRegistration
 }
 
-// pacedRegistration is one session's beat: its registration body, posted to the listener on port.
 type pacedRegistration struct {
 	port int
 	body string
 }
 
-// startPacedBeat starts the beats, every period until the test ends.
 func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 	t.Helper()
 	b := &pacedBeat{beats: map[string]pacedRegistration{}}
@@ -68,15 +62,12 @@ func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 	return b
 }
 
-// set makes body at port sessionID's beat.
 func (b *pacedBeat) set(sessionID string, port int, body string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.beats[sessionID] = pacedRegistration{port: port, body: body}
 }
 
-// move sends every beat that goes to the listener on port from to the listener on port to, as a
-// session's plugin turns to another listener when the one it used ends.
 func (b *pacedBeat) move(from, to int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -87,7 +78,6 @@ func (b *pacedBeat) move(from, to int) {
 	}
 }
 
-// drop ends the beats of sessionIDs.
 func (b *pacedBeat) drop(sessionIDs ...string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -96,9 +86,6 @@ func (b *pacedBeat) drop(sessionIDs ...string) {
 	}
 }
 
-// registerAnswer posts body to the listener on port as the session's registration and returns the
-// answer, failing the test on any status but 200: a row that reads an answer's gap reads the one
-// answer the session was sent.
 func registerAnswer(t *testing.T, port int, body string) subscribeAnswer {
 	t.Helper()
 	status, raw := callListener(t, port, http.MethodPost, "/v1/interests/subscribe", body)
@@ -112,8 +99,6 @@ func registerAnswer(t *testing.T, port int, body string) subscribeAnswer {
 	return answer
 }
 
-// storeFor stores a message carrying text on subject through the test's own connection and
-// returns its stream sequence, as the stream's acknowledgement names it.
 func storeFor(t *testing.T, publisher *bus.Client, subject, text string) uint64 {
 	t.Helper()
 	ack, err := publisher.JS().Publish(subject, marshalListenerEnvelope(t, newEnvelope("agent", subject, text)), natsgo.Context(testwait.Context(t)))
@@ -123,7 +108,6 @@ func storeFor(t *testing.T, publisher *bus.Client, subject, text string) uint64 
 	return ack.Sequence
 }
 
-// streamFirstSeq is the first sequence the stream holds, as the test's own connection reads it.
 func streamFirstSeq(t *testing.T, publisher *bus.Client) uint64 {
 	t.Helper()
 	info, err := publisher.JS().StreamInfo(bus.Stream, natsgo.Context(testwait.Context(t)))
@@ -133,9 +117,6 @@ func streamFirstSeq(t *testing.T, publisher *bus.Client) uint64 {
 	return info.State.FirstSeq
 }
 
-// stepPresence steps the listener's presence observer one cycle on the observation build's clock:
-// it moves the clock to the observer's next tick and waits for the observer to arm the tick after
-// it, which it does once the cycle's work is done (clock.Ticker.Next).
 func stepPresence(t *testing.T, control *listenertest.Control) {
 	t.Helper()
 	clock := control.Clock(t)
@@ -151,44 +132,24 @@ func stepPresence(t *testing.T, control *listenertest.Control) {
 	})
 }
 
-// gapRecordAge is the session bucket's record age the gap row runs with (ENVOY_SESSION_MAX_AGE):
-// short, so a session whose heartbeats stop lapses within the row, and far above the paced
-// heartbeat's period and above what one registration and its first frames take. It is the least
-// age the listener can set: the bucket keeps its 2-minute duplicate window, and NATS refuses a
-// maximum age below that window.
 const gapRecordAge = 2 * time.Minute
 
-// gapCompleted is how many messages each gap case's session completes before it goes away, so its
-// consumer's acknowledgement floor is above 0.
 const gapCompleted = 2
 
-// gapBystander is the session id of the other subject the gap row stores messages on, which no
-// session of the row follows.
 const gapBystander = "ses_gap_bystander"
 
-// gapCase is one of D12's G cases: a session that sends a resume point or none, what its answer,
-// its first frame after it registers again, and the gap count must say, and what the row records
-// of it.
 type gapCase struct {
-	name   string
-	id     string
-	resume bool
-	// answer, frame and count are what the case must observe: the answer's delivery.gap, the
-	// first frame's Envoy-Gap (no frame follows where kept is empty) and the gap count's growth.
+	name          string
+	id            string
+	resume        bool
 	answer, frame bool
 	count         float64
 
-	standIn *listenertest.StandIn
-	// wrote is the highest stream sequence the session completed, the resume point it sends, and
-	// setup the lowest.
-	wrote, setup uint64
-	// kept is the text of each message owed to the session that the stream keeps, in stream
-	// order, and removed of each that the row removes from it.
+	standIn       *listenertest.StandIn
+	wrote, setup  uint64
 	kept, removed []string
 }
 
-// body is the case's registration body when it comes back: with its resume point on streamID, or
-// with none.
 func (c *gapCase) body(streamID string) string {
 	if c.resume {
 		return consumerResumeRegistration(c.id, "epoch-1", streamID, c.wrote)
@@ -196,8 +157,6 @@ func (c *gapCase) body(streamID string) string {
 	return consumerRegistration(c.id, "epoch-1")
 }
 
-// owe stores a message owed to the case's session while it is away, kept or removed by the row,
-// and returns its sequence.
 func (c *gapCase) owe(t *testing.T, publisher *bus.Client, label string, kept bool) uint64 {
 	t.Helper()
 	text := label + " owed to " + c.id
@@ -209,7 +168,6 @@ func (c *gapCase) owe(t *testing.T, publisher *bus.Client, label string, kept bo
 	return storeFor(t, publisher, contracts.LegacyAgentSubject(c.id), text)
 }
 
-// next is the case's next frame, failing the test where it carries a message the row removed.
 func (c *gapCase) next(t *testing.T) listenertest.Frame {
 	t.Helper()
 	frame := c.standIn.Next(t)
@@ -221,9 +179,6 @@ func (c *gapCase) next(t *testing.T) listenertest.Frame {
 	return frame
 }
 
-// comesBack registers the case's session again at the listener, with a stand-in of its own, and
-// fails the test where the answer's gap, the first frame's mark or the gap count's growth is not
-// the case's. Each kept message must reach the session, the first of them first.
 func (c *gapCase) comesBack(t *testing.T, listener *listenertest.Listener, uri, streamID string) {
 	t.Helper()
 	c.standIn.Close()
@@ -249,7 +204,6 @@ func (c *gapCase) comesBack(t *testing.T, listener *listenertest.Listener, uri, 
 	}
 }
 
-// awaitFloor waits for the case's consumer to report its acknowledgement floor at floor.
 func (c *gapCase) awaitFloor(t *testing.T, publisher *bus.Client, floor uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s's consumer to report its floor at %d", c.id, floor), func() (uint64, bool) {
@@ -258,9 +212,6 @@ func (c *gapCase) awaitFloor(t *testing.T, publisher *bus.Client, floor uint64) 
 	})
 }
 
-// gapSetUp registers each case's session at listener and has it complete gapCompleted messages,
-// kept by beat's heartbeats, so its consumer's floor is above 0. It returns the stream's identity
-// the answers name.
 func gapSetUp(t *testing.T, listener *listenertest.Listener, uri string, publisher *bus.Client, beat *pacedBeat, cases ...*gapCase) string {
 	t.Helper()
 	var streamID string
@@ -292,9 +243,6 @@ func gapSetUp(t *testing.T, listener *listenertest.Listener, uri string, publish
 	return streamID
 }
 
-// gapAway has each case's session go away: its heartbeats stop, its stand-in closes, and its
-// relay ends as its record lapses out of the bucket while the listener runs (session_gone), while
-// its consumer stays.
 func gapAway(t *testing.T, control *listenertest.Control, publisher *bus.Client, beat *pacedBeat, cases ...*gapCase) {
 	t.Helper()
 	away := control.Seq(t)
@@ -352,7 +300,6 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	beat := startPacedBeat(t, gapRecordAge/5)
 	bystander := contracts.LegacyAgentSubject(gapBystander)
 
-	// The first wave: G1, G2, G4 and G6 complete their messages and go away.
 	streamID := gapSetUp(t, listener, uri, publisher, beat, g1, g2, g4, g6)
 	gapAway(t, control, publisher, beat, g1, g2, g4, g6)
 	g1.owe(t, publisher, "a1", false)
@@ -369,7 +316,6 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	g4.owe(t, publisher, "d3", true)
 	storeFor(t, publisher, bystander, "bystander 4")
 
-	// G4: the stream keeps its oldest owed message and its resume point, and loses d2 alone.
 	if err := publisher.JS().DeleteMsg(bus.Stream, interior, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("delete d2 at %d: %v", interior, err)
 	}
@@ -378,7 +324,6 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	}
 	g4.comesBack(t, listener, uri, streamID)
 
-	// G1, G2 and G6: the purge up to P stores every consumer's floor at P less 1.
 	js, err := jetstream.New(publisher.Conn)
 	if err != nil {
 		t.Fatal(err)
@@ -399,11 +344,9 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	g1.comesBack(t, listener, uri, streamID)
 	g2.comesBack(t, listener, uri, streamID)
 	g6.comesBack(t, listener, uri, streamID)
-	// G6's heartbeat sends the same resume point again: that point's gap was told.
 	g6.answer, g6.count = false, 0
 	g6.comesBack(t, listener, uri, streamID)
 
-	// The second wave, after the purge: G3 and G5 complete their messages and go away.
 	gapSetUp(t, listener, uri, publisher, beat, g3, g5)
 	if g3.setup < purgeTo || g5.setup < purgeTo {
 		t.Fatalf("UNKNOWN: G3's and G5's completed messages from %d and %d are not after the purge up to %d", g3.setup, g5.setup, purgeTo)
@@ -416,8 +359,6 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	g5.owe(t, publisher, "e2", true)
 	storeFor(t, publisher, bystander, "bystander 6")
 
-	// G3 and G5: every sequence from the stream's first through e1 is deleted, their completed
-	// messages among them, fewer than 50 beyond each consumer's floor.
 	from := streamFirstSeq(t, publisher)
 	for _, c := range []*gapCase{g3, g5} {
 		floor := sessionConsumerInfo(t, publisher, c.id).AckFloor.Stream
@@ -427,7 +368,6 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	}
 	for seq := from; seq <= deleteThrough; seq++ {
 		if seq == interior {
-			// G4's d2, which the first wave already deleted.
 			continue
 		}
 		if err := publisher.JS().DeleteMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err != nil {
@@ -443,8 +383,6 @@ func TestEachGapNoticeIsCountedFromTheEvidenceTheListenerHas(t *testing.T) {
 	g3.comesBack(t, listener, uri, streamID)
 	g5.comesBack(t, listener, uri, streamID)
 
-	// G-all: a presence cycle judges what the relays owe, and no removed message counts a
-	// stream_removed expiry; G6 was sent nothing.
 	stepPresence(t, control)
 	if removed := processSeries(t, listener, expirySeries(expiryStreamRemoved)); removed != 0 {
 		t.Errorf("the removed messages counted %g stream_removed expiries, want none", removed)

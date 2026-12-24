@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// volumeGate holds one durable-create request on the link that sent it. Only that link's
-// client-to-server pump waits. Its reverse pump and all other links keep forwarding, so the
-// listener can report its binding loss and its session-consumer connection can finish both
-// hand-overs before the rebuild creates the durable. Release forwards the original bytes, then
-// later operations, on the same socket; no request is replayed on another connection.
 type volumeGate struct {
 	listener net.Listener
 	url      string
@@ -123,8 +118,6 @@ func (g *volumeGate) forward(client net.Conn) {
 	}
 }
 
-// selectCreate selects the first create after arm, across all links. The mutex protects only
-// selection; the selected link's pump waits after releasing it.
 func (g *volumeGate) selectCreate(subject string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()

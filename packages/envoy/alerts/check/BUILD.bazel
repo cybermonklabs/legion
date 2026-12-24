@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "all_files")
 
 all_files()
 
-# The standalone parser module that the rules harness tests; Gazelle leaves its graph isolated.
 filegroup(
     name = "srcs",
     srcs = glob(["*.go"]) + [

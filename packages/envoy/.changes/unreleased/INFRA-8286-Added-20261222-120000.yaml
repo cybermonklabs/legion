@@ -16,8 +16,9 @@ body: |-
   a gap. A write never waits for standard error: a line the queue (4096 lines and 4 MiB) has no
   room for is lost and shows as a gap. Dispatch and the intake receiver write what is queued
   before each exit, until half a second before their runtime's kill counted from the signal's
-  arrival, and for at most 5 seconds on an exit no signal began; the listener writes it on its
-  ordered stop within that stop's budget, and its other exits write nothing more.
+  arrival on a stop a signal began, and for at most 5 seconds from the start of a stop no signal
+  began, which a later signal can only shorten; the listener writes it on its ordered stop within
+  that stop's budget, and its other exits write nothing more.
   At production's rates the lines are about 6 to 7 million a day, about $4 a day in Cloud Logging,
   and `dispatch-ci`'s add at most about 2 million a day, about $1 a day, by GitHub's webhook rate on
   2026-12-01;

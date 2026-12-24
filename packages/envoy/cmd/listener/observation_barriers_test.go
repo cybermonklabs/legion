@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// readyLine is the line a listener writes once it holds its machine's durable binding.
 const readyLine = `"msg":"envoy-listener ready (NATS connected)"`
 
 // Every barrier of the observation build holds what it names until the test releases it, and waits
@@ -75,8 +74,6 @@ func TestEachObservationBarrierHoldsItsSessionUntilReleased(t *testing.T) {
 	})
 }
 
-// requireDelayedRecordSelection holds relay-start-after-judgment-before-record through the barrier
-// primitive the observation build serves (observation).
 func requireDelayedRecordSelection(t *testing.T) {
 	const barrier = barrierRelayStartAfterJudgmentBeforeRecord
 	o := newObservation()
@@ -165,14 +162,10 @@ func requireDelayedRecordSelection(t *testing.T) {
 	}
 }
 
-// observedListenerBarriers drives the listener's own barriers in one process of the observation
-// build (TestEachObservationBarrierHoldsItsSessionUntilReleased says how).
 func observedListenerBarriers(t *testing.T) {
 	uri := testnats.URL(t)
 	const machineID, elsewhere = "observed-barriers", "observed-barriers-elsewhere"
 	const s1, s2, s3 = "ses_observed_one", "ses_observed_two", "ses_observed_three"
-	// The consumer calls of a held restart run within their budget, which the holds must not
-	// spend: storeRequestWaitBuild raises it.
 	binary := listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{"main.storeRequestWaitBuild=150s"}})
 	started := listenertest.Start(t, listenertest.Options{
 		Binary: binary, NATSURL: uri, MachineID: machineID, Token: listenerTestToken,
@@ -190,7 +183,6 @@ func observedListenerBarriers(t *testing.T) {
 		})
 	}
 
-	// listener-before-bind holds the start; /v1 answers meanwhile.
 	holds := control.Holds(t)
 	if len(holds) != 1 || holds[0].Barrier != barrierListenerBeforeBind {
 		t.Fatalf("the listener holds %+v, want the hold of %s its start was given", holds, barrierListenerBeforeBind)
@@ -208,7 +200,6 @@ func observedListenerBarriers(t *testing.T) {
 	started.WaitForOutput(t, readyLine)
 	control.Await(t, seq, "the gain's start", func(event listenertest.Event) bool { return event.Kind == listenertest.EventGainStart })
 
-	// relay-before-restart holds s1's first run, and s2's relay runs meanwhile.
 	first := control.AwaitReached(t, seq, restartHold)
 	if first.SessionID != s1 || first.RunID == "" {
 		t.Fatalf("relay-before-restart held %+v, want a run of %s named by its id", first.Point, s1)
@@ -221,10 +212,6 @@ func observedListenerBarriers(t *testing.T) {
 		t.Fatalf("s1 received %d frames while its restart was held", frames)
 	}
 
-	// The held run's cancellation ends its reach; the run replacing it is held in turn. A new epoch
-	// would not cancel it: a run that has not restarted yet takes the registration at its first
-	// restart (sessionRelays.apply, relayRun.restartedBefore). So s1 moves to another machine, which
-	// cancels its run as no longer this listener's, and back, which starts a new run.
 	registrar, err := session.OpenSessionRegistry(t.Context(), publisher.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the test's session registry: %v", err)
@@ -247,7 +234,6 @@ func observedListenerBarriers(t *testing.T) {
 		return event.Kind == listenertest.EventReached && event.Hold == restartHold.ID && event.RunID != first.RunID
 	})
 
-	// relay-after-restart-before-pull, then relay-before-pull at the first wire-level request.
 	consumer, _ := bus.SessionConsumerName(s1)
 	tap := tapPullRequests(t, uri, consumer)
 	afterHold := control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: s1})
@@ -255,8 +241,6 @@ func observedListenerBarriers(t *testing.T) {
 	seq = control.Seq(t)
 	control.Release(t, restartHold.ID)
 	after := control.AwaitReached(t, seq, afterHold)
-	// Nothing is stored between the held start's read and this one, so the start reports the
-	// stream's last sequence this reads: the message stored for s2 among them.
 	stream, err := publisher.JS().StreamInfo(bus.Stream, natsgo.Context(testwait.Context(t)))
 	if err != nil {
 		t.Fatalf("read the stream's last sequence: %v", err)
@@ -284,7 +268,6 @@ func observedListenerBarriers(t *testing.T) {
 	}
 	renewHold := control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: s1, RunID: second.RunID})
 
-	// relay-before-move-heard sets aside s2's move while everything else goes on.
 	moveHold := control.Arm(t, barrierRelayBeforeMoveHeard, listenertest.Selector{SessionID: s2})
 	seq = control.Seq(t)
 	register(s2, elsewhere)
@@ -299,7 +282,6 @@ func observedListenerBarriers(t *testing.T) {
 	listener.awaitSessionMachine(t, s2, elsewhere)
 	released(heard.Seq, moveHold)
 
-	// relay-before-move-heard waits on the session's run: its end applies the record it set aside.
 	seq = control.Seq(t)
 	register(s2, machineID)
 	listener.awaitSessionMachine(t, s2, machineID)
@@ -320,7 +302,6 @@ func observedListenerBarriers(t *testing.T) {
 	})
 	control.Release(t, moveHold.ID)
 
-	// A hold by session and run id holds that run's renewal, and never the run replacing it.
 	renewal := control.AwaitReached(t, sent.Seq, renewHold)
 	if renewal.RunID != second.RunID || renewal.Request == nil || renewal.Request.Ordinal != 2 || renewal.Request.Kind != "renewal" || renewal.Request.Inbox != sent.Request.Inbox {
 		t.Fatalf("the renewal hold held %+v, request %+v; want the second request of run %s on %s", renewal.Point, renewal.Request, second.RunID, sent.Request.Inbox)
@@ -343,8 +324,6 @@ func observedListenerBarriers(t *testing.T) {
 	}
 	control.Release(t, renewHold.ID)
 
-	// listener-before-health-check, the rebuild's listener-before-bind and
-	// listener-before-ownership-drain, with setOwned's real callers free.
 	control.AwaitReached(t, 0, healthHold)
 	ctx := testwait.Context(t)
 	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machineID), natsgo.Context(ctx)); err != nil {
@@ -369,7 +348,6 @@ func observedListenerBarriers(t *testing.T) {
 		t.Fatalf("the loop passed at event %d owning %v, its hold released at %d; want the pass after the release, owning the binding", pass.Seq, pass.Owned, release.Seq)
 	}
 
-	// The listener stops while its loop is held.
 	drainHold = control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
 	seq = control.Seq(t)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1, "epoch-3"))
@@ -385,8 +363,6 @@ func observedListenerBarriers(t *testing.T) {
 	}
 }
 
-// requireFrameOf publishes a message for sessionID carrying text and waits for its stand-in to
-// receive the frame of it.
 func requireFrameOf(t *testing.T, standIn *listenertest.StandIn, publisher *bus.Client, sessionID, text string) {
 	t.Helper()
 	publish(t, publisher, newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), text))
@@ -397,7 +373,6 @@ func requireFrameOf(t *testing.T, standIn *listenertest.StandIn, publisher *bus.
 	}
 }
 
-// listedMachine is the machine listener's GET /v1/sessions lists sessionID through.
 func listedMachine(t *testing.T, listener *listenerProcess, sessionID string) string {
 	t.Helper()
 	status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", "")
@@ -416,8 +391,6 @@ func listedMachine(t *testing.T, listener *listenerProcess, sessionID string) st
 	return ""
 }
 
-// awaitRelaying waits for the listener's lines that its relays follow the durable binding to say,
-// in order, want.
 func awaitRelaying(t *testing.T, listener *listenertest.Listener, want []bool) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the listener's relays to follow the binding as %v", want), func() ([]bool, bool) {
@@ -434,9 +407,6 @@ func awaitRelaying(t *testing.T, listener *listenertest.Listener, want []bool) {
 	})
 }
 
-// pullTap is a core subscription of the test's own to one consumer's pull requests
-// ($JS.API.CONSUMER.MSG.NEXT.<stream>.<consumer>): the server's JetStream API takes each request
-// and the tap is handed a copy, in the order the listener's connection published them.
 type pullTap struct{ sub *natsgo.Subscription }
 
 func tapPullRequests(t *testing.T, uri, consumer string) *pullTap {
@@ -502,6 +472,4 @@ func TestTheNormalListenerHasNoObservationRoute(t *testing.T) {
 	})
 }
 
-// controlListening is the message of the observation build's line naming its control server's
-// address (observation_hooks_control.go), which the ordinary build never writes.
 const controlListening = "observation control listening"

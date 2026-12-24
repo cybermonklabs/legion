@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A person closes a tree's root and sets it back to todo inside its linger while the child's
-// reviewer start, which the tester's pass owed, is still queued and undelivered: no outbox has run
-// it. The re-admission's promotion starts the child's running step again (admit's
-// startMidPhaseMembers, workflow's StartPromotedWorker): the reviewer is handed its step at a new
-// entry, whose start names the re-admission, and that entry writes the reviewer's own record of
-// what it took (record.Store.BaselineAgentTold). The start owed before the re-admission does not
-// stand in for it: it names no re-admission, and its entry's record went with the clear.
 func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAgain(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRigOn(t, newsModelStepsBefore, 4, pathMember{key: pathRoot, at: phase.Implementing},
@@ -29,8 +22,6 @@ func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAga
 	}
 	before := readIssue(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, record.DoneStatus)
-	// The root closed with no merge in its record: a person's confirmation that its work never
-	// merged is what lets the todo take today's re-admission.
 	confirmOutboxNeverMerged(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, "todo")
 	if root := readIssue(t, r.pool, pathRoot); root.Generation != before.Generation+1 || root.Lingers() {
@@ -53,15 +44,11 @@ func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAga
 	}
 }
 
-// reviewerStartRow is one supervise start of the reviewer of the rig's child the outbox holds: its
-// row, and the issue whose re-admission it names ("" for none).
 type reviewerStartRow struct {
 	id           int64
 	readmittedBy string
 }
 
-// reviewerStartRows is every supervise start of the reviewer of the rig's child the outbox holds,
-// oldest first.
 func reviewerStartRows(t *testing.T, r *newsPathRig) []reviewerStartRow {
 	t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise'

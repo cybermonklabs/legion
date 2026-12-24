@@ -20,7 +20,7 @@ import (
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 const (
@@ -604,10 +604,6 @@ func playRelaySchedule(seed uint64) string {
 	return schedule.report()
 }
 
-// Every interleaving of a room's comings and goings leaves the two processes holding the same
-// readers: what a reader's own process's room holds of it, the other process's room holds too,
-// and what it no longer holds is gone from both (check). The seeds that once broke that run
-// first, then as many randomized ones as scheduleCountEnv asks for.
 func TestEveryInterleavingOfARoomsAwarenessSettlesOnBothProcesses(t *testing.T) {
 	t.Parallel()
 	for _, seed := range relayScheduleRegressions {

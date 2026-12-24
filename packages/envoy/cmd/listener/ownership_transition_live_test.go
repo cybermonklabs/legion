@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The real self-health tick and pull expiry are both 30 s. This evidence deadline allows two
-// whole pull expiries plus scheduling and the local server's replies; it is only a hang guard.
 const ownershipEvidenceWait = 65 * time.Second
 
 // A loss followed by a gain before the relay loop drains still ends the lost binding's relays.
@@ -41,8 +39,6 @@ func (o *ownershipPullEvents) RequestSent(request bus.PullRequest, _ error) {
 	o.requests <- request
 }
 
-// These rows have their own short evidence deadline so the no-latch copy reports every failure
-// instead of waiting at the first missing new relay until the test binary's deadline.
 func ownershipTimingRows(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -72,14 +68,10 @@ func ownershipTimingRows(t *testing.T) {
 			run := rig.runOf(t, open)
 			if row.returned {
 				returnRun(t, relayEndCase{rig: rig, sessionID: sessionID, standIn: standIn, open: open})
-				// returnRun removes the consumer to end the run. Restore it without a registration,
-				// so only the gain can start a new relay and publish the request this row observes.
 				if _, err := rig.consumers.Ensure(testwait.Context(t), sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
 					t.Fatal(err)
 				}
 			}
-			// The gain may redeliver the message immediately. Withhold its receipt so the gauge
-			// measures retirement of the old contribution, not a receipt opened by the new relay.
 			standIn.silent.Store(true)
 			gate.holdLoop(t, rig.relays)
 			for _, owned := range row.flips {
@@ -153,8 +145,6 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	waitProcessSeries(t, listener, openReceiptsMetric, 1)
 	before := processSeries(t, listener, openReceiptsTotalMetric)
 
-	// A second old relay has completed its consumer start but has never sent its initial pull.
-	// Its hold is released after the loop pass even in the no-latch control.
 	initialHold := control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: initialSession})
 	registerMoveSession(t, listener, initialSession)
 	initial := control.AwaitReached(t, 0, initialHold)
@@ -164,7 +154,7 @@ func ownershipLossBeforeDrain(t *testing.T) {
 
 	drain := control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
 	seq := control.Seq(t)
-	registerMoveSession(t, listener, sessionID) // same epoch: a harmless wake, not a run replacement
+	registerMoveSession(t, listener, sessionID)
 	control.AwaitReached(t, seq, drain)
 	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machine), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatal(err)
@@ -172,7 +162,6 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	control.AwaitReached(t, 0, health)
 	control.Release(t, health.ID)
 	awaitRelaying(t, listener, []bool{true, false, true})
-	// These are setup facts from the unchanged production callers, not latch-dependent waits.
 	listener.WaitForOutput(t, `"msg":"self-health recovered"`)
 
 	renewal := control.Await(t, seq, "an empty renewal published by the old run while the loop is held", func(event listenertest.Event) bool {
@@ -205,13 +194,9 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	pass := control.Await(t, released.Seq, "the held loop pass to complete, with or without the latch", func(event listenertest.Event) bool {
 		return event.Kind == listenertest.EventLoopPass
 	})
-	// Never leave an old request held as a substitute for ownership cancellation. Correct runs
-	// have been canceled; mutant runs are free to publish their held request now.
 	control.Release(t, oldHold.ID)
 	control.Release(t, initialHold.ID)
 
-	// The record stage reads, after the release, the old relays' relay_end records and the gain's
-	// bind record joined to the new relay's start; the metrics and requests below stand alone.
 	var newFirst listenertest.Event
 	oldExited, initialExited, newRenewed := false, false, false
 	ctx, cancel := context.WithTimeout(testwait.Context(t), ownershipEvidenceWait)
@@ -260,8 +245,6 @@ func ownershipLossBeforeDrain(t *testing.T) {
 		openEnded: int(ended - before), newStart: newFirst,
 	})
 
-	// Complete every outstanding copy after measuring retirement, then prove a new message is
-	// delivered. In the mutant this still works through the old run and must not hide the failures.
 	complete.Store(true)
 	marker := "a new message after the coalesced ownership drain"
 	publish(t, publisher, newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), marker))
@@ -308,8 +291,6 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	if stopSeq == 0 || gainSeq == 0 || stopSeq >= gainSeq || gainSeq >= pass.Seq || (newFirst.Seq != 0 && gainSeq >= newFirst.Seq) {
 		t.Errorf("stopAll(binding_lost) did not complete before gain relays started: release=%d stopAll=%d gain=%d pass=%d new request=%d", released.Seq, stopSeq, gainSeq, pass.Seq, newFirst.Seq)
 	}
-	// Match every successful observer publish with an actual core request, in wire order. The
-	// observer also retains failed attempts, which the old-run check above rejects after release.
 	ctx, cancel = context.WithTimeout(testwait.Context(t), ownershipEvidenceWait)
 	defer cancel()
 	for len(wire) < len(published) {
@@ -333,10 +314,6 @@ func ownershipLossBeforeDrain(t *testing.T) {
 	t.Logf("complete ownership event trace (release %d, pass %d):\n%s", released.Seq, pass.Seq, raw)
 }
 
-// ownershipRecordIDs is what the live loss-and-gain row knows of the relays its relay log records
-// name: the old relay of the session and its run, the old relay held before its first pull and its
-// run, the open receipts /metrics added at the old relay's end, and the first request of the new
-// relay, as the pull observer named it (zero when none came).
 type ownershipRecordIDs struct {
 	sessionID                string
 	oldRelay, oldRun         string
@@ -345,12 +322,6 @@ type ownershipRecordIDs struct {
 	newStart                 listenertest.Event
 }
 
-// requireOwnershipRecords collects, without stopping at the first, every relay log record the
-// loss and gain before one loop drain must leave: one relay_end of each old relay naming
-// binding_lost, the old session's naming the open receipt /metrics counted at its end; the bind
-// record of the rebind, branch same; and the new relay's relay_start, of the run the observer
-// named, carrying that bind's id, as the observer's request does. Each wait is bounded, so the
-// no-latch copy reports each missing record.
 func requireOwnershipRecords(t *testing.T, listener *listenertest.Listener, ids ownershipRecordIDs) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(testwait.Context(t), ownershipEvidenceWait)

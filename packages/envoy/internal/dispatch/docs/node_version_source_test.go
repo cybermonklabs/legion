@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"reflect"
 	"regexp"
@@ -70,16 +71,6 @@ func buildLegacySource(t *testing.T, version LegacyVersion) LegacySourceView {
 	return view
 }
 
-// A block whose version names no id for it takes a version-scoped identity: its node id is the
-// rule, the document, the version and the block's path in the version's whole parse, and its block
-// id the path's candidate, or the candidate with the first counter that no saved id and no earlier
-// candidate holds. The identities are the same on every read of one version, and differ for two
-// blocks of the same words. The same bytes stored as the next version keep every block id and the
-// saved id's store address, and change the projection-only node ids alone; in another document
-// every node id differs. No candidate takes an id the version saves, which keeps its store address.
-// A saved id that names two blocks keeps its raw block id on both and gives neither the store
-// address; an id recovered from the version's own records counts as saved before any candidate is
-// chosen.
 func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 	t.Parallel()
 	const projected = "history:v1:" + historyA1 + ":1:p"
@@ -257,19 +248,6 @@ func historyTookTransactionID(t *testing.T, tx pgx.Tx) bool {
 	return assigned
 }
 
-// Reading the source of stored versions writes nothing: the transaction holding every read is
-// given no transaction id, the rows its backend counts as written do not grow across the reads
-// (historyRowWrites), and every audited table, read through that transaction before it ends, holds
-// the same rows as before the reads. A control transaction that changes one row's value is seen by
-// all three measures, so none passes for want of seeing. Each read answers what the stored row
-// holds, by its type: the exact bytes of a version storing markdown, CR LF and the empty document
-// included, at the ranges and with the identities the pure builder gives the same bytes; a byte
-// version and a row storing nothing at all are each their own refusal, never an empty document; a
-// version the document does not have is pgx.ErrNoRows. A document named by its UUID in upper case
-// reads as in lower case, and a name that is no UUID is refused before any statement, which would
-// fail the transaction the reads after it run in. The same bytes stored as version 2 take version
-// 2's projection-only node ids, and a read after later writes to the document answers what the
-// first read did.
 // If this test fails because it is brittle, delete it.
 func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	t.Parallel()
@@ -304,6 +282,10 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 			t.Fatalf("seed the historical versions: %v\n%s", err, statement.sql)
 		}
 	}
+	// A1's version 1 is stored as a delta of version 2, whose text it equals. A read of version 1
+	// reconstructs that text (versions.TextOf), so it reads as the whole row did; a read of its null
+	// markdown would take it for a version with no text.
+	turnIntoDelta(t, database, historyA1, 1)
 	before := historyTableDigests(t, database.Pool)
 
 	tx, err := database.Pool.Begin(ctx)
@@ -431,11 +413,6 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	}
 }
 
-// A version whose form row declares a schema version after the one this build reads has no source
-// view: it is refused before its markdown is parsed, as every other read of a stored version
-// refuses it, as newer content (documentSchemaError), though its markdown holds only elements this
-// build knows. The same markdown declaring this build's schema version reads as the builder gives
-// its bytes.
 func TestASourceViewOfAVersionDeclaringANewerSchemaVersionIsNewerContent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -482,5 +459,39 @@ func TestASourceViewOfAVersionDeclaringANewerSchemaVersionIsNewerContent(t *test
 	var refused *NewerContentError
 	if !errors.As(err, &refused) || !errors.Is(err, ErrDocNewerContent) {
 		t.Fatalf("version 2, declaring schema version %d, = %+v (%v), want a NewerContentError", reads+1, newer, err)
+	}
+}
+
+// turnIntoDelta stores whole version number of document artifactID as the delta that builds its
+// text from the next version's (versions.Encode), in one statement: its form row records text_form
+// 2, delta_base number + 1, the delta, and its text's SHA-256 and length, and its markdown is set
+// null, as the version form stores an older version.
+func turnIntoDelta(t *testing.T, database *store.Store, artifactID string, number int) {
+	t.Helper()
+	ctx := context.Background()
+	var text, next string
+	if err := database.Pool.QueryRow(ctx, `
+		select v.markdown, n.markdown from artifact_versions v
+		join artifact_versions n on n.artifact_id = v.artifact_id and n.number = v.number + 1
+		where v.artifact_id = $1::uuid and v.number = $2 and v.markdown is not null and n.markdown is not null`,
+		artifactID, number).Scan(&text, &next); err != nil {
+		t.Fatalf("read whole versions %d and %d of %s: %v", number, number+1, artifactID, err)
+	}
+	sum := sha256.Sum256([]byte(text))
+	tag, err := database.Pool.Exec(ctx, `
+		with form as (
+		  insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
+		  select v.id, 2, v.number + 1, $3::jsonb, $4, $5
+		    from artifact_versions v
+		   where v.artifact_id = $1::uuid and v.number = $2
+		  on conflict (version_id) do update
+		     set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
+		         text_sha256 = excluded.text_sha256, text_length = excluded.text_length
+		  returning f.version_id
+		)
+		update artifact_versions v set markdown = null from form where v.id = form.version_id`,
+		artifactID, number, string(versions.Encode(next, text)), sum[:], len(text))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("turn version %d of %s into a delta: %v (%d rows)", number, artifactID, err, tag.RowsAffected())
 	}
 }

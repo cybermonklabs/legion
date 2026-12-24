@@ -2,8 +2,8 @@ kind: Fixed
 body: |-
   A cache whose first KV watch was still in flight when the listener's shutdown stopped its
   watcher no longer logs `<name> watch failed` at ERROR when the drain then closes the connection.
-  A stopped watcher's end records and logs nothing, as `kvwatch.Watcher.Stop` says, and the failed
-  first watch only releases readiness.
+  A stopped watcher's end records and logs nothing, and the failed first watch only releases
+  readiness.
 time: 2026-12-13T13:50:58Z
 custom:
     Issue: kvwatch-stopped-first-watch

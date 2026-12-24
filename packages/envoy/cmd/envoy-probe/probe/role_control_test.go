@@ -67,8 +67,6 @@ func TestRoleControlsSerializeWithRegistrationPasses(t *testing.T) {
 			}
 			requireRoleState(t, r, "after the overlapping claim and release", false)
 
-			// Drive a real pending retry after the release, not merely a stale callback that
-			// returns without registering. Neither that pass nor a heartbeat may reclaim.
 			r.listener.refuseRegistrations(1)
 			r.probe.registerAll(ctx)
 			retry = testwait.Receive(t, "the holder registration's retry after the release", retries)
@@ -83,8 +81,6 @@ func TestRoleControlsSerializeWithRegistrationPasses(t *testing.T) {
 		})
 	}
 
-	// The other order proves ClaimRole also waits through the release's HTTP call and
-	// bookkeeping: once both return, the later explicit claim, not the release, must stand.
 	t.Run("claim after release", func(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)
@@ -110,8 +106,6 @@ func TestRoleControlsSerializeWithRegistrationPasses(t *testing.T) {
 	})
 }
 
-// holdRoleRequest holds the next claim, when claim is true, or release before the listener applies
-// it. The returned function lets it finish and is also a cleanup, so a failed row frees its server.
 func holdRoleRequest(t *testing.T, listener *stubListener, claim bool) (<-chan struct{}, func()) {
 	t.Helper()
 	entered, let := make(chan struct{}), make(chan struct{})
@@ -131,10 +125,6 @@ func holdRoleRequest(t *testing.T, listener *stubListener, claim bool) (<-chan s
 	return entered, allow
 }
 
-// startOverlappingRoleControl runs call until it either returns or waits directly in the named
-// control's mutex take. A network transport's own lock does not count. The goroutine's own id keeps
-// parallel rows separate. This is only a scheduling barrier: even a control that returns early
-// proceeds to the role lookup after both operations finish, where an unserialized release fails.
 func startOverlappingRoleControl(t *testing.T, name string, call func() error) <-chan error {
 	t.Helper()
 	ids, answered := make(chan uint64, 1), make(chan error, 1)
@@ -146,8 +136,6 @@ func startOverlappingRoleControl(t *testing.T, name string, call func() error) <
 	}()
 	id := testwait.Receive(t, "the overlapping "+name+"'s goroutine", ids)
 	header := fmt.Sprintf("goroutine %d [sync.Mutex.Lock", id)
-	// Match the mutex's immediate caller, as kvwatch's parkedOnTheApplyLock does, rather
-	// than a control frame further down the stack of a lock taken by net/http.
 	directLock := regexp.MustCompile(`sync\.\(\*Mutex\)\.Lock\([^\n]*\n\t[^\n]*\n[^\n]*probe\.\(\*Probe\)\.` + regexp.QuoteMeta(name) + `\(`)
 	testwait.Until(t, name+" to return or wait for the earlier operation", func() (string, bool) {
 		select {
@@ -165,8 +153,6 @@ func startOverlappingRoleControl(t *testing.T, name string, call func() error) <
 	return answered
 }
 
-// requireRoleState reads the consumer-facing lookup after each completed operation. A successful
-// claim must name this session and instance, and a release must leave an unclaimed-role refusal.
 func requireRoleState(t *testing.T, r *stateRig, step string, held bool) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, r.listener.server.URL+roleRoute+stateRole, nil)

@@ -7,28 +7,8 @@ import (
 	"testing"
 )
 
-// The procedure of a check is in ASD-STE100 (R49): each instruction gives one instruction and has
-// at most 20 words, and a sentence that describes has at most 25, as a statement, a claim, a
-// purpose and a definition do. A sentence is an instruction when it starts with a verb of the list
-// (instruction-verbs.txt), with no comma after it, and the first word of its object; after a
-// condition that a comma ends, it starts after the comma. A second instruction is the same pair
-// after "and", "or", "then" or a comma, where the listed verb starts a clause of its own. Two
-// verbs of one object, as in "Push and hold the switch", are one instruction, as ASD-STE100 lets
-// two actions at the same time be. A word that the list does not name is no verb. The same words
-// in a claim break neither rule. The stated limits: a verb that the list does not name, as "Seed"
-// in "Seed the database and run the test", names no instruction; a second instruction after a
-// relative clause, as in "Read each request that Dispatch opens and record its version", is the
-// reviewer's to name; a condition ends at its first comma, so a list of verbs in it reads as two
-// instructions; a listed verb that is a noun of the object with no clause of its own after it, as
-// `name` in "the step, name `lint`", reads as a second instruction, and so does one before a
-// clause whose verb has no -s or -ed, as `output` in "the input and output the tools write"; and
-// a listed verb before a word that starts no object, as in "Run tests against the server", starts
-// no instruction, so its sentence keeps 25 words. The finding quotes the first words of the
-// second instruction.
 func TestAProcedureGivesOneInstructionInEachSentenceOfTwentyWordsAtMost(t *testing.T) {
 	procedure := func(body string) Text { return Text{Node: "v-run", Kind: KindProcedure, Body: body, Where: where} }
-	// twoInstructions is the detail of a sentence that gives two instructions: it quotes the first
-	// words of the second one.
 	twoInstructions := func(second string) string {
 		return `a sentence gives two instructions, and a sentence of a procedure gives one: "` + second + `"`
 	}
@@ -69,8 +49,6 @@ func TestAProcedureGivesOneInstructionInEachSentenceOfTwentyWordsAtMost(t *testi
 		{"a condition before the second instruction alone", procedure("Read the log and, if it fails, send the report."),
 			[]Finding{finding(procedure("Read the log and, if it fails, send the report."), ruleInstructions,
 				twoInstructions("send the report"))}},
-		// A condition after the first instruction can govern each instruction before it, with or
-		// without a comma before the condition, and the finding quotes it with the instruction.
 		{"a condition after the second instruction", procedure("Read the log and send the report if the run fails."),
 			[]Finding{finding(procedure("Read the log and send the report if the run fails."), ruleInstructions,
 				twoInstructions("send the report if the run fails"))}},
@@ -137,15 +115,8 @@ func TestAProcedureGivesOneInstructionInEachSentenceOfTwentyWordsAtMost(t *testi
 	}
 }
 
-// The rule reads a verb only from its list (instruction-verbs.txt), never a word that no list
-// names, so a word after a comma or "and" that is no listed verb starts no instruction: an adverb,
-// "plus", "minus", "though", a noun before a span in code font or before "each". A listed verb
-// starts a second instruction only where it starts a clause of its own: a noun phrase after it that
-// a verb of its own follows, as in "time it uses", is a clause about the object (a relative clause
-// with no "that"), so the word is a noun there. Each of these procedures gives one instruction.
 func TestAProcedureOfOneInstructionIsTakenWhateverWordStandsAfterACommaOrAnd(t *testing.T) {
 	for _, body := range []string{
-		// The deep audit's ten.
 		"Read the log, especially the last line.",
 		"Check the output, particularly the last row.",
 		"Read the log, mainly the errors.",
@@ -156,7 +127,6 @@ func TestAProcedureOfOneInstructionIsTakenWhateverWordStandsAfterACommaOrAnd(t *
 		"Record the date and time the run ends.",
 		"Note the version and size the server reports.",
 		"Read the log, though the trace has more detail.",
-		// The review's.
 		"Read the log, especially the last lines.",
 		"Run the test on a clean machine, ideally a new one.",
 		"Check the output, particularly the first line.",
@@ -172,12 +142,10 @@ func TestAProcedureOfOneInstructionIsTakenWhateverWordStandsAfterACommaOrAnd(t *
 		"Read the logs of the client and server each day.",
 		"Measure the time and memory each run takes.",
 		"Read the input and output the tool writes.",
-		// The acceptance's four, each a relative clause with no "that".
 		"Record the date and time each request opens.",
 		"Read the name and version this request holds.",
 		"Measure the memory and time it uses.",
 		"Compare the size and hash this build writes.",
-		// And the same four with "that" before the clause, the acceptance's control.
 		"Record the date and time that each request opens.",
 		"Read the name and version that this request holds.",
 		"Measure the memory and time that it uses.",
@@ -195,9 +163,6 @@ func TestAProcedureOfOneInstructionIsTakenWhateverWordStandsAfterACommaOrAnd(t *
 	}
 }
 
-// ASD-STE100 gives an instruction at most 20 words and a description at most 25. A sentence of a
-// procedure is an instruction when it starts with a listed verb (after a condition that a comma
-// ends), so a procedure that describes a program keeps 25 words.
 func TestADescriptionInAProcedureHasTwentyFiveWordsAndAnInstructionTwenty(t *testing.T) {
 	const description = "A test against a Dispatch server from the head of the pull request, with two fixture repositories, one fixture issue and one issue approved before."
 	const longDescription = "A test against a Dispatch server from the head of the pull request, with two fixture repositories, one fixture issue and one issue approved before it."
@@ -225,14 +190,8 @@ func TestADescriptionInAProcedureHasTwentyFiveWordsAndAnInstructionTwenty(t *tes
 	}
 }
 
-// A span in code font is the object of an instruction, as in "Run `go test` with the flag", for
-// the bound of 20 words as for the rule instructions: both rules read the sentence with each span
-// in code font as one word. Nothing in code font counts among the 20 words. So an instruction of 21
-// to 25 words outside code font breaks the bound, and one of 20 does not. The control: the same
-// sentence with its object in words, and a sentence that describes, which keeps 25.
 func TestAnInstructionWhoseObjectIsInCodeFontHasTwentyWordsAtMost(t *testing.T) {
 	tail := strings.Fields("with the flag that the team uses for each package of the module in the main tree of the repository on each work day")
-	// coded is an instruction of words words outside code font: "Run", the span, and the tail.
 	coded := func(words int) string { return "Run `go test` " + strings.Join(tail[:words-1], " ") + "." }
 	over := func(words int) string {
 		return fmt.Sprintf(`a sentence has %d words, and an instruction has at most 20: "Run with the flag that the team uses"`, words)

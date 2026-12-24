@@ -8,23 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A relay restart whose consumer call a close of the session consumers' connection cut off, the
-// client still running, restarts with no backoff (restartFailed): the close is the loss of the
-// call's connection, bus.ErrRequestLostWithConnection, which says nothing of the session or its
-// consumer, so the restart logs it at INFO and returns relayReconnected, on which the relay waits
-// for that connection holding nothing and restarts once it is back, at once where it already is.
-// The hold withholds the reply of the restart's consumer read (RestartAtFloor's info), and the row
-// closes the connection (bus.SessionConsumers.CloseConnection) only once that read's publish has
-// reached the server and the PONG of its flush has been sent on to the client
-// (testnats.HeldReplies' Withheld and Flushed): the read then waits for its reply, or, in the
-// instant before the client reads that PONG, for its flush. nats.go answers either wait
-// nats.ErrConnectionClosed at the close, and the bus names that answer the loss on a running
-// client (lossOf, publishConfirmedOn). Every wait is bounded by the test's deadline alone
-// (testwait's give-up).
-//
-// The control is the row at d127ba0e2, before a running client's close was the loss: the read
-// answered nats.ErrConnectionClosed, and the restart logged "session relay could not restart the
-// session's consumer; retrying" at WARN and returned relayRetry, which waits out the retry backoff.
 func TestARelayRestartWhoseConsumerCallAConnectionCloseCutOffRestartsAtOnce(t *testing.T) {
 	t.Parallel()
 	rig, hold, _, _ := heldReplyListener(t)
@@ -34,8 +17,6 @@ func TestARelayRestartWhoseConsumerCallAConnectionCloseCutOffRestartsAtOnce(t *t
 	}
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	const sessionID = "ses_closed_restart"
-	// Registered while the listener holds no durable binding, so no relay restarts the session's
-	// consumer but the row's own restart.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {

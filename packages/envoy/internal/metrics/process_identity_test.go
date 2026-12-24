@@ -30,8 +30,6 @@ func TestTheProcessIdentityIssuesEachRecordBeforeItIsWritten(t *testing.T) {
 		t.Fatalf("a new lifetime has issued up to %d; want 0", opened.Sequence())
 	}
 
-	// written is a record as the simulated logger writes it: its stamp, and the stamp of the read
-	// of the identity the logger made before it wrote the record.
 	type written struct{ record, served ProcessStamp }
 	const writers, each = 8, 500
 	logs := make([][]written, writers)

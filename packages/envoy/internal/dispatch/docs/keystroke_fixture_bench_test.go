@@ -30,21 +30,6 @@ const (
 	keystrokeFixtureGap   = 20 * time.Millisecond
 )
 
-// BenchmarkKeystrokeOnTheFixtureBesideReads measures how long a browser's edit of the 1 MiB prose
-// fixture (proseMarkdown, with a footnote reference and its definition appended) holds up the
-// room's other browsers while a reader reads the room back to back, through Service.Text or
-// Service.Blocks. Each row seeds a document of its own, serves it from a service of its own and
-// connects two socket peers to its room: the writer, whose edits are measured, and a watcher. ygo
-// broadcasts a peer's update only once the room's update observer has returned, so an edit's
-// latency, from the writer's send to the watcher holding the edit, is its commit on the live
-// document, under whose write lock the room's commit note classifies it, the observer's turn, and
-// the two sockets. The edits are a keystroke at the end of one paragraph (keystroke), an Enter that
-// splits a paragraph, a block inserted after the one it shortens (enter), and a keystroke in the
-// footnote definition (footnote), a block a guard of pmdoc.Layout.Splice declines, so the room
-// renders the document whole. The benchmark reaches the room only through a socket peer,
-// Service.Text and Service.Blocks, so it builds and runs unchanged on a tree whose room keeps a
-// rendered copy of its document beside the live one, and its rows compare the two. 120 edits 20 ms
-// apart; each row reports the latencies' percentiles in milliseconds.
 func BenchmarkKeystrokeOnTheFixtureBesideReads(b *testing.B) {
 	markdown := proseMarkdown(b, 1<<20) + keystrokeFixtureFootnote
 	tree, err := pmdoc.Parse(markdown)
@@ -108,13 +93,18 @@ func BenchmarkKeystrokeOnTheFixtureBesideReads(b *testing.B) {
 	}
 }
 
-func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) {
+func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) time.Duration {
 	b.Helper()
 	slices.Sort(latencies)
 	for _, percentile := range []int{50, 90, 99, 100} {
-		at := min(len(latencies)*percentile/100, len(latencies)-1)
-		b.ReportMetric(float64(latencies[at])/float64(time.Millisecond), fmt.Sprintf("p%d-ms", percentile))
+		b.ReportMetric(float64(percentileOf(latencies, percentile))/float64(time.Millisecond), fmt.Sprintf("p%d-ms", percentile))
 	}
+	return percentileOf(latencies, 50)
+}
+
+// percentileOf is the percentile'th percentile of sorted, which holds at least one value.
+func percentileOf(sorted []time.Duration, percentile int) time.Duration {
+	return sorted[min(len(sorted)*percentile/100, len(sorted)-1)]
 }
 
 type keystrokeFixtureRoom struct {

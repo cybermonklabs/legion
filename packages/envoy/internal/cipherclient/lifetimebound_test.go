@@ -5,11 +5,6 @@ import (
 	"time"
 )
 
-// TestOnlyANamedWholeBoundIsReadFromALifetimeRefusal reads the bound a GRANT_REQUIRES_LIFETIME
-// refusal names, and none from every other body: the same refusal of a broker from before
-// max_lifetime_seconds, which leaves a client nothing to ask within, so it stays refused; a bound
-// that is no whole number of at least a second; another code carrying the member; and a body that
-// is no JSON object.
 func TestOnlyANamedWholeBoundIsReadFromALifetimeRefusal(t *testing.T) {
 	t.Parallel()
 	const message = `"error":"a requested secret requires a shorter grant lifetime: KEY allows at most 1h; ask with agent-secrets --ttl 1h"`
@@ -42,8 +37,6 @@ func TestOnlyANamedWholeBoundIsReadFromALifetimeRefusal(t *testing.T) {
 	}
 }
 
-// TestOnlyTheEndlessCodeReadsAsGrantNeverEnds reads the successor refusal of a grant with no end,
-// and nothing from a body of another code or no JSON.
 func TestOnlyTheEndlessCodeReadsAsGrantNeverEnds(t *testing.T) {
 	t.Parallel()
 	for body, want := range map[string]bool{

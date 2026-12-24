@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countingKeys reads each issuer's keys through oidc.NewKeys and counts the reads per issuer.
 type countingKeys struct {
 	mu    sync.Mutex
 	reads map[string]int
@@ -31,13 +30,10 @@ func (k *countingKeys) keys(ctx context.Context, issuer string) (*oidc.Keys, err
 	return oidc.NewKeys(ctx, issuer, oidc.WithWaitArm(k.arm))
 }
 
-// newCountingKeys is a countingKeys whose reads wait at the test's give-up.
 func newCountingKeys(t *testing.T) *countingKeys {
 	return &countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}
 }
 
-// settingsOf is every provider's settings read from env, as the broker reads them from its
-// environment (Load); a variable env does not name is unset.
 func settingsOf(t *testing.T, env map[string]string) boot.Settings {
 	t.Helper()
 	settings, err := boot.Load(func(name string) string { return env[name] })
@@ -47,7 +43,6 @@ func settingsOf(t *testing.T, env map[string]string) boot.Settings {
 	return settings
 }
 
-// everyIssuer is the environment naming every issuer and every audience the providers read.
 func everyIssuer(i issuers) map[string]string {
 	return map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": i.cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE": "broker",
@@ -60,8 +55,6 @@ func everyIssuer(i issuers) map[string]string {
 	}
 }
 
-// TestOpenReadsNoIssuerItIsNotTold: a broker told about no issuer reads no key set, registers
-// every type unconfigured, has no pod verifier and authenticates no API or NATS caller.
 func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
 	reads := newCountingKeys(t)
 	b, err := boot.Open(context.Background(), settingsOf(t, nil), reads.keys)
@@ -79,10 +72,6 @@ func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
 	}
 }
 
-// TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed: the google provider adds
-// google_exchange_audience to GET /v1/settings, BROKER_GOOGLE_OIDC_AUDIENCE where an entry lists a
-// machine the exchange may mint a credential for, and nothing where the audience is set for an API
-// caller alone: a client that read it then would mint a token the exchange refuses.
 func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testing.T) {
 	i := newIssuers(t)
 	listed := everyIssuer(i)
@@ -108,14 +97,8 @@ func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testin
 	}
 }
 
-// exampleVMAccount is the one VM service account the discovery rows bind, a placeholder: no real
-// account, project or instance name appears in a test.
 const exampleVMAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 
-// vmEnv is the broker's environment with cluster as its one cluster issuer, a bare URL, and, when
-// audience is set, one VM service: example-fleet, run by exampleVMAccount in example-project as
-// example-vm-*, with Google's own issuer, which the google provider reads for
-// BROKER_GOOGLE_OIDC_ISSUER unset.
 func vmEnv(cluster, audience string) map[string]string {
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": cluster, "BROKER_K8S_OIDC_AUDIENCE": "example-broker-pod",
@@ -130,23 +113,18 @@ func vmEnv(cluster, audience string) map[string]string {
 	return env
 }
 
-// localCluster is a cluster issuer this process serves, for a row whose boot reads the clusters'
-// issuers over HTTP: a placeholder host would leave that read waiting on a name no resolver holds.
 func localCluster(t *testing.T) (*oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	cluster := oidctest.New(t)
 	return cluster, cluster.PublishKey(t, "cluster-key")
 }
 
-// localClusterURL is the URL of a localCluster, for a row that mints none of its tokens.
 func localClusterURL(t *testing.T) string {
 	t.Helper()
 	cluster, _ := localCluster(t)
 	return cluster.URL()
 }
 
-// discovery is a KeysFunc that records each issuer whose keys are asked for and answers a key
-// source of its own for each, reading nothing.
 type discovery struct {
 	asked []string
 	keys  map[string]*oidc.Keys
@@ -161,8 +139,6 @@ func (d *discovery) keysFor(_ context.Context, issuer string) (*oidc.Keys, error
 	return d.keys[issuer], nil
 }
 
-// recordingArm is an oidc.WaitArm that counts its calls and then waits as inner does, so a read
-// it arms ends where inner ends it.
 type recordingArm struct {
 	inner oidc.WaitArm
 	calls atomic.Int64
@@ -173,11 +149,6 @@ func (r *recordingArm) arm(ctx context.Context, bound time.Duration) (context.Co
 	return r.inner(ctx, bound)
 }
 
-// TestOpenGivesTheSettingsWaitArmToTheClusterIssuers: an arm the settings carry
-// (Settings.WithWaitArm) reaches the kubernetes provider Open builds, which reads its cluster's
-// issuer itself at boot. keysFor reads nothing, so every call of the arm is the provider's; which
-// of its reads ask the arm, and in what order, is oidc.IssuerSet's to answer, so the test asks
-// only that one does.
 func TestOpenGivesTheSettingsWaitArmToTheClusterIssuers(t *testing.T) {
 	arm := &recordingArm{inner: testwait.BoundArm(t)}
 	if _, err := boot.Open(t.Context(), settingsOf(t, vmEnv(localClusterURL(t), "")).WithWaitArm(arm.arm), (&discovery{}).keysFor); err != nil {
@@ -188,8 +159,6 @@ func TestOpenGivesTheSettingsWaitArmToTheClusterIssuers(t *testing.T) {
 	}
 }
 
-// TestOpenWiresEachNATSAudienceToItsKind: the NATS auth service's callers are each kind's verifier
-// at its NATS audience, and the pod registration verifier is the cluster's at its own audience.
 func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
 	i := newIssuers(t)
 	env := withEnv(everyIssuer(i), map[string]string{
@@ -216,9 +185,6 @@ func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
 	}
 }
 
-// TestOpenReadsGooglesKeysForANATSAudienceAlone: a broker whose exchange takes no machine's Google
-// token still reads Google's keys for the NATS auth service's Google audience, and registers the
-// machine type unconfigured.
 func TestOpenReadsGooglesKeysForANATSAudienceAlone(t *testing.T) {
 	i := newIssuers(t)
 	reads := newCountingKeys(t)
@@ -234,8 +200,6 @@ func TestOpenReadsGooglesKeysForANATSAudienceAlone(t *testing.T) {
 	}
 }
 
-// TestOpenListsEveryProvidersEntries: the policy holds every provider's entries, so a reader of
-// the listed identities reads one set.
 func TestOpenListsEveryProvidersEntries(t *testing.T) {
 	i := newIssuers(t)
 	env := withEnv(everyIssuer(i), map[string]string{
@@ -260,13 +224,6 @@ func TestOpenListsEveryProvidersEntries(t *testing.T) {
 	}
 }
 
-// TestOpenListsTheJobEntries: the job settings reach their providers beside the settings that
-// name a person (BROKER_EXCHANGE_JOB_ACCOUNTS after BROKER_EXCHANGE_ACCOUNTS,
-// BROKER_EXCHANGE_JOB_WORKFLOWS after BROKER_EXCHANGE_WORKFLOWS, and
-// BROKER_VM_EXCHANGE_JOB_ACCOUNTS among the Google entries), so the policy answers each job
-// entry's principal with no person and its whole list, and an account both a person's setting
-// and a job setting list is refused as one identity listed twice, naming the job entry after the
-// person's.
 func TestOpenListsTheJobEntries(t *testing.T) {
 	i := newIssuers(t)
 	const (

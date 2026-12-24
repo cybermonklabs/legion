@@ -31,8 +31,6 @@ func main() {
 	os.Exit(run(os.LookupEnv, os.Getenv, os.Stdout, os.Stderr))
 }
 
-// run runs the probe over the environment lookup and getenv read, writing its lines to stdout and
-// its log to stderr, until SIGTERM or an interrupt.
 func run(lookup func(string) (string, bool), getenv func(string) string, stdout, stderr io.Writer) int {
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	refused := func(err error) int {

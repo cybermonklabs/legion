@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows below hold the machine mark's rule (relayMoveMarks, docs/architecture.md, "Moves") in
-// real listener processes of the observation build on a NATS server of their own: a mark is pending
-// while its registration's entry write is in flight, a change the session cache applies or a write
-// that has taken effect stamps it with the process's bind epoch, and a relay's first start takes a
-// pending mark or one of the current epoch and drops any other. Each row reads the moves series of
-// /metrics once the start it is about has sent its first pull request, which comes after the start
-// counted its move, and each listener counts the rows' sessions alone, so the series' values are
-// the starts' counts.
-
-// registeredOn writes sessionID's entry in consumer delivery as a listener of machine writes it,
-// through registrar, and waits until each of listeners lists the session through machine.
 func registeredOn(t *testing.T, registrar *session.SessionRegistry, sessionID, machine string, listeners ...*listenertest.Listener) {
 	t.Helper()
 	if err := registrar.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: machine, Delivery: session.DeliveryConsumer, Epoch: "epoch-0", Projects: []string{}}); err != nil {
@@ -38,8 +27,6 @@ func registeredOn(t *testing.T, registrar *session.SessionRegistry, sessionID, m
 	}
 }
 
-// moveRegistrar is the test's own session registry, on publisher's connection, through which a row
-// writes an entry as a listener of another machine does (registeredOn).
 func moveRegistrar(t *testing.T, publisher *bus.Client) *session.SessionRegistry {
 	t.Helper()
 	registrar, err := session.OpenSessionRegistry(t.Context(), publisher.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
@@ -50,8 +37,6 @@ func moveRegistrar(t *testing.T, publisher *bus.Client) *session.SessionRegistry
 	return registrar
 }
 
-// awaitRelayPull is listener's first pull request of a relay of sessionID after the event numbered
-// after: the relay's first start has judged and counted its move by then.
 func awaitRelayPull(t *testing.T, listener *listenertest.Listener, after uint64, sessionID string) listenertest.Event {
 	t.Helper()
 	return listener.Control.Await(t, after, sessionID+"'s relay to start and pull", func(event listenertest.Event) bool {
@@ -59,16 +44,12 @@ func awaitRelayPull(t *testing.T, listener *listenertest.Listener, after uint64,
 	})
 }
 
-// barrierRegistration is the answer of a registration a barrier holds, which the row sends on a
-// goroutine of its own (registerBehind).
 type barrierRegistration struct {
 	status int
 	body   string
 	err    error
 }
 
-// registerBehind sends sessionID's registration in consumer mode to listener on a goroutine of its
-// own, since a barrier holds it, and hands its answer over once it comes.
 func registerBehind(t *testing.T, listener *listenertest.Listener, sessionID string) <-chan barrierRegistration {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.Port)+"/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1")))
@@ -91,8 +72,6 @@ func registerBehind(t *testing.T, listener *listenertest.Listener, sessionID str
 	return answers
 }
 
-// requireRegistered waits for the answer registerBehind hands over, and fails the row unless it is
-// the registration's 200.
 func requireRegistered(t *testing.T, sessionID string, answers <-chan barrierRegistration) {
 	t.Helper()
 	answer := testwait.Receive(t, "the held registration of "+sessionID+" to answer", answers)
@@ -101,9 +80,6 @@ func requireRegistered(t *testing.T, sessionID string, answers <-chan barrierReg
 	}
 }
 
-// rebindItself deletes machine's durable, so listener's own self-health monitor loses the binding
-// and its rebuild binds it again, with no other process of the machine to hold it meanwhile, and
-// waits for the relays to follow the loss and the gain.
 func rebindItself(t *testing.T, listener *listenertest.Listener, publisher *bus.Client, machine string) {
 	t.Helper()
 	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machine), natsgo.Context(testwait.Context(t))); err != nil {
@@ -112,9 +88,6 @@ func rebindItself(t *testing.T, listener *listenertest.Listener, publisher *bus.
 	awaitRelaying(t, listener, []bool{true, false, true})
 }
 
-// rollingDeploy is the start of a rolling deploy of machine on uri: P1 holds the binding, and P2,
-// of the same machine id, has read P1 holding it and waits to bind. sessionID's entry names
-// consumer delivery on elsewhere, as both listeners' caches list it.
 func rollingDeploy(t *testing.T, uri, machine, elsewhere, sessionID string) (p1, p2 *listenertest.Listener, publisher *bus.Client) {
 	t.Helper()
 	p1 = startMoveListener(t, uri, machine, false)
@@ -229,8 +202,6 @@ func TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove(t *test
 	write := listener.Control.Arm(t, barrierRegistrationAfterMarkBeforeEntryWrite, listenertest.Selector{SessionID: sessionID})
 	answers := registerBehind(t, listener, sessionID)
 	listener.Control.AwaitReached(t, 0, write)
-	// The other machine's write is the only change the cache hears meanwhile, so the loop's wake
-	// is its notice, and the pass after the release applies it.
 	pass := listener.Control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
 	seq := listener.Control.Seq(t)
 	registeredOn(t, registrar, sessionID, elsewhere, listener)
@@ -269,8 +240,6 @@ func TestADepartedSessionsMarkCountsNoMoveForItsNextRegistration(t *testing.T) {
 	if status, body := callListener(t, listener.Port, http.MethodDelete, "/v1/sessions/"+sessionID, ""); status/100 != 2 {
 		t.Fatalf("the clean stop of %s answered %d: %s", sessionID, status, body)
 	}
-	// The stop takes the record out of the listener's cache, and its consumer after its answer: the
-	// fresh registration below makes a consumer of its own, which that delete must not take.
 	process := &listenerProcess{Process: listener.Process, port: listener.Port}
 	testwait.Until(t, "the listener to list "+sessionID+" no more", func() (string, bool) {
 		machine := listedMachine(t, process, sessionID)

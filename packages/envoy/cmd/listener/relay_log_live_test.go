@@ -21,11 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relayLogOn is the setting that turns a listener's relay log records on.
 const relayLogOn = config.RelayLogEnvVar + "=1"
 
-// startRelayLogListener starts the normal build of the listener for machine on uri, with env, and
-// waits for it to serve /v1; it does not wait for its bind.
 func startRelayLogListener(t *testing.T, uri, machine string, env ...string) *listenertest.Listener {
 	t.Helper()
 	listener := listenertest.Start(t, listenertest.Options{Binary: listenertest.Binary(t, listenertest.Build{}), NATSURL: uri, MachineID: machine, Token: listenerTestToken, Env: env})
@@ -38,13 +35,10 @@ func startRelayLogListener(t *testing.T, uri, machine string, env ...string) *li
 	return listener
 }
 
-// listenerRecords is listener's relay log records of event matching where, in the order it wrote
-// them.
 func listenerRecords(listener *listenertest.Listener, event string, where map[string]any) []map[string]any {
 	return relayRecordsIn(listener.Output.String(), event, where)
 }
 
-// awaitLogRecords waits until listener has written n records of event matching where.
 func awaitLogRecords(t *testing.T, listener *listenertest.Listener, event string, where map[string]any, n int) []map[string]any {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("the listener on port %d to write %d %s record(s) matching %v", listener.Port, n, event, where), func() ([]map[string]any, bool) {
@@ -53,8 +47,6 @@ func awaitLogRecords(t *testing.T, listener *listenertest.Listener, event string
 	})
 }
 
-// recordIndex is the place of the first relay log record of listener matching where among all its
-// records, -1 for none.
 func recordIndex(listener *listenertest.Listener, where map[string]any) int {
 	all := linesIn(listener.Output.String(), relayLogRecord, nil)
 	return slices.IndexFunc(all, func(record map[string]any) bool {
@@ -67,7 +59,6 @@ func recordIndex(listener *listenertest.Listener, where map[string]any) int {
 	})
 }
 
-// sessionConsumerInfo is sessionID's consumer as the test's own connection reads it.
 func sessionConsumerInfo(t *testing.T, publisher *bus.Client, sessionID string) *natsgo.ConsumerInfo {
 	t.Helper()
 	name, _ := bus.SessionConsumerName(sessionID)
@@ -78,8 +69,6 @@ func sessionConsumerInfo(t *testing.T, publisher *bus.Client, sessionID string) 
 	return info
 }
 
-// stopRelayLogListener stops listener and waits for the server to report machine's durable
-// unbound.
 func stopRelayLogListener(t *testing.T, listener *listenertest.Listener, publisher *bus.Client, machine string) {
 	t.Helper()
 	listener.Terminate(t)
@@ -87,12 +76,6 @@ func stopRelayLogListener(t *testing.T, listener *listenertest.Listener, publish
 	awaitDurableInfo(t, publisher, bus.ListenerDurable(machine), false)
 }
 
-// sessionBeat keeps a session's registration going every session.LiveWindow/10 through the listener
-// it registered at last, with the epoch it registered last, as its plugin does. Each registration
-// of the test's own goes through register, which holds the heartbeat's lock, so no heartbeat of an
-// older epoch or listener lands after it. A heartbeat is itself a registration, which wakes a
-// paused run, so while the test makes a pause of its own (quiet) the heartbeats wait, and the
-// test's own registration ends that wait.
 type sessionBeat struct {
 	mu      sync.Mutex
 	port    int
@@ -132,8 +115,6 @@ func startHeartbeat(t *testing.T) *sessionBeat {
 	return h
 }
 
-// register registers body at port as the session does, makes it the heartbeat's, and ends a
-// quiet window.
 func (h *sessionBeat) register(t *testing.T, port int, body string) {
 	t.Helper()
 	h.mu.Lock()
@@ -142,15 +123,12 @@ func (h *sessionBeat) register(t *testing.T, port int, body string) {
 	h.port, h.body, h.silence = port, body, false
 }
 
-// quiet stops the heartbeats while on is set.
 func (h *sessionBeat) quiet(on bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.silence = on
 }
 
-// beatRegistration posts body to port's /v1/interests/subscribe as the shared-token caller, as a
-// heartbeat does from its own goroutine.
 func beatRegistration(ctx context.Context, client *http.Client, port int, body string) (int, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/subscribe", strings.NewReader(body))
 	if err != nil {
@@ -166,8 +144,6 @@ func beatRegistration(ctx context.Context, client *http.Client, port int, body s
 	return answer.StatusCode, nil
 }
 
-// splitSession is what the relay log row holds of one of the two sessions it drives through the
-// first listener.
 type splitSession struct {
 	id             string
 	standIn        *listenertest.StandIn
@@ -184,11 +160,6 @@ type splitSession struct {
 	recreationSeqs [][2]uint64
 }
 
-// rule answers the session's first message received and never done, so its receipt stays open. It
-// leaves the second message unanswered under the reply subject of the second's first copy, the
-// subject a pause's probe sends that copy again under, so the session answers no probe, and it
-// answers each copy of the second under another subject, a new pass's, done. It answers any other
-// frame done. The stand-in calls it on one goroutine, which alone reads and writes secondReply.
 func (s *splitSession) rule(frame listenertest.Frame) []string {
 	data := string(frame.Msg.Data)
 	switch {
@@ -206,7 +177,6 @@ func (s *splitSession) rule(frame listenertest.Frame) []string {
 	return listenertest.Done(frame)
 }
 
-// nextOf waits for the stand-in's next frame that carries text, and returns it.
 func (s *splitSession) nextOf(t *testing.T, text string) listenertest.Frame {
 	t.Helper()
 	for {
@@ -244,7 +214,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	publisher := connectPublisher(t, uri)
 	durable := bus.ListenerDurable(machineA)
 
-	// Step 1: A with records on and B with them off.
 	a := startRelayLogListener(t, uri, machineA, relayLogOn)
 	a.WaitForOutput(t, readyLine)
 	b := startRelayLogListener(t, uri, machineB)
@@ -258,8 +227,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		s.beat = startHeartbeat(t)
 	}
 
-	// A relay start each, made by its registration, naming a last sequence between the test's
-	// reads around it.
 	before := streamLastSeq(t, publisher)
 	for _, s := range sessions {
 		s.beat.register(t, a.Port, consumerRegistration(s.id, "epoch-1"))
@@ -276,7 +243,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		requireSeqBetween(t, start, "last_seq", before, streamLastSeq(t, publisher))
 	}
 
-	// An open receipt each: its first message, answered received and never done.
 	for _, s := range sessions {
 		s.firstSeq = publishSeq(t, publisher, s.id, s.first)
 	}
@@ -285,9 +251,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	}
 	waitProcessSeries(t, a, openReceiptsMetric, 2)
 
-	// A run replaced by a registration of a new epoch heard after its last restart: the old run
-	// hands its frame over, and the new run starts the consumer again, recreating it or not, as
-	// the test's reads of the consumer's creation before and after say.
 	for _, s := range sessions {
 		created, before := sessionConsumerInfo(t, publisher, s.id).Created, streamLastSeq(t, publisher)
 		s.beat.register(t, a.Port, consumerRegistration(s.id, "epoch-2"))
@@ -300,11 +263,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		}
 	}
 
-	// A pause that forgets frames: the second message's first copy is left unanswered past the
-	// receipt wait, so the pause keeps it as its probe and forgets the first message's copy. Between
-	// the read of the consumer's creation made once that copy arrived and the one made once both
-	// messages come again, one start runs alone: the reconnect's new pass, which no other start
-	// precedes.
 	created := map[string]time.Time{}
 	lastBefore := map[string]uint64{}
 	for _, s := range sessions {
@@ -318,11 +276,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	for _, s := range sessions {
 		awaitLogRecords(t, a, relayEventForget, map[string]any{"session_id": s.id, "cause": string(relayForgetPause)}, 1)
 	}
-	// A reconnect within the run: a registration of the same epoch that adds a topic wakes the
-	// paused run at once, and its probe finds the stored filter changed and takes the run into a
-	// new pass (cause wake_filter_changed). The pass retires the never-answered probe, forgetting
-	// it, starts the consumer again at its floor and sends both messages again; the second is
-	// answered done, which leaves the first message's receipt the one open receipt of each session.
 	doneBefore := processSeries(t, a, outcomeSeries(outcomeDone))
 	for _, s := range sessions {
 		s.beat.register(t, a.Port, consumerRegistration(s.id, "epoch-2", pauseFollowedTopic))
@@ -340,8 +293,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		requireLiveRewinds(t, a, s.id, relayRewindWakeFilterChanged.String())
 	}
 
-	// A relay end by a move to B while the first message's receipt is open: the end counts it,
-	// as /metrics does at that end.
 	for _, s := range sessions {
 		openBefore := processSeries(t, a, openReceiptsTotalMetric)
 		s.beat.register(t, b.Port, consumerRegistration(s.id, "epoch-2"))
@@ -355,13 +306,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		requireSessionSplit(t, a, s, aProcess, machineA)
 	}
 
-	// The first session's return to A. A marker stored for it once both old relays' records are
-	// checked reaches it through B: its frame comes from a relay inbox other than A's, and B counts
-	// its completion. A registration through A then takes the session back from B's machine: A's
-	// new relay start, of a relay other than the one A ended, made by that registration, names a
-	// machine move, which A's /metrics counts by then. The heartbeat follows the session to A and
-	// then back to B, where it moves on again, so A's new relay ends before C takes the binding and
-	// the steps below find both sessions at B.
 	returned := sessions[0]
 	marker := "marker of " + returned.id
 	doneAtB := processSeries(t, b, outcomeSeries(outcomeDone))
@@ -390,9 +334,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		t.Errorf("A's relay of %s back from B ended %v, want not_ours as the session moved on to B", returned.id, end)
 	}
 
-	// Step 2: C, of A's machine id, takes the binding from A. The test reads the durable while A
-	// holds it, and C's first read finds A holding it, within the test's reads of the server's time
-	// around C's first failed bind.
 	held := awaitDurableInfo(t, publisher, durable, true)
 	if held.Config.DeliverSubject != aBind["deliver_subject"] {
 		t.Fatalf("the durable A holds delivers to %s, and A's bind record names %v", held.Config.DeliverSubject, aBind["deliver_subject"])
@@ -424,9 +365,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		t.Errorf("C's gain start of %s %v, want move_kind binding: C's bind read A holding the binding", third, thirdStart)
 	}
 
-	// Step 3: consumers for the fourth and fifth sessions made through C before D starts, the
-	// fourth's with one delivery; then D starts held at its first bind, between two reads of the
-	// server's time, and both register at it.
 	fourthStandIn := listenertest.StartStandIn(t, testnats.Connect(t, uri), fourth, listenertest.Done)
 	listenertest.StartStandIn(t, testnats.Connect(t, uri), fifth, listenertest.Done)
 	registerAsTheClientDoes(t, c.Port, consumerRegistration(fourth, "epoch-1"))
@@ -454,8 +392,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	}
 	requireLiveBindRecord(t, firstBind, bindBranchNone, unbound, startedFrom, startedTo, bindFrom, bindTo, bindReadConsumerInfo)
 
-	// Step 4: the fourth session's gain start carries its older consumer's creation, delivered
-	// count and counted move; the fifth's is held after its judgment, and the hold names the bind.
 	fourthStart := awaitLogRecords(t, d, relayEventStart, map[string]any{"session_id": fourth}, 1)[0]
 	requireGainStart(t, fourthStart, firstBind["bind_id"], fourthInfo, true)
 	reached := d.Control.AwaitReached(t, 0, delayed)
@@ -466,8 +402,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		t.Fatalf("the held start was written: %v", starts)
 	}
 
-	// Step 5: D loses the binding to its durable's deletion through its own health check, and its
-	// rebuild's bind, held and then released between two reads of the server's time, binds again.
 	rebindHold := d.Control.Arm(t, barrierListenerBeforeBind, listenertest.Selector{})
 	seq := d.Control.Seq(t)
 	if err := publisher.JS().DeleteConsumer(bus.Stream, durable, natsgo.Context(testwait.Context(t))); err != nil {
@@ -487,9 +421,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		t.Errorf("D's second bind kept the first's id %v", firstBind["bind_id"])
 	}
 
-	// Step 6: the second gain's start of the fifth session carries the second bind and no move;
-	// the held start, released after it, still carries the first bind, its consumer's inputs and
-	// its counted move, and its relay ends after it.
 	fifthNew := awaitLogRecords(t, d, relayEventStart, map[string]any{"session_id": fifth, "bind_id": secondBind["bind_id"]}, 1)[0]
 	requireGainStart(t, fifthNew, secondBind["bind_id"], nil, false)
 	awaitLogRecords(t, d, relayEventStart, map[string]any{"session_id": fourth, "bind_id": secondBind["bind_id"]}, 1)
@@ -506,10 +437,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 		t.Errorf("the held start's relay ended %v, want binding_lost", end)
 	}
 
-	// Step 7: each process's gain starts, joined to its binds by bind id and judged by the binding rule,
-	// give its binding series, and its starts that name a machine move its machine series; each
-	// start a gain did not make names none, but A's start of the session back from B, machine;
-	// each process wrote one bind record for each bind, and B none.
 	for _, process := range []struct {
 		name     string
 		listener *listenertest.Listener
@@ -537,7 +464,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	}
 }
 
-// publishSeq stores a message for sessionID carrying text and returns its stream sequence.
 func publishSeq(t *testing.T, publisher *bus.Client, sessionID, text string) uint64 {
 	t.Helper()
 	item := newEnvelope("agent", contracts.LegacyAgentSubject(sessionID), text)
@@ -550,7 +476,6 @@ func publishSeq(t *testing.T, publisher *bus.Client, sessionID, text string) uin
 	return after
 }
 
-// requireSeqBetween fails the test unless record's key is a sequence from from to to.
 func requireSeqBetween(t *testing.T, record map[string]any, key string, from, to uint64) {
 	t.Helper()
 	if seq := recordNumber(t, record, key); seq < from || seq > to {
@@ -558,13 +483,6 @@ func requireSeqBetween(t *testing.T, record map[string]any, key string, from, to
 	}
 }
 
-// requireSessionSplit fails the test unless A's records of s are of A's machine and process and
-// s's one relay, in the order of its events: its start by the first run; the first run's hand-over
-// of the open message and the second run's replacement, in either order; the second run's
-// recreations, as many as the test saw, each naming a last sequence between the reads around it,
-// and among them its pause, which forgets the open message's copy and keeps the second's as its
-// probe, and the probe's retirement, which forgets the second's; then its hand-over of the open
-// message and the relay's end.
 func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession, process any, machine string) {
 	t.Helper()
 	var events []string
@@ -624,9 +542,6 @@ func requireSessionSplit(t *testing.T, a *listenertest.Listener, s *splitSession
 	}
 }
 
-// requireLiveBindRecord fails the test unless record is a bind record of branch, with holder
-// evidence equal to holder (nil for none), a process start from startFrom to startTo where those
-// are set, and a read time from readFrom to readTo named by source. It names no holder process.
 func requireLiveBindRecord(t *testing.T, record map[string]any, branch string, holder *natsgo.ConsumerInfo, startFrom, startTo, readFrom, readTo time.Time, source string) {
 	t.Helper()
 	for key := range record {
@@ -660,9 +575,6 @@ func requireLiveBindRecord(t *testing.T, record map[string]any, branch string, h
 	}
 }
 
-// requireGainStart fails the test unless start is a relay start a gain made, by bind, with the
-// consumer's creation and delivered count as info reads them (nil leaves them unchecked), and
-// counted naming whether it counted a move, whose kind is then binding (gainMoveKind).
 func requireGainStart(t *testing.T, start map[string]any, bind any, info *natsgo.ConsumerInfo, counted bool) {
 	t.Helper()
 	if start["cause"] != string(relayStartBinding) || start["bind_id"] != bind || start["move_counted"] != counted {
@@ -676,8 +588,6 @@ func requireGainStart(t *testing.T, start map[string]any, bind any, info *natsgo
 	}
 }
 
-// gainMoveKind is the move_kind of a gain start of this proof that counted a move or not: binding
-// or none, since no session a gain of this proof starts was relayed on another machine before.
 func gainMoveKind(counted bool) string {
 	if counted {
 		return moveBinding
@@ -685,9 +595,6 @@ func gainMoveKind(counted bool) string {
 	return relayMoveNone
 }
 
-// judgeGainStarts applies the binding-move rule to each gain start of starts, joined to its bind
-// among binds by bind id, and returns how many it counts, failing the test where a start's
-// move_counted or move_kind says otherwise.
 func judgeGainStarts(t *testing.T, process string, binds, starts []map[string]any) float64 {
 	t.Helper()
 	byID := map[any]map[string]any{}
@@ -726,10 +633,6 @@ func judgeGainStarts(t *testing.T, process string, binds, starts []map[string]an
 	return counted
 }
 
-// judgeStartKinds checks the move_kind of each start of starts a gain did not make: machine for
-// the start of relay returned, a session's registration through a process after a listener of
-// another machine relayed it, and none for every other, whose session no other machine relayed
-// before it. It returns how many of starts, gain starts among them, name a machine move.
 func judgeStartKinds(t *testing.T, process string, starts []map[string]any, returned any) float64 {
 	t.Helper()
 	var machine float64

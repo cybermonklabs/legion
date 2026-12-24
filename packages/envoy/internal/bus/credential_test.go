@@ -13,8 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -114,8 +114,6 @@ func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	}
 }
 
-// recordedEnvironment is a connect's environment of values that records every name it is asked
-// for, in the order it was asked.
 type recordedEnvironment struct {
 	values map[string]string
 	mu     sync.Mutex
@@ -130,14 +128,12 @@ func (e *recordedEnvironment) lookup(name string) (string, bool) {
 	return value, set
 }
 
-// names is every name the environment was asked for, as a copy.
 func (e *recordedEnvironment) names() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return slices.Clone(e.asked)
 }
 
-// keptConnections is a natscred.Keeper that hands on each connection it is run beside.
 type keptConnections chan *nats.Conn
 
 func (k keptConnections) Keep(_ context.Context, nc *nats.Conn) { k <- nc }

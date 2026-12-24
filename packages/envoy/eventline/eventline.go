@@ -203,21 +203,26 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 
 // StopBy ends the process's Log's marks and waits, until deadline at the latest, for its writer to
 // write every line and record queued before the call; what is not written by then is lost when the
-// program exits. A program calls it, or StopBefore, right before an exit after Start whose lines it
-// must keep, with a deadline inside the stop's own budget, so a clean stop loses nothing it wrote:
-// Dispatch, the intake receiver and the daemon before each exit, the listener before the exit of
-// its ordered stop. The Log goes on taking lines after it, each written in its turn, since a
-// program can write one between its stop and its exit, and a later call waits for those by its own
-// deadline. Before Start it does nothing.
+// program exits. A program calls it, or its StopWindow's StopLog, right before an exit after Start
+// whose lines it must keep, with a deadline inside the stop's own budget, so a clean stop loses
+// nothing it wrote: Dispatch, the intake receiver and the daemon before each exit through their
+// windows, the listener before the exit of its ordered stop. The Log goes on taking lines after it,
+// each written in its turn, since a program can write one between its stop and its exit, and a
+// later call waits for those by its own deadline. Before Start it does nothing.
 func StopBy(deadline time.Time) {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	stopUntil(ctx.Done())
+}
+
+// stopUntil is StopBy's wait, which ends once done is closed.
+func stopUntil(done <-chan struct{}) {
 	l := installed.Load()
 	if l == nil {
 		return
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
-	l.endMarks(ctx.Done())
-	l.flush(ctx.Done())
+	l.endMarks(done)
+	l.flush(done)
 }
 
 // Stop is StopBy with a deadline drainWait from now.

@@ -97,8 +97,6 @@ func CheckMaxGauges(r *metrics.Registry, histograms ...string) error {
 	return errors.Join(errs...)
 }
 
-// descriptorIndex counts registrations and tracks selections for one check call. Missing names
-// are also marked selected so repeated selections fail even when no metric has that name.
 type descriptorIndex map[string]struct {
 	series   metrics.Series
 	count    int
@@ -116,7 +114,6 @@ func indexSeries(series []metrics.Series) descriptorIndex {
 	return index
 }
 
-// pick selects name once and returns its unique registered descriptor.
 func (index descriptorIndex) pick(name string) (metrics.Series, error) {
 	d := index[name]
 	if d.selected {
@@ -127,8 +124,6 @@ func (index descriptorIndex) pick(name string) (metrics.Series, error) {
 	return index.one(name)
 }
 
-// one returns the unique registration of name. A scrape writes a TYPE line for each
-// registration, so a Prometheus reader refuses duplicate registrations of the same name.
 func (index descriptorIndex) one(name string) (metrics.Series, error) {
 	d := index[name]
 	switch d.count {
@@ -141,8 +136,6 @@ func (index descriptorIndex) one(name string) (metrics.Series, error) {
 	}
 }
 
-// sameLabels compares label and value membership without changing declaration order.
-// Registry.Series provides distinct label names and distinct values within each label.
 func sameLabels(a, b []metrics.Label) bool {
 	if len(a) != len(b) {
 		return false

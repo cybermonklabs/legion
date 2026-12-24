@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 )
 
-// A binary that imports this package runs each of the three protocols it registers: the run
-// reaches the model service, which here refuses every call, instead of being refused for want
-// of an SDK before any call.
 func TestEachRegisteredProtocolRuns(t *testing.T) {
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":{"type":"invalid_request_error","message":"refused"}}`, http.StatusBadRequest)

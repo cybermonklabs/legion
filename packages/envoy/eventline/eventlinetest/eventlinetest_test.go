@@ -2,6 +2,7 @@ package eventlinetest_test
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
@@ -10,23 +11,26 @@ import (
 
 // A Log installed for a test takes the lines written while the test runs; once the test ends its
 // mark loop has stopped, it takes no more lines, and the Log installed before it takes them again.
+// The inner test runs in a synctest bubble, which ends only once every goroutine it started has
+// returned, the inner Log's mark loop and writer among them.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestALogInstalledForATestStopsAtItsEndAndPutsThePreviousLogBack(t *testing.T) {
 	outer := eventlinetest.Install(t, eventline.Dispatch, "outer", time.Hour)
 	var inner *eventlinetest.Lines
 	t.Run("inner", func(t *testing.T) {
-		inner = eventlinetest.Install(t, eventline.Dispatch, "inner", time.Millisecond)
-		eventline.NewSessionStart("ses_inner").Write()
-		for deadline := time.Now().Add(10 * time.Second); len(inner.Entries(t)) < 3; time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("the inner Log wrote %v; want a mark of its loop after its line", inner.Entries(t))
+		synctest.Test(t, func(t *testing.T) {
+			inner = eventlinetest.Install(t, eventline.Dispatch, "inner", time.Millisecond)
+			eventline.NewSessionStart("ses_inner").Write()
+			time.Sleep(time.Millisecond)
+			synctest.Wait()
+			if entries := inner.Entries(t); len(entries) < 3 {
+				t.Fatalf("the inner Log wrote %v; want a mark of its loop after its line", entries)
 			}
-		}
+		})
 	})
 	ended := inner.Entries(t)
 	eventline.NewSessionStart("ses_outer").Write()
-	time.Sleep(20 * time.Millisecond)
 	if after := inner.Entries(t); len(after) != len(ended) {
 		t.Errorf("after its test the inner Log wrote %v; want nothing more", after[len(ended):])
 	}

@@ -10,23 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows below are the machine rows of the identity table (docs/architecture.md, "Moves"), each
-// on an outcome rig whose relay starts a session's relay where the row says. Each reads the move
-// counts from the rig's /metrics registry. A move is counted once, by the relay's first consumer
-// start, never by a delivery the broker may repeat.
-
-// moveSeries is envoy_session_relay_moves_total of kind, as /metrics renders it.
 func moveSeries(kind string) string {
 	return relayMovesMetric + `{kind="` + kind + `"}`
 }
 
-// elsewhereMachine is the machine id the rows' previous entries name: another machine than the
-// rig's own (newListenerDeliveryHarnessOn's test-machine).
 const elsewhereMachine = "elsewhere-machine"
 
-// registeredElsewhere writes sessionID's entry as another machine's registration in consumer
-// delivery at epoch-0, and waits for the rig's copy of the session cache to read it: a
-// registration through the rig then reads that entry as the session's previous one.
 func registeredElsewhere(t *testing.T, rig *outcomeRig, sessionID string) {
 	t.Helper()
 	if err := rig.harness.sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: elsewhereMachine, Delivery: session.DeliveryConsumer, Epoch: "epoch-0", Projects: []string{}}); err != nil {
@@ -38,7 +27,6 @@ func registeredElsewhere(t *testing.T, rig *outcomeRig, sessionID string) {
 	})
 }
 
-// moveMarkOf is rig's relays' machine mark of sessionID (relayMoveMarks), and whether they hold one.
 func moveMarkOf(rig *outcomeRig, sessionID string) (relayMoveMark, bool) {
 	rig.relays.moves.mu.Lock()
 	defer rig.relays.moves.mu.Unlock()
@@ -46,13 +34,11 @@ func moveMarkOf(rig *outcomeRig, sessionID string) (relayMoveMark, bool) {
 	return mark, marked
 }
 
-// moveMarked reports whether rig's relays hold a machine mark of sessionID (relayMoveMarks).
 func moveMarked(rig *outcomeRig, sessionID string) bool {
 	_, marked := moveMarkOf(rig, sessionID)
 	return marked
 }
 
-// moveOf is the move judgment of sessionID's relay, the relay the finisher has not ended.
 func moveOf(t *testing.T, rig *outcomeRig, sessionID string) relayMoveJudgment {
 	t.Helper()
 	rig.relays.framesMu.Lock()
@@ -66,8 +52,6 @@ func moveOf(t *testing.T, rig *outcomeRig, sessionID string) relayMoveJudgment {
 	return relayMoveJudgment{}
 }
 
-// relayHeldAtRegistered is a session relay whose registered runs before first, once: the handler
-// tells the relay of a registration only after first returned.
 type relayHeldAtRegistered struct {
 	sessionRelay
 	first func(sessionID string)
@@ -153,7 +137,6 @@ func TestARefusedRegistrationClearsItsOwnMoveMark(t *testing.T) {
 		rig := newOutcomeRig(t)
 		const sessionID = "ses_move_refused_unlanded"
 		registeredElsewhere(t, rig, sessionID)
-		// A stopped watcher's handle is the one swapSessionBucket swaps (its own comment).
 		rig.harness.sessions.StopWatch()
 		var beforeWrite relayMoveMark
 		markedBeforeWrite := false

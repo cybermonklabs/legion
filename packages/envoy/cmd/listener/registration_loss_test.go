@@ -16,13 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestAnUnansweredRegistrationLossKeepsTheUnansweredRepairOutcome faults the registration's
-// consumer info lookup (SetInfoFault) and reads the refusal twice: from consumerFor, which
-// classifies it (sessionDelivery.refused), and from the /v1/interests/subscribe route. The loss
-// rows (a request lost with its connection, bare and wrapped) and the reconnect row are
-// unanswered: they keep the call's error and filter repair, and the route answers the
-// bus-unavailable 503. The server-refusal row is the control: an answer the server sent stays
-// the ordinary consumer_error refusal.
 func TestAnUnansweredRegistrationLossKeepsTheUnansweredRepairOutcome(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

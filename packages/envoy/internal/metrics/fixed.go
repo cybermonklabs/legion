@@ -23,26 +23,15 @@ type Label struct {
 	Values []string
 }
 
-// labelSet is the series of a fixed-label metric: one for each combination of its labels' values,
-// numbered with the first label's value changing slowest. Nothing in it changes after its
-// registration, so a recording reads it with no lock.
 type labelSet struct {
-	labels []Label
-	// index is, for each label, the position of each of its values in its list.
-	index []map[string]int
-	// strides is, for each label, how far the series number moves for one step of its position.
-	strides []int
-	// values and formatted are, for each series, its label values and its label text.
+	labels    []Label
+	index     []map[string]int
+	strides   []int
 	values    [][]string
 	formatted []string
-	// order is every series number in the order of its label text, the order a scrape writes them.
-	order []int
+	order     []int
 }
 
-// newLabelSet is the label set of the metric name over labels, each list with Other added where it
-// lacks it. A label named twice, or a value its list names twice, would write one series twice
-// over, which a scrape refuses, so the registration panics, naming the metric, the label and the
-// value.
 func newLabelSet(name string, labels []Label) labelSet {
 	s := labelSet{labels: make([]Label, len(labels)), index: make([]map[string]int, len(labels)), strides: make([]int, len(labels))}
 	size := 1
@@ -83,9 +72,6 @@ func newLabelSet(name string, labels []Label) labelSet {
 	return s
 }
 
-// at is the number of the series values name: the i-th value is the i-th label's, and a value
-// outside its label's list, or one values leaves out, is that label's Other. Values past the last
-// label name no label.
 func (s *labelSet) at(values []string) int {
 	n := 0
 	for i, index := range s.index {
@@ -101,14 +87,9 @@ func (s *labelSet) at(values []string) int {
 	return n
 }
 
-// series is the metric name of type typ over the set's labels, as Registry.Series lists it.
 func (s *labelSet) series(name, typ string) Series {
 	return Series{Name: name, Type: typ, Labels: s.labels, Fixed: true}
 }
-
-// ---------------------------------------------------------------------------
-// Fixed-label counter
-// ---------------------------------------------------------------------------
 
 // FixedCounter is a counter whose labels take their values from fixed lists. Every series of its
 // lists is written from its registration on, at 0 until counted, so a rate over any value of
@@ -152,10 +133,6 @@ func (c *FixedCounter) write(w *bytes.Buffer) {
 		fmt.Fprintf(w, "%s%s %d\n", c.name, c.set.formatted[n], c.counts[n].Load())
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Fixed-label gauge
-// ---------------------------------------------------------------------------
 
 // FixedGauge is a gauge whose labels take their values from fixed lists, every series of them
 // written from its registration on, at 0 until set. Its values are floats, so it holds seconds and
@@ -207,11 +184,6 @@ func (g *FixedGauge) write(w *bytes.Buffer) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Fixed-label gauge function
-// ---------------------------------------------------------------------------
-
-// fixedGaugeFunc is a gauge over fixed lists whose series fn computes on each scrape.
 type fixedGaugeFunc struct {
 	name string
 	help string
@@ -236,10 +208,6 @@ func (g *fixedGaugeFunc) write(w *bytes.Buffer) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Fixed-label histogram
-// ---------------------------------------------------------------------------
-
 // FixedHistogram is a histogram whose labels take their values from fixed lists, every series of
 // them written from its registration on, with nothing observed until it is. One that
 // NewFixedHistogramWithMax registers carries the gauge of its largest recent observation too.
@@ -249,8 +217,7 @@ type FixedHistogram struct {
 	bounds  []float64
 	set     labelSet
 	entries []*histEntry
-	// max is the gauge of the largest recent observation of each series, or nil (max.go).
-	max *maxGauge
+	max     *maxGauge
 }
 
 // NewFixedHistogram creates, registers, and returns a histogram with buckets over labels, each with
@@ -261,7 +228,6 @@ func (r *Registry) NewFixedHistogram(name, help string, buckets []float64, label
 	return h
 }
 
-// newFixedHistogram is a histogram with buckets over labels, registered nowhere yet.
 func newFixedHistogram(name, help string, buckets []float64, labels []Label) *FixedHistogram {
 	h := &FixedHistogram{name: name, help: help, bounds: sortedBounds(buckets), set: newLabelSet(name, labels)}
 	h.entries = make([]*histEntry, len(h.set.formatted))

@@ -50,7 +50,6 @@ func TestFanoutSkipsOfAnUnresponsiveSessionAreCounted(t *testing.T) {
 		handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(topic, dedupeKey))})
 	}
 
-	// Both sessions are live: the fan-out tries each, and skips none.
 	fanOut("fanout-while-live")
 	if got := skipped(); got != "0" {
 		t.Fatalf("envoy_fanout_unresponsive_skipped_total = %s after a fan-out to live sessions, want 0", got)
@@ -62,8 +61,6 @@ func TestFanoutSkipsOfAnUnresponsiveSessionAreCounted(t *testing.T) {
 			t.Fatalf("%s reads %s after the live window, want %s", sessionID, state, session.Unresponsive)
 		}
 	}
-	// A session that registers now is live, and its own consumer holds the message: the fan-out
-	// counts it skipped as relayed, never as unresponsive.
 	harness.registerConsumerTarget(t, "ses_live", topic, nil)
 
 	for message := 1; message <= 2; message++ {

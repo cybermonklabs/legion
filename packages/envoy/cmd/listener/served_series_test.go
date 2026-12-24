@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// servedSeriesFile is the list of every series a listener process serves: each # TYPE line of its
-// /metrics, sorted. The alert rules' test reads it, and a change that adds or removes a series
-// writes it again with -update.
 var servedSeriesFile = filepath.Join("testdata", "served-series.txt")
 
 // A listener process serves on /metrics exactly the series of its list: each # TYPE line its

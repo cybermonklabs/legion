@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// moveWaitContext reports when the move waiter has selected a run's context. It does not
-// cancel it: these rows end runs only by closing their returned boundary.
 type moveWaitContext struct {
 	context.Context
 	once sync.Once

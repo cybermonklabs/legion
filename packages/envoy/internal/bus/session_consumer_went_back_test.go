@@ -71,9 +71,6 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 
 	waitForStoredState(t, owner, session)
 	restarted := path(t, consumers, session, filters)
-	// The start reports the stream's last sequence as the read its start was held to read it,
-	// held[1], the consumer it created again, as its info read after the restart reports it, and,
-	// as its prior consumer, the one the cut left, as info read it before the restart.
 	want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: 1, Clamped: true, StreamID: id, AckFloor: 0, LastSeq: held[1],
 		PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer,
 		CreatedAt: consumerInfo(t, consumers, session).Created}
