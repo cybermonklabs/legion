@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -22,17 +24,25 @@ func issueRowPhase(status string) string {
 
 func putIssueRow(t testing.TB, pool *store.Pool, project, tree, key, status string) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ($1, $2, $3, $1, $4, 1, $5, 'm', 1)`, key, tree, project, issueRowPhase(status), status); err != nil {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $2, $3, $1, $4, 1, $5, 'm', 1)`, key, tree, project, issueRowPhase(status), status)
+		return err
+	}); err != nil {
 		t.Fatalf("write the issue %s at %s: %v", key, status, err)
 	}
 }
 
 func moveIssueRow(t testing.TB, pool *store.Pool, key, status string) {
 	t.Helper()
-	tag, err := pool.Exec(context.Background(), `update issues set status = $2, phase = $3 where key = $1`, key, status, issueRowPhase(status))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("move the issue %s to %s: %d rows, %v", key, status, tag.RowsAffected(), err)
+	var moved int64
+	err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update issues set status = $2, phase = $3 where key = $1`, key, status, issueRowPhase(status))
+		moved = tag.RowsAffected()
+		return err
+	})
+	if err != nil || moved != 1 {
+		t.Fatalf("move the issue %s to %s: %d rows, %v", key, status, moved, err)
 	}
 }
 
