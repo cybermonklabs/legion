@@ -57,6 +57,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_TEST_COVERAGE_FILL_FAILURES": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_TEST_HOOKS": "1"}), "DISPATCH_TEST_COVERAGE_FILL_FAILURES", "1")
 		},
+		cursorFillBatchSetting: func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(map[string]string{"DISPATCH_TEST_HOOKS": "1"}), cursorFillBatchSetting, "16")
+		},
 		"DISPATCH_PORT": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_PORT", "8766")
 			descriptor, address := listeningFD(t, "tcp4", "127.0.0.1:0")
