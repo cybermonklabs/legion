@@ -41,9 +41,12 @@ import {
   type DeliveryAnswer,
   EnvoyApiError,
   EnvoySendUnconfirmedError,
+  EnvoyUnansweredError,
+  EnvoyUnreachedError,
   isBusUnanswered,
   type KeyTakenResult,
   mayActOnRoleRecord,
+  mayHaveReachedListener,
   newClientInstanceID,
   parseSubscribeAnswer,
   type RoleInfo,
@@ -403,6 +406,66 @@ describe("EnvoyClient", () => {
         delivery: { mode: "consumer", stream_id: "s", gap: false },
       })
     ).toThrow(/answered delivery mode consumer/);
+  });
+
+  test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {
+    const answer = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+      delivery: CONSUMER,
+    };
+    const bucket = "2026-01-01T00:00:00.000000001Z";
+    const revision = "9007199254740993";
+    for (const order of [
+      {},
+      { registration_proof_revision: revision },
+      { registration_proof_bucket: bucket },
+      { registration_proof_revision: "x", registration_proof_bucket: bucket },
+      { registration_proof_revision: revision, registration_proof_bucket: "" },
+    ]) {
+      const result = parseSubscribeAnswer({ ...answer, ...order });
+      expect(Object.hasOwn(result, "registrationProofRevision")).toBe(false);
+      expect(Object.hasOwn(result, "registrationProofBucket")).toBe(false);
+      expect(Object.hasOwn(result, "registrationProofOrder")).toBe(false);
+    }
+    const result = parseSubscribeAnswer({
+      ...answer,
+      registration_proof_revision: revision,
+      registration_proof_bucket: bucket,
+    });
+    const order = Object.getOwnPropertyDescriptor(result, "registrationProofOrder");
+    expect(order?.value).toEqual({ revision: 9007199254740993n, bucket });
+    expect(order?.enumerable).toBe(false);
+    expect(result.registrationProof).toBeUndefined();
+  });
+
+  test("a registration sends its current proof without exposing an echoed refusal", async () => {
+    const proof = "P".repeat(43);
+    const recorded = recordFetch([
+      Response.json({ error: `invalid proof ${proof}` }, { status: 403 }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const error = await client
+      .subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: [],
+        port: 0,
+        title: "",
+        driving: true,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+        registrationProof: proof,
+      })
+      .catch((thrown: unknown) => thrown);
+    expect(await recorded.requests[0]?.json()).toMatchObject({ registration_proof: proof });
+    expect(error).toBeInstanceOf(EnvoyApiError);
+    if (error instanceof EnvoyApiError) {
+      expect(error.message).not.toContain(proof);
+      expect(error.details.responseBody).not.toContain(proof);
+    }
   });
 
   test("expands a concrete trailing wildcard for subscribe and unsubscribe", async () => {
@@ -2187,6 +2250,7 @@ describe("EnvoyClient", () => {
         },
         register: () =>
           registerWithRelay({
+            counts: () => true,
             relay: {
               setFollowed: () => undefined,
               unfollow: () => undefined,
@@ -2212,6 +2276,24 @@ describe("EnvoyClient", () => {
           }),
       };
     }
+
+    test("a malformed registration success cannot disclose a proof in the error or outage notice", async () => {
+      const canary = "unprinted_registration_proof_canary_123456";
+      const session = registrations(
+        async () => new Response(`{"registration_proof":"${canary}",`, { status: 200 })
+      );
+      session.at(BOUND);
+      const error = await session.register().catch((thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(SyntaxError);
+      expect(String(error).includes(canary)).toBe(false);
+      expect(session.told).toHaveLength(1);
+      const [kind] = session.kinds;
+      const [why] = session.told;
+      if (kind === undefined || why === undefined)
+        throw new Error("expected a registration outage notice");
+      const notice = inboundUnavailableNoticeText({ kind, why });
+      expect(notice.includes(canary)).toBe(false);
+    });
 
     // If this test fails because it is brittle, delete it.
     test("a retry that gets no answer fails with that 503, which is held and told as not recorded for certain", async () => {
@@ -3313,6 +3395,182 @@ describe("EnvoyClient", () => {
       }
     }
   );
+
+  test("a call none of whose attempts reached the listener throws EnvoyUnreachedError, and one an attempt of which may have reached it throws EnvoyUnansweredError", async () => {
+    const unresolved = () =>
+      Object.assign(new TypeError("getaddrinfo ENOTFOUND listener"), {
+        code: "ENOTFOUND",
+        syscall: "getaddrinfo",
+      });
+    const refused = () =>
+      Object.assign(new TypeError("Unable to connect. Is the computer able to access the url?"), {
+        code: "ECONNREFUSED",
+      });
+    const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
+    const failing = (...failures: (() => Error)[]) =>
+      (async () => {
+        const failure = failures.shift();
+        if (failure === undefined) throw new Error("test fetch received an unexpected request");
+        throw failure();
+      }) as unknown as typeof fetch;
+    const failureOf = (fetch: typeof globalThis.fetch) =>
+      createEnvoyClient({ baseUrl: "http://listener", fetch })
+        .getInterest("ses_sender")
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+    const unreached = await failureOf(failing(unresolved, refused));
+    expect(unreached).toBeInstanceOf(EnvoyUnreachedError);
+    expect((unreached as Error).message).toBe(
+      "GET http://listener/v1/interests/ses_sender got no answer: ECONNREFUSED"
+    );
+    expect(await failureOf(failing(refused, unresolved))).toBeInstanceOf(EnvoyUnreachedError);
+    expect(mayHaveReachedListener(unreached)).toBe(false);
+
+    const mayHaveReached = await failureOf(failing(timedOut, unresolved));
+    expect(mayHaveReached).toBeInstanceOf(EnvoyUnansweredError);
+    expect(mayHaveReachedListener(mayHaveReached)).toBe(true);
+    expect((mayHaveReached as Error).message).toBe(
+      "GET http://listener/v1/interests/ses_sender got no answer: getaddrinfo ENOTFOUND"
+    );
+    expect(await failureOf(failing(timedOut, timedOut))).toBeInstanceOf(EnvoyUnansweredError);
+  });
+
+  test("a subscription whose fence closes after its first attempt sends no second attempt", async () => {
+    let attempts = 0;
+    let fenced = false;
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: (async () => {
+        attempts += 1;
+        fenced = true;
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }) as unknown as typeof fetch,
+    });
+    const failure = await client
+      .subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: [],
+        port: 0,
+        title: "",
+        driving: false,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+        fenced: () => fenced,
+      })
+      .catch((error: unknown) => error);
+    expect(attempts).toBe(1);
+    expect(failure).toBeInstanceOf(EnvoyUnansweredError);
+  });
+
+  test("a call whose first attempt got no answer and whose last was not sent throws EnvoyUnansweredError", async () => {
+    let minted = 0;
+    const credential: RequestCredential = {
+      ...bearerCredential("listener-token"),
+      allowAnonymousFallback: false,
+      headers: () => {
+        minted += 1;
+        if (minted > 1) throw new Error("the credential could not be minted");
+        return { Authorization: "Bearer listener-token" };
+      },
+    };
+    const failure = await createEnvoyClient({
+      baseUrl: "http://listener",
+      credential,
+      fetch: (async () => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      }) as unknown as typeof fetch,
+    })
+      .getInterest("ses_sender")
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+    expect(minted).toBe(2);
+    expect(failure).toBeInstanceOf(EnvoyUnansweredError);
+    expect(mayHaveReachedListener(failure)).toBe(true);
+  });
+
+  test("a role claim of separate requests throws EnvoyUnreachedError only when none of them reached the listener, EnvoyUnansweredError once one got no answer whatever route the later ones take, and the error its last request built", async () => {
+    useRowGuard(10_000);
+    jest.useFakeTimers();
+    const unresolved = () =>
+      Object.assign(new TypeError("getaddrinfo ENOTFOUND listener"), {
+        code: "ENOTFOUND",
+        syscall: "getaddrinfo",
+      });
+    const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
+    const claimFailure = async (...answers: (() => Error | Response)[]): Promise<unknown> => {
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          const answer = (answers.length > 1 ? answers.shift() : answers[0])?.();
+          if (answer instanceof Response) return answer;
+          throw answer;
+        }) as unknown as typeof fetch,
+      });
+      let outcome: unknown;
+      void client
+        .setRole({
+          sessionID: "ses_worker",
+          role: "controller",
+          retryUnansweredConditionally: true,
+        })
+        .then(
+          () => {
+            outcome = "claimed";
+          },
+          (error: unknown) => {
+            outcome = error;
+          }
+        );
+      await turnsUntil("the claim to end", () => outcome !== undefined, {
+        each: () => jest.advanceTimersByTime(50),
+      });
+      return outcome;
+    };
+
+    const unreachedClaim = await claimFailure(unresolved);
+    expect(unreachedClaim).toBeInstanceOf(EnvoyUnreachedError);
+    let unreachedRead: unknown;
+    void createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: (async () => {
+        throw unresolved();
+      }) as unknown as typeof fetch,
+    })
+      .getInterest("ses_worker")
+      .catch((error: unknown) => {
+        unreachedRead = error;
+      });
+    await turnsUntil("the read to end", () => unreachedRead !== undefined, {
+      each: () => jest.advanceTimersByTime(50),
+    });
+    const builtAt = (error: unknown) => (error as Error).stack?.split("\n")[1]?.trim();
+    expect(builtAt(unreachedClaim)).toBe(builtAt(unreachedRead));
+
+    const afterTimeout = await claimFailure(timedOut, unresolved);
+    expect(afterTimeout).toBeInstanceOf(Error);
+    expect(afterTimeout).not.toBeInstanceOf(EnvoyUnreachedError);
+    expect((afterTimeout as Error).message).toBe(
+      "POST http://listener/v1/roles/set-if-holder got no answer: getaddrinfo ENOTFOUND"
+    );
+
+    const afterAnswer = await claimFailure(
+      timedOut,
+      () => new Response(null, { status: 405 }),
+      unresolved
+    );
+    expect(afterAnswer).toBeInstanceOf(EnvoyUnansweredError);
+    expect(mayHaveReachedListener(afterAnswer)).toBe(true);
+    expect((afterAnswer as Error).message).toBe(
+      "POST http://listener/v1/roles/set got no answer: getaddrinfo ENOTFOUND"
+    );
+    expect(builtAt(afterAnswer)).toBe(builtAt(unreachedRead));
+  });
 
   test("spreads the retries of 1,000 sessions that fail one call together over the retry window", async () => {
     jest.useFakeTimers();

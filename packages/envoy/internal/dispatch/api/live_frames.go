@@ -126,6 +126,10 @@ type LiveEventFrame struct {
 	Sub   string          `json:"sub"`
 	ID    string          `json:"id"`
 	Event json.RawMessage `json:"event"`
+
+	epoch     <-chan struct{}
+	position  int64
+	createdAt time.Time
 }
 
 type LiveAgentFrame struct {

@@ -68,9 +68,6 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 }
 
 // If this test fails because it is brittle, delete it.
-// Releasing the hold before a retro restores a live approval binding's slot debt. The slot rule
-// must read the released standing, not the copied children hold that kept no slot. With no binding,
-// the same release starts the retro without asking admission for a slot.
 func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
 	t.Parallel()
 	for _, bound := range []bool{true, false} {
@@ -116,18 +113,6 @@ func TestAReleasedRetroOwesOnlyItsBoundSlot(t *testing.T) {
 	}
 }
 
-// A parent whose plan has no acceptance step passes its last step while an issue beneath it is in
-// the workflow. A parent is accepted only once no issue beneath it has work still to happen
-// (record.WorkBeneath), so Legion holds it before its retro: issues.phase held, from retro for
-// its children, its task held at the retro's place for its children, with no slot and no retro
-// started, its owner told once in a retro-held notice naming the child. The child's leave is the
-// last one, so the hold ends, the parent stands in retro, its Dispatch status is written retro,
-// and the implementer starts the retro once, at a raised entry, with the task the approval would
-// have started it with; a task held with the parent, as the upgrade to the release that holds a
-// task leaves it, runs again at its retro. The control is the same parent with no child, which
-// moves into its retro at the approval with no hold. The twin is an issue with no plan rows, which
-// walks today's line: its approval takes it to accepting, and the child's leave changes nothing of
-// it.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	parent := func(t *testing.T, child bool) (*pgxpool.Pool, *Engine, *bytes.Buffer) {
@@ -290,12 +275,6 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	})
 }
 
-// A parent whose plan has no acceptance step moves back out of merging into its retro, at its
-// merger's request, while an issue beneath it is in the workflow: Legion holds it before its retro
-// as the pass of its last step would (transition, holdBeforeRetro), and its owner's notice names
-// the move that entered the hold, a move back out of merging, and not a pass of its last step. A
-// later read of the same run words its notice by the same move: the child's leave leaves a Dispatch
-// child it never released holding the parent, and the settle tells that hold as a move back too.
 func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -345,17 +324,6 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	}
 }
 
-// A parent whose plan holds the owner's sign-off before another step passes the sign-off with no
-// issue beneath it in the workflow, and a child enters the workflow beneath it after that. No
-// sign-off is left to refuse the parent while the child runs, and a parent is accepted after the
-// work beneath it, so the pass of its last step, the reviewer's approval, holds it before its retro:
-// issues.phase held, from retro for its children, its task held at the retro's place for its
-// children, no retro started, and its owner told once in a retro-held notice naming the child. The
-// child's leave
-// starts the retro, told the review the reviewer passed. The control changes one thing, the child:
-// the same plan with no issue beneath the parent, whose approval moves it into its retro with no
-// hold. The known pass is a plan whose sign-off is its last step, which the sign-off moves into its
-// retro with no hold.
 func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	t.Run("the approval after the sign-off holds the parent before its retro, and the child's leave starts it", func(t *testing.T) {
@@ -468,12 +436,7 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 	})
 }
 
-// A parent whose last step is of a role the issue's plan defines, `implementer checker`, passes it
-// while a child is in the workflow beneath it and is held before its retro. The child's leave starts
-// the implementer's retro once, with the report of the checker's step, the role of the task's last
-// step, as the pass into the retro would have given it: its commit and its verdict, under the
-// checker's own name, not the tester's.
-func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
+func TestAHeldRetroAfterAPlanRoleStepGetsItsReport(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -505,14 +468,6 @@ func TestAHeldRetroAfterADeploymentStepGetsItsReport(t *testing.T) {
 	}
 }
 
-// The reviewer's own report can land after its approval moved a parent with no acceptance step
-// into its hold before the retro. It is the first report of the run the approval ended, so it is
-// taken as such a report is wherever else the issue stands (the workflow core's leftItsPhase): on the reviewer's own
-// row and on its ended step's record, moving nothing, and the parent stays held for its child.
-// The control is the same reviewer's second report, of a run whose report already stands, which
-// is refused HANDOFF_NOT_CURRENT_PHASE as it is in every other phase. Before, a parent held for
-// its children stood where no role works, and the first report was refused too, so its handoff
-// never reached the step's record.
 func TestAReviewersReportAfterItsApprovalHeldAParentForItsChildrenIsTaken(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -587,13 +542,7 @@ func checkerParent(t *testing.T, child, todaysLine bool) (*pgxpool.Pool, *Engine
 	return pool, engine
 }
 
-// A parent whose task's last step is a role the issue's plan defines, `implementer checker`, passes
-// that step while an issue beneath it is in the workflow, so Legion holds it before its retro. The
-// child's leave starts the retro with the task the pass into the retro would have started it with,
-// which names the checker's report by its step and role: ` Step 2 (checker) reported: pass.` and
-// its summary, read from the checker's row at step 2. The control is the same parent with no
-// child, whose pass moves it into its retro at once.
-func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
+func TestAHeldRetroNamesTheReportOfAPlanRolesLastStep(t *testing.T) {
 	t.Parallel()
 	const says = " Step 2 (checker) reported: pass. All clear."
 
@@ -619,17 +568,7 @@ func TestAHeldRetroNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
 	}
 }
 
-// On the line of the retro beside the merge, the same parent, `implementer checker`, passes the
-// checker's step while an issue beneath it is in the workflow, so Legion holds it before its merge
-// and its retro, from merging for its children, and starts neither. The child's leave moves it into
-// merging (StartHeldRetro, through startMove) and starts its merger with the task the pass of the
-// last step would have started it with, which names the checker's report by its step and role,
-// ` Step 2 (checker) reported: pass.` and its summary, read from the checker's row at step 2, and
-// gives the implementer the retro beside it as a task of no phase (RetroRun) with the task the
-// pass gives it (retroBesideMergeTask): the task's steps, the checker last, and no step's report,
-// which the retro reads from Dispatch (standingPart). The control is the same parent with no
-// child, whose pass moves it into merging at once and starts both.
-func TestAHeldMergeNamesTheReportOfADeploymentRolesLastStep(t *testing.T) {
+func TestAHeldMergeNamesTheReportOfAPlanRolesLastStep(t *testing.T) {
 	t.Parallel()
 	const (
 		says  = " Step 2 (checker) reported: pass. All clear."

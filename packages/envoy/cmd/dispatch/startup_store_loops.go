@@ -22,6 +22,9 @@ const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
 	boot, decisionStep := startup.boot, startup.decisionStep
+	if boot.CursorFillBatchSize != 0 {
+		database.CursorFillBatchSize = boot.CursorFillBatchSize
+	}
 	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
 	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
@@ -47,7 +50,10 @@ func (startup *startupState) startStoreLoops() {
 		startup.startMeaningVectorIndexBuild()
 	}
 	go api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents)
-	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	go func() {
+		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
+	}()
 	startup.startSearchIndexBuild()
 	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	go api.RunPriorityMembersFill(ctx, database)
@@ -71,7 +77,11 @@ func (startup *startupState) startStoreLoops() {
 	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
 	go documentService.RunEditNotices(ctx, editNoticesLeases, editNoticesWake)
-	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
+	if wakes.blockIndexTest == nil {
+		go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
+	} else {
+		go documentService.RunBlockIndexReconciliationOnWake(ctx, blockIndexLeases, wakes.blockIndexTest)
+	}
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// kept for one release: decisions-step
 	if !boot.MigrateStep && !boot.HoldDecisionsStep {

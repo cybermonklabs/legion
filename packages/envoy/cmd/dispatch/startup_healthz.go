@@ -45,7 +45,7 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) {
-	healthzPath.Handle(mux, healthzHandler(database, d, nats, publisher, fileStore, commit, announcer,
+	healthzPath.Handle(mux, healthzHandler(database, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
@@ -86,7 +86,8 @@ type issuers struct {
 }
 
 type gitHubReads struct {
-	runs       map[githubreads.Read]bool
+	runs              map[githubreads.Read]bool
+	ciReconcileActive func() bool
 	recordCopy *githubreads.Copy
 }
 
@@ -138,7 +139,11 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 	}
 	rows, loaded := g.recordCopy.Rows()
 	entry := func(read githubreads.Read) gitHubReadEntry {
-		return gitHubReadEntryOf(read, g.runs[read], loaded, rows)
+		runs := g.runs[read]
+		if read == githubreads.CIReconcile && g.ciReconcileActive != nil {
+			runs = g.ciReconcileActive()
+		}
+		return gitHubReadEntryOf(read, runs, loaded, rows)
 	}
 	return &gitHubReadsMember{
 		WebhookRedelivery:  entry(githubreads.WebhookRedelivery),
@@ -148,7 +153,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 	}
 }
 
-func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.HandlerFunc {
@@ -176,7 +181,7 @@ func healthzHandler(database *store.Store, d clock.Deadline, nats natsHealth, pu
 		databaseOK := database != nil && database.Pool != nil
 		var schemaVersion *int
 		if databaseOK {
-			version, err := database.Pool.HealthyOnBy(req.Context(), clock.Real(), d)
+			version, err := database.Pool.HealthyOnBy(req.Context(), probeClock, d)
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false

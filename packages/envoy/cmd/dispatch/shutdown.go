@@ -19,8 +19,8 @@ const natsExitCloseBound = 2 * time.Second
 
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
 
-func closeNATSOnExit(client string, closeClient func()) {
-	timer := time.NewTimer(natsExitCloseBound)
+func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) {
+	timer := clk.NewTimer(natsExitCloseBound)
 	defer timer.Stop()
 	closed := make(chan struct{})
 	go func() {
@@ -29,7 +29,7 @@ func closeNATSOnExit(client string, closeClient func()) {
 	}()
 	select {
 	case <-closed:
-	case <-timer.C:
+	case <-timer.C():
 		select {
 		case <-closed:
 			return

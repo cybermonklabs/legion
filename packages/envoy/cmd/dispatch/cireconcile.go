@@ -1,6 +1,5 @@
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7179
 //envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7179
 //envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7179
 package main
@@ -8,42 +7,22 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/logging"
 )
-
-func verdictAppID(env settingValues, logger *slog.Logger) (string, error) {
-	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return "", nil
-	}
-	if id, err := strconv.ParseUint(raw, 10, 64); err == nil && id > 0 {
-		return strconv.FormatUint(id, 10), nil
-	}
-	if name == "DISPATCH_REVIEWER_APP_ID" {
-		logger.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number; CI reconcile trusts no tester or architect runs and leaves out no verdict App's suites; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID", "value", raw)
-		return raw, nil
-	}
-	return "", fmt.Errorf("%s=%q (expected the verdict App's numeric ID)", name, raw)
-}
 
 type registeredInstance struct{ id atomic.Pointer[string] }
 
@@ -87,7 +66,6 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		Pace:         cireconcile.RequestPace,
 		PassTimeout:  interval,
 		Instance:     instance.get,
-		CIResults:    delivery.NewCIResults(database.Pool, github),
 	}, nil
 }
 
@@ -111,8 +89,8 @@ func newCIVerifyWatch() *cistore.VerifyWatch {
 	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
 }
 
-func endCIVerifyWatch(end func(context.Context), exitDeadline time.Time) {
-	now := time.Now()
+func endCIVerifyWatch(clk clock.Clock, end func(context.Context), exitDeadline time.Time) {
+	now := clk.Now()
 	if !exitDeadline.IsZero() && !now.Before(exitDeadline) {
 		slog.Warn("dispatch: CI verify watch end skipped at exit", "deadline", exitDeadline)
 		return
@@ -121,7 +99,7 @@ func endCIVerifyWatch(end func(context.Context), exitDeadline time.Time) {
 	if !exitDeadline.IsZero() && exitDeadline.Before(deadline) {
 		deadline = exitDeadline
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	ctx, cancel := clk.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	_, answered, err := bus.Bounded(ctx, nil, func() (struct{}, error) {
 		end(ctx)

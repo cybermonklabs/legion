@@ -27,7 +27,23 @@ var DefaultLauncherLimits = LauncherLimits{
 
 var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60}
 
+// DefaultAccountLimit bounds non-introspection account routes, the service, operator and
+// edge-listener classes, the approval page's routes and public GET /signin/status.
+// They share one bucket per source address and process: burst 200, refilled at fifty a second.
+// The spend precedes token verification or a page's first read, so refused requests cause
+// neither verification nor issuer-key fetches.
+//
+// Each caller refuses in its own shape: RATE_LIMITED JSON for bearer traffic, the page's
+// own HTML for browser traffic, and RATE_LIMITED JSON naming the address on /signin/status.
+// The trusted proxy header selects the source address for this bucket and introspection's.
 var DefaultAccountLimit = ratelimit.Limit{Every: 20 * time.Millisecond, Burst: 200}
+
+// DefaultIntrospectionLimit bounds routes declaring readsTokensBack, independently of
+// DefaultAccountLimit: 2,800 requests a second, burst 22,400, per source address and process.
+// A request spends once before caller verification, even with a forged token.
+// The burst is eight seconds of refill. The rate covers twice the projected per-process
+// demand when 21,700 live tokens are checked once every eight seconds across two processes.
+var DefaultIntrospectionLimit = ratelimit.PerSecond(2800, 22400)
 
 const DefaultRereadBurst = 30
 
@@ -49,8 +65,12 @@ func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 var DefaultRereadOverallLimit = RereadOverallFor(secretstore.DefaultRereadBudget, MinReplicas)
 
 type RereadRate struct {
-	budget     ratelimit.Limit
-	log        *slog.Logger
+	budget ratelimit.Limit
+	log    *slog.Logger
+	// perAddress and shared are the two live buckets POST /v1/secrets/{name}/reread is served
+	// from, built here at MinReplicas and handed to Register (Buckets). Nothing replaces either
+	// of them, so they are read without the lock; what changes under it is the rates they run
+	// at.
 	perAddress *ratelimit.Keyed
 	shared     *ratelimit.Bucket
 
@@ -91,8 +111,15 @@ func (r *RereadRate) SetReplicas(n int) {
 
 type launcherLimiter struct {
 	perAddress, perLogin *ratelimit.Keyed
-	address              func(*http.Request) string
-	overall              *ratelimit.Keyed
+	// address is the source address perAddress keys on: the server's own (server.address), so
+	// that every per-address bucket of one listener keys on the one rule that listener reads a
+	// caller's address by (clientAddress on the broker's own address, edgeClientAddress at its
+	// edge).
+	address func(*http.Request) string
+	// overall is the one bucket every caller of a device authorization shares beside its own
+	// address's (DefaultEdgeDeviceLimit), at the edge alone, under the one key overallKey; nil on
+	// the broker's own address. Who spends it, and when, is deviceAuthorization's.
+	overall *ratelimit.Keyed
 }
 
 func newLauncherLimiter(limits LauncherLimits, address func(*http.Request) string) *launcherLimiter {
@@ -179,15 +206,25 @@ func (s *server) tokenAllows(r *http.Request) bool {
 	return s.tokenLimiter.AllowAt(s.address(r), time.Now())
 }
 
+// accountAddressAllows spends one request of the source address's DefaultAccountLimit bucket.
+// Browser routes and public sign-in status use it and write their own refusal shapes.
 func (s *server) accountAddressAllows(r *http.Request) bool {
 	return s.accountLimiter.AllowAt(s.address(r), time.Now())
 }
 
-func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request) bool {
-	if s.accountAddressAllows(r) {
+// refuseAccountAddress spends the pre-verification bucket selected by the route's declared
+// power. Token-reading routes share introspection's bucket, not the approval bucket.
+// Every bearer class answers the same JSON refusal. Browser routes use accountAddressAllows
+// and write their own HTML refusal, while public sign-in status writes address-only JSON.
+func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, needs power) bool {
+	limiter := s.accountLimiter
+	if needs == readsTokensBack {
+		limiter = s.introspectionLimiter
+	}
+	if limiter.AllowAt(s.address(r), time.Now()) {
 		return false
 	}
-	refuseWithRetryAfter(w, s.accountLimiter.Every(), "too many requests with a ServiceAccount token; try again later")
+	refuseWithRetryAfter(w, limiter.Every(), "too many requests with a ServiceAccount token; try again later")
 	return true
 }
 

@@ -41,58 +41,26 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// dispatchAccount is the ServiceAccount this broker's BROKER_API_ACCOUNTS names as the caller
-// "dispatch": the identity that reaches the routes Dispatch's server calls.
 const (
-	// dispatchAccount is the ServiceAccount this broker's BROKER_API_ACCOUNTS names as the caller
-	// "dispatch": the identity that reaches the routes Dispatch's server calls.
-	dispatchAccount = "system:serviceaccount:example-ns:example-dispatch"
-	// dispatchAudience is the audience its projected token carries, the one the broker's verifier
-	// checks.
+	dispatchAccount  = "system:serviceaccount:example-ns:example-dispatch"
 	dispatchAudience = "agent-secrets"
-	// testApprover operates the box every request below comes from, and owns every secret but the
-	// shared one and otherPerson's own, so is every approval's approver but those two's; and the
-	// machine login's login_hint.
-	testApprover = "sami@example.com"
-	// otherPerson signs in to Dispatch too: they approve the shared secret, their own machine
-	// asks for testApprover's agent-tier secret, and they alone own the human-tier secret of
-	// step 11.
-	otherPerson = "ben@example.com"
+	testApprover     = "sami@example.com"
+	otherPerson      = "ben@example.com"
 
-	// reloadInterval is the policy's reload period for this test, as a deployment's: its ticker
-	// runs on the broker's reload clock, a fake that step 8 moves just past each next tick
-	// (awaitStatus), so the real reload path runs at the moments the test chooses and no real
-	// time passes for it.
 	reloadInterval = 5 * time.Minute
 )
 
-// e2eServer is a live broker HTTP server (real handlers, real Postgres) wired exactly like
-// cmd/cipherd/main.go: a real policy.Loader over Secrets, reloading on a real ticker. Log holds
-// everything the broker logged.
 type e2eServer struct {
 	URL     string
 	Store   *store.Store
 	Secrets *memory.Store
 	Log     fmt.Stringer
-	// Groups is the broker's one group reader, which the policy, the request machine, its chain
-	// check and the approval page all ask who is a member of a group.
-	Groups *groups.Reader
-	// uiToken is dispatchAccount's own projected token, the credential the routes Dispatch's
-	// server calls take.
+	Groups  *groups.Reader
 	uiToken string
-	// issuer is the provider people sign in to the broker's approval page at.
-	issuer *oidctest.Issuer
-	// reloads is the clock the policy's reload ticker and each reload's bound run on
-	// (policy.NewCurrentOn), which only the test moves.
+	issuer  *oidctest.Issuer
 	reloads *clocktest.Fake
 }
 
-// e2eOptions are what a test points the broker's upstreams at, each what main.go reads from a
-// setting: the namespace's secrets; the profiles file (BROKER_PROFILES_FILE), "" for none; the
-// Directory API (BROKER_DIRECTORY_URL) and the reader account (BROKER_DIRECTORY_ACCOUNT); IAM
-// Service Account Credentials, Google's in production; Anthropic's token exchange; the bindings
-// of BROKER_SERVICE_ACCOUNT_SECRETS; and the clock the group reader dates its reads by, time.Now
-// when nil.
 type e2eOptions struct {
 	secrets                                []memory.Secret
 	profiles                               string
@@ -102,28 +70,16 @@ type e2eOptions struct {
 	now                                    func() time.Time
 }
 
-// The airlock's proxy URL and certificate every e2e broker's releases carry
-// (BROKER_AIRLOCK_PROXY_URL, BROKER_AIRLOCK_CA_CERT_FILE): strings the release hands over unread,
-// since no e2e test dials the proxy. Only a name its profiles file puts behind a kind is
-// released with them.
 const (
 	e2eProxyURL      = "http://127.0.0.1:13381"
 	e2eCACertificate = "-----BEGIN CERTIFICATE-----\ne2e-airlock-ca\n-----END CERTIFICATE-----\n"
 )
 
-// newE2EServer is newE2EServerWith over e2eSecrets, with no group reader account, as a
-// deployment that names none.
 func newE2EServer(t *testing.T) *e2eServer {
 	t.Helper()
 	return newE2EServerWith(t, e2eOptions{secrets: e2eSecrets})
 }
 
-// newE2EServerWith holds o's secrets in the memory store and wires the full service graph —
-// enroll.Service (+ ChainVerifier), the group reader, requests.Machine, machine.Service,
-// policy.NewCurrent — the same way main.go does, minus the HTTP listener and signal handling
-// (api.Register mounts on an httptest.Server instead of a real net/http.Server, as api_test.go's
-// newTestServer does). The broker logs through slog's default handler, as main.go's does, here
-// into Log.
 func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	t.Helper()
 	st := storetest.Open(t)
@@ -162,6 +118,11 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		t.Fatalf("policy.NewCurrentOn: %v", err)
 	}
 
+	federation := &secrets.AnthropicFederation{
+		Accounts:      o.serviceAccounts,
+		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: o.iamURL}).Read,
+		TokenURL:      o.anthropicURL, Now: o.now,
+	}
 	reqMachine := &requests.Machine{
 		Store: st, Policy: current, Secrets: local,
 		PendingTTL: 12 * time.Hour,
@@ -170,12 +131,8 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		Groups:          reader,
 		AirlockProxyURL: e2eProxyURL,
 		ProxyRoots:      func() string { return e2eCACertificate },
-		Minters: map[string]requests.Minter{
-			policy.TypeAnthropicFederation: (&secrets.AnthropicFederation{
-				Accounts:      o.serviceAccounts,
-				IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: o.iamURL}).Read,
-				TokenURL:      o.anthropicURL, Now: o.now,
-			}).Mint,
+		Minters: map[string]requests.TypeMinter{
+			policy.TypeAnthropicFederation: {Mint: federation.Mint, Metadata: federation.Metadata},
 		},
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
@@ -211,13 +168,6 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	}
 }
 
-// e2eSecrets are the memory store's secrets. Every one testApprover owns is human-tier but
-// AUTO_READ_TOKEN, so it needs their approval, and each approval-needing secret used across the
-// steps gets its own distinct name: requests.Machine.Create's reuseLiveGrant check reuses any
-// still-live grant for an exact name-set match against the same enrollment before ever evaluating
-// the policy, so two steps sharing one secret name would make a later "fresh pending request"
-// silently resolve to an earlier step's already-decided grant instead of creating the new record
-// the step means to test.
 var e2eSecrets = []memory.Secret{
 	policytest.Secret("DEEL_API_KEY", testApprover, policy.TierHuman, "deel-v1"),
 	policytest.Secret("SLACK_MCP_XOXP_TOKEN", testApprover, policy.TierHuman, "slack-v1"),
@@ -261,8 +211,6 @@ func (s *e2eServer) req(t *testing.T, method, path string, headers map[string]st
 	return resp.StatusCode, respBody
 }
 
-// ui is req as the listed caller of the routes Dispatch's server calls, presenting that
-// account's own projected ServiceAccount token.
 func (s *e2eServer) ui(t *testing.T, method, path string, body any) (int, []byte) {
 	t.Helper()
 	return s.req(t, method, path, map[string]string{"Authorization": "Bearer " + s.uiToken}, body)
@@ -286,8 +234,6 @@ func (s *e2eServer) launcher(t *testing.T, key *ecdsa.PrivateKey, launcherID, me
 	return s.req(t, method, path, map[string]string{"Proof": p}, body)
 }
 
-// createPending opens a pending agent_secret request for name from the step-1 enrollment and
-// returns its request and record ids.
 func (s *e2eServer) createPending(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, reason, name string) (requestID, recordID string) {
 	t.Helper()
 	compact := signAgentSecretRequest(t, key, s.URL, reason, name)
@@ -303,8 +249,6 @@ func (s *e2eServer) createPending(t *testing.T, key *ecdsa.PrivateKey, enrollmen
 	return created.RequestID, *created.RecordID
 }
 
-// signedIn is a browser signed in to the broker as person, through recordID's page as a person
-// arrives from Dispatch's Inbox.
 func (s *e2eServer) signedIn(t *testing.T, person, recordID string) *ciphertest.Browser {
 	t.Helper()
 	b := ciphertest.NewBrowser(t, s.URL, http.DefaultTransport, s.issuer)
@@ -312,7 +256,6 @@ func (s *e2eServer) signedIn(t *testing.T, person, recordID string) *ciphertest.
 	return b
 }
 
-// status reads the session's own request requestID.
 func (s *e2eServer) status(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, requestID string) wireRequestStatus {
 	t.Helper()
 	status, body := s.session(t, key, enrollmentID, http.MethodGet, "/v1/requests/"+requestID, nil)
@@ -322,7 +265,6 @@ func (s *e2eServer) status(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, re
 	return decode[wireRequestStatus](t, body)
 }
 
-// grantOf is the grant the session's request requestID was granted, failing t unless it was.
 func (s *e2eServer) grantOf(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, requestID string) string {
 	t.Helper()
 	read := s.status(t, key, enrollmentID, requestID)
@@ -397,8 +339,6 @@ func signMachineLoginRequest(t *testing.T, key *ecdsa.PrivateKey, audience, logi
 	return compact
 }
 
-// deviceClient is the OAuth client a machine logs in with: the broker's device authorization and
-// token endpoints, its requests carrying DPoP proofs signed by key, as the helper's are.
 func (s *e2eServer) deviceClient(key *ecdsa.PrivateKey) (*oauth2.Config, context.Context) {
 	return &oauth2.Config{
 			ClientID: oauthwire.ClientID, Scopes: []string{oauthwire.Scope},
@@ -411,8 +351,6 @@ func (s *e2eServer) deviceClient(key *ecdsa.PrivateKey) (*oauth2.Config, context
 		context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)})
 }
 
-// deviceLogin asks for a device code for a machine of person on host, signed by key, as the
-// helper's `machine login` does, and answers the device authorization.
 func (s *e2eServer) deviceLogin(t *testing.T, key *ecdsa.PrivateKey, person, host string) *oauth2.DeviceAuthResponse {
 	t.Helper()
 	jkt, err := proof.Thumbprint(&key.PublicKey)
@@ -427,17 +365,6 @@ func (s *e2eServer) deviceLogin(t *testing.T, key *ecdsa.PrivateKey, person, hos
 	return da
 }
 
-// deviceToken is one token request for da's device code (RFC 8628 section 3.4), sent and read by
-// x/oauth2 itself: clientcredentials' token source posts the device-code grant (its grant_type
-// overridden through EndpointParams, which that package allows), the scope and, as
-// AuthStyleInParams puts it, the client_id, through the DPoP client ctx carries, and reads the
-// answer with the reader each tick of DeviceAccessToken's poll uses. A status outside 200-299, a
-// body naming an error, or one with no access_token fails t, and the token keeps the body's fields
-// as its extras and dates its expiry from expires_in.
-// It exists because the step approves the code before it asks for the token, so
-// DeviceAccessToken's poll would only wait out its first interval, a real second on a ticker no
-// clock of Envoy's reaches; what the step proves is the broker's answer to a real device-code
-// grant, which this request still asks for.
 func deviceToken(ctx context.Context, t *testing.T, config *oauth2.Config, da *oauth2.DeviceAuthResponse) *oauth2.Token {
 	t.Helper()
 	tok, err := (&clientcredentials.Config{
@@ -729,22 +656,6 @@ func TestEndToEnd(t *testing.T) {
 	})
 }
 
-// awaitStatus moves the policy's reload clock a second past its next tick, which reloads the
-// policy and so applies a tag edit, and asks for name from a fresh session until the create route
-// answers status (and, for an error, code). It returns only once that reload has returned, so the
-// next call's move fires the next tick and never the bound of a reload still running.
-//
-// The reload loop (policy.NewCurrentOn) is the one code that arms on the reload clock, and each
-// reload arms it twice: its bound (reloadInterval, a deadline context), then, once it has
-// cancelled that bound, the next tick (clock.Ticker.Next). A wait for a timer at the next tick
-// alone does not tell the two apart: the reload arms its bound when it reads the fake, which may
-// still stand at the tick (clocktest's package doc), and the bound then falls due with the next
-// tick. So awaitStatus waits until the clock has seen both arms and holds one timer: once Next has
-// armed, the bound is cancelled, so that one timer is the next tick and the reload has returned.
-// It reads no deadline into that timer: Next reads the fake for its wait and arms it with Reset
-// under a second hold of the fake's lock, so a reload whose Next read the fake inside the move's
-// gap, and whose Reset came after the move went on, arms the next tick from the move's target, a
-// second after the grid's moment. The next call reads the tick wherever Next put it.
 func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code string) {
 	t.Helper()
 	enrollmentID, key := s.loginAndEnroll(t, testApprover, "e2e-reload-"+uuid.NewString()[:8])
@@ -762,8 +673,6 @@ func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code stri
 	})
 }
 
-// pendingListsFor answers whether GET /v1/pending?approver=<person> lists recordID, with the
-// body it read.
 func (s *e2eServer) pendingListsFor(t *testing.T, person, recordID string) (bool, []byte) {
 	t.Helper()
 	status, body := s.ui(t, http.MethodGet, "/v1/pending?approver="+person, nil)
@@ -780,7 +689,6 @@ func (s *e2eServer) pendingListsFor(t *testing.T, person, recordID string) (bool
 	return false, body
 }
 
-// awaitPendingFor fails t unless GET /v1/pending?approver=<person> lists recordID.
 func (s *e2eServer) awaitPendingFor(t *testing.T, person, recordID string) {
 	t.Helper()
 	if listed, body := s.pendingListsFor(t, person, recordID); !listed {
@@ -788,8 +696,6 @@ func (s *e2eServer) awaitPendingFor(t *testing.T, person, recordID string) {
 	}
 }
 
-// refutePendingFor fails t if GET /v1/pending?approver=<person> lists recordID: the card is on
-// that person's page when it must not be.
 func (s *e2eServer) refutePendingFor(t *testing.T, person, recordID string) {
 	t.Helper()
 	if listed, _ := s.pendingListsFor(t, person, recordID); listed {
@@ -797,7 +703,6 @@ func (s *e2eServer) refutePendingFor(t *testing.T, person, recordID string) {
 	}
 }
 
-// awaitValue fails t unless the session's grant releases name's value.
 func (s *e2eServer) awaitValue(t *testing.T, key *ecdsa.PrivateKey, enrollmentID, grantID, name, value string) {
 	t.Helper()
 	status, body := s.session(t, key, enrollmentID, http.MethodPost, "/v1/grants/"+grantID+"/values", nil)
@@ -808,8 +713,6 @@ func (s *e2eServer) awaitValue(t *testing.T, key *ecdsa.PrivateKey, enrollmentID
 	}
 }
 
-// loginAndEnroll logs a machine of person in (their own approval of their own machine login) and
-// enrolls a box session under it, as step 1 does for testApprover.
 func (s *e2eServer) loginAndEnroll(t *testing.T, person, host string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	machineKey := ciphertest.NewSigningKey(t)

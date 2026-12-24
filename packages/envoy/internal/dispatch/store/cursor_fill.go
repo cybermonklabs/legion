@@ -54,6 +54,11 @@ func (f *CursorFill) Done(ctx context.Context, s *Store) (bool, error) {
 }
 
 func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {
+	if size := s.CursorFillBatchSize; size > 0 && size < f.batchSize {
+		tuned := *f
+		tuned.batchSize = size
+		f = &tuned
+	}
 	return f.runWithPoll(ctx, s, clock.Real())
 }
 

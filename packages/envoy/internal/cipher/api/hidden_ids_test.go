@@ -1,11 +1,3 @@
-// hidden_ids_test.go: the routes that take a credential-request record id or a grant id from the
-// listed caller that relays a person (Dispatch's server), or from a person's own machine login,
-// answer a person the person rule hides the record or grant from (requests.Machine.HideUnseen:
-// here, one whose reason names an issue of the private project PRIV) exactly as they answer an
-// id nothing has, the same status, code and body, and write nothing; while Dispatch cannot say
-// whether the person may see it, they answer 503 PROJECT_ACCESS_UNAVAILABLE and write nothing. A
-// person on PRIV's list gets what they got before, and so does a person a grant names as its
-// approver or its session's operator, whatever Dispatch answers.
 package api_test
 
 import (
@@ -27,27 +19,16 @@ import (
 )
 
 const (
-	// hiddenOutsider is on no list of the Dispatch these tests read.
-	hiddenOutsider = "mallory@example.com"
-	// hiddenInsider is on PRIV's list, and approves and operates nothing here.
-	hiddenInsider = "carol@example.com"
-	// privReason names an issue of PRIV, so a request signed with it is PRIV's to everyone the
-	// person rule is read for (requests.Machine.HideUnseen).
-	privReason = "PRIV-12: rotate the deploy key"
-	// elsewhere is a broker address other than the test server's.
-	elsewhere = "https://the-old-public-url.example"
-	// sharedKeyJudgeSeconds is how long a grant of SHARED_KEY the judge of sharedKeyJudged may
-	// make, and the lifetime every request here signs, so its judge tag admits each.
+	hiddenOutsider        = "mallory@example.com"
+	hiddenInsider         = "carol@example.com"
+	privReason            = "PRIV-12: rotate the deploy key"
+	elsewhere             = "https://the-old-public-url.example"
 	sharedKeyJudgeSeconds = 300
-	// hiddenJudgeModel is the model the judge of sharedKeyJudged decides as.
-	hiddenJudgeModel = "claude-opus-4-6"
+	hiddenJudgeModel      = "claude-opus-4-6"
 )
 
-// missingRecord is a record id no record has.
 var missingRecord = strings.Repeat("0", 64)
 
-// privDispatch is a Dispatch stand-in holding PRIV, private, owned by testApprover, with carol on
-// its list.
 func privDispatch(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -55,16 +36,11 @@ func privDispatch(t *testing.T) *projectaccesstest.Server {
 	}, nil)
 }
 
-// hiddenServer is a test server reading privDispatch through a Swappable, so a test can take
-// Dispatch down (downDispatch) and bring it back, with each of adjust applied after. Its server
-// clock is newTestServer's (clocktest.TimeoutsAtGiveUp): no row of it measures a bound.
 func hiddenServer(t *testing.T, adjust ...func(*api.Deps)) (*testServer, *projectaccesstest.Swappable) {
 	t.Helper()
 	return hiddenServerOn(t, clocktest.TimeoutsAtGiveUp(t, clock.Real()), adjust...)
 }
 
-// hiddenServerOn is hiddenServer on clk (newTestServerOf), armed at the test's give-up
-// (testwait.BoundArm) as newTestServerOf says: no caller measures what that arm reaches.
 func hiddenServerOn(t *testing.T, clk clock.Clock, adjust ...func(*api.Deps)) (*testServer, *projectaccesstest.Swappable) {
 	t.Helper()
 	access := &projectaccesstest.Swappable{}
@@ -77,10 +53,6 @@ func hiddenServerOn(t *testing.T, clk clock.Clock, adjust ...func(*api.Deps)) (*
 	}), access
 }
 
-// sharedKeyJudged wires a judge to the server's machine and tags SHARED_KEY alone with a judge of
-// sharedKeyJudgeSeconds, as withJudge does without DEEL_API_KEY, which stays testApprover's to
-// approve. Its hook does nothing, so a request for SHARED_KEY is held for the test to decide as the
-// judge (requests.Machine.ApplyJudgeDecision).
 func sharedKeyJudged(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		tagJudge(t, d, "SHARED_KEY", sharedKeyJudgeSeconds, "")
@@ -88,8 +60,6 @@ func sharedKeyJudged(t *testing.T) func(*api.Deps) {
 	}
 }
 
-// askPrivate has a session of testApprover's, on a box of its own, ask for name with privReason
-// and a lifetime of sharedKeyJudgeSeconds, and answers the request it opened, pending on a record.
 func (ts *testServer) askPrivate(t *testing.T, box, name string) wireCreateRequestResponse {
 	t.Helper()
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+box+"-"+t.Name(), testApprover)
@@ -102,16 +72,12 @@ func (ts *testServer) askPrivate(t *testing.T, box, name string) wireCreateReque
 	return created
 }
 
-// askPrivateElsewhere is askPrivate signed for the broker address elsewhere, as when a session
-// asked a broker of another BROKER_PUBLIC_URL that shares this database: a record this broker
-// does not verify (requests.Machine.ReadRecord refuses it) and no list of it shows. It answers
-// the request's id and its record's.
 func (ts *testServer) askPrivateElsewhere(t *testing.T, box string) (requestID, recordID string) {
 	t.Helper()
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+box+"-"+t.Name(), testApprover)
 	current := ts.machine.Audience
 	ts.machine.Audience = elsewhere
-	created, err := ts.machine.Create(t.Context(), enrollmentID, signAgentSecretRequestFor(t, key, elsewhere, privReason, 600, "SHARED_KEY"), "")
+	created, err := ts.machine.Create(t.Context(), ts.provedSession(t, key, enrollmentID), signAgentSecretRequestFor(t, key, elsewhere, privReason, 600, "SHARED_KEY"), "")
 	ts.machine.Audience = current
 	if err != nil || created.RecordID == nil || created.State != "pending" {
 		t.Fatalf("Create under %s = %+v, %v; want a pending request on a record", elsewhere, created, err)
@@ -119,15 +85,12 @@ func (ts *testServer) askPrivateElsewhere(t *testing.T, box string) (requestID, 
 	return created.ID, *created.RecordID
 }
 
-// relayed is a request of method for path with raw as its JSON body, from the listed caller that
-// relays a person's actions, presenting its own ServiceAccount token.
 func (ts *testServer) relayed(t *testing.T, method, path, raw string) *http.Request {
 	t.Helper()
 	return request(t, method, ts.URL+path, strings.NewReader(raw),
 		map[string]string{"Authorization": "Bearer " + ts.uiToken, "Content-Type": "application/json"})
 }
 
-// requireAnswered fails t unless got is status with code, read as what.
 func requireAnswered(t *testing.T, what string, got answerRead, status int, code string) {
 	t.Helper()
 	if got.status != status || decode[wireError](t, []byte(got.body)).Code != code {
@@ -135,8 +98,6 @@ func requireAnswered(t *testing.T, what string, got answerRead, status int, code
 	}
 }
 
-// writtenRows counts what a decision, a dismissal or a revoke writes, for a test to compare
-// before and after calls that must write nothing.
 func (ts *testServer) writtenRows(t *testing.T) []string {
 	t.Helper()
 	return ts.column(t, `select concat_ws(' ',
@@ -145,18 +106,6 @@ func (ts *testServer) writtenRows(t *testing.T) []string {
 		(select count(*) from credential_request_dismissals), (select count(*) from withheld_secrets))`)
 }
 
-// TestTheDecideRoutesAnswerAPersonAPrivateRequestIsHiddenFromAsForAnIDNoRecordHas: a request whose
-// reason names a PRIV issue, and one signed for another broker address that this broker does not
-// verify, are hidden from every person outside PRIV. Approve and deny, relayed for such a person
-// — mallory, named by the body's approver, or no person at all: no approver, the anyone
-// sentinel, a body that is no decision and one that is not JSON — answer for each the one answer
-// of an id no record has, 404 NOT_FOUND, in status and body. Before, both answered 403
-// DECIDE_ON_BROKER_PAGE naming their page, so any person Dispatch relays for could tell which ids
-// named a private project's request. testApprover and carol, on PRIV's list, still get 403
-// DECIDE_ON_BROKER_PAGE naming the page, and 403 JUDGE_DECIDES while the model judge holds the
-// request, of which mallory still reads only 404. While Dispatch cannot answer, the request is 503
-// PROJECT_ACCESS_UNAVAILABLE to its insider and to mallory alike, and an id no record has is still
-// 404. Nothing is written by any of them.
 func TestTheDecideRoutesAnswerAPersonAPrivateRequestIsHiddenFromAsForAnIDNoRecordHas(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t)
@@ -236,20 +185,6 @@ func TestTheDecideRoutesAnswerAPersonAPrivateRequestIsHiddenFromAsForAnIDNoRecor
 	}
 }
 
-// TestARevokeAnswersAPersonAPrivateGrantIsHiddenFromAsForAGrantIDNoGrantHas: three grants, each on
-// a session of testApprover's whose request named a PRIV issue. The model judge approved one, of
-// SHARED_KEY, in anyone's stead while PRIV was public, so the grant records anyone as its
-// approver; PRIV then turned private. testApprover approved the other two, of DEEL_API_KEY, their
-// own secret. mallory, outside PRIV, through Dispatch's revoke and through her own machine login's
-// operator route, is answered for the judged grant and for the first of testApprover's the one
-// answer of a grant id no grant has, 404 NOT_FOUND, in status and body, where the judged grant was
-// ended and the other answered 403 NOT_APPROVER; both stay live. While Dispatch cannot answer,
-// mallory's revoke of the judged grant, which names her nowhere, is 503
-// PROJECT_ACCESS_UNAVAILABLE by either route and ends nothing; testApprover, whom each of their
-// grants names as its approver and its session's operator, still ends the first through Dispatch
-// and the second through their machine login, since the person rule asks Dispatch nothing for a
-// person the grant names. Once Dispatch answers, carol, on PRIV's list, ends the judged grant
-// through Dispatch.
 func TestARevokeAnswersAPersonAPrivateGrantIsHiddenFromAsForAGrantIDNoGrantHas(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t, sharedKeyJudged(t))
@@ -349,13 +284,6 @@ func TestARevokeAnswersAPersonAPrivateGrantIsHiddenFromAsForAGrantIDNoGrantHas(t
 	})
 }
 
-// TestADismissalAnswersAPersonAPrivateRequestIsHiddenFromAsForAnIDNoRecordHas: two requests of
-// PRIV past their deadline, one signed for another broker address. mallory's dismissal of either
-// answers the one answer of an id no record has, 404 NOT_FOUND, in status and body; the one signed
-// elsewhere answered 500, since whether she may see it was read from its signed request, which
-// this broker does not verify. While Dispatch cannot answer, testApprover's dismissal is 503
-// PROJECT_ACCESS_UNAVAILABLE and writes no dismissal, the dismissal's fail-closed branch; once it
-// answers, testApprover dismisses it.
 func TestADismissalAnswersAPersonAPrivateRequestIsHiddenFromAsForAnIDNoRecordHas(t *testing.T) {
 	t.Parallel()
 	ts, access := hiddenServer(t)
