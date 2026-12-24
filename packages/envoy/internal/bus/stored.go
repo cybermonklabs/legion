@@ -349,12 +349,17 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 
 const KeptRoleClaimWindow = 60 * time.Second
 
+// KeptRoleCursor is a role lane's drain cursor. Kept is the sequence through which every copy of
+// the lane was ended, forwarded, or given up: a cursor moves past a copy no read returned only
+// after a given-up notice that covers it was stored in the same stream, and GivenUp names that
+// notice's message id (KeptLaneGivenUp.MsgID) on the cursor that moved past it.
 type KeptRoleCursor struct {
 	Kept               uint64 `json:"kept"`
 	Claiming           uint64 `json:"claiming"`
 	DeadLetter         string `json:"dead_letter,omitempty"`
 	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
 	EndID              string `json:"end_id,omitempty"`
+	GivenUp            string `json:"given_up,omitempty"`
 }
 
 func (c KeptRoleCursor) ClaimOutstanding(written time.Time, now func() time.Time) bool {

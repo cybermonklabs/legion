@@ -242,7 +242,7 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	return err
 }
 
-// KeptGivenUpSubjectPrefix holds the notices of the kept copies a listener gave up unread: the
+// KeptGivenUpSubjectPrefix holds the notices of the kept copies a drain gave up unread: the
 // stretch of a role's kept lane below the read floor, which no read by subject may start in
 // (KeptLaneGivenUp). It is not under KeptExpiredSubjectPrefix, whose reader takes each notice for
 // one copy it can read back at the notice's sequence.
@@ -252,31 +252,44 @@ func KeptGivenUpSubject(role string) string {
 	return KeptGivenUpSubjectPrefix + role
 }
 
-// KeptLaneGivenUp names a stretch of a role's kept lane, sequences From through Through, that a
-// listener will not read because it lies below the read floor, Floor, the first sequence a read by
-// subject may start at, stored at FloorAt (Unix milliseconds, 0 when unknown). The stretch may hold
-// copies no read named, or none: a listener cannot tell without the read the floor forbids. Every
-// copy there was stored before FloorAt and leaves with no dead letter or expiry notice of its own.
-// KeepFor is the lane's keep time, empty for the role's default lane.
+// KeptLaneGivenUp names a stretch of a role's kept lane in the stream named Stream, sequences From
+// through Through, that a drain gave up unread because it lies below the read floor, Floor, the
+// first sequence a read by subject may start at, stored at FloorAt (Unix milliseconds, 0 when
+// unknown). From is one past the lane's stored cursor, the message at Cursor, and the drain moves
+// that cursor to Through only after this notice is stored, so every copy a cursor passes unread
+// lies in a notice stored before it. The stretch may hold copies no read named, or none: the drain
+// cannot tell without the read the floor forbids. Every copy there leaves with no dead letter or
+// expiry notice of its own. Claiming and ForwardUnconfirmed carry the cursor's claim when the
+// copy it names lies in the stretch: a copy a forward to the role's holder began and no walk
+// confirmed. KeepFor is the lane's keep time, empty for the role's default lane.
 type KeptLaneGivenUp struct {
-	Role      string `json:"role"`
-	KeepFor   string `json:"keep_for,omitempty"`
-	From      uint64 `json:"from"`
-	Through   uint64 `json:"through"`
-	Floor     uint64 `json:"floor"`
-	FloorAt   int64  `json:"floor_at,omitempty"`
-	GivenUpAt int64  `json:"given_up_at"`
+	Stream             string `json:"stream"`
+	Role               string `json:"role"`
+	KeepFor            string `json:"keep_for,omitempty"`
+	Cursor             uint64 `json:"cursor"`
+	From               uint64 `json:"from"`
+	Through            uint64 `json:"through"`
+	Floor              uint64 `json:"floor"`
+	FloorAt            int64  `json:"floor_at,omitempty"`
+	GivenUpAt          int64  `json:"given_up_at"`
+	Claiming           uint64 `json:"claiming,omitempty"`
+	ForwardUnconfirmed uint64 `json:"forward_unconfirmed,omitempty"`
 }
 
-// PublishKeptLaneGivenUp stores notice on its role's KeptGivenUpSubject, once per lane and
-// stretch, From through Through, within the stream's duplicate window: a stretch that ends further
-// on is another notice, so a floor that moves past more of the lane is noticed again.
+// MsgID is the notice's message id: its stream, lane, the cursor it gives up from and its stretch,
+// so a drain that gives up from the same stored cursor again stores no second notice within the
+// stream's duplicate window, and any other give-up is a notice of its own.
+func (n KeptLaneGivenUp) MsgID() string {
+	return "envoy.kept-given-up." + n.Stream + "." + n.Role + "." + n.KeepFor + "." + strconv.FormatUint(n.Cursor, 10) + "." +
+		strconv.FormatUint(n.From, 10) + "-" + strconv.FormatUint(n.Through, 10)
+}
+
+// PublishKeptLaneGivenUp stores notice on its role's KeptGivenUpSubject under notice.MsgID().
 func (c *Client) PublishKeptLaneGivenUp(ctx context.Context, notice KeptLaneGivenUp) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the notice of role %s's kept copies given up from %d: %w", notice.Role, notice.From, err)
 	}
-	msgID := "envoy.kept-given-up." + notice.Role + "." + notice.KeepFor + "." + strconv.FormatUint(notice.From, 10) + "-" + strconv.FormatUint(notice.Through, 10)
-	_, err = c.publishStoredRaw(ctx, KeptGivenUpSubject(notice.Role), data, msgIDHeader(msgID))
+	_, err = c.publishStoredRaw(ctx, KeptGivenUpSubject(notice.Role), data, msgIDHeader(notice.MsgID()))
 	return err
 }

@@ -385,23 +385,11 @@ var errKeptReadsSpent = errors.New("the kept-role sweep pass's read budget is sp
 // Before each read by subject it takes what drains found in the stretch meanwhile
 // (keptLaneIndex.foundIn), so it does not read again what a drain already read. A read that
 // fails, or answers no message, leaves the stretch as it is. Once the budget is spent, or a read
-// was slow (keptReadBudget.timed), it reads nothing more: the next pass goes on. No stretch starts
-// below floor (readKeptLaneBySubject): a seen stretch that starts below it gives that part up
-// (giveUpBelowFloor) and starts at the floor, or is dropped when it ends below it; an unseen lane
-// gives up the part of its stretch past its cursor that lies below the floor, and is dropped when
-// its last copy lies below it too. A part whose notice could not be written is kept, unread, for
-// the next pass.
+// was slow (keptReadBudget.timed), it reads nothing more: the next pass goes on. It reads no
+// stretch below floor (readKeptLaneBySubject) and gives nothing up: a stretch that starts below the
+// floor stays as it is, unread, until a drain gives the lane up from its stored cursor
+// (roleKeepLaneCursor.giveUp) and the lane-head read past that cursor closes it.
 func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, floor keptFloor, walk *keptCopyWalk, budget *keptReadBudget) int {
-	for lane, open := range walk.open {
-		if open.unseen || open.from >= floor.seq || !giveUpBelowFloor(ctx, cfg, lane, open.from, min(open.through, floor.seq-1), floor) {
-			continue
-		}
-		if open.from = floor.seq; open.from > open.through {
-			delete(walk.open, lane)
-		} else {
-			walk.open[lane] = open
-		}
-	}
 	lanes := slices.SortedFunc(maps.Keys(walk.open), func(a, b keptLane) int {
 		return cmp.Or(compareBools(!walk.open[a].unseen, !walk.open[b].unseen), cmp.Compare(a.role, b.role), cmp.Compare(a.keepFor, b.keepFor))
 	})
@@ -451,19 +439,11 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 				delete(walk.open, lane)
 				continue
 			}
-			from := max(open.from, head.cursor.Kept+1)
-			if from < floor.seq {
-				if !giveUpBelowFloor(ctx, cfg, lane, from, min(stop, floor.seq-1), floor) {
-					continue
-				}
-				if stop < floor.seq {
-					delete(walk.open, lane)
-					continue
-				}
-				from = floor.seq
-			}
-			open = keptOpenRange{from: from, through: stop}
+			open = keptOpenRange{from: max(open.from, head.cursor.Kept+1), through: stop}
 			walk.open[lane] = open
+			if open.from < floor.seq {
+				continue
+			}
 		}
 		next := open.from
 		read := 0
@@ -514,50 +494,6 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 		}
 	}
 	return named
-}
-
-// giveUpBelowFloor writes the notice that lane's stretch from through through, below floor, is
-// given up unread (bus.KeptLaneGivenUp), counts it and logs it, and reports whether the stretch is
-// given up. No read may start there, so no copy in the stretch gets its own dead letter or expiry
-// notice. The notice covers only the part past the highest sequence this listener already gave
-// up on the lane, so a floor that moves on gives up what it newly passes, and nothing twice.
-func giveUpBelowFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, from, through uint64, floor keptFloor) bool {
-	if given := cfg.keptIndex.givenUpThrough(lane); given >= from {
-		from = given + 1
-	}
-	if from > through {
-		return true
-	}
-	notice := bus.KeptLaneGivenUp{Role: lane.role, From: from, Through: through, Floor: floor.seq, GivenUpAt: cfg.now().UnixMilli()}
-	if lane.keepFor > 0 {
-		notice.KeepFor = lane.keepFor.String()
-	}
-	if !floor.at.IsZero() {
-		notice.FloorAt = floor.at.UnixMilli()
-	}
-	writeCtx, cancel := context.WithTimeout(ctx, keptLaneHeadReadBound())
-	defer cancel()
-	if err := cfg.client.PublishKeptLaneGivenUp(writeCtx, notice); err != nil {
-		if ctx.Err() == nil {
-			cfg.logger.LogEvent(slog.LevelWarn, "listener could not write the notice of a kept stretch below the read floor, so it leaves the stretch unread",
-				slog.String("role", lane.role),
-				slog.Duration("keep_for", lane.keepFor),
-				slog.Uint64("from", from),
-				slog.Uint64("through", through),
-				slog.String("error", err.Error()))
-		}
-		return false
-	}
-	cfg.keptIndex.noteGivenUp(lane, through)
-	cfg.roleKeptSweepFloorGaveUp.Inc()
-	cfg.logger.LogEvent(slog.LevelWarn, "listener gave up a kept stretch below the read floor unread",
-		slog.String("role", lane.role),
-		slog.Duration("keep_for", lane.keepFor),
-		slog.Uint64("from", from),
-		slog.Uint64("through", through),
-		slog.Uint64("floor", floor.seq),
-		slog.Time("floor_at", floor.at))
-	return true
 }
 
 // keptReadUnanswered reports whether a read failed for want of an answer (the connection, a

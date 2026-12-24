@@ -342,7 +342,13 @@ func cursorWriteSettled(err error) bool {
 }
 
 func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
-	cursor := bus.KeptRoleCursor{Kept: kept, EndID: id.New()}
+	return c.endWith(ctx, bus.KeptRoleCursor{Kept: kept, EndID: id.New()})
+}
+
+// endWith writes cursor, which carries an EndID, and settles a write whose answer was lost by
+// reading the cursor message after the one it expected.
+func (c *roleKeepLaneCursor) endWith(ctx context.Context, cursor bus.KeptRoleCursor) error {
+	kept := cursor.Kept
 	expected := c.seq
 	err := c.write(ctx, cursor)
 	if err == nil {
@@ -379,6 +385,59 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 		slog.Uint64("claiming", landed.Claiming),
 		slog.String("error", err.Error()))
 	return fmt.Errorf("role %s's kept-lane cursor holds another walk's write after %d, where this walk's end at kept %d went unanswered: %w", c.role, expected, kept, bus.ErrCursorMoved)
+}
+
+// giveUp gives up lane's stretch past kept, its stored cursor's Kept, below the read floor, which
+// no read by subject may start in (below): it reads the floor afresh, stores the given-up notice of
+// kept+1 through one below the floor, or below below.before when the sweep named a copy there, and
+// only then moves the cursor to the notice's end by compare-and-set, naming the notice. So the
+// stored cursor passes no copy unread unless a notice stored first in the same stream covers it.
+// claim is the stored cursor's claim, copied into the notice when its copy lies in the stretch. It
+// answers the new Kept, or kept when the fresh floor leaves nothing to give up.
+func (c *roleKeepLaneCursor) giveUp(ctx context.Context, lane keptLane, kept uint64, below *keptBelowFloor, claim bus.KeptRoleCursor) (uint64, error) {
+	floor, err := readKeptFloor(ctx, c.cfg)
+	if err != nil {
+		return kept, err
+	}
+	c.cfg.keptIndex.keepFloor(below.stream, floor, time.Now())
+	end := floor.seq
+	if below.before != 0 {
+		end = min(end, below.before)
+	}
+	if kept+1 >= end {
+		return kept, nil
+	}
+	notice := bus.KeptLaneGivenUp{Stream: below.stream, Role: c.role, Cursor: c.seq, From: kept + 1, Through: end - 1, Floor: floor.seq, GivenUpAt: c.cfg.now().UnixMilli()}
+	if lane.keepFor > 0 {
+		notice.KeepFor = lane.keepFor.String()
+	}
+	if !floor.at.IsZero() {
+		notice.FloorAt = floor.at.UnixMilli()
+	}
+	if claim.Claiming >= notice.From && claim.Claiming <= notice.Through {
+		notice.Claiming = claim.Claiming
+	}
+	if claim.ForwardUnconfirmed >= notice.From && claim.ForwardUnconfirmed <= notice.Through {
+		notice.ForwardUnconfirmed = claim.ForwardUnconfirmed
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, keptLaneHeadReadBound())
+	err = c.cfg.client.PublishKeptLaneGivenUp(writeCtx, notice)
+	cancel()
+	if err != nil {
+		return kept, fmt.Errorf("store the notice of role %s's kept stretch %d-%d below the read floor %d: %w", c.role, notice.From, notice.Through, floor.seq, err)
+	}
+	c.cfg.roleKeptSweepFloorGaveUp.Inc()
+	c.cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain gave up a kept stretch below the read floor unread",
+		slog.String("role", c.role),
+		slog.Duration("keep_for", lane.keepFor),
+		slog.Uint64("from", notice.From),
+		slog.Uint64("through", notice.Through),
+		slog.Uint64("floor", floor.seq),
+		slog.Time("floor_at", floor.at))
+	if err := c.endWith(ctx, bus.KeptRoleCursor{Kept: notice.Through, EndID: id.New(), GivenUp: notice.MsgID()}); err != nil {
+		return kept, err
+	}
+	return notice.Through, nil
 }
 
 func (c *roleKeepLaneCursor) release(ctx context.Context, kept, forwardUnconfirmed uint64, failure error) error {
@@ -804,6 +863,7 @@ type roleKeepDrainResult struct {
 	end         roleKeepDrainEnd
 	forwarded   int
 	ended       int
+	gaveUp      int
 	waiting     uint64
 	unconfirmed bool
 }
@@ -948,6 +1008,23 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			result.end = roleKeepLaneDrained
 			return result, nil
+		}
+		var below *keptBelowFloor
+		if errors.As(err, &below) {
+			var claim bus.KeptRoleCursor
+			if kept == head.cursor.Kept {
+				claim = head.cursor
+			}
+			moved, err := lane.giveUp(ctx, keptLane, kept, below, claim)
+			if err != nil {
+				result.end, err = roleKeepWriteFailed(err)
+				return result, err
+			}
+			if moved > kept {
+				kept = moved
+				result.gaveUp++
+			}
+			continue
 		}
 		if err != nil {
 			result.end = roleKeepDrainFailed
