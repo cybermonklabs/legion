@@ -650,10 +650,19 @@ func checkRoleFailedReason(fact intake.ClaimFailed, check record.ProductionCheck
 }
 
 func (e *Engine) endLookPending(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, reason string) error {
-	if check.Last {
-		return e.closeCheck(ctx, tx, check, record.CheckNotRun)
+	if !check.Last {
+		return e.nameWake(ctx, tx, check, reason)
 	}
-	return e.nameWake(ctx, tx, check, reason)
+	issue, err := e.store.Issue(ctx, tx, check.Issue)
+	if err != nil {
+		return err
+	}
+	if issue != nil && record.VerificationParked(*issue) {
+		e.logOnCommit(ctx, "workflow: the last look of a production check ended while its issue is parked; the check stays open and the resume starts that look again",
+			"issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks, "status", issue.Status, "reason", reason)
+		return nil
+	}
+	return e.closeCheck(ctx, tx, check, record.CheckNotRun)
 }
 
 func (e *Engine) clampWake(check record.ProductionCheck, at time.Time) *time.Time {
@@ -974,8 +983,7 @@ func (e *Engine) resumeChecks(ctx context.Context, tx pgx.Tx, issue record.Issue
 				return err
 			}
 		case check.Last:
-			if err := e.startLook(ctx, tx, issue, check, wakeResult,
-				fmt.Sprintf("recorded at sequence %d while the issue was parked, after the check closed as not run", check.RelookSeq), true); err != nil {
+			if err := e.startLook(ctx, tx, issue, check, check.LastWakeKind, check.LastWakeDetail, true); err != nil {
 				return err
 			}
 		case !now.Before(check.BoundAt):

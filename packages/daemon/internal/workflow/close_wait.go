@@ -779,7 +779,9 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 			continue
 		}
 		check.ClosedAt, check.Outcome, check.RelookSeq = nil, "", fact.Seq
+		detail := fact.Check + ", recorded after the check closed as not run"
 		if record.VerificationParked(issue) {
+			check.LastWakeKind, check.LastWakeDetail = wakeResult, detail
 			e.logOnCommit(ctx, "workflow: a result after the production check closed as not run opens the check while its issue is parked; its look starts when the issue resumes",
 				"issue", issue.Key, "status", issue.Status, "mergeCommit", check.MergeSHA, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq)
 			if err := e.store.PutProductionCheck(ctx, tx, check); err != nil {
@@ -789,7 +791,7 @@ func (e *Engine) lookAfterNotRun(ctx context.Context, tx pgx.Tx, issue record.Is
 		}
 		e.logOnCommit(ctx, "workflow: a result after the production check closed as not run opens one more look", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "check", fact.Check, "result", fact.ResultID, "seq", fact.Seq)
-		if err := e.startLook(ctx, tx, issue, &check, wakeResult, fact.Check+", recorded after the check closed as not run", true); err != nil {
+		if err := e.startLook(ctx, tx, issue, &check, wakeResult, detail, true); err != nil {
 			return err
 		}
 	}
