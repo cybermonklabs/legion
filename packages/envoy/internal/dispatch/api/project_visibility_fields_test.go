@@ -55,6 +55,7 @@ func answersCarryTheRevisionAndTheStoredClosingMark(t *testing.T) {
 	f := newVisibilityFieldsFixture(t)
 	for _, key := range []string{"PUB", "PRIV", "CLOSE"} {
 		f.project(t, key)
+		f.listWithNoAnswer(t, key, accessRestricted)
 	}
 	f.makePrivate(t, "PRIV")
 	markClosing(t, f.database, "CLOSE")
@@ -63,8 +64,16 @@ func answersCarryTheRevisionAndTheStoredClosingMark(t *testing.T) {
 		closing bool
 	}{{"PUB", false}, {"PRIV", false}, {"CLOSE", true}} {
 		reads := f.answersOf(t, f.handler, project.key)
-		wantStored(t, project.key+"'s reads", f.database, project.key, reads)
-		wantClosing(t, project.key+"'s reads", reads, project.closing)
+		for _, path := range visibilityAnswerPaths {
+			request := path.request(t, f, project.key)
+			response := httptest.NewRecorder()
+			f.handler.ServeHTTP(response, request)
+			if answer, ok := visibilityAnswerOf(t, path.name+": "+request.Method+" "+request.URL.String(), response); ok {
+				reads = append(reads, answer)
+			}
+		}
+		wantStored(t, project.key+"'s answers", f.database, project.key, reads)
+		wantClosing(t, project.key+"'s answers", reads, project.closing)
 		if project.closing {
 			for _, read := range reads {
 				if read.membership && read.Visibility != model.ProjectPublic {
@@ -72,14 +81,10 @@ func answersCarryTheRevisionAndTheStoredClosingMark(t *testing.T) {
 				}
 			}
 		}
-		for _, method := range []string{http.MethodPut, http.MethodDelete} {
-			target := "/api/v2/projects/" + project.key + "/access/persons/" + accessFull
-			written, ok := visibilityAnswerOf(t, method+" "+target+" as the owner", f.send(t, method, target, nil, accessOwner))
-			if !ok {
-				continue
-			}
-			wantStored(t, project.key+"'s write answer", f.database, project.key, []visibilityFieldsAnswer{written})
-			wantClosing(t, project.key+"'s write answer", []visibilityFieldsAnswer{written}, project.closing)
+		target := "/api/v2/projects/" + project.key + "/access/persons/" + accessFull
+		if written, ok := visibilityAnswerOf(t, "DELETE "+target+" as the owner", f.send(t, http.MethodDelete, target, nil, accessOwner)); ok {
+			wantStored(t, project.key+"'s removal answer", f.database, project.key, []visibilityFieldsAnswer{written})
+			wantClosing(t, project.key+"'s removal answer", []visibilityFieldsAnswer{written}, project.closing)
 		}
 	}
 }

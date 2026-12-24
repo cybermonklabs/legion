@@ -134,13 +134,18 @@ func newPathFixture(t *testing.T, keys ...string) visibilityFieldsFixture {
 		f.project(t, key)
 	}
 	f.makePrivate(t, "PRIV")
+	f.listWithNoAnswer(t, "PRIV", accessRestricted)
+	return f
+}
+
+func (f visibilityFieldsFixture) listWithNoAnswer(t *testing.T, key, login string) {
+	t.Helper()
 	if _, err := f.database.Pool.Exec(context.Background(), `
 		insert into project_access (project_key, principal_kind, principal, added_by)
-		values ('PRIV', 'person', $1, jsonb_build_object('kind', 'user', 'id', $2::text))
-	`, accessRestricted, accessOwner); err != nil {
-		t.Fatalf("list the restricted member on PRIV with no write that answers PRIV: %v", err)
+		values ($1, 'person', $2, jsonb_build_object('kind', 'user', 'id', $3::text))
+	`, key, login, accessOwner); err != nil {
+		t.Fatalf("list %s on %s with no write that answers %s: %v", login, key, key, err)
 	}
-	return f
 }
 
 func (f visibilityFieldsFixture) answerAlone(t *testing.T, step string, handler http.Handler, path visibilityAnswerPath) (visibilityFieldsAnswer, bool) {
