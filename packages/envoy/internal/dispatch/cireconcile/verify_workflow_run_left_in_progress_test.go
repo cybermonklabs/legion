@@ -92,6 +92,17 @@ func TestAHeadWithAWorkflowRunLeftInProgressGetsItsVerifyAnswer(t *testing.T) {
 		for j, run := range posted {
 			h.post("check_run", webhookFor("check_run", run, pull.number), fmt.Sprintf("d%d-%d", i, j))
 		}
+		conclusion := "success"
+		for _, check := range stuck[i].checks {
+			if check.conclusion != "success" {
+				conclusion = check.conclusion
+			}
+		}
+		local := checkSuite(stuck[i].suite, "completed", conclusion, actionsApp, stuck[i].updatedAt)
+		local["head_sha"] = pull.sha
+		local["app"] = object{"id": actionsApp, "slug": githubActionsSlug}
+		local["latest_check_runs_count"] = len(stuck[i].checks)
+		h.post("check_suite", webhookFor("check_suite", local, pull.number), fmt.Sprintf("s%d", i))
 	}
 	for i, pull := range pulls {
 		requests[i] = h.waitForRequestOf(pull.sha, 0)
