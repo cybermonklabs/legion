@@ -17,7 +17,7 @@ type SnapshotChecks struct {
 	Unconcluded                           []string
 }
 
-func withLegacySnapshotChecks(ctx context.Context, repo string, pull mergewindow.PullRequest) context.Context {
+func WithSnapshotChecks(ctx context.Context, repo string, pull mergewindow.PullRequest) context.Context {
 	return context.WithValue(ctx, legacySnapshotChecksKey{}, snapshotWithRepo(repo, pull))
 }
 

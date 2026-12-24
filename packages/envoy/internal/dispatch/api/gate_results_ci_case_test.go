@@ -65,7 +65,8 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 				"failed beside running": {true, true, false}}[row.reduced]; [3]bool{failed, running, unconcluded} != want {
 				t.Fatalf("the snapshot reduction carries go-checks failed %t, running %t, unconcluded %t (%+v); want it %s", failed, running, unconcluded, checks, row.reduced)
 			}
-			results, err := gate.ResultsAt(t.Context(), issue, head, mergewindowtest.Repo, h.Origin.SHA("main"), 70)
+			ctx := mergebot.WithSnapshotChecks(t.Context(), mergewindowtest.Repo, snapshot.PullRequests[i])
+			results, err := gate.ResultsAt(ctx, issue, head, mergewindowtest.Repo, h.Origin.SHA("main"), 70)
 			if err != nil || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
 				t.Fatalf("the gate answers %+v (%v); want the results read, c1 failing", results, err)
 			}

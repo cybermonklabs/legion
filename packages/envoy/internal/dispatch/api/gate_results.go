@@ -91,6 +91,14 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		return mergebot.IssueResults{}, err
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
+	if snapshot := mergebot.LegacySnapshotChecks(ctx); snapshot.Event && snapshot.Head == head && strings.EqualFold(snapshot.Repo, repo) && len(snapshot.Failed) > 0 {
+		for _, check := range atHead {
+			if check.CI != nil && strings.EqualFold(check.CI.Repo, repo) && slices.Contains(snapshot.Failed, check.CI.Run) {
+				results.NotCompleted = slices.DeleteFunc(results.NotCompleted, func(id string) bool { return id == check.BlockID })
+			}
+		}
+		results.NotCompletedRuns = slices.DeleteFunc(results.NotCompletedRuns, func(run string) bool { return slices.Contains(snapshot.Failed, run) })
+	}
 	for _, u := range unread {
 		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
 			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", gateReadAtHead, "cause", u.cause())
