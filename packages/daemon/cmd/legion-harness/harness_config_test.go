@@ -150,6 +150,51 @@ func TestHarnessMaxModelStepsConfig(t *testing.T) {
 	}
 }
 
+func TestHarnessMaxActiveDescendantsConfig(t *testing.T) {
+	t.Parallel()
+	valid := writeFile(t, "descendants.yaml", "harness:\n  max_active_descendants: 2\n")
+	rows := []struct {
+		args []string
+		want int
+	}{
+		{nil, 32},
+		{[]string{"--config", valid}, 2},
+		{[]string{"--config", valid, "--max-active-descendants", "3"}, 3},
+	}
+	for _, invalid := range []string{"0", "-1", "1.5", "null", "unbounded", `"2"`} {
+		file := writeFile(t, "descendants-invalid.yaml", "harness:\n  max_active_descendants: "+invalid+"\n")
+		rows = append(rows, struct {
+			args []string
+			want int
+		}{[]string{"--config", file}, 0},
+			struct {
+				args []string
+				want int
+			}{[]string{"--max-active-descendants", invalid}, 0})
+	}
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
+		for _, tc := range rows {
+			cmd := newCommand(io.Discard, io.Discard)
+			err := cmd.ParseFlags(tc.args)
+			if err == nil {
+				err = cmd.PreRunE(cmd, nil)
+			}
+			if tc.want == 0 {
+				if err == nil {
+					t.Fatalf("%s %v accepted an invalid descendant limit", cmd.Name(), tc.args)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("%s %v: %v", cmd.Name(), tc.args, err)
+			}
+			if got, err := cmd.Flags().GetInt("max-active-descendants"); err != nil || got != tc.want {
+				t.Fatalf("%s %v: descendant limit %d, %v; want %d", cmd.Name(), tc.args, got, err, tc.want)
+			}
+		}
+	}
+}
+
 func TestHarnessToolUserRefusesRoot(t *testing.T) {
 	// Not parallel: the test temporarily replaces lookupHarnessToolUser for the process.
 	const alias = "legion-test-root-alias"

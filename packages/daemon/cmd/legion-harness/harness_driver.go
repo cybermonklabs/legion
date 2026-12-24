@@ -55,14 +55,15 @@ type routeFlags struct {
 // driverFlags are the flags of every harness command that drives sessions.
 type driverFlags struct {
 	routeFlags
-	owner               string
-	lease, renew, stop  time.Duration
-	executorCallTimeout time.Duration
-	toolEnv             []string
-	compactAt           int
-	outputTokens        int
-	maxModelSteps       int
-	costLimit           float64
+	owner                string
+	lease, renew, stop   time.Duration
+	executorCallTimeout  time.Duration
+	toolEnv              []string
+	compactAt            int
+	outputTokens         int
+	maxModelSteps        int
+	maxActiveDescendants int
+	costLimit            float64
 }
 
 func (f *routeFlags) register(cmd *cobra.Command) {
@@ -82,6 +83,8 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.compactAt, "compact-at", driver.CompactAtWindow, "the request size, in estimated tokens, above which the driver compacts before a model call; -1 is 85% of the serving model's context_window, 0 compacts only when a client asks or a reply is cut by the context window")
 	cmd.Flags().IntVar(&f.outputTokens, "output-tokens", driver.DefaultOutputTokens, "the default answer token allowance when a model's catalog entry does not set output_tokens")
 	cmd.Flags().IntVar(&f.maxModelSteps, "max-model-steps", driver.DefaultMaxModelSteps, "the maximum number of model steps in one turn, a positive integer")
+	cmd.Flags().IntVar(&f.maxActiveDescendants, "max-active-descendants", sessionlog.DefaultMaxActiveDescendants,
+		"the maximum open descendants per root across all depths, including detached sessions; set the same positive integer on every driver")
 	cmd.Flags().Float64Var(&f.costLimit, "cost-limit", 0, "the USD limit on recorded turn spend; positive limits require input and output prices on serving routes, 0 sets none")
 }
 
@@ -94,6 +97,9 @@ func (f *driverFlags) registerConfig(cmd *cobra.Command, gateway *harnessFlags) 
 		}
 		if f.maxModelSteps < 1 {
 			return errors.New("--max-model-steps must be positive")
+		}
+		if f.maxActiveDescendants < 1 {
+			return errors.New("--max-active-descendants must be positive")
 		}
 		return nil
 	}
@@ -478,7 +484,9 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 		return err
 	}
 	defer stopTracing()
-	log, err := dialHarnessLog(ctx, hf, sessionlog.Config{Lease: df.lease, Operators: hf.operators})
+	log, err := dialHarnessLog(ctx, hf, sessionlog.Config{
+		Lease: df.lease, Operators: hf.operators, MaxActiveDescendants: df.maxActiveDescendants,
+	})
 	if err != nil {
 		return err
 	}
@@ -621,7 +629,9 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, toolU
 		return err
 	}
 	defer stopTracing()
-	log, err := openHarnessLog(ctx, harnessFlags{dsnFile: dsnFile}, sessionlog.Config{Lease: df.lease})
+	log, err := openHarnessLog(ctx, harnessFlags{dsnFile: dsnFile}, sessionlog.Config{
+		Lease: df.lease, MaxActiveDescendants: df.maxActiveDescendants,
+	})
 	if err != nil {
 		return err
 	}

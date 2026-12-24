@@ -88,6 +88,7 @@ func TestCannotCreateUnderEndedParent(t *testing.T) {
 
 func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
 	l := migratedActorLog(t)
+	l.maxActiveDescendants = 6
 	ctx := testwait.Context(t)
 	owner := event.Person("owner@example.com")
 	root := createAs(t, l, owner, SessionSpec{})

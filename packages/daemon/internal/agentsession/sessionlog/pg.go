@@ -32,6 +32,9 @@ const DSNSetting = "harness.postgres_dsn_file"
 // DefaultLease is how long an Acquire or a Renew holds a lease when Config names no Lease.
 const DefaultLease = 30 * time.Second
 
+// DefaultMaxActiveDescendants is the budget of each root's entire tree.
+const DefaultMaxActiveDescendants = 32
+
 // Config is the log's configuration. Lease is how long an Acquire or a Renew holds a lease, by the
 // database's clock; a test shortens it. Log takes the log's lines, the process's default logger
 // where it is nil.
@@ -39,14 +42,18 @@ type Config struct {
 	Lease     time.Duration
 	Log       *slog.Logger
 	Operators []string
+	// MaxActiveDescendants includes every depth and detached descendants. A zero Go Config
+	// uses DefaultMaxActiveDescendants; deployment settings must give a positive integer.
+	MaxActiveDescendants int
 }
 
 // PG is the Log over Postgres. Its pool reaches the database directly, not through a transaction
 // pooler, since Wake's connection must LISTEN.
 type PG struct {
-	pool      *pg.Pool
-	lease     time.Duration
-	operators []string
+	pool                 *pg.Pool
+	lease                time.Duration
+	operators            []string
+	maxActiveDescendants int
 	// sweepPage is how many ids a sweep reads at a time; 0 is sweepPage.
 	sweepPage int
 }
@@ -58,6 +65,12 @@ func Open(ctx context.Context, dsn string, cfg Config) (*PG, error) {
 	if cfg.Lease <= 0 {
 		cfg.Lease = DefaultLease
 	}
+	switch {
+	case cfg.MaxActiveDescendants < 0:
+		return nil, errors.New("sessionlog: MaxActiveDescendants must be positive")
+	case cfg.MaxActiveDescendants == 0:
+		cfg.MaxActiveDescendants = DefaultMaxActiveDescendants
+	}
 	var opts []pg.Option
 	if cfg.Log != nil {
 		opts = append(opts, pg.WithLog(cfg.Log))
@@ -66,7 +79,8 @@ func Open(ctx context.Context, dsn string, cfg Config) (*PG, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}
-	return &PG{pool: pool, lease: cfg.Lease, operators: slices.Clone(cfg.Operators)}, nil
+	return &PG{pool: pool, lease: cfg.Lease, operators: slices.Clone(cfg.Operators),
+		maxActiveDescendants: cfg.MaxActiveDescendants}, nil
 }
 
 // Close releases the pool's connections.
@@ -230,9 +244,6 @@ func (l *PG) CreateTaskChild(ctx context.Context, s SessionSpec, parentEpoch int
 	return l.create(ctx, event.SessionActor(*s.Parent), s, &parentEpoch, task)
 }
 
-// maxActiveDescendants is one root's shared budget, including detached descendants and every depth.
-const maxActiveDescendants = 6
-
 func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, parentEpoch *int64, task string) (uuid.UUID, error) {
 	if !creator.CanAct() {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: invalid actor %q (via %q): %w", creator, creator.Via, ErrWriter)
@@ -336,17 +347,19 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 			inheritedWorkspace = s.Workspace != nil && parentHoldsWorkspace && s.Workspace.ExecutorID == parentExecutor &&
 				s.Workspace.Dir == parentDir
 			ancestors = append(ancestors, *s.Parent)
+			var open int
 			var noSlot bool
 			// A retry of an admitted child consumes no new slot, even at capacity.
-			if err := tx.QueryRow(ctx, pg.Read(`select exists (
-				select 1 from sessions where root_id = $1 and parent_id is not null and state = 'open' offset $2
-			) and not exists (
+			if err := tx.QueryRow(ctx, pg.Read(`select n, n >= $2 and not exists (
 				select 1 from sessions where parent_id = $3 and create_key = $4
-			)`, root, maxActiveDescendants-1, *s.Parent, key)).Scan(&noSlot); err != nil {
+			) from (select count(*) as n from sessions
+				where root_id = $1 and parent_id is not null and state = 'open') as active`,
+				root, l.maxActiveDescendants, *s.Parent, key)).Scan(&open, &noSlot); err != nil {
 				return err
 			}
 			if noSlot {
-				return fmt.Errorf("the session tree has reached its active descendant limit (%d): %w", maxActiveDescendants, ErrForbidden)
+				return fmt.Errorf("the session tree has reached its active descendant limit %d: %d descendants are open. Ending one frees a slot: %w",
+					l.maxActiveDescendants, open, ErrForbidden)
 			}
 		}
 		if s.Workspace != nil && !inheritedWorkspace {

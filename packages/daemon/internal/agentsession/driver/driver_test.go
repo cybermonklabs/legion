@@ -3147,6 +3147,68 @@ func TestChildAuthority(t *testing.T) {
 	}
 }
 
+func TestFullTreeRefusesBothChildrenWithoutWaitingForASlot(t *testing.T) {
+	r := newRig(t, rigOptions{maxActiveDescendants: 2})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.agent("leaf", "You are a leaf.")
+	try, finish := make(chan struct{}), make(chan struct{})
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		switch req.system {
+		case "You lead.":
+			if len(req.results()) == 0 {
+				return calls(
+					toolCall{"left", "task", `{"agent":"worker","task":"left"}`},
+					toolCall{"right", "task", `{"agent":"worker","task":"right"}`},
+				), nil
+			}
+			return say("waiting for the workers' results"), nil
+		case "You work.":
+			if len(req.results()) == 0 {
+				select {
+				case <-try:
+					return calls(toolCall{"nested", "task", `{"agent":"leaf","task":"nested"}`}), nil
+				case <-ctx.Done():
+					return agentloop.CallResult{}, ctx.Err()
+				}
+			}
+			select {
+			case <-finish:
+				return say("done without a grandchild"), nil
+			case <-ctx.Done():
+				return agentloop.CallResult{}, ctx.Err()
+			}
+		default:
+			return say("unexpected grandchild"), nil
+		}
+	}
+	r.start("driver", nil)
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}, Depth: 2})
+	r.send(parent, "begin", "start two workers")
+	r.await(parent, "the parent's first turn to finish", turnEnded(1))
+	children, err := r.log.Children(testwait.Context(t), parent)
+	if err != nil || len(children) != 2 {
+		t.Fatalf("children = %v, %v; want two workers", children, err)
+	}
+	close(try)
+	for _, child := range children {
+		ev := r.await(child, "the nested task to return while both slots remain occupied", kind(event.KindToolResult))
+		result := decode[event.ToolResult](t, ev)
+		if result.Status != event.StatusError || len(result.Result.Content) != 1 ||
+			!strings.Contains(result.Result.Content[0].Text, "limit 2") ||
+			!strings.Contains(result.Result.Content[0].Text, "2 descendants are open") ||
+			!strings.Contains(result.Result.Content[0].Text, "Ending one frees a slot") {
+			t.Fatalf("worker %s got %+v; want the full-tree refusal, current count and how to free a slot", child, result)
+		}
+	}
+	close(finish)
+	for _, child := range children {
+		r.await(parent, "the worker's completion to reach the parent", func(ev event.Event) bool {
+			return ev.Kind == event.KindInput && decode[event.Input](t, ev).DeliveryID == event.ChildEndDeliveryID(child)
+		})
+	}
+}
+
 func TestInputUsedOnlyAfterCommit(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: time.Minute})

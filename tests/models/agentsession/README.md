@@ -120,7 +120,7 @@ Keep each list on one line.
 
 Weak fairness means a continuously enabled protocol progress step or retry of a known bad session cannot be postponed forever. The finite lease model assumes a healthy active turn does not lose its last available epoch. A recorded resume failure represents a permanently bad session; two further attempts set it aside. Operator release starts a separate recovery regime. This is not a claim about permanently unavailable Postgres or an unbounded number of crashes.
 
-Run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession-liveness --depth ci --enforce-limit`, or use `//tests/models:formal_model_agentsession_liveness`.
+Run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession-liveness --depth ci --jobs 4 --enforce-limit`, or use `//tests/models:formal_model_agentsession_liveness`.
 
 ## Properties
 

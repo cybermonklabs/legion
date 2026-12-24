@@ -32,16 +32,18 @@ type harnessConfig struct {
 		// Maximum time for one HTTP request to an executor, including its response (default 10s).
 		ExecutorCallTimeout time.Duration `yaml:"executor_call_timeout"`
 	} `yaml:"driver"`
-	ToolEnv       map[string]string `yaml:"tool_env"`
-	CompactAt     *int              `yaml:"compact_at"`
-	OutputTokens  *int              `yaml:"output_tokens"`
-	MaxModelSteps yaml.Node         `yaml:"max_model_steps"`
-	maxModelSteps *int
-	CostLimit     *float64 `yaml:"cost_limit"`
-	Operators     []string `yaml:"operators"`
-	StdioActor    string   `yaml:"stdio_actor"`
-	RecordDir     string   `yaml:"record_dir"`
-	OutputDir     string   `yaml:"output_dir"`
+	ToolEnv              map[string]string `yaml:"tool_env"`
+	CompactAt            *int              `yaml:"compact_at"`
+	OutputTokens         *int              `yaml:"output_tokens"`
+	MaxModelSteps        yaml.Node         `yaml:"max_model_steps"`
+	maxModelSteps        *int
+	MaxActiveDescendants yaml.Node `yaml:"max_active_descendants"`
+	maxActiveDescendants *int
+	CostLimit            *float64 `yaml:"cost_limit"`
+	Operators            []string `yaml:"operators"`
+	StdioActor           string   `yaml:"stdio_actor"`
+	RecordDir            string   `yaml:"record_dir"`
+	OutputDir            string   `yaml:"output_dir"`
 	// Toolwrap is the legion-toolwrap binary; empty is the one beside the executable.
 	Toolwrap string `yaml:"toolwrap"`
 	Executor struct {
@@ -100,12 +102,22 @@ func loadHarnessConfig(path string) (harnessConfig, error) {
 	if err := dec.Decode(&file); err != nil {
 		return harnessConfig{}, fmt.Errorf("--config %s: %w", path, err)
 	}
-	if node := &file.Harness.MaxModelSteps; node.Kind != 0 {
-		var limit int
-		if node.Tag != "!!int" || node.Decode(&limit) != nil || limit < 1 {
-			return harnessConfig{}, fmt.Errorf("--config %s: --max-model-steps must be positive (harness.max_model_steps)", path)
+	for _, bound := range []struct {
+		node      *yaml.Node
+		value     **int
+		flag, key string
+	}{
+		{&file.Harness.MaxModelSteps, &file.Harness.maxModelSteps, "max-model-steps", "max_model_steps"},
+		{&file.Harness.MaxActiveDescendants, &file.Harness.maxActiveDescendants, "max-active-descendants", "max_active_descendants"},
+	} {
+		if bound.node.Kind == 0 {
+			continue
 		}
-		file.Harness.maxModelSteps = &limit
+		var limit int
+		if bound.node.Tag != "!!int" || bound.node.Decode(&limit) != nil || limit < 1 {
+			return harnessConfig{}, fmt.Errorf("--config %s: --%s must be positive (harness.%s)", path, bound.flag, bound.key)
+		}
+		*bound.value = &limit
 	}
 	return file.Harness, nil
 }
@@ -132,6 +144,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"compact-at", cfgInt(cfg.CompactAt)},
 		{"output-tokens", cfgInt(cfg.OutputTokens)},
 		{"max-model-steps", cfgInt(cfg.maxModelSteps)},
+		{"max-active-descendants", cfgInt(cfg.maxActiveDescendants)},
 		{"cost-limit", cfgFloat(cfg.CostLimit)},
 		{"record-dir", cfgString(cfg.RecordDir)},
 		{"output-dir", cfgString(cfg.OutputDir)},

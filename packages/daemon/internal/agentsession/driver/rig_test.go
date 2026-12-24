@@ -101,8 +101,9 @@ type rig struct {
 }
 
 type rigOptions struct {
-	lease     time.Duration
-	operators []string
+	lease                time.Duration
+	operators            []string
+	maxActiveDescendants int
 	// poll is how often the executor reads a running call's record.
 	poll time.Duration
 	// deferRegistration lets a test register its own HTTP endpoint before the driver starts.
@@ -113,7 +114,9 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	ctx := testwait.Context(t)
 	dsn := driverDB.Clone(t, driverDBPrefix)
-	l, err := sessionlog.Open(ctx, dsn, sessionlog.Config{Lease: opts.lease, Operators: opts.operators})
+	l, err := sessionlog.Open(ctx, dsn, sessionlog.Config{
+		Lease: opts.lease, Operators: opts.operators, MaxActiveDescendants: opts.maxActiveDescendants,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

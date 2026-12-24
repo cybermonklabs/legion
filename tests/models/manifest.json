@@ -424,11 +424,11 @@
       "depths": {
         "ci": {
           "limit": "55s",
-          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "45s", "timeouts": { "transpile": "12s" } }
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "25s", "timeouts": { "transpile": "27s" } }
         },
         "deep": {
           "limit": "55s",
-          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "45s", "timeouts": { "transpile": "12s" } }
+          "exhaustive": { "workers": 4, "heap": "2G", "timeout": "25s", "timeouts": { "transpile": "27s" } }
         }
       },
       "inputs": [
