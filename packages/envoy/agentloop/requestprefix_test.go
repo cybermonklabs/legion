@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/grafana/ai-sdk/provider"
+	"github.com/sjawhar/envoy/clock"
 )
 
 // The request a cached prefix sends is the SDK's own request byte for byte, call after call: on
@@ -192,5 +197,76 @@ func TestRequestPrefixKeepsOnlyTheEncodedGroup(t *testing.T) {
 	clear(body)
 	if got := string(cache.groups[0].json); got != held {
 		t.Fatal("cached group still aliases the full SDK request body")
+	}
+}
+
+// The call that first learns a long history sends a body that is mostly that history: the body
+// itself becomes the cache, so the call never holds the history twice.
+func TestALongLearnedHistoryIsCachedWithoutACopy(t *testing.T) {
+	t.Parallel()
+	history := `{"role":"user","content":"` + strings.Repeat("a", 800_000) + `"}`
+	body := []byte(`{"system":"short","messages":[` + history + `,{"role":"assistant","content":"answer"}]}`)
+	cache := &RequestPrefix{}
+	prompt := &wirePrompt{cache: cache, field: "messages", groups: []wireGroup{{items: 1}}}
+	if _, err := prompt.apply(body); err != nil {
+		t.Fatal(err)
+	}
+	if len(cache.groups) != 1 || string(cache.groups[0].json) != history {
+		t.Fatal("the cache did not learn the history group")
+	}
+	clear(body)
+	if cache.groups[0].json[0] != 0 {
+		t.Fatal("the cache holds a copy of a history that is most of the sent body")
+	}
+}
+
+func TestWarmWirePrefixDoesNotCopyItsEncodedBytesOnResend(t *testing.T) {
+	prefix := []byte(`{"role":"user","content":"` + strings.Repeat("a", 800_000) + `"}`)
+	suffix := []byte(`{"messages":[{"role":"assistant","content":"answer"}]}`)
+	base := &bodyReadingBase{want: int64(len(prefix) + 1 + len(suffix))}
+	transport := &modelTransport{
+		base: base, kind: AnthropicMessages, clock: clock.Real(), token: func(context.Context) (string, error) { return "test", nil },
+		prompt: &wirePrompt{cache: &RequestPrefix{}, field: "messages", groups: []wireGroup{{end: 1, items: 1, json: prefix}}, shared: 1},
+	}
+	measure := testing.Benchmark(func(b *testing.B) {
+		for b.Loop() {
+			req, err := http.NewRequest(http.MethodPost, "http://example.test/messages", bytes.NewReader(suffix))
+			if err != nil {
+				panic(err)
+			}
+			resp, err := transport.RoundTrip(req)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				panic(fmt.Sprintf("send and retry a warm prefix: %v, %v", resp, err))
+			}
+			_ = resp.Body.Close()
+		}
+	})
+	if got := measure.AllocedBytesPerOp(); got > 64<<10 {
+		t.Fatalf("sending a cached 800 KB prefix allocated %d bytes; want at most 64 KiB", got)
+	}
+}
+
+type modelWithCapturedBody struct{ provider.LanguageModel }
+
+func (modelWithCapturedBody) DoStream(context.Context, provider.CallOptions) (*provider.StreamResult, error) {
+	stream := make(chan provider.StreamPart)
+	close(stream)
+	return &provider.StreamResult{Stream: stream, Request: &provider.RequestMetadata{
+		Body: json.RawMessage(`{"message":"` + strings.Repeat("x", 800_000) + `"}`),
+	}}, nil
+}
+
+func TestModelCallDoesNotRetainTheProvidersRequestCapture(t *testing.T) {
+	m := callStreamModel{
+		LanguageModel: modelWithCapturedBody{},
+		transport:     &modelTransport{},
+		prompt:        &wirePrompt{cache: &RequestPrefix{}},
+	}
+	got, err := m.DoStream(t.Context(), provider.CallOptions{})
+	if err != nil || got.Stream == nil {
+		t.Fatalf("the provider stream was not returned: %v", err)
+	}
+	if got.Request != nil {
+		t.Fatalf("the streaming call still owns %d unused request bytes", len(got.Request.Body))
 	}
 }

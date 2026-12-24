@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -32,8 +33,9 @@ type conn struct {
 	ready chan struct{}
 	// ctx ends when the connection does. A prompt waits for its turn on it rather than on its own
 	// request's context, which session/cancel ends before the turn has ended.
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
+	liveBytes atomic.Int64 // live update charges across all this client's sessions
 
 	mu      sync.Mutex
 	streams map[uuid.UUID]*stream
@@ -75,7 +77,7 @@ var (
 )
 
 func newConn(ctx context.Context, g *Gateway, callers []tokenCaller, actor event.Actor) *conn {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	return &conn{
 		g: g, id: uuid.New(), callers: callers, actor: actor, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
 		streams: map[uuid.UUID]*stream{}, ended: map[uuid.UUID]bool{}, uncommitted: map[string]map[int64]*pendingPrompt{}, promptIDs: map[string]promptRef{},
@@ -253,7 +255,7 @@ func (c *conn) actorOf(meta acp.Meta) (event.Actor, error) {
 }
 
 func (c *conn) close() {
-	c.cancel()
+	c.cancel(nil)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, s := range c.streams {
@@ -262,6 +264,24 @@ func (c *conn) close() {
 	c.streams = map[uuid.UUID]*stream{}
 	clear(c.ended)
 }
+
+const liveConnectionBytes = 16 << 20
+
+func (c *conn) reserveLive(bytes int64) bool {
+	for c.ctx.Err() == nil {
+		used := c.liveBytes.Load()
+		if bytes > liveConnectionBytes-used {
+			c.cancel(errLiveConnectionBudget)
+			return false
+		}
+		if c.liveBytes.CompareAndSwap(used, used+bytes) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *conn) releaseLive(bytes int64) { c.liveBytes.Add(-bytes) }
 
 // The stream sends live events for sid without another authorization check. Open it only after
 // creating sid or obtaining read permission for the request's actor.

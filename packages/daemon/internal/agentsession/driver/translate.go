@@ -22,7 +22,7 @@ func (s *session) translate(ev event.Event, previous event.RefusalStreak) (core.
 	}
 	switch ev.Kind {
 	case event.KindInput:
-		in, err := event.Decode[event.Input](ev.Body)
+		in, err := s.window.Input(ev)
 		if err != nil {
 			return nil, err
 		}

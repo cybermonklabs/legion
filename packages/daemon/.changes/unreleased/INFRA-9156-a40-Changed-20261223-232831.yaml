@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  The harness reuses decoded inputs and checkpoint tails, sends unchanged model requests
+  without copying their bodies, and streams cached request prefixes without rebuilding them.
+time: 2026-12-23T23:28:31Z
+custom:
+    Issue: INFRA-9156

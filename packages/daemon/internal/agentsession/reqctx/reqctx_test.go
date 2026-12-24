@@ -471,6 +471,56 @@ func TestDecodeWorkDoesNotGrowOverATurn(t *testing.T) {
 	}
 }
 
+func TestRebaseDoesNotDecodeTheRetainedTailAgain(t *testing.T) {
+	var w Window
+	s := &script{t: t}
+	covers := s.input("summarize this")
+	tail := strings.Repeat("unanswered work\n", 32_000)
+	s.input(tail)
+	for _, ev := range s.events {
+		w.Append(ev)
+	}
+	s.add(event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Method: event.MethodSoft, CoversToSeq: covers,
+		WindowItems: []event.Item{SummaryItem("earlier work")}})
+	before := DecodeCount()
+	if err := w.Rebase(s.events[2]); err != nil {
+		t.Fatal(err)
+	}
+	items, err := Items(w, target)
+	if err != nil || len(items) != 2 || items[1].Content[0].Text != tail {
+		t.Fatalf("the checkpoint did not preserve the unanswered input: %d items, %v", len(items), err)
+	}
+	if delta := DecodeCount() - before; delta != 0 {
+		t.Fatalf("rebasing decoded %d previously decoded events, want zero", delta)
+	}
+}
+
+func TestResumeRetainsDecodedInputWithoutOwningTheRawBody(t *testing.T) {
+	s := &script{t: t}
+	text := strings.Repeat("a log line\n", 8192)
+	s.input(text)
+	cp, err := event.New(event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{Method: event.MethodSoft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, checkpoint := range []*event.Event{nil, &cp} {
+		w, err := Resume(checkpoint, s.events)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, err := w.Input(w.Events[0])
+		if err != nil || !in.Wake || in.Items[0].Content[0].Text != text {
+			t.Fatalf("resume lost the input from the next request: %v", err)
+		}
+		if len(w.Events[0].Body) != 0 {
+			t.Errorf("resumed window retained %d raw input bytes", len(w.Events[0].Body))
+		}
+		if len(s.events[0].Body) == 0 {
+			t.Fatal("resume edited the load caller's event in place")
+		}
+	}
+}
+
 func TestAWindowAtTheCompactionSizeKeepsItsBodiesOnce(t *testing.T) {
 	const count = 100
 	const textBytes = 200_000 * 85 / 100 * 4

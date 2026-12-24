@@ -72,6 +72,9 @@ const (
 	DefaultShakeProtectTokens = 16000
 	DefaultShakeMinSavings    = 4000
 	DefaultKeepRecentTokens   = 20000
+	// DefaultMemoryBudget is what the legion-harness binary sets Config.MemoryBudget to: the
+	// 512 MiB peak a role process may hold (INFRA-3862).
+	DefaultMemoryBudget = 512 << 20
 )
 
 // NewExecutorDirectory bounds each request without changing the client's connection pool.
@@ -139,6 +142,10 @@ type Config struct {
 	// CostLimit is the most a turn's model calls may cost, in US dollars, before the driver ends
 	// it with cost_limit; 0 sets none.
 	CostLimit float64
+	// MemoryBudget is the resident memory, in bytes, the driver's running turns may take with its
+	// idle process (memory.go): it takes a session's lease only when the session's reservation
+	// fits, and a session that does not wait in the log; 0 takes every session.
+	MemoryBudget int64
 	// Stepped, when set, is called just before each Step the driver makes for a session, with the
 	// state Step is given and the event, in order: the simulation records what its drivers fed.
 	Stepped func(sid uuid.UUID, from core.State, e core.Event)
@@ -207,6 +214,10 @@ type Driver struct {
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*entry
+	// memory reserves memory for each session in sessions; window is the largest context
+	// window the deployment names, which a session is reserved for until its routes are known.
+	memory memoryAdmission
+	window int
 	// left is each session this driver let go before the notices of all the commits its loop fed
 	// came, with the seq it fed. Postgres sends each commit's notice once, in commit order, so a
 	// notice at or below that seq names nothing new; the first at or past it, after which no
@@ -228,6 +239,8 @@ type entry struct {
 	// heard is the newest seq a notice named for the session while this entry served it.
 	heard int64
 	force bool
+	// reserved is the session's memory reservation (memory.go).
+	reserved int64
 }
 
 // New checks cfg and fills its defaults.
@@ -273,7 +286,19 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, left: map[uuid.UUID]int64{}}
+	if cfg.MemoryBudget < 0 {
+		return nil, errors.New("driver: MemoryBudget must not be negative")
+	}
+	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, left: map[uuid.UUID]int64{},
+		memory: memoryAdmission{budget: cfg.MemoryBudget}, window: deploymentWindow(cfg.Deployment)}
+	if turn := turnMemory(d.window); cfg.MemoryBudget > 0 {
+		if idleMemory+turn > cfg.MemoryBudget {
+			return nil, fmt.Errorf("driver: MemoryBudget %d MiB holds no turn of the deployment's largest window (%d tokens, %d MiB beside %d MiB idle)",
+				cfg.MemoryBudget>>20, d.window, turn>>20, idleMemory>>20)
+		}
+		cfg.Logger.Info("driver: memory budget", "budget_mib", cfg.MemoryBudget>>20, "largest_window", d.window,
+			"turn_bytes", turn, "turns_at_largest_window", (cfg.MemoryBudget-idleMemory)/turn)
+	}
 	for _, opt := range opts {
 		opt(d)
 	}
@@ -351,15 +376,53 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 		}
 	}
 	if n.Owner != "" && n.Owner != d.cfg.Owner {
+		// That owner serves the session; a waiting entry here would only resume it again later.
+		d.memory.forget(n.Session)
 		return
 	}
-	e := &entry{kick: make(chan struct{}, 1)}
-	d.sessions[n.Session] = e
+	size := turnMemory(d.window)
+	admitted, queued := d.memory.admit(n.Session, size)
+	if !admitted {
+		if queued {
+			d.cfg.Logger.Info("driver: the memory budget holds no more turns; the session waits in the log", "session", n.Session,
+				"reserved_mib", d.memory.reserved>>20, "budget_mib", d.memory.budget>>20, "waiting", len(d.memory.waiting))
+		}
+		return
+	}
+	d.startLocked(ctx, n.Session, size)
+}
+
+// startLocked starts sid's loop under a reservation of size. d.mu is held.
+func (d *Driver) startLocked(ctx context.Context, sid uuid.UUID, size int64) {
+	e := &entry{kick: make(chan struct{}, 1), reserved: size}
+	d.sessions[sid] = e
 	if d.cfg.Activity != nil {
 		d.cfg.Activity(1)
 	}
 	d.wg.Add(1)
-	go d.serve(ctx, n.Session, e)
+	go d.serve(ctx, sid, e)
+}
+
+// reserveLocked sets e's reservation to size, and starts the sessions waiting for room that then
+// fit, unless ctx has ended. d.mu is held.
+func (d *Driver) reserveLocked(ctx context.Context, e *entry, size int64) {
+	d.memory.resize(e.reserved, size)
+	e.reserved = size
+	if ctx.Err() != nil {
+		return
+	}
+	next := turnMemory(d.window)
+	for _, sid := range d.memory.take(next) {
+		d.startLocked(ctx, sid, next)
+	}
+}
+
+// Admission is how much of its MemoryBudget the driver has reserved, and how many sessions wait
+// in the log for room.
+func (d *Driver) Admission() (reserved, budget int64, waiting int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.memory.reserved, d.memory.budget, len(d.memory.waiting)
 }
 
 func (d *Driver) kickAll() {
@@ -427,6 +490,7 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 		if d.cfg.Activity != nil {
 			d.cfg.Activity(-1)
 		}
+		d.reserveLocked(ctx, e, 0)
 		d.mu.Unlock()
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -138,34 +139,45 @@ type wirePrompt struct {
 	shared   int
 }
 
-// Trim after the AI SDK normalizes the complete prompt and checks that each tool call
-// has a result. It can merge adjacent tool messages; in that case use the full request
-// rather than a prefix indexed by the pre-normalization message positions.
-type prefixModel struct {
+// callStreamModel keeps the request-body capture out of the live step. It
+// applies an optional wire prefix after the SDK normalizes the prompt.
+type callStreamModel struct {
 	provider.LanguageModel
 	prompt    *wirePrompt
 	transport *modelTransport
 	skip      int
 }
 
-func (m *prefixModel) DoStream(ctx context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
+func (m *callStreamModel) DoStream(ctx context.Context, opts provider.CallOptions) (*provider.StreamResult, error) {
+	if m.prompt != nil {
+		opts.Prompt = m.trim(opts.Prompt)
+	}
+	result, err := m.LanguageModel.DoStream(ctx, opts)
+	if result != nil {
+		// Call exposes reply and usage, not the SDK's duplicate HTTP request.
+		result.Request = nil
+	}
+	return result, err
+}
+
+func (m *callStreamModel) trim(prompt []provider.Message) []provider.Message {
 	system := 0
-	if m.prompt.cache.key.system != "" && len(opts.Prompt) > 0 && opts.Prompt[0].Role == provider.RoleSystem {
+	if m.prompt.cache.key.system != "" && len(prompt) > 0 && prompt[0].Role == provider.RoleSystem {
 		system = 1
 	}
-	if len(opts.Prompt) == len(m.prompt.messages)+system {
-		m.transport.prompt = m.prompt
-		if m.skip > 0 {
-			// Keep the prefix's system message on the request so the SDK encodes it,
-			// including routes that omit it or encode it as a developer message.
-			if system == 1 {
-				opts.Prompt = append([]provider.Message{opts.Prompt[0]}, opts.Prompt[1+m.skip:]...)
-			} else {
-				opts.Prompt = opts.Prompt[m.skip:]
-			}
-		}
+	// The SDK may merge adjacent tool messages. Do not index the normalized
+	// prompt using the old positions in that case.
+	if len(prompt) != len(m.prompt.messages)+system {
+		return prompt
 	}
-	return m.LanguageModel.DoStream(ctx, opts)
+	m.transport.prompt = m.prompt
+	if m.skip == 0 {
+		return prompt
+	}
+	if system == 1 {
+		return append([]provider.Message{prompt[0]}, prompt[1+m.skip:]...)
+	}
+	return prompt[m.skip:]
 }
 
 func (p *RequestPrefix) shares(i, start, end int, messages []provider.Message) bool {
@@ -319,9 +331,10 @@ func inlineImage(mediaType string, data provider.DataContent) bool {
 // object is decoded and re-encoded; document order and every encoded group stay as the SDK wrote
 // them. Responses and Chat Completions place the system message inside the same array, before
 // history.
-func (w *wirePrompt) apply(body []byte) ([]byte, error) {
+func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 	at, tail, ok := promptArray(body, w.field, w.shape != shapeTurns)
 	if ok {
+		learned := 0
 		for i := w.shared; i < len(w.groups); i++ {
 			g := &w.groups[i]
 			start, end, ok := tail.take(g.items)
@@ -329,8 +342,17 @@ func (w *wirePrompt) apply(body []byte) ([]byte, error) {
 				w.groups = w.groups[:i]
 				break
 			}
-			// Keep only the group's bytes; a subslice would retain the repeated system and tools.
-			g.json = bytes.Clone(body[start:end])
+			g.json = body[start:end:end]
+			learned += end - start
+		}
+		// When the new groups are most of the body, as on the call that first learns a long
+		// history, the body itself is the cache: a copy beside it would hold the history twice
+		// while the call sends. Otherwise keep only the groups' bytes, so the cache does not hold
+		// each call's repeated system prompt, tools and newest message.
+		if learned*4 < len(body)*3 {
+			for i := w.shared; i < len(w.groups); i++ {
+				w.groups[i].json = bytes.Clone(w.groups[i].json)
+			}
 		}
 		// There must be a suffix after the last learned group. A change in the
 		// SDK's item expansion must not warm the cache using a final message.
@@ -340,30 +362,75 @@ func (w *wirePrompt) apply(body []byte) ([]byte, error) {
 	}
 	if !ok {
 		if w.shared > 0 {
-			return nil, errors.New("agentloop: SDK request has no prompt array for its cached prefix")
+			return wireBody{}, errors.New("agentloop: SDK request has no prompt array for its cached prefix")
 		}
-		return body, nil
+		return wireBody{body: body}, nil
 	}
 	w.cache.messages, w.cache.groups = w.messages, w.groups
 	w.cache.reused += w.shared
 	if w.shared == 0 {
-		return body, nil
+		return wireBody{body: body}, nil
 	}
-	n := 0
-	for _, g := range w.groups[:w.shared] {
-		n += len(g.json) + 1
-	}
-	out := make([]byte, 0, len(body)+n)
-	out = append(out, body[:at]...)
 	if body[at] == ',' { // Responses' system/developer item precedes the history.
-		out = append(out, ',')
 		at++
 	}
-	for _, g := range w.groups[:w.shared] {
-		out = append(out, g.json...)
-		out = append(out, ',')
+	return wireBody{body: body, insertAt: at, groups: w.groups[:w.shared]}, nil
+}
+
+// wireBody lends already encoded bytes to each reader, including a transport
+// retry. The SDK's envelope and the cached groups are never written through it.
+type wireBody struct {
+	body     []byte
+	insertAt int
+	groups   []wireGroup
+}
+
+func (b wireBody) size() int64 {
+	size := int64(len(b.body))
+	for _, group := range b.groups {
+		size += int64(len(group.json)) + 1
 	}
-	return append(out, body[at:]...), nil
+	return size
+}
+
+func (b wireBody) reopen() (io.ReadCloser, error) {
+	if len(b.groups) == 0 {
+		return io.NopCloser(bytes.NewReader(b.body)), nil
+	}
+	return io.NopCloser(&wireReader{next: b.body[:b.insertAt], suffix: b.body[b.insertAt:], groups: b.groups}), nil
+}
+
+type wireReader struct {
+	next, suffix []byte
+	groups       []wireGroup
+	comma        bool
+}
+
+func (r *wireReader) Read(p []byte) (int, error) {
+	n := 0
+	for n < len(p) {
+		switch {
+		case len(r.next) != 0:
+			size := copy(p[n:], r.next)
+			r.next = r.next[size:]
+			n += size
+		case r.comma:
+			p[n] = ','
+			n++
+			r.comma = false
+		case len(r.groups) != 0:
+			r.next, r.groups = r.groups[0].json, r.groups[1:]
+			r.comma = true
+		default:
+			size := copy(p[n:], r.suffix)
+			r.suffix = r.suffix[size:]
+			n += size
+			if len(r.suffix) == 0 {
+				return n, io.EOF
+			}
+		}
+	}
+	return n, nil
 }
 
 type arrayTail struct{ d *jsontext.Decoder }

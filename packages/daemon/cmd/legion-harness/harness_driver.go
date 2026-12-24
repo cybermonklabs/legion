@@ -63,6 +63,7 @@ type driverFlags struct {
 	maxModelSteps        int
 	maxActiveDescendants int
 	costLimit            float64
+	memoryBudget         int
 }
 
 func (f *routeFlags) register(cmd *cobra.Command) {
@@ -86,6 +87,7 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.maxActiveDescendants, "max-active-descendants", sessionlog.DefaultMaxActiveDescendants,
 		"the maximum open descendants per root across all depths, including detached sessions; set the same positive integer on every driver")
 	cmd.Flags().Float64Var(&f.costLimit, "cost-limit", 0, "the USD limit on recorded turn spend; positive limits require input and output prices on serving routes, 0 sets none")
+	cmd.Flags().IntVar(&f.memoryBudget, "memory-budget", driver.DefaultMemoryBudget>>20, "the resident memory, in MiB, the driver's running turns may take with its idle process: it takes a session's lease only when a reservation for the session's largest context window fits, and a session that does not waits in the log; 0 takes every session")
 }
 
 func (f *driverFlags) registerConfig(cmd *cobra.Command, gateway *harnessFlags) {
@@ -100,6 +102,9 @@ func (f *driverFlags) registerConfig(cmd *cobra.Command, gateway *harnessFlags) 
 		}
 		if f.maxActiveDescendants < 1 {
 			return errors.New("--max-active-descendants must be positive")
+		}
+		if f.memoryBudget < 0 {
+			return errors.New("--memory-budget must not be negative")
 		}
 		return nil
 	}
@@ -155,6 +160,7 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		ShakeProtectTokens: driver.DefaultShakeProtectTokens, ShakeMinSavings: driver.DefaultShakeMinSavings,
 		KeepRecentTokens: driver.DefaultKeepRecentTokens,
 		MaxModelSteps:    f.maxModelSteps,
+		MemoryBudget:     int64(f.memoryBudget) << 20,
 	}, nil
 }
 

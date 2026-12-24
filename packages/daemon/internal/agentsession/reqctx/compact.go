@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -48,7 +49,7 @@ func covered(w Window, coversTo int64) Window {
 	for i, ev := range w.Events {
 		if ev.Seq <= coversTo {
 			out.Events = append(out.Events, ev)
-			out.bodies = append(out.bodies, w.body(i))
+			out.addBody(w.body(i))
 		}
 	}
 	return out
@@ -152,7 +153,7 @@ func tokensAfter(w Window, coversTo int64, tokens func(event.Item) int) (int, er
 	for i, ev := range w.Events {
 		if ev.Seq > coversTo {
 			rest.Events = append(rest.Events, ev)
-			rest.bodies = append(rest.bodies, w.body(i))
+			rest.addBody(w.body(i))
 		}
 	}
 	items, err := Items(rest, Target{})
@@ -438,41 +439,52 @@ func textTokens(item event.Item) int {
 // conversation it is previous.
 func summarize(ctx context.Context, previous string, conversation []event.Item, maxInputTokens int, sum Summarizer) (string, error) {
 	const prefix = "The conversation to summarize:\n\n"
-	entries := make([]string, len(conversation))
+	// Each entry is written out once, into the request that takes it; the window already holds
+	// its text, so a second copy of every entry beside the request would double what a
+	// compaction holds.
+	sizes := make([]entrySize, len(conversation))
 	for i, item := range conversation {
-		var b strings.Builder
-		writeItem(&b, item)
-		entries[i] = b.String()
+		writeItem(&sizes[i], item)
 	}
 	summary := previous
 	// held counts the entries of a request the model refused that are not sent yet: Oh My Pi plans
 	// every part of a refused request at the halved budget (compaction.ts:1026-1033), so the budget
 	// returns to maxInputTokens only once they are all sent.
 	budget, held := maxInputTokens, 0
-	for len(entries) > 0 {
-		var input strings.Builder
-		input.WriteString(prefix)
+	for len(conversation) > 0 {
+		head := prefix
 		if summary != "" {
-			input.WriteString("Previous summary:\n" + summary + "\n\n")
+			head += "Previous summary:\n" + summary + "\n\n"
 		}
-		used := modelcall.TextTokens(summaryInstructions) + modelcall.TextTokens(input.String())
-		n := 0
-		for n < len(entries) && (budget <= 0 || used+modelcall.TextTokens(entries[n]) <= budget) {
-			used += modelcall.TextTokens(entries[n])
-			input.WriteString(entries[n])
+		used := modelcall.TextTokens(summaryInstructions) + modelcall.TextTokens(head)
+		n, size := 0, len(head)
+		for n < len(sizes) && (budget <= 0 || used+sizes[n].tokens() <= budget) {
+			used += sizes[n].tokens()
+			size += sizes[n].bytes
 			n++
 		}
+		var input strings.Builder
 		if n == 0 {
 			room := budget - used
 			if room <= 0 {
 				return "", errors.New("no route can fit the summary instructions and the previous summary")
 			}
+			var entry strings.Builder
+			writeItem(&entry, conversation[0])
 			// Oh My Pi keeps max(1024, chars × budget × 0.95 / tokens) characters of the entry.
-			chars, tokens := utf8.RuneCountInString(entries[0]), modelcall.TextTokens(entries[0])
-			cut := truncate(entries[0], max(1024, chars*room*95/(100*tokens)))
+			chars, tokens := sizes[0].runes, sizes[0].tokens()
+			cut := truncate(entry.String(), max(1024, chars*room*95/(100*tokens)))
 			used += modelcall.TextTokens(cut)
+			input.Grow(len(head) + len(cut))
+			input.WriteString(head)
 			input.WriteString(cut)
 			n = 1
+		} else {
+			input.Grow(size)
+			input.WriteString(head)
+			for _, item := range conversation[:n] {
+				writeItem(&input, item)
+			}
 		}
 		next, err := sum(ctx, modelcall.Request{
 			System: summaryInstructions,
@@ -496,13 +508,25 @@ func summarize(ctx context.Context, previous string, conversation []event.Item, 
 		if strings.TrimSpace(next) == "" {
 			return "", errors.New("the compaction model wrote no summary")
 		}
-		summary, entries, held = next, entries[n:], held-n
+		summary, conversation, sizes, held = next, conversation[n:], sizes[n:], held-n
 		if held <= 0 {
 			budget, held = maxInputTokens, 0
 		}
 	}
 	return summary, nil
 }
+
+// entrySize is the size of an entry writeItem writes, which it counts without keeping the text.
+type entrySize struct{ bytes, runes int }
+
+func (s *entrySize) WriteString(text string) (int, error) {
+	s.bytes += len(text)
+	s.runes += utf8.RuneCountInString(text)
+	return len(text), nil
+}
+
+// tokens is modelcall.TextTokens of the entry.
+func (s entrySize) tokens() int { return (s.runes + 3) / 4 }
 
 // ErrContextOverflow is what a Summarizer's error wraps when the model rejected the request as too
 // long for its context window.
@@ -533,13 +557,22 @@ func text(parts event.Parts) string {
 	return b.String()
 }
 
-func writeItem(b *strings.Builder, item event.Item) {
+func writeItem(w io.StringWriter, item event.Item) {
+	write := func(parts ...string) {
+		for _, part := range parts {
+			_, _ = w.WriteString(part)
+		}
+	}
 	switch item.Type {
 	case event.ItemMessage:
-		fmt.Fprintf(b, "%s: %s\n\n", item.Role, text(item.Content))
+		write(string(item.Role), ": ")
+		for _, p := range item.Content {
+			write(p.Text, p.Refusal)
+		}
+		write("\n\n")
 	case event.ItemFunctionCall:
-		fmt.Fprintf(b, "assistant called %s(%s)\n\n", item.Name, item.Arguments)
+		write("assistant called ", item.Name, "(", item.Arguments, ")\n\n")
 	case event.ItemFunctionCallOutput:
-		fmt.Fprintf(b, "output of %s: %s\n\n", item.CallID, event.ValidText(truncate(text(item.Output), toolOutputLimit)))
+		write("output of ", item.CallID, ": ", event.ValidText(truncate(text(item.Output), toolOutputLimit)), "\n\n")
 	}
 }

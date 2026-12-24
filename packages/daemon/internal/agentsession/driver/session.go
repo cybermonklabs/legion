@@ -58,7 +58,7 @@ type session struct {
 	// covers_to_seq, and since is every event fed after it: the state and facts at a later seq,
 	// which the next checkpoint carries, are folded again from them.
 	origin snap
-	since  []event.Event
+	since  []replayEvent
 	// facts are the sums as of the newest event fed.
 	facts facts
 	// planned is each call's tool_planned body; replyCalls each call's function_call item;
@@ -129,7 +129,7 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 		terminal:   map[int64]core.Fault{},
 		modelDone:  make(chan modelResult, 1),
 	}
-	err = s.runHeld()
+	err = s.runHeld(ctx)
 	// Cancel any model work before recording a fault or releasing the lease.
 	l.stop()
 	switch {
@@ -232,7 +232,9 @@ func (d *Driver) forget(ctx context.Context, sid uuid.UUID, epoch int64) {
 	}
 }
 
-func (s *session) runHeld() (err error) {
+// runHeld serves the session under its lease. run is the driver's context: the sessions a smaller
+// reservation lets in start under it, not under this lease.
+func (s *session) runHeld(run context.Context) (err error) {
 	defer catchSessionPanic(&err)
 	defer func() {
 		bound, cancel := context.WithTimeout(context.WithoutCancel(s.ctx()), releaseBound)
@@ -246,6 +248,11 @@ func (s *session) runHeld() (err error) {
 		return err
 	}
 	d, e, l := s.d, s.entry, s.lease
+	// The session's routes and window are known now: hold only what they need.
+	need := s.reservation()
+	d.mu.Lock()
+	d.reserveLocked(run, e, need)
+	d.mu.Unlock()
 	for {
 		if err := s.drain(); err != nil {
 			return err
@@ -692,6 +699,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 		default:
 			s.window.Append(ev)
 		}
+		s.grow()
 	}
 	s.index(ev)
 	ce, err := s.translate(ev, s.facts.turn.Refusal)
@@ -704,7 +712,14 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 			s.queue = append(s.queue, effects...)
 		}
 	}
-	s.since = append(s.since, ev)
+	// Replaying an input for a checkpoint reads the wake flag only. Neither
+	// its text nor its persisted JSON belongs in the replay slice.
+	replay := replayEvent{Event: ev}
+	if in, ok := ce.(core.Input); ok {
+		replay.Event.Body = nil
+		replay.wake = in.Wake
+	}
+	s.since = append(s.since, replay)
 	s.facts = s.facts.add(ev, s.planned)
 	switch ce.(type) {
 	case core.Reply, core.Checkpoint:
@@ -769,6 +784,11 @@ func (s *session) index(ev event.Event) {
 	}
 }
 
+type replayEvent struct {
+	event.Event
+	wake bool
+}
+
 // at is the core state and the facts after the newest event at or before seq, folded from the
 // window's base over the events fed since, as a driver that resumed from the log would hold them:
 // Step is given the log's events only, with their effects discarded.
@@ -778,10 +798,14 @@ func (s *session) at(seq int64) (core.State, facts) {
 		if ev.Seq > seq {
 			break
 		}
-		if ce, err := s.translate(ev, f.turn.Refusal); err == nil && ce != nil {
+		if ev.Kind == event.KindInput {
+			st, _ = core.Step(st, core.Input{Seq: ev.Seq, Wake: ev.wake})
+			continue
+		}
+		if ce, err := s.translate(ev.Event, f.turn.Refusal); err == nil && ce != nil {
 			st, _ = core.Step(st, ce)
 		}
-		f = f.add(ev, s.planned)
+		f = f.add(ev.Event, s.planned)
 	}
 	return st, f
 }
@@ -790,7 +814,7 @@ func (s *session) at(seq int64) (core.State, facts) {
 func (s *session) rebase(coversTo int64) {
 	st, f := s.at(coversTo)
 	s.origin = snap{seq: coversTo, state: st, facts: f}
-	i := slices.IndexFunc(s.since, func(ev event.Event) bool { return ev.Seq > coversTo })
+	i := slices.IndexFunc(s.since, func(ev replayEvent) bool { return ev.Seq > coversTo })
 	if i < 0 {
 		i = len(s.since)
 	}

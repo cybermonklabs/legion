@@ -343,7 +343,9 @@ func (r *rig) args(role string) []string {
 	routes := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
 	model := routes[:len(routes):len(routes)]
 	if r.noAutoCompaction {
-		model = append(model, "--compact-at", "0")
+		// The memory tests' model has a window no request fills and they hold every turn at once,
+		// so they turn compaction and the memory budget's admission off.
+		model = append(model, "--compact-at", "0", "--memory-budget", "0")
 	}
 	model = append(model, r.driverArgs...)
 	switch role {

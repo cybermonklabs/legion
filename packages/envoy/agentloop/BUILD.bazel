@@ -77,5 +77,6 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_grafana_ai_sdk//:ai-sdk",
+        "@com_github_grafana_ai_sdk//provider",
     ],
 )

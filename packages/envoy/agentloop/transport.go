@@ -18,6 +18,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -154,27 +155,21 @@ const defaultRetryWait = time.Second
 func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	posted := req.URL.String()
 	t.posted.Store(&posted)
-	var body []byte
-	if req.Body != nil {
-		var err error
-		body, err = io.ReadAll(req.Body)
-		_ = req.Body.Close()
+	body, size := &sentBody{first: req.Body, reopen: req.GetBody}, req.ContentLength
+	// The SDK already has the serialized bytes and a reader for a resend. Only read them again
+	// when we must change those bytes, supply a missing reader, or learn a length the attempt
+	// meter counts and the SDK did not state.
+	if body.first == nil || body.reopen == nil || t.prompt != nil || t.final != nil || t.tools.choice != nil ||
+		(t.meter != nil && size < 0) {
+		wire, err := t.prepareBody(req)
 		if err != nil {
 			return nil, err
 		}
+		body, size = &sentBody{reopen: wire.reopen}, wire.size()
 	}
-	if t.prompt != nil {
-		var err error
-		body, err = t.prompt.apply(body)
-		if err != nil {
-			return nil, &ownFailure{err}
-		}
-	}
-	body = t.inFinalOrder(body)
-	body, err := t.tools.apply(body)
-	if err != nil {
-		return nil, &ownFailure{err}
-	}
+	// No attempt starts once RoundTrip returns. The HTTP transport keeps each attempt's request
+	// until its response body ends, so nothing it keeps may hold the bytes after that.
+	defer body.release()
 	betas, err := t.tools.betas(req.Header)
 	if err != nil {
 		return nil, &ownFailure{err}
@@ -201,9 +196,11 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			})
 		}
 		r := req.Clone(wireCtx)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		r.ContentLength = int64(len(body))
-		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		if r.Body, err = body.open(); err != nil {
+			cancel()
+			return nil, err
+		}
+		r.ContentLength, r.GetBody = size, body.open
 		switch t.kind {
 		case AnthropicMessages:
 			r.Header.Set("X-Api-Key", key)
@@ -247,7 +244,7 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			t.rateLimited(attempt, wait, retry)
 		}
 		if err != nil && sent.Load() {
-			t.sentTokens.Add(int64(estimatedTokens(len(body))))
+			t.sentTokens.Add(int64(estimatedTokens(int(size))))
 		}
 		if retry {
 			cancel()
@@ -279,11 +276,108 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			resp.Body = &stopCheckedBody{ReadCloser: resp.Body}
 		}
 		if t.meter != nil && resp.StatusCode/100 == 2 {
-			t.replyBytes.Store(int64(len(body)))
+			t.replyBytes.Store(size)
 			resp.Body = &meterBody{ReadCloser: resp.Body, meter: t.meter}
 		}
 		return resp, nil
 	}
+}
+
+func (t *modelTransport) prepareBody(req *http.Request) (wireBody, error) {
+	var body []byte
+	if req.Body != nil {
+		// The SDK states the length: read into one buffer of that size, rather than growing one
+		// as io.ReadAll does, which allocates several times the request on the way.
+		buf := bytes.NewBuffer(make([]byte, 0, max(req.ContentLength, 0)+bytes.MinRead))
+		_, err := buf.ReadFrom(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return wireBody{}, err
+		}
+		body = buf.Bytes()
+	}
+	// Schema and tool-choice changes touch the envelope, not the cached prompt
+	// groups. Apply them before opening readers over the assembled request.
+	body, err := t.tools.apply(t.inFinalOrder(body))
+	if err != nil {
+		return wireBody{}, &ownFailure{err}
+	}
+	if t.prompt != nil {
+		assembled, err := t.prompt.apply(body)
+		if err != nil {
+			return wireBody{}, &ownFailure{err}
+		}
+		return assembled, nil
+	}
+	return wireBody{body: body}, nil
+}
+
+// sentBody lends one RoundTrip's request bytes to its attempts: first, the SDK's own reader, to
+// the first attempt, and a reader reopen opens to each later one. release drops both.
+type sentBody struct {
+	mu     sync.Mutex
+	first  io.ReadCloser
+	reopen func() (io.ReadCloser, error)
+}
+
+var errBodyReleased = errors.New("agentloop: the request body was read after its call ended")
+
+func (b *sentBody) open() (io.ReadCloser, error) {
+	b.mu.Lock()
+	rc, reopen := b.first, b.reopen
+	b.first = nil
+	b.mu.Unlock()
+	if rc == nil {
+		if reopen == nil {
+			return nil, errBodyReleased
+		}
+		var err error
+		if rc, err = reopen(); err != nil {
+			return nil, err
+		}
+	}
+	if rc == http.NoBody {
+		return rc, nil
+	}
+	return &attemptBody{rc: rc}, nil
+}
+
+func (b *sentBody) release() {
+	b.mu.Lock()
+	first := b.first
+	b.first, b.reopen = nil, nil
+	b.mu.Unlock()
+	if first != nil {
+		_ = first.Close()
+	}
+}
+
+// attemptBody is one attempt's request body. The HTTP transport closes it once the request is
+// written, but keeps the request until the response body ends, which for a streamed reply can be
+// minutes; Close lets the bytes go. The transport may close it while another goroutine reads.
+type attemptBody struct {
+	mu sync.Mutex
+	rc io.ReadCloser
+}
+
+func (b *attemptBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.rc == nil {
+		return 0, errBodyReleased
+	}
+	return b.rc.Read(p)
+}
+
+func (b *attemptBody) Close() error {
+	b.mu.Lock()
+	rc := b.rc
+	b.rc = nil
+	b.mu.Unlock()
+	if rc == nil {
+		return nil
+	}
+	return rc.Close()
 }
 
 func (t *modelTransport) pause(ctx context.Context, wait time.Duration, limited bool) bool {

@@ -717,9 +717,10 @@ func (s *session) summaryRoutesOf(summaryRoutes []modelcall.Route) []modelcall.R
 // session's loop, and answers what its model calls spent: it reads nothing the loop changes. at is
 // the compaction size, which bounds the tail a soft compaction keeps word for word; summaryRoutes
 // are the routes a summary may call, nil for the session's (compactionOptions). The summary
-// request is sized for the largest window of the routes it calls.
+// request is sized for the largest window of the routes it calls. It drops the session's cached
+// request encodings first, so a summary request is not held beside the old prompt.
 func (s *session) methods(at int, sizing imageEstimate, summaryRoutes []modelcall.Route) func(context.Context, event.Method, int64) ([]event.Item, event.Usage, error) {
-	window, shake, keep := s.window, s.shakeOptions(sizing), s.keepTokens(at)
+	window, shake, keep := s.window.ForCompaction(), s.shakeOptions(sizing), s.keepTokens(at)
 	largest, output := largestWindow(s.summaryRoutesOf(summaryRoutes)), s.d.cfg.OutputTokens
 	summarize := s.summarizer(summaryRoutes)
 	return func(ctx context.Context, method event.Method, coversTo int64) ([]event.Item, event.Usage, error) {

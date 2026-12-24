@@ -10,6 +10,7 @@
 package reqctx
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -62,7 +63,9 @@ type Window struct {
 	OpenedAt   int64
 	Events     []event.Event
 	// A window built as a literal has events without decoded bodies; match a body by sequence before using it.
-	bodies          []body
+	bodies []body
+	// held is the encoded size of the events bodies holds (Bytes).
+	held            int
 	projections     map[Target]*projection
 	workspaceNotice bool
 	refusals        map[Target]rejection
@@ -71,7 +74,9 @@ type Window struct {
 }
 
 type body struct {
-	seq    int64
+	seq int64
+	// size is the event body's length as the log encodes it.
+	size   int
 	input  *event.Input
 	reply  *event.ModelReply
 	result *event.ToolResult
@@ -84,7 +89,7 @@ var decodes atomic.Int64
 func DecodeCount() int64 { return decodes.Load() }
 
 func decodeBody(ev event.Event) body {
-	b := body{seq: ev.Seq}
+	b := body{seq: ev.Seq, size: len(ev.Body)}
 	switch ev.Kind {
 	case event.KindInput:
 		decodes.Add(1)
@@ -115,15 +120,43 @@ func decodeBody(ev event.Event) body {
 	return b
 }
 
-// Append keeps the decoded body alongside ev for later requests.
+// Append holds input text only in its decoded body. The durable event keeps
+// its original encoding in the log.
 func (w *Window) Append(ev event.Event) {
 	for i := len(w.bodies); i < len(w.Events); i++ {
 		w.workspaceNotice = w.workspaceNotice || w.Events[i].Kind == event.KindWorkspaceSet
-		w.bodies = append(w.bodies, decodeBody(w.Events[i]))
+		w.addBody(decodeBody(w.Events[i]))
 	}
-	w.bodies = append(w.bodies[:len(w.Events)], decodeBody(ev))
-	w.Events = append(w.Events, ev)
+	for _, dropped := range w.bodies[len(w.Events):] {
+		w.held -= dropped.size
+	}
+	w.bodies = w.bodies[:len(w.Events)]
+	b := decodeBody(ev)
+	w.addBody(b)
+	w.Events = append(w.Events, windowEvent(ev, b))
 	w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
+}
+
+func (w *Window) addBody(b body) {
+	w.bodies = append(w.bodies, b)
+	w.held += b.size
+}
+
+func windowEvent(ev event.Event, decoded body) event.Event {
+	if ev.Kind == event.KindInput && decoded.err == nil {
+		ev.Body = nil
+	}
+	return ev
+}
+
+// Bytes is the size of the window's events as the log encodes them: what the window holds
+// decoded, and what each request carries of it, grow with it, images at their encoded size.
+func (w Window) Bytes() int {
+	n := w.held
+	for _, ev := range w.Events[min(len(w.bodies), len(w.Events)):] {
+		n += len(ev.Body)
+	}
+	return n
 }
 
 func (w Window) body(i int) body {
@@ -134,26 +167,50 @@ func (w Window) body(i int) body {
 	return decodeBody(ev)
 }
 
+// Input returns the decoded input for ev. Its Items must not be changed.
+// The same event may be used by the window fold, core translation, and sizing.
+func (w Window) Input(ev event.Event) (event.Input, error) {
+	events := w.Events
+	i := len(events) - 1
+	if i >= 0 && events[i].Seq != ev.Seq {
+		i, _ = slices.BinarySearchFunc(events, ev.Seq, func(e event.Event, seq int64) int {
+			return cmp.Compare(e.Seq, seq)
+		})
+	}
+	if i >= 0 && i < len(events) && events[i].Seq == ev.Seq && events[i].Kind == event.KindInput {
+		b := w.body(i)
+		return *b.input, b.err
+	}
+	return event.Decode[event.Input](ev.Body)
+}
+
 // WindowOf is the window the checkpoint event cp opens, out of events that hold every event after
 // the seq it covers. Other checkpoints and events at or before that seq are left out.
 func WindowOf(cp event.Event, events []event.Event) (Window, error) {
+	return (Window{Events: events}).atCheckpoint(cp)
+}
+
+func (w Window) atCheckpoint(cp event.Event) (Window, error) {
 	body, err := event.Decode[event.Checkpoint](cp.Body)
 	if err != nil {
 		return Window{}, err
 	}
-	w := Window{Checkpoint: &body, OpenedAt: cp.Seq}
-	for _, ev := range events {
+	next := Window{Checkpoint: &body, OpenedAt: cp.Seq}
+	for i, ev := range w.Events {
 		if ev.Seq > body.CoversToSeq && ev.Kind != event.KindCheckpoint {
-			w.Append(ev)
+			b := w.body(i)
+			next.Events = append(next.Events, windowEvent(ev, b))
+			next.addBody(b)
+			next.workspaceNotice = next.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 		}
 	}
-	return w, nil
+	return next, nil
 }
 
 // Rebase replaces the live window at every committed checkpoint. Cached messages and provider
 // encodings never cross the boundary, even if the checkpoint keeps some of the old tail.
 func (w *Window) Rebase(checkpoint event.Event) error {
-	next, err := WindowOf(checkpoint, w.Events)
+	next, err := w.atCheckpoint(checkpoint)
 	if err != nil {
 		return err
 	}
@@ -161,14 +218,23 @@ func (w *Window) Rebase(checkpoint event.Event) error {
 	return nil
 }
 
+// ForCompaction releases encoded request prefixes before building the summary's
+// separate request. The original events still rebuild the same prompt if the
+// compaction fails.
+func (w *Window) ForCompaction() Window {
+	w.projections = nil
+	return *w
+}
+
 // Resume is the window a driver resumes a session in, from what a load of its log read: the newest
 // checkpoint (nil for none) and the events after the seq it covers. With no checkpoint, it is the
 // first window.
 func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 	if checkpoint == nil {
-		w := Window{Events: tail, bodies: make([]body, len(tail))}
+		w := Window{Events: make([]event.Event, len(tail)), bodies: make([]body, 0, len(tail))}
 		for i, ev := range tail {
-			w.bodies[i] = decodeBody(ev)
+			w.addBody(decodeBody(ev))
+			w.Events[i] = windowEvent(ev, w.bodies[i])
 			w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 		}
 		return w, nil

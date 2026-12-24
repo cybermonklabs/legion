@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,13 @@ const pageSize = 256
 // liveBuffer is the most live sink events a stream holds for a client that has not read them yet.
 // The stream holds only those offered and not yet sent, so an idle stream holds none.
 const liveBuffer = 1024
+const liveBufferBytes = 1 << 20
+
+const (
+	liveBatchPieces = 32
+	liveBatchBytes  = 32 << 10
+	liveBatchWait   = 8 * time.Millisecond
+)
 
 // live is one event of the live sink: a token delta, a failed attempt's notice, or a wait.
 type live struct {
@@ -30,6 +38,9 @@ type live struct {
 	text       string
 	failed     bool
 	waitUntil  *time.Time
+	more       []string
+	moreBytes  int
+	charge     int64
 }
 
 // stream carries one session's committed events to one connection, in seq order, from the seq
@@ -50,9 +61,12 @@ type stream struct {
 	// pump touches it.
 	held []live
 
-	mu sync.Mutex
-	// queued holds the live events offered and not yet taken, at most liveBuffer.
-	queued []live
+	mu           sync.Mutex
+	queued       []live
+	livePackets  int // queued, held, or currently being written
+	liveBytes    int
+	liveCharge   int64
+	liveBoundary bool // a log update separates the next delta from the queued tail
 	// next is the seq the pump reads next.
 	next       int64
 	waiters    map[int64][]*waiter
@@ -85,6 +99,9 @@ func newStream(c *conn, sid uuid.UUID, next int64) *stream {
 }
 
 func (s *stream) kickNow() {
+	s.mu.Lock()
+	s.liveBoundary = true
+	s.mu.Unlock()
 	select {
 	case s.kick <- struct{}{}:
 	default:
@@ -100,12 +117,44 @@ func (s *stream) kickState() {
 
 func (s *stream) offerLive(l live) {
 	s.mu.Lock()
-	if len(s.queued) == liveBuffer {
+	if s.ended {
+		s.mu.Unlock()
+		return
+	}
+	// Count all unsent live data, including a batch blocked on the peer's
+	// socket. Admit a single large provider delta if no other text is pending.
+	if s.livePackets != 0 && s.liveBytes+len(l.text) > liveBufferBytes {
 		s.dropped[step{l.turn, l.step}] = true
 		s.mu.Unlock()
 		return
 	}
+	n := len(s.queued)
+	merge := !s.liveBoundary && n != 0 && s.queued[n-1].canExtend(l)
+	if !merge && s.livePackets == liveBuffer {
+		s.dropped[step{l.turn, l.step}] = true
+		s.mu.Unlock()
+		return
+	}
+	// Charge backing text and bookkeeping even for an empty fragment.
+	l.charge = int64(len(l.text)) + 128
+	if !s.c.reserveLive(l.charge) {
+		s.mu.Unlock()
+		return
+	}
+	s.liveCharge += l.charge
+	if merge {
+		last := &s.queued[n-1]
+		last.more = append(last.more, l.text)
+		last.moreBytes += len(l.text)
+		last.charge += l.charge
+		s.liveBytes += len(l.text)
+		s.mu.Unlock()
+		return
+	}
 	s.queued = append(s.queued, l)
+	s.livePackets++
+	s.liveBytes += len(l.text)
+	s.liveBoundary = false
 	s.mu.Unlock()
 	select {
 	case s.lived <- struct{}{}:
@@ -113,12 +162,33 @@ func (s *stream) offerLive(l live) {
 	}
 }
 
+// canExtend admits only adjacent text of the same step and kind. Attempt
+// failures and waits are protocol boundaries, not prose.
+func (l *live) canExtend(next live) bool {
+	return !l.failed && !next.failed && l.waitUntil == nil && next.waitUntil == nil &&
+		l.turn == next.turn && l.step == next.step && l.thought == next.thought &&
+		len(l.more)+1 < liveBatchPieces && len(l.text)+l.moreBytes+len(next.text) <= liveBatchBytes
+}
+
 // takeLive answers the queued live events, in the order they were offered, and empties the queue.
 func (s *stream) takeLive() []live {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	queued := s.queued
 	s.queued = nil
+	s.mu.Unlock()
+	for i := range queued {
+		l := &queued[i]
+		if len(l.more) == 0 {
+			continue
+		}
+		var b strings.Builder
+		b.Grow(len(l.text) + l.moreBytes)
+		b.WriteString(l.text)
+		for _, text := range l.more {
+			b.WriteString(text)
+		}
+		l.text, l.more, l.moreBytes = b.String(), nil, 0
+	}
 	return queued
 }
 
@@ -136,34 +206,58 @@ func (s *stream) pump() {
 		}
 	}()
 	ctx := s.c.ctx
+	var timer *time.Timer
+	var flush <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-s.lived:
-			for _, l := range s.takeLive() {
-				s.sendLive(ctx, l)
+			if flush != nil {
+				continue
 			}
+		case <-flush:
+			flush = nil
 		case <-s.stateChanged:
 			s.refreshQuarantine(ctx)
 		case <-s.kick:
-			if err := s.drain(ctx, s.unreadableAt); err != nil && ctx.Err() == nil {
-				if errors.Is(err, event.ErrUnsupportedLayout) {
-					s.failure = actorRefusal(s.sid.String(), legionacp.ErrUnsupportedEvent, err.Error())
-					s.notify(ctx, acp.UpdateAgentMessageText("\n[Transcript stopped: "+err.Error()+"]\n"), updateMeta{})
-					close(s.failed)
-					return
-				}
-				s.c.g.opts.Logger.Error("gateway: stream a session", "session", s.sid, "error", err)
-			}
-			s.mu.Lock()
-			ended := s.ended
-			s.mu.Unlock()
-			if ended {
-				s.retire()
+			if !s.drainForPump(ctx) {
 				return
 			}
+			if timer != nil {
+				timer.Stop()
+			}
+			flush = nil
 		}
+		// Prefer a committed update if it arrived beside a live wake or timer.
+		select {
+		case <-s.kick:
+			if !s.drainForPump(ctx) {
+				return
+			}
+		default:
+		}
+		queued := s.takeLive()
+		if len(queued) == 0 {
+			continue
+		}
+		// Send the first piece immediately. Only further pieces in this burst
+		// wait for the fixed coalescing window.
+		for i := range queued {
+			s.sendLive(ctx, queued[i])
+			queued[i] = live{}
+		}
+		if timer == nil {
+			timer = time.NewTimer(liveBatchWait)
+		} else {
+			timer.Reset(liveBatchWait)
+		}
+		flush = timer.C
 	}
 }
 
@@ -211,15 +305,46 @@ func (s *stream) refreshQuarantine(ctx context.Context) {
 	}
 }
 
+// drainForPump sends what the log committed below the first event this gateway cannot read, and
+// reports whether the pump goes on: not after the session's end, nor at an event layout it cannot
+// read, where the stream fails with the reason.
+func (s *stream) drainForPump(ctx context.Context) bool {
+	if err := s.drain(ctx, s.unreadableAt); err != nil && ctx.Err() == nil {
+		if errors.Is(err, event.ErrUnsupportedLayout) {
+			s.failure = actorRefusal(s.sid.String(), legionacp.ErrUnsupportedEvent, err.Error())
+			s.notify(ctx, acp.UpdateAgentMessageText("\n[Transcript stopped: "+err.Error()+"]\n"), updateMeta{})
+			close(s.failed)
+			return false
+		}
+		s.c.g.opts.Logger.Error("gateway: stream a session", "session", s.sid, "error", err)
+	}
+	s.mu.Lock()
+	ended := s.ended
+	s.mu.Unlock()
+	if ended {
+		s.retire()
+	}
+	return !ended
+}
+
 // retire lets the stream of an ended session go, so a long connection holds no stream and no
 // pump of the sessions it streamed that ended, only their ids (conn.ended): the connection and
 // the gateway forget the stream. A prompt that waits on it later still meets the end, which
 // waitTurn reads from the log below next; one that waits on the session through the connection
 // reads the log for it (conn.waitTurn).
 func (s *stream) retire() {
+	// A session can retire while its connection keeps other subscriptions.
+	// Return any budget for live data made obsolete by the session's end.
+	s.mu.Lock()
+	s.queued, s.held = nil, nil
+	s.c.releaseLive(s.liveCharge)
+	s.livePackets, s.liveBytes, s.liveCharge = 0, 0, 0
+	s.mu.Unlock()
 	s.detach(true)
 }
 
+// detach lets the stream go from its connection and the gateway. It takes no stream lock: the
+// pump's panic recovery calls it, and a panic can leave that lock held.
 func (s *stream) detach(ended bool) {
 	s.c.mu.Lock()
 	if s.c.streams[s.sid] == s {
@@ -282,6 +407,7 @@ func (s *stream) drainLive(ctx context.Context, reply step) {
 			s.sendLive(ctx, l)
 		}
 	}
+	clear(s.held[len(keep):])
 	s.held = keep
 	for _, l := range s.takeLive() {
 		if later(l) {
@@ -325,6 +451,12 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 		update = acp.UpdateAgentThoughtText(l.text)
 	}
 	s.notify(ctx, update, meta)
+	s.mu.Lock()
+	s.livePackets--
+	s.liveBytes -= len(l.text)
+	s.liveCharge -= l.charge
+	s.c.releaseLive(l.charge)
+	s.mu.Unlock()
 }
 
 // attemptFailedText is the notice a client shows after the text of a model's attempt that
