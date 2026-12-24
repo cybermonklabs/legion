@@ -2227,6 +2227,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, false, now, gate.flow); err != nil {
 						return admitted, released, err
 					}
+					opened = true
 				}
 				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
 					return admitted, released, err
@@ -2659,11 +2660,8 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 		if !returnsMembersThisPass(root, facts, heldKeys) {
 			continue
 		}
-		if gate.ranksMemberRestart(root) && startsMembersThisPass(root, facts, heldKeys, slotted) {
-			continue
-		}
-		wrote = true
 		if !startsMembersThisPass(root, facts, heldKeys, slotted) {
+			wrote = true
 			if err := a.store.ClearMembersOwed(ctx, tx, root.Key); err != nil {
 				return wrote, err
 			}
@@ -2671,6 +2669,10 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 				"issue", root.Key, "generation", root.Generation)
 			continue
 		}
+		if gate.ranksMemberRestart(root) {
+			continue
+		}
+		wrote = true
 		if err := a.openAdmissionFlowRun(ctx, tx, gate, root, a.now(), false); err != nil {
 			return wrote, err
 		}
