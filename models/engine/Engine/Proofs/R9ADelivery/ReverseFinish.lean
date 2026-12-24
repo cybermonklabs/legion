@@ -1449,6 +1449,38 @@ theorem reverseFinishWitnessesDeferredDeparture (merge : OpaqueMerge.State) :
 
 #print axioms reverseFinishWitnessesDeferredDeparture
 
+/-- The incumbent's departure precedes the installation that returns the
+same open clock and reservation to an A2-owned, vacant architect seat. -/
+theorem reverseFinishWitnessesVacantInstallation (merge : OpaqueMerge.State) :
+    let r := reverseRun merge
+    Boots r ∧ CausalInputs r (reverseInputs merge) ∧ Temporal r ∧
+    FirstExecutable r 28 root (.work 9) ∧
+    ReaderDepartsAt (r.state 28) (r.state 29) root 3 ∧
+    CutoverConclusion r 29 0 2 .a1 .a2 false ∧ ArchitectOwed (r.state 30) root ∧
+    (∀ k, 28 ≤ k → k ≤ 30 → heldSlot ∈ (fleet (r.state k)).occupied ∧
+      DutyOpen (r.state k) root (.work 9) ∧ DutyClock (r.state k) (.work 9) = DutyClock (r.state 28) (.work 9)) := by
+  let r := reverseRun merge
+  have owed : ArchitectOwed (r.state 30) root := by
+    refine ⟨⟨finalRow, heldSlot, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl, ?_, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩,
+      ?_, ⟨finalRow, rfl, rfl, rfl, rfl, rfl⟩⟩
+    · rintro ⟨id, _, stored, _, _, unanswered⟩
+      have eq : id = 5 := (Option.some.inj stored).symm
+      subst id
+      cases unanswered
+    · rintro ⟨id, attempt, stored, _, _, phase⟩
+      have same := congrArg Attempt.phase (onlyEndedAttempt merge 0 id stored).2
+      rcases phase with live | pending
+      · cases same.symm.trans live
+      · cases same.symm.trans pending
+  refine ⟨reverseBoots merge, reverseCausal merge, reverseTemporal merge, workNineFirst merge,
+    ⟨⟨rfl, rfl⟩, noReaderAfterDeparture merge 29 (by decide) 3⟩, finishAt29 merge, owed, ?_⟩
+  intro k lower upper
+  have opened := (rootAndOpenWorkPersist merge k lower).1
+  have cases : k = 28 ∨ k = 29 ∨ k = 30 := by omega
+  rcases cases with rfl | rfl | rfl <;> exact ⟨List.mem_cons_self .., opened, rfl⟩
+
+#print axioms reverseFinishWitnessesVacantInstallation
+
 end
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
