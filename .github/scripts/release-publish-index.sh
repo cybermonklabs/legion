@@ -7,11 +7,10 @@ shift
 archives=("$@")
 ref="$image:$GITHUB_SHA"
 script_dir=$(dirname -- "${BASH_SOURCE[0]}")
-if existing=$("$script_dir/release-registry-image.sh" "$ref" release-envoy-listener.yaml); then
-  if [ -n "$existing" ]; then printf '%s\n' "$existing"; exit 0; fi
-  missing=true
-else
-  missing=false
+existing=$("$script_dir/release-registry-image.sh" "$ref" release-envoy-listener.yaml)
+if [ -n "$existing" ]; then
+  printf '%s\n' "$existing"
+  exit 0
 fi
 sources=()
 for source in "$@"; do
@@ -19,19 +18,16 @@ for source in "$@"; do
   sources+=("$image@$digest")
 done
 annotation="index:org.opencontainers.image.revision=$GITHUB_SHA"
-if ! $missing; then
-  # Derive the same manifest with Buildx but make no writes to an existing tag.
-  manifest=$(docker buildx imagetools create --dry-run --annotation "$annotation" "${sources[@]}")
-  expected=$(printf '%s' "$manifest" | sha256sum)
-  existing=$("$script_dir/release-registry-image.sh" "$ref" release-envoy-listener.yaml "sha256:${expected%% *}")
-  [ -n "$existing" ]
-  printf '%s\n' "$existing"
-  exit 0
-fi
 for i in "${!sources[@]}"; do
   skopeo copy --all --preserve-digests "oci-archive:${archives[i]}" "docker://${sources[i]}" >&2
 done
-docker buildx imagetools create --tag "$ref" --annotation "$annotation" "${sources[@]}" >&2
-digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
-[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+manifest=$(docker buildx imagetools create --dry-run --annotation "$annotation" "${sources[@]}")
+sum=$(printf '%s' "$manifest" | sha256sum)
+digest="sha256:${sum%% *}"
+docker buildx imagetools create --tag "$image@$digest" --annotation "$annotation" "${sources[@]}" >&2
+stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image@$digest")
+if [ "$stored" != "$digest" ]; then
+  printf '%s holds digest %s; expected %s.\n' "$image@$digest" "$stored" "$digest" >&2
+  exit 1
+fi
 printf 'digest=%s\nsigned=false\n' "$digest"

@@ -31,10 +31,14 @@ if run other > "$work/output"; then exit 1; fi
 [ ! -s "$work/output" ]
 if run unsigned > "$work/output"; then exit 1; fi
 [ ! -s "$work/output" ]
-result=$(run unsigned sha256:4444444444444444444444444444444444444444444444444444444444444444)
+actual=sha256:4444444444444444444444444444444444444444444444444444444444444444
+wrong=sha256:5555555555555555555555555555555555555555555555555555555555555555
+if run unsigned "$actual"; then exit 1; fi
+result=$(run unsigned "$actual" --allow-unsigned)
 grep -qx 'signed=false' <<< "$result"
 grep -qx 'digest=sha256:4444444444444444444444444444444444444444444444444444444444444444' <<< "$result"
-if run unsigned sha256:5555555555555555555555555555555555555555555555555555555555555555; then exit 1; fi
+if run signed "$wrong" 2>"$work/error"; then exit 1; fi
+grep -Fx "ghcr.io/example/worker:1.2.3 holds digest $actual; expected $wrong." "$work/error"
 result=$(run signed)
 grep -qx 'signed=true' <<< "$result"
 grep -qx 'digest=sha256:4444444444444444444444444444444444444444444444444444444444444444' <<< "$result"
@@ -57,17 +61,23 @@ cat > "$work/docker" <<'SH'
 #!/usr/bin/env bash
 case "$1 $2 $3" in
   'buildx imagetools inspect')
-    [[ ${!#} == "$REF" ]] || exit 2
-    if [ "$STATE" = missing ] && [ ! -s "$CALLS" ]; then
-      printf 'ERROR: %s: not found\n' "$REF" >&2
-      exit 1
-    fi
+    case ${!#} in
+      "$REF")
+        if [ "$STATE" = missing ]; then
+          printf 'ERROR: %s: not found\n' "$REF" >&2
+          exit 1
+        fi ;;
+      "$IMAGE@$DIGEST") [ -s "$CALLS" ] || exit 2 ;;
+      *) exit 2 ;;
+    esac
     printf '%s\n' "$DIGEST" ;;
   'buildx imagetools create')
     [[ "$*" == *"$IMAGE@$A $IMAGE@$B" ]] || exit 2
     case $4 in
       --dry-run) printf '%s\n' "$MANIFEST" ;;
-      --tag) printf 'index\n' >> "$CALLS" ;;
+      --tag)
+        [[ $5 == "$IMAGE@$DIGEST" ]] || exit 3
+        printf 'index\n' >> "$CALLS" ;;
       *) exit 2 ;;
     esac ;;
   *) exit 2 ;;
@@ -97,10 +107,8 @@ grep -qx 'signed=false' <<< "$result"
 [ "$(<"$work/index-writes.legs")" = $'leg\nleg' ]
 : > "$work/index-writes"
 : > "$work/index-writes.legs"
-result=$(publish_index unsigned "$expected")
-grep -qx 'signed=false' <<< "$result"
-if publish_index unsigned "sha256:$(printf '%064d' 3)"; then exit 1; fi
+if publish_index unsigned "$expected"; then exit 1; fi
 [ ! -s "$work/index-writes" ] && [ ! -s "$work/index-writes.legs" ]
 result=$(publish_index signed "$expected")
 grep -qx 'signed=true' <<< "$result"
-echo 'PASS: a two-platform commit index can resume after publication but before signing'
+echo 'PASS: adding a new index writes only its digest; an unsigned commit tag is refused'

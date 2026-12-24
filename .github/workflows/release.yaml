@@ -6,7 +6,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: release
+  group: release-production
   cancel-in-progress: false
 
 env:
@@ -859,6 +859,9 @@ jobs:
   envoy_publish:
     needs: [envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
     uses: ./.github/workflows/release-envoy-listener.yaml
+    secrets:
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       contents: write
       packages: write
@@ -908,6 +911,10 @@ jobs:
       WORKER_IMAGE: ${{ needs.worker_image.outputs.image }}
       WORKER_DIGEST: ${{ needs.worker_image.outputs.digest }}
     steps:
+      - name: Check the production event
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -1076,7 +1083,7 @@ jobs:
           while (( (remaining = deadline - SECONDS) > 0 )); do
             status=0
             held=$(timeout -k 3s "$remaining" "$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" \
-              "$WORKER_IMAGE:sha-${GITHUB_SHA::12}" worker-image.yaml) || status=$?
+              "$WORKER_IMAGE:sha-${GITHUB_SHA::12}" worker-image.yaml "$WORKER_DIGEST") || status=$?
             case $status in
               0) ;;
               124|137) break ;;
@@ -1091,13 +1098,10 @@ jobs:
             echo 'Timed out waiting for the attested image from worker_publish / publish.' >&2
             exit 1
           fi
-          grep -qxF "digest=$WORKER_DIGEST" <<< "$held"
-          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$WORKER_IMAGE:$LEGION" worker-image.yaml)
+          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$WORKER_IMAGE:$LEGION" worker-image.yaml "$WORKER_DIGEST")
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "legion-v$LEGION"
           if [ -z "$held" ]; then
             docker buildx imagetools create --prefer-index=false --tag "$WORKER_IMAGE:$LEGION" "$WORKER_IMAGE@$WORKER_DIGEST"
-          else
-            grep -qxF "digest=$WORKER_DIGEST" <<< "$held"
           fi
       - id: legion_attest
         if: ${{ !cancelled() && steps.worker.outcome == 'success' }}

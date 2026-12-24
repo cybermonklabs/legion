@@ -8,6 +8,11 @@ on:
       notes:
         required: true
         type: boolean
+    secrets:
+      PRIVATE_NAME_TERMS:
+        required: true
+      DEPLOY_KEY:
+        required: true
 
 permissions: {}
 
@@ -82,22 +87,36 @@ jobs:
         with:
           subject-name: ${{ steps.image.outputs.name }}-intake-receiver
           subject-digest: ${{ steps.intake.outputs.digest }}
+      - name: Tag the attested commit indexes
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          LISTENER_DIGEST: ${{ steps.listener.outputs.digest }}
+          LISTENER_SIGNED: ${{ steps.listener.outputs.signed }}
+          MERGE_WINDOW_DIGEST: ${{ steps.merge_window.outputs.digest }}
+          MERGE_WINDOW_SIGNED: ${{ steps.merge_window.outputs.signed }}
+          INTAKE_DIGEST: ${{ steps.intake.outputs.digest }}
+          INTAKE_SIGNED: ${{ steps.intake.outputs.signed }}
+        run: |
+          tag_commit() {
+            if [ "$3" != true ]; then
+              docker buildx imagetools create --tag "$1:$GITHUB_SHA" "$1@$2"
+            fi
+          }
+          tag_commit "$IMAGE" "$LISTENER_DIGEST" "$LISTENER_SIGNED"
+          tag_commit "$IMAGE-merge-window" "$MERGE_WINDOW_DIGEST" "$MERGE_WINDOW_SIGNED"
+          tag_commit "$IMAGE-intake-receiver" "$INTAKE_DIGEST" "$INTAKE_SIGNED"
       - name: Tag the verified Listener image
+        if: inputs.version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ steps.image.outputs.name }}
           DIGEST: ${{ steps.listener.outputs.digest }}
         run: |
-          if [ -n "$VERSION" ]; then
-            held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$IMAGE:$VERSION" release-envoy-listener.yaml)
-            "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "legion-envoy-v$VERSION"
-            if [ -z "$held" ]; then
-              docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
-            else
-              grep -qxF "digest=$DIGEST" <<< "$held"
-            fi
+          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$IMAGE:$VERSION" release-envoy-listener.yaml "$DIGEST")
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "legion-envoy-v$VERSION"
+          if [ -z "$held" ]; then
+            docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
           fi
-          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
       - uses: ./.github/actions/private-names-release-notes
         if: inputs.notes
         with:
@@ -132,6 +151,12 @@ jobs:
           mkdir -p notes
           touch notes/release-notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-envoy-v$VERSION" "$GITHUB_WORKSPACE/notes/release-notes.md" assets/*
+      - name: Advance the latest Listener image
+        if: inputs.version != ''
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.listener.outputs.digest }}
+        run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
       - name: Advance the previous-release test pin
         if: inputs.version != ''
         env:

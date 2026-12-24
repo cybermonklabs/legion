@@ -33,8 +33,7 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
-# fixture <name>: a tree with the script and its two modules linked in and the five green workflows
-# written. Echoes its root.
+# fixture <name>: a tree with the checker, its modules, and the green workflows.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -118,7 +117,7 @@ on:
     branches: [main]
 permissions: {}
 concurrency:
-  group: release
+  group: release-production
   cancel-in-progress: false
 jobs:
   pi_envoy_build:
@@ -279,6 +278,9 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
   listener:
     uses: ./.github/workflows/release-envoy-listener.yaml
+    secrets:
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       contents: write
       packages: write
@@ -296,6 +298,11 @@ YAML
 name: Release Envoy Listener
 on:
   workflow_call:
+    secrets:
+      PRIVATE_NAME_TERMS:
+        required: true
+      DEPLOY_KEY:
+        required: true
 permissions: {}
 jobs:
   ref:
@@ -525,13 +532,13 @@ YAML
 name: Image Candidate
 on:
   workflow_run:
-    workflows: [Release Envoy Listener]
+    workflows: [Build a Listener test image]
     types: [completed]
 permissions: {}
 jobs:
   listener:
     if: >-
-      github.event.workflow_run.path == '.github/workflows/release-envoy-listener.yaml' &&
+      github.event.workflow_run.path == '.github/workflows/image-candidate-build.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch != github.event.repository.default_branch &&
@@ -560,6 +567,24 @@ jobs:
           skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/oci/envoy.oci.tar" "docker://ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
           docker buildx imagetools create --tag "ghcr.io/cybermonklabs/legion/envoy:candidate-$HEAD_SHA" "ghcr.io/cybermonklabs/legion/envoy@$DIGEST"
 YAML
+  cat > "$dir/image-candidate-build.yaml" <<'YAML'
+name: Build a Listener test image
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          outputs: type=oci,dest=listener.oci.tar
+      - run: .github/scripts/release-push.sh no-credential
+YAML
 }
 
 add_publish_step() {
@@ -579,7 +604,7 @@ run_check "$root"
 if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 9 credentialed job(s) and 4 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 9 credentialed job(s) and 5 build job(s) across 8 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the Dispatch grant backfill keeps its credential out of the job that runs Go"
 root=$(fixture backfill-upload-go)
@@ -998,14 +1023,14 @@ root=$(fixture cancel-true)
 mutate "$root/$RELEASE" $'  cancel-in-progress: false\n' $'  cancel-in-progress: true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "refuses cancellation of production" "$(contains "$out" 'production concurrency must use release with cancel-in-progress: false and the default queue')"
+check "refuses cancellation of production" "$(contains "$out" 'production concurrency must use release-production with cancel-in-progress: false and the default queue')"
 
 echo "case: stop a newer arrival from replacing a waiting release"
 root=$(fixture queue-max)
 mutate "$root/$RELEASE" $'  cancel-in-progress: false\n' $'  cancel-in-progress: false\n  queue: max\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "keeps the newest waiter in the default production queue" "$(contains "$out" 'production concurrency must use release with cancel-in-progress: false and the default queue')"
+check "keeps the newest waiter in the default production queue" "$(contains "$out" 'production concurrency must use release-production with cancel-in-progress: false and the default queue')"
 
 echo "case: start the infrastructure publisher on its own"
 root=$(fixture infra-push)
@@ -1021,13 +1046,20 @@ run_check "$root"
 check "rejects a manually dispatched signer" "$(is "$status" 1)"
 check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call')"
 
-echo "case: the production workflow passes secrets to a signing call"
+listener_secrets=$'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+echo "case: the production workflow inherits too many secrets in the Listener call"
 root=$(fixture signer-secret)
-mutate "$root/$RELEASE" $'    uses: ./.github/workflows/release-envoy-listener.yaml\n' \
-  $'    uses: ./.github/workflows/release-envoy-listener.yaml\n    secrets: inherit\n'
+mutate "$root/$RELEASE" "$listener_secrets" $'    secrets: inherit\n'
 run_check "$root"
 check "rejects inherited publishing secrets" "$(is "$status" 1)"
-check "names the signer scope" "$(contains "$out" "job 'listener' must call the signer from its production workflow with publishing scopes only")"
+check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
+
+echo "case: the production workflow does not pass the Listener release secrets"
+root=$(fixture signer-missing-secrets)
+mutate "$root/$RELEASE" "$listener_secrets" ''
+run_check "$root"
+check "rejects a caller that does not pass the release secrets" "$(is "$status" 1)"
+check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
 
 echo "case: another workflow calls the production signer"
 root=$(fixture signer-other-caller)
@@ -1046,11 +1078,6 @@ run_check "$root"
 check "rejects a signer call outside release.yaml" "$(is "$status" 1)"
 check "names the non-production caller" "$(contains "$out" "development\\.yaml:[0-9][0-9]*: job 'sign' must call the signer")"
 
-candidate_branch=$'      github.event.workflow_run.head_branch != github.event.repository.default_branch &&\n'
-candidate_events=$'      github.event.workflow_run.event == \'workflow_dispatch\'\n'
-candidate_event_message="job 'listener' runs on workflow_run, so its if: must hold 'github.event.workflow_run.event == 'workflow_dispatch'' as a conjunct of its top level: only a dispatch's run builds the branch head its tag names (a pull request's run builds the merge ref), and no other event's run is a candidate"
-candidate_one_expression_message="job 'listener' runs on workflow_run, but its if: has template text that is not exactly one complete \${{ }} expression with no text outside it"
-
 echo "case: the promoter, which holds packages: write, runs bun"
 # The control that this check reads the promoter at all: a dependency command in its job is caught
 # here or nowhere.
@@ -1061,136 +1088,12 @@ check "exits 1" "$(is "$status" 1)"
 check "names the step at its line" \
   "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^      - name: Install$'): job 'listener' holds a credential, but step 'Install' runs 'bun'; dependency code runs only in a job that holds none")"
 
-echo "case: the promoter checks out the run's head"
-root=$(fixture candidate-checkout)
-mutate "$root/$CANDIDATE" $'    steps:\n' $'    steps:\n      - uses: actions/checkout@'"$SHA"$'\n        with:\n          ref: ${{ github.event.workflow_run.head_sha }}\n          persist-credentials: false\n'
+echo "case: a branch candidate build holds a registry write token"
+root=$(fixture candidate-build-token)
+mutate "$root/.github/workflows/image-candidate-build.yaml" $'  contents: read\n' $'  contents: read\n  packages: write\n'
 run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the checkout at its line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^      - uses: actions/checkout@'): job 'listener' step 'actions/checkout@$SHA' checks out a tree, but a job of a workflow_run workflow checks out nothing: the run it pushes from is data, and no code of it runs where the job's credentials are")"
-
-echo "case: the promoter's if: admits the default branch"
-root=$(fixture candidate-default-branch)
-mutate "$root/$CANDIDATE" "$candidate_branch" ''
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the term it lacks at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): job 'listener' runs on workflow_run, so its if: must hold 'github.event.workflow_run.head_branch != github.event.repository.default_branch' as a conjunct of its top level: a run of the default branch publishes through its own release, never as a candidate")"
-
-echo "case: the promoter's if: admits a pull request's run, which builds the merge ref and not the head its tag names"
-root=$(fixture candidate-pull-request)
-mutate "$root/$CANDIDATE" "$candidate_events" $'      (github.event.workflow_run.event == \'pull_request\' || github.event.workflow_run.event == \'workflow_dispatch\')\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the event term it lacks at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_event_message")"
-
-echo "case: the promoter's if: admits a merge group's run"
-root=$(fixture candidate-merge-group)
-mutate "$root/$CANDIDATE" "$candidate_events" $'      (github.event.workflow_run.event == \'workflow_dispatch\' || github.event.workflow_run.event == \'merge_group\')\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the event term it lacks" "$(contains "$out" "$candidate_event_message")"
-
-echo "case: the promoter's if: joins a term with || at its top level"
-root=$(fixture candidate-top-level-or)
-mutate "$root/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'}"$' ||\n      github.event_name == \'workflow_run\'\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the ||" \
-  "$(contains "$out" "job 'listener' runs on workflow_run, but its if: joins terms with || at its top level, so either side admits a run alone")"
-
-echo "case: the promoter's if: with its terms in another order, in an expression"
-root=$(fixture candidate-reordered)
-mutate "$root/$CANDIDATE" "$candidate_branch" ''
-mutate "$root/$CANDIDATE" "$candidate_events" $'      github.event.workflow_run.event == \'workflow_dispatch\' &&\n'"${candidate_branch%' &&'$'\n'}"$' }}\n'
-mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: the promoter's if: combines separate template expressions instead of one condition"
-root=$(fixture candidate-split-expressions)
-mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{ true }} && ${{\n'
-mutate "$root/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'}"$' }}\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the one-expression requirement at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_one_expression_message")"
-check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
-
-# An if: holding a ${{ is one expression only where one ${{ }} spans it from its first raw
-# character to its last: GitHub formats the expression into anything outside it, and the string
-# it makes is true whatever the expression says. The check reads the raw scalar as YAML gives it.
-echo "case: the promoter's if: as one expression in a block scalar that keeps its trailing newline"
-root=$(fixture candidate-block-newline)
-mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: |\n      ${{\n'
-mutate "$root/$CANDIDATE" "$candidate_events" "$candidate_events"$'      }}\n'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the one-expression requirement at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: |$'): $candidate_one_expression_message")"
-check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
-
-echo "case: the same block scalar stripping its trailing newline"
-root=$(fixture candidate-block-stripped)
-mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: |-\n      ${{\n'
-mutate "$root/$CANDIDATE" "$candidate_events" "$candidate_events"$'      }}\n'
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-
-# quoted_candidate_if <root> <open> <close>: the promoter's if: as one double-quoted YAML scalar,
-# <open> before its terms and <close> after them, its lines folded into spaces.
-quoted_candidate_if() {
-  mutate "$1/$CANDIDATE" $'    if: >-\n' "    if: \"$2"$'\n'
-  mutate "$1/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'} $3\""$'\n'
-}
-
-echo "case: the promoter's if: as one double-quoted expression"
-root=$(fixture candidate-double-quoted)
-quoted_candidate_if "$root" "\${{" '}}'
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-
-echo "case: the promoter's if: as one double-quoted expression with a space before its \${{"
-root=$(fixture candidate-space-before)
-quoted_candidate_if "$root" " \${{" '}}'
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the one-expression requirement at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: "'): $candidate_one_expression_message")"
-
-echo "case: the promoter's if: as one double-quoted expression with a space after its }}"
-root=$(fixture candidate-space-after)
-quoted_candidate_if "$root" "\${{" '}} '
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the one-expression requirement at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: "'): $candidate_one_expression_message")"
-
-# GitHub finds a template in an if: before it reads any quote, so a quoted ${{ opens one in a
-# condition written whole: the whole becomes a string, true whatever it says, or no expression.
-echo "case: the promoter's if:, written whole, compares a quoted \${{"
-root=$(fixture candidate-quoted-open)
-mutate "$root/$CANDIDATE" "$candidate_events" $'      \'${{\' != \'\' &&\n'"$candidate_events"
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the one-expression requirement at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_one_expression_message")"
-check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
-
-echo "case: the promoter's if:, written whole, compares a quoted }}"
-root=$(fixture candidate-quoted-close)
-mutate "$root/$CANDIDATE" "$candidate_events" $'      \'}}\' != \'\' &&\n'"$candidate_events"
-run_check "$root"
-check "exits 0: with no \${{ in it, GitHub reads the whole as one expression and the }} as quoted text" \
-  "$(is "$status" 0)"
-
-echo "case: the promoter's if: as one expression compares a quoted \${{"
-root=$(fixture candidate-expression-quoted-open)
-mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
-mutate "$root/$CANDIDATE" "$candidate_events" $'      \'${{\' != \'\' &&\n'"${candidate_events%$'\n'}"$' }}\n'
-run_check "$root"
-check "exits 0: inside the one expression, the quoted \${{ is literal text" "$(is "$status" 0)"
+check "rejects write scope in the branch build" "$(is "$status" 1)"
+check "names the builder and dependency code" "$(contains "$out" "job 'build' holds a credential")"
 
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'

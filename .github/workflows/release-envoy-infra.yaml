@@ -64,10 +64,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" \
-            "$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA" release-envoy-infra.yaml "$NATS_DIGEST")
-          if [ -n "$held" ]; then
-            grep -qxF "digest=$NATS_DIGEST" <<< "$held"
-            printf 'held=true\n%s\n' "$held" >> "$GITHUB_OUTPUT"
+            "$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA" release-envoy-infra.yaml "$NATS_DIGEST" --allow-unsigned)
+          if grep -qx 'signed=true' <<< "$held" ||
+            gh attestation verify "oci://$NATS_IMAGE@$NATS_DIGEST" --repo "$GITHUB_REPOSITORY" \
+              --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
+              --source-ref refs/heads/main --deny-self-hosted-runners; then
+            printf 'held=true\nsigned=true\n' >> "$GITHUB_OUTPUT"
+          elif [ -n "$held" ]; then
+            echo 'held=true' >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
@@ -79,7 +83,10 @@ jobs:
           ref="$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA"
           skopeo copy --all --preserve-digests oci-archive:nats-hub.oci.tar "docker://$ref"
           stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
-          test "$stored" = "$NATS_DIGEST"
+          if [ "$stored" != "$NATS_DIGEST" ]; then
+            printf '%s holds digest %s; expected %s.\n' "$ref" "$stored" "$NATS_DIGEST" >&2
+            exit 1
+          fi
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: inputs.nats_digest != '' && steps.nats.outputs.signed != 'true'
         with:

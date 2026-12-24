@@ -20,12 +20,16 @@ if [ -n "$refs" ]; then
   fi
 fi
 
-if $reserve; then
-  [ "$#" -eq 1 ]
-  [[ $tag =~ ^legion(-envoy)?-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+reserve_tag() {
   if [ -z "$refs" ]; then
     gh api "repos/$repo/git/refs" --method POST -f "ref=refs/tags/$tag" -f "sha=$sha" >/dev/null
   fi
+}
+
+if $reserve; then
+  [ "$#" -eq 1 ]
+  [[ $tag =~ ^legion(-envoy)?-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  reserve_tag
   exit 0
 fi
 
@@ -119,4 +123,5 @@ if $provider; then
   set -- "$@" "$work/SHA256SUMS"
 fi
 scan "$@"
-gh release create "$tag" --repo "$repo" --target "$sha" --title "$tag" --notes-file "$notes" "$@"
+reserve_tag
+gh release create "$tag" --repo "$repo" --verify-tag --target "$sha" --title "$tag" --notes-file "$notes" "$@"

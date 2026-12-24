@@ -25,8 +25,14 @@ cat > "$work/bin/gh" <<'SH'
 printf '%s\n' "$*" >> "$CALLS"
 case "$1 $2" in
   'api repos/example/project/git/refs')
-    [ "$STATE" = reserve-missing ]
-    [ "$*" = "api repos/example/project/git/refs --method POST -f ref=refs/tags/legion-v1.2.3 -f sha=$GITHUB_SHA" ] ;;
+    case $STATE in
+      reserve-missing) tag=legion-v1.2.3 ;;
+      missing) tag=widget-v1.2.3 ;;
+      provider-missing) tag=$PROVIDER ;;
+      tag-race) echo 'gh: Reference already exists (HTTP 422)' >&2; exit 1 ;;
+      *) exit 2 ;;
+    esac
+    [ "$*" = "api repos/example/project/git/refs --method POST -f ref=refs/tags/$tag -f sha=$GITHUB_SHA" ] ;;
   'api repos/example/project/releases/tags/widget-v1.2.3')
     if [ "${3:-}" = --jq ] && [[ "$STATE" =~ ^(published|incomplete)$ ]]; then
       echo false
@@ -35,7 +41,7 @@ case "$1 $2" in
     case "$STATE" in
       published) printf '{"draft":false,"assets":[{"name":"example.tgz"}]}\n' ;;
       incomplete) printf '{"draft":false,"assets":[]}\n' ;;
-      missing) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+      missing|tag-race) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
       offline) echo 'gh: Service Unavailable (HTTP 503)' >&2; exit 1 ;;
     esac ;;
   "api repos/example/project/releases/tags/$PROVIDER")
@@ -120,11 +126,19 @@ for state in missing published offline; do
   esac
   if [ "$state" = missing ]; then
     grep -Fx "publish --ignore-scripts --access public --provenance $work/example.tgz" "$work/calls"
-    grep -Fx "release create widget-v1.2.3 --repo example/project --target $sha --title widget-v1.2.3 --notes-file $work/notes $work/example.tgz" "$work/calls"
+    mapfile -t writes < <(grep -E '^(api repos/example/project/git/refs |release create )' "$work/calls")
+    [ "${#writes[@]}" -eq 2 ]
+    [ "${writes[0]}" = "api repos/example/project/git/refs --method POST -f ref=refs/tags/widget-v1.2.3 -f sha=$sha" ]
+    [ "${writes[1]}" = "release create widget-v1.2.3 --repo example/project --verify-tag --target $sha --title widget-v1.2.3 --notes-file $work/notes $work/example.tgz" ]
   else
     ! grep -qE '^(release create|publish) ' "$work/calls" || exit 1
   fi
 done
+state=tag-race
+: > "$work/calls"
+if run release-create.sh widget-v1.2.3 "$work/notes" "$work/example.tgz"; then exit 1; fi
+grep -F "api repos/example/project/git/refs --method POST -f ref=refs/tags/widget-v1.2.3 -f sha=$sha" "$work/calls"
+! grep -q '^release create ' "$work/calls" || exit 1
 state=different
 : > "$work/calls"
 ! run release-publish-npm.sh example 1.2.3 "$work/example.tgz" || exit 1
@@ -159,7 +173,7 @@ mapfile -t uploads < <(grep '^release upload ' "$work/calls")
 state='provider-missing'
 : > "$work/calls"
 run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
-grep -qF "release create $provider --repo example/project --target $sha" "$work/calls"
+grep -qF "release create $provider --repo example/project --verify-tag --target $sha" "$work/calls"
 (cd "$work" && sha256sum -- old.tar.gz new.tar.gz) | cmp - "$work/copied-sums"
 for state in reserve-missing reserve-same reserve-other; do
   : > "$work/calls"

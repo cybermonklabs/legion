@@ -4833,7 +4833,7 @@ its cores and working set from `cgroup.json`. It also holds:
 
 `up --dispatch-commit` resolves `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
 If that production tag is missing, it tries `envoy:test-<full sha>`.
-To publish a branch image for a test, run `gh workflow run image-candidate.yaml --ref <branch>`.
+To publish a branch image for a test, run `gh workflow run image-candidate-build.yaml --ref <branch>` on a branch other than `main`, then wait for its `Image Candidate` publisher.
 If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
 
 ### Clean up after a killed run

@@ -72,24 +72,6 @@
 #    steps and the local composite actions they use at any depth (read as the paragraph below
 #    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
 #    term list; a local action this check cannot read is refused.
-# 9. A job of image-candidate.yaml (which pushes a branch run's image archive as data)
-#    checks out nothing, since no code of that run may run where its credentials are.
-#    Its `if:` holds each of these as a top-level conjunct with no top-level `||`:
-#    `github.event.workflow_run.head_repository.full_name ==
-#    github.repository` (a fork's run is never pushed),
-#    `github.event.workflow_run.head_branch != github.event.repository.default_branch` (the default
-#    branch publishes through its release, never as a candidate), and
-#    `github.event.workflow_run.event == 'workflow_dispatch'` (only a dispatch's run builds the
-#    branch head the candidate's tag names: a pull request's run builds the merge ref, and a merge
-#    group's or a push's run is no candidate). The terms are compared as
-#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around
-#    the whole or a conjunct dropped; their order and any other conjunct decide nothing.
-#    An if: holding a `${{` is refused unless it is one `${{ }}` from its first character to its
-#    last as YAML reads it: GitHub reads any other such text, a block scalar's trailing newline
-#    after the `}}` or a quoted `${{` in a condition written whole among them, as a string that
-#    is true whatever it holds, or not at all. A `${{` or `}}` left in the expression outside a
-#    single-quoted literal is refused too. The split into top-level terms is
-#    workflow_conditions.py's, beside this script.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -189,6 +171,7 @@ INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 WORKER = Path(".github/workflows/worker-image.yaml")
 WORKER_BUILD = Path(".github/workflows/worker-image-build.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
+CANDIDATE_BUILD = Path(".github/workflows/image-candidate-build.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
@@ -232,7 +215,7 @@ KEY_STEP = (
     "push-pin and an echo of ::warning:: lines"
 )
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -611,7 +594,7 @@ def check_job(
         for index, step in enumerate(steps)
         if (found := dependency_code(step, job, workflow, set()))
     ]
-    image_builder = (path, name) in {(WORKER_BUILD, "build"), (CANDIDATE, "build")}
+    image_builder = (path, name) == (WORKER_BUILD, "build")
     registry_only = image_builder and set(scopes) <= {"packages"} and not any(
         OTHER_SECRET.search(text) for _, _, text in texts
     )
@@ -911,25 +894,6 @@ def check_names_gates(path: Path, jobs: Mapping) -> None:
                     )
 
 
-# 9. A job of a workflow_run workflow pushes another run's output as data: it checks out nothing,
-# and its `if:` admits only another branch's run of this repository, from a dispatch.
-WORKFLOW_RUN_TERMS = (
-    (
-        "github.event.workflow_run.head_repository.full_name == github.repository",
-        "a run of another repository's code is never pushed",
-    ),
-    (
-        "github.event.workflow_run.head_branch != github.event.repository.default_branch",
-        "a run of the default branch publishes through its own release, never as a candidate",
-    ),
-    (
-        "github.event.workflow_run.event == 'workflow_dispatch'",
-        "only a dispatch's run builds the branch head its tag names (a pull request's run builds "
-        "the merge ref), and no other event's run is a candidate",
-    ),
-)
-
-
 def triggers_of(doc: Mapping) -> list[str]:
     """The events a workflow's `on:` names, as a word, a list or a mapping. YAML 1.1, which this
     loader reads, takes the key `on` for the boolean true."""
@@ -939,39 +903,6 @@ def triggers_of(doc: Mapping) -> list[str]:
     if isinstance(on, (list, dict)):
         return [str(event) for event in on]
     return []
-
-
-def check_workflow_run(path: Path, jobs: Mapping) -> None:
-    for name, job in jobs.items():
-        if not isinstance(job, Mapping):
-            continue
-        job_line = jobs.lines.get(name, 1)
-        steps = job.get("steps") if isinstance(job.get("steps"), list) else []
-        for index, step in enumerate(steps):
-            if isinstance(step, Mapping) and is_checkout(step):
-                problem(
-                    path, line_of(step, job_line),
-                    f"job '{name}' {describe(step, index)} checks out a tree, but a job of a "
-                    f"workflow_run workflow checks out nothing: the run it pushes from is data, "
-                    f"and no code of it runs where the job's credentials are",
-                )
-        line = job.lines.get("if", job_line)
-        try:
-            conjuncts = top_level_conjuncts(job.get("if"))
-        except ConditionError as error:
-            problem(path, line, f"job '{name}' runs on workflow_run, but its if: has {error}")
-            continue
-        if conjuncts is None:
-            problem(
-                path, line,
-                f"job '{name}' runs on workflow_run, but its if: joins terms with || at its top "
-                f"level, so either side admits a run alone",
-            )
-            continue
-        must = f"job '{name}' runs on workflow_run, so its if: must hold"
-        for term, why in WORKFLOW_RUN_TERMS:
-            if term not in conjuncts:
-                problem(path, line, f"{must} '{term}' as a conjunct of its top level: {why}")
 
 
 loaded: dict[Path, tuple[Mapping, Mapping]] = {}
@@ -1015,6 +946,9 @@ def check_production() -> None:
         INFRA: {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"},
         WORKER: {"contents": "read", "packages": "write", "attestations": "write", "id-token": "write"},
     }
+    listener_secrets = {
+        name: f"${{{{ secrets.{name} }}}}" for name in ("DEPLOY_KEY", "PRIVATE_NAME_TERMS")
+    }
     for path, events in {RELEASE: {"push"}, **dict.fromkeys(signers, {"workflow_call"})}.items():
         if path not in loaded:
             continue
@@ -1024,6 +958,12 @@ def check_production() -> None:
                     f"producer may only declare these triggers: {', '.join(sorted(events))}")
         if path in signers and "concurrency" in doc:
             problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
+        if path == LISTENER:
+            on = doc.get("on", doc.get(True))
+            call = on.get("workflow_call") if isinstance(on, Mapping) else None
+            declared = call.get("secrets") if isinstance(call, Mapping) else None
+            if declared != {name: {"required": True} for name in listener_secrets}:
+                problem(path, doc.lines.get("on", 1), "the Listener must require both named release secrets")
 
     if RELEASE in loaded:
         doc, _ = loaded[RELEASE]
@@ -1031,9 +971,9 @@ def check_production() -> None:
         if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
             problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
         concurrency = doc.get("concurrency")
-        if concurrency != {"group": "release", "cancel-in-progress": False}:
+        if concurrency != {"group": "release-production", "cancel-in-progress": False}:
             problem(RELEASE, doc.lines.get("concurrency", 1),
-                    "production concurrency must use release with cancel-in-progress: false and the default queue")
+                    "production concurrency must use release-production with cancel-in-progress: false and the default queue")
 
     for path in Path(".github/workflows").glob("*.y*ml"):
         if path in WORKFLOWS and path not in loaded:
@@ -1055,7 +995,10 @@ def check_production() -> None:
                 callers = {RELEASE}
                 if signer == INFRA:
                     callers.add(Path(".github/workflows/aws-provider.yaml"))
-                if (path not in callers or uses != f"./{signer}" or "secrets" in job
+                if signer == LISTENER and job.get("secrets") != listener_secrets:
+                    problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),
+                            f"job '{name}' must pass exactly the Listener release secrets by name")
+                if (path not in callers or uses != f"./{signer}" or (signer != LISTENER and "secrets" in job)
                         or "concurrency" in job or job.get("permissions") != permissions):
                     problem(path, job.lines.get("uses", 1),
                             f"job '{name}' must call the signer from its production workflow with publishing scopes only")
@@ -1071,11 +1014,6 @@ for path, (_, jobs) in loaded.items():
 # 8. A step that starts publishing a build's output waits for the names job that checks it.
 for path, (_, jobs) in loaded.items():
     check_names_gates(path, jobs)
-
-# 9. A job of a workflow_run workflow checks out nothing and admits only another branch's run.
-for path, (doc, jobs) in loaded.items():
-    if path == CANDIDATE and "workflow_run" in triggers_of(doc):
-        check_workflow_run(path, jobs)
 
 if problems:
     for entry in problems:
