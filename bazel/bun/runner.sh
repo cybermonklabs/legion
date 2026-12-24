@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+controller_phase() {
+  if [ "${LEGION_CASE_CAP_TARGET:-}" = "//packages/pi-legion:bun_test_controller_p0" ]; then
+    printf 'P0_WRAPPER %s %s\n' "$EPOCHREALTIME" "$1" >&2
+  fi
+}
+controller_phase wrapper-enter
+
 bun="$TEST_SRCDIR/$1"
 install=$2
 directory=$3
@@ -99,6 +106,7 @@ checkout_root() {
   dirname "$pins"
 }
 
+controller_phase copy-enter
 if [ "$checkout" = true ]; then
   [ "$install" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   [ "${#overlays[@]}" = 0 ] || { echo "runner.sh: --checkout runs in the checkout, which --overlay would write into" >&2; exit 2; }
@@ -157,6 +165,7 @@ else
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
 fi
+controller_phase copy-exit
 
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
@@ -175,6 +184,7 @@ if [ -n "$git_index" ]; then
       git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
     fi
 fi
+controller_phase git-index-exit
 
 if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
@@ -203,6 +213,7 @@ if [ "$install" != - ]; then
     done < "$TEST_SRCDIR/$install"
   fi
 fi
+controller_phase install-exit
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
@@ -227,6 +238,7 @@ export PATH
 if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
+controller_phase before-exit
 
 capped_command() {
   local script literal_bun blackhole
@@ -277,6 +289,7 @@ if [ "$junit" = true ]; then
   export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
 fi
 
+controller_phase bun-enter
 trap '' TERM INT HUP
 status=0
 if [ "$junit" = true ]; then
@@ -285,6 +298,7 @@ else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
 trap - TERM INT HUP
+controller_phase bun-exit
 if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then
     # Bun applies its command, preload and file defaults while the case runs. The
