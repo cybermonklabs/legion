@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -296,8 +298,14 @@ func enterTestingAgain(t *testing.T, h *harness, engine *workflow.Engine, implem
 
 func testingEntered(t *testing.T) (*harness, *workflow.Engine, liveClaim, liveClaim) {
 	t.Helper()
-	const key = "LEGION-208"
 	h, engine, _ := newEntryHarness(t)
+	implementer, tester := enterTesting(t, h)
+	return h, engine, implementer, tester
+}
+
+func enterTesting(t *testing.T, h *harness) (liveClaim, liveClaim) {
+	t.Helper()
+	const key = "LEGION-208"
 	implementsWithPullRequest(t, h)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
@@ -305,7 +313,7 @@ func testingEntered(t *testing.T) (*harness, *workflow.Engine, liveClaim, liveCl
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	takeStart(t, h, tester.token, key, claim.RoleTester)
-	return h, engine, implementer, tester
+	return implementer, tester
 }
 
 func handoffWrites(h *harness, issue, word string) []writtenHandoff {
@@ -333,4 +341,212 @@ func recordsNamed(t *testing.T, h *harness, key string, role claim.Role) []strin
 		t.Fatalf("read the phases of %s: %v", key, err)
 	}
 	return named
+}
+
+func TestDirectAndLegacyHandoffsShareOneDaemonCompletion(t *testing.T) {
+	t.Parallel()
+	f := newBoundReportFixture(t)
+	receipt := f.dispatch.receipt
+	req := HandoffCompleteRequest{GrantID: f.tester.grant(t), Summary: receipt.Summary,
+		Verdict: receipt.Verdict, Commit: receipt.Commit, Report: receipt.Body}
+
+	completion(t, f.h.complete(req))
+	firstStart := f.assertApplied(t)
+
+	f.consume(t, report.Applied)
+	if replayStart := f.assertApplied(t); replayStart != firstStart {
+		t.Fatalf("receipt replay changed the reviewer start from %d to %d", firstStart, replayStart)
+	}
+}
+
+func TestAnAcceptedReportCannotAdvanceAStoppedTask(t *testing.T) {
+	t.Parallel()
+	t.Run("current task", func(t *testing.T) {
+		f := newBoundReportFixture(t)
+		f.consume(t, report.Applied)
+		f.assertApplied(t)
+	})
+	t.Run("stopped task", func(t *testing.T) {
+		f := newBoundReportFixture(t)
+		key := f.dispatch.launch.Issue
+		architect := newLiveClaim(t, f.h, key, claim.RoleArchitect)
+		stopped := stopTask(f.h, architect.grant(t), key, f.task)
+		if stopped.Code != http.StatusOK {
+			t.Fatalf("stop task %s = %d %s, want 200", f.task, stopped.Code, stopped.Body)
+		}
+		if launch, found, err := givenReportLaunchForTest(t.Context(), f.h, f.dispatch.launch.Run); err != nil || found {
+			t.Fatalf("read the stopped run's bound launch = %+v, %t, %v; want no live binding", launch, found, err)
+		}
+
+		f.consume(t, "")
+
+		assertIssuePhase(t, f.h, phase.Held)
+		var state record.TaskState
+		if err := f.h.store.Pool().QueryRow(t.Context(), `select state from plan_tasks
+			where issue = $1 and generation = 1 and task = $2`, key, f.task).Scan(&state); err != nil {
+			t.Fatalf("read the stopped task: %v", err)
+		}
+		if state != record.TaskStopped {
+			t.Fatalf("task %s after the accepted receipt was read = %s, want stopped", f.task, state)
+		}
+		if run := entryRunOf(t, f.h, key, claim.RoleTester); run.Kept.ID != f.dispatch.launch.Run || run.Mark != record.RunEnded {
+			t.Fatalf("tester run after the accepted receipt = %q (%s), want %q still ended", run.Kept.ID, run.Mark, f.dispatch.launch.Run)
+		}
+		if named := recordsNamed(t, f.h, key, claim.RoleTester); len(named) != 0 {
+			t.Fatalf("stopped tester's rows name handoffs %q, want none", named)
+		}
+		if starts := f.reviewerStarts(t); len(starts) != 0 {
+			t.Fatalf("stopped task queued reviewer starts %v, want none", starts)
+		}
+		f.assertNoExtraLegacyHandoff(t)
+	})
+}
+
+type boundReportFixture struct {
+	h         *harness
+	tester    liveClaim
+	task      string
+	dispatch  *boundReportDispatch
+	completer ReportCompleter
+}
+
+func newBoundReportFixture(t *testing.T) boundReportFixture {
+	t.Helper()
+	board := &boundReportDispatch{}
+	var complete ReportCompleter
+	h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, func(opts *Options) {
+		board.Client = opts.Dispatch
+		opts.Dispatch = board
+		complete = NewReportCompleter(*opts)
+	})
+	_, tester := enterTesting(t, h)
+	key := tester.issue
+	run := entryRunOf(t, h, key, claim.RoleTester)
+	if run.Mark != record.RunOpen || !run.Kept.Reportable || run.Kept.ID == "" || run.Claim != tester.token {
+		t.Fatalf("tester run = %+v, want an open, reportable run for %s", run, tester.token)
+	}
+	worker := h.stored(tester.token)
+	launch := record.ReportLaunch{Issue: key, Run: run.Kept.ID, Launch: worker.Generation, Claim: string(worker.Token),
+		Role: string(worker.Role), Session: worker.Session, BindingID: "00000000-0000-4000-8000-000000000001"}
+	ctx := t.Context()
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, prepared, err := record.PrepareReportLaunch(ctx, tx, launch); err != nil || !prepared {
+			return fmt.Errorf("prepare launch: prepared %t, error %v", prepared, err)
+		}
+		if acknowledged, err := record.AcknowledgeReportLaunch(ctx, tx, launch); err != nil || !acknowledged {
+			return fmt.Errorf("acknowledge launch: acknowledged %t, error %v", acknowledged, err)
+		}
+		if _, given, err := record.ChooseReportLaunch(ctx, tx, launch); err != nil || !given {
+			return fmt.Errorf("give launch: given %t, error %v", given, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	kept, given, err := givenReportLaunchForTest(ctx, h, run.Kept.ID)
+	if err != nil || !given {
+		t.Fatalf("read the given report launch of run %s = %+v, %t, %v", run.Kept.ID, kept, given, err)
+	}
+	board.launch = kept
+	board.receipt = report.Receipt{
+		ID: "00000000-0000-4000-8000-000000000002", Issue: key, Run: kept.Run, Launch: kept.Launch, Session: kept.Session,
+		HandoffID: "00000000-0000-4000-8000-000000000003", HandoffVersion: 1, Status: report.Accepted,
+		Facts: report.Facts{Summary: "tests pass", Verdict: "pass", Commit: headSHA, Body: tester.report("test", 1)},
+	}
+	f := boundReportFixture{h: h, tester: tester, task: run.Ref.Task().String(), dispatch: board, completer: complete}
+	if starts := f.reviewerStarts(t); len(starts) != 0 {
+		t.Fatalf("reviewer starts before the receipt is consumed = %v, want none", starts)
+	}
+	return f
+}
+
+func (f boundReportFixture) consume(t *testing.T, want string) {
+	t.Helper()
+	got, reason, err := f.completer(t.Context(), f.dispatch.launch, f.dispatch.receipt)
+	if got != want || reason != "" || err != nil {
+		t.Fatalf("consume receipt %s = %q, %q, %v; want status %q and no error", f.dispatch.receipt.ID, got, reason, err, want)
+	}
+}
+
+func (f boundReportFixture) assertApplied(t *testing.T) int64 {
+	t.Helper()
+	key, receipt := f.dispatch.launch.Issue, f.dispatch.receipt
+	assertIssuePhase(t, f.h, phase.Reviewing)
+	if named := recordsNamed(t, f.h, key, claim.RoleTester); !slices.Equal(named, []string{receipt.HandoffID}) {
+		t.Fatalf("tester rows name handoffs %q, want only the receipt's %s", named, receipt.HandoffID)
+	}
+	if run := entryRunOf(t, f.h, key, claim.RoleTester); run.Kept.ID != receipt.Run || run.Mark != record.RunEnded {
+		t.Fatalf("tester run = %q (%s), want %q ended", run.Kept.ID, run.Mark, receipt.Run)
+	}
+	f.assertNoExtraLegacyHandoff(t)
+	starts := f.reviewerStarts(t)
+	if len(starts) != 1 {
+		t.Fatalf("reviewer starts of task %s = %v, want exactly one", f.task, starts)
+	}
+	_, start := queuedStart(t, f.h, key, claim.RoleReviewer)
+	next := entryRunOf(t, f.h, key, claim.RoleReviewer)
+	if start.PlanTask != f.task || next.Mark != record.RunOpen || next.Ref.Task().String() != f.task ||
+		start.Entry == 0 || start.Entry != next.Entry.Entry {
+		t.Fatalf("reviewer start %+v does not name the open reviewer run %+v of task %s", start, next, f.task)
+	}
+	return starts[0]
+}
+
+func (f boundReportFixture) reviewerStarts(t *testing.T) []int64 {
+	t.Helper()
+	rows, err := f.h.store.Pool().Query(t.Context(), `select id from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'reviewer'
+		order by id`, f.dispatch.launch.Issue)
+	if err != nil {
+		t.Fatalf("read reviewer starts: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("scan reviewer starts: %v", err)
+	}
+	return ids
+}
+
+func (f boundReportFixture) assertNoExtraLegacyHandoff(t *testing.T) {
+	t.Helper()
+	if writes := f.h.handoffs.written; len(writes) != 1 || writes[0].phase != "implement" {
+		t.Fatalf("legacy handoffs = %+v, want only the implementation handoff from setup", writes)
+	}
+}
+
+type boundReportDispatch struct {
+	dispatch.Client
+	dispatch.RunReports
+	launch  record.ReportLaunch
+	receipt report.Receipt
+}
+
+func (d *boundReportDispatch) SubmitRunReport(_ context.Context, issue, run string, got report.Submission) (report.Receipt, error) {
+	want := d.launch
+	facts := d.receipt.Facts
+	if issue != want.Issue || run != want.Run || got.Launch != want.Launch || got.BindingID != want.BindingID ||
+		got.Session != want.Session || got.Summary != facts.Summary || got.Verdict != facts.Verdict || got.Commit != facts.Commit ||
+		got.Body != facts.Body || got.ReturnTo != nil || len(got.FailedTasks) != 0 {
+		return report.Receipt{}, fmt.Errorf("unexpected report submission for %s/%s: %+v", issue, run, got)
+	}
+	return d.receipt, nil
+}
+
+func (d *boundReportDispatch) CancelReportLaunch(_ context.Context, issue, run string, launch uint64) error {
+	if want := d.launch; issue != want.Issue || run != want.Run || launch != want.Launch {
+		return fmt.Errorf("unexpected cancellation of %s/%s launch %d", issue, run, launch)
+	}
+	return nil
+}
+
+func givenReportLaunchForTest(ctx context.Context, h *harness, run string) (record.ReportLaunch, bool, error) {
+	var launch record.ReportLaunch
+	var found bool
+	err := store.TransactWith(ctx, h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		launch, found, err = record.GivenReportLaunch(ctx, tx, run)
+		return err
+	})
+	return launch, found, err
 }

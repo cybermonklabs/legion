@@ -539,6 +539,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindPullRequestBranchRead:    "",
 		OutboxKindRoleHoldersPublish:       "",
 		OutboxKindStepRecord:               "",
+		OutboxKindReportRead:               "",
 		OutboxKindPlanRecord:               "",
 		OutboxKindAttestationRecord:        "",
 		OutboxKindDesignChanges:            "",

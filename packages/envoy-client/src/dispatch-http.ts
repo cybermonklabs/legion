@@ -159,10 +159,13 @@ import {
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
-import type {
-  MeInbox,
-  MergeBotShadowV2,
-  MergeBotStagingsV2,
+import {
+  type MeInbox,
+  type MergeBotShadowV2,
+  type MergeBotStagingsV2,
+  type WorkflowRunReportInput,
+  type WorkflowRunReportReceipt,
+  WorkflowRunReportReceiptSchema,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -177,7 +180,7 @@ import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
-import { fetchFailed, LoggableError, reachedNothing } from "./errors";
+import { fetchFailed, LoggableError, messageFor, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
@@ -2543,6 +2546,67 @@ export class DispatchClient {
       undefined,
       read
     );
+  }
+
+  async reportWorkflowRun(
+    issue: string,
+    run: string,
+    input: WorkflowRunReportInput,
+    signal?: AbortSignal
+  ): Promise<WorkflowRunReportReceipt> {
+    const redact = (text: string): string => text.replaceAll(input.binding_id, "[redacted]");
+    let answer: unknown;
+    try {
+      answer = await this.#json(
+        "PUT",
+        ["api", "v2", "issues", issue, "runs", run, "report"],
+        input,
+        undefined,
+        signal
+      );
+    } catch (error) {
+      if (error instanceof DispatchServiceError && error.fromDispatch && error.status < 500) {
+        throw new Error(redact(messageFor(error)));
+      }
+      throw new Error(
+        "Dispatch did not confirm the task report. " +
+          "Send the same handoff_complete call again to get its receipt."
+      );
+    }
+    const parsed = WorkflowRunReportReceiptSchema.safeParse(answer);
+    if (
+      !parsed.success ||
+      parsed.data.issue !== issue ||
+      parsed.data.run !== run ||
+      parsed.data.launch !== input.launch
+    ) {
+      throw new Error(
+        "Dispatch did not return a receipt for this task report. " +
+          "Send the same handoff_complete call again to get its receipt."
+      );
+    }
+    const receipt = parsed.data;
+    for (const field of [
+      "id",
+      "issue",
+      "run",
+      "session",
+      "summary",
+      "body",
+      "verdict",
+      "commit",
+      "reason",
+      "handoff_id",
+    ] as const) {
+      const value = receipt[field];
+      if (value !== undefined) receipt[field] = redact(value);
+    }
+    if (receipt.failed_tasks !== undefined) {
+      for (const [index, task] of receipt.failed_tasks.entries()) {
+        receipt.failed_tasks[index] = redact(task);
+      }
+    }
+    return receipt;
   }
 
   async writeHandoff(

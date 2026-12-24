@@ -500,6 +500,8 @@ type Deps struct {
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
 	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	ReportTaskText          func(context.Context, Claim, Delivery) string
+	RetireBoundReports      func(context.Context, Claim) (bool, error)
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
 	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
@@ -1875,6 +1877,15 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	if gate != nil {
 		if waits, err := gate(ctx); waits || err != nil {
 			return err
+		}
+	}
+	if m.deps.RetireBoundReports != nil && m.claim.Session != "" {
+		holds, err := m.deps.RetireBoundReports(ctx, m.current())
+		if err != nil {
+			return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), again, err)
+		}
+		if holds {
+			return nil
 		}
 	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {

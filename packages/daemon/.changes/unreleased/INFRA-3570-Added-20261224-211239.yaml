@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  Legion resumes a completed step from the worker's accepted Dispatch report after a daemon restart,
+  without asking the worker to send the report again.
+time: 2026-12-24T21:12:39Z
+custom:
+  Issue: INFRA-3570

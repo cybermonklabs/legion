@@ -49,6 +49,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		return value.validate()
 	case CorePoint:
 		return value.validate()
+	case RunReportRead:
+		if uuid.Validate(value.Run) != nil || value.Receipt != "" && uuid.Validate(value.Receipt) != nil {
+			return fmt.Errorf("a report read requires a run id and may name a receipt id")
+		}
 	case TaskAttestationRead:
 		if value.Task == "" {
 			return fmt.Errorf("a task attestation read names the task whose inputs it reads")
