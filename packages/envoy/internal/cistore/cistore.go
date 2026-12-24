@@ -650,8 +650,9 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // WithWriterMergeApps names the GitHub Apps that post the merge window's and the merge bot's own
 // check runs, the Apps the listener's WithMergeWindowApp and WithMergeBotApp name. The writer files
 // no run of either name by its App among the other Apps' runs (State.ChecksByApp) and takes out any
-// it finds there, as the listener does. It marks no run: a run Dispatch reads first stays ordinary
-// (WithMergeWindowApp). Empty names no App.
+// it finds there, as the listener does. It marks no run, so a run Dispatch reads first stays
+// ordinary while it is the newest run of its name; once older, State.Runs keeps it with the mark of
+// any copy that carries one (keepRun). Empty names no App.
 func WithWriterMergeApps(window, bot string) WriterOption {
 	return func(o *writerOpts) { o.mergeWindowApp, o.mergeBotApp = window, bot }
 }

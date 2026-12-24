@@ -383,7 +383,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A settlement published for another change still names it.
   With `ENVOY_MERGE_BOT_APP_ID` unset, the listener marks no such run; the newest run of the name keeps its stored mark and an older run takes the mark from any copy, as for the window's.
   Dispatch's writer keeps the `merge-bot` runs of App 5341240, the App it posts them from, out of the record's runs by App, as it keeps the window's.
-  A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write of the record, after which the run counts as ordinary: it re-arms a settled head, which is published again naming the run.
+  A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write of the record, after which the run counts as ordinary while it is the newest run of its name: it re-arms a settled head, which is published again naming the run.
   So set `ENVOY_MERGE_BOT_APP_ID` in an apply of its own, after every listener and Dispatch replica runs this release, and unset it before rolling Dispatch or the listener below this release.
   A Verification check cannot take a run named `merge-bot` or `merge-window` as its CI proof: Dispatch refuses such a `ci_check` with `400 INVALID_CI_CHECK` on every API write, and settlement removes it from a browser's write and from a stored document with a `block.invalid` event (`docs.CICheckRule`, `contracts.SelfDependentCheck`); until then the check is an ordinary one, never proved by that run.
 
