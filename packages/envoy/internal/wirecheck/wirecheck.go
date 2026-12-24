@@ -487,18 +487,18 @@ func (a *analysis) read(f *function) {
 
 func (a *analysis) returnedCalls(f *function) []string {
 	info := f.pkg.info
-	from := map[types.Object][]string{}
-	sources := func(exprs ...ast.Expr) []string {
-		var names []string
+	from := map[types.Object]map[string]bool{}
+	sources := func(exprs ...ast.Expr) map[string]bool {
+		names := map[string]bool{}
 		for _, expr := range exprs {
 			ast.Inspect(expr, func(node ast.Node) bool {
 				switch node := node.(type) {
 				case *ast.CallExpr:
 					if callee := calleeOf(info, node); callee != nil && a.functions[callee.Origin().FullName()] != nil {
-						names = append(names, callee.Origin().FullName())
+						names[callee.Origin().FullName()] = true
 					}
 				case *ast.Ident:
-					names = append(names, from[info.Uses[node]]...)
+					maps.Copy(names, from[info.Uses[node]])
 				}
 				return true
 			})
@@ -510,11 +510,17 @@ func (a *analysis) returnedCalls(f *function) []string {
 		if object == nil {
 			object = info.Uses[ident]
 		}
-		if object != nil {
-			from[object] = append(from[object], sources(values...)...)
+		if object == nil {
+			return
 		}
+		names := sources(values...)
+		if from[object] == nil {
+			from[object] = names
+			return
+		}
+		maps.Copy(from[object], names)
 	}
-	var returned []string
+	returned := map[string]bool{}
 	ast.Inspect(f.decl.Body, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.FuncLit:
@@ -530,11 +536,11 @@ func (a *analysis) returnedCalls(f *function) []string {
 				assign(name, node.Values)
 			}
 		case *ast.ReturnStmt:
-			returned = append(returned, sources(node.Results...)...)
+			maps.Copy(returned, sources(node.Results...))
 		}
 		return true
 	})
-	return returned
+	return slices.Sorted(maps.Keys(returned))
 }
 
 func (f *function) helperParams(a *analysis) []int {
