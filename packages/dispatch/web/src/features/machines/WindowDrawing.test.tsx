@@ -138,6 +138,40 @@ test("a pane names its session and its state; one with no session says so and sh
   }
 });
 
+test("a suspended session in a pane says since when, as the list outside tmux does", () => {
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const markedAt = "2026-12-22T08:09:10.123456789Z";
+  const view = draw(
+    <WindowDrawing
+      counts={NOTHING_OWED}
+      now={NOW}
+      width={1440}
+      window={window(
+        [
+          pane("%0", 0, session("a".repeat(16), "Planner")),
+          pane("%1", 1, {
+            ...session("b".repeat(16), "Sleeper", NOW - 2 * 60 * 60_000),
+            state: "suspended",
+            suspended_since: markedAt,
+          }),
+        ],
+        THREE_PANES
+      )}
+    />
+  );
+  try {
+    const [top, left] = boxes();
+    expect(within(top).getByTestId("window-pane-state").textContent).toBe("Idle");
+    const state = within(left).getByTestId("window-pane-state");
+    expect(state).toHaveAttribute("data-state", "suspended");
+    expect(state.textContent).toStartWith("Suspended since");
+    expect(state.querySelector("time")).toHaveAttribute("datetime", markedAt);
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a pane with no session takes its index from the layout's order and the window's base", () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);

@@ -28,6 +28,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Fatal("the suspended roster must be off unless ENVOY_SUSPENDED_ROSTER=1")
 		}
 	},
+	"ENVOY_MARK_LEADER_READ": func(t *testing.T) {
+		if resolveWith(t, nil).MarkLeaderRead || !resolveWith(t, map[string]string{"ENVOY_MARK_LEADER_READ": "1"}).MarkLeaderRead {
+			t.Fatal("the claim's leader mark read must be off unless ENVOY_MARK_LEADER_READ=1")
+		}
+	},
 	"ENVOY_SESSION_LIVE_WINDOW": func(t *testing.T) {
 		holder := session.SessionEntry{UpdatedAt: time.Now().Add(-10 * time.Minute).UnixMilli()}
 		if state := resolveWith(t, map[string]string{"ENVOY_SESSION_LIVE_WINDOW": "30m"}).RoleHolderWindows.EntryState(holder); state != session.Live {

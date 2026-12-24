@@ -1437,16 +1437,22 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			result = append(result, info)
 		}
 		if includeMarks {
+			listing := listenerwire.SuspendedListingPartial
 			marked, err := opted.marks(ctx, ids)
 			if err == nil {
-				result, err = mergeSuspendedRows(result, marked, held, scope, hold, titleFilter, dirFilter == "")
+				var complete bool
+				result, complete, err = mergeSuspendedRows(result, marked, held, scope, hold, titleFilter, dirFilter == "")
 				if err != nil {
 					writePrivateHoldError(w, err)
 					return
 				}
+				if complete {
+					listing = listenerwire.SuspendedListingComplete
+				}
 			} else {
 				registry.Logger().Warn("session roster answered without suspension marks", slog.String("error", err.Error()))
 			}
+			w.Header().Set(listenerwire.SuspendedListingHeader, listing)
 			if !showProjects {
 				for i := range result {
 					result[i].Projects = nil

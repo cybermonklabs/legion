@@ -72,7 +72,7 @@ func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 	if row := rows[0]; row.State != "suspended" || row.MarkedAt != markedAt || row.Title != "waiting" || row.Host != "example-devpods" {
 		t.Fatalf("suspended row = %+v", row)
 	}
-	if rows[2].State != "live" || rows[3].State != listenerwire.SessionSuspended {
+	if rows[2].State != "live" || rows[3].State != "suspended" {
 		t.Fatalf("the non-edge roster should show both no-project states: %s", body)
 	}
 	if _, presence := d.sessions.Lookup("asleep"); presence != session.Gone {
@@ -95,6 +95,64 @@ func TestSessionListShowsStandingMarksAfterPresenceExpires(t *testing.T) {
 	check(path, read(path), "awake", "no-project-live", "no-project-suspended")
 	marks.set("asleep", "")
 	check(path, read(path), "awake", "no-project-live", "no-project-suspended")
+}
+
+// Dispatch reads a session missing from the list as gone only when the list says it left out no
+// standing mark: one it could not read, one whose visibility is unknown, or one this caller may
+// not see.
+func TestTheSuspendedListingSaysWhetherItLeftOutAStandingMark(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	register(t, d, "awake", session.SessionEntry{MachineID: "test-machine", Title: "running", Projects: []string{"OUT"}})
+	const listed = `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z","title":"waiting","visibility":{"projects":["OUT"]}}`
+	const ended = `{"state":{"ended":{"case":"a","n":1,"applied":{"stream_id":"source","seq":3},"at":"2026-12-22T12:00:00Z","snapshot":{}}},"visibility":{"projects":["OUT"]}}`
+	marks := fakeSessionMarks(t, map[string]string{"asleep": listed})
+	available := true
+	handler := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{
+		marks: func(ctx context.Context, ids []string) ([]suspendedRegistration, error) {
+			if !available {
+				return nil, errors.New("marks unavailable")
+			}
+			return marks.read(ctx, ids)
+		},
+	})
+	listing := func(name string, response *httptest.ResponseRecorder, want string) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", name, response.Code, response.Body.String())
+		}
+		if got := response.Header().Get("Envoy-Suspended-Listing"); got != want {
+			t.Errorf("%s: Envoy-Suspended-Listing %q, want %q: %s", name, got, want, response.Body.String())
+		}
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		return response
+	}
+	const path = "/v1/sessions?include=unresponsive,suspended"
+	listing("a list that asks for no marks", get("/v1/sessions?include=unresponsive"), "")
+	listing("every standing mark listed", get(path), "complete")
+	marks.set("finished", ended)
+	listing("an ended mark beside a listed one", get(path), "complete")
+	for name, record := range map[string]string{
+		"unknown visibility": `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z","visibility":{"unknown":{}}}`,
+		"no visibility":      `{"state":{"standing":{}},"marked_at":"2026-12-22T08:09:10Z"}`,
+		"no marked_at":       `{"state":{"standing":{}},"visibility":{"projects":["OUT"]}}`,
+		"an unreadable mark": `{`,
+	} {
+		marks.set("left-out", record)
+		listing(name, get(path), "partial")
+	}
+	marks.set("left-out", "")
+	listing("the left-out mark removed", get(path), "complete")
+	listing("a caller who may not see the mark", filteredQueryAtEdge(t, handler, path, "awake", "OTHER"), "partial")
+	available = false
+	listing("marks that cannot be read", get(path), "partial")
+	off := sessionsHandler(d.registry, d.sessions, nil, nil, sessionListingOptions{})
+	response := httptest.NewRecorder()
+	off.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+	listing("a listener whose roster lists no marks", response, "")
 }
 
 func TestDispatchRosterOnlyUsesScopeFromBrokerRegistrations(t *testing.T) {

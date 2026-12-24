@@ -40,6 +40,8 @@ type claimConflict struct {
 	lastSeen   time.Time
 	takeableAt time.Time
 	forcible   bool
+	// withheld is set for a caller who may not see the holder's current fields.
+	withheld bool
 }
 
 func (c *claimConflict) Error() string {
@@ -53,6 +55,9 @@ func (c *claimConflict) Error() string {
 			claimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
 	}
 	switch {
+	case c.withheld:
+		return fmt.Sprintf("%s claimed this issue at %s and keeps the claim; ask that session to release it, %s",
+			claimHolder(c.claim.Actor, ""), at, alternative)
 	case c.state == envoy.StateSuspended:
 		return fmt.Sprintf("%s claimed this issue at %s and is suspended; ask that session to release it, %s",
 			claimHolder(c.claim.Actor, ""), at, alternative)
@@ -84,15 +89,35 @@ type issueClaimedError struct {
 func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
+		shown := s.shownClaimConflict(r.Context(), *conflict)
 		code, status := refusalPair(r, apicode.IssueClaimed)
 		WriteJSON(w, status, issueClaimedError{
-			Claim: &conflict.claim,
+			Claim: &shown.claim,
 			Code:  code,
-			Error: conflict.Error(),
+			Error: shown.Error(),
 		})
 		return
 	}
 	s.writeHandlerError(w, r, err)
+}
+
+// The decision stands for every caller. How its session holder is doing is a current field, so
+// the refusal takes it from a roster row this caller may see, and only where that row agrees with
+// the state the decision read; otherwise it names the holder alone.
+func (s *server) shownClaimConflict(ctx context.Context, conflict claimConflict) claimConflict {
+	if conflict.claim.Actor.Kind != "session" {
+		return conflict
+	}
+	id := conflict.claim.Actor.ID
+	roster := s.issueRouteRoster(ctx, nil, &conflict.claim)
+	index, listed := roster.entries[id]
+	if !roster.answered || !listed || !roster.fieldsVisible[id] || roster.state(id) != conflict.state {
+		return claimConflict{claim: conflict.claim, forcible: conflict.forcible, withheld: true}
+	}
+	row := roster.sessions[index]
+	taking := judgeClaim(row.State, row.LastSeen, time.Now())
+	conflict.liveTitle, conflict.lastSeen, conflict.takeableAt = row.Title, taking.lastSeen, taking.takeableAt
+	return conflict
 }
 
 type holderLiveness struct {
@@ -114,10 +139,15 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 		}
 		return holderLiveness{}, err
 	}
-	if s.deps.SessionSuspension != nil && session.State != envoy.StateLive {
+	// The leader-read grant gates the mark read; the display switch alone cannot free a claim a
+	// mark it cannot read may hold.
+	if (s.deps.SessionSuspension != nil || s.deps.LeaderSuspension != nil) && session.State != envoy.StateLive {
+		if s.deps.LeaderSuspension == nil {
+			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch shows suspension marks but holds no leader read of them, so it cannot tell whether the claim holder is suspended")
+		}
 		markCtx, cancel := s.clock().WithTimeout(ctx, routeRosterTimeout)
 		defer cancel()
-		standing, _, markErr := s.deps.SessionSuspension(markCtx, holder.Actor.ID)
+		standing, markErr := s.deps.LeaderSuspension(markCtx, holder.Actor.ID)
 		if markErr != nil {
 			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "Dispatch could not read whether the claim holder is suspended")
 		}

@@ -316,8 +316,10 @@ const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilter
 		    where mark.issue_key = i.key and mark.login = $22
 		  ), 0))
 		  and (not $23::boolean or i.parent_key is null)
-		  and ($24::text[] is null or i.claimed_by is null
-		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
+		  and ($24::jsonb is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and case
+		      when $24::jsonb->'listed' ? (i.claimed_by->>'id') then not ($24::jsonb->'blocked' ? (i.claimed_by->>'id'))
+		      else ($24::jsonb->>'unlisted_takeable')::boolean end))
 		  and (not $25::boolean or i.claimed_by is null)`
 
 const issueListFiltersV2Parameters = 25

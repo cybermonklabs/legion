@@ -21,14 +21,13 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { AGENT_GROUP_LABELS, AGENT_GROUPS, groupAgents } from "../agents/agent-groups";
+import { AGENT_GROUPS, groupAgents } from "../agents/agent-groups";
 import { agentsAddress } from "../agents/agent-search";
 import { useSessionAskCounts } from "../inbox/useInboxCount";
 import { AgentAvailabilityNote, AgentName } from "../refs/AgentName";
 import { listedAgentState, useAgentRows } from "../refs/agent-registry";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { parseMachinePath } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import {
@@ -41,6 +40,7 @@ import {
   sessionCountSentence,
   windowChoice,
 } from "./machine-model";
+import { SessionActivity } from "./SessionActivity";
 import { type PaneCounts, WindowDrawing } from "./WindowDrawing";
 
 const NO_SESSION_REPORTS_IT = "No live session reports this machine, so there is nothing to draw.";
@@ -200,19 +200,12 @@ function OutsideTmuxPart({
               key={agent.session_id}
             >
               <AgentName sessionId={agent.session_id} storedTitle={agent.title} />
-              <span
+              <SessionActivity
+                agent={agent}
                 className={`text-xs ${textMutedOnCanvas}`}
-                data-state={agent.suspended_since ? "suspended" : group}
-                data-testid="machine-outside-session-state"
-              >
-                {agent.suspended_since ? (
-                  <>
-                    Suspended since <Timestamp at={agent.suspended_since} />
-                  </>
-                ) : (
-                  AGENT_GROUP_LABELS[group]
-                )}
-              </span>
+                group={group}
+                testId="machine-outside-session-state"
+              />
               {agent.suspended_since ? null : (
                 <AgentAvailabilityNote
                   lastSeen={agent.last_seen}

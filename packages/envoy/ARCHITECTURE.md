@@ -135,6 +135,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Presence comes from the last registration.
   An `unresponsive` session keeps its claims, and messages wait for it.
   The session roster can list standing marks as `suspended` when asked, without renewing presence.
+  Once Dispatch holds the leader-read grant, a claim write that a mark's absence or end permits reads the mark at its stream's leader, since a replica's direct get can lag it.
+  It takes the leader's "no message" as an absence only where the leader's index of that subject lists none.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 

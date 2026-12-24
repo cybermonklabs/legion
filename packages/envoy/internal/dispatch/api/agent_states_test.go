@@ -11,8 +11,10 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -347,6 +349,8 @@ func TestPublicIssueKeepsClaimWithoutPrivateRosterState(t *testing.T) {
 	})
 	createTestProject(t, rig.handler, "PRIV")
 	key := routedIssueKey(t, rig.handler, "role:private-reviewer")
+	// The claimed issue is never takeable, so the Board's takeable list reads this unclaimed one.
+	unclaimed := routedIssueKey(t, rig.handler, "role:private-reviewer")
 	seedExec(t, rig.served.deps.Store, "the session acted in TEST, but PRIV is private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'PRIV';
 		insert into session_projects_filled default values;
@@ -394,6 +398,158 @@ func TestPublicIssueKeepsClaimWithoutPrivateRosterState(t *testing.T) {
 			response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "bob")
 			if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"key":"`+key+`"`) != (filter == "unknown") {
 				t.Errorf("Bob's %s filter: %d %s; only unknown should include the issue", filter, response.Code, response.Body.String())
+			}
+		}
+		takeable := "/api/v2/issues?project=TEST&claim=takeable"
+		inside := dispatchRequest(t, rig.handler, http.MethodGet, takeable, nil, "alice")
+		outside := dispatchRequest(t, rig.handler, http.MethodGet, takeable, nil, "bob")
+		a, b := inside.Body.String(), outside.Body.String()
+		if inside.Code != http.StatusOK || outside.Code != http.StatusOK ||
+			!strings.Contains(a, `"key":"`+unclaimed+`"`) || !strings.Contains(b, `"key":"`+unclaimed+`"`) {
+			t.Errorf("%s (%s): Alice %d %s; Bob %d %s; expected the unclaimed issue for both", takeable, current.state, inside.Code, a, outside.Code, b)
+		} else if !strings.Contains(a, `"route_status":"`+current.reach+`"`) || !strings.Contains(a, `"route_holder":"`+id+`"`) ||
+			!strings.Contains(b, `"route_status":"unknown"`) || strings.Contains(b, `"route_holder":"`+id+`"`) ||
+			strings.Contains(b, `"route_status":"`+current.reach+`"`) {
+			t.Errorf("%s (%s): Alice %s; Bob %s; expected route details only for Alice", takeable, current.state, a, b)
+		}
+		for _, filter := range []string{current.reach, "unknown"} {
+			response := dispatchRequest(t, rig.handler, http.MethodGet, takeable+"&sort=rank&route_status="+filter, nil, "bob")
+			if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"key":"`+unclaimed+`"`) != (filter == "unknown") {
+				t.Errorf("Bob's takeable %s filter: %d %s; only unknown should include the issue", filter, response.Code, response.Body.String())
+			}
+		}
+	}
+}
+
+// A claim write keeps its decision for every caller, but its refusal says how the holder is
+// doing only to a caller who may see the holder's current fields.
+func TestAClaimRefusalShowsTheHoldersStateOnlyToAViewerWhoMaySeeIt(t *testing.T) {
+	t.Parallel()
+	const id = "ses-private-claim"
+	seen := time.Now().Add(-time.Minute).UnixMilli()
+	rig := newStatesRig(t, map[string]any{
+		"session_id": id, "title": "Private claimant title", "projects": []string{"PRIV", "TEST"},
+		"state": "suspended", "marked_at": "2026-12-22T08:09:10Z", "last_seen": seen,
+	})
+	rig.listener.mu.Lock()
+	rig.listener.registry = true
+	rig.listener.mu.Unlock()
+	createTestProject(t, rig.handler, "PRIV")
+	key := createTestIssue(t, rig.handler, "TEST", "Public claimed issue")
+	seedExec(t, rig.served.deps.Store, "the session acted in TEST, but PRIV is private", `
+		update projects set owner = 'alice', visibility = 'private' where key = 'PRIV';
+		insert into session_projects_filled default values;
+		insert into session_projects (session_id, project_key)
+		values ('ses-private-claim', 'TEST') on conflict do nothing`)
+	if claimed := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+		"actor": claimActorBody(id, "claim-time title"),
+	}); claimed.Code != http.StatusOK {
+		t.Fatalf("claim the public issue: %d %s", claimed.Code, claimed.Body.String())
+	}
+	for _, current := range []struct{ state, words string }{
+		{"suspended", "is suspended"}, {"live", "is still running"}, {"unresponsive", "is unresponsive"},
+	} {
+		if current.state != "suspended" {
+			rig.change(t, sessionSet(id, "state", current.state))
+		}
+		for _, attempt := range []struct{ method, path string }{
+			{http.MethodPost, "/api/v1/issues/" + key + "/claim"},
+			{http.MethodPut, "/api/v2/issues/" + key + "/claim"},
+		} {
+			inside := dispatchRequest(t, rig.handler, attempt.method, attempt.path, map[string]any{}, "alice")
+			outside := dispatchRequest(t, rig.handler, attempt.method, attempt.path, map[string]any{}, "bob")
+			a, b := inside.Body.String(), outside.Body.String()
+			if inside.Code != http.StatusConflict || outside.Code != http.StatusConflict ||
+				!strings.Contains(a, id) || !strings.Contains(b, id) {
+				t.Errorf("%s %s (%s): Alice %d %s; Bob %d %s; want both refused, naming the holder", attempt.method, attempt.path, current.state, inside.Code, a, outside.Code, b)
+				continue
+			}
+			if !strings.Contains(a, current.words) {
+				t.Errorf("%s %s (%s): Alice %s; want the holder's state, %q", attempt.method, attempt.path, current.state, a, current.words)
+			}
+			for _, word := range []string{"suspended", "running", "unresponsive", "Private claimant title", time.UnixMilli(seen).UTC().Format(time.RFC3339)} {
+				if strings.Contains(b, word) {
+					t.Errorf("%s %s (%s): Bob %s; a caller barred from PRIV must not read %q", attempt.method, attempt.path, current.state, b, word)
+				}
+			}
+		}
+	}
+}
+
+func claimedSessionIssue(t *testing.T, handler http.Handler, holder string) string {
+	t.Helper()
+	key := routedIssueKey(t, handler, "session:"+holder)
+	if claimed := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+		"actor": claimActorBody(holder, holder),
+	}); claimed.Code != http.StatusOK {
+		t.Fatalf("%s claims %s: %d %s", holder, key, claimed.Code, claimed.Body.String())
+	}
+	return key
+}
+
+func requireHolderRead(t *testing.T, handler http.Handler, name, key, holderState, routeStatus string, takeable bool) {
+	t.Helper()
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	body := read.Body.String()
+	if read.Code != http.StatusOK || !strings.Contains(body, `"holder_state":"`+holderState+`"`) ||
+		!strings.Contains(body, `"route_status":"`+routeStatus+`"`) {
+		t.Errorf("%s: issue read %d %s; want holder_state %s and route_status %s", name, read.Code, body, holderState, routeStatus)
+	}
+	board := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&claim=takeable", nil, "alice")
+	if board.Code != http.StatusOK || strings.Contains(board.Body.String(), `"key":"`+key+`"`) != takeable {
+		t.Errorf("%s: takeable Board %d %s; want the issue listed=%t", name, board.Code, board.Body.String(), takeable)
+	}
+}
+
+// Dispatch processes of one deployment can run with the suspended roster on and off at once, as
+// during a rollout, and they share one stored listener answer. A process reads only an answer
+// asked the way it asks.
+func TestAProcessReadsOnlyAStoredRosterAskedAsItAsks(t *testing.T) {
+	t.Parallel()
+	const holder = "ses-asleep"
+	enabledURL, enabledListener := newFakeListener(t, nil, []map[string]any{{
+		"session_id": holder, "title": "Asleep", "state": "suspended", "marked_at": "2026-12-22T08:09:10Z",
+		"last_seen": time.Now().Add(-2 * time.Hour).UnixMilli(), "projects": []string{"TEST"},
+	}})
+	enabledListener.listing = "complete"
+	disabledURL, _ := newFakeListener(t, nil, []map[string]any{})
+	enabled, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: enabledURL, sessionMarks: &testSessionMarks{}})
+	disabled, _, _, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: disabledURL, store: database})
+	key := claimedSessionIssue(t, enabled, holder)
+
+	requireHolderRead(t, enabled, "the enabled process", key, "suspended", "holder_unresponsive", false)
+	requireHolderRead(t, disabled, "the disabled process after the enabled one stored its answer", key, "gone", "no_holder", true)
+	expireStoredRoster(t, served)
+	requireHolderRead(t, disabled, "the disabled process", key, "gone", "no_holder", true)
+	requireHolderRead(t, enabled, "the enabled process after the disabled one stored its answer", key, "suspended", "holder_unresponsive", false)
+}
+
+// The listener leaves a standing mark off its list when it cannot read the mark or may not show
+// it, so a holder missing from such a list may be suspended: its claim reads unknown, not gone,
+// and the Board does not offer it.
+func TestAHolderAPartialListingLeavesOutIsUnknownNotGone(t *testing.T) {
+	t.Parallel()
+	const holder = "ses-left-out"
+	listenerURL, listener := newFakeListener(t, nil, []map[string]any{})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listenerURL, sessionMarks: &testSessionMarks{}})
+	key := claimedSessionIssue(t, handler, holder)
+	for _, tc := range []struct {
+		listing, holderState, routeStatus string
+		takeable                          bool
+	}{
+		{"", "unknown", "unknown", false},
+		{"partial", "unknown", "unknown", false},
+		{"complete", "gone", "no_holder", true},
+	} {
+		listener.mu.Lock()
+		listener.listing = tc.listing
+		listener.mu.Unlock()
+		expireStoredRoster(t, served)
+		requireHolderRead(t, handler, "listing "+strconv.Quote(tc.listing), key, tc.holderState, tc.routeStatus, tc.takeable)
+		for _, filter := range []string{"unknown", "no_holder"} {
+			listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "alice")
+			if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), `"key":"`+key+`"`) != (filter == tc.routeStatus) {
+				t.Errorf("listing %q, route_status=%s: %d %s; want the issue only under %s", tc.listing, filter, listed.Code, listed.Body.String(), tc.routeStatus)
 			}
 		}
 	}

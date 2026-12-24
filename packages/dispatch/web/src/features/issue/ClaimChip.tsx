@@ -23,7 +23,11 @@ function currentClaimEvidence(
   if (read?.holder_state === "gone") return read;
   const state = registry.state(session);
   if (state === "running") return { holder_state: "live" };
-  if (state === "suspended") return { holder_state: "suspended" };
+  // A registry poll can trail the mark the detail read found, and an unresponsive entry would
+  // let the claim lapse while the mark stands.
+  if (state === "suspended" || read?.holder_state === "suspended") {
+    return { holder_state: "suspended" };
+  }
   if (state === "unresponsive") {
     const polledAt = registry.lastSeen(session);
     const readAt = read?.last_seen == null ? NaN : Date.parse(read.last_seen);

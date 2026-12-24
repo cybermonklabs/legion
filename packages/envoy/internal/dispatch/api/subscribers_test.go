@@ -79,6 +79,10 @@ type fakeListener struct {
 	filterInterests bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	refuseList func(w http.ResponseWriter, path string) bool
+	// registry, when set, answers GET /v1/registry/<id> from sessions, as a claim's holder read.
+	registry bool
+	// listing, when set, is the suspended listing header the session list carries.
+	listing string
 }
 
 type unsubscribeCall struct {
@@ -171,7 +175,22 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		if state.refuseList != nil && state.refuseList(w, r.URL.Path) {
 			return
 		}
+		if state.listing != "" {
+			w.Header().Set("Envoy-Suspended-Listing", state.listing)
+		}
 		WriteJSON(w, http.StatusOK, state.sessions)
+	})
+	mux.HandleFunc("/v1/registry/", func(w http.ResponseWriter, r *http.Request) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+		for _, session := range state.sessions {
+			if state.registry && session["session_id"] == id {
+				WriteJSON(w, http.StatusOK, session)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
 	})
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)

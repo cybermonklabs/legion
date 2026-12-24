@@ -29,6 +29,9 @@ type routeRoster struct {
 	sessions   []envoy.Session
 	entries    map[string]int
 	holders    map[string]string
+	// marks is what the list holds of the standing marks: a list that may leave one out cannot
+	// show that a session it does not name is gone.
+	marks envoy.Marks
 	// fieldsVisible is set on a request's copy, never on the shared roster.
 	// Nil means the server is reading the roster without a viewer filter.
 	fieldsVisible map[string]bool
@@ -38,12 +41,19 @@ type routeRoster struct {
 func (r routeRoster) state(sessionID string) string {
 	index, held := r.entries[sessionID]
 	if !held {
-		return envoy.StateGone
+		return r.unlisted()
 	}
 	if r.fieldsVisible != nil && !r.fieldsVisible[sessionID] {
 		return model.ClaimHolderUnknown
 	}
 	return r.sessions[index].State
+}
+
+func (r routeRoster) unlisted() string {
+	if r.marks == envoy.MarksPartial {
+		return model.ClaimHolderUnknown
+	}
+	return envoy.StateGone
 }
 
 var errListenerSilence = fmt.Errorf("%w: the listener did not answer Dispatch's last read of its sessions", envoy.ErrUnavailable)
@@ -83,24 +93,25 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	if s.deps.ListenerRosterUncached {
 		return s.listRouteRoster(ctx), nil
 	}
-	roster, fresh, now, seen, err := s.storedRouteRoster(ctx)
+	stored, err := s.storedRouteRoster(ctx)
 	if err != nil {
 		return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
 	}
-	if fresh {
-		return roster, nil
+	if stored.held && stored.fresh {
+		return stored.roster, nil
 	}
 	cache := &s.rosters
 	cache.mu.Lock()
 	fetch := cache.fetch
 	if fetch == nil {
-		if cache.builtSent.After(seen) {
-			roster = cache.built
+		if cache.builtSent.After(stored.sent) {
+			roster := cache.built
 			cache.mu.Unlock()
 			return roster, nil
 		}
 		fetch = &rosterFetch{done: make(chan struct{})}
 		cache.fetch = fetch
+		now := stored.now
 		s.goReadWorker(func() { s.fetchRouteRoster(s.lifetime, fetch, now) })
 	}
 	cache.waiting.Add(1)
@@ -188,11 +199,44 @@ const routeRosterQuery = `
 	select now(), coalesce(r.answered, false), r.sent_at, r.expires_at,
 	       coalesce(case when r.reason_sent_at = r.sent_at then r.reason end, ''),
 	       coalesce(case when r.reason_sent_at = r.sent_at then r.retry_after end, ''),
+	       ` + storedRosterMarks + `,
 	       case when r.sent_at is distinct from $1::timestamptz then r.sessions end
 	from (values (true)) as one (present)
 	left join route_roster r on true`
 
-func (s *server) storedRouteRoster(ctx context.Context) (roster routeRoster, fresh bool, now, sent time.Time, err error) {
+// storedRosterMarks is what the stored answer holds of the standing marks. A release before the
+// marks column writes the row without naming it, so the column counts only for its own sent_at.
+const storedRosterMarks = `coalesce(case when r.marks_sent_at = r.sent_at then r.marks end, '')`
+
+// rosterMarksAsked is what this process's list asks of the standing marks; MarksPartial stands
+// for an answer it could not take whole.
+func (s *server) rosterMarksAsked() envoy.Marks {
+	if s.deps.Envoy != nil && s.deps.Envoy.IncludesSuspended() {
+		return envoy.MarksPartial
+	}
+	return envoy.MarksNotAsked
+}
+
+// rosterMarksAccepted lists the stored answers this process may read: a process that asks for
+// marks reads a list without them as missing every suspended session, and one that does not reads
+// a list with them as showing sessions its claim writes do not protect.
+func (s *server) rosterMarksAccepted() []string {
+	if s.rosterMarksAsked() == envoy.MarksNotAsked {
+		return []string{string(envoy.MarksNotAsked)}
+	}
+	return []string{string(envoy.MarksComplete), string(envoy.MarksPartial)}
+}
+
+type storedRoster struct {
+	roster routeRoster
+	// held: the row holds an answer this process may read.
+	held  bool
+	fresh bool
+	now   time.Time
+	sent  time.Time
+}
+
+func (s *server) storedRouteRoster(ctx context.Context) (storedRoster, error) {
 	cache := &s.rosters
 	cache.mu.Lock()
 	built, builtSent := cache.built, cache.builtSent
@@ -202,26 +246,33 @@ func (s *server) storedRouteRoster(ctx context.Context) (roster routeRoster, fre
 		known = &builtSent
 	}
 	var answered bool
-	var reason, retryAfter string
+	var reason, retryAfter, marks string
 	var sentAt, expiresAt *time.Time
 	var sessions []byte
+	var stored storedRoster
 	if err := s.deps.Store.Pool.QueryRow(ctx, routeRosterQuery, known).
-		Scan(&now, &answered, &sentAt, &expiresAt, &reason, &retryAfter, &sessions); err != nil {
-		return routeRoster{}, false, time.Time{}, time.Time{}, err
+		Scan(&stored.now, &answered, &sentAt, &expiresAt, &reason, &retryAfter, &marks, &sessions); err != nil {
+		return storedRoster{}, err
 	}
 	if sentAt == nil {
-		return routeRoster{}, false, now, time.Time{}, nil
+		return stored, nil
 	}
-	roster = built
+	stored.sent = *sentAt
+	if !slices.Contains(s.rosterMarksAccepted(), marks) {
+		return stored, nil
+	}
+	stored.roster = built
 	if sessions != nil {
-		if roster, err = cache.remember(*sentAt, answered, reason, retryAfter, sessions); err != nil {
-			return routeRoster{}, false, time.Time{}, time.Time{}, err
+		var err error
+		if stored.roster, err = cache.remember(*sentAt, answered, reason, retryAfter, envoy.Marks(marks), sessions); err != nil {
+			return storedRoster{}, err
 		}
 	}
-	return roster, expiresAt.After(now), now, *sentAt, nil
+	stored.held, stored.fresh = true, expiresAt.After(stored.now)
+	return stored, nil
 }
 
-func (c *rosterCache) remember(sent time.Time, answered bool, reason, retryAfter string, sessions []byte) (routeRoster, error) {
+func (c *rosterCache) remember(sent time.Time, answered bool, reason, retryAfter string, marks envoy.Marks, sessions []byte) (routeRoster, error) {
 	roster := routeRoster{
 		reason:     cmp.Or(reason, model.RouteReasonUnreachable),
 		retryAfter: retryAfter,
@@ -240,6 +291,7 @@ func (c *rosterCache) remember(sent time.Time, answered bool, reason, retryAfter
 		}
 		roster = buildRouteRoster(listed)
 	}
+	roster.marks = marks
 	c.keep(sent, roster)
 	return roster, nil
 }
@@ -262,16 +314,17 @@ func (s *server) fetchRouteRoster(ctx context.Context, fetch *rosterFetch, sent 
 }
 
 const storeRouteRosterQuery = `
-	insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at)
+	insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at, marks, marks_sent_at)
 	values ($1::boolean, $2::jsonb, $3::timestamptz,
 	        case when $1::boolean then $3::timestamptz + make_interval(secs => $4::float8)
 	             else now() + make_interval(secs => $5::float8) end,
-	        $6::text, $7::text, $3::timestamptz)
+	        $6::text, $7::text, $3::timestamptz, $8::text, $3::timestamptz)
 	on conflict (id) do update
 	set answered = excluded.answered, sessions = excluded.sessions,
 	    sent_at = excluded.sent_at, expires_at = excluded.expires_at,
 	    reason = excluded.reason, retry_after = excluded.retry_after,
-	    reason_sent_at = excluded.reason_sent_at
+	    reason_sent_at = excluded.reason_sent_at,
+	    marks = excluded.marks, marks_sent_at = excluded.marks_sent_at
 	where route_roster.sent_at < excluded.sent_at
 	returning true`
 
@@ -287,14 +340,14 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 	var stored bool
 	err := s.deps.Store.Pool.QueryRow(ctx, storeRouteRosterQuery,
 		own.answered, sessions, sent, s.rosters.ttl.Seconds(), s.rosters.silenceTTL.Seconds(),
-		own.reason, own.retryAfter).Scan(&stored)
+		own.reason, own.retryAfter, string(own.marks)).Scan(&stored)
 	if err == nil {
 		s.rosters.keep(sent, own)
 		return own
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		if newer, _, _, _, err := s.storedRouteRoster(ctx); err == nil {
-			return newer
+		if newer, err := s.storedRouteRoster(ctx); err == nil && newer.held {
+			return newer.roster
 		}
 		return own
 	}
@@ -307,15 +360,17 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 func (s *server) listRouteRoster(ctx context.Context) routeRoster {
 	ctx, cancel := s.clock().WithTimeout(ctx, cmp.Or(s.rosters.timeout, routeRosterTimeout))
 	defer cancel()
-	sessions, err := s.deps.Envoy.Sessions(ctx)
+	listed, err := s.deps.Envoy.SessionListing(ctx)
 	var refilling *envoy.RefillingError
 	switch {
 	case errors.As(err, &refilling):
-		return routeRoster{reason: model.RouteReasonRefilling, retryAfter: refilling.RetryAfter, err: err}
+		return routeRoster{reason: model.RouteReasonRefilling, retryAfter: refilling.RetryAfter, marks: s.rosterMarksAsked(), err: err}
 	case err != nil:
-		return routeRoster{reason: model.RouteReasonUnreachable, err: err}
+		return routeRoster{reason: model.RouteReasonUnreachable, marks: s.rosterMarksAsked(), err: err}
 	}
-	return buildRouteRoster(sessions)
+	roster := buildRouteRoster(listed.Sessions)
+	roster.marks = listed.Marks
+	return roster
 }
 
 func buildRouteRoster(listed []envoy.Session) routeRoster {
@@ -380,6 +435,14 @@ func (r routeRoster) reach(route *string) model.IssueRouteReach {
 		}
 	}
 	return model.IssueRouteReach{RouteStatus: new(model.RouteNoHolder)}
+}
+
+// unlistedRoute is reach's answer for a route whose holder the roster does not list.
+func (r routeRoster) unlistedRoute() string {
+	if r.unlisted() == model.ClaimHolderUnknown {
+		return model.RouteUnknown
+	}
+	return model.RouteNoHolder
 }
 
 func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model.IssueClaimLiveness {

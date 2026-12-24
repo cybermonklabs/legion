@@ -23,6 +23,9 @@ var markProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 type suspendedRegistration struct {
 	info  listenerwire.SessionInfo
 	scope sessionScope
+	// withheld is a mark that may stand but that no list shows: unreadable, or without a
+	// verified visibility or a display time.
+	withheld bool
 }
 
 type sessionMarkReader func(context.Context, []string) ([]suspendedRegistration, error)
@@ -80,26 +83,34 @@ func (s sessionMarkStore) list(ctx context.Context, ids []string) ([]suspendedRe
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(rows, func(row suspendedRegistration) bool { return !row.scope.known }), nil
+	return slices.DeleteFunc(rows, func(row suspendedRegistration) bool { return !row.scope.known && !row.withheld }), nil
 }
 
 // The registration list arrives sorted by session ID. A replacement keeps its position.
 // Only a registration with the same verified scope can supply fields outside the mark.
-func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegistration, held map[string][]string, scope *edgeScope, hold *privateHold, titleFilter string, allowMarkOnlyRows bool) ([]listenerwire.SessionInfo, error) {
+// complete reports that the list leaves out no mark that may stand.
+func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegistration, held map[string][]string, scope *edgeScope, hold *privateHold, titleFilter string, allowMarkOnlyRows bool) (merged []listenerwire.SessionInfo, complete bool, err error) {
 	registered := len(rows)
 	dropped := false
+	complete = true
 	for _, mark := range marked {
+		if mark.withheld {
+			complete = false
+			continue
+		}
 		info := mark.info
 		if scope != nil && !slices.ContainsFunc(mark.scope.projects, func(project string) bool {
 			return slices.Contains(scope.projects, project)
 		}) {
+			complete = false
 			continue
 		}
 		hidden, err := hold.hidesScope(mark.scope)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if hidden {
+			complete = false
 			continue
 		}
 		info.Projects = &mark.scope.projects
@@ -109,6 +120,7 @@ func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegis
 			continue
 		}
 		if !allowMarkOnlyRows || !strings.Contains(info.Title, titleFilter) {
+			complete = false
 			if found {
 				// Keep the position valid for the search until all marks have been read.
 				rows[i].State = ""
@@ -118,7 +130,7 @@ func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegis
 		}
 		info.Roles, err = hold.roles(scope.roles(held[info.SessionID]))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if found {
 			rows[i] = info
@@ -132,7 +144,7 @@ func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegis
 	if dropped {
 		rows = slices.DeleteFunc(rows, func(info listenerwire.SessionInfo) bool { return info.State == "" })
 	}
-	return rows, nil
+	return rows, complete, nil
 }
 
 func compareSessionID(info listenerwire.SessionInfo, id string) int {
@@ -140,10 +152,16 @@ func compareSessionID(info listenerwire.SessionInfo, id string) int {
 }
 
 func decodeSuspendedRegistration(id string, data []byte) suspendedRegistration {
+	withheld := suspendedRegistration{info: listenerwire.SessionInfo{SessionID: id}, withheld: true}
 	mark, err := native.DecodeSessionMark(data)
-	if err != nil || !mark.Standing || mark.MarkedAt == "" || !utf8.Valid(data) ||
-		len(mark.Title) > 256 || len(mark.Host) > 64 {
+	if err != nil {
+		return withheld
+	}
+	if !mark.Standing {
 		return suspendedRegistration{}
+	}
+	if mark.MarkedAt == "" || !utf8.Valid(data) || len(mark.Title) > 256 || len(mark.Host) > 64 {
+		return withheld
 	}
 	var visibility struct {
 		Projects []string        `json:"projects"`
@@ -151,11 +169,11 @@ func decodeSuspendedRegistration(id string, data []byte) suspendedRegistration {
 	}
 	if json.Unmarshal(mark.Visibility, &visibility) != nil || visibility.Projects == nil ||
 		visibility.Unknown != nil || len(visibility.Projects) > 64 {
-		return suspendedRegistration{}
+		return withheld
 	}
 	for i, key := range visibility.Projects {
 		if !markProjectKey.MatchString(key) || (i != 0 && visibility.Projects[i-1] >= key) {
-			return suspendedRegistration{}
+			return withheld
 		}
 	}
 	return suspendedRegistration{
