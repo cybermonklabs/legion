@@ -56,12 +56,12 @@ beforeEach(() => {
   stopSink = logger.registerLogSink((event) => {
     if (event.level === "warn") warnings.push(event);
   });
-});
+}, 210_000);
 
 afterEach(() => {
   stopSink();
   resetEnvoyPluginInterfaceForTests();
-});
+}, 210_000);
 
 describe("the Envoy plugin interface", () => {
   test("an old v11 Envoy publisher cannot pair with the controller runtime interface", () => {

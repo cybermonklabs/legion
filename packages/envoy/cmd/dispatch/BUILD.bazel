@@ -1,6 +1,6 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
@@ -262,6 +262,7 @@ _DISPATCH_TEST_PARTS = [
         ],
         rule = dict(
             name = "dispatch_alone_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_alone_test.tsv",
             size = "medium",
             timeout = "moderate",
             of = "dispatch_test",
@@ -364,6 +365,7 @@ _DISPATCH_TEST_PARTS = [
         ],
         rule = dict(
             name = "dispatch_merge_bot_runtime_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
             size = "medium",
             of = "dispatch_test",
             data = [
@@ -635,6 +637,7 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
     ],
+    case_caps = {"dispatch_test": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv", "dispatch_test_shard_10": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_10.tsv", "dispatch_test_shard_11": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_11.tsv", "dispatch_test_shard_12": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_12.tsv", "dispatch_test_shard_13": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_13.tsv", "dispatch_test_shard_14": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_14.tsv", "dispatch_test_shard_15": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_15.tsv", "dispatch_test_shard_16": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_16.tsv", "dispatch_test_shard_17": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_17.tsv", "dispatch_test_shard_18": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_18.tsv", "dispatch_test_shard_19": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_19.tsv", "dispatch_test_shard_2": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_2.tsv", "dispatch_test_shard_20": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_20.tsv", "dispatch_test_shard_21": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_21.tsv", "dispatch_test_shard_22": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_22.tsv", "dispatch_test_shard_23": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_23.tsv", "dispatch_test_shard_24": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_24.tsv", "dispatch_test_shard_3": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_3.tsv", "dispatch_test_shard_4": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_4.tsv", "dispatch_test_shard_5": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_5.tsv", "dispatch_test_shard_6": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_6.tsv", "dispatch_test_shard_7": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_7.tsv", "dispatch_test_shard_8": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_8.tsv", "dispatch_test_shard_9": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_9.tsv"},
 )
 
 # keep
@@ -692,6 +695,19 @@ _ISSUE_CREATE_ENV = {
     "ISSUE_CREATE_DRIVER": "$(rlocationpath :issue_create_inner)",
 }
 
+_ISSUE_CREATE_RECEIVER_CAP = go_case_cap(
+    "issue_create_receiver_test",
+    {},
+    ["//bazel/go:wrapper.sh"],
+    "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/issue_create_receiver_test.tsv",
+)
+_ISSUE_CREATE_CLIENTS_CAP = go_case_cap(
+    "issue_create_clients_test",
+    {},
+    ["//bazel/go:wrapper.sh"],
+    "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/issue_create_clients_test.tsv",
+)
+
 # keep
 with_tools_test(
     name = "issue_create_receiver_test",
@@ -700,13 +716,14 @@ with_tools_test(
         "TestIssueCreateReceiverLive",
         "-test.paniconexit0",
     ],
-    data = _ISSUE_CREATE_DATA + [":issue_create_receiver_bundle"],
+    data = _ISSUE_CREATE_DATA + _ISSUE_CREATE_RECEIVER_CAP.data + [":issue_create_receiver_bundle"],
     deadline = 180,
     env = dict(
         _ISSUE_CREATE_ENV,
         ISSUE_CREATE_SCRIPT = "$(rlocationpath :issue_create_receiver_bundle)/issue-create-receiver.js",
-    ),
+    ) | _ISSUE_CREATE_RECEIVER_CAP.env,
     services = ["postgres"],
+    tags = ["go-case-cap"],
     test = ":issue-create.sh",
     tools = ["bun"],
 )
@@ -719,7 +736,7 @@ with_tools_test(
         "TestIssueCreateClientsLive",
         "-test.paniconexit0",
     ],
-    data = _ISSUE_CREATE_DATA + [
+    data = _ISSUE_CREATE_DATA + _ISSUE_CREATE_CLIENTS_CAP.data + [
         ":issue_create_clients_bundle",
         "//packages/dispatch:web_dist",
         "@issue_create_cli//:bin/dispatch",
@@ -731,9 +748,9 @@ with_tools_test(
         ISSUE_CREATE_OLD_CLI = "$(rlocationpath @issue_create_cli//:bin/dispatch)",
         ISSUE_CREATE_SCRIPT = "$(rlocationpath :issue_create_clients_bundle)/issue-create-clients.js",
         ISSUE_CREATE_WEB_DIST = "$(rlocationpath //packages/dispatch:web_dist)",
-    ),
+    ) | _ISSUE_CREATE_CLIENTS_CAP.env,
     services = ["postgres"],
-    tags = ["x86_64"],
+    tags = ["go-case-cap", "x86_64"],
     test = ":issue-create.sh",
     tools = [
         "bun",
@@ -778,12 +795,14 @@ go_tagged_test(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
 )
 
 # keep
 [
     go_test_part(
         name = name,
+        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         of = "dispatch_memory_test",
         args = [
             "-test.run",
@@ -843,6 +862,7 @@ go_tagged_test(
     },
     shard_count = 16,
     tag = "multiprocess",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_multiprocess_test.tsv",
 )
 
 # keep
@@ -1057,6 +1077,7 @@ dispatch_build_test(
         "x86_64",
     ],
     tools = ["bun"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
 )
 
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
@@ -1127,6 +1148,7 @@ dispatch_build_test(
         "x86_64",
     ],
     tools = ["bun"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
 )
 
 # keep
