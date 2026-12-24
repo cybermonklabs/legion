@@ -45,10 +45,10 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) {
-	healthzPath.Handle(mux, healthzHandler(database, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
+	healthzPath.Handle(mux, laterGate(healthzHandler(database, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
-		issuers, reads))
+		issuers, reads)))
 	readyzPath.HandleFunc(mux, readyzHandler(database, release))
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
