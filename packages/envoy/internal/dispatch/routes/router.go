@@ -152,6 +152,7 @@ type AppContextOptions struct {
 	SearchHedgeAfter             time.Duration
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
+	PodView                      api.PodReader
 	LargeFileStorage             string
 	TestHooksEnabled             bool
 	TestRouteHooks               api.TestRouteHooks
@@ -276,6 +277,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
+		PodView:                      opts.PodView,
 		LargeFileStorage:             opts.LargeFileStorage,
 		TestHooksEnabled:             opts.TestHooksEnabled,
 		TestRouteHooks:               opts.TestRouteHooks,

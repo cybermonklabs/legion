@@ -1,0 +1,16 @@
+kind: Fixed
+body: >-
+  A phase worker's late completion of a step that a later plan version took off its task's line is
+  now read and recorded on its own task only, and no longer overwrites the record of the role's row
+  that stands for its other steps. Three answers of the completion route change, all to
+  HANDOFF_NOT_CURRENT_PHASE. If the same claim started that role's step on another task while the route
+  was writing the completion's handoff record and the completion served entry 0, the daemon accepted it
+  (200) and recorded it on the other task's row; it now refuses it, spends its key and writes no row (no
+  incident is known). A late completion of another phase whose entry differs from the role's current
+  entry, while the role runs no step at the task's phase, is now refused before the handoff record is
+  written, with its key unspent: where the role's newest run is on a task a plan version deleted it was
+  accepted (200), and where the role's newest run is another task's under another claim it was refused
+  HANDOFF_NOT_THE_STEPS_WORKER.
+time: 2026-12-20T11:58:46Z
+custom:
+    Issue: INFRA-6532

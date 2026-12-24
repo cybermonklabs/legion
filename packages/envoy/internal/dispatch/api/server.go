@@ -272,6 +272,9 @@ type Deps struct {
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
 	Files files.Store
+	// PodView reads the pods agents' sessions run in (cmd/dispatch: DISPATCH_POD_VIEW_PROJECT).
+	// A nil reader gives the pod routes an empty page.
+	PodView PodReader
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
 	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
 	// (uploadTooLarge). Empty is a deployment that names none.
@@ -675,6 +678,8 @@ type DepsInput struct {
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
+
+	PodView PodReader
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
@@ -873,6 +878,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchHedgeAfter:             input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:        input.SearchItemsWorkerRuns,
 		Files:                        input.Files,
+		PodView:                      input.PodView,
 		LargeFileStorage:             input.LargeFileStorage,
 		TestHooksEnabled:             input.TestHooksEnabled,
 		TestRouteHooks:               input.TestRouteHooks,
