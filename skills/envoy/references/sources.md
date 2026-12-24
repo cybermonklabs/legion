@@ -13,8 +13,8 @@ Read this when you subscribe to one of these sources or test its routing.
 
 - Reply in a thread with `slack_post`.
 
-- A `slack_post` to a person, by their user id or `D...` channel, subscribes you to `notifications.slack.*.<D...>.message`, so their reply reaches you.
-  A direct message no session follows goes on `notifications.slack.<team>.<channel>.unfollowed`.
+- A `slack_post` to a person, by their user id or `D...` channel, claims their direct message for you for 72 hours: their reply comes to your own subject when it is in a thread you posted in, or when you posted there last.
+  A `.unclaimed` notice names a direct message no session claimed, without its text: read it under `agent-secrets LEGION_SLACK_BOT_TOKEN` with `conversations.history` (`channel`, `latest` and `oldest` its `ts`, `inclusive=true`), or with `conversations.replies` (`channel`, `ts` its `thread_ts`) when it has a `thread_ts`, then answer with `slack_post`.
 
 ```text
 envoy_subscribe(["notifications.slack.T01234567.C01234567.thread.1_000.>"])

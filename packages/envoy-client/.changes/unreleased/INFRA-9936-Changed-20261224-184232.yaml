@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
   `slack_post`'s description says that a post in a direct message (a `D…` channel, or a person's
-  user id) subscribes the session to that direct message's replies, and that its answer names the
-  topic (`follows`) or why it could not subscribe (`follow_error`).
+  user id) claims that direct message for the session for 72 hours, so the person's reply comes to
+  the session's own subject, and that the answer names the claim topics (`claims`) or why the claim
+  failed (`claim_error`).
 time: 2026-12-24T18:42:32Z
 custom:
   Issue: INFRA-9936

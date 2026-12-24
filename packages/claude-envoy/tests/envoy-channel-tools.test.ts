@@ -561,7 +561,7 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
   }
 })
 
-test("slack_post to a person follows their direct message, and says so when it cannot", async () => {
+test("slack_post to a person claims their direct message, and says so when it cannot", async () => {
   const restore = captureEnvironment(["PATH", "SLACK_POST_API_URL"])
   let slack: Server<undefined> | undefined
   try {
@@ -595,35 +595,48 @@ test("slack_post to a person follows their direct message, and says so when it c
       session: sessionWith(followed),
       clientInstanceID: INSTANCE,
     }
-    const refusing: ChannelToolRuntime = {
+    const unreachable: ChannelToolRuntime = {
       ...runtime,
       session: {
         ...sessionWith([]),
         follow: async () => Promise.reject(new Error("the listener is unreachable")),
       },
     }
+    const refusing: ChannelToolRuntime = {
+      ...runtime,
+      session: { ...sessionWith([]), follow: async () => ({ added: [], warnings: [] }) },
+    }
+    const claims = [
+      "notifications.slack.*.D00000000.message",
+      "notifications.slack.*.D00000000.thread.1700000000_000200.message",
+    ]
 
     const posted = await executeEnvoyTool(runtime, "slack_post", {
       channel: "U00000000",
       text: "Ship ACME-12?",
     })
-    const unfollowed = await executeEnvoyTool(refusing, "slack_post", {
+    const failed = await executeEnvoyTool(unreachable, "slack_post", {
+      channel: "U00000000",
+      text: "Ship ACME-12?",
+    })
+    const refused = await executeEnvoyTool(refusing, "slack_post", {
       channel: "U00000000",
       text: "Ship ACME-12?",
     })
 
-    expect(posted).toEqual({
+    expect(posted).toEqual({ channel: "D00000000", ts: "1700000000.000200", claims })
+    expect(followed).toEqual(claims)
+    expect(failed).toEqual({
       channel: "D00000000",
       ts: "1700000000.000200",
-      follows: "notifications.slack.*.D00000000.message",
+      claim_error: "the listener is unreachable",
     })
-    expect(followed).toEqual(["notifications.slack.*.D00000000.message"])
-    expect(unfollowed).toEqual({
+    expect(refused).toEqual({
       channel: "D00000000",
       ts: "1700000000.000200",
-      follow_error: "the listener is unreachable",
+      claim_error: `the session does not follow ${claims.join(", ")}: the listener refused it, or the session is stopping`,
     })
-    expect(posts).toBe(2)
+    expect(posts).toBe(3)
   } finally {
     slack?.stop(true)
     restore()

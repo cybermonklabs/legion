@@ -1,9 +1,10 @@
 kind: Added
 body: |-
-  `slack_post` to a person's user id or a direct message channel follows
-  `notifications.slack.*.<D…>.message`, so the person's reply reaches the session. The answer adds
-  `follows` with the topic, or `follow_error` with the reason when the follow failed; the post stands
-  either way.
+  `slack_post` to a person's user id or a direct message channel claims that direct message for the
+  session by following `slackDirectMessageClaimTopics`, so the listener delivers the person's reply
+  to the session's own subject. The answer adds `claims` with the topics, or `claim_error` when the
+  follow failed or the session does not follow a topic after registering (the listener refused it);
+  the post stands either way.
 time: 2026-12-24T18:42:32Z
 custom:
   Issue: INFRA-9936

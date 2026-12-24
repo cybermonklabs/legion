@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -593,46 +594,28 @@ func slackDirectMessageBody(event map[string]any) map[string]any {
 	return map[string]any{"team_id": "T01234567", "event_id": "EvDM1", "event": base}
 }
 
-func TestSlackEnvelopesDeliverAPersonsDirectMessage(t *testing.T) {
+func TestSlackEnvelopesPublishNoDirectMessageOnASlackSubject(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		event map[string]any
-		want  []string
+		name   string
+		event  map[string]any
+		person bool
 	}{
-		{"a message", map[string]any{"user": "U01234567", "text": "yes, ship it"},
-			[]string{"notifications.slack.T01234567.D01234567.message"}},
-		{"a thread reply", map[string]any{"user": "U01234567", "text": "yes", "thread_ts": "1700000000.000100"},
-			[]string{"notifications.slack.T01234567.D01234567.thread.1700000000_000100.message", "notifications.slack.T01234567.D01234567.message"}},
-		{"a file", map[string]any{"subtype": "file_share", "user": "U01234567", "files": []any{map[string]any{"name": "shot.png"}}},
-			[]string{"notifications.slack.T01234567.D01234567.message"}},
-		{"a thread reply also sent to the channel", map[string]any{"subtype": "thread_broadcast", "user": "U01234567", "text": "yes", "thread_ts": "1700000000.000100"},
-			[]string{"notifications.slack.T01234567.D01234567.thread.1700000000_000100.message", "notifications.slack.T01234567.D01234567.message"}},
+		{"a message", map[string]any{"user": "U01234567", "text": "yes, ship it"}, true},
+		{"a thread reply", map[string]any{"user": "U01234567", "text": "yes", "thread_ts": "1700000000.000100"}, true},
+		{"a file", map[string]any{"subtype": "file_share", "user": "U01234567", "files": []any{map[string]any{"name": "shot.png"}}}, true},
+		{"a thread reply also sent to the channel", map[string]any{"subtype": "thread_broadcast", "user": "U01234567", "text": "yes", "thread_ts": "1700000000.000100"}, true},
+		{"the app's own post", map[string]any{"user": "UAPPBOT01", "bot_id": "B01234567", "app_id": "A01234567", "text": "Should I ship it?"}, false},
+		{"a bot message", map[string]any{"subtype": "bot_message", "bot_id": "B01234567", "text": "Should I ship it?"}, false},
+		{"an edit", map[string]any{"subtype": "message_changed", "message": map[string]any{"user": "U01234567", "text": "yes, ship it now", "ts": "1700000000.000200"}}, false},
+		{"a deletion", map[string]any{"subtype": "message_deleted", "deleted_ts": "1700000000.000200"}, false},
 	} {
-		items := SlackEnvelopes(SlackEnvelopeInput{EventID: "e1", TraceID: "t1", Body: slackDirectMessageBody(tc.event)})
-		var topics []string
-		for _, item := range items {
-			topics = append(topics, item.Topic)
+		body := slackDirectMessageBody(tc.event)
+		if items := SlackEnvelopes(SlackEnvelopeInput{EventID: "e1", TraceID: "t1", Body: body}); len(items) != 0 {
+			t.Errorf("%s: %d envelopes on Slack subjects, want none: %+v", tc.name, len(items), items)
 		}
-		if !slices.Equal(topics, tc.want) {
-			t.Errorf("%s: topics %q, want %q", tc.name, topics, tc.want)
-		}
-	}
-}
-
-func TestSlackEnvelopesDropTheAppsOwnDirectMessagesAndEdits(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		event map[string]any
-	}{
-		{"the app's own post", map[string]any{"user": "UAPPBOT01", "bot_id": "B01234567", "app_id": "A01234567", "text": "Should I ship it?"}},
-		{"a bot message", map[string]any{"subtype": "bot_message", "bot_id": "B01234567", "text": "Should I ship it?"}},
-		{"an edit", map[string]any{"subtype": "message_changed", "message": map[string]any{"user": "U01234567", "text": "yes, ship it now", "ts": "1700000000.000200"}}},
-		{"a deletion", map[string]any{"subtype": "message_deleted", "deleted_ts": "1700000000.000200"}},
-	} {
-		if items := SlackEnvelopes(SlackEnvelopeInput{EventID: "e1", TraceID: "t1", Body: slackDirectMessageBody(tc.event)}); len(items) != 0 {
-			t.Errorf("%s: %d envelopes, want none: %+v", tc.name, len(items), items)
+		if got := SlackPersonDirectMessage(body); got != tc.person {
+			t.Errorf("%s: SlackPersonDirectMessage = %v, want %v", tc.name, got, tc.person)
 		}
 	}
 	channel := SlackEnvelopes(SlackEnvelopeInput{EventID: "e1", TraceID: "t1", Body: map[string]any{
@@ -644,27 +627,63 @@ func TestSlackEnvelopesDropTheAppsOwnDirectMessagesAndEdits(t *testing.T) {
 	}
 }
 
-func TestSlackUnfollowedCopiesAPersonsDirectMessageOntoItsChannelsUnfollowedTopic(t *testing.T) {
+func TestSlackDirectClaimGoesToTheThreadsPosterElseTheLatestPoster(t *testing.T) {
 	t.Parallel()
-	body := slackDirectMessageBody(map[string]any{"user": "U01234567", "text": "yes", "thread_ts": "1700000000.000100"})
-	items := SlackEnvelopes(SlackEnvelopeInput{EventID: "e1", TraceID: "t1", Body: body})
-	copied, ok := SlackUnfollowed(body, items)
-	if !ok {
-		t.Fatal("a person's direct message has no unfollowed copy")
+	const channel = "notifications.slack.*.D01234567.message"
+	marker := func(ts string) string { return "notifications.slack.*.D01234567.thread." + ts + ".message" }
+	rows := []SlackClaimRow{
+		{"ses_asked_first", []string{channel, marker("1700000000_000100")}},
+		{"ses_replied_in_its_thread", []string{channel, marker("1700000500_000000"), marker("1700000000_000100")}},
+		{"ses_posted_last", []string{channel, marker("1700001000_000000")}},
+		{"ses_other_person", []string{"notifications.slack.*.D09999999.message", "notifications.slack.*.D09999999.thread.1700002000_000000.message"}},
+		{"ses_every_slack_message", []string{"notifications.slack.>"}},
 	}
-	want := items[len(items)-1]
-	want.Topic = "notifications.slack.T01234567.D01234567.unfollowed"
-	if !reflect.DeepEqual(copied, want) {
-		t.Fatalf("unfollowed copy %+v, want the channel envelope on the unfollowed topic %+v", copied, want)
+	for _, tc := range []struct {
+		name   string
+		event  map[string]any
+		rows   []SlackClaimRow
+		window time.Duration
+		want   string
+	}{
+		{"a top-level reply goes to the latest poster", map[string]any{"ts": "1700002000.000000"}, rows, SlackDirectClaimWindow, "ses_posted_last"},
+		{"a thread reply goes to the latest poster in that thread", map[string]any{"ts": "1700002000.000000", "thread_ts": "1700000000.000100"}, rows, SlackDirectClaimWindow, "ses_replied_in_its_thread"},
+		{"a reply in a thread no session posted in goes to the latest poster", map[string]any{"ts": "1700002000.000000", "thread_ts": "1700001500.000000"}, rows, SlackDirectClaimWindow, "ses_posted_last"},
+		{"a post older than the window claims nothing", map[string]any{"ts": "1700001000.000001"}, []SlackClaimRow{{"ses_old", []string{channel, marker("1700000000_000000")}}}, 1000 * time.Second, ""},
+		{"a session with no post in the channel claims nothing", map[string]any{"ts": "1700002000.000000"}, rows[3:], SlackDirectClaimWindow, ""},
+		{"equal posts go to the first session id", map[string]any{"ts": "1700002000.000000"}, []SlackClaimRow{{"ses_b", []string{marker("1700001000_000000")}}, {"ses_a", []string{marker("1700001000_000000")}}}, SlackDirectClaimWindow, "ses_a"},
+	} {
+		got, claimed := SlackDirectClaim(tc.rows, slackDirectMessageBody(tc.event), tc.window)
+		if got != tc.want || claimed != (tc.want != "") {
+			t.Errorf("%s: claimed by %q (%v), want %q", tc.name, got, claimed, tc.want)
+		}
 	}
-	channelBody := map[string]any{"team_id": "T01234567", "event_id": "EvC1",
-		"event": map[string]any{"type": "message", "channel": "C01234567", "channel_type": "channel", "user": "U01234567", "text": "hi"}}
-	if _, ok := SlackUnfollowed(channelBody, SlackEnvelopes(SlackEnvelopeInput{EventID: "e2", TraceID: "t2", Body: channelBody})); ok {
-		t.Error("a channel message has an unfollowed copy")
+}
+
+func TestSlackDirectMessageGoesOnTheSessionsOwnSubjectOrOutUnclaimedWithoutItsText(t *testing.T) {
+	t.Parallel()
+	input := SlackEnvelopeInput{EventID: "e1", TraceID: "t1", Body: slackDirectMessageBody(map[string]any{
+		"user": "U01234567", "text": "my salary is private", "thread_ts": "1700000000.000100",
+	})}
+	direct := SlackDirectEnvelope(input, "ses_asked")
+	if direct.Topic != "notifications.agent.ses_asked" || direct.DedupeKey != "slack.EvDM1" || !strings.Contains(direct.Payload, "my salary is private") {
+		t.Errorf("claimed direct message %+v, want the message on notifications.agent.ses_asked under slack.EvDM1", direct)
 	}
-	own := slackDirectMessageBody(map[string]any{"bot_id": "B01234567", "text": "Should I ship it?"})
-	if _, ok := SlackUnfollowed(own, SlackEnvelopes(SlackEnvelopeInput{EventID: "e3", TraceID: "t3", Body: own})); ok {
-		t.Error("the app's own direct message has an unfollowed copy")
+	unclaimed := SlackUnclaimedEnvelope(input)
+	if err := unclaimed.Validate(); err != nil {
+		t.Fatalf("unclaimed notice does not validate: %v", err)
+	}
+	if unclaimed.Topic != "notifications.slack.T01234567.D01234567.unclaimed" || unclaimed.DedupeKey != "slack.EvDM1" {
+		t.Errorf("unclaimed notice on %q under %q, want notifications.slack.T01234567.D01234567.unclaimed under slack.EvDM1", unclaimed.Topic, unclaimed.DedupeKey)
+	}
+	if strings.Contains(unclaimed.Payload+unclaimed.PayloadSummary, "salary") {
+		t.Errorf("unclaimed notice carries the message's text: %q / %q", unclaimed.PayloadSummary, unclaimed.Payload)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(unclaimed.Payload), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["channel_id"] != "D01234567" || payload["user_id"] != "U01234567" || payload["ts"] != "1700000000.000200" || payload["thread_ts"] != "1700000000.000100" {
+		t.Errorf("unclaimed notice payload %v, want the channel, the person, the ts and the thread_ts to read it by", payload)
 	}
 }
 

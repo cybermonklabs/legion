@@ -712,7 +712,7 @@ func SlackEnvelope(input SlackEnvelopeInput) Envelope {
 
 func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 	event := mapValue(input.Body["event"])
-	if slackDirectMessage(event) && !slackPersonPost(event) {
+	if slackDirectMessage(event) {
 		return nil
 	}
 	item := SlackEnvelope(input)
@@ -730,16 +730,128 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 	return out
 }
 
-const SlackUnfollowedKind = "unfollowed"
+const (
+	SlackUnclaimedKind     = "unclaimed"
+	SlackDirectClaimWindow = 72 * time.Hour
+)
 
-func SlackUnfollowed(body map[string]any, items []Envelope) (Envelope, bool) {
-	if len(items) == 0 || !slackDirectMessage(mapValue(body["event"])) {
-		return Envelope{}, false
-	}
+type SlackClaimRow struct {
+	SessionID string
+	Topics    []string
+}
+
+func SlackPersonDirectMessage(body map[string]any) bool {
+	event := mapValue(body["event"])
+	return slackDirectMessage(event) && slackPersonPost(event)
+}
+
+func SlackDirectClaimSubject(body map[string]any) string {
 	team, channel := slackAddress(body)
-	item := items[len(items)-1]
-	item.Topic = SlackSubject(team, channel, SlackUnfollowedKind)
-	return item, true
+	return SlackSubject(team, channel, "message")
+}
+
+func SlackDirectClaim(rows []SlackClaimRow, body map[string]any, window time.Duration) (string, bool) {
+	team, channel := slackAddress(body)
+	event := mapValue(body["event"])
+	replyAt, ok := slackMicros(stringValue(event["ts"]))
+	if !ok {
+		return "", false
+	}
+	thread := SanitizeSubjectSegment(stringValue(event["thread_ts"]))
+	since := replyAt - window.Microseconds()
+	var anyClaim, threadClaim slackClaim
+	for _, row := range rows {
+		latest, inThread := slackRowClaim(row.Topics, team, channel, thread)
+		if latest < since {
+			continue
+		}
+		claim := slackClaim{row.SessionID, latest}
+		anyClaim = anyClaim.later(claim)
+		if inThread {
+			threadClaim = threadClaim.later(claim)
+		}
+	}
+	for _, claim := range []slackClaim{threadClaim, anyClaim} {
+		if claim.session != "" {
+			return claim.session, true
+		}
+	}
+	return "", false
+}
+
+func SlackDirectEnvelope(input SlackEnvelopeInput, session string) Envelope {
+	item := SlackEnvelope(input)
+	item.Topic = LegacyAgentSubject(session)
+	return item
+}
+
+func SlackUnclaimedEnvelope(input SlackEnvelopeInput) Envelope {
+	team, channel := slackAddress(input.Body)
+	event := mapValue(input.Body["event"])
+	user, ts, thread := stringValue(event["user"]), stringValue(event["ts"]), stringValue(event["thread_ts"])
+	return Envelope{
+		EventID:       input.EventID,
+		Source:        "slack",
+		SourceEventID: stringValue(input.Body["event_id"]),
+		Topic:         SlackSubject(team, channel, SlackUnclaimedKind),
+		DedupeKey:     "slack." + stringValue(input.Body["event_id"]),
+		IssuedAt:      NowMillis(),
+		PayloadSummary: OneLineSummary(fmt.Sprintf(
+			"a person's slack direct message that no session claimed, from %s in %s at ts %s; read it with conversations.history",
+			user, channel, ts)),
+		Payload: payloadJSON(map[string]string{
+			"kind": SlackUnclaimedKind, "event_type": "message", "team_id": stringValue(input.Body["team_id"]),
+			"channel_id": channel, "channel_type": "im", "user_id": user, "ts": ts, "thread_ts": thread,
+		}),
+		TraceID: input.TraceID,
+	}
+}
+
+type slackClaim struct {
+	session string
+	at      int64
+}
+
+func (c slackClaim) later(other slackClaim) slackClaim {
+	if c.session == "" || other.at > c.at || other.at == c.at && other.session < c.session {
+		return other
+	}
+	return c
+}
+
+func slackRowClaim(topics []string, team, channel, thread string) (latest int64, inThread bool) {
+	latest = -1
+	for _, topic := range topics {
+		tokens := strings.Split(topic, ".")
+		if len(tokens) != 7 || tokens[0] != "notifications" || tokens[1] != "slack" ||
+			(tokens[2] != "*" && tokens[2] != team) || tokens[3] != channel || tokens[4] != "thread" || tokens[6] != "message" {
+			continue
+		}
+		at, ok := slackMicros(tokens[5])
+		if !ok {
+			continue
+		}
+		latest = max(latest, at)
+		inThread = inThread || thread != "" && tokens[5] == thread
+	}
+	return latest, inThread
+}
+
+func slackMicros(ts string) (int64, bool) {
+	seconds, fraction, _ := strings.Cut(strings.Replace(ts, "_", ".", 1), ".")
+	whole, err := strconv.ParseInt(seconds, 10, 64)
+	if err != nil || whole < 0 || len(fraction) > 6 {
+		return 0, false
+	}
+	micros := int64(0)
+	if fraction != "" {
+		part, err := strconv.ParseInt(fraction+strings.Repeat("0", 6-len(fraction)), 10, 64)
+		if err != nil || part < 0 {
+			return 0, false
+		}
+		micros = part
+	}
+	return whole*1_000_000 + micros, true
 }
 
 func slackAddress(body map[string]any) (team, channel string) {

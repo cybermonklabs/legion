@@ -59,7 +59,11 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 		}
 		if typeName(payload["type"]) == "event_callback" && stringValue(payload["event_id"]) != "" {
 			inner, _ := payload["event"].(map[string]any)
-			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
+			input := contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()}
+			items := contracts.SlackEnvelopes(input)
+			if contracts.SlackPersonDirectMessage(payload) {
+				items = []contracts.Envelope{slackDirectDelivery(ctx, waits.slackClaims, input)}
+			}
 			for _, item := range items {
 				if err := item.Validate(); err != nil {
 					continue
@@ -69,34 +73,20 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 					return
 				}
 			}
-			if unfollowed, ok := slackUnfollowed(ctx, waits.slackFollowed, payload, items); ok {
-				if err := publisher.PublishEachWithin(ctx, unfollowed, nil); err != nil {
-					deliveryFailed(w, "slack publish", err, failedOn{stringValue(payload["event_id"]), typeName(inner["type"]), unfollowed.Topic})
-					return
-				}
-			}
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	}
 }
 
-func slackUnfollowed(ctx context.Context, followed func(context.Context, ...string) (bool, error), payload map[string]any, items []contracts.Envelope) (contracts.Envelope, bool) {
-	if followed == nil {
-		return contracts.Envelope{}, false
+func slackDirectDelivery(ctx context.Context, claims func(context.Context, string) ([]contracts.SlackClaimRow, error), input contracts.SlackEnvelopeInput) contracts.Envelope {
+	if claims != nil {
+		rows, err := claims(ctx, contracts.SlackDirectClaimSubject(input.Body))
+		if err != nil {
+			log.Printf("slack direct message %s: which session claims it is unknown, so it goes out unclaimed: %v", stringValue(input.Body["event_id"]), err)
+		} else if session, claimed := contracts.SlackDirectClaim(rows, input.Body, contracts.SlackDirectClaimWindow); claimed {
+			return contracts.SlackDirectEnvelope(input, session)
+		}
 	}
-	unfollowed, direct := contracts.SlackUnfollowed(payload, items)
-	if !direct || unfollowed.Validate() != nil {
-		return contracts.Envelope{}, false
-	}
-	topics := make([]string, 0, len(items))
-	for _, item := range items {
-		topics = append(topics, item.Topic)
-	}
-	found, err := followed(ctx, topics...)
-	if err != nil {
-		log.Printf("slack direct message %s: whether a session follows it is unknown, so it goes on %s too: %v", stringValue(payload["event_id"]), unfollowed.Topic, err)
-		return unfollowed, true
-	}
-	return unfollowed, !found
+	return contracts.SlackUnclaimedEnvelope(input)
 }

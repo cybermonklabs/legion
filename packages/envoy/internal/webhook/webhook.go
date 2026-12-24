@@ -18,7 +18,7 @@ type HandlerOption func(*handlerWaits)
 type handlerWaits struct {
 	slackAnswer, slackRoom       time.Duration
 	slackClock, slackAnswerClock clock.Clock
-	slackFollowed                func(context.Context, ...string) (bool, error)
+	slackClaims                  func(context.Context, string) ([]contracts.SlackClaimRow, error)
 }
 
 func webhookWaits(opts []HandlerOption) handlerWaits {
@@ -50,8 +50,8 @@ func WithSlackRoomWait(wait time.Duration) HandlerOption {
 	return func(w *handlerWaits) { w.slackRoom = wait }
 }
 
-func WithSlackFollowers(followed func(context.Context, ...string) (bool, error)) HandlerOption {
-	return func(w *handlerWaits) { w.slackFollowed = followed }
+func WithSlackDirectClaims(claims func(context.Context, string) ([]contracts.SlackClaimRow, error)) HandlerOption {
+	return func(w *handlerWaits) { w.slackClaims = claims }
 }
 
 type Publisher interface {

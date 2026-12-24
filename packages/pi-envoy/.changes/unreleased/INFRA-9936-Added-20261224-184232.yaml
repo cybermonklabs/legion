@@ -1,9 +1,10 @@
 kind: Added
 body: |-
-  `slack_post` to a person's user id or a direct message channel subscribes the session to
-  `notifications.slack.*.<D…>.message`, as `envoy_subscribe` does, so the person's reply reaches it.
-  The answer adds `follows` with the topic, or `follow_error` with the reason when the subscription
-  failed; the post stands either way.
+  `slack_post` to a person's user id or a direct message channel claims that direct message for the
+  session: it follows `slackDirectMessageClaimTopics`, as `envoy_subscribe` does, so the listener
+  delivers the person's reply to the session's own subject. The answer adds `claims` with the
+  topics, or `claim_error` with the reason when the claim failed or the listener refused a topic;
+  the post stands either way.
 time: 2026-12-24T18:42:32Z
 custom:
   Issue: INFRA-9936

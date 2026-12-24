@@ -6852,24 +6852,31 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("slack_post to a person subscribes this session to the replies in their direct message", async () => {
+  test("slack_post in a person's thread claims their direct message and that thread", async () => {
     const rig = await slackPostRig({ ok: true, channel: "D00000000", ts: "1700000000.000200" });
     try {
       const result = await rig.tool.execute("", {
         channel: "U00000000",
+        thread_ts: "1700000000.000100",
         text: "Should I ship ACME-12?",
       });
 
+      const claims = [
+        "notifications.slack.*.D00000000.message",
+        "notifications.slack.*.D00000000.thread.1700000000_000200.message",
+        "notifications.slack.*.D00000000.thread.1700000000_000100.message",
+      ];
       expect(result.isError).not.toBe(true);
       expect(result.content[0]?.text).toBe(
-        "posted 1700000000.000200 in D00000000; a reply in this direct message reaches this session (notifications.slack.*.D00000000.message)"
+        "posted 1700000000.000200 in D00000000, thread 1700000000.000100; the person's reply in this direct message reaches this session"
       );
       expect(result.details).toStrictEqual({
         channel: "D00000000",
+        thread_ts: "1700000000.000100",
         ts: "1700000000.000200",
-        follows: "notifications.slack.*.D00000000.message",
+        claims,
       });
-      expect(natsState.controls.has("notifications.slack.*.D00000000.message")).toBe(true);
+      for (const claim of claims) expect(natsState.controls.has(claim)).toBe(true);
       expect(rig.posts).toHaveLength(1);
     } finally {
       rig.stop();

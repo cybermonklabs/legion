@@ -41,7 +41,7 @@ import {
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
   SLACK_DIRECT_MESSAGE_CHANNEL_PATTERN,
-  slackDirectMessageTopic,
+  slackDirectMessageClaimTopics,
   slackTopicChannel,
   topicForms,
   topicNamesGithubKind,
@@ -7139,22 +7139,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (!SLACK_DIRECT_MESSAGE_CHANNEL_PATTERN.test(posted.channel)) {
             return toolSuccess(said, details);
           }
-          const topic = slackDirectMessageTopic(posted.channel);
-          const failure = directMessageFollowFailure(
-            await execute(EnvoyToolOperation.subscribe, { topics: [topic] }, context),
-            topic
+          const topics = slackDirectMessageClaimTopics(posted.channel, posted.ts, posted.threadTs);
+          const failure = directMessageClaimFailure(
+            await execute(EnvoyToolOperation.subscribe, { topics }, context),
+            topics
           );
           return failure === undefined
             ? toolSuccess(
-                `${said}; a reply in this direct message reaches this session (${topic})`,
+                `${said}; the person's reply in this direct message reaches this session`,
                 {
                   ...details,
-                  follows: topic,
+                  claims: topics,
                 }
               )
             : toolSuccess(
-                `${said}; a reply in this direct message does not reach this session: ${failure}`,
-                { ...details, follow_error: failure }
+                `${said}; the person's reply in this direct message does not reach this session: ${failure}`,
+                { ...details, claim_error: failure }
               );
         }
       }
@@ -7164,15 +7164,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   }
 }
 
-function directMessageFollowFailure(result: ToolResult, topic: string): string | undefined {
+function directMessageClaimFailure(
+  result: ToolResult,
+  topics: readonly string[]
+): string | undefined {
   if (result.isError === true) {
     const [first] = result.content;
-    return first?.type === "text" ? first.text : `envoy_subscribe refused ${topic}`;
+    return first?.type === "text" ? first.text : `envoy_subscribe refused ${topics.join(", ")}`;
   }
   const { registrationError, refused } = result.details;
   if (typeof registrationError === "string") return registrationError;
-  if (Array.isArray(refused) && refused.includes(topic)) {
-    return `the listener refused ${topic} for this session's projects`;
+  const named = Array.isArray(refused) ? topics.filter((topic) => refused.includes(topic)) : [];
+  if (named.length > 0) {
+    return `the listener refused ${named.join(", ")} for this session's projects`;
   }
   return undefined;
 }

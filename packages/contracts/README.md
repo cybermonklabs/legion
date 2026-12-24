@@ -339,7 +339,7 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 | Thread reply (message) | Channel topic + `notifications.slack.{team}.{channel}.thread.{normalized_ts}.message` |
 | Thread mention (`app_mention` in thread) | Channel topic + `notifications.slack.{team}.{channel}.thread.{normalized_ts}.mention` |
 | Standalone message (no `thread_ts`) | Channel topic only (no thread envelope) |
-| A person's direct message (`channel_type` `im`) | The channel and thread topics above, and `notifications.slack.{team}.{channel}.unfollowed` too when no session follows them; the app's own posts, edits and deletions there publish nothing |
+| A person's direct message (`channel_type` `im`) | No Slack topic: `notifications.agent.{session}` of the session that claims it, else a notice without the text on `notifications.slack.{team}.{channel}.unclaimed`; the app's own posts, edits and deletions there publish nothing |
 
 **Thread timestamp normalization:** Slack `thread_ts` values contain dots (e.g., `1234567890.123456`) which conflict with NATS segment separators.
 The `slackThreadSubject` helper normalizes by replacing `.` with `_` (→ `1234567890_123456`), making the thread identifier a single NATS segment.
@@ -355,8 +355,9 @@ The `slackThreadSubject` helper normalizes by replacing `.` with `_` (→ `12345
 | Only messages in thread | `notifications.slack.T.C.thread.1234567890_123456.message` |
 | Only mentions in thread | `notifications.slack.T.C.thread.1234567890_123456.mention` |
 | All threads in channel | `notifications.slack.T.C.thread.>` |
-| A person's replies in one direct message (`slackDirectMessageTopic(channel)`, which `slack_post` follows) | `notifications.slack.*.D.message` |
-| Direct messages no session follows | `notifications.slack.*.*.unfollowed` |
+| Notices of direct messages no session claimed | `notifications.slack.*.*.unclaimed` |
+
+`slackDirectMessageClaimTopics(channel, ts, threadTs)` names the topics `slack_post` follows after a post in a direct message: the listener reads them as the session's claim on the replies and publishes nothing on them.
 
 ### Deduplication
 

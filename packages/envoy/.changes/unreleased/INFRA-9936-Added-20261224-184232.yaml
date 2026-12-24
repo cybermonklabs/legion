@@ -1,14 +1,16 @@
 kind: Added
 body: |-
-  The listener's Slack route takes a person's direct message to the Legion app. A message event
-  in a direct message channel (`channel_type` `im`) is published only when a person wrote it: the
-  app's own posts, edits and deletions there publish nothing. A person's message goes on its
-  channel's `notifications.slack.<team>.<channel>.message` (and its thread's topic), and, when no
-  session follows those topics in the interest registry, or the listener cannot tell yet, again on
-  `notifications.slack.<team>.<channel>.unfollowed` under the same `dedupe_key`, which a deployment
-  hands to a controller role through `ENVOY_ROLE_TOPICS`. The Slack app manifest
-  (`internal/intake/receiver/legion-app-manifest.yaml`) adds the `im:history` bot scope, the
-  `message.im` bot event and a Messages tab a person can write in.
+  The listener's Slack route delivers a person's direct message to the Legion app to one session, on
+  that session's own subject. A message event in a direct message channel (`channel_type` `im`)
+  goes on no Slack subject. A person's message goes, with its text and files, to
+  `notifications.agent.<session>` of the session that claims it: the session whose interest row
+  holds the latest `notifications.slack.*.<channel>.thread.<ts>.message` in the reply's thread, else
+  in the channel, no older than 72 hours, from a row the reaper has not stopped. With no claim, or
+  while the listener cannot tell, it publishes a notice without the text on
+  `notifications.slack.<team>.<channel>.unclaimed`, which a deployment hands to a controller role
+  through `ENVOY_ROLE_TOPICS`. The app's own posts, edits and deletions there publish nothing. The
+  Slack app manifest (`internal/intake/receiver/legion-app-manifest.yaml`) adds the `im:history`
+  bot scope, the `message.im` bot event and a Messages tab a person can write in.
 time: 2026-12-24T18:42:32Z
 custom:
   Issue: INFRA-9936

@@ -1,3 +1,5 @@
+import { slackThreadSubject } from "./subject";
+
 export const SLACK_POST_TEXT_MAX = 4000;
 
 export const SLACK_CHANNEL_ID_PATTERN = /^[CG][A-Z0-9]+$/;
@@ -8,8 +10,19 @@ export function slackMentionTopic(channel: string): string {
   return `notifications.slack.*.${channel}.mention`;
 }
 
-export function slackDirectMessageTopic(channel: string): string {
-  return `notifications.slack.*.${channel}.message`;
+export function slackDirectMessageClaimTopics(
+  channel: string,
+  ts: string,
+  threadTs?: string
+): string[] {
+  const topics = [
+    `notifications.slack.*.${channel}.message`,
+    slackThreadSubject("*", channel, ts, "message"),
+  ];
+  if (threadTs !== undefined && threadTs !== ts) {
+    topics.push(slackThreadSubject("*", channel, threadTs, "message"));
+  }
+  return topics;
 }
 
 export function slackTopicChannel(topic: string): string | undefined {

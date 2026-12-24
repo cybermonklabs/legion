@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -213,40 +214,43 @@ func TestSlackHandler(t *testing.T) {
 	}
 }
 
-func TestSlackHandlerCopiesADirectMessageNoSessionFollowsOntoItsUnfollowedTopic(t *testing.T) {
+func TestSlackHandlerDeliversAPersonsDirectMessageToTheSessionThatClaimsIt(t *testing.T) {
 	const (
-		dmTopic         = "notifications.slack.T01234567.D01234567.message"
-		unfollowedTopic = "notifications.slack.T01234567.D01234567.unfollowed"
+		claimSubject = "notifications.slack.T01234567.D01234567.message"
+		unclaimed    = "notifications.slack.T01234567.D01234567.unclaimed"
 	)
-	direct := `{"type":"event_callback","event_id":"EvDM1","team_id":"T01234567","event":{"type":"message","channel":"D01234567","channel_type":"im","user":"U01234567","text":"yes, ship it","ts":"1700000000.000200"}}`
+	direct := `{"type":"event_callback","event_id":"EvDM1","team_id":"T01234567","event":{"type":"message","channel":"D01234567","channel_type":"im","user":"U01234567","text":"yes, ship it","ts":"1700000100.000200"}}`
 	own := `{"type":"event_callback","event_id":"EvDM2","team_id":"T01234567","event":{"type":"message","channel":"D01234567","channel_type":"im","user":"UAPPBOT01","bot_id":"B01234567","text":"Should I ship it?","ts":"1700000000.000100"}}`
 	channel := `{"type":"event_callback","event_id":"EvC1","team_id":"T01234567","event":{"type":"message","channel":"C01234567","channel_type":"channel","user":"U01234567","text":"hi","ts":"1700000000.000300"}}`
+	asker := []contracts.SlackClaimRow{{SessionID: "ses_asked", Topics: []string{
+		"notifications.slack.*.D01234567.message", "notifications.slack.*.D01234567.thread.1700000000_000100.message",
+	}}}
 	for _, tc := range []struct {
 		name       string
 		body       string
-		followed   bool
+		rows       []contracts.SlackClaimRow
 		err        error
 		wantTopics []string
-		wantAsked  [][]string
+		wantAsked  []string
 	}{
-		{"a direct message a session follows goes on its own topic alone", direct, true, nil,
-			[]string{dmTopic}, [][]string{{dmTopic}}},
-		{"a direct message no session follows goes on the unfollowed topic too", direct, false, nil,
-			[]string{dmTopic, unfollowedTopic}, [][]string{{dmTopic}}},
-		{"a direct message whose followers are unknown goes on the unfollowed topic too", direct, false, errors.New("the interest registry is not open yet"),
-			[]string{dmTopic, unfollowedTopic}, [][]string{{dmTopic}}},
-		{"the app's own direct message goes nowhere and asks after no follower", own, false, nil, nil, nil},
-		{"a channel message asks after no follower", channel, false, nil,
+		{"a direct message goes to the session that claims it alone", direct, asker, nil,
+			[]string{"notifications.agent.ses_asked"}, []string{claimSubject}},
+		{"a direct message no session claims goes out unclaimed", direct, nil, nil,
+			[]string{unclaimed}, []string{claimSubject}},
+		{"a direct message whose claim is unknown goes out unclaimed", direct, asker, errors.New("the interest registry is not open yet"),
+			[]string{unclaimed}, []string{claimSubject}},
+		{"the app's own direct message goes nowhere and asks after no claim", own, asker, nil, nil, nil},
+		{"a channel message asks after no claim", channel, asker, nil,
 			[]string{"notifications.slack.T01234567.C01234567.message"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged := captureLog(t)
-			var asked [][]string
+			var asked []string
 			pub := &mockPublisher{}
 			handler := SlackHandler("s", pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-				WithSlackFollowers(func(_ context.Context, subjects ...string) (bool, error) {
-					asked = append(asked, subjects)
-					return tc.followed, tc.err
+				WithSlackDirectClaims(func(_ context.Context, subject string) ([]contracts.SlackClaimRow, error) {
+					asked = append(asked, subject)
+					return tc.rows, tc.err
 				}))
 			ts := strconv.FormatInt(time.Now().Unix(), 10)
 			req := httptest.NewRequest("POST", "/webhook/slack", strings.NewReader(tc.body))
@@ -261,19 +265,19 @@ func TestSlackHandlerCopiesADirectMessageNoSessionFollowsOntoItsUnfollowedTopic(
 			var topics []string
 			for _, item := range pub.published {
 				topics = append(topics, item.Topic)
+				if strings.HasPrefix(item.Topic, "notifications.slack.") && strings.Contains(item.Payload+item.PayloadSummary, "ship it") {
+					t.Errorf("a direct message's text went out on the Slack subject %s", item.Topic)
+				}
 			}
 			if !slices.Equal(topics, tc.wantTopics) {
 				t.Errorf("published on %q, want %q", topics, tc.wantTopics)
 			}
-			if !slices.EqualFunc(asked, tc.wantAsked, slices.Equal[[]string]) {
-				t.Errorf("asked after followers of %q, want %q", asked, tc.wantAsked)
+			if !slices.Equal(asked, tc.wantAsked) {
+				t.Errorf("asked after claims of %q, want %q", asked, tc.wantAsked)
 			}
-			if len(pub.published) == 2 && pub.published[1].DedupeKey != pub.published[0].DedupeKey {
-				t.Errorf("the unfollowed copy's dedupe key %q differs from its message's %q", pub.published[1].DedupeKey, pub.published[0].DedupeKey)
-			}
-			unknown := linesStarting(logged.String(), "slack direct message EvDM1: whether a session follows it is unknown")
+			unknown := linesStarting(logged.String(), "slack direct message EvDM1: which session claims it is unknown")
 			if (tc.err != nil) != (len(unknown) == 1) {
-				t.Errorf("unknown-follower lines %q for a check that answered %v", unknown, tc.err)
+				t.Errorf("unknown-claim lines %q for a lookup that answered %v", unknown, tc.err)
 			}
 		})
 	}

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/census"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -736,12 +737,21 @@ type openedInterests struct {
 	registry atomic.Pointer[store.Registry]
 }
 
-func (o *openedInterests) followed(ctx context.Context, subjects ...string) (bool, error) {
+func (o *openedInterests) slackClaims(ctx context.Context, subject string) ([]contracts.SlackClaimRow, error) {
 	registry := o.registry.Load()
 	if registry == nil {
-		return false, errors.New("the interest registry is not open yet")
+		return nil, errors.New("the interest registry is not open yet")
 	}
-	return registry.CaughtUpInterest(ctx, subjects...)
+	if _, err := registry.CaughtUpInterest(ctx, subject); err != nil {
+		return nil, err
+	}
+	var rows []contracts.SlackClaimRow
+	for _, interest := range registry.MatchAllMachines(subject) {
+		if !interest.Stopped {
+			rows = append(rows, contracts.SlackClaimRow{SessionID: interest.SessionID, Topics: interest.Topics})
+		}
+	}
+	return rows, nil
 }
 
 func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointer[listenerDeps], machineID string, logger *logging.Logger, listeningAt time.Time) {
@@ -1090,7 +1100,7 @@ func main() {
 		met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
 		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job and workflow_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"),
 		met.NewHistogram("envoy_github_ci_copy_stored_bytes", "File-store size in bytes of newly acknowledged CI copies and oversize markers, by family and kind.", []float64{512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}),
-		webhook.WithSlackFollowers(slackInterests.followed))
+		webhook.WithSlackDirectClaims(slackInterests.slackClaims))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
