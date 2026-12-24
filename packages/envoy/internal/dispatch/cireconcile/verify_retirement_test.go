@@ -436,8 +436,8 @@ func TestARecreatedRecordKeepsItsNewClaimAndRequestDuringRetirement(t *testing.T
 			}
 			if boundary == "after the request read" {
 				writer := h.interposeProofWriter()
-				writer.afterRequests = func() {
-					writer.afterRequests = nil
+				writer.afterLookup = func() {
+					writer.afterLookup = nil
 					recreate()
 				}
 				h.verifyPass()

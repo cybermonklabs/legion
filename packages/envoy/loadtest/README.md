@@ -18,7 +18,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `ci-requested`, `ci-requested-judge`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
@@ -32,6 +32,7 @@ same step before and after its change, and compares the two rows.
 | `loopseed_export.go` | `loadgen loop-seed-export`: `loopseed.seed.json`, which `loadgen run -loop-seed` reads — per proposal its issue key, its part documents with the last marked, its spare quote rows, its review pages and index, a capped sample of its open and resolved thread ids, and its requirement-id count. It is also this package's reader of that file and the weighted draw a step lands a read or a write with. |
 | `proposals-64796913-byid.tsv` | The seed's source: one row per proposal of the spec loop, by requirement id, as the loop held them on 2026-10-26. Its verified totals are the seed's identity, and a file that disagrees with one of them is refused by that total's name rather than planned under this seed's name. |
 | `stubembed.go` | `loadgen stub-embed`: Dispatch's own Azure embeddings contract, served over https with a certificate it writes, for a deployment that has no Azure resource (The embedding gate and the stub embedder, below) |
+| `ci_requested*.go` | `loadgen ci-requested` and `ci-requested-judge`: a real listener, two real Dispatch processes started cold at measured T0 and one fresh replacement after the appended cold signal, NATS and disposable Postgres; listener-only and appended preparation, signed CI and pull-request webhooks, a GitHub HTTP fake with background cohorts and planned 502s, revision-aware request evidence, the reconcile's pass lines, the hour-one `ci-verify` holder kill, the frozen warm census retained outside the pod, and the cold kill of the surviving original (Requested CI heads, below) |
 | `run.go` | One step: its phases (the dashboard probe, the window, the dashboard streams, the event and request generators on one open-loop schedule, the probes) and `summary.json` |
 | `schedule.go` | The `-schedule` parser and the rate plan that the open-loop schedule follows |
 | `recovery.go` | The recovery after the schedule's last drop, in 10 s windows |
@@ -142,6 +143,372 @@ part fails. The subshell keeps its `exit` from ending your shell.
 ```sh
 cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do bash loadtest/vm/vm.test.sh "$p" || rc=1; done; exit "$rc")
 ```
+
+## Requested CI heads
+
+`ci-requested` exercises the listener's actual verify and read protocols against Dispatch processes through two fault events in one continuing arm.
+Only GitHub is an HTTP fake.
+The listener, Dispatch, NATS and Postgres are real processes.
+It never patches tested source or changes production scheduling, quiet periods, claim lifetimes, request rewrites or episode limits.
+
+Run the builds, the probe and the full scenario in a builds Job, not an issue pod.
+The parent submits the Job through the MultiKueue manager and preserves its output before the worker pod disappears.
+The commands below are the Job's container commands, not a command to submit a Job.
+The fixed scenario is 230 minutes: 9 minutes of listener-only preparation, 120 of warm traffic, a 31-minute warm drain, 9 minutes of appended preparation, 30 of cold traffic and a 31-minute cold drain.
+The warm census's finalization and retention, the setup, the builds and the final evidence writing add to it.
+Give every full proof Job at least 300 minutes, plus twice any configured `-drain` above 31 minutes, and set that deadline before the run starts.
+A phase cut short by the deadline is `INVALID`, not a shortened proof; a final warm failure and a head-run failure that stands stay final whatever follows them.
+
+### Processes and prerequisites
+
+Use Linux with `/proc`, readable cgroup CPU/memory limits, and at least 1 GiB of free scratch disk at startup.
+Postgres must run as a non-root user.
+Use the Go version in `packages/envoy/go.mod`, and the prerequisites of `stack.sh setup`, among them an installed PostgreSQL 18 with vector, `btree_gin` and `pg_textsearch` 1.5.1 (`LOADTEST_PG_BINDIR` selects one outside `/usr/lib/postgresql/18/bin`).
+All builds, caches, generated credentials and run paths belong under the Job's `TMPDIR`.
+No production credential, endpoint or account is needed.
+The driver gives every child a clean environment and creates its RSA App key, webhook HMAC secret, API tokens and shared Dispatch signing key for this run alone.
+The GitHub fake verifies the real RS256 App JWTs and grants only installation permissions the client requests.
+
+Reuse `stack.sh setup` to build its pinned NATS, to record the PostgreSQL installation it selected (`stack.json` `pg_bindir`, the default of `-pg-bin`), and to allocate its below-ephemeral port block.
+Do **not** run `stack.sh start`, `seed` or `reset`.
+The command uses eight ports from `stack.json` (the replacement Dispatch takes `envoy_proxy`), starts its own fresh Postgres cluster and NATS store below its result directory, and waits on each child it starts.
+The cluster preloads `pg_textsearch`, whose library Dispatch's migrations need, with its segment compression off, as `stack.sh start` starts the stack's.
+Before the listener starts, the command creates on its NATS each bucket a listener copies (`bus.CopiedBuckets`), as `stack.sh start` does with `fixturebuckets`: no listener creates one.
+Its database is the fresh cluster's `postgres` database, with JIT off; it never opens an existing stack database.
+Before measured T0 and with no Dispatch process, `loadgen` itself brings that database to Dispatch's schema with the store's own non-serving migration, `store.Open` and `(*store.Store).Migrate`, as `cmd/dispatch-seed` and Dispatch's database subcommands migrate, and closes that pool before anything else runs.
+It applies the migrations embedded in the harness's own source tree, so the tested Dispatch binaries must carry the same migrations: the harness changes none, and a binary that carries more applies them at its own boot, after T0, as a release does.
+`run.json` `schema` records the helper, the time and the versions `schema_migrations` then holds.
+Dispatch A, B and the replacement C (`ci-requested-dispatch-c`) get distinct `DATABASE_URL` `application_name` values.
+The command needs separate `-dispatch-bin` and `-listener-bin` paths; every Dispatch process runs the one declared Dispatch binary.
+An exported base source can be built separately and passed this way.
+Binary hashes, declared source commits, and embedded VCS revisions when present are recorded.
+A conflicting embedded revision or `vcs.modified=true` is refused.
+
+The command reuses the loadtest CLI, its `parseArgs` and wall-clock waiting helpers, `stack.sh`'s dependency installation and ports, the e2e-local HMAC/payload contract, the Dispatch store's migration, the bus's creation of the buckets a listener copies, and cistore's record decoder and bucket/key contracts.
+It does not reuse the stack's detached single-Dispatch supervisor: the scenario needs three owned child PIDs, early-exit detection and an independently selected listener binary.
+It needs no `stack.sh` changes.
+The existing Bun GitHub fake cannot be reused unchanged because it lacks check-suite and commit-status listings.
+
+### Inputs
+
+Each workload input is a flag and is printed with its default and source in both summaries.
+Values changed by flags are marked as overrides, not presented as the original measurement.
+The default fixture is:
+
+| Flag | Default | Meaning and source |
+| --- | --- | --- |
+| `-open-heads` | `1747` | Open `pull_request_heads` rows in the read-only census at 2026-12-06T09:42:03Z |
+| `-unread-heads` | `694` | Rows whose `ci_read_sha` differs from `head_sha`; seeded with a null stamp |
+| `-stamped-heads` | `1053` | Rows whose stamp equals `head_sha`; unread plus stamped must equal open |
+| `-held-heads-reference-min`, `-held-heads-reference-max` | `469`, `719` | Two separate samples of reconcile `heads_held` in production pass lines, not one simultaneous census: 719 on the old process at 2026-12-06T06:49:04Z and 06:57:56Z, 469 on the new process at 2026-12-06T08:23:13.887215094Z; a reported reference only |
+| `-verify-heads-per-hour` | `3780` | A stress workload of 63 new heads a minute, above what a verify loop that answers one head at a time serves and below what the loop that answers up to 8 at once serves (Judgment, below); **not** a measured production arrival rate |
+| `-min-distinct-verify-heads-per-hour` | `3615` | Require this many distinct actual listener verify-request heads in **each** measured hour, not pushed events or retry lines |
+| `-read-heads-per-hour` | `12` | Fixture choice, not a measured read rate: one withheld-completion head every five minutes |
+| `-github-latency` | `688ms` | Upper end of six measured check-run proxy samples; applied to every check-run, check-suite and status answer, including 304 |
+| `-check-runs-per-head`, `-check-suites-per-head`, `-commit-statuses-per-head` | `1`, `1`, `0` | Fixture choice: three one-page REST reads per head, matching production's `requests=3` shape; the statuses route is read even when empty |
+| `-withheld-complete-after` | `1m` | Fixture choice: after its last webhook, GitHub completes that head's run without sending the completion webhook |
+| `-prepared-heads` | `9` | Fixture choice, not measured: the first stamped seeded rows, one a minute, whose real unfinished-run webhooks reach the listener alone from T0−9m to T0−1m |
+| `-empty-seeded-heads`, `-failing-seeded-heads` | `32`, `32` | Background cohort choice, not measured: the first unread seeded rows; GitHub holds no check run or suite of either and one pending commit status, which keeps the reconcile reading them, and the failing heads' three CI listings answer 502 inside the injected-failure window |
+| `-empty-pushed-heads-per-hour`, `-failing-pushed-heads-per-hour` | `12`, `12` | Background cohort choice, not measured: new pull requests from T0, each pushed by one real signed `pull_request` webhook and no CI webhook, of the same two kinds |
+| `-injected-failure-window` | `90m` | Background cohort choice, not measured: how long from measured T0 the failing heads' CI listings answer 502; at least 75 minutes, past the ten minutes after the hour-one kill; the injection ends at that minute and never restarts in the appended phase |
+
+Neither reference is a listener waiting-record count, and the two do not describe one moment: each is one process's own reconcile retry waits at its sample's time.
+No listener census is assumed or seeded.
+The seeded unread rows have successful CI on GitHub but no webhook mark.
+The actual reconcile reads them, leaves them unread and holds them on its production retry schedule.
+No counter, in-memory retry map or NATS CI record is fabricated.
+
+The background cohorts give the reconcile held and waiting heads of its own making, through real reads, with the same inputs in both arms.
+An empty head's read records nothing, so no record carries the head, and the reconcile waits on it and reads it again after its own doubling wait; a failing head's read fails with the 502 and waits the read's retry, and once the window ends its read records nothing, as an empty head's does.
+A pushed cohort head reaches Dispatch only as its `pull_request` event, from which Dispatch writes its unread row; the listener records nothing of it and asks no read or verify of it.
+No prepared, settled or withheld head is in a cohort: the cohorts are drawn from the unread rows and the pushed pull requests, the prepared heads from the stamped rows.
+Each injected 502 is marked `injected` in `github-requests.jsonl` and counted apart.
+
+Measured T0 is the start of the two tested Dispatch processes; no Dispatch process runs before it, so no reconcile pass reads a seeded row before T0.
+Before T0 the listener alone takes the preparation's real signed webhooks, as production's listener had served before a Dispatch rollout.
+Each prepared head arrives with its last run in progress, and GitHub finishes it one minute later with no webhook, so the listener's own read request of it falls due ten quiet minutes after its last webhook, inside the first measured ten minutes.
+Preparation is no Dispatch warm-up, and it proves no request: the first window must still observe one.
+Measured traffic begins at T0, before either Dispatch process answers `/healthz`, so their start-up is inside measured time.
+
+For a full run, not a probe or a preflight, `-latency-input` names the caller's measured JSON file.
+`-github-latency` must equal a sample in that file; the harness never increases it automatically.
+The file is copied unchanged into the result directory and its SHA-256, source and measurement are recorded.
+Extra sample fields such as timestamp, status, `elapsed_ms` and `db_ms` are accepted.
+The input shape is:
+
+```json
+{
+  "source": "production check-run proxy reads, with the measurement window",
+  "measurement": "Dispatch elapsed_ms minus db_ms; includes non-database Dispatch overhead, not direct upstream-only RTT",
+  "samples": [
+    {"non_db_ms": 688},
+    {"non_db_ms": 544},
+    {"non_db_ms": 323},
+    {"non_db_ms": 520},
+    {"non_db_ms": 281},
+    {"non_db_ms": 552}
+  ]
+}
+```
+
+The 688 ms injection therefore overstates GitHub's own latency.
+Installation/token and ancillary PR/counter reads have no injected delay.
+The fake serves normal `page`/`per_page` listings, correct response ETags and bodyless 304s.
+It also serves the ordinary delivery reconciler's synthetic PR/commit reads and the rate reader's probes.
+Its rate-counter probes report an explicitly synthetic, unbounded budget; no primary or secondary limit is injected or claimed as a production quota.
+Every HTTP request and its timing, response code, injected delay, pagination and conditional-response result are saved.
+
+### Build and short probe in the Job
+
+The parent stages the harness checkout at `HEAD_SRC`, the already-built base binaries at `BASE_BIN_DIR`, and the latency JSON at `LATENCY_INPUT`.
+`BASE_BIN_DIR/source-commit` must contain the exact merge-base SHA.
+Verify the staged binaries against their pinned hashes before these commands.
+An immutable source export and a separate `go build ./cmd/dispatch` produce the same binary-path interface when prebuilt binaries are unavailable.
+Do not add overlays to that export.
+
+From the staged repository root:
+
+```bash
+export TMPDIR=/scratch/tmp
+mkdir -p "$TMPDIR"
+export GOCACHE="$TMPDIR/go-build" GOMODCACHE="$TMPDIR/go-mod"
+export LOADTEST_ROOT="$TMPDIR/ci-requested-stack" LOADTEST_SRC="$HEAD_SRC"
+export GOWORK=off
+bash "$HEAD_SRC/packages/envoy/loadtest/stack.sh" setup
+BASE_COMMIT=$(cat "$BASE_BIN_DIR/source-commit")
+```
+
+`setup` already builds the helper, `loadgen`.
+The exact standalone helper build and narrow judge tests, also in the Job, are:
+
+```bash
+(cd "$HEAD_SRC/packages/envoy" && go build -o "$LOADTEST_ROOT/bin/loadgen" ./loadtest)
+(cd "$HEAD_SRC/packages/envoy" && go test ./loadtest -run '^TestCIRequested|^TestTheWarmCatchUp|^TestAWarmCatchUp' -count=1)
+```
+
+The short probe boots the real prerequisites and drives one actual verify request through a current answer, listener settlement log and notification.
+It does not wait for a read request or exercise the two-hour scenario.
+It seeds no row and sends no preparation; its T0 is still the start of both Dispatch processes, after the schema's migration, as a full run's is.
+Even a successful probe prints `PROBE_OK_NOT_A_SCENARIO_PASS`, never `FIXED_PASS` or `BASELINE_REPRODUCED`, and its exit is non-zero, as a preflight's is: the printed verdict, not the exit, says whether the machinery held.
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" ci-requested -probe \
+  -scratch-root "$TMPDIR" -stack-root "$LOADTEST_ROOT" \
+  -out "$TMPDIR/ci-requested-probe" \
+  -dispatch-bin "$BASE_BIN_DIR/envoy-dispatch-base" \
+  -listener-bin "$BASE_BIN_DIR/envoy-listener-base" \
+  -dispatch-commit "$BASE_COMMIT" -listener-commit "$BASE_COMMIT"
+```
+
+Use a new `-out` directory for every invocation.
+No command resumes a partial scenario.
+`-scratch-root` must exist and `-out` must be below it; its parent must exist too.
+The default output path is a timestamped child of that root.
+`-nats-bin` and `-pg-bin` can select already-installed dependency binaries instead of their `stack.sh setup` defaults.
+
+### Preflight
+
+`-preflight` runs the whole two-fault chronology, real exits and a fresh replacement, unreset NATS, Postgres and listener, continuous observation and the retention command included, on harness offsets 20 times shorter: 27 s to 3 s of listener-only preparation, 6 minutes of warm traffic with the kill at minute 3 and the 502 injection to minute 4.5, the drain divided by 20 (93 s for 31 minutes), appended preparation 3 s apart, the cold signal at F + 27 s and 90 s of cold traffic.
+The harness's own bounds stay as they are: 10 s for an exit, 5 s for the replacement's start, 30 s for each observer's catch-up at W and at O, and 10 minutes for the retention command; production's quiet periods, request rewrites and episode limits are never changed.
+A smaller workload comes from the workload flags (`-verify-heads-per-hour` and the others), which only `-probe` and `-preflight` accept at other values: a scored run refuses them (Judgment, below).
+It needs `-mode` and `-retain-command`, so the copy out of the pod runs for real; `-latency-input` is optional, as for `-probe`, and `-github-latency` still applies.
+`-probe -preflight` is refused.
+`run.json` records `preflight: true` and the shortened `timing`, and the judge's verdict is `PREFLIGHT_OK_NOT_A_PROOF` or `PREFLIGHT_INVALID`, never a pass or a negative control, and its exit is non-zero for both: it decides only the machinery (process identities, signals and their bounds, the replacement, the catch-ups, the retention, the observers, the identities, the injected and unplanned GitHub errors), not the windows, floors, reconcile passes or retry-state samples that the full timing needs: a process's first reconcile pass starts five minutes after it does and outlasts the shortened warm phase.
+A record on the shortened offsets without `preflight` is `INVALID`.
+
+### Full baseline and fixed invocations in the Job
+
+The original Dispatch processes and the replacement must all be built at the merge base, and the harness requires the baseline's `-dispatch-commit` to equal `-base-commit`.
+The baseline uses the same workload, observer, kill, retention and replacement logic as the fixed mode.
+`-retain-command` is the deployment's copy out of the pod; the remote-test route passes `"$RT_STORE" put "$1" "$2"`.
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" ci-requested -mode baseline \
+  -scratch-root "$TMPDIR" -stack-root "$LOADTEST_ROOT" \
+  -out "$TMPDIR/ci-requested-baseline" \
+  -dispatch-bin "$BASE_BIN_DIR/envoy-dispatch-base" \
+  -listener-bin "$BASE_BIN_DIR/envoy-listener-base" \
+  -base-commit "$BASE_COMMIT" -dispatch-commit "$BASE_COMMIT" \
+  -listener-commit "$BASE_COMMIT" -latency-input "$LATENCY_INPUT" \
+  -open-heads 1747 -unread-heads 694 -stamped-heads 1053 \
+  -held-heads-reference-min 469 -held-heads-reference-max 719 \
+  -verify-heads-per-hour 3780 -min-distinct-verify-heads-per-hour 3615 \
+  -read-heads-per-hour 12 -github-latency 688ms -prepared-heads 9 \
+  -empty-seeded-heads 32 -failing-seeded-heads 32 \
+  -empty-pushed-heads-per-hour 12 -failing-pushed-heads-per-hour 12 \
+  -injected-failure-window 90m -retain-command '"$RT_STORE" put "$1" "$2"'
+```
+
+A valid baseline reports `BASELINE_REPRODUCED` only when, in either phase, at least one judged verify request waited past the ten-minute answer bound: Dispatch answered it more than ten minutes after its write, or its episode ended with no answer at least ten minutes after its write, superseded by the head's next episode, given up, or still open at its phase's end.
+`reproduction.json` preserves the first such request's episode, its head's fake history, all its request/verified revisions and listener events.
+If no judged verify request did, it reports `BASELINE_NOT_REPRODUCED`: the base does not reproduce the defect, and the fixed run does not count.
+Listener give-ups are reported, and decide no baseline.
+A baseline is valid only when both phases and the arm are: an `INVALID` base never counts as the negative control, even when a phase holds a qualifying failure (Judgment, below).
+Do not manufacture a failure by changing tested scheduling or quietly raising latency or counts.
+
+Build fixed Dispatch and the listener separately from the clean head source export at `FIXED_SRC`, set its full `FIXED_COMMIT`, and run:
+
+```bash
+(cd "$FIXED_SRC/packages/envoy" && go build -o "$TMPDIR/envoy-dispatch-fixed" ./cmd/dispatch)
+(cd "$FIXED_SRC/packages/envoy" && go build -o "$TMPDIR/envoy-listener-fixed" ./cmd/listener)
+"$LOADTEST_ROOT/bin/loadgen" ci-requested -mode fixed \
+  -scratch-root "$TMPDIR" -stack-root "$LOADTEST_ROOT" \
+  -out "$TMPDIR/ci-requested-fixed" \
+  -dispatch-bin "$TMPDIR/envoy-dispatch-fixed" \
+  -listener-bin "$TMPDIR/envoy-listener-fixed" \
+  -dispatch-commit "$FIXED_COMMIT" -listener-commit "$FIXED_COMMIT" \
+  -latency-input "$LATENCY_INPUT" \
+  -open-heads 1747 -unread-heads 694 -stamped-heads 1053 \
+  -held-heads-reference-min 469 -held-heads-reference-max 719 \
+  -verify-heads-per-hour 3780 -min-distinct-verify-heads-per-hour 3615 \
+  -read-heads-per-hour 12 -github-latency 688ms -prepared-heads 9 \
+  -empty-seeded-heads 32 -failing-seeded-heads 32 \
+  -empty-pushed-heads-per-hour 12 -failing-pushed-heads-per-hour 12 \
+  -injected-failure-window 90m -retain-command '"$RT_STORE" put "$1" "$2"'
+```
+
+A pair head run that inherits the control's per-pass retry-state conditions adds `-inherit-retry-state`, and `run.json` records `inherits_retry_state: true`; the verify-loop pull request's own head run leaves it off and its retry-state samples are reported only.
+
+The fixed invocation runs both tested programs from the head; the baseline uses their base builds.
+Both arms take the same inputs, the background cohorts included.
+A baseline or fixed run takes Verification v28's values of `-open-heads`, `-unread-heads`, `-stamped-heads`, `-verify-heads-per-hour`, `-min-distinct-verify-heads-per-hour`, `-prepared-heads` and `-injected-failure-window`, the ones above: the command refuses any other value, and only `-probe` and `-preflight` accept them.
+The chronology is the same in both, and every service, the listener, the fake GitHub, Postgres, NATS and both observers keep running from setup to O; only the two Dispatch kills and the one replacement change the processes:
+
+1. Postgres, the schema and the seeded rows, NATS, the listener and the observers, then the listener-only preparation from T0−9m to T0−1m.
+2. At T0, both original Dispatch processes and the warm traffic at once, for 120 minutes (`measured_end`), new heads numbered from 1,000,000.
+3. At minute 60, the observed `ci-verify` holder's kill (below).
+4. The warm drain of `-drain` (31 minutes by default) to W (`warm_end`); the survivor is not killed at minute 120.
+5. At W, the catch-up of both observers, the warm view and its judgment, the archive and its retention, which returns at F (`retained`); a retention that fails or does not return within 10 minutes stops the run here.
+6. From F, the appended preparation: `-prepared-heads` new withheld heads (9), one at F and one each minute after it, numbered from 2,000,000, through the existing withheld-head fixture and its CI webhooks only, with no pull-request or push webhook and no seeded row (`cold-preparation.jsonl`).
+7. At F + 9 minutes (`cold.scheduled`), the cold signal K (below) and, from K, 30 minutes of cold traffic at the warm rate and shape, numbered from 3,000,000 (`cold-arrivals.jsonl`, `cold_traffic_end`).
+8. The cold drain of `-drain` to O (`observation_end`), the catch-up of both observers at O (`cold_observers`), and the end-of-run catch-up of both observers after the processes stop.
+
+`run.json` `identities` records the four disjoint number ranges: `warm_preparation`, `warm`, `cold_preparation` and `cold`, each `[first, last]`.
+Withheld heads receive real unfinished-run webhooks; GitHub later finishes their runs but no completion webhook is sent.
+Only the listener can create `verify.*` and `read.*` requests.
+There is no Dispatch warm-up, and nothing is reset or reseeded at either fault: every pending request keeps its write time.
+The timing is always the one above; only `-preflight` shortens it, and that run is never a proof.
+The default drain is 31 minutes and cannot be shortened below that, allowing a final arrival's quiet wait, read and verification to finish.
+
+At minute 60 the harness queries `pg_locks` joined to `pg_stat_activity.application_name` for the actual `ci-verify` holder.
+It waits at most one minute to observe a holder, records the backend and owned OS PID, sends SIGKILL to exactly that Dispatch PID, reaps it, and leaves the other running.
+`kill.exit_within_bound` records whether the exit was confirmed within 10 s of the signal; a later confirmation is a missed harness bound, recorded, not an abort.
+The surviving process's lease takeover is watched beside the run for ten minutes and recorded in `kill.takeover`; a baseline requires it within ten minutes, and a head run judges it only through its requests' outcomes.
+
+At W the harness reads each observed stream's last sequence once and keeps that target fixed: the KV stream's last revision, and for the notification observer the last sequence its filter selects, so an observer whose filter selects nothing after its last match before W still finishes.
+Each observer reads its target and catches up on its own, at the same time as the other, under a deadline of W + 30 s that the run's own cancellation does not shorten.
+Each then has to have written every selected message up to its target by W + 30 s; `warm_observers` records `stream`, `filter`, `target_seq`, `written_seq` (the last sequence it had written when its catch-up ended), `caught_up`, `caught_up_at`, `missed`, `error` for a target it could not read, and the `gaps` among the sequences up to its cut and the `errors` it noted up to W.
+A miss, a target read that fails and a target reached after W + 30 s are each evidence no later than W that makes the warm phase `INVALID`.
+An observer is cut at its target, or at its written position when that is lower or its target read failed; a failure whose ten minutes it wrote with no gap still stands, and the requests whose ten minutes reach past what it wrote are not judged.
+At O the harness takes the same snapshot of both observers (`cold_observers`), bounded by O + 30 s, and the appended census is cut at it.
+The harness then writes `warm/`: each evidence file cut to its records no later than W (KV revisions and notifications by sequence at most the observer's cut, the other files and the listener's and both original Dispatch logs by their record time; a record with no time is never inside a cut), a warm `run.json` whose `observation_end` is W, `summary.json` (the warm phase's judgment), `census.json` (every request, revision, episode, read and give-up of the warm census with its classification, answer time and verdict contribution) and `manifest.json` (each file's cutoff, observer cut, size and sha256).
+The judge runs on that directory alone, so no evidence after W reaches a warm episode, read, outcome or exclusion; the appended census is cut at O by the same rule, before any episode, read, fault or sample is built.
+It packs `warm/` into `warm-census.tar`, writes its sha256 to `warm-census.sha256` beside it and into `warm_census.sha256`, and runs `-retain-command` once as `/bin/sh -c "$cmd" sh <archive path> <copy name>`, where the copy name is `warm-census-<sha256>.tar` (`warm_census.retain.name`), so the copy outside the pod carries its digest in its name.
+`warm_census.retain` records the command, its start, end, exit and output lines; F is its return with exit 0 within 10 minutes.
+A copy that fails, or that the harness kills with its process group at 10 minutes, stops the run before the first appended preparation webhook and the cold signal: `run.json` `errors` says why, the arm is `INVALID`, and the warm judgment from the archive in the pod stands.
+
+At K the harness samples the `ci-verify` holder (`cold.sample`), sends SIGKILL to the surviving original process whatever lease it holds, starts the cold traffic on its K-based schedule at once, confirms the exit (`cold.exit_within_bound` for 10 s), and starts one fresh process of the same binary, `ci-requested-dispatch-c`, with its own port, empty state and the originals' environment (`replacement`, `started_within_bound` for 5 s after the confirmed exit).
+`no_dispatch` records the interval from that exit to the replacement's start, and `replacement.ready` its first healthy answer; slow readiness never aborts the run.
+All cleanup signals and waits use only children this harness started.
+The local database, NATS store and generated signing material are removed after the children are reaped; evidence files remain.
+
+### Judgment, evidence and exit status
+
+Both summaries report requests by kind in half-open windows: the first ten minutes, the rest of the first hour up to the actual kill, ten minutes after the kill and the rest of the warm traffic, then the appended preparation, ten minutes from the cold signal (`10m-after-cold`), the rest of the cold traffic and the cold drain.
+The preparation before T0 and the warm drain are counted separately.
+The first ten minutes, the rest of the first hour, the ten minutes after the kill and `10m-after-cold` must each contain at least one actual listener verify request and one actual listener read request, else the run is `INVALID`.
+The other windows are also reported, without adding a coverage criterion.
+Verify rewrites are counted separately from episodes.
+The achieved hourly and per-window distinct-head counts deduplicate actual listener KV requests by measured head, separately for verify and read: its canonical repository (`owner/repo`, lower-cased) and its lower-cased head SHA.
+The pull-request number is not part of a measured head, so one commit requested on two pull requests is one head.
+Request, record and settlement correlation keep the number, since cistore keeps one record per pull request.
+Repeated puts, listener retry episodes and repeated log lines do not create additional distinct heads.
+The target, 63 new verify-request heads a minute with at least 3,615 distinct in each warm hour, is a stress workload, not a measured production arrival rate.
+It lies above what a verify loop that answers one head at a time serves and below what the loop that answers up to 8 heads at once serves.
+One head at a time, about 2.1 s a head at the 688 ms latency, is about 28 heads a minute.
+The loop that answers up to 8 heads at once starts at most five REST requests for heads a second, so about 100 heads a minute at three reads a head.
+Those capacities are arithmetic, not measurements; the baseline and fixed runs decide them.
+A stress failure alone does not establish production's cause.
+The appended half-hour, at the same rate, requires 1,808 distinct new verify-request heads, counting only cold-arrival heads whose verify request was written in [K, K + 30 minutes): no warm or preparation head counts, even one with a new request after K.
+A scored verdict, `FIXED_PASS`, `FIXED_FAIL`, `BASELINE_REPRODUCED` or `BASELINE_NOT_REPRODUCED`, needs Verification v28's numbers as recorded inputs and as achieved counts.
+A record whose `-open-heads`, `-unread-heads`, `-stamped-heads`, `-verify-heads-per-hour`, `-min-distinct-verify-heads-per-hour`, `-prepared-heads` or `-injected-failure-window` is not v28's is `INVALID`, with a reason naming the input, even when a failure stands.
+Fewer than 3,615 distinct verify-request heads in either warm hour, fewer than 1,808 in the appended half-hour, or an appended preparation of other than nine heads makes the run `INVALID`; a failure that stands is still final.
+The judge accepts a stamp only for the current requested revision, matching stream identity and claim generation.
+A stale V0 answer arriving after a rewrite is not an accepted answer.
+Every successful verify episode must answer within ten minutes of its first request and have both a settlement publication log and a real notification.
+A read must delete within ten minutes of its creation, have the Dispatch successful-read log, complete GitHub listing evidence, and matching successful record observations stored before the delete.
+A give-up is never a head pass.
+For each kind, the summaries post the longest time from a request's write to its answer.
+They also post the verify requests past the bound, those answered late and those unanswered by how their episode ended, with the longest of their waits; the verify requests unanswered at their phase's end, at any age; and the read requests still undeleted when the listener wrote the head's next read request, a count that decides no outcome.
+
+The arm has two censuses, each judged with the original episode, read and end-of-run predicates.
+The warm census is every request the original judge counts up to W, the drain's included, and is judged in the pod from `warm/` alone, with end W.
+The arm's judge reads and checks `warm-census.tar` first, before it decodes any appended evidence, and takes the frozen warm judgment from it only when its sha256 is the one `run.json` records; it never reads the pod's copy of `warm/`.
+When the archive is missing, unreadable or not the recorded one, the warm phase is `INVALID`, nothing in the archive counts, and the judge judges the warm phase in memory from the run's evidence cut at W by the same rule, in which only the failures that stand are final.
+The appended census at O is every request written after W, a new request on a warm head included, a rewrite of a pending warm episode's own generation included from its write, and each give-up logged after W of an episode written before W; a pending warm episode keeps its frozen entry.
+Appended evidence that does not decode, a last line that a killed Job cut short among it, makes the cold phase `INVALID`; the warm verdict still comes from the archive.
+A request is not judged, and the arm is `INVALID`, when its head received an injected or unplanned GitHub error from the fake, or when a KV observer gap (spanning the stored times of its neighbouring records), the KV observer's unwritten tail after a missed catch-up, or a missed harness bound (from 10 s after a signal until that exit is confirmed, from 5 s after the confirmed cold exit until the replacement starts) falls in its first ten minutes; a give-up of such a request is reported, never passing.
+The fake names the head on each error it answers a head's listing with, a paging refusal included, so that head's requests are not judged.
+A warm request is judged only from evidence no later than W, and an appended one from evidence no later than O: a request answered or deleted just after O is `open_at_end` at O, and a settlement logged after O does not extend its episode.
+In a head run, a request not answered within its first ten minutes whose ten minutes the evidence holds and nothing excludes is a failure that stands: it is final for that head even when the arm is `INVALID`, and no rerun replaces it.
+Every other failure of the frozen warm census, an `open_at_end` at W included, is final unless evidence no later than W excludes it or makes the warm phase `INVALID`; after a missed catch-up only failures that stand are final.
+Every other failure of the appended census is final only when the whole arm is valid.
+`FIXED_FAIL` reports any final failure; otherwise `INVALID` reports any reason of either phase or the arm; `FIXED_PASS` needs both phases to pass and every validity condition to hold.
+Each phase keeps its own verdict in `summary.json` `warm` and `cold`, and each census entry its classification and contribution.
+
+The judge posts each actual reconcile pass line of every Dispatch process, with its time, process, window, `heads_held`, `heads_waiting`, `heads_failed`, `heads_unread` and `heads`, and each window's pass count and highest `heads_held` and `heads_waiting`.
+A completed pass is any pass that logged its line, one its bound ended included; its start is its line time less its duration.
+It selects each retry-state sample from the pass log, never by `ci-verify` ownership, since the two leases are independent: a pass in the rest of the first hour and a pass starting within ten minutes of the hour-one signal, each with `heads_held` and `heads_waiting` above 0 and a listener verify request and read request written between its start and its line; the surviving original's last completed pass before K, with both counters above 0 and no older pass substituting; the replacement's first completed pass, posted whatever its counts; and a replacement pass with both counters above 0 and both request kinds inside it, logged before K + 30 minutes.
+A replacement pass is one logged under the replacement's name that starts no earlier than its recorded start and ends no later than its recorded exit.
+These samples, and the need for any completed pass at all, decide validity in a baseline and in a pair head run with `-inherit-retry-state`; in an own-head fixed run they are reported only.
+In a baseline the surviving original process, the one the hour-one kill left, must also take `ci-verify` within ten minutes of the hour-one signal.
+A planned 502 counts apart, and only as a background-failing head's CI listing inside the injected-failure window, of a head the listener never asked about.
+Any other answer of 400 or more on a modelled route, a cohort head that becomes a listener request target, or an injected answer outside that plan makes the run `INVALID`.
+So do a missing process identity, a signal not sent, an exit not confirmed within 10 s, a replacement not started within 5 s of the cold exit or reusing an original's identity, a cold signal to any process but the surviving original, a retention failure, a warm-census archive whose sha256 is not the recorded one, a chronology other than the scenario's, and a phase truncated before its end.
+A version 1 record, made before the appended phase, is `INVALID` for its absent cold event and replacement, and its version 1 verdict and reasons are reported beside that (`version_1_verdict`).
+`ci-requested-judge` also judges a directory that holds only `warm/`, `warm-census.tar` and a `run.json` that ended after F and before O, as a Job cut short there leaves it: it reports the frozen warm verdict and an `INVALID` cold phase.
+Given a warm view itself, `-out <dir>/warm`, it reports `WARM_VIEW_NOT_AN_ARM` beside the warm phase's verdict, exits non-zero, and writes nothing into the view, whose `summary.json` stays the frozen one.
+
+The warm judgment also holds the chronology cold: the schema migrated and the rows seeded before T0, both original Dispatch processes started within ten seconds after T0, no other process of the tested Dispatch binary up to W, no Dispatch log line before T0, the observers attached before the first webhook, and every webhook before T0 a prepared head's, each ended before T0.
+It posts each prepared head's webhook times, its finish on GitHub and each read request the listener then wrote, with the window of the first.
+A warm Dispatch makes the run `INVALID`.
+
+Missing resources, absent request kinds, a wrong holder, an early child exit, lost observer revisions, malformed/truncated evidence or a truncated interval prevent a full-scenario pass.
+The KV observer attaches to the actual CI stream before events and refuses gaps rather than reconstructing missing requests.
+The bucket uses JetStream's default history of 1, so a new write removes the preceding revision of that key.
+Consecutive writes to the same key can replace a revision before a stream consumer reads it.
+The observer subscribes to a harness-only core subject, then adds RePublish to the existing bucket stream without changing its history.
+RePublish sends every stored message in revision order, including its original key subject, revision and stored time in headers.
+A Dispatch process's open of the bucket preserves RePublish.
+No added unit test substitutes for this process run.
+
+| Result file | Contents |
+| --- | --- |
+| `run.json` | Inputs and sources, binary hashes and source identity, resource limits, ports, the schema's migration and the seed's time, the preparation's start, measured T0 and each original Dispatch process's first healthy answer, child PIDs, starts and exits, real elapsed time from T0, stream identity, the `timing`, the hour-one `kill` and takeover, `warm_end`, `warm_observers`, `warm_census`, `retained`, `cold_preparation_start`, `cold`, `replacement`, `no_dispatch`, `cold_traffic_end`, `observation_end`, `cold_observers`, `identities`, observer completeness |
+| `latency-input.json` | Unchanged measured input copied into a full run |
+| `kv.jsonl` | Every CI KV operation, as the stream's RePublish sent it when the server stored it: stored timestamp, revision, kind, raw JSON value and decoded record observations |
+| `github-requests.jsonl`, `github-heads.jsonl` | Every HTTP request/answer timing and each fake head's registration/completion history |
+| `webhooks.jsonl`, `arrivals.jsonl`, `preparation.jsonl`, `cold-preparation.jsonl`, `cold-arrivals.jsonl` | Signed delivery results, and the warm, the listener-only preparation's, the appended preparation's and the cold arrival schedules and lateness; secrets are not written |
+| `notifications.jsonl`, `lease.jsonl` | Actual published checks envelopes and lease-holder changes/heartbeats |
+| `logs/` | Unmodified stdout/stderr of every child |
+| `warm/` | The warm view: every evidence file cut at W, its `run.json`, `summary.json`, `census.json`, `manifest.json` and, when a request waited past the bound, `reproduction.json` |
+| `warm-census.tar`, `warm-census.sha256` | `warm/` packed in name order, as the retain command copied it out of the pod, and its sha256 |
+| `requests.json`, `cold-census.json` | Per-episode verify revisions, stamps, accepted answers, settlements, notifications and deletes and per-read matching observations and deletion times of both censuses; the appended census's entries with their classification and contribution |
+| `listener-events.json`, `dispatch-events.json` | Relevant structured/text log events decoded for the judge |
+| `summary.json`, `summary.txt` | Deterministic arm verdict, `warm` and `cold` phase judgments, the chronology, each prepared head's webhooks and read requests, per-kind/window counts with each window's reconcile coverage (`10m-after-cold` among them), achieved distinct verify/read request heads for each warm hour and the appended half-hour, failures and latency maxima, injected 502 answers, the retry-state samples, each reconcile pass line and the observed retry counts |
+| `reproduction.json` | First verify request past the ten-minute answer bound, with its episode and its head's complete retained timeline |
+
+Recompute the result without starting a process:
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" ci-requested-judge -out "$TMPDIR/ci-requested-baseline"
+```
+
+Exit `0` means `FIXED_PASS` or `BASELINE_REPRODUCED`.
+Help also exits `0`.
+Exit `1` means non-reproduction, a failed criterion, invalid/missing evidence, a failed prerequisite, a probe (`PROBE_OK_NOT_A_SCENARIO_PASS` included), a preflight (`PREFLIGHT_OK_NOT_A_PROOF` included), a warm view, or another reported command error.
+Malformed or unknown flags exit `2`, following the loadtest CLI's `flag.ExitOnError` convention.
+On an error, preserve `run.json`, every result file that exists, and `logs/`; missing files are errors, never an empty passing result.
 
 ## Requirements
 

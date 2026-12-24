@@ -33,6 +33,7 @@ type Writer interface {
 	MaxAge() (time.Duration, error)
 	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
+	VerifyRequest(contracts.CIHead) (contracts.CIVerifyRequest, bool, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	MarkHeld(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	DoneVerifying(context.Context, contracts.CIHead, uint64) error
@@ -162,6 +163,7 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 	var err error
 	before := func() {
 		r.pace(ctx, c)
+		r.paceVerify(ctx, c)
 		c.restRequests++
 	}
 	answer.runs, err = r.GitHub.CommitCheckRuns(ctx, head.token, head.owner, head.repo, head.sha, maxPages, before)

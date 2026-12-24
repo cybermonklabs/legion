@@ -134,6 +134,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -218,7 +219,8 @@ type Reconciler struct {
 	Logger *slog.Logger
 	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
 	// nothing.
-	Pace time.Duration
+	Pace       time.Duration
+	VerifyPace time.Duration
 	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
 	// runs the pass on, and that loop's period (serve). A pass that has not taken up every head it
 	// set out to take up by then ends where it stands, logs its one line and leaves the rest for the
@@ -262,7 +264,9 @@ type Reconciler struct {
 	// a pass's duration (Pass) and Verify's next answer read time.Now.
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
-	passClock clock.Clock
+	passClock     clock.Clock
+	verifyPaceMu  sync.Mutex
+	verifyStartAt time.Time
 	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
 	// Reconciler but a test's.
 	hooks *passHooks
@@ -278,6 +282,7 @@ type Reconciler struct {
 	// its own with and which outlive the episode (judgeSuites); readFailed is the same of the read
 	// requests, whose episode is always zero and which keep no run ids. Only Verify touches them,
 	// never a pass, and a head is forgotten verifyForget after its last failure.
+	verifyMu     sync.Mutex
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
 	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
