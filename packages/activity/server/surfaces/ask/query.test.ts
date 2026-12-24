@@ -203,6 +203,30 @@ for (const question of [
   });
 }
 
+// Fails if a core one-issue question is sent to the model or answered as exploratory SQL instead
+// of the verified investigation with its source links.
+for (const question of [
+  "Why is DEMO-16 stuck?",
+  "What is DEMO-16 waiting on?",
+  "What happened on DEMO-16?",
+  "Is DEMO-16 done?",
+  "Where is DEMO-16?",
+  "investigate demo-16",
+]) {
+  test(`answers the one-issue question with the verified investigation: ${question}`, async () => {
+    // The investigation reads pull request events from the store; this one holds none.
+    const store: StoreReader = async function* (sql) {
+      expect(sql).toContain("events.issue_pull_requests_public");
+    };
+    const { deps } = fixture(store);
+    const result = await ask(deps, question);
+    expect(result.kind).toBe("verified");
+    expect(result.focus).toEqual({ named: ["DEMO-16"], issues: 2 });
+    expect(result.text).toContain("1 recorded issue–session link overlaps the window");
+    expect(result.links.map(({ kind }) => kind)).toContain("dispatch");
+  });
+}
+
 // Fails if an exploratory answer over session rows names no transcript coverage for their hosts.
 test("an exploratory answer over session rows reports transcript coverage for each linked host", async () => {
   const { deps } = fixture();

@@ -134,7 +134,9 @@ export function createReader(
     for (let attempt = 1; ; attempt++) {
       let returnedRows = false;
       try {
-        for await (const row of readOnce(sql, params, decode, signal, executionSeconds)) {
+        // A retried read is a separate execution in the store's query log, so it gets its own ID.
+        const id = queryId && attempt > 1 ? `${queryId}-retry${attempt}` : queryId;
+        for await (const row of readOnce(sql, params, decode, signal, executionSeconds, id)) {
           returnedRows = true;
           yield row;
         }
@@ -154,7 +156,8 @@ export function createReader(
     params: Params,
     decode: (raw: unknown) => T,
     signal: AbortSignal,
-    executionSeconds: number
+    executionSeconds: number,
+    queryId: string | undefined
   ): AsyncIterable<T> {
     signal.throwIfAborted();
     if (!Number.isFinite(executionSeconds) || executionSeconds < 1)

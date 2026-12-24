@@ -12,7 +12,6 @@ const roots: Selection = { scope: { kind: "roots", roots: ["DEMO-3", "DEMO-11"] 
 const selected = new Set(["DEMO-3", "DEMO-11", "DEMO-16"]);
 const snapshot: Snapshot = {
   issues: (keys) => keys.filter((key) => selected.has(key)),
-  projects: (named) => named.filter((project) => project === "DEMO"),
   sessions: (ids) => ids,
   dataCut: now,
 };
@@ -81,11 +80,10 @@ test("does not refuse words that only look like dates or projects", () => {
   ])
     expect(check(question)).not.toThrow();
   expect(
-    check(
-      "How many issues does the LAB project have?",
-      { scope: { kind: "project", project: "LAB" }, window: day },
-      { projects: (named) => named }
-    )
+    check("How many issues does the LAB project have?", {
+      scope: { kind: "project", project: "LAB" },
+      window: day,
+    })
   ).not.toThrow();
 });
 
@@ -299,11 +297,22 @@ test("refuses a question that leaves a named issue out, however it says so", () 
     expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
 });
 
-test("refuses a project's issues that the selection does not hold, and allows its own", () => {
-  expect(check("How many LAB issues are in scope?")).toThrow(
-    expect.objectContaining({ code: "scope_conflict", message: expect.stringContaining("LAB") })
-  );
-  expect(check("How many DEMO issues are in scope?")).not.toThrow();
+// Fails if a project name passes over a selection of roots: "DEMO issues" may mean all of DEMO,
+// while the roots hold only part of it.
+test("a project name matches only a selection of that whole project", () => {
+  for (const question of ["How many LAB issues are in scope?", "How many DEMO issues are there?"])
+    expect(check(question)).toThrow(
+      expect.objectContaining({
+        code: "scope_conflict",
+        message: expect.stringContaining("project"),
+      })
+    );
+  expect(
+    check("How many DEMO issues are there?", {
+      scope: { kind: "project", project: "DEMO" },
+      window: day,
+    })
+  ).not.toThrow();
 });
 
 // Fails if a lower-case word with a project prefix counts as an issue without existing, or if a
@@ -384,11 +393,10 @@ test("refuses a question that asks for another scope before any model call", () 
     })
   ).toThrow(expect.objectContaining({ code: "scope_conflict" }));
   expect(
-    check(
-      "How many issues are in the LAB project?",
-      { scope: { kind: "project", project: "LAB" }, window: day },
-      { projects: (named) => named }
-    )
+    check("How many issues are in the LAB project?", {
+      scope: { kind: "project", project: "LAB" },
+      window: day,
+    })
   ).not.toThrow();
 });
 
@@ -497,4 +505,127 @@ test("refuses any other date or time the question names", () => {
     "What changed since december 1?",
   ])
     expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+});
+
+// Fails if one of the core one-issue questions is refused or is not recognized as its shape.
+test("recognizes each one-issue question as its issue's shape", () => {
+  for (const question of [
+    "Why is DEMO-16 stuck?",
+    "What is DEMO-16 waiting on?",
+    "What happened on DEMO-16?",
+    "Is DEMO-16 done?",
+    "Where is DEMO-16?",
+    "Investigate DEMO-16.",
+    "why is demo-16 stuck",
+    "IS DEMO-16 DONE!",
+    "Where is DEMO 16?",
+  ]) {
+    expect(parseQuestion(question, projects, now)).toMatchObject({
+      shape: "DEMO-16",
+      focus: ["DEMO-16"],
+      unclear: [],
+      neutral: [],
+    });
+    expect(check(question)).not.toThrow();
+  }
+});
+
+// Fails if a one-issue question about an issue outside the selection is answered, or if its
+// refusal names the wrong reason.
+test("refuses a one-issue question about an issue outside the selection", () => {
+  for (const question of ["Why is DEMO-9999 stuck?", "Is demo-9999 done?", "Where is LAB-2?"])
+    expect(check(question)).toThrow(
+      expect.objectContaining({
+        code: "scope_conflict",
+        message: expect.stringMatching(/^(?:DEMO-9999|LAB-2) is not in the selected scope/),
+      })
+    );
+});
+
+// Fails if a one-issue question with any extra clause skips the scope, window or exclusion checks.
+test("a one-issue question with an extra clause still goes through every check", () => {
+  for (const question of [
+    "Why is DEMO-16 stuck since Monday?",
+    "Why is DEMO-16 stuck this week?",
+    "Is DEMO-16 done yet, as of yesterday?",
+    "What happened on DEMO-16 before the window?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  for (const question of [
+    "Why is DEMO-16 stuck, across all projects?",
+    "Where is DEMO-16 overall?",
+    "Is DEMO-16 done, not counting DEMO-3?",
+    "Why is DEMO-16 stuck and not DEMO-11?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  for (const question of ["Why is DEMO-16 stuck and who owns it?", "Is DEMO-16 done or blocked?"])
+    expect(parseQuestion(question, projects, now).shape).toBeNull();
+});
+
+// Fails if a time word outside the recognized periods reaches the model, or if a part of the
+// selected window is refused.
+test("refuses any closed-set time word left after the periods, and allows a part of the window", () => {
+  for (const question of [
+    "Use the last 7 days.",
+    "How many issues were active in the days before?",
+    "What happened after the release?",
+    "Show the weekly counts of sessions.",
+    "What did agents do recently?",
+    "Which sessions ran overnight?",
+    "Which sessions ran in the morning?",
+    "What happened in March?",
+    "What happened in May?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+  for (const question of [
+    "What happened in the last hour of the window?",
+    "What happened during the selected window?",
+    "Which of these may 2 sessions share a host?",
+    // The drawer's starter questions.
+    "How many issues are in scope?",
+    "Which sessions are linked to issues in scope?",
+    "Which pull requests merged in this window?",
+  ])
+    expect(check(question)).not.toThrow();
+  expect(check("What happened in the last 2 days of the window?")).toThrow(
+    expect.objectContaining({ code: "window_conflict" })
+  );
+});
+
+// Fails if a word that widens the question beyond the selection reaches the model.
+test("refuses closed-set words that widen the scope", () => {
+  for (const question of [
+    "How many issues are there overall?",
+    "Compare DEMO-3 and DEMO-11 with the rest.",
+    "What do the other issues look like?",
+    "How many issues does the company have?",
+    "How many issues are in the store?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(
+    check("How many issues are there overall?", { scope: { kind: "all" }, window: day })
+  ).not.toThrow();
+});
+
+// Fails if a key written without a hyphen is not checked, or if another key wording reaches the
+// model; the refusal must say the wording is unsupported, not that the issue is absent.
+test("reads keys written without a hyphen and refuses other key wordings with a true message", () => {
+  expect(parseQuestion("Where is DEMO16?", projects, now).shape).toBe("DEMO-16");
+  expect(check("Where is demo_9999?")).toThrow(
+    expect.objectContaining({
+      message: expect.stringContaining("DEMO-9999 is not in the selected scope"),
+    })
+  );
+  for (const question of [
+    "What happened on issue 16?",
+    "What happened on ENG 12?",
+    "Is ENG12 done?",
+  ])
+    expect(check(question)).toThrow(
+      expect.objectContaining({
+        code: "scope_conflict",
+        message: expect.stringContaining("Ask does not support the wording"),
+      })
+    );
+  expect(check("Show pull request #16.")).not.toThrow();
 });

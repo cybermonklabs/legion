@@ -145,11 +145,12 @@ test("fails a named project or issue outside the selection before any model call
     "Investigate OTHER-4.",
     "How many issues are in scope without NEXT-3?",
   ]) {
-    const started = askJobSchema.parse(
-      await (await handle(request(`?${selection}`, alice, { question }))).json()
-    );
-    const job = await settle(handle, started.id);
-    expect(job).toMatchObject({ status: "failed", error: { code: "scope_conflict" } });
+    // The main process refuses what the words alone show; the job refuses the rest.
+    const response = await handle(request(`?${selection}`, alice, { question }));
+    const body = await response.json();
+    const refusal =
+      response.status === 409 ? body : await settle(handle, askJobSchema.parse(body).id);
+    expect(refusal).toMatchObject({ error: { code: "scope_conflict" } });
   }
 });
 

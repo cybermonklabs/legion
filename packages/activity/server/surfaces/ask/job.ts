@@ -81,19 +81,6 @@ function inSelection(model: ReadModel, selection: Selection) {
     );
 }
 
-function projectsInSelection(model: ReadModel, selection: Selection) {
-  return (projects: string[]) =>
-    withSelection(model, selection, ({ scoped, bindings }) =>
-      model.db
-        .query<{ project: string }, Record<string, string | number | null>>(
-          `WITH ${scoped} SELECT DISTINCT i.project FROM issues i JOIN scoped USING (issue_key)
-           WHERE i.project IN (SELECT value FROM json_each($projects))`
-        )
-        .all({ ...bindings, projects: JSON.stringify(projects) })
-        .map(({ project }) => project)
-    );
-}
-
 function existing(model: ReadModel) {
   return (keys: string[]) =>
     model.db
@@ -158,7 +145,6 @@ export async function answer(
   const focus = followUp ? prior.focus : parsed.focus;
   checkQuestion(parsed, selection, {
     issues: inSelection(deps.model, selection),
-    projects: projectsInSelection(deps.model, selection),
     sessions: sessionsInSelection(deps.model, selection, focus, parsed.sessionHost),
     dataCut: deps.model.current()?.to ?? Date.now(),
   });

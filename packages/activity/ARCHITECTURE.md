@@ -123,6 +123,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    Use `deps.store(sql, params, decode, signal)` for a live query.
    Keep the SQL and its row decoder in the surface.
    Pass a `queryId` as the sixth argument when the store's query log must identify the query.
+   A retried try sends the ID with `-retry<n>` added, so the log tells the tries apart.
 
 2. Export a default `SurfaceDescriptor` from `web/src/surfaces/<name>/index.tsx`.
    The browser build discovers these entries with a Vite glob.

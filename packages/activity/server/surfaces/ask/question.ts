@@ -3,7 +3,7 @@ import type { Scope, Selection } from "../../../shared/contract";
 import { HttpError } from "../../http";
 
 type Period = { phrase: string } & (
-  | { hours: number }
+  | { hours: number; part?: true }
   | { from: number; to: number }
   | { vague: true }
 );
@@ -24,6 +24,8 @@ export type ParsedQuestion = {
     target: { kind: "all" } | { kind: "project"; project: string };
   }[];
   periods: Period[];
+  /** The issue of a recognized one-issue question ("Why is X stuck?"), answered by investigation. */
+  shape: string | null;
   /** The question names an experiment; Ask reads issue scopes only. */
   experiment: boolean;
   /** Tokens shaped like issue keys whose project the snapshot does not hold, such as "ENG-12". */
@@ -139,6 +141,32 @@ const weekdayOnly = /\b(on|last)\s+(sunday|monday|tuesday|wednesday|thursday|fri
 // "the last hour of the window" narrows inside the selected window; it does not name another one.
 const insideWindow =
   /^\s+of\s+(?:the\s+)?(?:selected\s+)?(?:window|period|selection|range|time)\b/i;
+// Phrases that name the selected window itself; they are removed before the time-word check.
+const windowPhrase =
+  /\b(?:during|in|within|over|throughout|across|for|of|inside)\s+(?:the|this)\s+(?:selected\s+)?(?:window|selection|range)\b/gi;
+// A closed set of words that name or move a span of time. Any of them left after the recognized
+// periods means the question may ask about a span other than the window, so it is refused.
+const timeWord = new RegExp(
+  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|sprints?|releases?|deploys?|deployments?|holidays?|half|${monthNames
+    .flat()
+    .filter((name) => name !== "may")
+    .join("|")}|sept|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\\b`,
+  "i"
+);
+const capitalMay = /\bMay\b/;
+// A closed set of words that widen a question beyond the selection ("overall", "the rest").
+const scopeWord =
+  /\b(?:overall|totals?|altogether|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide)\b/gi;
+// One-issue questions that Ask answers with the verified investigation, each only as the whole
+// question: "Why is X stuck?", "What is X waiting on?", "What happened on X?", "Is X done?",
+// "Where is X?", "Investigate X.".
+const oneIssueShape =
+  /^(?:why\s+is\s+(\S+)\s+stuck|what\s+is\s+(\S+)\s+waiting\s+on|what\s+happened\s+on\s+(?:the\s+issue\s+)?(\S+?)|is\s+(\S+)\s+done|where\s+is\s+(\S+?)|investigate\s+(?:the\s+)?(?:issue\s+)?(\S+?))\s*[.?!]?$/i;
+// A project name and a number written apart ("VLX 5016", "VLX5016", "vlx_5016") is read as the key.
+const keyVariant = /\b([A-Za-z]+)[\s_/.]*([1-9]\d*)\b/g;
+// Other spellings that may name an issue: an unknown upper-case prefix and a number, or "issue 12".
+const otherKeyWording =
+  /\b(?:[A-Z]{2,}[A-Z0-9]*[\s_/.]+[1-9]\d*|[A-Z]{2,}\d{2,}|(?:issues?|tickets?|stor(?:y|ies)|tasks?|bugs?|epics?)\s+#?[1-9]\d*)\b/g;
 const isoDate = /\b(since|from|on|after)?\s*(\d{4}-\d{2}-\d{2})\b/i;
 const monthDate = new RegExp(
   `\\b(since|from|on|after)?\\s*${monthWord}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b`,
@@ -166,14 +194,12 @@ function before(text: string, index: number) {
   return text.slice(Math.max(0, index - 40), index);
 }
 
-/** The clause around a match: the text between the punctuation marks on each side of it. */
+/** The sentence around a match. A comma does not end it, so "Excluding X, how many …" and "…
+ * under X, Y and the rest" are judged as one statement. */
 function clauseAround(text: string, start: number, end: number) {
-  const from = Math.max(
-    ...[".", ",", ";", ":", "?", "!"].map((mark) => text.lastIndexOf(mark, start - 1))
-  );
-  const ends = [".", ",", ";", ":", "?", "!"]
-    .map((mark) => text.indexOf(mark, end))
-    .filter((index) => index >= 0);
+  const marks = [".", ";", "?", "!"];
+  const from = Math.max(...marks.map((mark) => text.lastIndexOf(mark, start - 1)));
+  const ends = marks.map((mark) => text.indexOf(mark, end)).filter((index) => index >= 0);
   return text.slice(from + 1, ends.length ? Math.min(...ends) : text.length);
 }
 
@@ -187,7 +213,8 @@ function blank(text: string, at: number, length: number) {
 }
 
 /** Every period the question names. Each found phrase is blanked before the next search, so a
- * second period cannot hide behind the first. */
+ * second period cannot hide behind the first. Any time word left after that names a span Ask
+ * cannot place ("before that", "ninety days"), so it is refused too. */
 function periodsOf(question: string, now: number): Period[] {
   let text = question;
   const found: Period[] = [];
@@ -199,6 +226,9 @@ function periodsOf(question: string, now: number): Period[] {
     if (at < 0) break;
     text = blank(text, at, next.phrase.length);
   }
+  const rest = text.replace(windowPhrase, (phrase) => " ".repeat(phrase.length));
+  const left = timeWord.exec(rest) ?? capitalMay.exec(rest);
+  if (left) found.push({ phrase: left[0], vague: true });
   return found;
 }
 
@@ -207,15 +237,15 @@ function periodOf(text: string, now: number): Period | null {
   const vaguePeriod = vague.exec(text) ?? namedPeriod.exec(text);
   if (vaguePeriod) return { phrase: vaguePeriod[0].trim(), vague: true };
   const window = rolling.exec(text);
-  // "the last hour of the window" is a part of the selected window; look past it for others.
-  if (window && insideWindow.test(text.slice(window.index + window[0].length)))
-    return periodOf(blank(text, window.index, window[0].length), now);
   if (window) {
     const [phrase, amount, unit = ""] = window;
     const count = amount === undefined ? 1 : (numbers[amount.toLowerCase()] ?? Number(amount));
     const key = unit.toLowerCase().replace(/s$/, "").replace(/^hr$/, "h");
-    const hours = key === "fortnight" ? 336 : (unitHours[key] ?? unitHours[key[0] ?? ""] ?? 0);
-    return { phrase, hours: count * hours };
+    const hours =
+      count * (key === "fortnight" ? 336 : (unitHours[key] ?? unitHours[key[0] ?? ""] ?? 0));
+    // "the last hour of the window" is a part of the selected window, checked to fit inside it.
+    const tail = insideWindow.exec(text.slice(window.index + phrase.length));
+    return tail ? { phrase: phrase + tail[0], hours, part: true } : { phrase, hours };
   }
   const midnight = utcMidnight(now);
   if (/\btoday\b/.test(lower)) return { phrase: "today", from: midnight, to: now };
@@ -300,13 +330,13 @@ export function parseQuestion(
   now: number,
   exists: (keys: string[]) => string[] = (keys) => keys
 ): ParsedQuestion {
-  // Other hyphens and "VLX 5016" are normalized so a key written that way is still checked, and an
-  // abbreviation's dot ("excl. X") must not end the clause that holds the key.
+  // Other hyphens and "VLX 5016" or "VLX5016" are normalized so a key written that way is still
+  // checked, and an abbreviation's dot ("excl. X") must not end the sentence that holds the key.
   const text = question
     .trim()
     .replace(/[\u2010-\u2015\u2212]/g, "-")
     .replace(/\b(excl|incl|esp|approx|vs|etc|resp|wrt)\./gi, "$1")
-    .replace(/\b([A-Za-z][A-Za-z0-9]*)\s+([1-9]\d*)\b/g, (whole, prefix: string, number: string) =>
+    .replace(keyVariant, (whole, prefix: string, number: string) =>
       projects.has(prefix.toUpperCase()) ? `${prefix}-${number}` : whole
     );
   const tokens = [...text.matchAll(issueToken)].filter(([, prefix = ""]) =>
@@ -335,13 +365,25 @@ export function parseQuestion(
     if (!named.includes(key)) named.push(key);
     previous = { end, focus: kind === focus };
   }
+  // A recognized one-issue question reads exactly its issue; the sentence holds nothing else.
+  const shaped = oneIssueShape.exec(text);
+  const shapeKey = shaped?.slice(1).find((group) => group !== undefined) ?? null;
+  const shape =
+    shapeKey !== null && recognized(shapeKey, projects, real, tokens)
+      ? shapeKey.toUpperCase()
+      : null;
+  if (shape) {
+    focus.splice(0, focus.length, shape);
+    unclear.length = 0;
+    neutral.length = 0;
+  }
 
   const scope: ParsedQuestion["scope"] = [];
-  for (const pattern of [allProjects, otherProjects])
+  for (const pattern of [allProjects, otherProjects, scopeWord])
     for (const match of text.matchAll(pattern))
       scope.push({
         phrase: match[0],
-        negated: negation.test(before(text, match.index)),
+        negated: pattern !== scopeWord && negation.test(before(text, match.index)),
         target: { kind: "all" },
       });
   const seen = new Set<number>();
@@ -382,8 +424,9 @@ export function parseQuestion(
     unclear,
     neutral: neutral.filter((key) => !unclear.includes(key) && !focus.includes(key)),
     scope,
+    shape,
     experiment: /\bexperiments?\b/i.test(text),
-    periods: periodsOf(text, now),
+    periods: periodsOf(scanned, now),
     foreign: [
       ...new Set([
         ...[...scanned.matchAll(/#\d+/g)]
@@ -395,6 +438,9 @@ export function parseQuestion(
         ...[...scanned.matchAll(keyShaped)]
           .map(([token]) => token)
           .filter((token) => !recognized(token, projects, real, tokens)),
+        ...[...scanned.matchAll(otherKeyWording)]
+          .map(([token]) => token)
+          .filter((token) => !/^PRS?\b/i.test(token)),
       ]),
     ],
     projects: [...mentioned],
@@ -441,7 +487,6 @@ function describeHours(ms: number) {
  * only what the words alone show; the question's process checks the rest. */
 export type Snapshot = {
   issues(keys: string[]): string[];
-  projects(names: string[]): string[];
   sessions(ids: string[]): string[];
   /** The end of the published data, in epoch milliseconds. */
   dataCut: number;
@@ -470,8 +515,9 @@ export function checkQuestion(
     throw conflict("Ask reads issue scopes, so it cannot answer about an experiment.");
   if (snapshot && parsed.foreign.length)
     throw conflict(
-      `${parsed.foreign.join(", ")} ${parsed.foreign.length === 1 ? "looks like an issue key that is" : "look like issue keys that are"} not in this snapshot, so Ask cannot read ${parsed.foreign.length === 1 ? "it" : "them"}.`
+      `Ask does not support the wording "${parsed.foreign.join('", "')}". Write the key of an issue in the selection, with its hyphen, or select the issue as the scope.`
     );
+  for (const period of parsed.periods) checkPeriod(period, window, snapshot);
   // A plain mention of selected roots reads the whole selection, which matches the question only
   // when it names every root and narrows to no issue ("Summarize X and Y" over roots X and Y).
   const roots = scope.kind === "roots" ? scope.roots : [];
@@ -494,18 +540,20 @@ export function checkQuestion(
     throw conflict(
       `${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} not in the selected scope (${describeScope(scope)}).`
     );
-  const absent = check(parsed.projects, snapshot?.projects);
-  if (absent.length)
+  // A project the question names matches only a selection of that whole project: under roots,
+  // "VLX issues" would count only the selected part of VLX.
+  const project = parsed.projects.find(
+    (name) => scope.kind !== "project" || scope.project !== name
+  );
+  if (project)
     throw conflict(
-      `The selected scope (${describeScope(scope)}) holds no ${absent.join(" or ")} issues.`
+      `The question names the ${project} project, but the selected scope is ${describeScope(scope)}.`
     );
   const unlinked = check(parsed.sessions, snapshot?.sessions);
   if (unlinked.length)
     throw conflict(
       `Session ${unlinked.join(", ")} is not linked to the selected issues during the window.`
     );
-
-  for (const period of parsed.periods) checkPeriod(period, window, snapshot);
 }
 
 function checkPeriod(period: Period, window: Selection["window"], snapshot: Snapshot | undefined) {
@@ -519,13 +567,16 @@ function checkPeriod(period: Period, window: Selection["window"], snapshot: Snap
   // matches it. A fixed window matches a rolling period only when it also ends at the data cut.
   const from = "hours" in window ? 0 : Date.parse(window.from);
   const to = "hours" in window ? 0 : Date.parse(window.to);
+  const windowHours = "hours" in window ? window.hours : (to - from) / hourMs;
   const matches =
-    "hours" in window
-      ? "hours" in period && period.hours === window.hours
-      : "hours" in period
-        ? Math.abs(to - from - period.hours * hourMs) <= toleranceMs &&
-          (snapshot === undefined || Math.abs(to - snapshot.dataCut) <= toleranceMs)
-        : Math.abs(from - period.from) <= toleranceMs && Math.abs(to - period.to) <= toleranceMs;
+    "hours" in period && period.part
+      ? period.hours <= windowHours + toleranceMs / hourMs
+      : "hours" in window
+        ? "hours" in period && period.hours === window.hours
+        : "hours" in period
+          ? Math.abs(to - from - period.hours * hourMs) <= toleranceMs &&
+            (snapshot === undefined || Math.abs(to - snapshot.dataCut) <= toleranceMs)
+          : Math.abs(from - period.from) <= toleranceMs && Math.abs(to - period.to) <= toleranceMs;
   if (!matches)
     throw new HttpError(
       409,

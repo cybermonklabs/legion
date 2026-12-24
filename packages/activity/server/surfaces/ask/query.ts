@@ -134,7 +134,6 @@ function isBareCount(text: string, named: readonly string[], focus: readonly str
 // then run as exploratory SQL that shows its filter.
 const barePull =
   /^(?:show(?: me)? |list )?(?:the )?(merged )?(?:pull requests?|prs?) (?:number |#)\s*(\d+)[?.!]?$/i;
-const bareInvestigate = /^investigate (?:the )?(?:issue )?[A-Za-z][\w-]*-\d+[.!]?$/i;
 const evidenceRequest =
   /^(?:show|give|list)(?: me)? (?:the )?(?:source )?(?:evidence|sources?|links?)(?: (?:and|&) (?:the )?(?:links?|sources?))?(?: links)?[.!?]?$/i;
 const transcriptRequest = /^(?:show|open|give)(?: me)? (?:the |its |a )?transcripts?[.!?]?$/i;
@@ -147,7 +146,7 @@ export function isFollowUp(text: string, prior: Pick<Prior, "verified"> | undefi
 }
 
 function fixedPlan(
-  { text, focus, named, sessions }: ParsedQuestion,
+  { text, focus, named, sessions, shape }: ParsedQuestion,
   prior: Prior | undefined
 ): Plan | undefined {
   if (isBareCount(text, named, focus)) return { read: "count" };
@@ -158,7 +157,7 @@ function fixedPlan(
       throw new HttpError(400, "invalid_pull_number", "Use a positive pull request number.");
     return { read: "pulls", mergedOnly: pull[1] !== undefined, number };
   }
-  if (bareInvestigate.test(text) && focus.length === 1) return { read: "investigate" };
+  if (shape !== null && focus.length === 1 && focus[0] === shape) return { read: "investigate" };
   // An evidence or transcript read shows the sources of the previous answer's population, which
   // is that answer's only when the answer was verified; after an exploratory answer it is not.
   // Evidence follows an investigation of one issue; a transcript follows one issue or one session.
