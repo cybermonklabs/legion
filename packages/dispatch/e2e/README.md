@@ -253,7 +253,9 @@ in its own test directory and holds its loopback ports until its services stop. 
 tag reserves CPUs according to measured use. The shard's Dispatch servers divide that
 reservation among their stacks, with at least one Go scheduler thread per server. The Chromium,
 Firefox and WebKit clock targets still run alone: their assertions include any time another
-test takes from the browser.
+test takes from the browser. Visual, GitHub bodies, the layout shards and full shard 1077 also
+still run alone: next to the other full shards they ran past their deadlines, or for 1077 past
+its board's 2-second wait.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a

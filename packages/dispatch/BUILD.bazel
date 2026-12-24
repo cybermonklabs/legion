@@ -722,6 +722,8 @@ _BROWSER_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
 
+_BROWSER_ALONE_SHARDS = [1077]
+
 # Reserve two CPUs by default; list shards whose measured use earned a different reservation.
 _BROWSER_SHARD_CPUS = {
     shard: cpu
@@ -842,6 +844,7 @@ _BROWSER_SHARD_CPUS = {
             2008,
             2009,
         ],
+        16: _BROWSER_ALONE_SHARDS,
     }.items()
     for shard in shards
 }
@@ -907,7 +910,7 @@ _BROWSER_SHARD_CPUS = {
             ),
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
-        ],
+        ] + (["exclusive-if-local"] if group["number"] in _BROWSER_ALONE_SHARDS else []),
         tools = ["node"] + (["postgresql"] if group["mode"] == "real" else []),
     )
     for group in _BROWSER_GROUPS_RUN
@@ -1390,7 +1393,8 @@ bun_script_test(
     ],
     overlay = API_GENERATED,
     tags = [
-        "cpu:2",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1479,9 +1483,10 @@ bun_script_test(
     overlay = API_GENERATED,
     tags = [
         "browser",
-        "cpu:2",
+        "cpu:16",
         "e2e-lane:layout",
         "e2e-shard:1",
+        "exclusive-if-local",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -1510,9 +1515,10 @@ bun_script_test(
     overlay = API_GENERATED,
     tags = [
         "browser",
-        "cpu:2",
+        "cpu:16",
         "e2e-lane:layout",
         "e2e-shard:2",
+        "exclusive-if-local",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
