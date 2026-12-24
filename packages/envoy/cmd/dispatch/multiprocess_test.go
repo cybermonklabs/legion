@@ -3172,20 +3172,18 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 		want = append(want, "delivery-intake-"+durable)
 	}
 	slices.Sort(want)
-	testwait.Until(t, fmt.Sprintf("one hold for each durable %v", want), func() (string, bool) {
-		rows, err := pair.database.Pool.Query(t.Context(),
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("one hold for each durable %v", want), func() (withOutput[string], bool) {
+		rows, err := pair.database.Pool.Query(reading,
 			`select name from duty_holds where name like 'delivery-intake-%' and expires_at > now() order by name`)
+		var held []string
+		if err == nil {
+			held, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
 		if err != nil {
-			t.Fatalf("read the intakes' holds: %v", err)
+			return readWith(fmt.Sprintf("read the intakes' holds: %v", err), lazyText(pair.buffers)), false
 		}
-		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the intakes' holds: %v", err)
-		}
-		if slices.Equal(held, want) {
-			return "", true
-		}
-		return fmt.Sprintf("held %v:\n%s", held, pair.buffers()), false
+		return readWith(fmt.Sprintf("held %v", held), lazyText(pair.buffers)), slices.Equal(held, want)
 	})
 }
 
