@@ -128,6 +128,84 @@ func TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStrea
 	}
 }
 
+// TestAFirstPassWithNoRecordReadsNoBlockBetweenALanesAcknowledgedCopyAndItsStuckCopy keeps a
+// copy on a lane in the stream's first block, with the lane's cursor past it, then 27 MB of
+// filler, closes the filler's blocks, and keeps a copy no drain ended on the same lane more than
+// the read floor's age later. A read of the lane by subject from past the acknowledged copy walks
+// the closed blocks and fails (the control), so a first pass with no record ends the stuck copy
+// only when no read it or its drain makes starts before the floor. In the second row no read
+// decodes the lane's cursor at the first pass, so the pass names the lane's copies from the
+// stretch's start; the cursor reads at the second pass.
+func TestAFirstPassWithNoRecordReadsNoBlockBetweenALanesAcknowledgedCopyAndItsStuckCopy(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 file")
+	}
+	const floorAge = time.Second
+	for _, row := range []struct {
+		name        string
+		undecodable bool
+	}{
+		{name: "the lane's cursor reads"},
+		{name: "no read decodes the lane's cursor at the first pass", undecodable: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			server, url := testnats.Start(t)
+			rig := newHourRigOn(t, url)
+			client := rig.client()
+			ctx := testwait.Context(t)
+			const (
+				role   = "sweep-floor-stuck"
+				sender = "ses_sweep_floor_sender"
+			)
+			lane := keptLane{role: role}
+			acked := keepUnended(t, client, role)
+			var cursorAt uint64
+			if row.undecodable {
+				seq, err := client.PublishCursorAt(ctx, lane.cursorSubject(), []byte("{"), 0)
+				if err != nil {
+					t.Fatalf("write role %s's cursor no read can decode: %v", role, err)
+				}
+				cursorAt = seq
+			} else {
+				cursorAt = writeCursor(t, client, role, bus.KeptRoleCursor{Kept: acked}, 0)
+			}
+			filler := make([]byte, 900_000)
+			for range 30 {
+				if _, err := client.JS().Publish(sweepBlockFiller, filler, natsgo.Context(ctx)); err != nil {
+					t.Fatalf("store a filler message: %v", err)
+				}
+			}
+			blocks := streamBlocks(t, server)
+			if len(blocks) < 3 {
+				t.Fatalf("the stream holds %d blocks, want at least 3: the acknowledged copy's block, a filler block and the last block", len(blocks))
+			}
+			server.Stop(t)
+			closeBlocks(t, blocks[1:len(blocks)-1])
+			server.Start(t)
+			testwait.Until(t, "the listener's client to reconnect", func() (string, bool) {
+				return client.Connection().Status().String(), client.Connected()
+			})
+			time.Sleep(floorAge + time.Second)
+			stuck := rig.keep(role, listenerCopy(role, sender, "a copy no drain ended, kept long after the lane's acknowledged copy"))
+
+			if stored, err := client.NextStoredMessage(ctx, lane.subject(), acked+1); err == nil {
+				t.Fatalf("control: the read of role %s's lane from %d answered %d, want it to fail on a closed block", role, acked+1, stored.Sequence)
+			}
+
+			cfg := rig.listeners[0].cfg
+			cfg.keptFloorAge = floorAge
+			rig.moveClock(roleKeepWindow + time.Minute)
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, cfg, sweep)
+			if row.undecodable {
+				writeCursor(t, client, role, bus.KeptRoleCursor{Kept: acked}, cursorAt)
+				sweepAgain(t, cfg, sweep)
+			}
+			rig.waitDeadLetter(stuck)
+		})
+	}
+}
+
 // TestALaneOverTheScanBoundEndsEachCopyInOrder seeds a lane holding two stuck copies with a scan
 // bound of one, so the sweep names the first copy and keeps the rest of the lane open. A drain
 // that read the open stretch first would start past the named copy and pass it unended.

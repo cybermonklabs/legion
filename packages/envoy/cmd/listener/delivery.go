@@ -98,6 +98,9 @@ type listenerDeliveryHandlerConfig struct {
 	// (nil spaces nothing).
 	keptPassReadsMax int
 	keptReads        *keptReadPacer
+	// keptFloorAge is how far before the stream's newest message a read by subject of a kept lane
+	// may start (0: keptCopySweepWarnAge(maxRoleKeepWindow)).
+	keptFloorAge time.Duration
 }
 
 func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
