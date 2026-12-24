@@ -675,6 +675,7 @@ func startWithItsLinesHeld(window string) int {
 	runtime.KeepAlive(read)
 	return code
 }
+
 func appendTo(t *testing.T, path, text string) {
 	t.Helper()
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)

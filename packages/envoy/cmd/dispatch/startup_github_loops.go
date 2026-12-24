@@ -190,16 +190,7 @@ func (startup *startupState) startGitHubLoops() {
 		go func() {
 			defer close(gitHubRateStopped)
 			pass := githubRatePass(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
-				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default())
-			if after := startup.githubRateFirstAfter; after > 0 {
-				first := time.NewTimer(after)
-				select {
-				case <-rates.Done():
-					first.Stop()
-				case at := <-first.C:
-					pass.Once(rates, at)
-				}
-			}
+				startup.githubRatePublications, nil, startup.githubRateFirstAfter, func() time.Time { return startup.exitDeadline }, slog.Default())
 			pass.Run(rates)
 		}()
 	} else {

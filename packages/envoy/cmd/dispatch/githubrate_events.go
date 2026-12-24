@@ -148,9 +148,10 @@ func githubRatePublish(store githubRateStore, publications *metrics.Counter) git
 }
 
 func githubRatePass(store githubRateStore, ready githubrateevents.Ready, counter *githubrate.Counter, scopes *githubRateScopes,
-	identity githubrateevents.Identity, publications *metrics.Counter, clk clock.Clock, stopBy func() time.Time, log *slog.Logger) *githubrateevents.Pass {
+	identity githubrateevents.Identity, publications *metrics.Counter, clk clock.Clock, firstAfter time.Duration, stopBy func() time.Time, log *slog.Logger) *githubrateevents.Pass {
 	return githubrateevents.NewPass(githubrateevents.Config{
 		Identity: identity, Counter: counter, Accumulator: counter.Accumulator(), Scopes: scopes.scopes,
 		Publish: githubRatePublish(store, publications), Ready: ready, Log: log, Clock: clk, StopBy: stopBy,
+		FirstAfter: firstAfter,
 	})
 }
