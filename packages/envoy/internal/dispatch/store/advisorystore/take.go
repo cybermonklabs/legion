@@ -233,6 +233,13 @@ func LockStoretestTemplateHold(class, template string, mode Mode) Take {
 	return take(&StoretestTemplateHold, mode, Session, class+":"+template, class, template)
 }
 
+// LockStoretestRun takes the key of a storetest run, key being the run's 64 bits (storetest's
+// runKey), tried, on a connection to the server's postgres database: by the binary that claims the
+// run, on its owner connection, and by a sweep before it drops the run's databases.
+func LockStoretestRun(key int64) Take {
+	return take(&StoretestRun, Tried, Session, strconv.FormatInt(key, 10), key)
+}
+
 func LockDashboardAssets(mode Mode) Take {
 	return take(&DashboardAssets, mode, Transaction, "", DashboardAssetsName)
 }
@@ -441,8 +448,8 @@ func LockCILaneControls() Take {
 	return take(&CILaneControls, Exclusive, Transaction, "")
 }
 
-// LockCILoss takes the lock of one receipt debt, receipt being its stream epoch and the receipted
-// object's key, joined by a colon.
+// LockCILoss takes the lock of one receipt debt, receipt being its copy stream, its stream epoch
+// and the receipted object's key, joined by colons.
 func LockCILoss(receipt string) Take {
 	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
 }
@@ -451,6 +458,10 @@ func LockCILoss(receipt string) Take {
 func LockMergeWindowBase(repo string) Take {
 	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
 }
+
+// LockPushWaits takes the lock of the push waits, as the sender's comparison and an enrollment do
+// first in their transactions.
+func LockPushWaits() Take { return take(&PushWaits, Exclusive, Transaction, "") }
 
 // LockHNSWFreezeWork takes the HNSW freeze's work guard, tried by a pass or held, waiting, by
 // freezetest's fixture, on a connection of the caller's own.

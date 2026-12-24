@@ -96,6 +96,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `test-hook`
 - `storetest-template-hold`
 - `storetest-template-build`
+- `storetest-run`
 - `dashboard-assets`
 - `delivery-session-groups`
 - `delivery-change-log`
@@ -114,6 +115,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `ci-lane-controls`
 - `ci-loss`
 - `merge-window-base`
+- `push-waits`
 - `backlink-counts-expansion`
 - `backlink-counts-ask`
 - `search-coverage-counts`

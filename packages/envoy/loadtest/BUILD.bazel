@@ -123,9 +123,9 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheroauth",
+        "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",

@@ -190,6 +190,10 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockStoretestTemplateBuild(in["class"])
 	case &StoretestTemplateHold:
 		return LockStoretestTemplateHold(in["class"], in["template"], mode)
+	case &StoretestRun:
+		key, err := strconv.ParseInt(in["key"], 10, 64)
+		must(t, err)
+		return LockStoretestRun(key)
 	case &DashboardAssets:
 		return LockDashboardAssets(mode)
 	case &DeployProgram:
@@ -280,6 +284,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockCILoss(in["receipt"])
 	case &MergeWindowBase:
 		return LockMergeWindowBase(in["repo"])
+	case &PushWaits:
+		return LockPushWaits()
 	case &HNSWFreezeWork:
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:
@@ -511,16 +517,16 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	}
 }
 
-func duplicateKeys(rows []*Row, hash func(string) (int64, error)) ([]string, error) {
+func duplicateKeys(rows []*Row, hash func(KeyPart) (int64, error)) ([]string, error) {
 	seen := make(map[Key]string)
 	var problems []string
 	for _, row := range rows {
 		key := row.Key
 		for _, part := range []*KeyPart{&key.First, &key.Second} {
-			if hash == nil || part.Form != HashLiteral {
+			if hash == nil || part.Form != HashLiteral && part.Form != ExtendedHashLiteral {
 				continue
 			}
-			value, err := hash(part.Text)
+			value, err := hash(*part)
 			if err != nil {
 				return nil, fmt.Errorf("%s: hash constant %q: %w", row.Name, part.Text, err)
 			}
@@ -535,14 +541,18 @@ func duplicateKeys(rows []*Row, hash func(string) (int64, error)) ([]string, err
 	return problems, nil
 }
 
-// TestNoTwoRowsGiveOneKey refuses two rows with one key form, each hashed name (HashLiteral)
-// replaced by its hashtext as Postgres computes it, so a hashed name that equals another row's
-// literal key is refused too (duplicateKeys).
+// TestNoTwoRowsGiveOneKey refuses two rows with one key form, each hashed name (HashLiteral,
+// ExtendedHashLiteral) replaced by its hashtext or hashtextextended as Postgres computes it, so a
+// hashed name that equals another row's literal key is refused too (duplicateKeys).
 func TestNoTwoRowsGiveOneKey(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, false)
-	problems, err := duplicateKeys(Rows, func(name string) (value int64, err error) {
-		err = pool.QueryRow(t.Context(), `select hashtext($1)::bigint`, name).Scan(&value)
+	problems, err := duplicateKeys(Rows, func(name KeyPart) (value int64, err error) {
+		hash := `select hashtext($1)::bigint`
+		if name.Form == ExtendedHashLiteral {
+			hash = `select hashtextextended($1, 0)`
+		}
+		err = pool.QueryRow(t.Context(), hash, name.Text).Scan(&value)
 		return
 	})
 	must(t, err)

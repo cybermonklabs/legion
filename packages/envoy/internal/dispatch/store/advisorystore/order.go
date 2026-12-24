@@ -445,11 +445,13 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
 // take it, shared, and the fill's batch only tries it; a merge bot staging's start, the snippet
 // cache's publication, the write of a merged head's kept CI runs, a session move's reservation,
-// consumption and assignment, a CI lane control's apply, a receipt debt's claim, the meaning vector
-// partition's attach, the display tree partitions' ensure and repair, the meaning vector index
-// build, the index retirement, the optional index builds and the ClickHouse migration runner take
-// their lock with no other; the kept backlink counts' worker tries the expansion's key, or the keys
-// of the asks it
+// consumption and assignment, a CI lane control's apply, a receipt debt's claim, the push waits'
+// comparison and an enrollment's seed of them (pushstore.LockWaits), a storetest binary's claim of
+// its run and a sweep's try of an ended run's key (storetest's claimRun, sweepOrphans), the meaning
+// vector partition's attach, the display tree partitions' ensure and repair, the meaning vector
+// index build, the index retirement, the optional index builds and the ClickHouse migration runner
+// take their lock with no other; the kept backlink counts' worker tries the expansion's key, or the
+// keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
 // connection of its own; a move between equal neighbours tries its issue rank keys after its owner
 // locks (boardrank.TryRankKeys),
@@ -506,6 +508,7 @@ var Order = []string{
 	TestHook.Name,
 	StoretestTemplateHold.Name,
 	StoretestTemplateBuild.Name,
+	StoretestRun.Name,
 	DashboardAssets.Name,
 	DeliverySessionGroups.Name,
 	DeliveryChangeLog.Name,
@@ -524,6 +527,7 @@ var Order = []string{
 	CILaneControls.Name,
 	CILoss.Name,
 	MergeWindowBase.Name,
+	PushWaits.Name,
 	BacklinkCountsExpansion.Name,
 	BacklinkCountsAsk.Name,
 	SearchCoverageCounts.Name,
