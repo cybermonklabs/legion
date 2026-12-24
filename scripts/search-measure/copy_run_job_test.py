@@ -1101,6 +1101,32 @@ class RoundTripRewriteTest(JobFixture):
             run.run()
         self.assertEqual(run.database, job.local_database(job.PG_PORT + 1, "dispatch_corpus"))
 
+    def test_dispatch_migrate_is_built_from_the_main_commit_whose_files_it_applies(self):
+        self.plan["source"]["round_trip"] = {}
+        self.plan["set"] = None
+        self.plan["main_commit"] = self.other
+        self.plan["builds"] = [self.build("main", self.other, production=True)]
+        run = self.job()
+        restored, seeded = [], []
+
+        def build(commit, program, filename=None):
+            return Path("/bin", commit, program)
+
+        def command(args, **_):
+            if args[0] == "bash":
+                restored.append(Path(args[args.index("--dispatch-migrate") + 1]))
+                return 0, f"DATABASE_URL={job.local_database(job.PG_PORT + 1, 'dispatch_corpus')}\n"
+            return 0, ""
+
+        with (patch.object(run, "build", side_effect=build), patch.object(run, "checkout", return_value=self.tool),
+              patch.object(run, "seed", side_effect=lambda _seed, migrate: seeded.append(migrate)),
+              patch.object(run, "psql", return_value=""), patch.object(run, "serve"),
+              patch.object(run, "command", side_effect=command)):
+            run.database = job.local_database(job.PG_PORT, "dispatch_seed")
+            run.run()
+        migrate = Path("/bin", self.other, "dispatch-migrate")
+        self.assertEqual((seeded, restored), ([migrate], [migrate]))
+
 
 class BuildTest(JobFixture):
     def test_only_the_dispatch_server_is_stamped_with_the_commit_it_serves(self):
