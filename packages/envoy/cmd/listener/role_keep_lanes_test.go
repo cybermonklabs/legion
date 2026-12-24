@@ -243,8 +243,8 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		cfg.client = faulty
 		sweep := newKeptRoleSweep()
 		sweepAgain(t, cfg, sweep)
-		if got := rig.count(sweepWalkedSeries); got != 1 {
-			t.Errorf("the failed scan read %d of four copies, want exactly the first copy", got)
+		if got := rig.count(sweepWalkedSeries); got != 3 {
+			t.Errorf("the failed first pass read %d of four copies, want three: with no record it reads the lanes in subject order, so the two keep-time lanes' copies and the default lane's first copy, and then its read past that copy fails", got)
 		}
 		if sweep.from != 0 {
 			t.Errorf("a failed scan moved the position to %d, want the original start", sweep.from)
