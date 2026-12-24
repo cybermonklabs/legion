@@ -4,7 +4,7 @@ of the first list is in the second (the check that no test is lost when the jobs
 through Bazel).
 
     coverage-list.py --from-run <dir> [--root <checkout>]
-    coverage-list.py --from-bep <dir> [--root <checkout>] [--units <file>]
+    coverage-list.py --from-bep <dir> --run <id> [--root <checkout>] [--units <file>]
     coverage-list.py --from-graph [--root <checkout>] [--units <file>]
     coverage-list.py --compare <run list> <head list> [--root <checkout>]
 
@@ -94,15 +94,22 @@ output shapes of the CI before Bazel chose the jobs' work):
       A harness the pool's entries name, or a file a report names, keeps that record's line.
   It exits 1, after the list, when a record is unreadable.
 
---from-bep <dir>: the head's list from a run under Bazel, from what `gh run download -p
-'bazel-bep-*'` put in <dir>: each bazel-bep-<job>-<leg> artifact a test leg of ci.yaml uploads
-(.github/scripts/ci-leg.sh), its ordinary/bep.json and, where the leg ran the daily fresh pair,
-its fresh/bep.json, its job read against the units (a job id holds dashes) and its unit the job's
-one unit. Its testResult events are the targets the leg ran; its canonical command line, which
-holds the build settings each --config expands to (`--@@rules_go+//go/config:race=true`), says the
-tags and race those Go targets ran under, with each target's own gotags and race. The tests each
-target holds are read from the head's graph, as --from-graph reads them (`bazel query` of those
-labels and of the inner tests in their data).
+--from-bep <dir> --run <id>: the head's list from a run under Bazel, from what `gh run download
+<id> -p 'bazel-bep-*' -p ci-targets` put in <dir>: ci-targets/selection.json, the targets job's
+manifest, which says which legs that run's route started (.github/scripts/leg_selection.py), and
+each started leg's bazel-bep-<job>-<leg> artifact (.github/scripts/ci-leg.sh), its
+ordinary/bep.json, its job read against the units (a job id holds dashes) and its unit the job's
+one unit. The manifest must name the run `--run` names. Every started leg owes its artifact and,
+in it, its ordinary invocation, with a test result for each label of its part, or the empty-part
+record of a leg that ran no test; a leg short of any of these, and an artifact of a leg the run
+did not start, are refused as UNKNOWN rather than left out, since the list would be partial. Its
+testResult events are the targets the leg ran; its canonical command line, which holds the build
+settings each --config expands to (`--@@rules_go+//go/config:race=true`), says the tags and race
+those Go targets ran under, with each target's own gotags and race. The tests each target holds
+are read from the head's graph, as --from-graph reads them (`bazel query` of those labels and of
+the inner tests in their data). A pull request's run also keeps its gate's record (add
+`-p 'ci-gate-*'` to the download): one whose gate decided that it tests nothing started no leg and
+lists nothing, with the line that says why (leg_selection.py).
 
 --from-graph: the head's list from its graph, in one query: `bazel query
 --output=streamed_jsonproto 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'`
@@ -117,8 +124,8 @@ A target holds what it runs. A wrapper whose data holds an inner test that its a
 packages/envoy/scripts/defs.bzl) runs that inner; a test given a deadline runs the src its args name
 after the seconds, with the args after it (bazel/sh/defs.bzl, deadline_test); a service owner (a
 service_test, or a timed_service_test with a deadline) runs the one inner test its data holds (a Go
-test with services), or else the harness runner its data holds with its args (a harness_test with
-services), and one with neither fails the list. Then, by its rule:
+test with services), or else the runner its data holds with its args (a harness_test or a bun_test
+with services), and one with neither fails the list. Then, by its rule:
   go_test              its package, under each tag set and race flag its unit's steps give it
                        (the configurations of .bazelrc its --config flags name, --config=ci among
                        them), its own gotags added, and its own race where it sets on or off;
@@ -134,15 +141,13 @@ services), and one with neither fails the list. Then, by its rule:
                        (checkout.sh --in <dir> -- <command>) each *.sh, *.ts or *.py file its
                        command's words name from <dir>, and each browser test its Playwright
                        script lists;
-  job-steps.sh         each test file among its job's step files, which run when the job does;
+  job-steps.sh         (the step-file check of the jobs a past run still ran outside Bazel) each
+                       test file among its job's step files, which run when the job does;
   any other sh_test    its srcs, the harness itself;
 and any test target, each lean_exe and lean_lib of a lakefile in its data.
 Each job of ci.yaml that runs in a merge group (its `if:` holds in a merge group's context, or
 reads what this reader cannot settle) and runs no unit also holds the tests its own steps run,
 through local workflow calls with their typed inputs.
-Native Go-leg commands run their real go_legs.py lister for every full-inventory leg, with the
-command's build flags; a projected matrix uses the command's explicit full manifest count.
-This includes packages the lister assigns to the last leg at run time.
 Native Bun commands use their package.json script and path filters.
 A native Playwright script runs `bun run <script> --list --reporter=json` to read its files and
 projects from Playwright itself, listed as `browser` tests.
@@ -162,9 +167,8 @@ module of that name in the checkout declares its class and test. Then one line o
 when any test is MISSING.
 
 Both lists read the checkout at --root (default: the root this script is in), which is the head the
-comparison is about. BAZEL names the Bazel command (default: bazel). Its harness is
-bazel/coverage-list.test.sh; how to run it on a scheduled run is in
-.github/ci-notes/ci-job-targets.md#reading-a-scheduled-runs-coverage.
+comparison is about. BAZEL names the Bazel command (default: bazel). How to run it on a scheduled
+run is in .github/ci-notes/ci-job-targets.md#reading-a-scheduled-runs-coverage.
 """
 
 import argparse
@@ -181,20 +185,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / ".github" / "scripts")]
 import bazel_patterns  # noqa: E402  (beside this script)
+import leg_selection  # noqa: E402  (in .github/scripts, on the path above)
 from bazel_patterns import Graph, expression, path_of  # noqa: E402
 
 DEFAULT_ROOT = HERE.parent
 
-# The stems of the events files the old workflows wrote from a -race run: go_legs.py's daemon and
-# envoy race legs, race-unit.sh, race_memory.py, and forced-order.sh, which passes -race itself.
 RACE_STEMS = ("daemon-race", "envoy-race", "race-unit", "race-memory", "forced-order")
 RACE_IMPOSSIBLE = "race-impossible"
-# The tags the script that wrote a stem's events passes go test itself, whichever test files ran:
-# forced-order.sh's -tags odatrace.
 STEM_TAGS = {"forced-order": ("odatrace",)}
-# The names of a //go:build line the toolchain sets by itself, which no -tags gives: the target's
-# GOOS and GOARCH (go/build's lists), unix, cgo, the compiler, -race and the sanitizers, a release,
-# an experiment.
 GO_OWN_NAMES = re.compile(
     r"aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|plan9|solaris"
     r"|wasip1|windows|zos|386|amd64|amd64p32|arm|armbe|arm64|arm64be|loong64|mips|mipsle|mips64"
@@ -202,52 +200,34 @@ GO_OWN_NAMES = re.compile(
     r"|unix|cgo|gc|gccgo|race|msan|asan|go1\.\d+|goexperiment\.\w+"
 )
 
-# The steps the runner names itself, around the job's own.
 RUNNER_STEP = re.compile(
     r"Set up job|Complete job|Initialize containers|Stop containers|Post .+"
     r"|Run [\w.-]+/[\w./-]+@\S+|Run \./\.github/actions/\S+"
 )
 
-# rules_go's race and tags build settings, as .bazelrc writes them (`--@rules_go//...`) and as a
-# BEP file's canonical command line does (`--@@rules_go+//...=true`).
 GO_SETTING = re.compile(r"--@@?rules_go\+?//go/config:(race|tags)(?:=(.*))?")
 BUN_RUNNER = "//bazel/bun:runner.sh"
 PYTHON_UNITTEST = "//bazel/sh:python-unittest.sh"
 HARNESS_RUNNER = "//bazel/sh:harness.sh"
 CHECKOUT_RUNNER = "//bazel/sh:checkout.sh"
 JOB_STEPS = "//bazel/sh:job-steps.sh"
-# The src of a test given a deadline, which runs the src its args name (bazel/sh/defs.bzl), and the
-# runner of a tagged or checked Go wrapper, which runs its inner test (bazel/go/defs.bzl).
 DEADLINE_RUNNER = "//bazel/sh:deadline.sh"
 GO_WRAPPER = "//bazel/go:wrapper.sh"
-# The src of the sh_test `<name>_run` that a Go service owner runs its inner test through
-# (bazel/go/defs.bzl): it carries no test of its own.
 SERVICE_TEST_RUN = "//bazel/go:service-test-run.sh"
+WITH_TOOLS = "//bazel/tools:with-tools.sh"
+FORCED_ORDER_RUNNER = "//packages/envoy/scripts:forced-order-run.sh"
 RUNNERS = {BUN_RUNNER, PYTHON_UNITTEST, HARNESS_RUNNER, CHECKOUT_RUNNER, JOB_STEPS, DEADLINE_RUNNER, GO_WRAPPER,
-           SERVICE_TEST_RUN}
-# The tag of a wrapper's inner test, which only the wrapper's public test runs.
+           SERVICE_TEST_RUN, WITH_TOOLS}
 INNER = "ci-inner"
-# A service owner's public test (bazel/go/defs.bzl's go_test, bazel/sh/defs.bzl's harness_test, with
-# services): a service_test, or a timed_service_test where it has a deadline, whose args come after
-# the seconds and the $(rootpath) of its service_test. The owner's own service_test (where timed),
-# runner and shell inner are tagged SERVICE_INNER and run only under it.
 SERVICE_KINDS = {"service_test": 0, "timed_service_test": 2}
 SERVICE_INNER = "ci-service-inner"
-# Every test of the graph but the rig's test executables (packages/daemon/rig_binaries.bzl), which
-# the skill-scenario rig runs with its own -test.run selection and CI's selection leaves out.
 ALL_TESTS = 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'
-# A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
-# The test job of ci.yaml that runs each class, as .github/scripts/ci-targets/targets.py's JOBS
-# names them.
 CLASS_JOBS = {"arm64": "test-arm64", "x86_64": "test-x86_64", "browser": "test-browser"}
 
 BUN_FILE = re.compile(r"\.test\.tsx?$")
-# The files `bun test` finds by itself (bun's test file patterns).
 BUN_DISCOVERED = re.compile(r"[._](test|spec)\.[cm]?[jt]sx?$")
-# A file the harness pool ran with bun (bun_test_run.py), a Bun test file however it is named.
 POOL_BUN_FILE = re.compile(r"\.[cm]?[jt]sx?$")
-# bun test's flags whose value is the next word, which is then no path filter.
 BUN_VALUE_FLAGS = {"--timeout", "-t", "--test-name-pattern", "--preload", "--rerun-each", "--reporter",
                    "--reporter-outfile", "--coverage-reporter", "--coverage-dir", "--max-concurrency",
                    "--seed", "--retry", "--path-ignore-patterns"}
@@ -257,8 +237,6 @@ STEP_WORD_FILE = re.compile(r"\.(sh|ts|tsx|py)$")
 GO_TEST_DECL = re.compile(r"^func ((?:Test|Fuzz|Example|Benchmark)\w*)\(", re.M)
 GO_BUILD = re.compile(r"^//go:build\s+(.*)$")
 GO_NAME = re.compile(r"(!?)\s*([A-Za-z0-9_.]+)")
-# A target or module a `lake build` printed: `Built «airlock-model»:exe`, `Built Airlock (183ms)`,
-# `Built Airlock.Model:c.o` (a facet of a module).
 LAKE_BUILT = re.compile(r"(?:Built|Replayed) «?([^«»\s:]+)»?(:\S+)?")
 LAKE_DECL_TOML = re.compile(r"^\s*\[\[lean_(exe|lib)\]\]\s*$")
 LAKE_NAME_TOML = re.compile(r"^\s*name\s*=\s*\"([^\"]+)\"")
@@ -267,24 +245,16 @@ UNITTEST_TEST = re.compile(r"(\w+) \(((?:\w+\.)+\w+)\)(.*)")
 UNITTEST_OUTCOME = re.compile(r"(?:.* \.\.\. )?(?:ok|FAIL|ERROR|skipped\b.*|expected failure|unexpected success)")
 UNITTEST_RAN = re.compile(r"Ran (\d+) tests? in ")
 LOG_TIME = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[0-9:.]+Z ?")
-# A line of a step's script, as the log shows it in cyan below `##[group]Run` (gh writes the escape
-# character as `^[`).
 LOG_SCRIPT = re.compile(r"(?:\x1b|\^\[)\[36;1m(.*?)(?:(?:\x1b|\^\[)\[0m)?")
-# go test's summary of a package that ran (cmd/go: `ok  \t<pkg>\t<time>`, `FAIL\t<pkg>\t<time>`,
-# `FAIL\t<pkg> [build failed]`).
 GO_RESULT = re.compile(r"(ok  |FAIL)\t([^\t ]+)[\t ](.*)")
 GO_FLAG = re.compile(r"--?(tags|race|json)(?:=(.*))?")
-# The header bun prints in a GitHub job before a test file's results.
 BUN_HEADER = re.compile(r"##\[group\](.+):")
 STEP_HARNESS = re.compile(r"[\w./-]+\.test\.sh")
-# The words after which a script's next word is still a command, and the shells whose next
-# operand is a script.
 COMMAND_PREFIXES = {"if", "then", "else", "elif", "do", "while", "until", "!", "time", "exec", "command", "env", "{"}
 SHELLS = {"bash", "sh"}
 SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*", re.S)
 SHELL_PUNCTUATION = set("();<>|&")
 PRUNE = {".git", ".jj", "node_modules", ".lake"}
-# The third field of a head line of a test target no unit names: no job runs it.
 NO_UNIT = "no-unit"
 
 
@@ -331,9 +301,6 @@ def read_list(path):
                 raise Failed(f"{path}:{number}: a list line is four tab-separated fields, this one has {len(fields)}")
             rows.append(tuple(fields))
     return rows
-
-
-# ----------------------------------------------------------------------- the checkout at the head
 
 
 class Checkout:
@@ -520,9 +487,6 @@ def go_mode(options):
         else:
             race = setting.group(2) in (None, "true", "True", "1", "yes")
     return tags, race
-
-
-# --------------------------------------------------------------------------------- --from-run
 
 
 def read_pages(path):
@@ -780,8 +744,6 @@ class LogStep:
             built = LAKE_BUILT.search(text)
             if built:
                 target, facet = built.groups()
-                # Lake prints no line of a library: its root module, the lib's name by default,
-                # is built when the library is.
                 if facet == ":exe" or (facet is None and target in self.checkout.lake_libs()):
                     self.built.append(target)
             elif text.startswith("Build completed successfully"):
@@ -915,11 +877,8 @@ def from_run(directory, checkout):
     return listing
 
 
-# ------------------------------------------------------------------- --from-graph, --from-bep
-
-
 def query_rules(text):
-    """{label: {kind, srcs, data, args, tags, gotags, race, wrapped}} of the rules a query names, from
+    """Rules and their runner attributes, keyed by label, from
     bazel query --output=streamed_jsonproto read a line at a time (a line is a rule with all its
     attributes; the whole graph's output is tens of megabytes). race is a go_test's race attribute
     (on, off or auto), and '' for a rule with none; wrapped is its env's LEGION_WRAPPED_TEST, which a
@@ -937,11 +896,21 @@ def query_rules(text):
                    for entry in attributes.get("env", {}).get("stringDictValue", [])}
             rules[rule["name"]] = {"kind": rule.get("ruleClass"),
                                    **{k: attributes.get(k, {}).get("stringListValue", []) for k in lists},
+                                   **{k: attributes.get(k, {}).get("stringValue", "") for k in ("service", "test")},
                                    "race": attributes.get("race", {}).get("stringValue", ""),
                                    "wrapped": env.get("LEGION_WRAPPED_TEST", "")}
     except bazel_patterns.QueryFailed as error:
         raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
     return rules
+
+
+def query_test_rules(tests):
+    return query_rules(
+        f'let tests = ({tests}) in '
+        'let timed = labels(service, kind("^timed_service_test rule$", $tests)) in '
+        'let services = kind("^service_test(_binary)? rule$", $tests + $timed) in '
+        f'$tests + $timed + labels(test, $services) + attr(tags, "\\b{INNER}\\b", labels(data, $tests))'
+    )
 
 
 def class_of(tags):
@@ -1010,10 +979,10 @@ def runs_as(label, rule, rules):
     with_tools_test with nothing between it and the inner (bazel/tools/defs.bzl), which names the
     inner in its env as LEGION_WRAPPED_TEST=$(rlocationpath <inner>), with or without a deadline. A
     test whose src is deadline.sh runs the src its args name after the seconds, with the args after
-    it (bazel/sh/defs.bzl, deadline_test). A service owner (SERVICE_KINDS) runs the one inner test
-    its data holds (a Go owner), or else, with its own args, the harness runner its data holds (a
-    harness_test with services); one that holds neither cannot be read, which fails the list. Any
-    other test runs itself."""
+    it (bazel/sh/defs.bzl, deadline_test). A with_tools_test whose env names no inner runs the
+    runner LEGION_WRAPPED_TEST names with its own args, after a deadline or without one (a Bun
+    target or a harness given tools). A service owner runs its Go inner or follows the
+    executable named by its service test. Any other test runs itself."""
     package = label[2:].partition(":")[0]
     for word in rule["args"] + [rule.get("wrapped", "")]:
         variable = LABEL_VARIABLE.fullmatch(word)
@@ -1023,15 +992,29 @@ def runs_as(label, rule, rules):
     args = rule["args"]
     if rule["kind"] in SERVICE_KINDS:
         inners = [item for item in rule["data"] if INNER in rules.get(item, {}).get("tags", [])]
-        runners = [item for item in rule["data"] if item in (HARNESS_RUNNER, CHECKOUT_RUNNER)]
         if len(inners) == 1:
             return inners[0], rules[inners[0]]
-        if not inners and len(runners) == 1:
-            return label, {**rule, "kind": "sh_test", "srcs": runners, "args": args[SERVICE_KINDS[rule["kind"]]:]}
-        raise Failed(f"{label}: its {rule['kind']} holds {len(inners)} inner tests the graph has and "
-                     f"{len(runners)} harness runners in its data, so what it runs cannot be read")
+        owner = rules.get(rule["service"], {}) if rule["kind"] == "timed_service_test" else rule
+        runner_label = owner.get("test")
+        runner = rules.get(runner_label)
+        if not inners and runner is not None:
+            if runner["kind"] in ("go_test", "go_test_binary"):
+                return runner_label, runner
+            if runner["kind"] in ("sh_test", "sh_binary") and len(runner["srcs"]) == 1:
+                srcs = runner["srcs"]
+                if srcs == [WITH_TOOLS]:
+                    variable = LABEL_VARIABLE.fullmatch(owner.get("wrapped", ""))
+                    wrapped = absolute(variable.group(1), package) if variable else None
+                    srcs = [wrapped] if wrapped in runner["data"] and wrapped != WITH_TOOLS else []
+                if srcs:
+                    return runner_label, {**runner, "kind": "sh_test", "srcs": srcs, "args": args[SERVICE_KINDS[rule["kind"]]:]}
+        raise Failed(f"{label}: cannot resolve the executable of its {rule['kind']}")
     if rule["srcs"] == [DEADLINE_RUNNER] and len(args) > 1 and (variable := LABEL_VARIABLE.fullmatch(args[1])):
-        return label, {**rule, "srcs": [absolute(variable.group(1), package)], "args": args[2:]}
+        rule = {**rule, "srcs": [absolute(variable.group(1), package)], "args": args[2:]}
+    if rule["srcs"] == [WITH_TOOLS] and (variable := LABEL_VARIABLE.fullmatch(rule.get("wrapped", ""))):
+        wrapped = absolute(variable.group(1), package)
+        if wrapped in RUNNERS:
+            rule = {**rule, "srcs": [wrapped]}
     return label, rule
 
 
@@ -1045,7 +1028,7 @@ def holds(label, rule, modes, checkout, rules):
     srcs, data, args = rule["srcs"], rule["data"], rule["args"]
     files = {path for path in (path_of(item) for item in public["srcs"] + public["data"] + srcs + data) if path}
     held = set()
-    if kind == "go_test":
+    if kind in ("go_test", "go_test_binary"):
         package = label[2:].partition(":")[0] or "."
         race = {"on": True, "off": False}.get(rule.get("race"))
         held |= {("go", go_test(package, set(tags) | set(rule.get("gotags", [])), mode_race if race is None else race))
@@ -1088,6 +1071,10 @@ def holds(label, rule, modes, checkout, rules):
                         held.add((file_kind(path), path))
     elif srcs == [JOB_STEPS]:
         held |= {(file_kind(path), path) for path in files if TEST_FILE.search(path)}
+    elif srcs == [FORCED_ORDER_RUNNER]:
+        if len(args) < 6:
+            raise Failed(f"{label}: forced-order runner names no Go packages")
+        held |= {("go-run", os.path.normpath(os.path.join(args[0], package))) for package in args[5:]}
     elif kind == "sh_test":
         held |= {("harness", path_of(item)) for item in srcs if path_of(item) and item not in RUNNERS}
     for path in files:
@@ -1218,8 +1205,8 @@ def playwright_tests(checkout, directory, command):
 
 
 def native_step_tests(checkout, step):
-    """The tests a step of a job runs itself: the harnesses, Go packages (through the go_legs.py
-    lister it runs), Python modules, Bun files and Playwright tests its script names."""
+    """The tests a step of a job runs itself: the harnesses, Python modules, Bun files and
+    Playwright tests its script names."""
     run = step.get("run")
     if not isinstance(run, str):
         return set()
@@ -1232,33 +1219,6 @@ def native_step_tests(checkout, step):
                 held.add(("harness", path))
     for line in run.replace("\\\n", " ").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if "go_legs.py" in line:
-            legs = (step.get("_matrix") or {}).get("leg") or []
-            if not isinstance(legs, list) or not legs:
-                # A PR projection is not the complete native inventory. The lister still takes
-                # its full manifest count, which it validates against the manifest at run time.
-                command = shlex.split(re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", "1", line))
-                at = next((at for at, word in enumerate(command) if os.path.basename(word) == "go_legs.py"), None)
-                count = command[at + 4] if at is not None and len(command) > at + 4 else ""
-                if not count.isdigit() or int(count) < 1:
-                    raise Failed(f"native go_legs.py command has no static full leg count: {line}")
-                legs = range(1, int(count) + 1)
-            for leg in legs:
-                expanded = re.sub(r"\$\{\{\s*matrix\.leg\s*\}\}", str(leg), line)
-                expanded = re.sub(r"\$\{\{\s*strategy\.job-total\s*\}\}", str(len(legs)), expanded)
-                command = shlex.split(expanded)
-                pipe = command.index("|") if "|" in command else len(command)
-                lister = command[:pipe]
-                if "${{" in " ".join(lister):
-                    raise Failed(f"unresolved native go_legs.py inventory: {line}")
-                packages = shlex.split(native_command(checkout, lister, base))
-                tags, race, _ = go_flags(shlex.split(str((step.get("_env") or {}).get("GOFLAGS", ""))) + command)
-                for package in packages:
-                    if not package.startswith("-"):
-                        path = os.path.normpath(os.path.join(base, package))
-                        if checkout.go_test_files(path):
-                            held.add(("go", go_test(path, tags, race)))
             continue
         command = command_words(line)
         if command and command[0].endswith(".sh"):
@@ -1347,13 +1307,11 @@ def job_steps(checkout, document, job, source, seen, inputs=None):
                 pass
             yield from job_steps(checkout, inner, name, called, seen, given)
         return
-    env = {**(document.get("env") or {}), **(definition.get("env") or {})}
     default = ((definition.get("defaults") or document.get("defaults") or {}).get("run") or {}).get("working-directory")
     for step in definition.get("steps") or []:
         if default and "working-directory" not in step:
             step = {**step, "working-directory": default}
-        yield source, {**step, "_env": {**env, **(step.get("env") or {})},
-                       "_matrix": (definition.get("strategy") or {}).get("matrix") or {}}
+        yield source, step
 
 
 def held_by_units(units, tests, rules, checkout, listing):
@@ -1380,14 +1338,13 @@ def held_by_units(units, tests, rules, checkout, listing):
 
 
 def from_graph(checkout, units_file):
-    rules = query_rules(ALL_TESTS)
-    # An inner test and a service owner's internal tests run only under their public test.
-    tests = {label: rule for label, rule in rules.items() if not {INNER, SERVICE_INNER} & set(rule["tags"])}
+    rules = query_test_rules(ALL_TESTS)
+    tests = {label: rule for label, rule in rules.items()
+             if label.startswith("//") and rule["kind"].endswith("_test")
+             and not {INNER, SERVICE_INNER} & set(rule["tags"])}
     units = load_units(units_file, tests)
     listing = Listing()
     covered = held_by_units(units, tests, rules, checkout, listing)
-    # A test target no unit names runs in no job: it is listed, and so is each test it holds, under
-    # NO_UNIT, which --compare counts as no holder, so the gap shows in the comparison.
     plain = unit_modes(checkout, {})
     for label in sorted(set(tests) - covered):
         listing.add("target", label, NO_UNIT, "a test target in no job's unit")
@@ -1397,27 +1354,25 @@ def from_graph(checkout, units_file):
     return listing
 
 
-def bep_legs(directory, units):
-    """((job, unit, leg), bep.json) of each run each bazel-bep-<job>-<leg> artifact holds, which a
-    test leg of ci.yaml uploads (.github/scripts/ci-leg.sh): ordinary/bep.json, and fresh/bep.json
-    where the leg ran the daily fresh pair; a leg whose part was empty holds neither. The job is
-    read against the units, since a job's id holds dashes, and the unit is the job's one unit."""
+def bep_legs(directory, units, started):
+    """((job, unit, leg number), the leg_selection.Leg) of each leg the run started, which
+    `started` gives. The job is read against the units, since a job's id holds dashes, and the unit
+    is the job's one unit. An artifact of a leg the run did not start is refused: the directory is
+    not that run's. What each started leg owes is the caller's one decision (Leg.short_of)."""
     prefixes = {f"bazel-bep-{job}-": job for job in units}
-    for path in sorted(Path(directory).glob("bazel-bep-*")):
-        if not path.is_dir():
-            continue
-        found = [(prefix, job) for prefix, job in prefixes.items()
-                 if path.name.startswith(prefix) and path.name[len(prefix):].isdigit()]
+    held = {path.name for path in Path(directory).glob("bazel-bep-*") if path.is_dir()}
+    for name in leg_selection.unowed(started, held):
+        raise Failed(f"UNKNOWN: {leg_selection.unowed_why(name)}")
+    for leg in started:
+        found = [job for prefix, job in prefixes.items()
+                 if leg.artifact.startswith(prefix) and leg.artifact[len(prefix):].isdigit()]
         if len(found) != 1:
-            raise Failed(f"{path.name}: {'no' if not found else 'more than one'} job of the head is bazel-bep-<job>-<leg> of it")
-        prefix, job = found[0]
+            raise Failed(f"{leg.artifact}: {'no' if not found else 'more than one'} job of the head is "
+                         f"bazel-bep-<job>-<leg> of it")
+        job = found[0]
         if len(units[job]) != 1:
-            raise Failed(f"{path.name}: the job {job} has {len(units[job])} units, and a leg's artifact names none of them")
-        unit = next(iter(units[job]))
-        for run in ("ordinary", "fresh"):
-            bep = path / run / "bep.json"
-            if bep.is_file():
-                yield (job, unit, int(path.name[len(prefix):])), bep
+            raise Failed(f"{leg.artifact}: the job {job} has {len(units[job])} units, and a leg's artifact names none of them")
+        yield (job, next(iter(units[job])), int(leg.number)), leg
 
 
 def read_bep(path):
@@ -1440,15 +1395,33 @@ def read_bep(path):
     return options, labels
 
 
-def from_bep(directory, checkout, units_file):
+def from_bep(directory, run_id, checkout, units_file):
     units = load_units(units_file, {})
-    legs = [(where, *read_bep(bep)) for where, bep in bep_legs(directory, units)]
+    held = {path.name for path in Path(directory).glob("bazel-bep-*") if path.is_dir()}
+    try:
+        started, older = leg_selection.legs(directory, run_id, held)
+    except leg_selection.Unreadable as error:
+        raise Failed(f"UNKNOWN: {error}") from error
+    if older:
+        print(f"coverage-list: {older}", file=sys.stderr)
+    if not started and leg_selection.gate_decision(directory, run_id) not in (None, *leg_selection.GATE_TESTED):
+        return Listing()
+    legs = []
+    for where, leg in bep_legs(directory, units, started):
+        bep = Path(directory) / leg.artifact / "ordinary" / "bep.json"
+        try:
+            read = read_bep(bep) if bep.is_file() else None
+        except (OSError, UnicodeError, ValueError) as error:
+            raise Failed(f"UNKNOWN: {leg_selection.unreadable_why(leg.artifact, error, 'ordinary')}") from error
+        why = leg.short_of(directory, None if read is None else read[1])
+        if why is not None:
+            raise Failed(f"UNKNOWN: {why}")
+        if read is not None:
+            legs.append((where, *read))
     if not legs:
         raise Failed(f"{directory} holds no bazel-bep-*/ordinary/bep.json")
     labels = sorted({label for _, _, ran in legs for label in ran})
-    # The labels the legs ran, and the inner tests in their data that the wrappers among them run.
-    rules = (query_rules(f'let ran = set({" ".join(labels)}) in $ran + attr(tags, "\\b{INNER}\\b", labels(data, $ran))')
-             if labels else {})
+    rules = query_test_rules(f'set({" ".join(labels)})') if labels else {}
     listing = Listing()
     for (job, unit, leg), options, ran in legs:
         mode = go_mode(options)
@@ -1460,9 +1433,6 @@ def from_bep(directory, checkout, units_file):
                 listing.add(kind, test, f"{job}/{unit}", f"{label} (leg {leg})")
     head_jobs(checkout, units, listing)
     return listing
-
-
-# --------------------------------------------------------------------------------- --compare
 
 
 def compare(run_path, head_path, checkout, out=sys.stdout):
@@ -1566,14 +1536,12 @@ def gone(kind, test, where, head, checkout):
     return "MISSING", f"no head line is of kind {kind}"
 
 
-# ------------------------------------------------------------------------------------- main
-
-
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--from-run", metavar="DIR")
     mode.add_argument("--from-bep", metavar="DIR")
+    parser.add_argument("--run", help="--from-bep: the run whose artifacts DIR holds, which its selection must name")
     mode.add_argument("--from-graph", action="store_true")
     mode.add_argument("--compare", nargs=2, metavar=("RUN_LIST", "HEAD_LIST"))
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="the checkout at the head (default: this script's)")
@@ -1586,7 +1554,9 @@ def main(argv):
         if args.from_run:
             listing = from_run(args.from_run, checkout)
         elif args.from_bep:
-            listing = from_bep(args.from_bep, checkout, args.units)
+            if not args.run:
+                parser.error("--from-bep takes --run <id>, the run whose artifacts it reads")
+            listing = from_bep(args.from_bep, args.run, checkout, args.units)
         else:
             listing = from_graph(checkout, args.units)
     except Failed as error:

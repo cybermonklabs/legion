@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A read that finds a pull request open on an issue's branch carries the base the list answer
-// names, as the webhook's opened would: the reads of the merge state follow the head on that base
-// (daemon's followOnBase) before any of them has answered, and a record with no base would leave
-// a head whose read fails unread.
 func TestAnOpenedReadCarriesTheBaseTheListAnswerNames(t *testing.T) {
 	t.Parallel()
 	var pull githubrest.PullRequest

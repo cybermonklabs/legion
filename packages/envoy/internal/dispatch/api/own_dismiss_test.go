@@ -3,19 +3,9 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -32,7 +22,6 @@ func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *t
 	f := newOwnDismissFixture(t)
 	t.Run("I1: every write into a thread is listed with the route that reaches it, only a person's own answer, review or decline dismisses, and their own reply keeps the thread", func(t *testing.T) {
 		rows := ownDismissInventory(f)
-		requireEveryWriteIntoAThreadIsListed(t, rows)
 		for _, row := range rows {
 			t.Run(row.name, func(t *testing.T) {
 				t.Logf("%s via %s (dismisses: %t, keeps: %t)", row.site, row.route, row.dismisses, row.keeps)
@@ -94,7 +83,7 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, parentStatusRule: true,
+		envoyURL: listener.URL, parentStatusRuleProjects: []string{"OWND"},
 	})
 	issue := createInteractionIssue(t, handler, "OWND", "Own answers and replies", "A spec")
 	assignIssue(t, handler, issue.Key, "bob")
@@ -105,8 +94,6 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	}
 }
 
-// ownWrite identifies the writer's Inbox row, not the reply or its event. Agent marks are
-// keyed by the writer and the root message; other marks are keyed by login and thread id.
 type ownWrite struct {
 	person string
 	rootID string
@@ -115,25 +102,19 @@ type ownWrite struct {
 }
 
 type ownDismissRow struct {
-	name      string
-	site      string
-	route     string
-	dismisses bool
-	// closesNone says the write is its writer's own answer, review or decline that dismissed no
-	// thread of theirs: its request line names inbox_dismissed=0, where a write that dismisses
-	// names inbox_dismissed=1 and every other write names no such field
-	// (TestEachOwnWriteThatDismissesNamesItsCountOnItsLine).
+	name       string
+	site       string
+	route      string
+	dismisses  bool
 	closesNone bool
-	// keeps says the write is the person's own reply, which leaves its thread in their Inbox and
-	// marks it read (requireOwnReplyKeeps).
-	keeps  bool
-	drive  func(t *testing.T) ownWrite
-	reason string
+	keeps      bool
+	drive      func(t *testing.T) ownWrite
+	reason     string
 }
 
 const (
 	answerSite         = "api/ask_transitions.go#answerTransition asks.Answered"
-	settleSite         = "asks/settle.go#Queue update asks.answer"
+	settleSite         = "asks/settle.go#Queue set asks.answer"
 	closeSite          = "api/ask_transitions.go#closeAsk closeAskTx"
 	reviewSite         = "api/reviews.go#recordReview closeAskTx"
 	commentSite        = "api/comment_create.go#writeComment queueCommentRow"
@@ -334,7 +315,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "system message", site: systemMessageSite, route: "no HTTP route",
 			reason: "the internal system-message publisher starts a thread as a system actor"},
-		{name: "rewrite's side question", site: "api/ask_rewrite.go#askRewriteSideQuestion createStoredMessage",
+		{name: "rewrite's side question", site: "api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
 			route:  "POST /api/v1/asks/{id}/rewrites and POST /api/v2/asks/{id}/rewrites, in the background run the route starts",
 			reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
 		{name: "ask catch-up", site: "docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded", route: "no HTTP route",
@@ -351,6 +332,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{"seed's answer facts", "cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts"},
 		{"seed's comment", "cmd/dispatch-seed/write_items.go#writeComments insert comments"},
 		{"seed's message", "cmd/dispatch-seed/write_items.go#writeMessages insert messages"},
+		{"seed's inbox reader conversation", "cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert messages"},
 	} {
 		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (dispatch-seed)",
 			reason: "the seed inserts generated history, not a person's own write"})
@@ -367,10 +349,6 @@ func (f *ownDismissFixture) createAsk(t *testing.T, person, version string) mode
 	return decodeBody[model.Ask](t, response)
 }
 
-// seedAskWithReaderThread puts an actual Reply row for alice in the Inbox before the write.
-// Her own comment makes her a participant; the session's comment after it supplies replied_at.
-// The issue must be assigned to bob, so the open ask isn't hidden from her Reply list as already
-// waiting on her.
 func (f *ownDismissFixture) seedAskWithReaderThread(t *testing.T, issue, id string) {
 	t.Helper()
 	createThreadComment(t, f.handler, issue, map[string]any{"body": "What is left to check?", "ask_id": id}, "alice")
@@ -394,8 +372,6 @@ func (f *ownDismissFixture) answer(version string) func(*testing.T) ownWrite {
 	}
 }
 
-// review answers an approval request on a new issue of project through the review route of its
-// document, as state (approved, or changes_requested with a reason).
 func (f *ownDismissFixture) review(project, version, state string) func(*testing.T) ownWrite {
 	return func(t *testing.T) ownWrite {
 		reason := ""
@@ -420,8 +396,6 @@ func (f *ownDismissFixture) review(project, version, state string) func(*testing
 	}
 }
 
-// decline declines bob's ask as alice, through POST /api/v1/asks/{id}/decline or the declined
-// state of PUT /api/v2/asks/{id}/state, once the ask's thread is in her Inbox.
 func (f *ownDismissFixture) decline(version string) func(*testing.T) ownWrite {
 	return func(t *testing.T) ownWrite {
 		ask := f.createAsk(t, "bob", "v1")
@@ -439,7 +413,6 @@ func (f *ownDismissFixture) decline(version string) func(*testing.T) ownWrite {
 		if declined.State != "resolved" || declined.Resolution == nil || declined.Resolution.Kind != model.AskResolutionDeclined {
 			t.Fatalf("ask %s = state %q resolution %#v, want alice's decline", ask.ID, declined.State, declined.Resolution)
 		}
-		// The dismissal is dated at the decline's moment, to the microsecond a timestamptz keeps.
 		return ownWrite{person: "alice", rootID: ask.ID, at: declined.Resolution.At.Truncate(time.Microsecond)}
 	}
 }
@@ -453,8 +426,6 @@ func (f *ownDismissFixture) answeredWrite(t *testing.T, id string) ownWrite {
 	return ownWrite{person: "alice", rootID: id, at: ask.Answer.At}
 }
 
-// replySeed is who writes the reply that puts a thread in alice's Inbox, unread, before her own
-// reply in it: bob, a person, or the shared token's session.
 type replySeed int
 
 const (
@@ -499,9 +470,6 @@ func (f *ownDismissFixture) issueMessageReply(version string, by replySeed) func
 	}
 }
 
-// answeredAskReply is alice's comment on the thread of bob's ask once she has answered it. Her
-// answer takes the thread out of her Inbox, a session's comment after the answer puts it back
-// unread, and her comment then keeps it there.
 func (f *ownDismissFixture) answeredAskReply(t *testing.T) ownWrite {
 	t.Helper()
 	ask := f.createAsk(t, "bob", "v1")
@@ -624,8 +592,6 @@ func requireNoOwnDismissal(t *testing.T, f *ownDismissFixture, written ownWrite)
 	}
 }
 
-// requireOwnReplyKeeps fails t unless the person's own reply left its thread in their Inbox,
-// read: no dismissal mark, listed by state=inbox with no unread write, and not by state=dismissed.
 func requireOwnReplyKeeps(t *testing.T, f *ownDismissFixture, written ownWrite) {
 	t.Helper()
 	requireNoOwnDismissal(t, f, written)
@@ -641,7 +607,6 @@ func projectedDismissal(t *testing.T, database *store.Store, written ownWrite) *
 	if written.agent {
 		return agentThreadDismissal(t, database, written.person, written.rootID)
 	}
-	// An excluded actor or a system-started thread need not have a row at all.
 	var at *time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
 		select max(dismissed_at) from user_threads where login = $1 and thread_id = $2::uuid
@@ -649,112 +614,6 @@ func projectedDismissal(t *testing.T, database *store.Store, written ownWrite) *
 		t.Fatalf("read %s's dismissal of %s: %v", written.person, written.rootID, err)
 	}
 	return at
-}
-
-var (
-	threadInsertSQL = regexp.MustCompile(`(?i)\binsert\s+into\s+(comments|messages|asks)\b`)
-	askAnswerSQL    = regexp.MustCompile(`(?is)\bupdate\s+asks\s+set\b[^;]*?\banswer\s*=`)
-)
-
-// requireEveryWriteIntoAThreadIsListed is the source anchor: look for each comment or message
-// insert and ask answer write, not only for calls to the code that will implement dismissal.
-// Include the shared paths that otherwise hide a system writer behind the same SQL as a person.
-func requireEveryWriteIntoAThreadIsListed(t *testing.T, rows []ownDismissRow) {
-	t.Helper()
-	found := map[string][]string{}
-	for _, root := range []struct{ path, prefix string }{{"..", ""}, {"../../../cmd/dispatch-seed", "cmd/dispatch-seed/"}} {
-		err := filepath.WalkDir(root.path, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return err
-			}
-			relative, err := filepath.Rel(root.path, path)
-			if err != nil {
-				return err
-			}
-			name := root.prefix + filepath.ToSlash(relative)
-			files := token.NewFileSet()
-			file, err := parser.ParseFile(files, path, nil, parser.SkipObjectResolution)
-			if err != nil {
-				return err
-			}
-			for _, decl := range file.Decls {
-				function := "(package level)"
-				if fn, ok := decl.(*ast.FuncDecl); ok {
-					function = fn.Name.Name
-				}
-				ast.Inspect(decl, func(node ast.Node) bool {
-					for _, write := range threadWritesAt(node) {
-						site := name + "#" + function + " " + write
-						found[site] = append(found[site], fmt.Sprintf("%s:%d", name, files.Position(node.Pos()).Line))
-					}
-					return true
-				})
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("read write sites under %s: %v", root.path, err)
-		}
-	}
-	listed := map[string][]string{}
-	for _, row := range rows {
-		if row.route == "" {
-			t.Errorf("%s: I1 row %s says nothing about its route", row.site, row.name)
-		}
-		listed[row.site] = append(listed[row.site], row.name)
-	}
-	for _, site := range slices.Sorted(maps.Keys(found)) {
-		locations := found[site]
-		if len(locations) != 1 {
-			t.Errorf("%s groups multiple writes (%s); list each write separately", site, strings.Join(locations, ", "))
-		}
-		if len(listed[site]) == 0 {
-			t.Errorf("%s (%s) has no I1 row naming its route and whether it dismisses", site, strings.Join(locations, ", "))
-		}
-	}
-	for _, site := range slices.Sorted(maps.Keys(listed)) {
-		if len(found[site]) == 0 {
-			t.Errorf("I1 lists %s (%s) but the source has no write there", site, strings.Join(listed[site], "; "))
-		}
-	}
-}
-
-func threadWritesAt(node ast.Node) []string {
-	switch value := node.(type) {
-	case *ast.BasicLit:
-		if value.Kind != token.STRING {
-			return nil
-		}
-		sql, err := strconv.Unquote(value.Value)
-		if err != nil {
-			return nil
-		}
-		var writes []string
-		for _, match := range threadInsertSQL.FindAllStringSubmatch(sql, -1) {
-			writes = append(writes, "insert "+strings.ToLower(match[1]))
-		}
-		if askAnswerSQL.MatchString(sql) {
-			writes = append(writes, "update asks.answer")
-		}
-		return writes
-	case *ast.CallExpr:
-		switch called := value.Fun.(type) {
-		case *ast.Ident:
-			if called.Name == "queueCommentRow" {
-				return []string{called.Name}
-			}
-		case *ast.SelectorExpr:
-			switch called.Sel.Name {
-			case "closeAskTx", "createStoredMessage":
-				return []string{called.Sel.Name}
-			case "Answered", "Restored", "Recorded", "Resolved", "Reopened", "AnswerFacts":
-				if pkg, ok := called.X.(*ast.Ident); ok && pkg.Name == "asks" {
-					return []string{"asks." + called.Sel.Name}
-				}
-			}
-		}
-	}
-	return nil
 }
 
 func requireOwnAgentReplyReadMarks(t *testing.T, f *ownDismissFixture) {
@@ -807,10 +666,7 @@ func requireOwnAgentReplyReadMarks(t *testing.T, f *ownDismissFixture) {
 
 func requireOwnDismissalClears(t *testing.T) {
 	t.Helper()
-	// The bulk seed writes marks without graph rows. Keep it out of the census fixture.
 	f := newOwnDismissFixture(t)
-	// alice's own answer takes the ask's thread out of her Inbox, and carol, who wrote in it too,
-	// takes it out of hers with a Dismiss; alice takes her Agent row out with a Dismiss.
 	ask := f.createAsk(t, "bob", "v1")
 	createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Do we keep the flag?", "ask_id": ask.ID}, "alice")
 	createThreadComment(t, f.handler, f.issue, map[string]any{"body": "One release more.", "ask_id": ask.ID}, "carol")

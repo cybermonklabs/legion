@@ -7,6 +7,7 @@ go_library(
         "listed_packs.go",
         "narrow.go",
         "server.go",
+        "verified.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/repocache",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -31,22 +32,21 @@ go_library(
 
 go_test(
     name = "repocache_test",
+    size = "medium",  # keep
     srcs = [
         "bucket_test.go",
         "listed_packs_test.go",
         "main_test.go",
         "reap_linux_test.go",
         "server_test.go",
+        "verified_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":repocache"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests start NATS containers through the runner's Docker (testnats).
+    shards = 6,  # keep
     tags = [
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],  # keep
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/clock/clocktest",
@@ -56,7 +56,7 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/repocache/fakegcs",
         "//packages/daemon/internal/runtime/shellprefix",
-        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",

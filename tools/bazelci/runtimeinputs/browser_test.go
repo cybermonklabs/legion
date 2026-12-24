@@ -11,10 +11,6 @@ import (
 
 const browserImage = "example/browser@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-// browserFixture makes the checkout a shard job leaves before its run: the contracts it builds and
-// the two generated files, a PostgreSQL directory and each tool, one of them a symlink to another.
-// It also holds what a job built outside Bazel before this layout, a web dist and the stacks'
-// binaries, which no identity may read.
 func browserFixture(t *testing.T) Browser {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -44,7 +40,6 @@ func browserFixture(t *testing.T) Browser {
 		t.Fatal(err)
 	}
 	return Browser{
-		Lane:             "full",
 		Root:             root,
 		Path:             root + "/tools",
 		Image:            browserImage,
@@ -53,7 +48,6 @@ func browserFixture(t *testing.T) Browser {
 	}
 }
 
-// browserIdentity is the service's images and settings as runtime-inputs browser prints them.
 func browserIdentity(t *testing.T, b Browser) string {
 	t.Helper()
 	images, settings, err := BrowserService(b)
@@ -71,20 +65,6 @@ func browserIdentity(t *testing.T, b Browser) string {
 	return "images=" + string(imagesJSON) + "\nsettings=" + string(settingsJSON) + "\n"
 }
 
-func TestBrowserServiceIsTheSameOnEveryLane(t *testing.T) {
-	b := browserFixture(t)
-	want := browserIdentity(t, b)
-	for _, lane := range BrowserLanes {
-		b.Lane = lane
-		if got := browserIdentity(t, b); got != want {
-			t.Errorf("lane %s reads other inputs than full:\n%s\nfull:\n%s", lane, got, want)
-		}
-	}
-}
-
-// The web dist and the stacks' binaries are Bazel outputs the targets declare. A copy a job left
-// in the checkout is no input of the service, so its bytes, which carried each commit's stamp,
-// move no key, and its absence is no error.
 func TestBrowserServiceReadsNoBuildBazelMakes(t *testing.T) {
 	b := browserFixture(t)
 	want := browserIdentity(t, b)
@@ -132,14 +112,22 @@ func TestBrowserServiceFollowsEachInput(t *testing.T) {
 	}
 }
 
+func TestBrowserImageIsKeyedWithoutAnExplicitHTTPSPort(t *testing.T) {
+	b := browserFixture(t)
+	b.Image = "ghcr.io/cybermonklabs/legion/ci@sha256:" + strings.Repeat("a", 64)
+	want := browserIdentity(t, b)
+	b.Image = "ghcr.io:443/cybermonklabs/legion/ci@sha256:" + strings.Repeat("a", 64)
+	if got := browserIdentity(t, b); got != want {
+		t.Errorf("ghcr.io:443 gave another identity:\n%s\nghcr.io:\n%s", got, want)
+	}
+}
+
 func TestBrowserServiceRefusesMissingInputs(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		change func(t *testing.T, b *Browser)
 		want   string
 	}{
-		{"unknown lane", func(t *testing.T, b *Browser) { b.Lane = "nightly" }, `unknown browser lane "nightly"`},
-		{"obsolete lane", func(t *testing.T, b *Browser) { b.Lane = "references" }, `unknown browser lane "references": want full or pull-request`},
 		{"missing contracts", func(t *testing.T, b *Browser) {
 			removeFixture(t, b.Root+"/packages/contracts/dist")
 		}, "browser runtime input is missing or empty: packages/contracts/dist"},

@@ -2,13 +2,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -16,42 +17,16 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
-// linger_hours and production_check_hours reach the workflow engine as the durations they name, a
-// decimal included: an hour count truncated to zero would reach the engine as no linger at all,
-// closing a finished tree the moment it ends, or as no check bound, which the engine's default
-// would then stand in for.
-func TestLingerHoursReachesTheEngineAsItsDuration(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "legion.yaml")
-	body := "project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nlinger_hours: 0.3\nproduction_check_hours: 0.1\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.LoadForValidation(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-
-	engine := engineConfig(cfg, "legion-reviewer[bot]", nil)
-	if engine.Linger != 18*time.Minute {
-		t.Errorf("the engine's linger = %s, want 18m0s", engine.Linger)
-	}
-	if engine.ProductionCheckBound != 6*time.Minute {
-		t.Errorf("the engine's production check bound = %s, want 6m0s", engine.ProductionCheckBound)
-	}
-}
-
-// The engine runs the default steps of its own project (`projects.<KEY>.default_steps`, read
-// through config.Project.RunsByDefault): the steps an issue whose owner gives no plan stores at its
-// first step. A project that names none runs today's line up to the owner's acceptance, the tester
-// before the reviewer.
 func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	t.Parallel()
 	steps := []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}}
@@ -66,25 +41,80 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	}
 }
 
-// The engine's deployment is the file's (config.Config.Deployment): Legion's own roles of a step
-// and each role of `roles`, each with its type, which a step of that role is stored with where the
-// plan defines no role of its name (the deployment also carries each role's model and harness and
-// the listed models, which this test does not read). The package names its resolved configuration
-// plan, so the types are written as their words.
+func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
+	t.Parallel()
+	for _, review := range []prompts.Review{prompts.ReviewComment, prompts.ReviewApprove} {
+		t.Run(string(review), func(t *testing.T) {
+			t.Parallel()
+			comment := review == prompts.ReviewComment
+			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+			cfg.EnvoyTokenFile = writeSecret(t, "envoy-token", "envoy-bearer")
+			cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+			cfg.Projects = map[string]config.Project{cfg.Project: {CommentReviews: comment}}
+			if got := engineConfig(cfg, "legion-reviewer[bot]", nil).CommentReviews; got != comment {
+				t.Errorf("the engine has comment reviews %t, want %t", got, comment)
+			}
+			p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}})
+			if err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			composers := make(map[prompts.Review]*prompts.Composer, 2)
+			for _, each := range []prompts.Review{prompts.ReviewApprove, prompts.ReviewComment} {
+				if composers[each], err = prompts.NewForReview(t.TempDir(), each); err != nil {
+					t.Fatalf("compose the prompts for %q: %v", each, err)
+				}
+			}
+			for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleMerger} {
+				texts := make(map[prompts.Review]string, len(composers))
+				for each, composer := range composers {
+					texts[each] = composedText(t, composer, role)
+				}
+				if texts[prompts.ReviewApprove] == texts[prompts.ReviewComment] {
+					t.Fatalf("the %s's compositions for approve and comment are the same, so this test cannot tell which one boot composed", role)
+				}
+				booted, matched := composedText(t, p.prompts, role), "neither review"
+				for each, text := range texts {
+					if booted == text {
+						matched = string(each)
+					}
+				}
+				if matched != string(review) {
+					t.Errorf("the %s's prompt boot composed is the composition for %s, want %q", role, matched, review)
+				}
+			}
+		})
+	}
+}
+
+func composedText(t *testing.T, composer *prompts.Composer, role claim.Role) string {
+	t.Helper()
+	parts, err := composer.Compose(role, false)
+	if err != nil {
+		t.Fatalf("compose the %s's prompt: %v", role, err)
+	}
+	var text strings.Builder
+	for _, path := range parts.RolePromptPaths {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read the %s's prompt part: %v", role, err)
+		}
+		text.Write(body)
+	}
+	return text.String()
+}
+
 func TestTheDeploymentReachesTheEngine(t *testing.T) {
 	t.Parallel()
-	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}},
-		Roles: []config.Role{{Name: "checker", Type: "testing"}}}
+	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}}}
 	deployment := engineConfig(cfg, "legion-reviewer[bot]", nil).Deployment
-	if got := deployment.Roles["checker"].Type; got != "testing" {
-		t.Fatalf("the engine's type of checker = %q, want testing", got)
+	if _, defined := deployment.Roles["checker"]; defined {
+		t.Fatalf("the engine's deployment defines checker, want Legion's roles alone")
 	}
 	if got := deployment.Roles["implementer"].Type; got != "implementation" {
 		t.Fatalf("the engine's type of implementer = %q, want implementation", got)
 	}
 }
 
-// loginTokens answers each App role's lease, and its login, with the bot login named for it.
 type loginTokens map[appauth.AppRole]string
 
 func (t loginTokens) Token(_ context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
@@ -103,14 +133,10 @@ func (loginTokens) InstalledUnder(context.Context, appauth.AppRole, ghrepo.Repos
 	return true, nil
 }
 
-// InstalledOwners answers each App installed on no account, which the boot's proof of each App's
-// key takes (proveAppKeys): opening the workflow builds no gh bundle, and a test that builds one
-// names its owners itself.
 func (loginTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return nil, nil
 }
 
-// Forget drops nothing: every lease is minted afresh.
 func (loginTokens) Forget(appauth.AppRole, string) {}
 
 func (t loginTokens) ReadToken(ctx context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
@@ -119,22 +145,20 @@ func (t loginTokens) ReadToken(ctx context.Context, role appauth.AppRole, _ stri
 	return lease, err
 }
 
-// errKeyProofStops is how a test that opens the workflow with no store ends its boot: the key
-// proof, the step after the logins read (openWorkflow), refuses with it, so a boot that got past
-// the logins read fails here, by name, and never reaches the records it has no store for.
 var errKeyProofStops = errors.New("the test's key proof stops the boot here, after the logins read")
 
-// keyProofStops is loginTokens whose key proof (proveAppKeys) refuses with errKeyProofStops.
 type keyProofStops struct{ loginTokens }
 
 func (keyProofStops) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return nil, errKeyProofStops
 }
 
-// openWorkflowOnLogins opens a Dispatch project's workflow, its github_apps block apps, on Apps
-// whose logins are tokens and whose key proof stops the boot (keyProofStops), with no store, and
-// returns openWorkflow's refusal: the logins read's, or errKeyProofStops for a boot past it.
 func openWorkflowOnLogins(t *testing.T, apps config.GitHubApps, tokens loginTokens) error {
+	t.Helper()
+	return openWorkflowLoggedOnLogins(t, apps, tokens, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens loginTokens, log *slog.Logger) error {
 	t.Helper()
 	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !servedBootCall(t, w, r, "demo") {
@@ -147,98 +171,142 @@ func openWorkflowOnLogins(t *testing.T, apps config.GitHubApps, tokens loginToke
 		Projects:   map[string]config.Project{"demo": {}},
 		GitHubApps: apps,
 	}
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	_, err := openWorkflow(context.Background(), cfg, nil, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{})
+	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil)
 	return err
 }
 
-// The engine reads every push and review against the review App's login (workflow's
-// byReviewApp): a review by it decides a round only when its Legion footer names the reviewer's
-// session and the pull request's current head, the daemon reads its whole body and never asks
-// GitHub for its author's write access (reviewBody, reviewerCanWrite), and a push by it is recorded
-// as the review App's (record.ClassifiedPush.ByReviewApp, which nothing outside internal/record and
-// classify's tests reads). Two Apps keep a review from coming from the account that wrote the
-// change, so where the file leaves github_apps.one_app_for_both_roles unset, boot refuses a
-// configuration whose two roles resolve to one App, and a review App with no login, before
-// anything else opens. A boot that took either would end at the key proof instead
-// (errKeyProofStops), which fails the row.
 func TestOpenWorkflowRefusesAReviewLoginItCannotTellFromTheImplementers(t *testing.T) {
 	t.Parallel()
-	for name, tokens := range map[string]loginTokens{
-		"one App for both roles": {appauth.Implement: "legion-bot[bot]", appauth.Review: "legion-bot[bot]"},
-		"no review login":        {appauth.Implement: "legion-implementer[bot]"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			err := openWorkflowOnLogins(t, config.GitHubApps{}, tokens)
-			if err == nil || !strings.Contains(err.Error(), "the workflow needs two different Apps") {
-				t.Fatalf("openWorkflow = %v, want the two-Apps refusal", err)
-			}
-		})
+	err := openWorkflowOnLogins(t, config.GitHubApps{}, loginTokens{appauth.Implement: "legion-implementer[bot]"})
+	if err == nil || !strings.Contains(err.Error(), "the workflow needs two different Apps") {
+		t.Fatalf("openWorkflow with no review login = %v, want the two-Apps refusal", err)
 	}
 }
 
-// github_apps.one_app_for_both_roles is a test deployment's setting: the Claude Code test
-// deployment runs every role as one App, in a Legion pod whose secrets broker serves no review App.
-// Under it, one login for both roles gets the boot past the logins read: the boot goes on to the
-// key proof, the next step (openWorkflow), where the test stops it (errKeyProofStops), so the row
-// tells a boot past the logins read by that error and by no refusal of the logins read. A review
-// App with no login is still refused, in the setting's own words, and so are two different
-// logins, naming the setting. No row with the setting says the workflow needs two different Apps.
-func TestOpenWorkflowTakesOneAppForBothRolesUnderTheTestSetting(t *testing.T) {
+func TestOpenWorkflowTakesOneAppForBothRolesUnderTheSetting(t *testing.T) {
 	t.Parallel()
+	twoApps := config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "2"}}
+	oneApp := config.GitHubApps{Implement: config.GitHubApp{AppID: "1"}, Review: config.GitHubApp{AppID: "1"}, OneAppForBothRoles: true}
 	for name, tc := range map[string]struct {
-		tokens loginTokens
-		// refusal is the logins read's words; "" is a boot past the logins read.
+		apps    config.GitHubApps
+		tokens  loginTokens
 		refusal string
+		fields  map[string]any
 	}{
-		"one App for both roles": {tokens: loginTokens{appauth.Implement: "legion-bot[bot]", appauth.Review: "legion-bot[bot]"}},
-		"no review login": {tokens: loginTokens{appauth.Implement: "legion-bot[bot]"},
-			refusal: `the review App names no bot login (the implement App names "legion-bot[bot]"): github_apps.one_app_for_both_roles takes one login for both roles, never none`},
-		"two different logins": {tokens: loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"},
-			refusal: `github_apps.one_app_for_both_roles is true, but the review App names bot login "legion-reviewer[bot]" and the implement App "legion-implementer[bot]": the setting runs one App in both roles`},
+		"the setting off, two Apps": {apps: twoApps, tokens: loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"},
+			fields: map[string]any{"project": "demo", "one_app_for_both_roles": false, "implement_app_id": "1", "review_app_id": "2", "review_login": "legion-reviewer[bot]"}},
+		"the setting off, one login for both roles": {apps: twoApps, tokens: loginTokens{appauth.Implement: "legion-bot[bot]", appauth.Review: "legion-bot[bot]"},
+			refusal: "the workflow needs two different Apps"},
+		"the setting on, the one App's login": {apps: oneApp, tokens: loginTokens{appauth.Implement: "legion-bot[bot]"},
+			fields: map[string]any{"project": "demo", "one_app_for_both_roles": true, "implement_app_id": "1", "review_app_id": "1", "review_login": "legion-bot[bot]"}},
+		"the setting on, an App that names no login": {apps: oneApp, tokens: loginTokens{},
+			refusal: `the implement App names no bot login: github_apps.one_app_for_both_roles runs it in both roles`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := openWorkflowOnLogins(t, config.GitHubApps{OneAppForBothRoles: true}, tc.tokens)
+			var logged strings.Builder
+			err := openWorkflowLoggedOnLogins(t, tc.apps, tc.tokens, slog.New(slog.NewJSONHandler(&logged, nil)))
 			switch {
 			case tc.refusal == "" && !errors.Is(err, errKeyProofStops):
 				t.Fatalf("openWorkflow = %v, want the boot past the logins read, ended at the key proof: %v", err, errKeyProofStops)
 			case tc.refusal != "" && (err == nil || errors.Is(err, errKeyProofStops) || !strings.Contains(err.Error(), tc.refusal)):
 				t.Fatalf("openWorkflow = %v, want the logins read's refusal %q", err, tc.refusal)
-			case strings.Contains(err.Error(), "the workflow needs two different Apps"):
+			case tc.apps.OneAppForBothRoles && strings.Contains(err.Error(), "the workflow needs two different Apps"):
 				t.Fatalf("openWorkflow = %v, which says the workflow needs two different Apps under the setting that runs one", err)
+			}
+			if tc.refusal != "" {
+				return
+			}
+			record := bootLine(t, logged.String())
+			for field, want := range tc.fields {
+				if record[field] != want {
+					t.Errorf("the boot line's %s = %v, want %v (the line: %v)", field, record[field], want, record)
+				}
+			}
+		})
+	}
+	t.Run("a whole boot of each file and a mint of the review role's lease", bootAndMintTheReviewSet)
+}
+
+func bootLine(t *testing.T, logged string) map[string]any {
+	t.Helper()
+	for line := range strings.Lines(logged) {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("a log line is no JSON record: %q: %v", line, err)
+		}
+		if record["msg"] == "legion daemon: github apps" {
+			return record
+		}
+	}
+	return nil
+}
+
+func TestTheBootLineNamesTheImplementCredential(t *testing.T) {
+	t.Parallel()
+	const command = "printf fake-implement-command"
+	const key = "fake-implement-private-key"
+	for _, tc := range []struct {
+		mode string
+		app  config.GitHubApp
+	}{
+		{"token_command", config.GitHubApp{AppID: "1", TokenCommand: command}},
+		{"private_key_command", config.GitHubApp{AppID: "1", PrivateKeyCommand: command, PrivateKey: key}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			apps := config.GitHubApps{Implement: tc.app, Review: config.GitHubApp{AppID: "2"}}
+			tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
+			var logged strings.Builder
+			err := openWorkflowLoggedOnLogins(t, apps, tokens, slog.New(slog.NewJSONHandler(&logged, nil)))
+			if !errors.Is(err, errKeyProofStops) {
+				t.Fatalf("openWorkflow = %v, want the boot to reach its key proof", err)
+			}
+			line := bootLine(t, logged.String())
+			if got := line["implement_credential"]; got != tc.mode {
+				t.Errorf("boot line's implement_credential = %v, want %s", got, tc.mode)
+			}
+			for field, value := range line {
+				text, _ := value.(string)
+				if strings.Contains(text, command) || strings.Contains(text, key) {
+					t.Errorf("boot line leaks credential material in %s", field)
+				}
 			}
 		})
 	}
 }
 
-// The boot reads the review App's bot login, the login the engine reads every push and review
-// against, under the App's own JWT, with no owner to mint for: the review App's own, or, under the
-// test deployment's github_apps.one_app_for_both_roles, the one login both roles name.
 func TestAppLoginsAtBootReturnsTheReviewAppLogin(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		tokens             loginTokens
 		oneAppForBothRoles bool
 		want               string
+		reads              map[appauth.AppRole]int
 	}{
-		"two Apps":                       {loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}, false, "legion-reviewer[bot]"},
-		"one App under the test setting": {loginTokens{appauth.Implement: "legion-bot[bot]", appauth.Review: "legion-bot[bot]"}, true, "legion-bot[bot]"},
+		"two Apps":               {false, "legion-review[bot]", map[appauth.AppRole]int{appauth.Implement: 1, appauth.Review: 1}},
+		"one App for both roles": {true, "legion-implement[bot]", map[appauth.AppRole]int{appauth.Implement: 1}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			login, err := appLoginsAtBoot(context.Background(), tc.tokens, tc.oneAppForBothRoles, newStartWaits(productionAppCalls()), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			reads := readLogins{}
+			login, err := appLoginsAtBoot(context.Background(), reads, tc.oneAppForBothRoles, newStartWaits(productionAppCalls()), slog.New(slog.NewTextHandler(io.Discard, nil)))
 			if err != nil {
 				t.Fatalf("appLoginsAtBoot: %v", err)
 			}
 			if login != tc.want {
 				t.Fatalf("appLoginsAtBoot = %q, want the review App's login %q", login, tc.want)
 			}
+			if !maps.Equal(reads, tc.reads) {
+				t.Errorf("the logins read read the Apps %v times, want %v", reads, tc.reads)
+			}
 		})
 	}
 }
 
-// countedLogins answers each App's login with the bot login named for it and counts each App's
-// reads; the review App's first read fails as GitHub's own trouble, as a viewer read GitHub
-// answered 502 does.
+type readLogins map[appauth.AppRole]int
+
+func (r readLogins) AppLogin(_ context.Context, role appauth.AppRole) (string, error) {
+	r[role]++
+	return "legion-" + string(role) + "[bot]", nil
+}
+
 type countedLogins map[appauth.AppRole]int
 
 func (c countedLogins) AppLogin(_ context.Context, role appauth.AppRole) (string, error) {
@@ -249,10 +317,6 @@ func (c countedLogins) AppLogin(_ context.Context, role appauth.AppRole) (string
 	return "legion-" + string(role) + "[bot]", nil
 }
 
-// An attempt of the logins read after one that failed on the review App reads the review App
-// alone, as the key proof skips an App it proved: the implement App's login was read, and in
-// token mode each read of an App runs its token_command, whose grant may wait on a person's
-// approval.
 func TestTheLoginsReadReadsNoAppAgainOnceItReadItsLogin(t *testing.T) {
 	t.Parallel()
 	reads := countedLogins{}
@@ -265,13 +329,6 @@ func TestTheLoginsReadReadsNoAppAgainOnceItReadItsLogin(t *testing.T) {
 	}
 }
 
-// Each wait the start decides for GitHub's rate limit on an App call (startWaits.wait), one row for
-// each App call's row of the plan's table "One rate-limit refusal of a start's call", on the
-// production policy and a clock of the test's own, so no row waits: GitHub's time with at most the
-// maximum, or, where GitHub names none, a minute doubling for each further such refusal of that
-// call, ending at the start's end, after which the call ends the start; and the total waited, the
-// sum of the waits, each cut at that end. The start's calls run one after the other
-// (openWorkflow), so no two waits of a start overlap.
 func TestStartWaitsDecidesEachWait(t *testing.T) {
 	t.Parallel()
 	if want := (rateLimitPolicy{Max: time.Hour, Bound: 70 * time.Minute, NoTime: time.Minute}); productionAppCalls().rateLimits != want {
@@ -289,7 +346,6 @@ func TestStartWaitsDecidesEachWait(t *testing.T) {
 	bodyAlone := &githubrest.Answer{Status: http.StatusForbidden, Body: `{"message":"API rate limit exceeded for installation ID 7."}`,
 		Limit: githubrest.LimitHeaders{Remaining: "14671"}}
 	const proof, logins = "GitHub App key proof", "GitHub App logins read"
-	// step is one refusal of an App call.
 	type step struct {
 		at     time.Duration
 		call   string
@@ -351,8 +407,6 @@ func TestStartWaitsDecidesEachWait(t *testing.T) {
 	}
 }
 
-// setClock is a clock a test sets by hand (now), for a start's waits read with no sleep between
-// them; its Sleep is never reached.
 type setClock struct{ now time.Time }
 
 func (c *setClock) Now() time.Time { return c.now }

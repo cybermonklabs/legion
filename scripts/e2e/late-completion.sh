@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# The hosted proof keeps its local runtime; explicit tree pairings need tmux so a daemon swap
-# does not end the pane whose next call the proof observes.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -71,15 +69,12 @@ done
   echo "FAIL setup: $root/node_modules is missing; run \`bun install\` at the checkout's root first" >&2
   exit 1
 }
-# The driver runs outside the package and cannot derive the Dispatch source checkout.
 export LEGION_E2E_REPO_ROOT="$root"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 stamp=''
-# An OLD row runs the proof twice on this broker, and the second run deletes the first run's
-# streams before it creates its own (testnats.Empty), which a server older than 2.15.3 can race.
 if [ -n "$plugins_ref" ]; then
-  nats_version=v2.15.3
+  nats_version=v2.15.4
 fi
 if [ -n "$server_ref$plugins_ref" ]; then
   export LATE_COMPLETION_EVIDENCE_DIR=${LATE_COMPLETION_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-two-tree-evidence.XXXXXXXX")}

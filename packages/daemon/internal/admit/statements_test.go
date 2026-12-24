@@ -17,10 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// statementCounter counts every statement a pool's connections send, and the rows every query
-// among them returns.
 type statementCounter struct{ sent, rows atomic.Int64 }
 
 func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -34,7 +33,6 @@ func (c *statementCounter) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pg
 	}
 }
 
-// countedPool is a pool on pool's database whose statements counter counts.
 func countedPool(t *testing.T, pool *pgxpool.Pool, counter *statementCounter) *pgxpool.Pool {
 	t.Helper()
 	config := pool.Config().Copy()
@@ -49,14 +47,8 @@ func countedPool(t *testing.T, pool *pgxpool.Pool, counter *statementCounter) *p
 
 func slottedKey(i int) string { return fmt.Sprintf("LEGION-%d", 1000+i) }
 
-// slottedWorkerKey is the key of the i-th slotted issue seedSlottedWorker seeds.
 func slottedWorkerKey(i int) string { return fmt.Sprintf("LEGION-%d", 3000+i) }
 
-// seedSlottedWorker records key as a running root of its own tree in implementing, as
-// seedSlottedInPhase records one, whose plan holds one task, a, `implementer reviewer`, running at
-// its implementer's step: a candidate whose phase worker the slot repair names from the open runs
-// of its steps (readSlotHolders, admit's phaseWorkersOf). Its implementer stands on no entry and
-// it holds no claim, so the repair owes it nothing and sends it nothing.
 func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, key, rank, phase.Implementing, nil)
@@ -75,31 +67,6 @@ func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	})
 }
 
-// Every pass the pass rule runs (Admission.Apply) runs under the one fact lock (intake.ApplyFact),
-// the facts of the Dispatch and GitHub consumers, the API and the boot's replay alike, so what
-// admission asks the database is paid by each of them. It asks the same number of statements
-// however many slots the project holds: a statement per slotted issue cost a project running
-// hundreds of trees hundreds of round trips on each fact, and the Dispatch consumer, whose events
-// are mostly facts of recorded issues, fell behind. Each fact counted here writes a record — the
-// document version writes the first root's registered gate — and is held to having run the pass,
-// so its count is a pass's. Finished trees' slots are still released in slot order, by the next
-// pass — the tick's here, since the records below are seeded without a fact — whatever order the
-// records come in, and another project's slot in the shared table is neither released nor
-// counted.
-//
-// The count holds as well where every slotted root is stalled: each has stood at admitted past
-// the gate arm's bound with no step of its design gate registered, and an earlier fact has told
-// the project's controller so. The pass reads that arm over every root on every pass (the pass
-// rule, Admission.Apply), asks once whether a controller is registered to be told, and marks what
-// it reads in one statement for the whole pass (record.Store.TellArchitectsStalled), so a root
-// that stays stalled costs no statement of its own. The first root's spec is registered after it
-// was told, for the document version, so the smaller of the two stalled runs holds two roots: one
-// that stays stalled beside it.
-//
-// It holds too where beside each root a slotted issue works the step of a plan
-// (seedSlottedWorker): the pass names each one's phase worker from one read of all their open
-// runs (readSlotHolders, over record.Store.OpenRuns), so a slotted issue at work costs no statement
-// of its own.
 func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 	t.Parallel()
 	facts := []struct {
@@ -139,18 +106,14 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 				}
 			}
 		}
-		// The document the version fact names is the first root's registered spec, at the
-		// version before the fact's, so the fact writes the gate and its pass is counted.
 		seedGate(t, pool, record.DesignGate{Issue: slottedKey(0), ArtifactID: "spec", LatestVersion: 1})
 		sent := make([]int64, len(facts))
 		for i, tc := range facts {
 			counter.sent.Store(0)
 			reads.live = 0
-			if _, err := intake.ApplyFact(context.Background(), counted, "dispatch", tc.name, tc.fact, handlers...); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), "dispatch", tc.name, tc.fact, handlers...); err != nil {
 				t.Fatalf("apply %s with %d slots held: %v", tc.name, held, err)
 			}
-			// The fact owes its pass (Apply's pass rule), so the count is the fact's and the owed
-			// pass's, which runs on the same counted pool.
 			settleOwedPasses(t, counted, admission)
 			if reads.live == 0 {
 				t.Fatalf("apply %s with %d slots held: the fact ran no admission pass, so its count measures no pass", tc.name, held)
@@ -186,8 +149,6 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		}
 	}
 
-	// LEGION-100 sorts before every other slotted key but holds the project's last slot, so the two
-	// releases come in slot order only if releaseSlots keeps it rather than the records' key order.
 	seedSlotted(t, pool, "LEGION-100", "B")
 	for _, key := range []string{slottedKey(7), "LEGION-100"} {
 		finished := issue(t, pool, key)

@@ -1,41 +1,3 @@
-/*
- * The issue `conversation-large.e2e.ts` reads: one issue whose Conversation is as large as the
- * largest issue in production. When measured, that issue held 2,830 comments - 909 comment threads
- * (a root with no `reply_to` and no `ask_id`), 1,631 replies and 290 comments on asks (`ask_id`
- * set) - and 85 asks, 12 message threads and 58 handoffs; its comment bodies run to a median of
- * 817 characters and a 90th percentile of 2,153, markdown with lists, inline code, links and
- * `dispatch://` references. It grows by up to a few hundred comments a day, so the seed writes
- * 3,500 comments in its proportions (`THREADS`, `REPLIES`, `ASK_COMMENTS`), which keeps a margin
- * above it on the day of any run for a while yet, and its asks, message threads and handoffs as
- * it holds them. Only the counts are copied: every word is generated here, and no text names a
- * key of another project, which the server would read as a reference.
- *
- * Which writes go by SQL, and why: the comments and their `comment.created` events, as
- * `scale-seed.ts` writes them (its head says why and how, in full). 3,500 comments through the
- * API at about 0.29 s each would take 17 minutes a row. Every other record - the project, the
- * issue, its asks, messages and handoffs - is written through the API (`e2e/api.ts`), ten at a
- * time where they are many. The comments go in one transaction, in one statement that inserts
- * them with the ids generated here, moves the issue's `last_seq` on by their count and logs one
- * `comment.created` event for each, so the server's block index gives each its node, its
- * reference tuples and its blocks, as it does for a comment the API writes. The insert also owes
- * the block index every comment's blocks (`comment_block_state`), which it takes 200 at a time
- * every 2 s, about 40 s for the issue: the seed waits for that drain (`awaitBlockIndexDrained`),
- * and for the display tree of every body to be stored (`awaitBodyTrees`), before the row's page
- * opens, so the server is idle while the browser is measured, and the page reads the comments as
- * it reads production's, whose trees each write stored.
- *
- * Each body (`commentBody`) is generated markdown of 800 to 1,200 characters - two short
- * paragraphs, a three-item list, inline code and a link - so a card costs the page what one of
- * the largest issue's costs, and each names the comment written before it in the issue by its
- * `dispatch://<key>/comment/<id>` reference, whose target the issue really holds: the ids are
- * generated here, before the insert, for that.
- *
- * After the writes the seed reads back through the API what it wrote - every comment, each
- * thread's root and replies and each ask's comments, every page of the paged comments route, the
- * asks, the message threads and the handoffs - and stops, naming what differs, rather than let a
- * row measure an issue it did not write.
- */
-
 import { randomUUID } from "node:crypto";
 import type { AskTurn, CommentThreadPage } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
@@ -65,15 +27,11 @@ import {
 } from "./scale-seed";
 import { sqlLiteral } from "./seed";
 
-/** The project the issue stands in, which holds nothing else. */
 const PROJECT = "LARGE";
 
-/** The person who signs in, writes some of the comments and some of the message threads. */
 const READER = "alice";
 const READER_ACTOR: Actor = { id: READER, kind: "user" };
 
-/** The sessions that write most of the comments, the asks, the handoffs and some message
- *  threads. Each id is a UUID, as an Envoy session's is (`session-ids.ts`). */
 const SESSIONS: readonly Actor[] = [
   {
     id: "019b1e76-3000-7000-8000-000000000001",
@@ -97,30 +55,20 @@ const SESSIONS: readonly Actor[] = [
   },
 ];
 
-/** The comment threads: the largest issue's 909, with the margin the file's head gives. */
 const THREADS = 1_125;
 
-/** The replies, each in one of the threads: the largest issue's 1,631, with the same margin. */
 const REPLIES = 2_025;
 
-/** The comments on asks, each on one of the asks and in no thread: the largest issue's 290,
- *  with the same margin. */
 const ASK_COMMENTS = 350;
 
-/** Every comment the SQL writes. */
 const COMMENTS = THREADS + REPLIES + ASK_COMMENTS;
 
-/** How many replies each thread holds, five threads at a time: two of every five have none, one
- *  has one, one three and one five, so the 1,125 threads hold 2,025 replies. */
 const REPLIES_BY_THREAD = [0, 3, 0, 1, 5] as const;
 
-/** The largest issue's asks, each asked by a session and open. */
 const ASKS = 85;
 
-/** The largest issue's message threads, a root each with no reply. */
 const MESSAGES = 12;
 
-/** The largest issue's 58 handoffs, by phase: each entry's versions run from 1 up. */
 const HANDOFFS: readonly { readonly phase: string; readonly versions: number }[] = [
   { phase: "plan", versions: 6 },
   { phase: "implement", versions: 26 },
@@ -128,45 +76,30 @@ const HANDOFFS: readonly { readonly phase: string; readonly versions: number }[]
   { phase: "review", versions: 10 },
 ];
 
-/** The shortest and the longest comment body, in characters. */
 const BODY_MIN = 800;
 const BODY_MAX = 1_200;
 
-/** How often, and for how long, the seed reads whether the server has stored the display tree of
- *  every body: the read that builds them stores them on a goroutine of its own, after its answer
- *  (`displayTreeReader.resolve`, `api/text_trees.go`). */
 const TREES_POLL_MS = 500;
 const TREES_BOUND_MS = 60_000;
 
-/** The issue as the rows read it: its key and title, and the id of every top-level card the
- *  Conversation draws, by kind. */
 export interface LargeConversation {
   readonly key: string;
   readonly title: string;
-  /** The root of each comment thread, the oldest first. */
   readonly roots: readonly string[];
   readonly asks: readonly string[];
-  /** The root message of each message thread. */
   readonly messages: readonly string[];
-  /** Each version of each phase's handoff. */
   readonly handoffs: readonly string[];
 }
 
-/** One comment the seed writes, in the order of its `created_at`, the oldest first. */
 interface PlannedComment {
   readonly id: string;
   readonly author: Actor;
   readonly body: string;
-  /** The thread's root, for a reply; the API's writers flatten a reply's `reply_to` to its root
-   *  and name the comment it answers in `answers`, which is the root here too. */
   readonly replyTo: string | null;
   readonly askId: string | null;
-  /** Whose turn a comment on an open ask hands the ask to: a person's hands it to the agent, a
-   *  session's to the person (migration 0028). */
   readonly turn: AskTurn | null;
 }
 
-/** The subjects, commands and sentences the bodies are made of. None names an issue key. */
 const SUBJECTS = [
   "the reading pane",
   "the event feed",
@@ -200,20 +133,12 @@ const SENTENCES = [
   "A person who opened the page before the change keeps the page they had until they reload it.",
 ] as const;
 
-/** The `index`th entry of `list`, round the list. */
 function nth<T>(list: readonly T[], index: number): T {
   const entry = list[index % list.length];
   if (entry === undefined) throw new Error("an empty list has no entry");
   return entry;
 }
 
-/**
- * The body of the `number`th comment: a paragraph that names the comment `reference` by its
- * `dispatch://` reference, a three-item list with inline code and a link, and a closing
- * paragraph, with sentences added to both paragraphs in turn until the body reaches its length.
- * The lengths run from `BODY_MIN` to 150 characters short of `BODY_MAX` across the comments,
- * since the sentence that reaches a length, under 100 characters, can carry a body past it.
- */
 function commentBody(number: number, key: string, reference: string): string {
   const subject = nth(SUBJECTS, number);
   const length = BODY_MIN + ((number * 157) % (BODY_MAX - BODY_MIN - 150));
@@ -234,13 +159,6 @@ function commentBody(number: number, key: string, reference: string): string {
   return `${opening}\n\n${list}\n\n${closing}\n`;
 }
 
-/**
- * Every comment, the oldest first: each thread's root followed by its replies
- * (`REPLIES_BY_THREAD`), by the reader one time in five and otherwise by a session, then the
- * comments on the asks, four or five on each, alternately the reader's and the session's. The
- * comments on the asks come last so that each is newer than its ask, which the API wrote before
- * the SQL ran. Each body names the comment before it, and the first names the last.
- */
 function planComments(key: string, asks: readonly string[]): PlannedComment[] {
   const ids = Array.from({ length: COMMENTS }, () => randomUUID());
   const idAt = (index: number) => ids[index] ?? "";
@@ -274,18 +192,10 @@ function planComments(key: string, asks: readonly string[]): PlannedComment[] {
   }));
 }
 
-/** A uuid, or SQL's null, as a value of a `uuid` column. */
 function uuidOrNull(id: string | null): string {
   return id === null ? "null::uuid" : `${sqlLiteral(id)}::uuid`;
 }
 
-/**
- * The comments and their `comment.created` events, in one transaction and one statement, as
- * `scale-seed.ts` writes a copy's (`writeCommentsWithEvents`, whose file's head says why each step
- * is there): the comments with their ids, each a millisecond after the one before and the newest
- * just before the statement, and one event for each in `seq` order with no gap. Answers each
- * event's `seq` with its comment's id, the oldest first.
- */
 async function writeComments(
   key: string,
   comments: readonly PlannedComment[]
@@ -316,9 +226,6 @@ ${entered}
   );
 }
 
-/** Waits, reading every `TREES_POLL_MS` within `TREES_BOUND_MS`, until `text_trees` holds a tree
- *  of every comment body of `key`, by the body's SHA-256 (`pmdoc.TextSum`), and answers how long
- *  it took. */
 async function awaitBodyTrees(key: string): Promise<number> {
   const started = Date.now();
   for (;;) {
@@ -340,7 +247,6 @@ async function awaitBodyTrees(key: string): Promise<number> {
   }
 }
 
-/** The same ids, whatever their order. */
 function sameIds(left: readonly string[], right: readonly string[]): boolean {
   const set = new Set(left);
   return (
@@ -348,11 +254,6 @@ function sameIds(left: readonly string[], right: readonly string[]): boolean {
   );
 }
 
-/** Fails, naming what differs, unless the API reads back what the seed wrote on `key`: each
- *  `comment.created` event at the `seq` after the one before it, every comment (read with its
- *  display tree, which the server then stores), each thread's root and its replies, each ask's
- *  comments, every page of the paged comments route, the asks, the message threads and the
- *  handoffs. */
 async function expectWritten(
   seed: LargeConversation,
   comments: readonly PlannedComment[],
@@ -440,14 +341,6 @@ async function expectWritten(
   }
 }
 
-/**
- * Writes the issue into a project of its own and answers it as the rows read it: through the API
- * its asks, message threads and handoffs, then its comments by SQL once the block index has
- * written its event cursor (`awaitBlockIndexCursor`), then waits for the block index to take the
- * comments in (`awaitBlockIndexDrained`), reads everything back (`expectWritten`) and waits for
- * the server to store every body's display tree (`awaitBodyTrees`). It logs the counts and how
- * long each part took.
- */
 export async function seedLargeConversation(): Promise<LargeConversation> {
   const started = Date.now();
   await createProject({ key: PROJECT, name: "The largest conversation" });
@@ -471,8 +364,6 @@ export async function seedLargeConversation(): Promise<LargeConversation> {
     );
     return message.id;
   });
-  // Each phase's versions are written one after another, since a version is the phase's next;
-  // the four phases are written side by side.
   const handoffs = (
     await Promise.all(
       HANDOFFS.map(async ({ phase, versions }, phaseIndex) => {

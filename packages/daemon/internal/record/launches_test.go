@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// agentClaim is one claim a launch test records: its token, issue, tree and role, the generation
-// its row holds, and whether the row records a process (a locator) at that generation.
 type agentClaim struct {
 	token      claim.Token
 	issue      string
@@ -29,7 +27,6 @@ type agentClaim struct {
 	state      supervise.ClaimState
 }
 
-// putAgentClaim writes c's row as the claim write leaves it, with a locator where c is live.
 func putAgentClaim(t *testing.T, tx pgx.Tx, c agentClaim) {
 	t.Helper()
 	var locator []byte
@@ -51,8 +48,6 @@ func putAgentClaim(t *testing.T, tx pgx.Tx, c agentClaim) {
 	}
 }
 
-// putLaunch writes the launch row the claim write leaves when it records the process of agent at
-// generation (store's upsertClaim).
 func putLaunch(t *testing.T, tx pgx.Tx, agent claim.Token, generation uint64) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), `insert into claim_launches (claim, generation) values ($1, $2)`, string(agent), int64(generation)); err != nil {
@@ -60,8 +55,6 @@ func putLaunch(t *testing.T, tx pgx.Tx, agent claim.Token, generation uint64) {
 	}
 }
 
-// launchRead is the read numbered read that the daemon received at at, of a launch whose harness
-// is set to Claude Opus 5 and in which each of counts answered.
 func launchRead(read uint64, at time.Time, counts ...shimwire.ModelCount) LaunchRead {
 	if counts == nil {
 		counts = []shimwire.ModelCount{}
@@ -69,12 +62,10 @@ func launchRead(read uint64, at time.Time, counts ...shimwire.ModelCount) Launch
 	return LaunchRead{Totals: shimwire.Totals{Read: read, SetModel: "anthropic/claude-opus-5", Counts: counts}, At: at}
 }
 
-// opus is a count of calls Claude Opus 5 answered.
 func opus(calls uint64) shimwire.ModelCount {
 	return shimwire.ModelCount{Model: "anthropic/claude-opus-5", Calls: calls}
 }
 
-// readText is a read as a failure prints it: its number, its counts and its moment, or <none>.
 func readText(read *LaunchRead) string {
 	if read == nil {
 		return "<none>"
@@ -82,7 +73,6 @@ func readText(read *LaunchRead) string {
 	return fmt.Sprintf("{read %d counts %v at %s}", read.Totals.Read, read.Totals.Counts, read.At.UTC().Format(time.RFC3339Nano))
 }
 
-// launchesText is each launch of launches as a failure prints it, in their order.
 func launchesText(launches []Launch) string {
 	parts := make([]string, len(launches))
 	for i, launch := range launches {
@@ -91,7 +81,6 @@ func launchesText(launches []Launch) string {
 	return "[" + strings.Join(parts, "; ") + "]"
 }
 
-// sameRead is whether got is want: the same totals, received at the same instant.
 func sameRead(got *LaunchRead, want *LaunchRead) bool {
 	if got == nil || want == nil {
 		return got == want
@@ -99,8 +88,6 @@ func sameRead(got *LaunchRead, want *LaunchRead) bool {
 	return reflect.DeepEqual(got.Totals, want.Totals) && got.At.Equal(want.At)
 }
 
-// launchesOf is each launch of agent the store holds, from generation 0, read in its own
-// transaction.
 func launchesOf(t *testing.T, tx pgx.Tx, agent claim.Token) []Launch {
 	t.Helper()
 	launches, err := NewStore().AgentLaunches(t.Context(), tx, agent, 0)
@@ -108,8 +95,6 @@ func launchesOf(t *testing.T, tx pgx.Tx, agent claim.Token) []Launch {
 	return launches.Launches
 }
 
-// assertLaunches fails unless launches are want, launch by launch: each generation, with its newest
-// read and its final totals.
 func assertLaunches(t *testing.T, what string, launches []Launch, want ...Launch) {
 	t.Helper()
 	same := len(launches) == len(want)
@@ -122,18 +107,13 @@ func assertLaunches(t *testing.T, what string, launches []Launch, want ...Launch
 	}
 }
 
-// Two facts can read one launch in either order, so a read that commits later can be the older
-// one. The shim raises a launch's read number at each read, and the store keeps a read only where
-// its number is above the one it holds. An older read and a second read of the same number leave
-// the newer one, and a read with a higher number replaces it. A read of a launch with no row, one
-// that started under the release before, records that launch with its read.
 func TestKeepReadKeepsTheHigherReadNumber(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent claim.Token = "legion-legion-legion-209-implementer"
 	at := time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC)
 	second := launchRead(2, at, opus(4))
-	// The older read was received later: the number decides, not the moment.
 	first := launchRead(1, at.Add(time.Minute), opus(3))
 	againSecond := launchRead(2, at.Add(2*time.Minute), opus(5))
 	fifth := launchRead(5, at.Add(3*time.Minute), opus(9))
@@ -158,14 +138,8 @@ func TestKeepReadKeepsTheHigherReadNumber(t *testing.T) {
 	})
 }
 
-// The shim sends its final totals once, when its harness exits, and the daemon may hand the same
-// frame to the store twice. The store keeps the first final it gets and leaves the newest read
-// alone. A final of a launch with no row — a harness that exited before the claim write that
-// records its process committed — records that launch with its final and the profile the daemon
-// started it on, and a read of it after that leaves the final alone too. A final of a launch whose
-// row stands writes no profile into it, whatever profile it is given. A final the daemon knows no
-// profile of still adds a row with its totals and no profile.
 func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent claim.Token = "legion-legion-legion-209-tester"
@@ -203,13 +177,8 @@ func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
 	})
 }
 
-// A step's end reads each launch of its agent from the generation its start read. AgentLaunches
-// answers the claim's generation now, whether the claim records a process now, and each launch
-// row of that claim from since on, in generation order, with its newest read and its final. A
-// launch of another claim is none of them, and a claim the store does not hold has none. A step's
-// start reads the launch row of the claim's generation now alone (AgentLaunchNow): of a claim with
-// rows at several generations that one row, and of a claim with no row at its generation none.
 func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent, other, unlaunched claim.Token = "legion-legion-legion-209-reviewer", "legion-legion-legion-210-reviewer",
@@ -276,12 +245,8 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 	})
 }
 
-// A step's start keeps what it read of its agent (StartTotals). A launch after the start counts
-// from zero, and FromZero is the first generation that does. A live launch is the start's own,
-// so the next generation is the first. A claim with no process whose generation has a launch row
-// ran that launch before the step, so the next generation is the first again. A claim with no
-// process and no row at its generation has not launched it, so that generation is the first.
 func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 24, 4, 0, 0, 0, time.UTC)
 	read := launchRead(3, at, opus(2))
 	for _, tc := range []struct {
@@ -311,12 +276,8 @@ func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T
 	}
 }
 
-// A step's start keeps what it read of its agent on its run (KeepStartTotals), and the end reads
-// it back with the run (LatestRun, EndRun). The next start of that place is another run, which
-// keeps nothing of what the run before kept: its end must not count from an earlier run's read. So
-// does the boot's open of a run no start counted, which read nothing. Keeping start totals for a
-// run the store does not hold is refused.
 func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const tester = "legion-legion-legion-1-tester"
@@ -369,11 +330,8 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	})
 }
 
-// The agents a fact of an issue can start or end a step of are the issue's own claims and the
-// architect of its tree, which signs a step off and stands in its acceptance, whichever claim of
-// them is not retired. A claim of another issue of the tree, a retired claim and an architect of
-// another tree are none of them. An issue the record does not hold has its own claims alone.
 func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -386,6 +344,8 @@ func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
 			{token: "legion-legion-legion-209-planner", issue: "LEGION-209", tree: "LEGION-208", role: claim.RolePlanner, state: supervise.StateSuspended},
 			{token: "legion-legion-legion-209-tester", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, state: supervise.StateRetired},
 			{token: "legion-legion-legion-208-architect", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleArchitect, live: true},
+			{token: "legion-legion-legion-208-architect-2", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleArchitect, state: supervise.StateRetired},
+			{token: "legion-legion-legion-209-architect", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleArchitect, live: true},
 			{token: "legion-legion-legion-208-implementer", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
 			{token: "legion-legion-legion-210-implementer", issue: "LEGION-210", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
 			{token: "legion-legion-legion-300-architect", issue: "LEGION-300", tree: "LEGION-300", role: claim.RoleArchitect, live: true},
@@ -394,8 +354,8 @@ func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
 			putAgentClaim(t, tx, c)
 		}
 		for issue, want := range map[string][]claim.Token{
-			"LEGION-209": {"legion-legion-legion-208-architect", "legion-legion-legion-209-implementer", "legion-legion-legion-209-planner"},
-			"LEGION-208": {"legion-legion-legion-208-architect", "legion-legion-legion-208-implementer"},
+			"LEGION-209": {"legion-legion-legion-208-architect", "legion-legion-legion-209-architect", "legion-legion-legion-209-implementer", "legion-legion-legion-209-planner"},
+			"LEGION-208": {"legion-legion-legion-208-architect", "legion-legion-legion-208-implementer", "legion-legion-legion-209-architect"},
 			"LEGION-404": {"legion-legion-legion-404-implementer"},
 			"LEGION-405": nil,
 		} {

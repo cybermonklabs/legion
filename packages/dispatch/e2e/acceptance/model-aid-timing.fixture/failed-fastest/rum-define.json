@@ -1,0 +1,183 @@
+{
+  "data": [
+    {
+      "type": "rum",
+      "id": "event-1",
+      "attributes": {
+        "timestamp": "2026-12-20T11:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-before00.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "define",
+            "outcome": "shown",
+            "web_build": "/assets/index-BEFORE00.js",
+            "first_word_ms": 8000,
+            "whole_ms": 8000
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-2",
+      "attributes": {
+        "timestamp": "2026-12-20T12:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-before00.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "define",
+            "outcome": "shown",
+            "web_build": "/assets/index-BEFORE00.js",
+            "first_word_ms": 7000,
+            "whole_ms": 7000
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-3",
+      "attributes": {
+        "timestamp": "2026-12-20T13:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "define",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 6200,
+            "whole_ms": 6200
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-4",
+      "attributes": {
+        "timestamp": "2026-12-20T14:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "define",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 5100,
+            "whole_ms": 5100
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-5",
+      "attributes": {
+        "timestamp": "2026-12-20T15:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "define",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 9800,
+            "whole_ms": 9800
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-6",
+      "attributes": {
+        "timestamp": "2026-12-20T16:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "define",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 6900,
+            "whole_ms": 6900
+          }
+        }
+      }
+    },
+    {
+      "type": "rum",
+      "id": "event-7",
+      "attributes": {
+        "timestamp": "2026-12-20T17:00:00.000Z",
+        "tags": ["env:prod", "version:/assets/index-after111.js"],
+        "service": "dispatch",
+        "attributes": {
+          "type": "action",
+          "action": {
+            "type": "custom",
+            "target": {
+              "name": "dispatch.model-aid"
+            }
+          },
+          "context": {
+            "aid": "define",
+            "outcome": "shown",
+            "web_build": "/assets/index-AFTER111.js",
+            "first_word_ms": 7400,
+            "whole_ms": 7400
+          }
+        }
+      }
+    }
+  ],
+  "meta": {
+    "status": "done",
+    "page": {}
+  }
+}

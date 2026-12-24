@@ -9,9 +9,8 @@ go_library(
 
 go_test(
     name = "termsafe_test",
+    size = "small",
     srcs = ["termsafe_test.go"],
-    deadline = 900,  # keep
     embed = [":termsafe"],
-    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     tags = ["x86_64"],
 )

@@ -76,7 +76,7 @@ case $conclusion in
   neutral) title='A tool did not read some changed files' ;;
   *)
     conclusion=failure
-    title='A tool could not read its input, a path has no class, or the report did not finish'
+    title='A tool could not run, ran out of time or could not read its input, a path has no class, or the report did not finish'
     ;;
 esac
 

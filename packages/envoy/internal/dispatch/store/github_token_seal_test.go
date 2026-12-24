@@ -9,26 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// These rows hold the seal of the GitHub tokens a linked account keeps (githubTokenSeal), written
-// ahead of it. It follows the sign-in pool's refresh-token seal (refresh_token_seal.go): AES-256-GCM
-// under a key HKDF derives from the session signing keys, sealing under the current key and opening
-// under any key of the set. It differs in three ways these rows hold. Its key has a purpose of its
-// own, so neither seal opens the other's values. Its additional data binds the owner, the linked
-// person the connection belongs to, and the token's kind, an access token or a refresh token, so a
-// value moved to another person's row or to the other column does not open. And its errors carry
-// neither the token nor the sealed value, so a refusal never writes either to a log.
-//
-// The production seam: newGithubTokenSeal(auth.SigningKeys) githubTokenSeal, with
-// seal(owner string, kind githubTokenKind, token string) string and
-// open(owner string, kind githubTokenKind, sealed string) (string, error), and the two kinds
-// githubAccessToken and githubRefreshToken.
-
-// githubTokenKinds is every kind of token the seal binds.
 var githubTokenKinds = []githubTokenKind{githubAccessToken, githubRefreshToken}
 
-// The token as stored text in every form a broken store could keep it in while looking sealed: in
-// the clear, base64 with and without padding in both alphabets, and hexadecimal (PostgreSQL's
-// rendering of bytea).
 func githubTokenForms(token string) []string {
 	raw := []byte(token)
 	return []string{
@@ -41,8 +23,6 @@ func githubTokenForms(token string) []string {
 	}
 }
 
-// A sealed token round-trips for its owner and kind, and the value stored holds the token in no
-// clear or merely encoded form.
 func TestGithubTokenSealRoundTripsAndHidesTheToken(t *testing.T) {
 	t.Parallel()
 	seal := newGithubTokenSeal(testSigningKey)
@@ -61,7 +41,6 @@ func TestGithubTokenSealRoundTripsAndHidesTheToken(t *testing.T) {
 	}
 }
 
-// Each seal draws a fresh nonce: one token sealed twice for one owner and kind stores two values.
 func TestGithubTokenSealDrawsAFreshNonce(t *testing.T) {
 	t.Parallel()
 	seal := newGithubTokenSeal(testSigningKey)
@@ -70,8 +49,6 @@ func TestGithubTokenSealDrawsAFreshNonce(t *testing.T) {
 	}
 }
 
-// A value moved to another person's row, or from one token column to the other, opens under no
-// key: the owner and the kind are both authenticated.
 func TestGithubTokenSealBindsTheOwnerAndTheKind(t *testing.T) {
 	t.Parallel()
 	seal := newGithubTokenSeal(signingKeys(t, "K1 K0"))
@@ -91,8 +68,6 @@ func TestGithubTokenSealBindsTheOwnerAndTheKind(t *testing.T) {
 	}
 }
 
-// The GitHub seal's key has a purpose of its own: a value it seals is no sign-in refresh token,
-// and a sign-in refresh token is no GitHub token, under the very same signing keys and owner.
 func TestGithubTokenSealHasAPurposeOfItsOwn(t *testing.T) {
 	t.Parallel()
 	keys := signingKeys(t, "K1 K0")
@@ -108,8 +83,6 @@ func TestGithubTokenSealHasAPurposeOfItsOwn(t *testing.T) {
 	}
 }
 
-// During a key rotation a seal either process makes opens under both orders of the set, and a set
-// that never held the sealing key opens nothing.
 func TestGithubTokenSealOpensAcrossARotationOnly(t *testing.T) {
 	t.Parallel()
 	for _, sealer := range []string{"K0", "K1 K0", "K0 K1"} {
@@ -127,8 +100,6 @@ func TestGithubTokenSealOpensAcrossARotationOnly(t *testing.T) {
 	}
 }
 
-// Every refusal says why without the token or the stored value: an open that fails is logged, and
-// neither may reach a log.
 func TestGithubTokenSealRefusalsCarryNoSecret(t *testing.T) {
 	t.Parallel()
 	seal := newGithubTokenSeal(testSigningKey)
@@ -155,8 +126,6 @@ func TestGithubTokenSealRefusalsCarryNoSecret(t *testing.T) {
 	}
 }
 
-// The seal refuses to exist without a key, as the refresh-token seal does: an empty set would
-// seal under nothing.
 func TestGithubTokenSealNeedsASigningKey(t *testing.T) {
 	t.Parallel()
 	defer func() {

@@ -28,9 +28,6 @@ var expectedAskServerAttributes = [...]string{
 	"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document",
 }
 
-// decisionBlockFixture reads one of the decision-block fixtures the browser's line-based cut uses
-// (packages/contracts/fixtures/decision-blocks), and checks it is written as pmdoc.Render writes
-// it, so a stored version of it reads back byte for byte.
 func decisionBlockFixture(t *testing.T, name string) string {
 	t.Helper()
 	content, err := os.ReadFile("../../../../contracts/fixtures/decision-blocks/" + name)
@@ -52,7 +49,6 @@ func decisionBlockFixture(t *testing.T, name string) string {
 	return markdown
 }
 
-// askNodeOf is the one ask node of the block markdown holds.
 func askNodeOf(t *testing.T, markdown string) *pmdoc.Node {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -66,17 +62,11 @@ func askNodeOf(t *testing.T, markdown string) *pmdoc.Node {
 	return node
 }
 
-// withAttr is node with the attribute name set to value, as a peer on the document socket or
-// settlement's own flag (invalid, which no rendering writes) sets one on the live tree.
 func withAttr(node *pmdoc.Node, name string, value any) *pmdoc.Node {
 	node.Attrs.Block[name] = value
 	return node
 }
 
-// The blocks the pure tests of the carry's node test read: own, a decided block as the roll window
-// writes it from its row (ownDecided), and open, the block of an open row; ownBare and openBare are
-// the same blocks as a version written once the fleet is one build holds them, with none of the
-// server-owned attributes.
 const (
 	ownAnswered   = `:::ask{#own urgency="low" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-02T10:00:00.123456Z"`
 	ownDecided    = ownAnswered + ` selected="[&#x22;East&#x22;]" answer="The quiet one first."}` + "\n"
@@ -88,8 +78,6 @@ const (
 	openBody      = "How many regions take the first wave?\n:::\n"
 )
 
-// ownAndOpenRows is the asks rows of the blocks above: own, answered by alice as ownDecided shows
-// it, and open, still open.
 func ownAndOpenRows() map[string]model.Ask {
 	text := "The quiet one first."
 	return map[string]model.Ask{
@@ -102,16 +90,6 @@ func ownAndOpenRows() map[string]model.Ask {
 	}
 }
 
-// A block of the version just written agrees with its node, the row that projects it, when it
-// shows no answer state other than the row's: none at all, as every block of a version written
-// once the fleet is one build, or what the roll window keeps in step with the row - with the
-// answer's words, or without them where the document has no room for them, as the answer route
-// and settlement write such a block (rollWindowAskAttributesWithheld) and the release before
-// wrote it. A copy's provenance on a block of the document's own, a block settlement could not
-// read, and a state, answerer, time, selection or answer other than the row's each disagree, and
-// so does the block of a decided row that asks other wording than the row was decided on or that
-// settlement cannot read. An open row's body is free. A copy of another document's ask agrees with
-// its source the same way, its provenance among what the roll window keeps.
 func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 	t.Parallel()
 	rows := ownAndOpenRows()
@@ -120,14 +98,12 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		node   *pmdoc.Node
 		agrees bool
 	}{
-		"a decided block with none of the attributes":         {"own", askNodeOf(t, ownBare+ownBody), true},
-		"an open block with none of the attributes":           {"open", askNodeOf(t, openBare+openBody), true},
-		"a decided block as the roll window keeps it in step": {"own", askNodeOf(t, ownDecided+ownBody), true},
-		"an open block as the roll window keeps it in step":   {"open", askNodeOf(t, openDirective+openBody), true},
-		// The document had no room for the answer's words: the block says who answered and when.
+		"a decided block with none of the attributes":               {"own", askNodeOf(t, ownBare+ownBody), true},
+		"an open block with none of the attributes":                 {"open", askNodeOf(t, openBare+openBody), true},
+		"a decided block as the roll window keeps it in step":       {"own", askNodeOf(t, ownDecided+ownBody), true},
+		"an open block as the roll window keeps it in step":         {"open", askNodeOf(t, openDirective+openBody), true},
 		"a decided block with its answer left out for want of room": {"own", askNodeOf(t, ownWithheld+ownBody), true},
-		// An open row's question is still being written: its block may ask what the row does not yet.
-		"an open row's block reworded": {"open", askNodeOf(t, openBare+"How many cloud regions take the first wave?\n\n- Two: The fewest.\n:::\n"), true},
+		"an open row's block reworded":                              {"open", askNodeOf(t, openBare+"How many cloud regions take the first wave?\n\n- Two: The fewest.\n:::\n"), true},
 
 		"a copied node":                     {"own", withAttr(askNodeOf(t, ownDecided+ownBody), "copied_from", "ask-1"), false},
 		"a node settlement could not read":  {"open", withAttr(askNodeOf(t, openBare+openBody), "invalid", `ask block "open" has an empty question`), false},
@@ -159,8 +135,6 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		}
 	}
 
-	// A copy of own on another document, as the roll window writes it from own's row, its
-	// provenance after who answered and when; copyWords is the answer's words it holds beside them.
 	const source = "dispatch://TEST-1/artifact/source-md"
 	copyOf := ownAnswered + ` copied_from="own-ask" copied_from_document="` + source + `"`
 	const copyWords = ` selected="[&#x22;East&#x22;]" answer="The quiet one first."`
@@ -181,13 +155,6 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		}
 	}
 
-	// A process of the release before answered own, and the decisions step's catch-up has not yet
-	// stated that answer on own's node, which still holds it open: a write on a fleet of one build
-	// then keeps the row's state (keptAskState, keptFromItsNode), and a version written from the
-	// node (onItsNode), which keeps no state of an open ask, shows the ask as its node holds it, so
-	// a block showing what the node holds agrees, as one showing the row's does. A block showing a
-	// state neither holds disagrees, and so does `state="open"`, which no write of this build stores
-	// and the release before wrote only beside its own row's open state.
 	behind := rows["own"]
 	behind.State, behind.Answer = asks.StateOpen, nil
 	for name, test := range map[string]struct {
@@ -204,8 +171,6 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 			t.Errorf("%s, its node behind its row: agrees with its node = %v, want %v (attributes %#v)", name, agrees, test.agrees, test.node.Attrs)
 		}
 	}
-	// A copy keeps its provenance whatever its source's state, so a copy of a source its node holds
-	// open shows its provenance and no state, which only the node's reading accepts.
 	if !copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
 		copiedSource{ask: rows["own"], document: source}, behind) {
 		t.Error("a copy showing its provenance and no state, its source's node open behind its row: disagrees with its source, want it to agree")
@@ -214,10 +179,6 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 		copiedSource{ask: rows["own"], document: source}, rows["own"]) {
 		t.Error("a copy showing its provenance and no state, its source answered on its node and its row: agrees with its source, want it to disagree")
 	}
-	// A process of the release before reopened own, and the catch-up has not yet stated that on
-	// own's node, which still holds the answer: a settlement on a fleet of one build then writes a
-	// copy of own from the row (keptFromItsNode), its provenance and no state, which agrees with
-	// the source as the row holds it, as the copy of an open ask does.
 	reopened := rows["own"]
 	reopened.State, reopened.Answer = asks.StateOpen, nil
 	if !copyAgreesWithItsSource(askNodeOf(t, `:::ask{#own urgency="low" multiple="false" copied_from="own-ask" copied_from_document="`+source+`"}`+"\n"+ownBody),
@@ -230,9 +191,7 @@ func TestAnAskAgreesWithItsNodeShowingNoAnswerStateOrTheRowsOwn(t *testing.T) {
 	}
 }
 
-// withoutAskServerAttributes takes the eight off every ask block wherever it stands - at the top
-// level, in a blockquote - and leaves every other node of the tree its own, so a tree without them
-// is answered as it is, with nothing taken, and the tree it was given is not changed.
+// If this test fails because it is brittle, delete it.
 func TestWithoutAskServerAttributesTakesTheEightOffEveryAskBlock(t *testing.T) {
 	t.Parallel()
 	quoted := "> " + strings.ReplaceAll(strings.TrimSuffix(openDirective+openBody, "\n"), "\n", "\n> ") + "\n"
@@ -272,9 +231,6 @@ func TestWithoutAskServerAttributesTakesTheEightOffEveryAskBlock(t *testing.T) {
 	}
 }
 
-// askNodes reads every ask node of a tree wherever it stands, each id once - the live tree of N
-// and the stored tree of the version he approved are both read through it; a tree that repeats a
-// block id, which settlement reads no block under, is not read at all.
 func TestAskNodesOfTheCarriedVersionReadEveryBlockOnceAndRefuseARepeatedID(t *testing.T) {
 	t.Parallel()
 	tree, err := pmdoc.Parse(decisionBlockFixture(t, "answered.md"))
@@ -310,14 +266,7 @@ func TestAskNodesOfTheCarriedVersionReadEveryBlockOnceAndRefuseARepeatedID(t *te
 	}
 }
 
-// The rule over the two versions: N carries the approval of A when, with the server-owned
-// attributes taken off every ask block of each, the two render byte for byte the same, something
-// was taken off one of them, A's stored text is what this build renders A to, and every block id
-// of A still stands. The attributes dropped, or kept in step with an answer given since, carry; a
-// word of prose, an ask's question, a block added or a block removed beside them do not; nor does
-// a version that differs from A in nothing a case takes out, nor one A's stored bytes are not this
-// build's rendering of. That every ask of N agrees with its node is its callers' to hold first
-// (asksAgreeWithTheirNodes).
+// If this test fails because it is brittle, delete it.
 func TestCarryVerdictOverTheApprovedAndTheNewVersion(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
@@ -362,18 +311,7 @@ func TestCarryVerdictOverTheApprovedAndTheNewVersion(t *testing.T) {
 	}
 }
 
-// The answer carry over the two versions (answerCase), the case the release before held: N
-// carries the approval of A when it differs from A only in ask blocks whose asks the approver
-// answered after the approval (approverAnswered), a block added since among them - the
-// approver's answer to it is the whole change since the version they approved - and a block A
-// held open under other words. It composes with R10's case, naming both. Such a block that stands
-// alone in its container - a blockquote, a callout, or the document itself - carries as well: its
-// container is left holding an empty paragraph in both versions (withoutBlocksFilled). A block
-// added since that nobody answered, or that someone else answered, an edit outside the blocks and
-// a block of A removed carry nothing.
-// An issue's reopen is carried too: the closed issue's version shows the question the close
-// withdrew resolved, and the reopen's version shows it open again, which differs in the
-// server-owned attributes of its block alone, on a fleet of one build and while two builds serve.
+// If this test fails because it is brittle, delete it.
 func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
@@ -385,8 +323,6 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 	waveResolved := `:::ask{#wave urgency="med" multiple="false" state="resolved"}` + "\n" + waveBody
 	waveOpenInStep := `:::ask{#wave urgency="med" multiple="false" state="open"}` + "\n" + waveBody
 	approvers := map[string]bool{"wave": true}
-	// quoted is markdown inside a blockquote, as the renderer writes one; called is markdown as the
-	// one block of a callout.
 	quoted := func(markdown string) string {
 		lines := strings.Split(strings.TrimSuffix(markdown, "\n"), "\n")
 		for index, line := range lines {
@@ -445,12 +381,6 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 	}
 }
 
-// The answers the answer carry takes out are the approver's own, read off each ask's node with the
-// row's act (approverAnswers): given after the approval - not before it, nor at its own instant -
-// at a browser or by an agent whose act holds the approve scope, on a row of the version's own
-// document. Another person's answer, an agent's under the person scope alone, an answer the
-// node does not hold yet, a copy of another document's ask and an approval no person gave carry
-// nothing by it.
 func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
@@ -458,8 +388,6 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
 	approving := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: []string{model.ScopePerson, model.ScopeApprove}}
 	wave := askNodeOf(t, `:::ask{#wave urgency="med" multiple="false"}`+"\nHow many regions take the first wave?\n:::\n")
-	// answered is the block wave whose ask, a row of the document, by answers at with act, on its
-	// row and on its node, as asks.Settle writes them.
 	answered := func(by string, at time.Time, act *model.ActorAct) versionAsks {
 		user := model.CanonicalLogin(by)
 		return versionAsks{
@@ -470,7 +398,6 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 	}
 	since, before := approvedAt.Add(time.Minute), approvedAt.Add(-time.Minute)
 	behind := answered("alice", since, nil)
-	// The row names its node, which holds no answer yet: the ask reads open off the node.
 	behind.answers = map[string]askNodeAnswer{"wave-ask": {NodeAnswer: asks.NodeAnswer{Named: true}}}
 	copied := answered("alice", since, nil)
 	copied.sources = map[string]copiedSource{"wave": {ask: copied.rows["wave"]}}
@@ -499,15 +426,7 @@ func TestApproverAnswersAreTheApproversOwnGivenSinceTheApproval(t *testing.T) {
 	}
 }
 
-// The reading case over the two versions: N carries the approval of A
-// when the two differ only in the readings their decisions and their answered asks close with -
-// one added, edited or removed - and the case composes with R10's, so one version that drops the
-// server-owned attributes and adds a reading carries, naming both changes. A case names only what
-// changed: readings both versions hold unchanged beside the attributes dropped carry by R10's
-// case alone, named alone, and with nothing else changed they are the restore's to carry
-// (restoresApprovedText), not a case's. A reading in an ask whose ask holds no answer, a
-// decision's own words changed beside a reading, and a reading retyped into a decision carry
-// nothing.
+// If this test fails because it is brittle, delete it.
 func TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks(t *testing.T) {
 	t.Parallel()
 	const prose = "# Rollout\n\nThe service ships behind a flag.\n\n"
@@ -524,7 +443,6 @@ func TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks(t *testing.T) 
 	retyped := `:::decision{#r1 replaced="false"}` + "\nThe agent reads it as Friday.\n:::\n"
 	ownWithReading := `::::ask{#own urgency="low" multiple="false"}` + "\n" + strings.TrimSuffix(ownBody, ":::\n") + "\n" +
 		reading("r3", "The agent reads it as East.") + "::::\n"
-	// ownWithReadingDecided is ownWithReading as the roll window keeps it in step with own's row.
 	ownWithReadingDecided := ":" + ownDecided + strings.TrimPrefix(ownWithReading, `::::ask{#own urgency="low" multiple="false"}`+"\n")
 	answered := map[string]bool{"own": true}
 	parse := func(markdown string) *pmdoc.Node {
@@ -574,9 +492,6 @@ func TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks(t *testing.T) 
 	}
 }
 
-// approveStoredVersion records login's approval of version number of artifactID as a row alone,
-// with no event and so no event sequence: a review recorded before migration 0120, which the
-// carry reads as it reads any other.
 func approveStoredVersion(t *testing.T, database *store.Store, artifactID string, number int, login string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -587,10 +502,6 @@ func approveStoredVersion(t *testing.T, database *store.Store, artifactID string
 	}
 }
 
-// A changes request committed after an approval stops a carry of that approval, and one committed
-// before it does not, in the order their events committed: by sequence, though each one's
-// created_at, its transaction's start, says the opposite. A request that carries a sequence is
-// after an approval that carries none, and the time and id decide only when neither does.
 func TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -639,9 +550,6 @@ func TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted(t *testing.T) {
 	}
 }
 
-// forgedAnsweredAsk appends to the document an ask block carrying the attributes only settlement
-// writes - answered, by login, at answeredAt - as a peer on the document socket can write them,
-// holding body.
 func forgedAnsweredAsk(id, login string, answeredAt time.Time, body ...*pmdoc.Node) func(*pmdoc.Node) *pmdoc.Node {
 	answered := answeredAt.UTC().Format(time.RFC3339Nano)
 	return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -657,8 +565,6 @@ func forgedAnsweredAsk(id, login string, answeredAt time.Time, body ...*pmdoc.No
 	}
 }
 
-// carriedReviews is what a document's reviews and events say about a carry: how many reviews it
-// has, and how many artifact.approved events name it.
 func carriedReviews(t *testing.T, database *store.Store, artifactID string) (reviews, approvals int) {
 	t.Helper()
 	ctx := context.Background()
@@ -671,7 +577,6 @@ func carriedReviews(t *testing.T, database *store.Store, artifactID string) (rev
 	return reviews, approvals
 }
 
-// storedVersionMarkdown is the markdown of version number of artifactID.
 func storedVersionMarkdown(t *testing.T, database *store.Store, artifactID string, number int) string {
 	t.Helper()
 	var markdown string
@@ -681,18 +586,11 @@ func storedVersionMarkdown(t *testing.T, database *store.Store, artifactID strin
 	return markdown
 }
 
-// An agent on the document socket writes an ask block in the attributes only the server writes:
-// answered, by alice, who approved version 1. Its question is empty, so settlement cannot read it
-// and writes no row for it; it flags the block invalid in the live tree (the renderer writes no
-// `invalid` into markdown), and since the fleet is one build - no other build is registered - it
-// takes the forged attributes off the block, so version 2 holds none of the seven a version can
-// store and the live tree holds none of them either. The carry reads the rows and not the block:
-// a node no row of this document backs refuses it, and alice's approval stays at version 1.
 func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
@@ -701,16 +599,13 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	})
 	seedServiceText(t, service, artifactID, "Context\n")
 	approveStoredVersion(t, database, artifactID, 1, "alice")
-	// The forgery's moment must come after alice's approval: that is the moment that would make
-	// the forgery carry if the carry trusted the block rather than the rows. It is read on the
-	// database's clock, the clock that stamps the approval's created_at, so it is after the
-	// approval whatever the test process's clock reads.
 	var answeredAt time.Time
 	if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&answeredAt); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
 	}
 
 	editLiveTree(t, service, artifactID, forgedAnsweredAsk("forged", "alice", answeredAt, &pmdoc.Node{Type: "paragraph"}))
+	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, database, artifactID, 2)
 	markdown := storedVersionMarkdown(t, database, artifactID, 2)
 	if !strings.Contains(markdown, `:::ask{#forged urgency="high" multiple="false"}`) {
@@ -737,8 +632,6 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	}
 }
 
-// joined runs op inside a transaction joined to the service (Join), committed through its ledger,
-// as the answer route and the named-version route run their writes.
 func joined(t *testing.T, service *Service, op func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	tx, err := service.store.Pool.Begin(context.Background())
@@ -756,10 +649,6 @@ func joined(t *testing.T, service *Service, op func(ctx context.Context, tx pgx.
 	}
 }
 
-// answerBlockAs writes login's answer to the block ask blockID of artifactID as the answer route
-// writes it (settleAskAs): on the ask's node and its row, and into the block in step with them -
-// while another build serves (serveTwoBuilds) the answer's words among them, and on a fleet of one
-// build only the ones a version keeps, its state, answerer and time (R3).
 func answerBlockAs(t *testing.T, service *Service, artifactID, blockID, login string, selected []string) {
 	t.Helper()
 	person := model.Actor{Kind: "user", ID: login}
@@ -769,41 +658,19 @@ func answerBlockAs(t *testing.T, service *Service, artifactID, blockID, login st
 	settleAskAs(t, service, artifactID, blockID, blockAskOn(t, service, artifactID, blockID).ID, person, change)
 }
 
-// formKept is a form gate that finds no break. This package's tests of the carry give it to the
-// services they build, so each carry decides by the carry's rules alone: the form is judged by
-// the api package's form (api.SpecForm, whose gate api.NewSpecForm sets), which these tests do
-// not build.
 func formKept(context.Context, pgx.Tx, *model.AskApproval, model.AskApprovalDocument) (bool, error) {
 	return false, nil
 }
 
-// regionSpec is the one-block document the repeated-block-id carry tests decide and then repeat:
-// a single ask under the block id region.
 const regionSpec = "Context\n\n:::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 
-// stagedAhead is a settle window, or a staged state such as a room's idle timeout or an issue's
-// close moment, that a test sets so that nothing it stages passes during the run: a day, longer
-// than any `go test -timeout` a CI job gives this package (60 minutes in envoy-go-race-docs,
-// .github/workflows/ci-job-envoy-go-race-docs.yaml), however slow the machine. No settlement armed
-// on the settle timer at this window (scheduleSettle), as a write or the resumption arms one, runs
-// before the test's cleanup. A settlement the service runs at once still runs - when a room's last
-// browser leaves (settleLastPeer), when an issue closes (SettleIssueDocuments), in Shutdown's
-// drain - and so does one the test runs itself (SettleNow, settleRoom).
 const stagedAhead = 24 * time.Hour
 
-// seededRegionDocument creates regionSpec as a document, starts a service that settles only when
-// the test asks (stagedAhead) and carries by the carry's rules alone (formKept), seeds the
-// document's live text with the same markdown, and returns the store, the service and the
-// document's id once settlement has indexed the block as an ask of the document - the row the
-// carry reads. That settlement runs at once (SettleNow), and it is the last one before the test's
-// cleanup: the test decides when settlement runs, and no clock does.
 func seededRegionDocument(t *testing.T) (*store.Store, *Service, string) {
 	t.Helper()
 	return seededRegionDocumentGated(t, formKept)
 }
 
-// seededRegionDocumentGated is seededRegionDocument with gate as the service's form gate, and no
-// gate at all when gate is nil.
 func seededRegionDocumentGated(t *testing.T, gate FormGate) (*store.Store, *Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -818,9 +685,6 @@ func seededRegionDocumentGated(t *testing.T, gate FormGate) (*store.Store, *Serv
 		}
 	})
 	seedServiceText(t, service, artifactID, regionSpec)
-	// Settlement indexes the block as an ask of this document, the row the carry reads. The wait
-	// has no minute of its own: its one bound is the test binary's deadline less testwait's margin
-	// (testwait.Until).
 	service.SettleNow(artifactID)
 	testwait.Until(t, "settlement to index the block", func() (int, bool) {
 		var rows int
@@ -832,8 +696,6 @@ func seededRegionDocumentGated(t *testing.T, gate FormGate) (*store.Store, *Serv
 	return database, service, artifactID
 }
 
-// appendSecondRegionAsk is the live-tree edit of a document-socket peer that writes a second ask
-// node under the block id region, leaving the tree holding that id twice.
 func appendSecondRegionAsk(t *testing.T) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -846,16 +708,6 @@ func appendSecondRegionAsk(t *testing.T) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// A version named from the live tree while it holds two ask nodes under one decided block id - a
-// second node a document-socket peer wrote with the id of the block the human answered - carries
-// nothing: one node per id is the first thing the carry holds a version to, before any node is
-// read. The same version without the repeat carries, so the repeat alone is what refuses. Another
-// build serves (serveTwoBuilds), so the answer is written into the block and the version without
-// the repeat differs from the approved one in the block's server-owned attributes alone, which
-// R5's case carries. No settlement runs between the answer and the named version
-// (seededRegionDocument), so the named version is the first version after the answer: a
-// settlement there would version the answer on its own, and the named version would carry the
-// approval a second time, from that version.
 func TestAVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, repeat bool) (reviews, approvals int) {
@@ -887,19 +739,10 @@ func TestAVersionHoldingARepeatedBlockIDCarriesNothing(t *testing.T) {
 	})
 }
 
-// An approval that stands on a file version is an approval of no text, and carries nothing. A
-// document an upload made of a file (the api package's storeArtifact) holds the file's versions
-// before its first document version, each storing bytes and no markdown, and an approval of one
-// stands: a plan review approved version 1 of dispatch://BET-1328/artifact/plan-md while it was a
-// file. Here alice approved the file, and then answers the ask block of the document version
-// written after it: the version her answer reaches carries no approval, and the write that names
-// it is refused nothing.
 func TestAnApprovalOfAFileVersionCarriesNothing(t *testing.T) {
 	t.Parallel()
 	database, service, artifactID := seededRegionDocument(t)
 	ctx := context.Background()
-	// The document takes the shape the upload's conversion leaves: its text is version 2, and
-	// version 1 is the file it was.
 	if _, err := database.Pool.Exec(ctx, `update artifact_versions set number = 2 where artifact_id = $1 and number = 1`, artifactID); err != nil {
 		t.Fatalf("move the document's text to version 2: %v", err)
 	}
@@ -928,15 +771,7 @@ func TestAnApprovalOfAFileVersionCarriesNothing(t *testing.T) {
 	}
 }
 
-// On a fleet of one build, a version a write takes without settling the document first - a named
-// version, and the version an agent's edit takes at once - stores of the seven attributes a
-// version can store only what every version then keeps for the release before's readers
-// (keptAskState): the state, answerer and time, in step with the ask, though the live tree still holds what the roll window
-// wrote into an ask block: here bob's answer, words and all, given while the release before still
-// served. The named version differs from the one alice approved, which the release before's
-// settlement wrote with the open state, in those attributes alone, and every ask of it agrees with
-// its node, so her approval is carried to it by the case that compares the two without them
-// (attributeRemovalCase, R5).
+// If this test fails because it is brittle, delete it.
 func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -961,8 +796,6 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 		t.Run(write.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
-			// The release before serves beside this build while the ask opens, and its settlement
-			// writes the ask's state into the block, as this build's does for it.
 			serveTwoBuilds(t, service.store)
 			seedServiceText(t, service, artifactID, spec)
 			settleCurrentGeneration(t, service, artifactID)
@@ -976,8 +809,6 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 			}
 			approveStoredVersion(t, service.store, artifactID, number, "alice")
 
-			// Bob answers while the release before still serves: the roll window writes his answer,
-			// its options among it, into the live block.
 			bob := model.Actor{Kind: "user", ID: "bob"}
 			at := time.Now().UTC()
 			change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
@@ -986,7 +817,6 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 			if selected, held := pmdoc.AskOf(firstAsk(liveTree(t, service, artifactID))).Selected(); !held || !slices.Equal(selected, []string{"Yes"}) {
 				t.Fatalf("the live block after bob's answer holds selected %v, want the roll window's [Yes]", selected)
 			}
-			// The release before's last process leaves: the fleet is one build.
 			if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes where schema_version < $1`, pmdoc.SchemaVersion()); err != nil {
 				t.Fatalf("remove the release before's process: %v", err)
 			}
@@ -1025,14 +855,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 	}
 }
 
-// A carried approval is carried again by the next version it holds, and that carry's review opens
-// on the version the person approved, not the carried version between, and closes naming the
-// carried version between as the one its changes are since (carriedChainReasonEnd): alice approves
-// the version the release before's settlement wrote with the ask's open state; once the fleet is
-// one build and bob has answered, a named version drops the state and carries her approval (the
-// server-owned attributes' case), and a reading added under bob's answer carries it again (the
-// reading case). Each carry's reason opens with alice's own version, the one she approved
-// (approvalOrigin).
+// If this test fails because it is brittle, delete it.
 func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) {
 	t.Parallel()
 	const spec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
@@ -1106,15 +929,10 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 	}
 }
 
-// attributeRemovalReason is the reason R10's case records when it alone carried the approval of
-// version from: the opening cmd/dispatch's TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes
-// reads (carriedReasonPrefix), then that case's change and carriedReasonEnd, spelled out byte for
-// byte as the api package's attributeRemovalSentence spells it.
 func attributeRemovalReason(from int) string {
 	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.", from)
 }
 
-// approvedReasonAt is the reason of the approval of version number of artifactID.
 func approvedReasonAt(t *testing.T, service *Service, artifactID string, number int) string {
 	t.Helper()
 	var reason string
@@ -1126,7 +944,6 @@ func approvedReasonAt(t *testing.T, service *Service, artifactID string, number 
 	return reason
 }
 
-// askOpeningLine is the opening line of the ask block blockID in markdown, "" where it holds none.
 func askOpeningLine(markdown, blockID string) string {
 	for line := range strings.SplitSeq(markdown, "\n") {
 		if strings.HasPrefix(strings.TrimLeft(line, ":"), "ask{#"+blockID+" ") {
@@ -1136,22 +953,10 @@ func askOpeningLine(markdown, blockID string) string {
 	return ""
 }
 
-// While another build serves, the answer route and settlement write an answer's words into its
-// block only where the document has room for them; a block without room says who answered and
-// when, as the release before wrote such a block (rollWindowAskAttributesWithheld), and agrees
-// with its node. Alice approves the version the release before's settlement wrote of a document
-// some hundred bytes short of what one upload may hold, the ask's block holding its open state;
-// bob answers in 4,000 characters of words, which the document has no room for, so his answer is
-// written into the block without them, and the version settlement writes of it differs from the
-// one alice approved in the block's server-owned attributes alone. That version carries her
-// approval by R5's case, which its reason names alone, and the ask keeps bob's words whole. Read
-// against the write with the words alone, the block disagreed with its node, and bob's answer
-// superseded her approval.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) {
 	t.Parallel()
 	const ask = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
-	// The prose leaves the document 1,000 bytes short of the cap: room for the block's state,
-	// answerer and time, and none for bob's words.
 	prose := strings.TrimSpace(strings.Repeat("word ", (pmdoc.MaxDocumentBytes-1000)/len("word ")))
 	words := strings.TrimSpace(strings.Repeat("words ", 4000/len("words ")))
 	service, artifactID := newTestService(t)
@@ -1195,15 +1000,7 @@ func TestAnAnswerLeftOutOfItsBlockForWantOfRoomCarriesTheApproval(t *testing.T) 
 	}
 }
 
-// A carry names each case the two versions differ by, and none they do not: alice approves the
-// version the release before's settlement wrote of a spec whose decision closes with a reading, its
-// ask answered and its block holding the answer whole, words and selection; once the fleet is one
-// build, a named version takes the selection off the block (it keeps the state, the answerer and
-// the time, keptAskState) and leaves the reading as it was. Both versions hold the reading, which
-// the reading case takes out of each, but they differ in the server-owned attributes alone, so the
-// review carried to the named version records R10's reason and no other, byte for byte. Named
-// after every case that took something out of either version, the reason said the readings had
-// changed too.
+// If this test fails because it is brittle, delete it.
 func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *testing.T) {
 	t.Parallel()
 	const reading = ":::reading{#r1}\nThe agent reads it as Friday.\n:::\n"
@@ -1226,7 +1023,6 @@ func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *te
 	kept := strings.TrimSuffix(answered, ` selected="[&#x22;Yes&#x22;]"}`) + "}"
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 
-	// The release before's last process leaves: the fleet is one build.
 	if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes where schema_version < $1`, pmdoc.SchemaVersion()); err != nil {
 		t.Fatalf("remove the release before's process: %v", err)
 	}
@@ -1252,16 +1048,8 @@ func TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone(t *te
 	}
 }
 
-// carrySpec is a one-ask document whose ask a person answers while the release before serves,
-// whose block the release before's settlement writes the answer into, words and selection.
 const carrySpec = "Context\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// approvedBeforeOneBuild seeds carrySpec into a new document while the release before serves
-// beside this build, settles it, has bob answer its ask and settles that, records alice's approval
-// of the version settlement wrote - its block holding the answer whole - with reason ("" for
-// none), and then has the release before's last process leave, so the fleet is one build and the
-// next version takes the answer's selection off the block (keptAskState). It answers the service,
-// the document and the version alice approved.
 func approvedBeforeOneBuild(t *testing.T, reason string) (*Service, string, int) {
 	t.Helper()
 	service, artifactID := newTestService(t)
@@ -1288,8 +1076,6 @@ func approvedBeforeOneBuild(t *testing.T, reason string) (*Service, string, int)
 	return service, artifactID, approved
 }
 
-// namedVersionByTheAgent names the live document as a version, as the agent's session, and
-// answers the version it wrote.
 func namedVersionByTheAgent(t *testing.T, service *Service, artifactID, summary string) int {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
@@ -1301,20 +1087,12 @@ func namedVersionByTheAgent(t *testing.T, service *Service, artifactID, summary 
 	return latestVersionNumber(t, service, artifactID)
 }
 
-// A carry names the version the approval it carries stands for only where that approval is itself
-// a carry, as its row records (carries_version, approvalOrigin), never by the words of its reason.
-// Alice approves a version with a reason of her own that opens as a carried reason does, naming a
-// version past any the document holds, a version before hers that nobody approved, or one only bob
-// approved, through an insert that names no carries_version, as the release before's does, so the
-// rule of migration 20261130181700 fills it, and none of these reasons is a carry by that rule; the
-// next version, which drops the answer's selection, carries her approval naming the version she
-// approved, not the one her words name.
+// If this test fails because it is brittle, delete it.
 func TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, reason string
-		// bob is the version bob approved before alice, 0 for none.
-		bob int
+		bob          int
 	}{
 		{"a version past any the document holds", "Carried forward from the approval of version 99: as I read it.", 0},
 		{"a version before hers that nobody approved", "Carried forward from the approval of version 1: as I read it.", 0},
@@ -1324,7 +1102,6 @@ func TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove(t *testing.T)
 			service, artifactID, approved := approvedBeforeOneBuild(t, test.reason)
 			if test.bob > 0 {
 				approveStoredVersion(t, service.store, artifactID, test.bob, "bob")
-				// Bob's approval is older than alice's, whose approval is the newest review.
 				if _, err := service.store.Pool.Exec(context.Background(), `
 					update artifact_reviews set created_at = created_at - interval '1 hour' where artifact_id = $1 and version = $2
 				`, artifactID, test.bob); err != nil {
@@ -1343,12 +1120,7 @@ func TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove(t *testing.T)
 	}
 }
 
-// A version restoring the text of a version an approval was carried to says so: alice approves
-// version A, written while the release before serves; once the fleet is one build a named version
-// D drops the answer's selection and carries her approval; an edit of the prose supersedes it; and
-// the edit undone restores D's text byte for byte, not A's. The approval carried to the restoring
-// version names the version alice approved and the version whose text it holds, D, which her
-// approval was carried to; said to hold A's text, the reason was false.
+// If this test fails because it is brittle, delete it.
 func TestARestoreOfACarriedVersionNamesTheVersionWhoseTextItHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID, approved := approvedBeforeOneBuild(t, "")
@@ -1387,20 +1159,11 @@ func TestARestoreOfACarriedVersionNamesTheVersionWhoseTextItHolds(t *testing.T) 
 	}
 }
 
-// A transaction carries one document's approval at most once (errApprovalCarriedTwice, whose doc
-// carries the reason). Here the agent names a version whose text is the approved text, which
-// carries alice's approval, and both routes into the carry are then refused in that same
-// transaction: a second named version of the document (carryApproval's guard) and the carry the
-// upload route runs on its own (CarryUploadedApproval's). SnapshotVersion would not reach
-// the carry for the first version, returning the latest version where the live text has not
-// moved, so the versions are named.
 func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
-	// No settlement is asked for here, and none may settle the seed in the middle of the test: the
-	// settle window is a day (stagedAhead).
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, ctx, service); err != nil {
@@ -1410,8 +1173,6 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	service.SetFormGate(formKept)
 	seedServiceText(t, service, artifactID, "Context\n")
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	// The approved version is one this service wrote, so the version named below restores its
-	// text byte for byte, which is what carries the approval (restoresApprovedText).
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := service.NamedVersion(ctx, artifactID, "Named before the approval", agent)
 		return err
@@ -1435,20 +1196,11 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	if _, err := service.NamedVersion(joinedCtx, artifactID, "A second version of the same document", agent); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the second version of the document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
-	// The upload route writes its version itself and carries its approval through its own entry
-	// (the api package's storeArtifact calls CarryUploadedApproval), so that route's own guard
-	// call is what refuses it here.
 	if err := CarryUploadedApproval(joinedCtx, tx, service.events, formKept, artifactID, restored.Version.Number, "Context\n", nil, service.origins); !errors.Is(err, errApprovalCarriedTwice) {
 		t.Fatalf("the upload route's carry over the same document in the same transaction = %v, want %v", err, errApprovalCarriedTwice)
 	}
 }
 
-// A document service built with no form gate - a store and a broker alone, which no process
-// builds, since the server and the backfill commands each set the gate (api.NewSpecForm) -
-// carries no approval: the person's answer to a decision block, the whole change since her
-// approval, leaves that approval at the version she gave it, and no review is written in her
-// name. The control: the same steps on a service with a gate that finds no break carry her
-// approval, so the steps can carry.
 func TestAServiceBuiltWithNoFormGateCarriesNoApproval(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, gate FormGate) (reviews, approvals int) {

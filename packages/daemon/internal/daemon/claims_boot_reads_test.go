@@ -16,16 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// projectHistory is pgplan's history of other issues and trees (pgplan.HistoryFixture), and with
-// poisoned its poison (pgplan.PoisonClaims), spelled for cfg's project rather than LEGION: tokens
-// legion-<project>-<project>-<n>-<role>, issue and tree keys <PROJECT>-<n> from 1000 up. A test
-// config names a project of its own (testConfig), so the history is the daemon's own project's.
 func projectHistory(t *testing.T, cfg config.Config, poisoned bool) string {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
@@ -40,11 +36,10 @@ func projectHistory(t *testing.T, cfg config.Config, poisoned bool) string {
 		"'legion'", "'"+project+"'", "'LEGION-'", "'"+cfg.Project+"-'").Replace(sql)
 }
 
-// seedProjectHistory writes projectHistory to cfg's database.
 func seedProjectHistory(t *testing.T, cfg config.Config, poisoned bool) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -54,7 +49,6 @@ func seedProjectHistory(t *testing.T, cfg config.Config, poisoned bool) {
 	}
 }
 
-// countReads is how many of reads were sent by key's method.
 func countReads(reads []claimsRead, key string) int {
 	n := 0
 	for _, read := range reads {
@@ -65,10 +59,6 @@ func countReads(reads []claimsRead, key string) int {
 	return n
 }
 
-// The stranded report names the claims main names, read in one statement of every claim of the
-// project (store.EveryClaimOfProjectTx), over the claims TestABootNamesTheClaimsNothingWillWake
-// records beside the project's history of 10,000 retired claims of other issues and trees. The
-// trace checks the known project-wide and page-reading methods; SQL plans have separate tests.
 func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -105,8 +95,9 @@ func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	trace := &claimsTrace{}
 	st := tracedStore(t, cfg.PostgresDSN, trace)
 	var logs syncBuffer
+	reportAt := time.Now().UTC()
 	reportStranded(ctx, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, project,
-		cfg.Gates.Steps(), time.Now, slog.New(slog.NewJSONHandler(&logs, nil)))
+		cfg.Gates.Steps(), func() time.Time { return reportAt }, slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	lines := loggedLines(t, logs.String(), strandedLine)
 	if len(lines) != 1 {
@@ -131,21 +122,25 @@ func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 		}
 	}
 	reads := claimsReads(t, trace.since(0))
-	if every := countReads(reads, "internal/store Store.EveryClaimOfProjectTx 1"); every != 1 {
-		t.Errorf("the report read every claim of the project in %d statements, want one", every)
+	if shown := countReads(reads, "internal/store Store.ShownClaimsTx 1"); shown != 1 {
+		t.Errorf("the report read shown claims in %d statements, want one", shown)
 	}
-	if project := projectReads(reads); len(project) != 1 {
-		t.Errorf("the report's reads of every claim of the project, a page of them or the whole database = %v, want the one", project)
+	for _, read := range reads {
+		if read.is("internal/store Store.ShownClaimsTx 1") {
+			if len(read.Args) < 3 {
+				t.Fatalf("shown claims read has arguments %v, want snapshot time", read.Args)
+			}
+			at, ok := read.Args[2].(time.Time)
+			if !ok || !at.Equal(reportAt) {
+				t.Errorf("stranded report's shown-claims time = %v, want %s", read.Args[2], reportAt)
+			}
+		}
+	}
+	if project := projectReads(reads); len(project) != 0 {
+		t.Errorf("the report made whole-project claims reads: %v", project)
 	}
 }
 
-// The minute sweep's reconciliation reads the live claims alone (store.LiveClaims) and the
-// supervisor's machines: over a booted daemon whose project's history of 10,000 retired claims of
-// other issues and trees, poisoned, is written after the boot, the sweep keeps the resources of a
-// suspended and a failed claim and drops a retired one's, as TestRunKnowsEverySuspendedClaimToTheOrphanSweep
-// holds, so no read of the sweep returned a poisoned row; and a live claim with a recorded locator,
-// written straight to the store with no machine in the supervisor (the window Create leaves
-// between its store write and supervisor.add), reaches ReconcileOrphans with that locator.
 func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -185,8 +180,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	}
 	seedProjectHistory(t, cfg, true)
 
-	// A live claim the store holds and no machine does: its row is written straight to the store.
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,19 +215,6 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	})
 }
 
-// A retired claim is retried after a restart through the machine the boot's one read of every
-// claim of the project restored: over the project's history of 10,000 retired claims of other
-// issues and trees, more than ten pages' worth, the restarted daemon's store, traced until the
-// boot's stranded report has finished (overrides.strandedReported), sends the statement of every
-// claim of the project (store.EveryClaimOfProjectTx's) once outside the report's transaction, the
-// supervisor's restore (store.EveryClaimOfProject, which sends it in a read-only transaction of
-// its own), and once inside it, the report's own (as
-// TestTheStrandedReportReadsTheProjectsClaimsInOneStatement holds), and no page of them
-// (store.ClaimsPage). The two are one statement, so the trace tells them apart by the transaction
-// each was sent in (tracedStatement.Begin): the report's is repeatable read and read only, the
-// restore's read only (store.ReadOnly). The report runs beside the API, so the trace is read once
-// it has finished, not once /healthz answers. The operator's retry of the retired claim answers
-// 200 and resumes the session the claim recorded, not a fresh one.
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -259,31 +240,24 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	trace := &claimsTrace{}
 	o := fakeRuntime(rt, &built{})
 	o.storeTracer = trace
-	reported := strandedReportDone(&o)
+	type bootResult struct {
+		supervisor *supervisor
+		reads      []tracedStatement
+	}
+	booted := make(chan bootResult, 1)
+	o.bootSupervisor = func(s *supervisor) {
+		booted <- bootResult{s, trace.since(0)}
+	}
 	restarted := startDaemon(t, cfg, o)
-	testwait.Receive(t, "the restarted daemon's stranded report", reported)
-	reads := claimsReads(t, trace.since(0))
-	// The stranded report's transaction is repeatable read and read only (reportStranded), and
-	// pgx begins it with this statement (pgx.TxOptions).
-	const reportBegin = "begin isolation level repeatable read read only"
-	restore, report := 0, 0
-	for _, read := range reads {
-		switch {
-		case !read.is("internal/store Store.EveryClaimOfProjectTx 1"):
-		case read.Begin == reportBegin:
-			report++
-		default:
-			restore++
-		}
+	boot := <-booted
+	if _, ok := boot.supervisor.Machine(retired); ok {
+		t.Fatalf("boot restored retired claim %s", retired)
 	}
-	if restore != 1 {
-		t.Errorf("the boot read every claim of the project in %d statements outside the stranded report's transaction, want one, the supervisor's restore", restore)
+	if live := countReads(claimsReads(t, boot.reads), "internal/store Store.LiveClaimsTx 1"); live != 1 {
+		t.Errorf("boot read live claims in %d statements, want one", live)
 	}
-	if report != 1 {
-		t.Errorf("the stranded report read every claim of the project in %d statements, want one", report)
-	}
-	if pages := countReads(reads, "internal/store Store.ClaimsPage 1"); pages != 0 {
-		t.Errorf("the boot read %d pages of the project's claims, want none", pages)
+	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
+		t.Fatalf("the repeated stop of the retired reviewer after restart = %d; body %s", status, body)
 	}
 	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/retry", nil, true); status/100 != 2 {
 		t.Fatalf("the retry of the retired reviewer after the restart = %d; body %s", status, body)
@@ -294,11 +268,6 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	}
 }
 
-// The controller watch reads the daemon's own controller's claim by its token alone
-// (launchedController, store.ReadClaim): over the project's history of 10,000 retired claims of
-// other issues and trees, poisoned, and the controller's claim stored suspended with no process,
-// it answers that claim with no error, through one claims read sent by store.ReadClaim
-// whose argument is the controller's token.
 func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -307,7 +276,7 @@ func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

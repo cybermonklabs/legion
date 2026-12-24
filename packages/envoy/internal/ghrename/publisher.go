@@ -3,6 +3,7 @@ package ghrename
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -12,10 +13,12 @@ import (
 // not imported from internal/bus, so that this package stays free of the bus and of everything the
 // bus pulls in: a rename is a fact about subjects, and the one thing it needs of a bus is that it
 // takes an envelope. Publish serves cistore.Publisher (the CI summary loop), and PublishEachWithin
-// serves webhook.Publisher (the webhook handlers), so one *Publisher satisfies both.
+// and MaxPayload serve webhook.Publisher (the webhook handlers), so one *Publisher satisfies both.
 type Bus interface {
 	Publish(contracts.Envelope) error
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
+	MaxPayload(ctx context.Context) (int64, bool)
+	PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, ttl time.Duration, published func(string, bool, bool)) (uint64, error)
 }
 
 // Publisher publishes each GitHub envelope a second time under the former name of the repository
@@ -90,15 +93,27 @@ func (p *Publisher) PublishEachWithin(ctx context.Context, item contracts.Envelo
 	return p.bus.PublishEachWithin(ctx, item, published)
 }
 
-// formerTopic is topic under the former name of the repository it names, and whether there is such
-// a copy to publish at all. A deployment that configures no rename, and a topic no pair names,
-// answer false having allocated nothing, so the publisher is the bus's own behaviour for them: one
-// call, the same error. One walk of the topic and one map read decide it, which is what every
-// GitHub publish pays. The caller publishes the copy by giving the envelope it already holds by
-// value this topic, so no envelope is copied for a repository nothing renames.
-//
-// A rewrite the former name makes too long for the bus is the one false worth a line in the log,
-// and the same lookup has already found the pair to name in it, so it is logged here.
+// MaxPayload is the bus's: a copy under a former name differs from its envelope in its topic
+// alone, a few bytes that contracts.GithubBodyHeadroom covers, so the one limit weighs both. It is
+// webhook.Publisher's.
+func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {
+	return p.bus.MaxPayload(ctx)
+}
+
+// PublishStoredEachWithin applies the same lifetime to both names. The receipt refers to the
+// current name's sequence and must not be published under the former name.
+func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, ttl time.Duration, published func(string, bool, bool)) (uint64, error) {
+	sequence, err := p.bus.PublishStoredEachWithin(ctx, item, ttl, published)
+	if err != nil || contracts.IsGitHubCIReceiptSubject(item.Topic) {
+		return sequence, err
+	}
+	if former, ok := p.formerTopic(item.Topic); ok {
+		item.Topic = former
+		_, err = p.bus.PublishStoredEachWithin(ctx, item, ttl, published)
+	}
+	return sequence, err
+}
+
 func (p *Publisher) formerTopic(topic string) (string, bool) {
 	former, pair, named := p.renames.rewrite(topic)
 	if !named {
@@ -111,11 +126,6 @@ func (p *Publisher) formerTopic(topic string) (string, bool) {
 	return former, true
 }
 
-// warnDeclined logs the one line a skipped copy is worth: the rewrite of subject under pair's
-// former name is past contracts.SubjectMaxBytes, so the envelope went out under its own topic alone
-// and a subscriber of the former name did not hear it. Every other copy a publisher does not make
-// is "no pair names this repository", which is every publish of every other repository and is
-// silent.
 func (p *Publisher) warnDeclined(subject, former string, pair Rename) {
 	p.logger.Warn("github rename copy skipped: the subject under the former name is past the subject limit",
 		slog.String("former", pair.Former),

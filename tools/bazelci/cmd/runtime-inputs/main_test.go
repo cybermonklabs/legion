@@ -46,8 +46,6 @@ func TestServicesCommandMatchesPythonStdout(t *testing.T) {
 	}
 }
 
-// browser prints what services prints for the maps runtimeinputs.BrowserService returns, from the
-// shard job's environment and the lane it is given.
 func TestBrowserCommandPrintsTheServicesIdentitiesOfItsMaps(t *testing.T) {
 	images := map[string]any{"dispatch-browser": "example/browser@sha256:aaaa"}
 	settings := map[string]any{"dispatch-browser": map[string]any{
@@ -76,16 +74,15 @@ func TestBrowserCommandPrintsTheServicesIdentitiesOfItsMaps(t *testing.T) {
 	if code := run([]string{"services", "--images-json", string(imagesJSON), "--settings-json", string(settingsJSON)}, &want, &stderr); code != 0 {
 		t.Fatalf("services: exit %d, stderr %q", code, &stderr)
 	}
-	for _, lane := range []string{"full", "pull-request"} {
-		var stdout, stderr bytes.Buffer
-		code := run([]string{"browser", lane}, &stdout, &stderr)
-		if code != 0 || stdout.String() != want.String() || stderr.Len() != 0 {
-			t.Errorf("lane %s: exit %d, stdout %q, stderr %q; want services' stdout %q", lane, code, &stdout, &stderr, &want)
-		}
-		if read.Lane != lane || read.Image != "example/browser@sha256:aaaa" || read.ContainerOptions != "--user 1001" ||
-			read.Root != "." || read.PostgreSQLBin != runtimeinputs.PostgreSQLServerBinaries {
-			t.Errorf("lane %s: BrowserService read %+v", lane, read)
-		}
+	var stdout bytes.Buffer
+	stderr.Reset()
+	code := run([]string{"browser"}, &stdout, &stderr)
+	if code != 0 || stdout.String() != want.String() || stderr.Len() != 0 {
+		t.Errorf("exit %d, stdout %q, stderr %q; want services' stdout %q", code, &stdout, &stderr, &want)
+	}
+	if read.Image != "example/browser@sha256:aaaa" || read.ContainerOptions != "--user 1001" ||
+		read.Root != "." || read.PostgreSQLBin != runtimeinputs.PostgreSQLServerBinaries {
+		t.Errorf("BrowserService read %+v", read)
 	}
 }
 
@@ -111,8 +108,6 @@ func TestRunnerCommandAssignments(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, templates+"/description", "Unnamed repository\n", 0o644)
-	// No tool is on PATH but ldd: the runner reads this machine's PostgreSQL, where it has one,
-	// with its libraries.
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -129,15 +124,13 @@ func TestRunnerCommandAssignments(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := runnerIdentity(t, host)
-	// The golden is of a runner with no program and no PostgreSQL, which this machine may have.
 	bare := host
 	bare.Path = root
 	bare.PostgreSQLPrefix = ""
-	if got := runnerIdentity(t, bare); host.Machine == "x86_64" && got != "v1:sha256:c5c5ec6376550ae5198a6b85b018b23b5176398f13100f321458ea0285fe3f42" {
+	if got := runnerIdentity(t, bare); host.Machine == "x86_64" && got != "v1:sha256:7bc9893fa72848d901033c87e54d724f1eb6c52519fdb1ad702f1535460775ae" {
 		t.Errorf("bare runner identity %s differs from Python's", got)
 	}
 	var stdout, stderr bytes.Buffer
-	// runner, like the Python CLI, does not parse JSON options it does not use.
 	code := run([]string{"runner", "--services-json", "invalid", "--images-json", "invalid", "--settings-json", "invalid"}, &stdout, &stderr)
 	want := "LEGION_RUNNER_TOOLS=" + identity + "\n" + emptyServicesOutput
 	if code != 0 || stdout.String() != want || stderr.Len() != 0 {
@@ -161,8 +154,8 @@ func runnerIdentity(t *testing.T, host runtimeinputs.Host) string {
 func TestCommandUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
 		nil, {"other"}, {"runner", "services"}, {"services", "extra"}, {"services", "--unknown"}, {"services", "--services-json"},
-		{"browser"}, {"browser", "nightly"}, {"browser", "references"}, {"browser", "full", "references"}, {"references"}, {"runner", "full"},
-		{"browser", "full", "--images-json", "{}"}, {"--services-json={}", "browser", "full"}, {"browser", "pull-request", "--settings-json", "{}"},
+		{"browser", "full"}, {"browser", "nightly"}, {"references"}, {"runner", "full"},
+		{"browser", "--images-json", "{}"}, {"--services-json={}", "browser"}, {"browser", "--settings-json", "{}"},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(args, &stdout, &stderr)
@@ -172,11 +165,11 @@ func TestCommandUsageErrors(t *testing.T) {
 	}
 }
 
-func TestBrowserCommandRejectsObsoleteLane(t *testing.T) {
+func TestBrowserCommandTakesNoArgument(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"browser", "references"}, &stdout, &stderr)
-	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "browser <lane> (full or pull-request)") {
-		t.Errorf("exit %d, stdout %q, stderr %q; want usage error naming supported lanes", code, &stdout, &stderr)
+	code := run([]string{"browser", "full"}, &stdout, &stderr)
+	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), `want one kind, runner, services or browser; got ["browser" "full"]`) {
+		t.Errorf("exit %d, stdout %q, stderr %q; want a usage error naming the kinds", code, &stdout, &stderr)
 	}
 }
 
@@ -281,26 +274,23 @@ func TestBrowserCommandReadsItsEnvironment(t *testing.T) {
 	t.Setenv("BROWSER_IMAGE", "example/browser@sha256:"+strings.Repeat("a", 64))
 	t.Setenv("BROWSER_CONTAINER_OPTIONS", "--init")
 	for _, c := range []struct {
-		lane, want string
-		unset      []string
+		want  string
+		unset []string
 	}{
-		{"pull-request", "BROWSER_IMAGE is not set", []string{"BROWSER_IMAGE"}},
-		{"pull-request", "BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
-		// Every variable is set; the empty working directory holds none of the prepared contracts.
-		{"full", "browser runtime input is missing or empty: packages/contracts/dist", nil},
+		{"BROWSER_IMAGE is not set", []string{"BROWSER_IMAGE"}},
+		{"BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
+		{"browser runtime input is missing or empty: packages/contracts/dist", nil},
 	} {
 		t.Run(c.want, func(t *testing.T) {
 			for _, name := range c.unset {
 				t.Setenv(name, "")
 				os.Unsetenv(name)
 			}
-			assertCommandFailure(t, []string{"browser", c.lane}, c.want)
+			assertCommandFailure(t, []string{"browser"}, c.want)
 		})
 	}
 }
 
-// The file `bazel --bazelrc=PATH test --config=ci` reads: exactly the two service identities, each
-// as a test:ci line, since a plain test line loses to the --config=ci expansion of .bazelrc.
 func TestServicesBazelrcLines(t *testing.T) {
 	dockerFixture(t)
 	path := filepath.Join(t.TempDir(), "runtime.bazelrc")
@@ -367,7 +357,6 @@ func TestBazelrcFailuresLeaveTheFileAsItWas(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || string(got) != old {
 		t.Errorf("%s holds %q, %v after a failed run; want %q", path, got, err, old)
 	}
-	// A directory at the path, and a path whose directory is missing.
 	taken := filepath.Join(directory, "taken")
 	if err := os.Mkdir(taken, 0o755); err != nil {
 		t.Fatal(err)
@@ -378,7 +367,6 @@ func TestBazelrcFailuresLeaveTheFileAsItWas(t *testing.T) {
 	assertOnlyEntries(t, taken)
 }
 
-// assertOnlyEntries fails unless directory holds exactly names: no stray file of a rename.
 func assertOnlyEntries(t *testing.T, directory string, names ...string) {
 	t.Helper()
 	entries, err := os.ReadDir(directory)

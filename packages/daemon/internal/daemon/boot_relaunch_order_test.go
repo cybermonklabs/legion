@@ -14,13 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// releaseRefusingStore refuses, once for each of its claims, the write that releases that claim's
-// uncertain launch (the claim written queued), as a store whose server refuses the row at the
-// boot's release (a CHECK it breaks, which fault.ClaimWrite refuses) and
-// takes it at the sweep that retries it.
 type releaseRefusingStore struct {
 	*outboxClaimStore
 	mu     sync.Mutex
@@ -39,18 +36,8 @@ func (s *releaseRefusingStore) PutClaim(ctx context.Context, c supervise.Claim) 
 	return s.outboxClaimStore.PutClaim(ctx, c)
 }
 
-// bootRigProbe is the rig's probe interval, which is also the window after a refused claim write
-// whose row was read again in which no claim write of that claim reaches the store (supervise's
-// withheld). It is shorter than a turn of the pacing, so a row that retries a refused release past
-// it at once moves the clock by less than a turn, and shorter than each retry a row makes after a
-// turn or more, as the orphan sweep's minute is longer than the shipped probe interval's 30
-// seconds.
 const bootRigProbe = testWakeInterval / 2
 
-// bootRig is a boot's supervisor over n claims a previous daemon left launching with no process,
-// each holding a task, handed back newest-owed first, whose launches one pacer paces over one
-// limiter at the shipped pace, with no jitter, on a clock the test moves. Each of restored is
-// restored beside them, after them in claims.
 type bootRig struct {
 	t      *testing.T
 	sup    *supervisor
@@ -67,8 +54,6 @@ func newBootRig(t *testing.T, n int, store supervise.Store, restored ...supervis
 	return newBootRigEdited(t, n, store, nil, restored...)
 }
 
-// newBootRigEdited is newBootRig with edit, when not nil, changing its n unfinished launches before
-// the boot restores them.
 func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]supervise.Claim), restored ...supervise.Claim) *bootRig {
 	t.Helper()
 	project, _ := claim.ProjectToken("legion")
@@ -88,8 +73,6 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 		edit(r.claims)
 	}
 	r.claims = append(r.claims, restored...)
-	// The store holds each claim and its delivery as the boot reads them back, so a machine that
-	// reads its row again after a refused write (supervise's settleRefusal) finds the task it holds.
 	for _, c := range r.claims {
 		if err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
 			t.Fatal(err)
@@ -100,7 +83,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 			}
 		}
 	}
-	r.sup = newSupervisor(context.Background(), nil, "legion", t.TempDir(), quietLogger())
+	r.sup = newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	r.sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -122,8 +105,6 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 	return r
 }
 
-// wantSpawned is the runtime having been asked to launch each of claims[i] for i in want once, and
-// no other claim at all.
 func (r *bootRig) wantSpawned(want ...int) {
 	r.t.Helper()
 	if got := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); got != len(want) {
@@ -136,7 +117,6 @@ func (r *bootRig) wantSpawned(want ...int) {
 	}
 }
 
-// wantWaitingAt is claims[i]'s wake waiting for the turn k intervals after the rig's start.
 func (r *bootRig) wantWaitingAt(i, k int) {
 	r.t.Helper()
 	m, _ := r.sup.Machine(r.claims[i].Token)
@@ -148,10 +128,6 @@ func (r *bootRig) wantWaitingAt(i, k int) {
 	}
 }
 
-// wantNextTurn is the next place anyone joins in the second queue now waiting for the turn k
-// intervals after the rig's start: each relaunch holds one place, and none took a second at its
-// gate. A waiting place draws no token, so this reads the estimate of a probe place, which it
-// gives up again, where it once read the limiter's next reservation.
 func (r *bootRig) wantNextTurn(k int) {
 	r.t.Helper()
 	probe := r.pacer.Join(wakepace.Second)
@@ -161,12 +137,6 @@ func (r *bootRig) wantNextTurn(k int) {
 	}
 }
 
-// A restart puts every launch the previous daemon left waiting in the wake pacing back in it, and
-// the queue it rebuilds keeps the order the previous daemon was draining: the claim whose work
-// has waited longest is let out first, and each after it in the order its work was owed, whatever
-// order the store hands the claims back in. Reserved in whatever order the boot's relaunches
-// happened to reach the gate, a claim that had waited most of an hour went back to a random place
-// in a queue of hundreds at each restart, twice on 2026-11-23 (dispatch://INFRA-5482).
 func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.T) {
 	t.Parallel()
 	const n = 6
@@ -176,8 +146,6 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 		t.Fatalf("the relaunch refused %v", refused)
 	}
 
-	// The claim owed longest, the last the store handed back, takes the one wake the pacing lets
-	// out at once, and each other waits one turn after the claim owed before it.
 	r.wantSpawned(n - 1)
 	for i := n - 2; i >= 0; i-- {
 		r.wantWaitingAt(i, n-1-i)
@@ -185,22 +153,9 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 	r.wantNextTurn(n)
 }
 
-// A restart relaunches the charged deaths the previous daemon recorded ahead of the launches it
-// left unfinished, whatever their claims' work was owed: the relaunch of a role whose own process
-// died waits in the pacing's first queue (supervise.WakeQueue, dispatch://INFRA-5682 R2), and the
-// boot's pass places the first queue before the second, so the death takes the first turn the
-// pass hands out and the unfinished launches follow in the order their work was owed. Before R2
-// the boot placed both in one owed order, and a death owed after an unfinished launch waited
-// behind it; this test held that order, and holds the new one. Another launch of the restarted
-// daemon has taken the fresh bucket's one turn already, so every relaunch of the pass waits at
-// its place, and the order reads off those places, as the budgets the replay leaves read off a
-// relaunch that has not run.
 func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T) {
 	t.Parallel()
 	const n = 4
-	// Owed two and a half minutes before the rig starts, which is microseconds after now: after
-	// the unfinished launches owed four and three minutes before it, ahead of those owed two and
-	// one. The first queue puts it ahead of all four.
 	r := newBootRig(t, n, &outboxClaimStore{}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
 	dead := n
 	if _, out := r.pacer.Join(wakepace.Second).Let(); !out {
@@ -223,10 +178,6 @@ func TestABootRelaunchesRecordedDeathsAheadOfTheUnfinishedLaunches(t *testing.T)
 	}
 }
 
-// A recorded death whose claim holds a suspension is placed in no queue. The death's own report
-// ends that hold as a suspension, and the replay leaves it to that report (supervise's
-// relaunchRecordedDeath), so a place taken for it would be given up again, and one that went
-// unbound until its turn would let nothing out and put every wake behind it an interval late.
 func TestABootPlacesNoRelaunchForARecordedDeathWithAHeldSuspension(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -254,9 +205,6 @@ func TestABootPlacesNoRelaunchForARecordedDeathWithAHeldSuspension(t *testing.T)
 	}
 }
 
-// recordedDeathOwed is a claim the previous daemon left working over a process it found dead, the
-// death charged and its relaunch lost with that daemon's memory, holding the task it was working,
-// queued to it at owed.
 func recordedDeathOwed(t *testing.T, owed time.Time) supervise.Claim {
 	t.Helper()
 	project, _ := claim.ProjectToken("legion")
@@ -271,9 +219,6 @@ func recordedDeathOwed(t *testing.T, owed time.Time) supervise.Claim {
 	return c
 }
 
-// A claim that holds only the daemon's own notice of its relaunch (queueRelaunch) owes no work, so
-// it goes behind every claim owed a task, however long ago its notice was queued: the notice is
-// the daemon's sentence of what the last process ended, not work a person waits on.
 func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -291,10 +236,6 @@ func TestABootRelaunchOfAClaimHoldingOnlyItsRelaunchNoticeGoesBehindOwedWork(t *
 	r.wantWaitingAt(n-1, 3)
 }
 
-// A claim whose release the store refuses at the boot keeps the place the boot took for it in the
-// order of the work it is owed, and waits at that place when the sweep that retries it releases
-// it before the place is let out: a transient refusal does not put the claim behind every claim
-// released after it in owed order.
 func TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -312,7 +253,6 @@ func TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry(t *testing.T)
 	r.wantWaitingAt(2, 1)
 	r.wantWaitingAt(0, 3)
 
-	// The sweep's retry comes once the window after the refusal is over (bootRigProbe).
 	r.clock.advance(bootRigProbe)
 	if again := r.s.launchUnfinished(context.Background(), refused); len(again) != 0 {
 		t.Fatalf("the retry refused %v", again)
@@ -323,9 +263,6 @@ func TestABootRelaunchWhoseReleaseIsRefusedKeepsItsTurnForTheRetry(t *testing.T)
 	r.wantNextTurn(n)
 }
 
-// A refusal that outlasts the places it kept leaves no burst behind it: each kept place the pacer
-// let out by the retry, unbound, is joined afresh, in owed order, so the claims a store outage held
-// launch at the pace the operator set rather than all at once.
 func TestABootRelaunchRefusedPastItsTurnIsPacedAgainAtTheRetry(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -338,16 +275,12 @@ func TestABootRelaunchRefusedPastItsTurnIsPacedAgainAtTheRetry(t *testing.T) {
 	if len(refused) != 2 {
 		t.Fatalf("the relaunch refused %v, want %s and %s", refused, oldest, second)
 	}
-	// Ten turns on, the two released claims have run at their turns, and the pacer has let both
-	// kept places out, with nothing bound to them. The clock moves a turn at a time, as a clock
-	// that moves on its own does: the pacer reads the clock at each turn, and a turn fired ten
-	// intervals late would find the bucket refilled and let out only the turns the refill holds.
 	for range 10 {
 		r.clock.advance(testWakeInterval)
 	}
 	for _, c := range r.claims {
 		m, _ := r.sup.Machine(c.Token)
-		m.Wait()
+		testwait.Returns(t, string(c.Token)+"'s machine's decisions in flight to end", m.Wait)
 	}
 	r.wantSpawned(0, 1)
 
@@ -360,11 +293,6 @@ func TestABootRelaunchRefusedPastItsTurnIsPacedAgainAtTheRetry(t *testing.T) {
 	r.wantNextTurn(12)
 }
 
-// The claims owed longest keep the earliest places however a refusal leaves the places they kept:
-// the store refuses all four releases at the boot, and by the retry, an interval and a half on,
-// the pacer has let the two earliest kept places out while the two later still wait. The retry
-// pools the two still waiting with two places joined afresh and hands them out in owed order, so
-// the claim owed longest still launches first, and no more places are joined than were let out.
 func TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder(t *testing.T) {
 	t.Parallel()
 	const n = 4
@@ -392,10 +320,6 @@ func TestABootRelaunchRefusedAcrossPassingTurnsKeepsTheOwedOrder(t *testing.T) {
 	r.wantNextTurn(n + 2)
 }
 
-// A refusal that never clears takes no turn of the pacing at every sweep: the claim's one place is
-// let out, and the sweeps after it join it nothing more until its release comes. Where this test
-// once counted the limiter's reservations, it holds the sweeps to handing back the one place the
-// boot took: a place joined at each sweep would take a turn at each.
 func TestABootRelaunchRefusedAtEverySweepTakesOneTurn(t *testing.T) {
 	t.Parallel()
 	store := &releaseRefusingStore{outboxClaimStore: &outboxClaimStore{}}
@@ -426,7 +350,6 @@ func TestABootRelaunchRefusedAtEverySweepTakesOneTurn(t *testing.T) {
 	r.wantSpawned()
 }
 
-// unfinishedOf is the tokens of claims, in the order the store handed them back.
 func unfinishedOf(claims []supervise.Claim) []claim.Token {
 	tokens := make([]claim.Token, 0, len(claims))
 	for _, c := range claims {

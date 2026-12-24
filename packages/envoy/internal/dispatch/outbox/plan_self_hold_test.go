@@ -9,35 +9,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A copy that waits holds the owner's later events back and holds no copy of its own event: the
-// order the outbox keeps is the one between an owner's successive events, and the copies of one
-// event have no order among themselves (planChains, blocker).
-//
-// TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent holds this where the forward waits for its
-// holder's own live mention, and there the event has no copy of that session at all: a session
-// whose mention of the comment is live is left to that mention on every copy path
-// (destinations.leftToMention). This is the shape where it does. The comment carries two
-// unanswered @role: mentions, both live, both pinned to no session, and neither role's holder is
-// one this read can name, so no one key stands for either mention and the event's role route
-// waits for them (mentionHolds.waitsForAnUnnamedMention, unpinnedRoleMentions.keyFor). The role
-// the issue is routed to is held by the session that wrote the thread root, so the same event
-// carries that session's author copy, which reads those attempts as the mentions of no session
-// it can name and goes in this very pass (destinations.addSession,
-// resolveUnpinnedRoleMentions): a copy of the waiting forward's own event, on the key that
-// forward holds.
-//
-// Held by a blocker carrying its own event, that copy settles on an outcome settleEvent has not
-// written, whose zero state holdBack reads as released: no delay, no mentionPendingDelay clamp,
-// the batch logging that NATS is unreachable and stopping, and the event read again at once
-// until the attempts run out their lease. So the hold is read for the owner's later events alone
-// (by.event != event, planChains).
 func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
@@ -73,8 +51,6 @@ func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 	after := databaseNow(t, rig.database)
 
-	// The defect's own signature: an event held by a blocker carrying itself reads an outcome
-	// settleEvent has not written, whose zero state holdBack takes for a released one.
 	released := 0
 	var firstReleased string
 	for line := range strings.SplitSeq(logged.String(), "\n") {
@@ -109,8 +85,6 @@ func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 		t.Fatalf("published_at = %v while the role forward waits on the comment's unpinned mentions", at)
 	}
 
-	// Both senders resolve, find no session and fail their attempts, as they do within a round
-	// trip: the forward goes then, under the event's own key prefixed.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = $2 where comment_id = $1
 	`, commentID, contracts.NoLiveSession); err != nil {
