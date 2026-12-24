@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +39,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		written, err := s.writeStandaloneIssueAttempt(ctx, call)
 		var contended *boardrank.Contended
 		switch {
-		case errors.Is(err, errIssueStatusBoundaryMoved) && !call.forceStatusBoundary:
+		case errors.Is(err, errIssueStatusBoundaryMoved):
+			if call.forceStatusBoundary {
+				return issueWriteResult{}, errorf(apicode.ParentContended,
+					"the issues above %s changed while this write planned its locks: read the issue and retry", call.key)
+			}
 			call.forceStatusBoundary = true
 		case errors.As(err, &contended):
 			pool, err := s.readyPool()

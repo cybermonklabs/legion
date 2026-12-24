@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -226,6 +229,68 @@ func TestOpenStatusWriteReplansWhenTheIssueClosesBeforeItsOwnerLock(t *testing.T
 	requireTaken(t, "replanned status write", testwait.Receive(t, "replanned status write to finish", answer), http.StatusOK)
 	rig.requireIssue(t, child, "in_progress", parent)
 	rig.requireIssue(t, parent, "in_progress", "")
+}
+
+func TestForcedStatusBoundaryRetryHandlesAListedAncestorAttachedAfterPlanning(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+	ancestor := rig.fileIn(t, ruleProject, "Listed ancestor", "todo", "")
+	parent := rig.fileIn(t, ruleUnlistedProject, "Unlisted parent before move", "todo", "")
+	child := rig.fileIn(t, ruleUnlistedProject, "Open child before close", "todo", parent)
+	ctx := t.Context()
+	closing, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closing.Rollback(ctx)
+	if err := store.LockOwner(ctx, closing, store.IssueOwner(child)); err != nil {
+		t.Fatal(err)
+	}
+
+	gate := storetest.NewStatementGate()
+	config := rig.database.Pool.Config()
+	config.ConnConfig.Tracer = gate
+	handler, pid := oneConnectionHandlerOn(t, rig.deps, config)
+	var reparented *httptest.ResponseRecorder
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return query.SQL == fullPatchChainRead && len(query.Args) == 1 && query.Args[0] == child
+	}, func(context.Context, *pgx.Conn) {
+		reparented = rig.send(t, patchOf(parent, map[string]any{"parent": ancestor}))
+	})
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answer <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "in_progress"}, "alice")
+	}()
+	if reply, finished := storetest.WaitForQueuedBehind(t, closing, pid, answer); finished {
+		t.Fatalf("open status write ignored the owner lock: %d %s", reply.Code, reply.Body)
+	}
+	if _, err := closing.Exec(ctx, `update issues set status='done', closed_at=now() where key=$1`, child); err != nil {
+		t.Fatal(err)
+	}
+	if err := closing.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	reply := testwait.Receive(t, "forced status boundary retry to finish", answer)
+	if reparented == nil {
+		t.Fatal("the retry did not reach the owner lock plan")
+	}
+	requireTaken(t, "attach the listed ancestor after boundary planning", reparented, http.StatusOK)
+	rig.requireIssue(t, parent, "todo", ancestor)
+	switch reply.Code {
+	case http.StatusOK:
+		rig.requireIssue(t, child, "in_progress", parent)
+	case http.StatusConflict:
+		refusal := decodeBody[struct {
+			Code string `json:"code"`
+		}](t, reply)
+		if refusal.Code != "PARENT_CONTENDED" {
+			t.Fatalf("status write refusal = %s, want PARENT_CONTENDED", reply.Body)
+		}
+		rig.requireIssue(t, child, "done", parent)
+	default:
+		t.Fatalf("status write after the listed ancestor moved: %d %s, want 200 or 409 PARENT_CONTENDED", reply.Code, reply.Body)
+	}
 }
 
 func TestCreateUnderRuleParentDoesNotInvertOutageJoinLocks(t *testing.T) {
