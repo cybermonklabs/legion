@@ -226,6 +226,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"lockStagingStarts"},
 	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"lockStagingPullRequests"},
 	"internal/dispatch/mergewindow/evaluator_state.go":               {"lockPostBudget"},
+	"internal/dispatch/outbox/message_ids.go":                        {"lockMessageIDState"},
 	"internal/dispatch/prioritystore/rank.go":                        {"lockRankAllocation"},
 	"internal/dispatch/processes/processes.go":                       {"LockRegistry"},
 	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},

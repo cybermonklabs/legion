@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // idForm is the form of the Nats-Msg-Id an event's topic sends go under, recorded on its row
@@ -220,8 +221,16 @@ func recordForms(ctx context.Context, deps Deps, holder uuid.UUID, rows map[int6
 }
 
 // lockMessageIDState locks the state row before a cutoff write reads the registry, the hold and
-// the events, so a stalled writer cannot write a cutoff it read before a later clear committed.
-const lockMessageIDState = `select id from outbox_message_id_state where id for update`
+// the events, so a stalled writer cannot write a cutoff it read before a later clear committed. Its
+// wait lifts the session's default statement_timeout and keeps any bound the transaction set of
+// its own (store.ExecLockWait): an agreement or a revert ahead holds the row through its whole
+// transaction.
+func lockMessageIDState(ctx context.Context, tx pgx.Tx) error {
+	if err := store.ExecLockWait(ctx, tx, `select id from outbox_message_id_state where id for update`); err != nil {
+		return fmt.Errorf("lock the message ID state: %w", err)
+	}
+	return nil
+}
 
 // RecordMessageIDCutoff is the agreement pass's write of the cutoff, run in the announcing
 // transaction (startup.Deps.Agreed). It records the events' last id, the cutoff a row must be
@@ -233,8 +242,8 @@ const lockMessageIDState = `select id from outbox_message_id_state where id for 
 // outage of the publisher; the revert after a take is the write that records it again or clears
 // it.
 func RecordMessageIDCutoff(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, lockMessageIDState); err != nil {
-		return fmt.Errorf("lock the message ID state: %w", err)
+	if err := lockMessageIDState(ctx, tx); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `
 		update outbox_message_id_state
@@ -293,8 +302,8 @@ func revertAfterTake(ctx context.Context, deps Deps, holder uuid.UUID) error {
 	if _, err := tx.Exec(ctx, revertForms); err != nil {
 		return fmt.Errorf("revert the topic sends' message ID forms: %w", err)
 	}
-	if _, err := tx.Exec(ctx, lockMessageIDState); err != nil {
-		return fmt.Errorf("lock the message ID state: %w", err)
+	if err := lockMessageIDState(ctx, tx); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `
 		with fleet as (select `+processes.EarlierMessageIDBuildRegisteredSQL+` as earlier)

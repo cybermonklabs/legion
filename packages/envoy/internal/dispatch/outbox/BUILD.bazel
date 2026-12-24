@@ -128,6 +128,7 @@ go_test(
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
         "lease_test.go",
+        "lock_waits_test.go",
         "lookups_test.go",
         "mention_copy_order_test.go",
         "mention_order_model_search_test.go",
