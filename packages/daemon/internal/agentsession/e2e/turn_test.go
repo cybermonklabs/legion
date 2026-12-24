@@ -639,7 +639,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				if got := bytes.Count(request, []byte(`"type":"image"`)); got != tc.want {
 					t.Errorf("model received %d images, want %d", got, tc.want)
 				}
-				if got := bytes.Count(request, []byte("[Image not sent:")); got != 2-tc.want {
+				if got := bytes.Count(request, []byte("[Harness notice: Image not sent:")); got != 2-tc.want {
 					t.Errorf("model received %d omission markers, want %d", got, 2-tc.want)
 				}
 				input := decode[event.Input](t, ofKind(r.events(sid), event.KindInput)[0])
@@ -848,7 +848,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				}
 			}
 			req := inputModelRequest(t, r, "mock-model", "Small picture 21.")
-			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 21 || bytes.Contains(req, []byte("[Image not sent:")) {
+			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 21 || bytes.Contains(req, []byte("[Harness notice: Image not sent:")) {
 				t.Errorf("the 21st small-image request carried %d images; want 21 images and no marker", n)
 			}
 		})

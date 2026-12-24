@@ -5,6 +5,8 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/agentloop"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
 const (
@@ -12,8 +14,8 @@ const (
 	// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
 	manyImageThreshold = 20
 	manyImageMaxSide   = 3000
-	imageMarkerPrefix  = "[Image not sent: image "
-	imageMarkerSuffix  = ". The session log retains the original.]"
+	imageMarkerPrefix  = "Image not sent: image "
+	imageMarkerSuffix  = ". The session log retains the original."
 	noVisionReason     = "cannot be shown on a model that does not accept images"
 )
 
@@ -57,7 +59,7 @@ func (p *imagePolicy) blocks(blocks []agentloop.Block) ([]agentloop.Block, bool)
 		case agentloop.ImageBlock:
 			if reason := p.omission(block.Data); reason != "" {
 				block = agentloop.Block{Kind: agentloop.TextBlock,
-					Text: fmt.Sprintf(imageMarkerPrefix+"%d (%s) %s"+imageMarkerSuffix, p.seen, block.MediaType, reason)}
+					Text: event.HarnessNotice(fmt.Sprintf(imageMarkerPrefix+"%d (%s) %s"+imageMarkerSuffix, p.seen, block.MediaType, reason))}
 			} else {
 				continue
 			}
