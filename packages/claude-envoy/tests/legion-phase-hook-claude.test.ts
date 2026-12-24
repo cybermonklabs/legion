@@ -10,7 +10,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
-import { settled } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { phaseStallFile } from "../src/legion-phase-hook"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
@@ -314,7 +314,7 @@ async function runWorker(options: {
       await readFile(resolve(PACKAGE, "../contracts/fixtures/daemon-api", name), "utf8"),
     ) as Record<string, unknown>
   const registered = await fixture("register.json")
-  const ready = Promise.withResolvers<void>()
+  let ready = false
   let answered = 0
   const events: Record<string, unknown>[] = []
   const eventWaiters: (() => void)[] = []
@@ -362,7 +362,7 @@ async function runWorker(options: {
       })
     }
     if (url.pathname === "/legion/v1/claims/ready") {
-      ready.resolve()
+      ready = true
       return new Response(null, { status: 204 })
     }
     if (url.pathname === "/legion/v1/claims/owed") {
@@ -496,7 +496,10 @@ async function runWorker(options: {
         if (ended >= (options.runs ?? options.prompts.length)) child.stdin.end()
         continue
       }
-      await settled("the daemon stand-in to be told the pane is ready", ready.promise)
+      await until(
+        "the pane's ready report to the daemon stand-in (POST /legion/v1/claims/ready), which its legion MCP server sends once the claim boots",
+        () => ready,
+      )
       assigned = true
       prompt(next)
     }
@@ -797,7 +800,6 @@ test.skipIf(skipped)(
   async () => {
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const prefixes = SKILL_SOURCES.map((source) => `${source}:`)
-    const baseSkills = new Set(await readdir(resolve(import.meta.dir, "..", "skills")))
     const offered = async (role: Role) => {
       const run = await runWorker({
         binary: claude,
@@ -833,12 +835,10 @@ test.skipIf(skipped)(
       ["planner", planner],
     ] as const) {
       const expected = SKILL_SOURCES.flatMap((source) =>
-        roleSkills(role)
-          [source].filter((name) => source !== "legion" || !baseSkills.has(name))
-          .map((name) => `${source}:${name}`),
+        roleSkills(role)[source].map((name) => `${source}:${name}`),
       )
       expect(seen.row, role).toEqual(expected.sort())
-      expect(seen.others, role).toContain("claude-envoy:sdd")
+      expect(seen.others, role).not.toContain("claude-envoy:sdd")
       expect(seen.initTools, role).not.toContain("AskUserQuestion")
       expect(seen.requestTools, role).not.toContain("AskUserQuestion")
     }

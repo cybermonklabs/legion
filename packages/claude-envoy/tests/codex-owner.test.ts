@@ -32,6 +32,7 @@ import {
   waitForOwnership,
   withSharedCodexMutation,
 } from "../src/codex/codex-owner"
+import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
 import {
   codexEndedFile,
   codexSessionRecordFile,
@@ -40,7 +41,6 @@ import {
   watchRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -604,10 +604,11 @@ describe("watching the record", () => {
   // If this test fails because it is brittle, delete it.
   test("reads an end marked before the watch began, though nothing moves the record again", async () => {
     const record = codexSessionRecordFile(root, 9)
+    const started = await processStartedLater(process.pid)
     await writeCodexSessionRecord(record, {
       codex_executable: null,
       codex_home: "/h",
-      codex_started: processStarted(process.pid) ?? "1",
+      codex_started: started ?? "1",
       cwd: "/w",
       session_id: "s-1",
       source: null,
@@ -617,7 +618,7 @@ describe("watching the record", () => {
     const seen: [string, boolean][] = []
     const stop = watchRecord(
       record,
-      process.pid,
+      Promise.resolve(started),
       (sessionId) => sessionEnded(codexEndedFile(root, 9, sessionId)),
       (next, ended) => seen.push([next.session_id, ended]),
       50,
@@ -841,7 +842,7 @@ describe("the shared Codex mutation gate", () => {
     const publishing = heldListing()
     const abort = new AbortController()
     let mutated = false
-    let settled = false
+    let operationSettled = false
     const operation = withSharedCodexMutation(
       directory,
       async () => {
@@ -852,17 +853,17 @@ describe("the shared Codex mutation gate", () => {
     )
     void operation.then(
       () => {
-        settled = true
+        operationSettled = true
       },
       () => {
-        settled = true
+        operationSettled = true
       },
     )
     try {
       await settled("the publication holding after its directory read", publishing.reached)
       abort.abort()
       await Promise.resolve()
-      expect(settled).toBe(false)
+      expect(operationSettled).toBe(false)
     } finally {
       publishing.release()
     }

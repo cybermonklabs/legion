@@ -11,8 +11,6 @@ const makeDirectory = temporaryDirectories("claude-envoy-process-exit")
 // If this test fails because it is brittle, delete it.
 test("a process ended by exitProcess first writes out everything queued on stdout and stderr", async () => {
   const exiting = join(makeDirectory(), "exiting")
-  // A second past the row's deadline, as a timer can take it: how long the child's idle handle
-  // below lives.
   const idleMs = Math.min(LONGEST_TIMER_MS, Math.ceil(timeLeft()) + 1_000)
   const script = `
     import { writeFileSync } from "node:fs"
