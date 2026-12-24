@@ -24,7 +24,7 @@ body: |-
   registration that went before its own, through one collection of pending subscriptions.
   The tool keeps its topics and answer in its own visit, never a later session's registration.
   A tool follows its new topics at once, and only registrations of its own visit carry them until
-  one of that visit is accepted; a session change before then drops them and gives a role's topic
+  one of that visit is accepted; a session change drops them and gives a role's topic
   back to the role. A topic the edge refuses is dropped with the session's notice; after a failed
   or lost answer the topic stays followed for the next registration. An initial startup
   task refused after a departure and return keeps the startup cadence until the current visit
