@@ -18,67 +18,51 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestSuspendStopsOnlyTheRecordedRoleProcess(t *testing.T) {
+func TestSuspendAndReleaseStopOnlyTheRecordedRoleProcess(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil)
-	root := g.spawn(rootSpec(t))
-	loc := g.spawn(workerSpec(t))
-	g.clearActions()
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
-		t.Fatal(err)
-	}
-	name := SandboxName(workerToken)
-	stops := 0
-	for _, frame := range g.sent(workerToken) {
-		if stop, ok := frame.(shimwire.LauncherStop); ok {
-			stops++
-			if stop.Generation != loc.Sandbox.Generation {
-				t.Fatalf("stop of generation %d, want the recorded %d", stop.Generation, loc.Sandbox.Generation)
+	for _, tc := range []struct {
+		name    string
+		stop    func(*rig, runtime.Locator) error
+		graceMs int
+	}{
+		{"suspend", func(g *rig, loc runtime.Locator) error { return g.r.Suspend(g.ctx, loc) }, 30_000},
+		{"release", func(g *rig, loc runtime.Locator) error {
+			return g.r.Release(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc})
+		}, 3_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, func(_ *rig, o *Options) { o.TerminationGrace = 30 * time.Second })
+			root := g.spawn(rootSpec(t))
+			loc := g.spawn(workerSpec(t))
+			g.clearActions()
+			if err := tc.stop(g, loc); err != nil {
+				t.Fatal(err)
 			}
-		}
-	}
-	if stops != 1 {
-		t.Fatalf("%d stops sent to the tester's launcher, want 1", stops)
-	}
-	for _, frame := range g.sent(rootToken) {
-		if _, ok := frame.(shimwire.LauncherStop); ok {
-			t.Fatal("the architect's launcher was sent a stop for the tester's suspension")
-		}
-	}
-	expectSteps(t, steps(t, g.writes(), name))
-	if g.sandbox(name).mode() != modeRunning || g.secret(roleSecretName(name, claim.RoleTester)) == nil {
-		t.Fatal("suspend changed the issue pod or removed what a resume needs")
-	}
-	if obs, err := g.r.Probe(g.ctx, root); err != nil || obs.Kind != runtime.Alive {
-		t.Fatalf("the architect after the tester's suspension: %s, %v", obs.Kind, err)
-	}
-}
-
-func TestIssueRoleReleaseBoundsTheWriterStop(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil, func(_ *rig, o *Options) { o.TerminationGrace = 30 * time.Second })
-	root := g.spawn(rootSpec(t))
-	loc := g.spawn(workerSpec(t))
-	g.clearActions()
-	if err := g.r.Release(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); err != nil {
-		t.Fatal(err)
-	}
-	stops := 0
-	for _, frame := range g.sent(workerToken) {
-		if stop, ok := frame.(shimwire.LauncherStop); ok {
-			stops++
-			if stop.Generation != loc.Sandbox.Generation || stop.GraceMs > 3000 {
-				t.Errorf("release sent generation %d with %d ms to stop writers, want generation %d with at most 3000 ms",
-					stop.Generation, stop.GraceMs, loc.Sandbox.Generation)
+			name := SandboxName(workerToken)
+			var stops []shimwire.LauncherStop
+			for _, frame := range g.sent(workerToken) {
+				if stop, ok := frame.(shimwire.LauncherStop); ok {
+					stops = append(stops, stop)
+				}
 			}
-		}
-	}
-	if stops != 1 {
-		t.Fatalf("release sent %d stops to the tester's launcher, want 1", stops)
-	}
-	expectSteps(t, steps(t, g.writes(), SandboxName(workerToken)))
-	if obs, err := g.r.Probe(g.ctx, root); err != nil || obs.Kind != runtime.Alive {
-		t.Fatalf("the architect after the tester's release: %s, %v", obs.Kind, err)
+			if len(stops) != 1 || stops[0].Generation != loc.Sandbox.Generation || stops[0].GraceMs != tc.graceMs {
+				t.Fatalf("%s sent the tester's launcher %+v, want one stop of the recorded generation %d with %d ms",
+					tc.name, stops, loc.Sandbox.Generation, tc.graceMs)
+			}
+			for _, frame := range g.sent(rootToken) {
+				if _, ok := frame.(shimwire.LauncherStop); ok {
+					t.Fatalf("the architect's launcher was sent a stop for the tester's %s", tc.name)
+				}
+			}
+			expectSteps(t, steps(t, g.writes(), name))
+			if g.sandbox(name).mode() != modeRunning || g.secret(roleSecretName(name, claim.RoleTester)) == nil {
+				t.Fatalf("the %s changed the issue pod or removed what a resume needs", tc.name)
+			}
+			if obs, err := g.r.Probe(g.ctx, root); err != nil || obs.Kind != runtime.Alive {
+				t.Fatalf("the architect after the tester's %s: %s, %v", tc.name, obs.Kind, err)
+			}
+		})
 	}
 }
 

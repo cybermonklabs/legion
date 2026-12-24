@@ -722,7 +722,6 @@
 ["TestSuspendOfAConnectedLauncherStillWaitsForTheStop"]	300
 ["TestSuspendOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce"]	300
 ["TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce"]	300
-["TestSuspendStopsOnlyTheRecordedRoleProcess"]	300
 ["TestSuspendTakesTheClaimOutOfTheWatch"]	300
 ["TestSuspendWithAStaleLocator"]	300
 ["TestSweepRepositoryCachesKeepsACacheInTheSetAndRetiresOneOutsideIt"]	300

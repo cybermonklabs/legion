@@ -792,10 +792,10 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 
 func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
-	return r.stopRole(ctx, loc, false)
+	return r.stopRole(ctx, loc, func(s runtime.SandboxLocator) shimwire.LauncherStop { return r.stopFrame(s.Generation) })
 }
 
-func (r *Runtime) stopRole(ctx context.Context, loc runtime.Locator, release bool) error {
+func (r *Runtime) stopRole(ctx context.Context, loc runtime.Locator, frame func(runtime.SandboxLocator) shimwire.LauncherStop) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
 	}
@@ -830,12 +830,7 @@ func (r *Runtime) stopRole(ctx context.Context, loc runtime.Locator, release boo
 	}
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	stop := r.stopFrame(loc.Sandbox.Generation)
-	if release && loc.Sandbox.Container == runtime.IssuePodContainer {
-		stop.ID = "release-" + stop.ID
-		stop.GraceMs = min(stop.GraceMs, 3000)
-	}
-	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, stop); err != nil {
+	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, frame(*loc.Sandbox)); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)
@@ -847,6 +842,17 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 		ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation,
 		GraceMs: int(math.Ceil(r.terminationGrace.Seconds() * 1000)),
 	}
+}
+
+const issueRoleReleaseGrace = 3 * time.Second
+
+func (r *Runtime) releaseStop(s runtime.SandboxLocator) shimwire.LauncherStop {
+	stop := r.stopFrame(s.Generation)
+	if s.Container == runtime.IssuePodContainer {
+		stop.ID = "release-" + stop.ID
+		stop.GraceMs = min(stop.GraceMs, int(issueRoleReleaseGrace.Milliseconds()))
+	}
+	return stop
 }
 
 const daemonSuspendedAct = "the daemon suspended the pod's sandbox"
@@ -879,7 +885,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 		return err
 	}
 	if k.Locator != nil {
-		if err := r.stopRole(ctx, *k.Locator, true); err != nil {
+		if err := r.stopRole(ctx, *k.Locator, r.releaseStop); err != nil {
 			return err
 		}
 	}
