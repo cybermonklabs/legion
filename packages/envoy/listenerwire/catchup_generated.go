@@ -719,7 +719,7 @@ type CatchupFramesResult struct {
 	LastFrameSeq uint64 `json:"last_frame_seq"`
 	// The read's gap, retention with its first sequence or stream_replaced, or null.
 	Gap *native.CatchupGap `json:"gap"`
-	// Whether the read ended at the read bound D before its tail, so the library asks again.
+	// Whether the read ended before its tail, so the library asks again.
 	BoundEnded bool `json:"bound_ended"`
 }
 
@@ -1182,16 +1182,17 @@ type CatchupDispatchUnfollowAnswer struct {
 }
 
 // CatchupDispatchFollowsRequest is the request of Dispatch's read of a topic's native followers,
-// envoy.catchup.v1.follows.dispatch.<identity>: the topic's forms as contracts.TopicForms gives
-// them, one to CatchupDispatchFollowsFormsMax, and, after the first page, the cursor of the page
-// before. Compatibility: a field added later is optional, and a decoder ignores a field it does not
-// know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads
-// a later service's body.
+// envoy.catchup.v1.follows.dispatch.<identity>: the forms of one topic as contracts.TopicForms
+// gives them, the first and, where it names two, the first's other form, and, after the first page,
+// the cursor of the page before. Compatibility: a decoder refuses a field it does not know, in it
+// and in every object it holds, as a record's does, so a decoder already deployed refuses a field a
+// later build adds.
 type CatchupDispatchFollowsRequest struct {
 	// The attempt's request id: 128 random bits the library draws for each attempt.
 	RequestID string `json:"request_id"`
 	// The forms of the topic whose followers the read lists, each once, one to
-	// CatchupDispatchFollowsFormsMax.
+	// CatchupDispatchFollowsFormsMax: the first, and each other a form contracts.TopicForms gives the
+	// first.
 	Forms []string `json:"forms"`
 	// The cursor of the page before, the last sid it listed; absent for the first page.
 	Cursor string `json:"cursor,omitempty"`
@@ -1199,9 +1200,9 @@ type CatchupDispatchFollowsRequest struct {
 
 // CatchupDispatchFollowsPage is one page of Dispatch's followers read: each following session once,
 // in sid order, as many as fit its answer's maximum and at least one where it names a cursor, and,
-// until the last page, the cursor that names its last sid. Compatibility: a field added later is
-// optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up
-// gap decoders do, so a client already deployed reads a later service's body.
+// until the last page, the cursor that names its last sid. Compatibility: a decoder refuses a field
+// it does not know, in it and in every object it holds, as a record's does, so a decoder already
+// deployed refuses a field a later build adds.
 type CatchupDispatchFollowsPage struct {
 	// The following sessions of the page, each once, in ascending order of sid.
 	Followers []CatchupDispatchFollower `json:"followers"`
@@ -1210,9 +1211,9 @@ type CatchupDispatchFollowsPage struct {
 }
 
 // CatchupDispatchFollower is one session that follows the topic: its sid, whether it is removable,
-// the topics through which it follows and the count of the rest. Compatibility: a field added later
-// is optional, and a decoder ignores a field it does not know, as native's receipt answer and
-// catch-up gap decoders do, so a client already deployed reads a later service's body.
+// the topics through which it follows and the count of the rest. Compatibility: a decoder refuses a
+// field it does not know, in it and in every object it holds, as a record's does, so a decoder
+// already deployed refuses a field a later build adds.
 type CatchupDispatchFollower struct {
 	// The following session, a session id of the native path.
 	SessionID string `json:"sid"`
@@ -1229,9 +1230,9 @@ type CatchupDispatchFollower struct {
 
 // CatchupDispatchFollowsAnswer is the answer to Dispatch's followers read: the request id of the
 // attempt it answers, then one page of followers or one refusal. Its encoding is at most
-// CatchupDispatchFollowsAnswerMaxBytes. Compatibility: a field added later is optional, and a
-// decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders
-// do, so a client already deployed reads a later service's body.
+// CatchupDispatchFollowsAnswerMaxBytes. Compatibility: a decoder refuses a field it does not know,
+// in it and in every object it holds, as a record's does, so a decoder already deployed refuses a
+// field a later build adds.
 type CatchupDispatchFollowsAnswer struct {
 	// The request id of the attempt this answers.
 	RequestID string `json:"request_id"`
@@ -1797,18 +1798,24 @@ type CatchupDeadLetterNotice struct {
 
 // CatchupBudgetEntry is one reservation that holds a charge of its sender's budget, open or
 // charged, made within the last refill time: its key's digest, its instance and the time it was
-// made, under o while it is open and under c once it is charged. Each time is microseconds since
-// 1970 UTC on the balance's own clock. Compatibility: that of the record, context value, budget
-// record or slot record that holds it, which refuses a field it does not know.
+// made, under o while it is open, under r in place of o once a duplicate logical send has reused it
+// while open, and under c once it is charged. Each time is microseconds since 1970 UTC on the
+// balance's own clock. Compatibility: that of the record, context value, budget record or slot
+// record that holds it, which refuses a field it does not know.
 type CatchupBudgetEntry struct {
 	// The digest of its reservation key, the sending session and the logical publication's id
 	// (CatchupBudgetKeyDigest), so a long publication id cannot make the record larger.
 	KeyDigest string `json:"k"`
 	// Its instance, 128 random bits the writer that made it drew, which a settle names.
 	Instance string `json:"i"`
-	// While it is open, and only then: the time it was made. Its charge counts toward the burst until
-	// it is settled or one refill time after this time.
+	// While it is open and no duplicate logical send has reused it, and only then: the time it was
+	// made. Its charge counts toward the burst until it is settled or one refill time after this time.
 	OpenMadeMicros *uint64 `json:"o,omitempty"`
+	// While it is open and a duplicate logical send has reused it, and only then: the time it was
+	// made, which the mark keeps. Its charge counts toward the burst as an open one's does, and a
+	// settle of it by any outcome keeps it charged and gives nothing back, since the earlier send may
+	// have stored the message.
+	ReusedMadeMicros *uint64 `json:"r,omitempty"`
 	// Once it is charged, and only then: the time it was made. Its charge is used up.
 	ChargedMadeMicros *uint64 `json:"c,omitempty"`
 }
@@ -1817,8 +1824,9 @@ type CatchupBudgetEntry struct {
 // when it was last refilled, and one entry for each reservation that holds a charge taken within
 // the last refill time. Restart reads it and never refills. Its encoding is at most
 // CatchupBudgetRecordMaxBytes. Compatibility: it carries v, CatchupBudgetRecordVersion, first, and
-// a decoder refuses another v and a field it does not know; a record that gains a field, which is
-// optional, takes a new v.
+// a decoder refuses another v and a field it does not know; a field added before the first budget
+// record is stored in production stays in v 1, whose readers merge before or with its writers, and
+// after that first record a record that gains a field, which is optional, takes a new v.
 type CatchupBudgetRecord struct {
 	// The messages the budget holds: with the open entries, at most its burst.
 	Balance uint64 `json:"b"`
@@ -2286,22 +2294,22 @@ var catchupShapes = map[string]catchupShape{
 		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupDispatchUnfollowResult", optional: true},
 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
 	}},
-	"CatchupDispatchFollowsRequest": {kind: catchupBody, fields: []catchupField{
+	"CatchupDispatchFollowsRequest": {kind: catchupBody, strict: true, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
 		{json: "forms", goName: "Forms", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 1, maxItems: 2, unique: true},
 		{json: "cursor", goName: "Cursor", kind: catchupSession, optional: true},
 	}},
-	"CatchupDispatchFollowsPage": {kind: catchupBody, fields: []catchupField{
+	"CatchupDispatchFollowsPage": {kind: catchupBody, strict: true, fields: []catchupField{
 		{json: "followers", goName: "Followers", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupDispatchFollower"}, minItems: 0, unique: true, sorted: true, by: "sid"},
 		{json: "cursor", goName: "Cursor", kind: catchupSession, optional: true},
 	}},
-	"CatchupDispatchFollower": {kind: catchupBody, fields: []catchupField{
+	"CatchupDispatchFollower": {kind: catchupBody, strict: true, fields: []catchupField{
 		{json: "sid", goName: "SessionID", kind: catchupSession},
 		{json: "removable", goName: "Removable", kind: catchupBool},
 		{json: "topics", goName: "Topics", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 1, maxItems: 8, unique: true},
 		{json: "more", goName: "More", kind: catchupCount, min: 0, max: 9007199254740991},
 	}},
-	"CatchupDispatchFollowsAnswer": {kind: catchupBody, answer: true, maxBytes: 524288, fields: []catchupField{
+	"CatchupDispatchFollowsAnswer": {kind: catchupBody, strict: true, answer: true, maxBytes: 524288, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
 		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupDispatchFollowsPage", optional: true},
 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
@@ -2493,6 +2501,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "k", goName: "KeyDigest", kind: catchupDigest},
 		{json: "i", goName: "Instance", kind: catchupRandomID},
 		{json: "o", goName: "OpenMadeMicros", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
+		{json: "r", goName: "ReusedMadeMicros", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 		{json: "c", goName: "ChargedMadeMicros", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 	}},
 	"CatchupBudgetRecord": {kind: catchupBudgetRecord, maxBytes: 966050, fields: []catchupField{

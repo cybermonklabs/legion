@@ -96,6 +96,7 @@ type rigConfig struct {
 	dispatchIdentities []string
 	// sessions are the sessions given a session user in the session account beside rigSession.
 	sessions []string
+	bound    []testnats.SessionContext
 	// store, when not nil, changes each store's declaration before it is made.
 	store func(store *topology.Store)
 	// storeRoom is the room, in bytes, the cluster's stores need free under /dev/shm, as the
@@ -119,6 +120,7 @@ func newRig(t *testing.T, config rigConfig) *rig {
 		DaemonTokens:       config.daemonTokens,
 		DispatchIdentities: config.dispatchIdentities,
 		SessionIDs:         append([]string{rigSession}, config.sessions...),
+		SessionContexts:    config.bound,
 		StoreRoom:          config.storeRoom,
 	})
 	for _, store := range catchuptest.Stores() {

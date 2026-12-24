@@ -1231,11 +1231,12 @@ func longestNotice(t *testing.T) (record listenerwire.CatchupDeadLetterRecord, s
 // project key, which holds no `<`, so no copy the rig stores reaches those bounds.
 // The copy's event_id is read by its exact key, as the envelope schema reads it, and the digest
 // stands for one the notice cannot name. The rows that show this write each copy's body as JSON
-// text and refuse it through the intake, which reads the copy: a body that names event_id "real"
-// and after it EVENT_ID "other", which a typed decode reads as "other", gets a notice naming "real";
-// one whose event_id is an escaped lone surrogate, which has no UTF-8 encoding, and one whose
-// event_id is white space alone, which the schema admits and no notice's source_event_id may be,
-// each get a notice naming the digest.
+// text and refuse it through the intake, which reads the copy: a body that names event_id " id ",
+// one space at each end, and after it EVENT_ID "other", and one that names them in the other order,
+// each get a notice naming " id ", spaces kept, which a decode that matches keys in any case reads
+// as "other" in one of the two orders; one whose event_id is an escaped lone surrogate, which has no
+// UTF-8 encoding, and one whose event_id is white space alone, which the schema admits and no
+// notice's source_event_id may be, each get a notice naming the digest.
 func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var issuedAt atomic.Int64
@@ -1280,17 +1281,19 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 
 	c := r.contextOf(1, rigSession, 0)
 	for _, copied := range []struct {
-		what string
+		what   string
+		before string
 		// eventID is the body's event_id as JSON text, and after is the members that end the body.
 		eventID, after string
 		// named is the notice's source_event_id, empty for the copy's publication digest.
 		named string
 	}{
-		{`"real" and after it an EVENT_ID "other"`, `"real"`, `,"EVENT_ID":"other"`, "real"},
-		{"an escaped lone surrogate", `"\ud800"`, "", ""},
-		{"white space alone", `" \t "`, "", ""},
+		{`" id " and after it an EVENT_ID "other"`, "", `" id "`, `,"EVENT_ID":"other"`, " id "},
+		{`" id " after an EVENT_ID "other"`, `"EVENT_ID":"other",`, `" id "`, "", " id "},
+		{"an escaped lone surrogate", "", `"\ud800"`, "", ""},
+		{"white space alone", "", `" \t "`, "", ""},
 	} {
-		body := `{"event_id":` + copied.eventID + `,"source":"agent","source_event_id":"e","topic":"` + contracts.AgentSubject(catchuptest.CopyProject, rigSession) +
+		body := `{` + copied.before + `"event_id":` + copied.eventID + `,"source":"agent","source_event_id":"e","topic":"` + contracts.AgentSubject(catchuptest.CopyProject, rigSession) +
 			`","dedupe_key":"d","issued_at":1,"payload_summary":"a refused message","trace_id":"t","sender":{"session_id":"` + letterSender + `"}` + copied.after + `}`
 		seq, digest := r.letterCopyOf(c.ctx, "", []byte(body))
 		c.deadLettered(refusal(seq))

@@ -197,3 +197,13 @@ rules:
       seconds:
         value: 720
         reason: Twenty-four 30-second fan-out passes exceed the 600-second reconcile, the next 30-second pass and a pass record's 60-second freshness; the largest replica wait detects a copy that outlasted all three bounds.
+
+  - name: EnvoyCatchupTransferLatchWrittenBack
+    owner: catchup
+    summary: A registration wrote back a moved session's activation latch that a restore of envoy_context_records took.
+    expr: 'sum(increase(envoy_catchup_transfer_latch_written_back_total{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[5m])) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 0
+        reason: Only a restore takes a session's activation latch, so one write-back must alert at its first count even when no follow was lost.

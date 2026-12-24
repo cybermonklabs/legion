@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -294,12 +293,12 @@ func TestNoConfirmationWhileTheHubCheckRefuses(t *testing.T) {
 	log := &confirmationLog{}
 	var refuse atomic.Bool
 	refuse.Store(true)
-	gate := func(service natsversion.Service, connections ...func() *natsgo.Conn) *bus.HubGate {
+	gate := func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
 		rule := natsversion.HubRule{}
 		if refuse.Load() {
 			rule = natsversion.HubRule{General: true, Patched: []natsversion.HubBuild{{Version: "0.0.0", GitCommit: "refused"}}}
 		}
-		return bus.NewHubGateForTest(t, service, rule, connections...)
+		return bus.NewHubGateForTest(t, service, rule, clients...)
 	}
 	var ends recorder[string]
 	h := log.hooks(catchup.Hooks{PinnedEnded: func(cause string) { ends.add(cause) }})

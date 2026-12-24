@@ -1008,8 +1008,9 @@ func TestAReplicaWhoseRenewalsDroppedTakesItsSlotsBackInOneRound(t *testing.T) {
 
 // A replica that covers slots and whose hub check then refuses covers none at the refusal; while
 // it refuses, through a 5-second renewal and a take round, its connections publish no write of a
-// slot key; once the check passes again, it covers slots only after a 20-second wait from its
-// first take-round read.
+// slot key; once the check passes again and the replica serves again, on the sending connection it
+// dials in place of the one the storage connection's cut ended, it covers slots only after a
+// 20-second wait from its first take-round read.
 func TestNoSlotTakeOrRenewalWhileTheHubCheckRefuses(t *testing.T) {
 	l := newLeaseRig(t)
 	clock := l.run.Clock(1)
@@ -1048,6 +1049,7 @@ func TestNoSlotTakeOrRenewalWhileTheHubCheckRefuses(t *testing.T) {
 	if v := verdict(h.afterEvent(t, l.rig, after, "storage", readOn("storage", listedBuild), nil)); v != catchup.HubCheckPasses {
 		t.Fatalf("the hub check after the storage connection reached a passing server refused: %q", v)
 	}
+	testwait.Until(t, "the replica to serve again", func() (bool, bool) { got := catchup.ServingForTest(h.service); return got, got })
 	passed := l.run.Now()
 	l.until("replica covering a slot again", 2*time.Minute, func() bool { return len(p.covering()) > 0 })
 	reads := seam.seenReads(func(r seenRead) bool { return r.run >= passed })

@@ -5,6 +5,7 @@ package testnats
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,8 +93,15 @@ type CatchupClusterConfig struct {
 	// spelling (bus.ListenerSpelling, which testnats cannot import), each given a Dispatch user in
 	// the store account.
 	DispatchIdentities []string
-	// SessionIDs are the session ids each given a session user in the session account.
+	// SessionIDs are the session ids each given a session user in the session account that holds
+	// every context of its session, a grant wider than production's: a session with a context in
+	// SessionContexts keeps no such user.
 	SessionIDs []string
+	// SessionContexts are the contexts each given a session user of its own in the session account,
+	// with production's grant of a native session (INFRA-7057 v118): it publishes only its
+	// context's requests, envoy.catchup.v1.*.session.<sid>.<ctx>, and its session's direct
+	// subjects, and subscribes only to its context's live subject and reply prefix.
+	SessionContexts []SessionContext
 	// StoreRoom is the room, in bytes, that the three members' stores need free under /dev/shm for
 	// the test's writes, which StartCatchupCluster checks before it starts a member
 	// (requireMemoryRoom): 1.5 times the largest size of the test's stores, sampled each second
@@ -117,6 +125,11 @@ type CatchupClusterConfig struct {
 	// Name, AwaitReady, AwaitAccountInterest and AwaitStreamApplied, which read its members'
 	// monitoring endpoints; every other method of Cluster reads servers in this process.
 	Image string
+}
+
+// SessionContext is a context ContextID of the native session SessionID.
+type SessionContext struct {
+	SessionID, ContextID string
 }
 
 // largestCatchupStoreRoom is the largest room the sampling of CatchupClusterConfig.StoreRoom
@@ -175,6 +188,7 @@ type CatchupCluster struct {
 	dispatches map[string]CatchupUser
 	// sessions are the session users, by session id.
 	sessions map[string]CatchupUser
+	contexts map[SessionContext]CatchupUser
 	// ready is the public key of no_auth_user's user, which AwaitReady connects as.
 	ready string
 	// config is what the cluster was started with, which a reload renders again.
@@ -207,12 +221,17 @@ type CatchupCluster struct {
 //     config.ResponseThreshold, the sessions' direct subjects (catchupSendSubjects) as a service,
 //     and each subject of listenerwire.CatchupSessionStreamExports, the live subjects, as a stream.
 //   - CatchupSessionAccount, with JetStream disabled, holds one session user for each of
-//     config.SessionIDs, which publishes only its own requests (envoy.catchup.v1.*.session.<sid>.>)
-//     and its own direct subjects (notifications.agent.*.<sid>), and subscribes only to its own
-//     live subjects and its own reply prefixes (native.SessionLivePrefix and
-//     native.SessionInboxPrefix, then <sid>.>), and the UnboundSession user. It imports each
-//     service export as a same-name wildcard service import, its local subject (to) the export's
-//     own, and each stream export as a same-name stream import.
+//     config.SessionContexts, which publishes only its own context's requests
+//     (envoy.catchup.v1.*.session.<sid>.<ctx>) and its own direct subjects
+//     (notifications.agent.*.<sid>), and subscribes only to its own live subject
+//     (native.SessionLiveSubject) and its own reply prefix (native.SessionReplyPrefix, then .>);
+//     one session user for each of config.SessionIDs with no context listed there, which
+//     publishes every context's requests of its session (envoy.catchup.v1.*.session.<sid>.>) and
+//     its own direct subjects, and subscribes to every context's live subject and reply prefix of
+//     its session (native.SessionLivePrefix and native.SessionInboxPrefix, then <sid>.>); and the
+//     UnboundSession user. It imports each service export as a same-name wildcard service import,
+//     its local subject (to) the export's own, and each stream export as a same-name stream
+//     import.
 //
 // Each static user authenticates with an nkey of its own, and every one of them is in the auth
 // callout's auth_users, so the member never asks the callout about it. The callout
@@ -248,6 +267,7 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 		daemons:        map[string]CatchupUser{},
 		dispatches:     map[string]CatchupUser{},
 		sessions:       map[string]CatchupUser{},
+		contexts:       map[SessionContext]CatchupUser{},
 		ready:          ready,
 		config:         config,
 		keys:           NewCalloutKeys(t),
@@ -282,14 +302,26 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 		}
 		c.dispatches[identity] = newCatchupUser(t, prefix)
 	}
-	for _, sid := range config.SessionIDs {
+	for _, pair := range config.SessionContexts {
+		prefix, err := native.SessionReplyPrefix(pair.SessionID, pair.ContextID)
+		if err != nil {
+			t.Fatalf("a catch-up cluster's session context: %v", err)
+		}
+		if _, ok := c.contexts[pair]; ok {
+			t.Fatalf("a catch-up cluster's session contexts name session %q's context %s twice", pair.SessionID, pair.ContextID)
+		}
+		c.contexts[pair] = newCatchupUser(t, prefix)
+	}
+	for i, sid := range config.SessionIDs {
 		if !native.ValidNativeSessionID(sid) {
 			t.Fatalf("a catch-up cluster's session: %q is not a session id of the native path", sid)
 		}
-		if _, ok := c.sessions[sid]; ok {
+		if slices.Contains(config.SessionIDs[:i], sid) {
 			t.Fatalf("a catch-up cluster's session ids name %q twice", sid)
 		}
-		c.sessions[sid] = newCatchupUser(t, "")
+		if !c.listed(sid) {
+			c.sessions[sid] = newCatchupUser(t, "")
+		}
 	}
 	if config.Image != "" {
 		if startCatchupImages == nil {
@@ -494,11 +526,19 @@ func (c *CatchupCluster) Dispatch(t testing.TB, identity string) CatchupUser {
 	return dispatch
 }
 
-// Session is the session user of sid for its context ctx: the session's one user, whose
-// connection takes the context's reply prefix (native.SessionReplyPrefix), as a native client
-// sets it.
+// Session is the session user of sid for its context ctx, whose connection takes the context's
+// reply prefix (native.SessionReplyPrefix), as a native client sets it: the context's own user
+// where config.SessionContexts lists it, else the session's one user of config.SessionIDs. It fails
+// the test on a context that config.SessionContexts does not list of a session it lists another
+// context of.
 func (c *CatchupCluster) Session(t testing.TB, sid, ctx string) CatchupUser {
 	t.Helper()
+	if user, ok := c.contexts[SessionContext{SessionID: sid, ContextID: ctx}]; ok {
+		return user
+	}
+	if c.listed(sid) {
+		t.Fatalf("the catch-up cluster lists no context %s of session %q, whose session users are its listed contexts'", ctx, sid)
+	}
 	session, ok := c.sessions[sid]
 	if !ok {
 		t.Fatalf("the catch-up cluster has no session user for session %q", sid)
@@ -509,6 +549,10 @@ func (c *CatchupCluster) Session(t testing.TB, sid, ctx string) CatchupUser {
 	}
 	session.InboxPrefix = prefix
 	return session
+}
+
+func (c *CatchupCluster) listed(sid string) bool {
+	return slices.ContainsFunc(c.config.SessionContexts, func(pair SessionContext) bool { return pair.SessionID == sid })
 }
 
 // Connect is a connection to member's client URL as user, with opts after the user's own options,
@@ -583,10 +627,25 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 	}
 	sessions := []string{fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%q] }, subscribe: { deny: [%q] } } }", c.UnboundSession.Public, native.CatchupPrefix+">", ">")}
 	for _, sid := range config.SessionIDs {
-		sessions = append(sessions, userEntry(c.sessions[sid].Public,
+		session, ok := c.sessions[sid]
+		if !ok {
+			continue
+		}
+		sessions = append(sessions, userEntry(session.Public,
 			[]string{catchupSessionRequests + sid + ".>", contracts.AgentSubject("*", sid)},
 			[]string{native.SessionLivePrefix + sid + ".>", native.SessionInboxPrefix + sid + ".>"}))
-		static = append(static, c.sessions[sid].Public)
+		static = append(static, session.Public)
+	}
+	for _, pair := range config.SessionContexts {
+		live, err := native.SessionLiveSubject(pair.SessionID, pair.ContextID)
+		if err != nil {
+			t.Fatalf("a catch-up cluster's session context: %v", err)
+		}
+		user := c.contexts[pair]
+		sessions = append(sessions, userEntry(user.Public,
+			[]string{catchupSessionRequests + pair.SessionID + "." + pair.ContextID, contracts.AgentSubject("*", pair.SessionID)},
+			[]string{live, user.InboxPrefix + ".>"}))
+		static = append(static, user.Public)
 	}
 	authUsers := make([]string, len(static))
 	for i, public := range static {

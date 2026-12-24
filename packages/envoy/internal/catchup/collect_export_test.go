@@ -26,37 +26,6 @@ type CollectorForTest struct{ collector collector }
 // why it left each context it left to the next pass, nil when it left none.
 type CollectionPassForTest struct{ pass *collectionPass }
 
-// CollectionAges are the ages a test's collection judges keys by, each zero for R7's: SkipWindow
-// takes the place of the fallback sync's skip window of an hour, to which S is added, PassHour of
-// the hour a pass runs within, and Every of the time between the starts of two passes.
-type CollectionAges struct {
-	Refresh, Delete, Every, SkipWindow, PassHour time.Duration
-	MarkerTTL                                    string
-}
-
-// over is c at each age a sets.
-func (a CollectionAges) over(c collector) collector {
-	if a.Refresh > 0 {
-		c.refreshAge = a.Refresh
-	}
-	if a.Delete > 0 {
-		c.deleteAge = a.Delete
-	}
-	if a.Every > 0 {
-		c.every = a.Every
-	}
-	if a.MarkerTTL != "" {
-		c.markerTTL = a.MarkerTTL
-	}
-	if a.SkipWindow > 0 {
-		c.skipWindow = a.SkipWindow
-	}
-	if a.PassHour > 0 {
-		c.passHour = a.PassHour
-	}
-	return c
-}
-
 // NewCollectorForTest is the collection of s at ages.
 func NewCollectorForTest(s *Service, ages CollectionAges) *CollectorForTest {
 	return &CollectorForTest{collector: ages.over(s.collector())}

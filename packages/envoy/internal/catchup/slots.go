@@ -253,14 +253,15 @@ func (o observedChanges) tell() {
 }
 
 // onChange calls f with the count of slots covered each time that count changes: at an
-// acknowledged take or renewal, at a release, at a cutoff and at dropAll.
+// acknowledged take or renewal, at a release, at a cutoff and at dropAll; and at the next turn
+// after retell, whatever the count.
 func (r *rateSlots) onChange(f func(held int)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.subscribers = append(r.subscribers, f)
 }
 
-// notify tells each subscriber of the count covered at at, where it changed.
+// notify tells each subscriber of the count covered at at, where it changed or retell asked it.
 func (r *rateSlots) notify(at time.Duration) {
 	r.mu.Lock()
 	r.accountLocked(at)
@@ -278,6 +279,12 @@ func (r *rateSlots) notify(at time.Duration) {
 	for _, f := range subscribers {
 		f(held)
 	}
+}
+
+func (r *rateSlots) retell() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notified = -1
 }
 
 // dropAll drops every slot at once, and the take round under way: the replica covers none, and a
@@ -317,7 +324,7 @@ func (r *rateSlots) turn(ctx context.Context) time.Duration {
 	if !r.s.serving() {
 		r.serving = false
 		r.notify(now)
-		return r.untilNext(now, now+slotRenewal)
+		return r.untilNext(now, now+slotRenewal, false)
 	}
 	if !r.serving {
 		r.serving = true
@@ -332,7 +339,7 @@ func (r *rateSlots) turn(ctx context.Context) time.Duration {
 			r.nextRenewal = now + slotRenewal
 		}
 		r.notify(now)
-		return r.untilNext(now, r.nextRenewal)
+		return r.untilNext(now, r.nextRenewal, false)
 	}
 	// A slot released at this turn's ping is not renewed in it, so its revision stops changing
 	// before any taker's read in the same moment.
@@ -344,21 +351,29 @@ func (r *rateSlots) turn(ctx context.Context) time.Duration {
 	r.finishRound(ctx, conn)
 	now = r.clock.Now()
 	r.notify(now)
-	return r.untilNext(now, min(r.nextRenewal, r.nextPing))
+	return r.untilNext(now, min(r.nextRenewal, r.nextPing), true)
 }
 
 // untilNext is how long from now until the earliest of next, the second read of the take round
-// under way, a waiting slot's write and a covered slot's cutoff.
-func (r *rateSlots) untilNext(now, next time.Duration) time.Duration {
+// under way, a waiting slot's write and a covered slot's cutoff. A turn that could not read or
+// write (able false), with no pinned connection or while the replica serves nothing, leaves out a
+// read or a write already due, which waits for a turn that can make it: else the loop would turn
+// again at once, and again, until it could.
+func (r *rateSlots) untilNext(now, next time.Duration, able bool) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	pending := func(due time.Duration) {
+		if able || due > now {
+			next = min(next, due)
+		}
+	}
 	if r.round != nil {
-		next = min(next, r.round.due)
+		pending(r.round.due)
 	}
 	for i, held := range r.slots {
 		switch {
 		case held.phase == slotAfterCreate || held.phase == slotAfterRead:
-			next = min(next, held.due)
+			pending(held.due)
 		case r.coveredLocked(i, now):
 			next = min(next, held.acked+slotCutoff)
 		}

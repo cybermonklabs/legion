@@ -267,20 +267,16 @@ type predecessor struct {
 }
 
 // predecessorOf is the walk of row's predecessor from the successor's stored progress through it.
-// Its predecessor check counts no gap as told: the inherited read counts each gap it tells the
-// successor, on a copy's frame or as an item, and none it judges is not the successor's.
 func (s *Service) predecessorOf(ctx context.Context, in *inheritance, row ChainRow) (*predecessor, error) {
 	progress, err := s.readProgress(ctx, in.conn, in.sid, in.cid, row.Predecessor, in.identity)
 	if err != nil {
 		return nil, err
 	}
-	links := newMailboxChain(in.identity, progress.value.Progress, false)
-	links.tellsLater = true
 	return &predecessor{
 		row:      row,
 		progress: progress,
 		floors:   &mergedView{sid: row.Predecessor, identity: in.identity, floors: map[string]uint64{}, conn: in.conn},
-		links:    links,
+		links:    newMailboxChain(in.identity, progress.value.Progress, false),
 	}, nil
 }
 
@@ -352,7 +348,7 @@ func (s *Service) nextCopies(ctx context.Context, in *inheritance, p *predecesso
 		}
 		eligible, refused, err := s.inheritedCopy(ctx, in, p, record.msg)
 		gap := false
-		if record.gap {
+		if p.links.tells(record) {
 			var gapErr error
 			if gap, gapErr = s.successorsGap(ctx, p, record.msg, record.missing); gapErr != nil {
 				return nil, gapErr
@@ -460,7 +456,7 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 		if err != nil {
 			return false, err
 		}
-		owed := map[string]bool{}
+		owed := owedGaps{}
 		for from := p.progress.value.Progress + 1; ; {
 			records, err := s.nextCopies(ctx, in, p, from)
 			if err != nil {
@@ -471,7 +467,7 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 			}
 			for _, record := range records {
 				if record.wait != nil {
-					if record.gap || owed[record.msg.Subject] {
+					if owed.due(record) {
 						return true, nil
 					}
 					return false, record.wait
@@ -479,11 +475,8 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 				if record.eligible || record.refused != nil {
 					return true, nil
 				}
-				if record.gap || owed[record.msg.Subject] {
-					if copyRecord(in, record.msg) {
-						return true, nil
-					}
-					owed[record.msg.Subject] = true
+				if _, item := owed.carry(in, record); item {
+					return true, nil
 				}
 			}
 			from = records[len(records)-1].msg.Sequence + 1
@@ -498,6 +491,25 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 func copyRecord(in *inheritance, msg bus.SubjectMessage) bool {
 	frame, err := storedFrame(msg, in.identity, in.requestID)
 	return err == nil && frame.Item.Type == native.ItemTypeCopy
+}
+
+type owedGaps map[string]bool
+
+func (o owedGaps) due(record inheritedRecord) bool {
+	return record.gap || o[record.msg.Subject]
+}
+
+func (o owedGaps) carry(in *inheritance, record inheritedRecord) (due, item bool) {
+	if due = o.due(record); !due {
+		return false, false
+	}
+	item = !record.eligible && copyRecord(in, record.msg)
+	if record.eligible || item {
+		delete(o, record.msg.Subject)
+	} else {
+		o[record.msg.Subject] = true
+	}
+	return true, item
 }
 
 func (s *Service) applyProgress(ctx context.Context, sid, cid string, report native.ProgressReport) error {

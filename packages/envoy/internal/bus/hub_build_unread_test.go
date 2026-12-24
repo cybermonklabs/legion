@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -25,7 +24,7 @@ func TestAReconnectToTheSameServerWhoseINFODoesNotDecodeIsUnread(t *testing.T) {
 	t.Cleanup(conn.Close)
 	rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{listed}}
 	gate := func() *HubGate {
-		return NewHubGateForTest(t, natsversion.ServiceCatchUp, rule, func() *nats.Conn { return conn })
+		return NewHubGateForTest(t, natsversion.ServiceCatchUp, rule, &Client{Conn: conn})
 	}
 	require.NoError(t, gate().Serving(testwait.Context(t)), "the gate on the listed build")
 	server := conn.ConnectedServerId()

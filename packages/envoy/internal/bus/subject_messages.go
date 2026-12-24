@@ -72,6 +72,13 @@ type SubjectWrite struct {
 // 10164 from the leader of a replicated stream whose winning write is still being replicated.
 var ErrWrongLastSequence = errors.New("bus: the stream's last sequence is not the one the write names")
 
+// ErrLastSequenceZero is wrapped beside ErrWrongLastSequence by the error of a conditional write
+// the stream refused while it read the condition's last sequence as 0 (JetStream error 10071,
+// "wrong last sequence: 0"), though the write named another. A caller that read the subject at the
+// stream's leader holding a message just before takes it for a subject the leader lists but whose
+// last message it cannot read (nats-io/nats-server#9072), as the guard does (CreateIfAbsent).
+var ErrLastSequenceZero = errors.New("bus: the stream read the last sequence the write names as 0")
+
 // ErrPublishCarriesMsgID is wrapped by the error of a write whose headers carry Nats-Msg-Id where
 // the operation sets it (StoreMessage, which takes the id apart) or forbids it
 // (PublishIfLastSubjectSequence), refused before anything is sent.
@@ -284,7 +291,8 @@ func (c *Client) timedRequest(ctx context.Context) (context.Context, context.Can
 // key's own subject of its bucket's stream.
 //
 // A write that lost to one that landed after the caller's read is ErrWrongLastSequence: the caller
-// reads again (LastBySubject) and writes at the sequence it reads. The message carries no
+// reads again (LastBySubject) and writes at the sequence it reads. Where the stream read the last
+// sequence as 0, ErrLastSequenceZero is beside it. The message carries no
 // Nats-Msg-Id (this file's header says why), and headers that carry one, with any value, are
 // refused with ErrPublishCarriesMsgID before anything is sent. The condition is the one the
 // arguments name: the expected-stream and expected-last-subject-sequence headers msg carries give
@@ -451,6 +459,9 @@ func (c *Client) sendOnce(ctx context.Context, stream string, msg *nats.Msg, nam
 	}
 	if refusal := ack.Error; refusal != nil {
 		if refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant {
+			if lastSequenceZero(refusal) {
+				return StoredAck{}, named(fmt.Errorf("%w: %w: %w", ErrWrongLastSequence, ErrLastSequenceZero, refusal))
+			}
 			return StoredAck{}, named(fmt.Errorf("%w: %w", ErrWrongLastSequence, refusal))
 		}
 		return StoredAck{}, named(refusedWrite(stream, refusal))

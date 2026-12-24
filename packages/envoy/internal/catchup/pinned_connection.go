@@ -57,6 +57,7 @@ func (s *Service) dialPinned(ctx context.Context) (*bus.Client, func() string, e
 				ended = context.Canceled
 			}
 			if ended == nil {
+				client.ShareOpenBatches(s.store)
 				s.pinnedClient = client
 			}
 			s.mu.Unlock()

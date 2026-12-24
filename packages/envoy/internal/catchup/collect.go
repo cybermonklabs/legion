@@ -81,12 +81,42 @@ type collector struct {
 	monotonic        func() time.Time
 }
 
+// CollectionAges are the ages a test's collection judges keys by, each zero for R7's: SkipWindow
+// takes the place of the fallback sync's skip window of an hour, to which S is added, PassHour of
+// the hour a pass runs within, and Every of the time between the starts of two passes.
+type CollectionAges struct {
+	Refresh, Delete, Every, SkipWindow, PassHour time.Duration
+	MarkerTTL                                    string
+}
+
+func (a CollectionAges) over(c collector) collector {
+	if a.Refresh > 0 {
+		c.refreshAge = a.Refresh
+	}
+	if a.Delete > 0 {
+		c.deleteAge = a.Delete
+	}
+	if a.Every > 0 {
+		c.every = a.Every
+	}
+	if a.MarkerTTL != "" {
+		c.markerTTL = a.MarkerTTL
+	}
+	if a.SkipWindow > 0 {
+		c.skipWindow = a.SkipWindow
+	}
+	if a.PassHour > 0 {
+		c.passHour = a.PassHour
+	}
+	return c
+}
+
 // collector is the replica's collection at the ages of R7, a pass every passEvery.
 func (s *Service) collector() collector {
-	return collector{
+	return s.hooks.collectionAges.over(collector{
 		s: s, refreshAge: collectionRefreshAge, deleteAge: collectionDeleteAge, every: s.passEvery,
 		passHour: collectionEvery, skipWindow: fallbackSkipWindow, markerTTL: collectionMarkerTTL,
-	}
+	})
 }
 
 // runCollection runs collection passes until ctx ends, when it returns nil (run). A pass that fails
@@ -147,10 +177,10 @@ func (c collector) markedPass(ctx context.Context) (bool, error) {
 
 // pass runs one collection pass over the whole bucket. Only a failed scan ends it; each context a
 // step leaves is logged, and the next pass meets it again. After the steps it deletes the orphan
-// index keys the scan met (collectOrphans), and keeps for the next pass the bucket identity it read
-// and each context it met and did not finish. A key that names no head fails the pass once its steps
-// have run, but an orphan index key whose value names no head of its key is counted, logged and
-// kept, and fails no pass.
+// index keys the scan met (collectOrphans), logging each it leaves with why, and keeps for the next
+// pass the bucket identity it read and each context it met and did not finish. A key that names no
+// head fails the pass once its steps have run, but an orphan index key whose value names no head of
+// its key is counted, logged and kept, and fails no pass.
 func (c collector) pass(ctx context.Context) error {
 	c.s.hooks.passEnters(ctx)
 	defer c.s.hooks.passExits(ctx)
@@ -159,7 +189,9 @@ func (c collector) pass(ctx context.Context) error {
 		return err
 	}
 	_ = p.steps(ctx)
-	_ = p.collectOrphans(ctx)
+	if err := p.collectOrphans(ctx); err != nil {
+		c.s.logger.Warn("catch-up's collection pass leaves orphan index keys to the next pass", "error", err)
+	}
 	for _, sid := range slices.Sorted(maps.Keys(p.sessions)) {
 		conn, err := p.attempt()
 		if err != nil {
@@ -842,14 +874,14 @@ func (p *collectionPass) headDue(ctx context.Context, conn *bus.Client, a *colle
 // key, and the revision and stored time of each key the scan found older than deleteAge, and decides
 // from those reads alone. A head newer than the one proved is proved by its own record or by the last
 // sourced revision, else the context is left. Each needed key the scan found older than refreshAge
-// is stored again (storeKeyAgain) only while the head holds the revision decided from, and the index
-// keys of each topic the head needs them for are stored where they hold no value, another value or
-// one older than refreshAge (storeIndexKeys); each unneeded key whose revision is the scan's and
-// whose stored time read again is older than deleteAge is chosen, an index key among them. It writes
-// the collection record, conditional on the head's revision, as a settling write, and deletes the
-// chosen keys, each conditional on the revision it read again, before the fifth step deletes the
-// head. A refused record, a bucket identity other than the scan's or a connection that ends leaves
-// the context.
+// is stored again (storeKeyAgain) only while the head holds the revision decided from and the key
+// holds its own value, and the index keys of each topic the head needs them for are stored where
+// they hold no value, another value or one older than refreshAge (storeIndexKeys); each unneeded
+// key whose revision is the scan's and whose stored time read again is older than deleteAge is
+// chosen, an index key among them. It writes the collection record, conditional on the head's
+// revision, as a settling write, and deletes the chosen keys, each conditional on the revision it
+// read again, before the fifth step deletes the head. A refused record or store, a bucket identity
+// other than the scan's or a connection that ends leaves the context.
 func (p *collectionPass) collect(ctx context.Context) error {
 	var wg sync.WaitGroup
 	left := make(chan error, len(p.contexts))
@@ -929,13 +961,19 @@ func (p *collectionPass) collectOn(ctx context.Context, conn *bus.Client, a *col
 				}
 			}
 		}
+		var parts [][]byte
+		if storeAgain && slices.ContainsFunc(a.keys, func(k collectedKey) bool { return k.kind == native.ContextAuthorityKeyToken && needed(k) }) {
+			if parts, err = p.authorityParts(ctx, conn, a, h.value.Parts); err != nil {
+				return err
+			}
+		}
 		var chosen []collectedKey
 		kept := 0
 		for _, k := range a.keys {
 			if needed(k) {
 				kept++
 				if storeAgain && !indexKey(k) {
-					if err := p.storeKeyAgain(ctx, conn, a, k, h); err != nil {
+					if err := p.storeKeyAgain(ctx, conn, a, k, h, parts); err != nil {
 						return fmt.Errorf("store again the needed key %s: %w", k.key, err)
 					}
 				}
@@ -1032,10 +1070,12 @@ func (p *collectionPass) collectOn(ctx context.Context, conn *bus.Client, a *col
 // the leader finds, conditional on the revision that read finds, on the key's own subject
 // (bus.Client.PublishIfLastSubjectSequence), with contextHeadHeader naming the head key's subject
 // and no expectation of the head, since a key under <ckey> names its head only in its stored
-// headers. A key that holds no value, or one no older than refreshAge, is left. A head at another
-// revision, and a store refused or unacknowledged, end the attempt on the context, and the next
-// pass starts it again at the first step.
-func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a *collection, k collectedKey, h head) error {
+// headers. A key that holds no value, or one no older than refreshAge, is left. The bytes go out only
+// where they are the key's own value, as step 2 checks them (keyValueHolds), parts being the
+// context's authority parts that hash to it where k is one (authorityParts). Bytes that are not, a
+// head at another revision, and a store refused or unacknowledged, end the attempt on the context,
+// and the next pass starts it again at the first step.
+func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a *collection, k collectedKey, h head, parts [][]byte) error {
 	s := p.c.s
 	headKey, err := native.ContextHeadKeySubject(a.sid, a.cid)
 	if err != nil {
@@ -1055,6 +1095,9 @@ func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a 
 	if !held || s.now().Sub(msg.Time) <= p.c.refreshAge {
 		return nil
 	}
+	if !keyValueHolds(k, msg.Data, parts) {
+		return fmt.Errorf("the key %s at %d holds %d bytes that are not its own value, which no store again sends", k.key, msg.Sequence, len(msg.Data))
+	}
 	unlock, err := heldWrite(ctx)
 	if err != nil {
 		return err
@@ -1071,6 +1114,41 @@ func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a 
 	return nil
 }
 
+func keyValueHolds(k collectedKey, data []byte, parts [][]byte) bool {
+	switch k.kind {
+	case native.ContextTopicKeyToken:
+		return textHolds(data, k.digest)
+	case native.ContextAuthorityKeyToken:
+		return k.part < uint64(len(parts)) && bytes.Equal(data, parts[k.part])
+	}
+	return false
+}
+
+func (p *collectionPass) authorityParts(ctx context.Context, conn *bus.Client, a *collection, n uint64) ([][]byte, error) {
+	subjects := make([]string, n)
+	for i := range subjects {
+		var err error
+		if subjects[i], err = native.ContextAuthorityKeySubject(a.sid, a.cid, uint64(i)); err != nil {
+			return nil, err
+		}
+	}
+	read, err := p.c.s.readContextKeys(ctx, conn, subjects)
+	if err != nil {
+		return nil, err
+	}
+	parts := make([][]byte, len(read))
+	for i, part := range read {
+		if !part.held {
+			return nil, fmt.Errorf("the authority part %d of %s.%s holds no value", i, a.sid, a.cid)
+		}
+		parts[i] = part.msg.Data
+	}
+	if _, _, _, err := listenerwire.DecodeCatchupAuthorityParts(a.sid, a.cid, parts); err != nil {
+		return nil, fmt.Errorf("the authority parts of %s.%s: %w", a.sid, a.cid, err)
+	}
+	return parts, nil
+}
+
 // storeIndexKeys stores the index keys of the topic whose digest is digest, which a's head h needs
 // them for: its follower index key and, where the context's text of the topic holds a * token, its
 // pattern index key, each built from the head key's sid and ctx, a pattern value with the text's
@@ -1079,10 +1157,11 @@ func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a 
 // leader (readKey) finds. A key that holds the built value and is no older than refreshAge is left;
 // one that holds another value is stored at once, however young; an older one is stored again; and
 // one that holds no value is stored only once R1's two reads (readKey) find its subject unlisted or
-// holding a marker, a listed key whose reads both answer "no message" being left to a later pass.
-// Each store is one put fenced on h's revision (storeAgain), so a head moved since the step's read
-// stores nothing and ends the attempt on the context. A text that holds no value builds no pattern
-// index key.
+// holding a marker. A read of the text or of a key whose two reads both answer "no message", as any
+// failed read, ends the attempt on the context, which the next pass meets again. Each store is one
+// put fenced on h's revision (storeIndexKey), so a head moved since the step's read stores nothing,
+// and it or a refused put ends the attempt on the context. A text that holds no value builds no
+// pattern index key.
 func (p *collectionPass) storeIndexKeys(ctx context.Context, conn *bus.Client, a *collection, digest string, h head) error {
 	s := p.c.s
 	followerKey, err := listenerwire.CatchupFollowerIndexKey(digest, a.ckey)
@@ -1101,11 +1180,10 @@ func (p *collectionPass) storeIndexKeys(ctx context.Context, conn *bus.Client, a
 			return err
 		}
 		text, read, err := s.readKey(ctx, conn, contextRecordsStream, keyPrefix()+textKey, ReadMissKey)
-		switch {
-		case errors.Is(err, errReadMissPersisting):
-		case err != nil:
+		if err != nil {
 			return fmt.Errorf("read the text %s: %w", textKey, err)
-		case read == keyFound:
+		}
+		if read == keyFound {
 			topic, held = textTopic(text.Data, digest)
 		}
 	}
@@ -1118,18 +1196,44 @@ func (p *collectionPass) storeIndexKeys(ctx context.Context, conn *bus.Client, a
 	}
 	for _, k := range keys {
 		msg, read, err := s.readKey(ctx, conn, contextRecordsStream, k.subject, ReadMissKey)
-		switch {
-		case errors.Is(err, errReadMissPersisting):
-			continue
-		case err != nil:
+		if err != nil {
 			return fmt.Errorf("read the index key %s: %w", k.subject, err)
-		case read == keyFound && bytes.Equal(msg.Data, k.value) && s.now().Sub(msg.Time) <= p.c.refreshAge:
+		}
+		if read == keyFound && bytes.Equal(msg.Data, k.value) && s.now().Sub(msg.Time) <= p.c.refreshAge {
 			continue
 		}
-		if err := s.storeAgain(ctx, conn, a.sid, a.cid, strings.TrimPrefix(k.subject, keyPrefix()), k.value, h.revision); err != nil {
+		if err := p.storeIndexKey(ctx, conn, a, strings.TrimPrefix(k.subject, keyPrefix()), k.value, h); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func (p *collectionPass) storeIndexKey(ctx context.Context, conn *bus.Client, a *collection, key string, value []byte, h head) error {
+	s := p.c.s
+	headKey, err := native.ContextHeadKeySubject(a.sid, a.cid)
+	if err != nil {
+		return err
+	}
+	if _, err := s.fencedHead(ctx, conn, a.sid, a.cid, "the index key "+key, h.revision); err != nil {
+		return err
+	}
+	unlock, err := heldWrite(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	subject := keyPrefix() + key
+	s.hooks.bucketWrites(ctx, subject)
+	if err := s.beforeBucketSend(ctx, subject, false); err != nil {
+		return err
+	}
+	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	defer cancel()
+	if _, err := conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, value, headKey, h.revision); err != nil {
+		return fmt.Errorf("store the index key %s: %w", key, err)
+	}
+	s.hooks.bucketStored(ctx, subject)
 	return nil
 }
 
@@ -1174,15 +1278,19 @@ func (p *collectionPass) keyAgain(ctx context.Context, conn *bus.Client, k colle
 }
 
 // needs is which of the context's keys the head in force needs, the digests of the topics whose
-// index keys it needs, whether the step stores a needed key again, and whether the head needs its
-// head key. A head with no value names no key: a creation record's change was abandoned or has not
-// committed, and a marker or no message holds no commit. A retirement older than deleteAge needs
-// nothing, and a younger one keeps what it needs but stores none of it again, so a retired context's
-// keys age from the retirement on. Any other head needs its authority parts, the texts of its
-// follows and of its registration's accepted set, the index keys of its follows, never of its
-// accepted set, and the texts and index keys of the topics that a commit of the last deleteAge
-// touched, which are read only where a text or an index key the scan found is not needed otherwise.
-// The digests of the head's follows and of those commits' topics join a's known digests.
+// index keys it stores (storeIndexKeys), whether the step stores a needed key again, and whether the
+// head needs its head key. A head with no value names no key: a creation record's change was
+// abandoned or has not committed, and a marker or no message holds no commit. A retirement older
+// than deleteAge needs nothing, and a younger one keeps what it needs but stores none of it again,
+// so a retired context's keys age from the retirement on. Any other head needs its authority parts,
+// the texts of its follows and of its registration's accepted set, the index keys of its follows,
+// never of its accepted set, and the texts and index keys of the topics that a commit of the last
+// deleteAge touched, which are read only where a text or an index key the scan found is not needed
+// otherwise. Of those commits' topics it stores the index keys only of each that a commit shows the
+// context following, before the commit or after it: a topic that every such commit shows it neither
+// followed nor follows, as an unfollow of a topic never followed names, keeps the keys the scan
+// found and has none stored. The digests of the head's follows and of those commits' topics join
+// a's known digests.
 func (p *collectionPass) needs(ctx context.Context, conn *bus.Client, a *collection, now time.Time) (needed func(collectedKey) bool, indexed []string, storeAgain, headNeeded bool, err error) {
 	none := func(collectedKey) bool { return false }
 	v := a.h.value
@@ -1221,12 +1329,15 @@ func (p *collectionPass) needs(ctx context.Context, conn *bus.Client, a *collect
 	for digest := range touched {
 		a.digests[digest] = true
 	}
-	indexNeeded := func(digest string) bool { return followed[digest] || touched[digest] }
+	indexNeeded := func(digest string) bool {
+		_, touch := touched[digest]
+		return followed[digest] || touch
+	}
 	for digest := range followed {
 		indexed = append(indexed, digest)
 	}
-	for digest := range touched {
-		if !followed[digest] {
+	for digest, followedThen := range touched {
+		if followedThen && !followed[digest] {
 			indexed = append(indexed, digest)
 		}
 	}
@@ -1380,9 +1491,10 @@ func retirementSearchStart(chain listenerwire.RecoveryChain, reg listenerwire.Ca
 	return 1
 }
 
-// touched adds to keep each topic a commit of the last deleteAge touched, read from the head
-// subject's records at the leader of ENVOY_NOTIFICATIONS up to its last record, read first: a read
-// that answers "no message" below that record fails, since "no message" proves no record absent.
+// touched adds to keep each topic a commit of the last deleteAge touched, true where one of them
+// shows the context following it before the commit or after it, read from the head subject's
+// records at the leader of ENVOY_NOTIFICATIONS up to its last record, read first: a read that
+// answers "no message" below that record fails, since "no message" proves no record absent.
 // Every commit writes the head key, so a head key whose own last message is older than deleteAge
 // holds no commit of that age, and needs no read. A record took effect as a commit by contextstate's
 // reducer: the first record of a change identity other than the one in force, which is a
@@ -1417,7 +1529,7 @@ func (p *collectionPass) touched(ctx context.Context, conn *bus.Client, a *colle
 		took := reducer.Apply(listenerwire.CatchupResolutionRecord{Seq: r.seq, Revision: r.revision, Head: r.value})
 		if took && now.Sub(r.at) <= p.c.deleteAge {
 			for _, topic := range r.value.Change.Topics {
-				keep[topic.Digest] = true
+				keep[topic.Digest] = keep[topic.Digest] || topic.Follows || topic.B
 			}
 		}
 	}
@@ -1546,7 +1658,7 @@ func (p *collectionPass) collectOrphans(ctx context.Context) error {
 	for _, k := range p.orphans {
 		named, held, err := p.orphanHead(ctx, conn, k)
 		if err != nil {
-			left = append(left, err)
+			left = append(left, fmt.Errorf("read the orphan index key %s: %w", k.key, err))
 			continue
 		}
 		if !held {
@@ -1555,7 +1667,6 @@ func (p *collectionPass) collectOrphans(ctx context.Context) error {
 		sid, cid := named.sid, named.cid
 		absent, err := p.confirmOrphanHead(ctx, conn, sid, cid)
 		if err != nil {
-			p.c.s.logger.Warn("catch-up's collection pass leaves an orphan index key to the next pass", "key", k.key, "error", err)
 			left = append(left, fmt.Errorf("confirm the head of the orphan index key %s: %w", k.key, err))
 			continue
 		}
@@ -1688,11 +1799,13 @@ func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (u
 	if err != nil || sourced >= revision || p.timedOut {
 		return sourced, err
 	}
+	waited := s.hooks.collectorWaits(ctx, 5, s.settings.LandingWait)
 	landed, err := s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
 		var err error
 		sourced, err = read(wait)
 		return sourced >= revision, err
 	})
+	waited(!landed && err == nil)
 	if !landed {
 		p.timedOut = true
 	}

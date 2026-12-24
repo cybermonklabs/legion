@@ -24,7 +24,7 @@ func init() {
 	// m is the first four steps over both heads: 18 requests in the scan, 16 in the second step, 25
 	// in the fallback with its proofs again and 11 in the fourth step.
 	// One hour at 13,250 ms exceeds 1.05 * worst = 13,183.8 ms.
-	scaledCases["TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept"] = scaledCase{hour: 13250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 88, shortest: time.Hour, faults: true, span: 75}
+	scaledCases["TestTheFifthStepWaitsForTheHighestRecordWrittenOrKept"] = scaledCase{hour: 13250 * time.Millisecond, landingWait: 250 * time.Millisecond, requestTimeout: 137 * time.Millisecond, requests: 88, shortest: time.Hour, span: 75}
 	declareCollectorScale("TestARetiredHeadGoesOnlyOnceItsRetirementIsDated", 148)
 	declareCollectorScale("TestADueHeadWhoseOtherKeysAreYoungIsRecordedOnce", 148)
 }

@@ -331,7 +331,8 @@ func TestMessageAtReadsTheMessageAtASequenceFromTheStreamLeader(t *testing.T) {
 // A conditional write on its own subject stores only at the subject's last sequence, 0 while the
 // subject holds nothing, whatever other subjects of the stream store meanwhile; at a sequence
 // another write has moved past it is refused with ErrWrongLastSequence, beside the stream's own
-// 10071, and stores nothing.
+// 10071, and stores nothing. Only a write at a sequence above 0 on a subject that holds nothing,
+// which the stream refuses as "wrong last sequence: 0", carries ErrLastSequenceZero beside it.
 func TestPublishIfLastSubjectSequenceIsRefusedAtAStaleSequenceOfItsSubject(t *testing.T) {
 	t.Parallel()
 	const stream = "SUBJECT_WRITE"
@@ -363,9 +364,20 @@ func TestPublishIfLastSubjectSequenceIsRefusedAtAStaleSequenceOfItsSubject(t *te
 		if !errors.As(err, &refusal) || refusal.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence {
 			t.Errorf("the write at the stale sequence %d = %v, want the stream's own refusal %d beside it", stale, err, jetstream.JSErrCodeStreamWrongLastSequence)
 		}
-		if errors.Is(err, ErrStreamRefused) || errors.Is(err, ErrUnacknowledged) {
-			t.Errorf("the write at the stale sequence %d = %v, want ErrWrongLastSequence alone", stale, err)
+		if errors.Is(err, ErrStreamRefused) || errors.Is(err, ErrUnacknowledged) || errors.Is(err, ErrLastSequenceZero) {
+			t.Errorf("the write at the stale sequence %d, where %s holds %d, = %v; want ErrWrongLastSequence alone", stale, subject, second, err)
 		}
+	}
+	const empty = "catchup.deadletter.ses_a.ctx_3"
+	_, err = client.PublishIfLastSubjectSequence(ctx, stream, SubjectWrite{Subject: empty, Data: []byte("past")}, "", second)
+	if !errors.Is(err, ErrWrongLastSequence) || !errors.Is(err, ErrLastSequenceZero) {
+		t.Errorf("the write at %d on %s, which holds nothing, = %v; want ErrWrongLastSequence and ErrLastSequenceZero", second, empty, err)
+	}
+	if refusal := (*jetstream.APIError)(nil); !errors.As(err, &refusal) || refusal.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence {
+		t.Errorf("the write at %d on %s = %v, want the stream's own refusal %d beside it", second, empty, err, jetstream.JSErrCodeStreamWrongLastSequence)
+	}
+	if stored, err := client.LastBySubject(ctx, stream, empty); !errors.Is(err, ErrNoMessage) {
+		t.Errorf("%s holds %+v (%v) after the refused write, want nothing", empty, stored, err)
 	}
 	newest, err := client.LastBySubject(ctx, stream, subject)
 	if err != nil {

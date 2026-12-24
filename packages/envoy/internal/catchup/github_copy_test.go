@@ -97,7 +97,7 @@ func TestAGitHubCopyIsDecidedByEachListedProject(t *testing.T) {
 	})
 	t.Run("restored authority", func(t *testing.T) {
 		now := time.Now()
-		view := passView{Identity: "control", Seq: 10, Record: listenerwire.CatchupPassRecord{ControlStreamID: "control", NotificationsStreamID: "notifications", CoveredAt: now, AuthorityIndexSeq: 2}}
+		view := passView{Identity: "control", Seq: 10, Record: listenerwire.CatchupPassRecord{ControlStreamID: "control", NotificationsStreamID: "notifications", CoveredAt: now, AuthorityIndexSeq: 2}, read: controlRead{identity: "control", tip: 10}}
 		key := "notifications.envoy.authority.repository.acme.site_io"
 		index, err := listenerwire.EncodeCatchup(listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{{Key: "acme.site_io", Seq: 1}}})
 		if err != nil {

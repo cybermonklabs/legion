@@ -41,10 +41,11 @@ func (s *Service) ownCopyVerdict(ctx context.Context, conn *bus.Client, view pas
 }
 
 func (s *Service) copyView(ctx context.Context, conn *bus.Client) (passView, error) {
-	if _, err := s.newestPass(ctx, conn, &visibilities{}); err != nil {
+	v := &visibilities{}
+	if _, err := s.newestPass(ctx, conn, v); err != nil {
 		return passView{}, err
 	}
-	return s.applied(), nil
+	return *v.view, nil
 }
 
 func (s *Service) decisionView(ctx context.Context, conn *bus.Client, view *passView) (passView, error) {

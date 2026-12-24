@@ -77,19 +77,24 @@ func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFift
 		var waitReads atomic.Int64
 		var armed atomic.Bool
 		var hold atomic.Pointer[testnats.Withheld]
+		held := &heldRequest{subject: "$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream}
 		restore := catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
 			msg, err := leader()
 			if read.Stream == bus.Stream && read.Subject == native.ContextPrefix+">" && read.Seq == 0 {
 				waitReads.Add(1)
 				if armed.CompareAndSwap(false, true) {
-					hold.Store(a.pinned.Withhold("$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream, ""))
+					w := a.pinned.Withhold("$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream, "")
+					held.at(w)
+					hold.Store(w)
 				}
 			}
 			return msg, err
 		})
 		t.Cleanup(restore)
 		done := make(chan error, 1)
-		go func() { done <- s.measured(p.DeleteHeads) }()
+		go func() {
+			done <- s.measured(func(ctx context.Context) error { return p.DeleteHeads(held.step(ctx)) })
+		}()
 		withheld := testwait.Until(t, "the fifth step's first pinned request after its source read", func() (*testnats.Withheld, bool) {
 			h := hold.Load()
 			return h, h != nil
@@ -111,7 +116,7 @@ func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFift
 				t.Fatalf("loss mark %d reused %d, want %d", i, revision, heads[i].Revision)
 			}
 		}
-		withheld.Release()
+		held.release()
 		_ = testwait.Receive(t, "the fifth step across the restore", done)
 		for i, c := range contexts {
 			keptLossMark(t, r, c, heads[i].Revision, "the fifth step across the restore")

@@ -104,10 +104,21 @@ type Hooks struct {
 	// ServedTimer makes each timer of the served key's reads while the replica serves: it answers
 	// the channel the timer fires on, and ctx ends once the replica no longer waits for it.
 	ServedTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	// RegistrationTimer makes each wait before a failed registration of the endpoints is tried
+	// again: it answers the channel the timer fires on, and ctx ends once the replica no longer
+	// waits for it.
+	RegistrationTimer func(ctx context.Context, d time.Duration) <-chan time.Time
+	// FollowsPublishing is called once a followers read has its answer, before the answer is
+	// encoded and published, while the read still holds its topic.
+	FollowsPublishing func(ctx context.Context)
 	// PassEntered is called on each collection pass's goroutine as the pass starts, before its
 	// scan, and PassExited as it ends.
 	PassEntered func(ctx context.Context)
 	PassExited  func(ctx context.Context)
+	// CollectorWait is called as a collection pass begins its landing wait at R7's step, the third
+	// or the fifth, armed for landing_wait, and the function it answers as that wait returns, told
+	// whether landing_wait passed first.
+	CollectorWait func(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool))
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
 	// PinnedURLs are the URLs the pinned connection dials and AnswerURLs those the answering
@@ -228,8 +239,11 @@ func SetHooks(cfg *Config, h Hooks) {
 		claimReading:            h.ClaimReading,
 		passTimer:               h.PassTimer,
 		servedTimer:             h.ServedTimer,
+		registrationTimer:       h.RegistrationTimer,
+		followsPublishing:       h.FollowsPublishing,
 		passEntered:             h.PassEntered,
 		passExited:              h.PassExited,
+		collectorWait:           h.CollectorWait,
 		retentionTTL:            h.RetentionTTL,
 		clockSkew:               h.ClockSkew,
 		requestTimeout:          h.RequestTimeout,
@@ -340,9 +354,47 @@ type ClaimResult = claimResult
 var ErrClaimUnavailable = errClaimUnavailable
 
 // SettleClaimForTest settles, on s's storage connection, the claim of the record at x on subject of
-// stream that names q (settleClaim).
+// stream that names q (settleClaim), read under the stream's identity now.
 func SettleClaimForTest(ctx context.Context, s *Service, stream, subject string, x, q uint64) (ClaimResult, error) {
-	return s.settleClaim(ctx, storeOf(s), stream, subject, x, q)
+	status, err := storeOf(s).StreamStatus(ctx, stream, "")
+	if err != nil {
+		return ClaimResult{}, err
+	}
+	return s.settleClaim(ctx, storeOf(s), stream, status.ID, subject, x, q)
+}
+
+// SettleClaimUnderForTest is SettleClaimForTest for a record that the caller read under the
+// stream's identity identity.
+func SettleClaimUnderForTest(ctx context.Context, s *Service, stream, identity, subject string, x, q uint64) (ClaimResult, error) {
+	return s.settleClaim(ctx, storeOf(s), stream, identity, subject, x, q)
+}
+
+// ClaimWaitersForTest counts the reads of s that waited for another read's scan of a claim that
+// still runs (settledClaims).
+func ClaimWaitersForTest(s *Service) int {
+	s.claims.mu.Lock()
+	defer s.claims.mu.Unlock()
+	n := 0
+	for _, scan := range s.claims.scanning {
+		n += scan.waiters
+	}
+	return n
+}
+
+// KeptClaims are a replica's settled claims (settledClaims), for a test that settles them alone.
+type KeptClaims struct{ claims settledClaims }
+
+// Settle settles the claim of the record at x of stream under identity as a read does: with the
+// answer kept for it, scanned false, or else with answer as its own scan's, which it ends with
+// first as the stream's first sequence (settledClaims.begin, settledClaims.end).
+func (k *KeptClaims) Settle(stream, identity string, x, first uint64, answer ClaimResult) (got ClaimResult, scanned bool) {
+	key := claimKey{stream: stream, identity: identity, x: x}
+	kept, ok, scan, _ := k.claims.begin(key)
+	if ok {
+		return kept, false
+	}
+	k.claims.end(key, scan, answer, nil, first)
+	return answer, true
 }
 
 // NewestPassForTest is s's read of the newest copy on ENVOY_CONTROL's pass subject for a request of
@@ -483,16 +535,30 @@ const (
 
 // Decides is whether the copy p applied last decides for a read whose own leader read gives
 // ENVOY_NOTIFICATIONS's identity notificationsIdentity, at the time at, within freshness
-// (passView.decides).
+// (passView.decides), once a read of the copies found that copy as the newest (PassState.view).
 func (p PassState) Decides(notificationsIdentity string, at time.Time, freshness time.Duration) (bool, WaitCause) {
-	return p.state.view().decides(notificationsIdentity, at, freshness)
+	return p.view().decides(notificationsIdentity, at, freshness)
 }
 
 // Decide is what the copy p applied last decides of project for a read whose own leader read gives
 // ENVOY_NOTIFICATIONS's identity notificationsIdentity and its newest message's stored time newest
-// (passView.decide).
+// (passView.decide), once a read of the copies found that copy as the newest (PassState.view).
 func (p PassState) Decide(project, notificationsIdentity string, newest time.Time, freshness time.Duration) (native.ProjectVisibility, PassVerdict, WaitCause) {
-	return p.state.view().decide(project, notificationsIdentity, newest, freshness)
+	return p.view().decide(project, notificationsIdentity, newest, freshness)
+}
+
+func (p PassState) view() passView {
+	view := p.state.view()
+	view.read = controlRead{identity: p.state.identity, tip: p.state.seq}
+	return view
+}
+
+// DecidesAfterRead is Decides once the replica's newest read of the copies found ENVOY_CONTROL
+// under identity, with its pass subject's newest message resolving to the copy at tip, 0 for none.
+func (p PassState) DecidesAfterRead(identity string, tip uint64, notificationsIdentity string, at time.Time, freshness time.Duration) (bool, WaitCause) {
+	view := p.state.view()
+	view.read = controlRead{identity: identity, tip: tip}
+	return view.decides(notificationsIdentity, at, freshness)
 }
 
 // FirstCause is the first of causes in R9's order (firstCause).

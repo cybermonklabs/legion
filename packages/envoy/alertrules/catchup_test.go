@@ -29,6 +29,7 @@ var catchupRules = []string{
 	"envoy_catchup_read_miss_persisting",
 	"envoy_catchup_stream_lost_messages",
 	"envoy_catchup_undecided_copy_wait",
+	"EnvoyCatchupTransferLatchWrittenBack",
 }
 
 // testStack is the stack the rule tests' render selects.
