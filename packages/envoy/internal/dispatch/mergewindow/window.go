@@ -226,8 +226,8 @@ type window struct {
 	sources []rankSources
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
 	// each place once; nil where no layer of the run is ready.
-	runSources [][]int
-	unreadLayer []Readiness
+	runSources        [][]int
+	unreadLayer       []Readiness
 	strictQueueUnread []bool
 	// atHead is the places of the pull requests at each head.
 	atHead map[string][]int
