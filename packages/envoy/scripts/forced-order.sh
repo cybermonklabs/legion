@@ -11,8 +11,6 @@ die() {
   exit 1
 }
 
-# go_seconds <duration>: a duration of go's syntax made of whole hours, minutes and seconds (12m,
-# 1h30m, 90s), in seconds; it fails on any other.
 go_seconds() {
   local rest=$1 seconds=0
   [[ $rest =~ ^([0-9]+[hms])+$ ]] || return 1
@@ -28,7 +26,7 @@ go_seconds() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix> | -tests <test>/<subtest path>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
   echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
   exit 2
 }
@@ -82,7 +80,8 @@ while [ $# -gt 0 ]; do
       ;;
     -tests)
       [ $# -ge 2 ] || usage
-      [[ "$2" =~ ^Test[A-Za-z0-9_]*$ ]] || die "-tests '$2' is no test-name prefix: give Test followed by letters, digits or underscores"
+      [[ "$2" =~ ^Test[A-Za-z0-9_]*(/[A-Za-z0-9_-]+)*$ ]] ||
+        die "-tests '$2' is no test-name prefix and no test with a subtest path: give Test followed by letters, digits or underscores, then any /<subtest> of letters, digits, underscores or hyphens"
       tests="$2"
       shift 2
       ;;
@@ -112,20 +111,19 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$preparing" ]; then
   [ $# -eq 0 ] || usage
-  [ -z "$output$build_only$binaries" ] || usage
+  [ -z "$output" ] && [ -z "$build_only" ] && [ -z "$binaries" ] || usage
   [ -d "$prepare" ] || die "-prepare '$prepare' names no directory"
   prepare="$(cd "$prepare" && pwd)"
 else
   [ $# -ge 1 ] || usage
 fi
-[ -z "$output" ] || [ -z "$build_only$binaries" ] || usage
+[ -z "$output" ] || { [ -z "$build_only" ] && [ -z "$binaries" ]; } ||
+  die "-compile, -build-only and -binaries are three runs: give one of them"
 [ -z "$build_only" ] || [ -z "$binaries" ] ||
   die "-build-only and -binaries are two runs: build the test binaries with one and run them with the other"
 if [ -n "$binaries" ]; then
   [ -z "$server" ] && [ ${#drops[@]} -eq 0 ] && [ -n "$race" ] ||
     die "-binaries runs test binaries built already: -server, -drop and -norace belong to the -build-only run that built them"
-  # Under Bazel the script runs from the checkout (bazel/sh/checkout.sh), and a $(rootpath) names a
-  # runfile of the main repository.
   if [[ $binaries != /* ]] && [ -n "${TEST_SRCDIR:-}" ]; then
     binaries="$TEST_SRCDIR/_main/$binaries"
   fi
@@ -133,9 +131,17 @@ if [ -n "$binaries" ]; then
   [ -f "$binaries/manifest" ] && [ -f "$binaries/nats-version" ] && [ -x "$binaries/test2json" ] ||
     die "-binaries $binaries holds no manifest, nats-version and test2json: build them with -build-only"
 fi
+top_pattern="^$tests"
+run_pattern="^$tests"
+if [[ $tests == */* ]]; then
+  top_pattern="^${tests%%/*}\$"
+  run_pattern="$top_pattern"
+  IFS=/ read -r -a subtests <<<"${tests#*/}"
+  for subtest in "${subtests[@]}"; do
+    run_pattern+="/^$subtest\$"
+  done
+fi
 timeout="${GO_TEST_TIMEOUT:-10m}"
-# The seconds of a deadline kept past a test binary's timeout, for a hung test's goroutine dump and
-# what the script does after the tests end.
 deadline_margin=60
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   timeout_seconds="$(go_seconds "$timeout")" ||
@@ -158,10 +164,6 @@ else
   trap cleanup EXIT
 fi
 
-# Under a deadline, go test starts each test binary through this launcher (go test -exec), which
-# takes the binary's timeout at that binary's own start: go test counts -timeout from there, and a
-# package that starts once another package's -p slot frees would otherwise get a budget the
-# deadline no longer holds. The -list step's run of a binary starts no test, so it keeps its own.
 exec_flags=()
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   cat >"$work/capped" <<EOF
@@ -199,6 +201,10 @@ follow() {
     "$runner" "$@" |
       tee --output-error=exit "$events" |
       jq --unbuffered -nRj --arg tests "$tests" '
+        def selected($name):
+          if $tests | contains("/") then $name == $tests or ($name | startswith($tests + "/"))
+          else $name | test("^" + $tests + "[^/]*$") end;
+
         def start_line: if .open_source == null then "" else "\n" end;
 
         # The output of a package (source "" for an event with no Package) can leave a line open, and
@@ -223,12 +229,12 @@ follow() {
                 | ($event.Output // "") as $output
                 | if $package == "" then emit($output; $package)
                   elif ($event.Action == "pass" or $event.Action == "fail")
-                    and ($event.Test // "" | test("^" + $tests + "[^/]*$")) then
+                    and selected($event.Test // "") then
                     .ran[$package] = true | emit($output; $package)
                   elif $event.Action == "output" and $event.Test == null
                     and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
                     .refused += [$package]
-                    | emit("FAIL\t\($package)\t(forced-order.sh: every \($tests) test of the package skipped, so none ran)\n"; null)
+                    | emit("FAIL\t\($package)\t(forced-order.sh: no \($tests) test of the package ran: each skipped, or none matched)\n"; null)
                   else emit($output; $package) end
               end
           end;
@@ -269,24 +275,15 @@ if [ -n "$binaries" ]; then
 
   undeclared=()
   for i in "${!given_binaries[@]}"; do
-    listed="$(cd "${given_dirs[$i]}" && "${given_binaries[$i]}" -test.list "^$tests")" ||
+    listed="$(cd "${given_dirs[$i]}" && "${given_binaries[$i]}" -test.list "$top_pattern")" ||
       die "${given_imports[$i]}'s test binary could not list its tests: $listed"
-    grep -q "^$tests" <<<"$listed" || undeclared+=("${given_imports[$i]}")
+    grep -q -- "$top_pattern" <<<"$listed" || undeclared+=("${given_imports[$i]}")
   done
   [ ${#undeclared[@]} -eq 0 ] || die "no $tests test in: ${undeclared[*]}"
 
-  # Each binary in its package's directory, as go test runs it, through the launcher under a
-  # deadline. Each binary's events go on to follow as they come, so the log shows the run as it
-  # goes and keeps what came before a kill. jq flushes each line as it prints it, and a pipe keeps a
-  # write of up to PIPE_BUF bytes whole, so another binary's lines do not split a short event.
   launch=()
   [ -z "${LEGION_DEADLINE_END:-}" ] || launch=("$work/capped")
 
-  # given_verdicts <import path>: one binary's events from test2json, then a line with test2json's
-  # exit status. A binary prints no `ok` or `FAIL` line of its package, so the verdict line is
-  # written before the package's pass or fail event, where go test writes it. A binary that panics,
-  # on its timeout among others, ends with no event of its package: its FAIL line then comes from
-  # the exit status, and the run fails.
   # shellcheck disable=SC2329 # run_given_binaries runs it, and follow runs that by its name
   given_verdicts() {
     jq --unbuffered -nRr --arg package "$1" '
@@ -319,7 +316,7 @@ if [ -n "$binaries" ]; then
           code=0
           (cd "${given_dirs[$i]}" &&
             exec "$binaries/test2json" -t -p "${given_imports[$i]}" ${launch[@]+"${launch[@]}"} "${given_binaries[$i]}" \
-              -test.v=test2json -test.paniconexit0 -test.count=1 -test.timeout="$timeout" -test.run "^$tests") ||
+              -test.v=test2json -test.paniconexit0 -test.count=1 -test.timeout="$timeout" -test.run "$run_pattern") ||
             code=$?
           printf '{"ForcedOrderExit":%d}\n' "$code"
           exit "$code"
@@ -452,7 +449,7 @@ fi
 
 if [ -n "$output" ]; then
   mkdir -p "$output"
-  "${go_cmd[@]}" test "${flags[@]}" -c -trimpath -buildvcs=false -o "$output/" "$@"
+  "${go_cmd[@]}" test "${flags[@]}" -c -buildvcs=false -o "$output/" "$@"
   exit
 fi
 
@@ -468,15 +465,14 @@ if [ -n "$build_only" ]; then
     printf '%s\t%s\t%s\n' "$binary" "$import_path" "$dir" >>"$build_only/manifest"
   done
   printf '%s\n' "$ENVOY_FORCED_ORDER_NATS_VERSION" >"$build_only/nats-version"
-  # Go builds test2json on demand (go tool test2json) rather than shipping it in GOTOOLDIR.
   "${go_cmd[@]}" build -trimpath -o "$build_only/test2json" cmd/test2json || die "go build could not build test2json"
   echo "forced-order.sh: the test binaries of $# package(s) are in $build_only" >&2
   exit 0
 fi
 
-"${go_cmd[@]}" test "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -list "^$tests" "$@" >"$work/list" ||
+"${go_cmd[@]}" test "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -list "$top_pattern" "$@" >"$work/list" ||
   { cat "$work/list" >&2; die "go test -list failed"; }
-empty="$(awk -v prefix="^$tests" '
+empty="$(awk -v prefix="$top_pattern" '
   $0 ~ prefix { n++; next }
   /^ok[ \t]/ { if (n == 0) print $2; n = 0; seen++; next }
   /^\?[ \t]/ { print $2; n = 0; seen++; next }
@@ -485,7 +481,7 @@ empty="$(awk -v prefix="^$tests" '
 [ -z "$empty" ] || die "no $tests test in: $empty"
 
 run_forced_order_tests() {
-  "${go_cmd[@]}" test -json "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -count=1 -v -timeout "$timeout" -run "^$tests" "$@"
+  "${go_cmd[@]}" test -json "${flags[@]}" ${exec_flags[@]+"${exec_flags[@]}"} -count=1 -v -timeout "$timeout" -run "$run_pattern" "$@"
 }
 
 follow run_forced_order_tests "$@"

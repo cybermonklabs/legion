@@ -29,6 +29,7 @@ go_library(
 
 go_test(
     name = "listenertest_test",
+    size = "small",
     srcs = [
         "buckets_test.go",
         "control_test.go",
@@ -37,12 +38,12 @@ go_test(
     deps = [
         ":listenertest",
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

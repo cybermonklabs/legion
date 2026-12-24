@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 
-# The layout's live tests are layoutlive_test's alone (below), never core_test's.
 # gazelle:exclude layout_barrier_grants_live_test.go
 # gazelle:exclude layout_ci_copy_advisories_live_test.go
 # gazelle:exclude layout_clickhouse_live_test.go
@@ -20,7 +19,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 # gazelle:exclude live_rig_test.go
 # gazelle:exclude snapshot_live_test.go
 
-# The migration gate checks that it can read the exact auth.conf that Render writes.
 # keep
 exports_files(
     ["testdata/authorization-callout.golden"],
@@ -117,10 +115,10 @@ go_test(
     deadline = 60,  # keep
     embed = [":core"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
@@ -191,12 +189,6 @@ go_tagged_test(
     tags = ["resources:memory:2100"],
 )
 
-# The layout's live tests: servers in the test process started from core's own render of each
-# step, through the seam that skips the verifier (export_test.go), with Cipher's real decisions in
-# front of them from the calloutd Bazel built, so no package of this module imports a Cipher
-# package. Gazelle would write their files into core_test and core_natslive_test, so they are
-# excluded above and this rule is written by hand; main_test.go and export_test.go are both
-# targets', so each binary holds one TestMain and the seam.
 # keep
 go_test(
     name = "layoutlive_test",

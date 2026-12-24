@@ -18,6 +18,7 @@ exports_files(
 
 harness_test(
     name = "test_rules",
+    size = "small",
     src = "test-rules.sh",
     checkout = True,
     data = [

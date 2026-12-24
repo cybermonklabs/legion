@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
@@ -37,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -1058,8 +1058,6 @@ const (
 	catchupIdentity = "catchup-test"
 )
 
-// catchupServices is a BROKER_NATS_SERVICES list holding catch-up's two entries, each naming
-// catch-up's ServiceAccount, beside other services' entries.
 func catchupServices(t *testing.T) []config.NATSService {
 	t.Helper()
 	services, err := config.ParseNATSServices(strings.Join([]string{
@@ -1073,8 +1071,6 @@ func catchupServices(t *testing.T) []config.NATSService {
 	return services
 }
 
-// catchupRequest is the authorization request of a client presenting the platform token raw as
-// user, from server, whose request names iat as its issue time, or none where iat is zero.
 func catchupRequest(raw, user, server string, iat time.Time) Request {
 	req := serviceRequest(raw)
 	req.User, req.ServerID = user, server

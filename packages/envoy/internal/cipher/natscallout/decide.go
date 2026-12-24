@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -17,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/natscred"
@@ -486,16 +486,8 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		Account: layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})})
 }
 
-// iatOffsetBound is how far a catchup-answer request's iat may lie from this service's clock
-// before it is counted and logged: past it, the hub's clock or this one has drifted, and the
-// answer's cap, which the hub's clock alone sets, ends a sending connection that much early or
-// late by this service's reading.
 const iatOffsetBound = 3 * time.Second
 
-// catchupAnswerExpiry is when a catchup-answer user expires: the earlier of its token's expiry
-// and the hub's iat plus L (contracts.CatchupSendingLife). The cap reads the hub's clock, which
-// expires the user, so no offset of this service's clock lengthens a sending connection past L.
-// A request with no iat names no time to count L from, and is refused.
 func catchupAnswerExpiry(deps Deps, req Request, token time.Time) (time.Time, error) {
 	if req.IssuedAt <= 0 {
 		return time.Time{}, refuse(labelNoIssuedAt, "no iat: the authorization request names no issue time, from which a catchup-answer user's life is counted")

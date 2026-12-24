@@ -149,13 +149,12 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 	return &lastseqfault.Contender{
 		Name: name,
 		Write: func(ctx context.Context) error {
-			_, err := reg.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
-				SessionID:           session,
-				MachineID:           machine,
-				Role:                faultRole,
-				Soft:                true,
-				IfClaimRevision:     &unclaimed,
-				ReadClaimFromLeader: true,
+			_, _, err := reg.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
+				SessionID:       session,
+				MachineID:       machine,
+				Role:            faultRole,
+				Soft:            true,
+				IfClaimRevision: &unclaimed,
 			})
 			return err
 		},
@@ -165,7 +164,7 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 		},
 		Gate: func(ctx context.Context) (bool, string) {
 			record := store.Interest{SessionID: session, MachineID: machine, Topics: []string{contracts.RoleTopicPrefix + faultRole}}
-			renewal, err := reg.RenewRoleClaims(ctx, session, "", record, time.Now().UnixMilli(), nil)
+			renewal, err := reg.RenewRoleClaims(ctx, session, "", record, time.Now().UnixMilli(), nil, nil, nil)
 			switch {
 			case err != nil:
 				return false, "its renewal failed: " + err.Error()

@@ -76,7 +76,7 @@ go_library(
         "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
     ] + select({
         "@rules_go//go/platform:aix": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
@@ -91,7 +91,7 @@ go_library(
             "@com_github_prometheus_client_golang//prometheus/promhttp",
         ],
         "@rules_go//go/platform:android": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
@@ -107,7 +107,7 @@ go_library(
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
@@ -122,7 +122,7 @@ go_library(
             "@com_github_prometheus_client_golang//prometheus/promhttp",
         ],
         "@rules_go//go/platform:dragonfly": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
@@ -137,7 +137,7 @@ go_library(
             "@com_github_prometheus_client_golang//prometheus/promhttp",
         ],
         "@rules_go//go/platform:freebsd": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
@@ -152,7 +152,7 @@ go_library(
             "@com_github_prometheus_client_golang//prometheus/promhttp",
         ],
         "@rules_go//go/platform:illumos": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
@@ -167,7 +167,7 @@ go_library(
             "@com_github_prometheus_client_golang//prometheus/promhttp",
         ],
         "@rules_go//go/platform:ios": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
@@ -182,7 +182,7 @@ go_library(
             "@com_github_prometheus_client_golang//prometheus/promhttp",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
@@ -198,7 +198,7 @@ go_library(
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:netbsd": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
@@ -213,7 +213,7 @@ go_library(
             "@com_github_prometheus_client_golang//prometheus/promhttp",
         ],
         "@rules_go//go/platform:openbsd": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
@@ -228,7 +228,7 @@ go_library(
             "@com_github_prometheus_client_golang//prometheus/promhttp",
         ],
         "@rules_go//go/platform:solaris": [
-            "//packages/envoy/internal/clock",
+            "//packages/envoy/clock",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",

@@ -81,7 +81,7 @@ var errLastSeqLaneNotHeld = errors.New("the role's claim no longer names the wal
 // forward again what the first walk forwarded.
 //
 // Once the fault has cleared, the second listener walks the lane until it is drained (readKeptLaneHead
-// and walkKeptRole, as a handover's pass runs them, role_keep_lanes.go:555), on a clock past
+// and walkKeptRole, as a handover's pass runs them, keptLaneHandover.pass), on a clock past
 // bus.KeptRoleClaimWindow, so a claim the second walk left is no longer outstanding and the walk
 // takes it over (walkKeptRole, keptCopyClaimOf): the step the second walk takes
 // next, or the next walk after it where its claim's answer was a failure. The forwards, dead
