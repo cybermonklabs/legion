@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { agentSubject, issueReloadHints } from "@legion/contracts";
 import {
   type CatchupContextHead,
+  type CatchupRegisterRequest,
   type CatchupRegisterResult,
   decodeCatchup,
   ENVOY_CONTEXT_RECORDS_BUCKET,
@@ -11,6 +12,7 @@ import {
   type EnvoyContextBinding,
   type EnvoyNativePosition,
   encodeCatchup,
+  envoyTopicDigest,
   registrationStream,
   sessionMailboxSubject,
   type TokenAnswer,
@@ -118,6 +120,32 @@ const LATE = sessionUser("sess-pair-late-marker");
 const KEPT = contextOf(NAMED, "sess-pair-kept-marker");
 const KEPT_SIBLING = contextOf(SIBLING, KEPT.sid);
 
+/** A topic the orders (A) and (B) follow or unfollow beside SEED. */
+const OTHER_TOPIC = "notifications.dispatch.issue.OPS.*.comment.created";
+
+/**
+ * The two orders of a registration whose topics equal the registration in force's accepted set but
+ * not its current follows: (A) registers SEED, follows OTHER_TOPIC, and a new run whose host
+ * follows SEED registers SEED; (B) registers SEED and OTHER_TOPIC, unfollows OTHER_TOPIC, and a new
+ * run whose host follows both registers both.
+ */
+const ORDERS = [
+  {
+    name: "A",
+    user: sessionUser("sess-pair-order-a"),
+    first: [SEED],
+    change: "follow",
+    rerun: [SEED],
+  },
+  {
+    name: "B",
+    user: sessionUser("sess-pair-order-b"),
+    first: [SEED, OTHER_TOPIC],
+    change: "unfollow",
+    rerun: [SEED, OTHER_TOPIC],
+  },
+] as const;
+
 function withoutWatermark(position: EnvoyNativePosition) {
   const { accounted_seq: _seq, accounted_at: _at, ...rest } = position;
   return rest;
@@ -159,6 +187,7 @@ function retryingClock(start: number): DrivenClock {
         RETRIED,
         LATE,
         KEPT,
+        ...ORDERS.map(({ user }) => user),
       ],
     });
     const sessions: NativeSession[] = [];
@@ -803,6 +832,32 @@ function retryingClock(start: number): DrivenClock {
         restoredThrough: last + 1,
       });
       return { identity, through: last + 1 };
+    }
+
+    for (const order of ORDERS) {
+      test(`(${order.name}) a new run whose host's follows equal the accepted set of the registration in force but not its current follows registers exactly its host's follows: catch-up commits a replacing registration under a new pair, and the head follows exactly that set`, async () => {
+        const { user } = order;
+        const directory = hostDirectory();
+        const first = await active(user, directory, TOKEN, order.first);
+        await (order.change === "follow"
+          ? first.session.follow([OTHER_TOPIC])
+          : first.session.unfollow([OTHER_TOPIC]));
+        const inForce = commits(user).at(-1)?.commit;
+        for (const session of sessions.splice(0)) await session.close();
+        const sent = registrations(user).length;
+        await active(user, directory, TOKEN, order.rerun);
+        const answered = await until("the new run's registration answered", () =>
+          registrations(user, sent).find((request) => resultOf(request) !== undefined)
+        );
+        const request = registrations(user, sent)[0]?.body as CatchupRegisterRequest | undefined;
+        expect([...(request?.topics ?? [])].sort()).toEqual([...order.rerun].sort());
+        const answer = resultOf(answered);
+        expect(answer?.commit.change).toBe(changeOf(answered));
+        expect(answer?.commit.change).not.toBe(inForce?.change);
+        expect(answer?.commit.registration_seq).not.toBe(inForce?.registration_seq);
+        const { head } = await readHead(harness, user);
+        expect([...(head?.follows ?? [])].sort()).toEqual(order.rerun.map(envoyTopicDigest).sort());
+      });
     }
 
     // The last two rows replace the stream every row above them stores in.
