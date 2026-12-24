@@ -36,7 +36,8 @@ theorem currentReaderHasInstalledInheritedNudge (r : Runner Original) (boot : Bo
   let issue := key.issue
   obtain ⟨row, foundRow, _, _, activeA2, aligned⟩ := running.2.1
   obtain ⟨seed, install, old, target, abort, afterSeed, before, actualSeed, conclusion, installed⟩ :=
-    firstInheritedNudgeInstallationIsExact r boot limits config n attempt owedId stamp record saved successor nudged ⟨.a2, activeA2⟩
+    firstInheritedNudgeInstallationIsExact r boot limits config n attempt owedId stamp record saved successor nudged
+      pending unwritten ⟨.a2, activeA2⟩
   have seeded := (r.nativeStepAt seed _ actualSeed (by intro _ nope; cases nope)).drainEffect
   have originCurrent := cancellationSourceIsCurrent seeded
   have stays := R9.sameCurrentAcross r seed n key originCurrent active
