@@ -78,14 +78,17 @@ private theorem noSource (merge : OpaqueMerge.State) (n obligation : Nat) :
       rw [congrArg Prod.fst (Option.some.inj chosen)] at tag
       cases tag
     · cases chosen
+  change (project r input).sourceCommit n ≠ _
   apply fallback
   by_cases early : n < 16
-  · have event := ((WorkerLaunch.runningPrefix merge).joinBefore (tail merge) rfl rfl rfl).2 n early
-    simp only [project, event.2.1]
+  · have event : r.event n = (WorkerLaunch.runningPrefix merge).event n :=
+      (((WorkerLaunch.runningPrefix merge).joinBefore (tail merge) rfl rfl rfl).2 n early).2.1
+    simp only [project, event]
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
   · have sample : 16 + (n - 16) = n := by omega
     have eq := (WorkerLaunch.runningPrefix merge).joinEventAtTail (tail merge) rfl rfl rfl (n - 16)
-    have event : r.event n = .fleet .tick := by simpa only [sample] using eq
+    rw [sample] at eq
+    have event : r.event n = .fleet .tick := eq
     simp only [project, event] <;> rfl
 
 /-- The deadline predicate rejects a booted, overdue worker that receives no
@@ -99,25 +102,28 @@ theorem overdueWorkerWithoutResponse (merge : OpaqueMerge.State) :
   have snap (n : Nat) (late : 16 ≤ n) : r.state n = state merge (n - 16) := by
     have idx : 16 + (n - 16) = n := by omega
     have eq := (WorkerLaunch.runningPrefix merge).joinStateAtTail (tail merge) rfl rfl rfl (n - 16)
-    simpa only [idx] using eq
+    rw [idx] at eq
+    exact eq
   have edge (n : Nat) (late : 16 ≤ n) : r.event n = .fleet .tick := by
     have idx : 16 + (n - 16) = n := by omega
     have eq := (WorkerLaunch.runningPrefix merge).joinEventAtTail (tail merge) rfl rfl rfl (n - 16)
-    simpa only [idx] using eq
+    rw [idx] at eq
+    exact eq
   have stableAt (n : Nat) (late : 16 ≤ n) : LiveWithoutEffect (r.state n) := by
     rw [snap n late]
     exact stable merge (n - 16)
   have initial := ((WorkerLaunch.runningPrefix merge).joinBefore (tail merge) rfl rfl rfl).1 0 (by decide)
+  have initialState : r.state 0 = (WorkerLaunch.runningPrefix merge).state 0 := initial.1
   have boot : Boots r := by
     unfold Boots
-    rw [initial.1]
+    rw [initialState]
     exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ h; cases h), (by intro _ h; cases h), initial.2.trans rfl, rfl⟩
   refine ⟨r, boot, fun m late => (stableAt m (by omega)).2.2.2.2.2.1, ?_⟩
   intro deadline
   have now : 0 + (project r input).workerLimit 0 ≤ (timed (r.state 17)).now := by
     change 0 + r.limits.worker 0 ≤ (timed (r.state 17)).now
     unfold Runner.limits
-    rw [initial.1, snap 17 (by decide)]
+    rw [initialState, snap 17 (by decide)]
     exact Nat.le_refl 1
   have atDue := stableAt 17 (by decide)
   obtain ⟨m, later, activity | replaced | exhausted | ordinary | retired⟩ | ⟨m, owed, source, _⟩ :=
