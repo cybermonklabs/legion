@@ -1,15 +1,5 @@
 package api
 
-// v2_projects.go is the projects, architecture, repositories, priorities and deployment settings
-// of /api/v2 (R1 of dispatch://INFRA-4071/spec): the projects and the patch of one, which takes
-// the default assignee, the gated steps, the default repository and the proven-sessions setting
-// that PUTs and a DELETE of /api/v1 wrote (the route map's J16); a project's architecture, its
-// sources and the sync route the syncs of /api/v1 become (J15); the finished issues with their
-// plans and ratings; the related-item search; the near-copy gate's records, in the envelope; the
-// App's installation on one repository; the priorities and the acts of one (J29); the deployment
-// settings (J19); and the counts of the related-item checks (J30). The app-installation
-// read's {owner}/{repo} keeps the answer /api/v1 gives it (R7).
-
 import (
 	"encoding/json"
 	"errors"
@@ -32,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The refusals of the objects a project group route's path names (dispatch://INFRA-4071/spec R7).
 var (
 	priorityMissingRefusal           = apicode.Refusal{Condition: apicode.PriorityMissing, Code: apicode.PriorityNotFound}
 	nearCopyCheckMissingRefusal      = apicode.Refusal{Condition: apicode.NearCopyCheckMissing, Code: apicode.NearCopyCheckNotFound}
@@ -50,61 +39,36 @@ var (
 	priorityWrittenRefusal           = apicode.Refusal{Condition: apicode.PriorityWrittenSinceRead, Code: apicode.PriorityChanged}
 )
 
-// projectDefaultAssigneeText is what the routes that read or write a project's default assignee
-// say of it.
 const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
 	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
 	"and who a question without an explicit recipient on an unassigned issue reaches"
 
-// architectureSourceText is what the routes answering architecture sources say of the row.
 const architectureSourceText = "components how many components the project holds from it"
 
-// projectDefaultRepositoryText is what the routes that read or write a project's default repository
-// say of it.
 const projectDefaultRepositoryText = "the repository, owner/name, an issue of the project resolves to when neither " +
 	"the issue nor an issue above it names one"
 
-// projectProvenSessionsText is what the routes that read or write a project's proven-sessions
-// setting say of it.
 const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which a " +
 	"role-holder publication, the role a recorded result stores, and a parent's architect's filing of a child " +
 	"with no priority under a P0 issue without the p0 scope each count the writer's session only on a " +
 	"credential that proves it"
 
-// projectListV2Query is GET /api/v2/projects's query.
 type projectListV2Query struct {
 	pageQuery
-	// Include default_assignee adds each project's default assignee, which needs the person scope.
 	Include []string `query:"include,comma" enum:"default_assignee"`
 }
 
-// projectV2 is a project as /api/v2 reads of projects answer it: model.Project's members,
-// with its default repository under the name PATCH /api/v2/projects/{key} writes it by, and its
-// default assignee where the request asks for it (include=default_assignee, or a patch that wrote
-// it), since the default names a person and only a caller holding the person scope reads it, and
-// on the create's answer, which tells the creator the default the create stored as POST
-// /api/v1/projects does (createdProject). It is a type of its own
-// (dispatch://INFRA-4071/spec R3).
 type projectV2 struct {
-	Key        string   `json:"key"`
-	Name       string   `json:"name"`
-	OpenAsks   int      `json:"open_asks"`
-	GatedSteps []string `json:"gated_steps"`
-	// DefaultRepository is model.Project's DefaultRepo: the repository an issue of the project
-	// resolves to when neither the issue nor an issue above it names one. A project with none
-	// carries no member, as GET /api/v1/projects answers it.
-	DefaultRepository *string `json:"default_repository,omitempty"`
-	// ProvenSessions is model.Project's ProvenSessions: the project's proven-sessions setting,
-	// which PATCH /api/v2/projects/{key} writes.
-	ProvenSessions  bool      `json:"proven_sessions"`
-	CreatedAt       time.Time `json:"created_at"`
-	DefaultAssignee *string   `json:"default_assignee,omitempty"`
+	Key               string    `json:"key"`
+	Name              string    `json:"name"`
+	OpenAsks          int       `json:"open_asks"`
+	GatedSteps        []string  `json:"gated_steps"`
+	DefaultRepository *string   `json:"default_repository,omitempty"`
+	ProvenSessions    bool      `json:"proven_sessions"`
+	CreatedAt         time.Time `json:"created_at"`
+	DefaultAssignee   *string   `json:"default_assignee,omitempty"`
 }
 
-// projectV2Query reads the projects GET /api/v2/projects pages through, by key, each with its open
-// asks counted as GET /api/v1/projects counts them (projectOpenAsksJoin), its default repository,
-// its proven-sessions setting and its default assignee: every project, or the one $1 names, $2 of
-// them from $3.
 const projectV2Query = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
 		from projects p` + projectOpenAsksJoin + `
@@ -112,8 +76,6 @@ const projectV2Query = `
 		order by p.key
 		limit $2 offset $3`
 
-// readProjectsV2 is limit projects from offset, by key: every project, or the one key names where
-// it is not nil, each with its default assignee where withDefault says so.
 func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
 	rows, err := s.deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset)
 	if err != nil {
@@ -125,8 +87,6 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
 			return projectV2{}, err
 		}
-		// A stored list may hold the retired `decisions` step until the decisions step rewrites
-		// it, as GET /api/v1/projects reads it (scanListedProject).
 		// kept for one release: check-narrowings
 		project.GatedSteps = gatedStepsWithout(project.GatedSteps)
 		if withDefault {
@@ -136,9 +96,6 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 	})
 }
 
-// listProjectsV2 answers GET /api/v2/projects: one page of the projects GET /api/v1/projects lists,
-// each with its default assignee where include=default_assignee asks for it, which GET
-// /api/v1/settings/project-default-assignees answered (the route map's J17).
 func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -157,10 +114,6 @@ func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(projects, total, query.pageQuery))
 }
 
-// createProjectV2 answers POST /api/v2/projects: the create POST /api/v1/projects makes
-// (createProjectFrom), answered as GET /api/v2/projects lists the project, with the default
-// assignee the create stored (dispatch://INFRA-4071/spec
-// R1).
 func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	created, ok := s.createProjectFrom(w, r, v2Body[createProjectInput](r))
 	if !ok {
@@ -173,42 +126,15 @@ func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// patchProjectV2Input is PATCH /api/v2/projects/{key}'s body: the columns of a project the
-// PUTs and the DELETE of /api/v1 wrote (the route map's J16, and the proven-sessions setting #4725
-// added), each absent to leave it as it stands.
 type patchProjectV2Input struct {
-	// DefaultAssignee is the email of the person the project's unowned work lands on, which
-	// needs the person scope; null leaves it as it stands, and blank is refused, since the default
-	// cannot be cleared.
 	DefaultAssignee *string `json:"default_assignee"`
-	// GatedSteps is the design-gate steps the deployment that serves the project gates, in the
-	// order it gates them, [] for none.
 	// kept for one release: steps-write-admits
-	GatedSteps *[]string `json:"gated_steps" enum:"decisions,criteria,spec"`
-	// DefaultRepository is the repository an issue of the project resolves to when neither the
-	// issue nor an issue above it names one: "owner/name" sets it and null clears it. It is held as
-	// its bytes because absent, null and a value are its states (parseIssueRepo).
+	GatedSteps        *[]string       `json:"gated_steps" enum:"decisions,criteria,spec"`
 	DefaultRepository json.RawMessage `json:"default_repository"`
-	// ProvenSessions turns the project's proven-sessions setting on (true), as PUT
-	// /api/v1/projects/{key}/proven-sessions does, or off (false), as its DELETE does, which needs
-	// the person scope (the row's authority rule).
-	ProvenSessions *bool        `json:"proven_sessions"`
-	Actor          *model.Actor `json:"actor"`
+	ProvenSessions    *bool           `json:"proven_sessions"`
+	Actor             *model.Actor    `json:"actor"`
 }
 
-// patchProjectV2 answers PATCH /api/v2/projects/{key}: the writes PUT
-// /api/v1/projects/{key}/default-assignee, PUT /api/v1/projects/{key}/gated-steps, PUT
-// /api/v1/projects/{key}/default-repository and PUT and DELETE
-// /api/v1/projects/{key}/proven-sessions make (writeProjectDefaultAssignee,
-// writeProjectProvenSessions, writeProjectGatedSteps, writeProjectDefaultRepository), each held to
-// its own rule, in one transaction, answered as the project GET /api/v2/projects lists. The
-// default assignee is the person's own call, and turning the proven-sessions setting off weakens a
-// check, so a patch naming either writes its events as the person the credential acts for
-// (actingPerson), whose person scope the authority gate has already held it to; every other patch
-// names the caller (requireActor). The default repository belongs to the
-// deployment, so a credential scoped to one project is refused it here, the project this path
-// names included, as the PUT's write class refuses it (scopeDeployment); the row's own class,
-// scopeProject, is the other fields'.
 func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -238,7 +164,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	var actor model.Actor
 	var ok bool
 	if body.DefaultAssignee != nil || (body.ProvenSessions != nil && !*body.ProvenSessions) {
-		actor, ok = s.actingPerson(w, r)
+		actor, ok = s.settingsWriter(w, r, body.Actor)
 	} else {
 		actor, ok = s.requireActor(w, r, body.Actor)
 	}
@@ -273,9 +199,6 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 		events = append(events, event)
 	}
-	// The setting before the gated steps and the default repository: each of their writes reads
-	// the project row again under its owner lock, so its event carries the setting this patch
-	// wrote.
 	if body.ProvenSessions != nil {
 		event, err := s.writeProjectProvenSessions(r.Context(), tx, actor, &project, *body.ProvenSessions)
 		if err != nil {
@@ -296,8 +219,6 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 			events = append(events, *event)
 		}
 	}
-	// The default repository last: its write reads the project row back in tx, so its event
-	// carries the row as every field of this patch left it.
 	if repoNamed {
 		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
 		if err != nil {
@@ -325,8 +246,6 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, patched[0])
 }
 
-// requireProjectV2 answers whether the project key names exists, and where it does not writes 404
-// PROJECT_NOT_FOUND (dispatch://INFRA-4071/spec R7).
 func (s *server) requireProjectV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -335,9 +254,6 @@ func (s *server) requireProjectV2(w http.ResponseWriter, r *http.Request, key st
 	return true
 }
 
-// getArchitectureTreeV2 answers GET /api/v2/projects/{key}/architecture: the tree GET
-// /api/v1/projects/{key}/architecture answers (getArchitectureTree), the project held to exist
-// first.
 func (s *server) getArchitectureTreeV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
@@ -345,23 +261,13 @@ func (s *server) getArchitectureTreeV2(w http.ResponseWriter, r *http.Request) {
 	s.getArchitectureTree(w, r)
 }
 
-// projectPlansV2Query is GET /api/v2/projects/{key}/plans's query: one page of the finished
-// issues, their close within [from, to), each bound optional, and with planned_or_rated=true only
-// those with a plan or at least one rating, as /api/v1's ?planned_or_rated=true keeps them.
 type projectPlansV2Query struct {
 	pageQuery
-	From *time.Time `query:"from"`
-	To   *time.Time `query:"to"`
-	// PlannedOrRated, true, lists only an issue with a plan or at least one rating, which the
-	// page's total then counts.
-	PlannedOrRated bool `query:"planned_or_rated"`
+	From           *time.Time `query:"from"`
+	To             *time.Time `query:"to"`
+	PlannedOrRated bool       `query:"planned_or_rated"`
 }
 
-// listProjectPlansV2 answers GET /api/v2/projects/{key}/plans: one page of the finished issues GET
-// /api/v1/projects/{key}/plans lists (projectFinishedIssues), newest close first, the project held
-// to exist first, its close within from and to, which /api/v1 names since and until, and only
-// those with a plan or a rating with planned_or_rated=true. The page is its limit and offset, so
-// the read takes no limit of /api/v1's and answers none of its counts but the page's total.
 func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -383,13 +289,10 @@ func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(finished.Issues, query.pageQuery))
 }
 
-// architectureSourcesV2Query is GET /api/v2/projects/{key}/architecture-sources's query: one page.
 type architectureSourcesV2Query struct {
 	pageQuery
 }
 
-// listProjectArchitectureSourcesV2 answers GET /api/v2/projects/{key}/architecture-sources: one
-// page of the sources GET /api/v1/projects/{key}/architecture-sources lists (querySources).
 func (s *server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -406,9 +309,6 @@ func (s *server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http
 	WriteJSON(w, http.StatusOK, pageOf(sources, v2Query[architectureSourcesV2Query](r).pageQuery))
 }
 
-// deleteArchitectureSourceV2 answers DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}:
-// the removal DELETE /api/v1 makes there (deleteArchitectureSourceAs), a bearer naming its session
-// in actor.
 func (s *server) deleteArchitectureSourceV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
@@ -420,9 +320,6 @@ func (s *server) deleteArchitectureSourceV2(w http.ResponseWriter, r *http.Reque
 	s.deleteArchitectureSourceAs(w, r, actor)
 }
 
-// putArchitectureSourceV2 answers PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}:
-// the save PUT /api/v1 makes there (putArchitectureSourceFrom), under the no-op rule of
-// dispatch://INFRA-4071/spec R8 (architectureSourceSaveChangesNothing).
 func (s *server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
@@ -430,32 +327,15 @@ func (s *server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request)
 	s.putArchitectureSourceFrom(w, r, v2Body[putArchitectureSourceInput](r), architectureSourceSaveChangesNothing)
 }
 
-// architectureSourceSaveChangesNothing reports whether a save of input, its branch trimmed, would
-// leave the stored source exactly as it stands: an enabled source of the same branch. A disabled
-// source is enabled by the save, which is a change. A source records no setter, so the save that
-// changes nothing answers the source as it stands whoever sends it (noSetterRecorded).
 func architectureSourceSaveChangesNothing(stored model.ArchitectureSource, input putArchitectureSourceInput) bool {
 	return stored.Enabled &&
 		putChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, noSetterRecorded, "")
 }
 
-// architectureSyncV2Input is POST /api/v2/projects/{key}/architecture-syncs's body.
 type architectureSyncV2Input struct {
-	// Repos names the sources to import, each owner/name; absent or [] imports every source of
-	// the project.
 	Repos []string `json:"repos"`
 }
 
-// syncArchitectureV2 answers POST /api/v2/projects/{key}/architecture-syncs, the route the
-// syncs of /api/v1 become (the route map's J15): every source of the project, as POST
-// /api/v1/projects/{key}/architecture-sources/sync imports them (syncProjectSources), or the ones
-// repos names, each as POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync imports
-// it (Importer.Sync). Every named source is held to exist before any is imported, and each is
-// imported whatever another's import did. A failure recorded on its row - an access failure
-// among them, which the one-source route of /api/v1 answers 409 SOURCE_ACCESS - is that row's
-// last_error at 200; only one that could not be recorded is a 500, and a named source removed
-// while the sync runs is the 404 of a source the project does not hold, once those before it are
-// imported.
 func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -503,8 +383,6 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 			writeSourceNotFound(w, r, key, source.Repo)
 			return
 		case err != nil && synced.Project == "":
-			// Sync could not even record the failure on the row: the database, not the model
-			// or GitHub, is what broke.
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -513,16 +391,10 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(sources, pageQuery{}))
 }
 
-// relatedSearchV2Query is POST /api/v2/projects/{key}/related-searches's query.
 type relatedSearchV2Query struct {
-	// Include other_projects adds the answered questions of other projects beside related.
 	Include []string `query:"include,comma" enum:"other_projects"`
 }
 
-// postRelatedSearchV2 answers POST /api/v2/projects/{key}/related-searches: the check POST
-// /api/v1/projects/{key}/related runs (answerRelated), its title capped as an issue's is, which
-// offers the answered questions of other projects only where include=other_projects asks for them
-// (the route map's J30); /api/v1's POST always offered them.
 func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
@@ -535,18 +407,12 @@ func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 	s.answerRelated(w, r, request, slices.Contains(v2Query[relatedSearchV2Query](r).Include, "other_projects"))
 }
 
-// nearCopyChecksV2Query is GET /api/v2/projects/{key}/near-copy-checks's query: one page, within a
-// window of created_at.
 type nearCopyChecksV2Query struct {
 	pageQuery
-	// From and To window created_at, From inclusive and To exclusive.
 	From *time.Time `query:"from"`
 	To   *time.Time `query:"to"`
 }
 
-// The reads of GET /api/v2/projects/{key}/near-copy-checks: one page of a project's rows ($1),
-// within [$2, $3) when given, oldest first, $4 of them from $5, and how many rows the window
-// holds.
 const (
 	nearCopyChecksV2PageQuery = `
 select ` + nearCopyCheckColumns + `, null::text
@@ -564,16 +430,10 @@ select count(*)
    and ($3::timestamptz is null or created_at < $3)`
 )
 
-// listNearCopyChecksV2 answers GET /api/v2/projects/{key}/near-copy-checks: the rows GET
-// /api/v1/near-copy-checks?project={key} reads, in the envelope, paged by limit and offset in
-// place of /api/v1's after and next_after, since this read is none of the logs of
-// dispatch://INFRA-4071/spec R5.
 func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	// Ahead of the project check, which reads the pool too: a server with no store is answered
-	// DATABASE_UNAVAILABLE rather than a read of a pool it does not have.
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -610,9 +470,6 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(checks, total, query.pageQuery))
 }
 
-// getNearCopyCheckV2 answers GET /api/v2/near-copy-checks/{id}: the row GET
-// /api/v1/near-copy-checks/{id} reads (readNearCopyCheck), an id that is no uuid naming no row
-// either (dispatch://INFRA-4071/spec R7).
 func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -639,48 +496,31 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, check)
 }
 
-// prioritiesV2Query is GET /api/v2/priorities's query.
 type prioritiesV2Query struct {
 	pageQuery
-	// Project narrows the work counted and the faults to these projects, never the priorities.
 	Project []string `query:"project"`
-	// Include fault_issues adds each fault's newest rows.
 	Include []string `query:"include,comma" enum:"fault_issues"`
 }
 
-// prioritiesV2 is GET /api/v2/priorities's answer: the envelope of priorities, each beside the work
-// under it, and the faults beside the envelope, each with its rows only where
-// include=fault_issues asks for them. It is a type of its own
-// (dispatch://INFRA-4071/spec R3).
 type prioritiesV2 struct {
 	page[displaymodel.PriorityRow]
 	WorkUnderNoPriority workUnderNoPriorityV2 `json:"work_under_no_priority"`
 	PriorityWorkParked  priorityWorkParkedV2  `json:"priority_work_parked"`
-	// Empty is the sentence saying why the list is empty, where no priority is live.
-	Empty string `json:"empty,omitempty"`
+	Empty               string                `json:"empty,omitempty"`
 }
 
-// workUnderNoPriorityV2 is the first fault (model.WorkUnderNoPriority): its count, its counts by
-// project but on the read of the counts alone (limit=0 with no include=fault_issues), which does
-// not group them, and its rows with include=fault_issues.
 type workUnderNoPriorityV2 struct {
 	Count     int                    `json:"count"`
 	ByProject *map[string]int        `json:"by_project,omitempty"`
 	Issues    *[]model.PriorityIssue `json:"issues,omitempty"`
 }
 
-// priorityWorkParkedV2 is the second fault (model.PriorityWorkParked): its count, its counts by
-// priority but on the read of the counts alone, and its rows with include=fault_issues.
 type priorityWorkParkedV2 struct {
 	Count      int                    `json:"count"`
 	ByPriority *map[string]int        `json:"by_priority,omitempty"`
 	Issues     *[]model.PriorityIssue `json:"issues,omitempty"`
 }
 
-// listPrioritiesV2 answers GET /api/v2/priorities: one page of what GET /api/v1/priorities reads
-// (readPriorities). limit=0 is /api/v1's summary=true: the read of the fault counts alone,
-// which fills no priority's row and reads no fault row, unless include=fault_issues asks for the
-// rows, which only the whole read reads.
 func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -707,9 +547,6 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if query.Limit > 0 {
 		answer.page = pageOf(body.Priorities, query.pageQuery)
-		// Each description on the page carries its display tree and the references it cites for a
-		// caller that sent `Dispatch-Trees: 1`, as GET /api/v1/priorities answers every one
-		// (readPriorityTrees, readPriorityReferences).
 		s.readPriorityTrees(r, answer.Items)
 		s.readPriorityReferences(r, answer.Items)
 	}
@@ -724,14 +561,10 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// createPriorityV2 answers POST /api/v2/priorities: the write POST /api/v1/priorities makes
-// (createPriorityFrom).
 func (s *server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
 	s.createPriorityFrom(w, r, v2Body[createPriorityInput](r))
 }
 
-// requirePriorityV2 answers whether the priority id names exists, gone or live, and where it does
-// not writes 404 PRIORITY_NOT_FOUND (dispatch://INFRA-4071/spec R7). A gone priority's writes are
 // refused with the same code by the store itself (refusePriorityWrite).
 func (s *server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	_, held, err := prioritystore.Read(r.Context(), s.deps.Store.Pool, id)
@@ -745,8 +578,6 @@ func (s *server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id st
 	return held
 }
 
-// deletePriorityV2 answers DELETE /api/v2/priorities/{id}: the delete DELETE /api/v1/priorities/{id}
-// makes (deletePriorityAs), a bearer naming its session in actor.
 func (s *server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requirePriorityV2(w, r, r.PathValue("id")) {
 		return
@@ -758,8 +589,6 @@ func (s *server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
 	s.deletePriorityAs(w, r, actor)
 }
 
-// patchPriorityV2 answers PATCH /api/v2/priorities/{id}: the write PATCH /api/v1/priorities/{id}
-// makes (patchPriorityFrom).
 func (s *server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requirePriorityV2(w, r, r.PathValue("id")) {
 		return
@@ -767,15 +596,11 @@ func (s *server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
 	s.patchPriorityFrom(w, r, v2Body[patchPriorityInput](r))
 }
 
-// priorityActsV2Query is GET /api/v2/priorities/{id}/acts's query.
 type priorityActsV2Query struct {
 	pageQuery
 	Sort querySort `query:"sort" enum:"at" default:"-at"`
 }
 
-// listPriorityActsV2 answers GET /api/v2/priorities/{id}/acts: one page of the acts GET
-// /api/v1/priorities/{id}/history answers (priorityActsOf), newest first, or oldest first with
-// sort=at (the route map's J29).
 func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -800,20 +625,13 @@ func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, page)
 }
 
-// relatedCheckStatsV2Query is GET /api/v2/related-check-stats's query.
 type relatedCheckStatsV2Query struct {
-	// Project keeps the checks of these projects; none is every project.
-	Project []string `query:"project"`
-	// SourceKind keeps the checks of the writes of one kind.
-	SourceKind string `query:"source_kind" enum:"issue,ask,decision_block"`
-	// From and To window created_at, From inclusive and To exclusive.
-	From *time.Time `query:"from"`
-	To   *time.Time `query:"to"`
+	Project    []string   `query:"project"`
+	SourceKind string     `query:"source_kind" enum:"issue,ask,decision_block"`
+	From       *time.Time `query:"from"`
+	To         *time.Time `query:"to"`
 }
 
-// relatedCheckStatsV2 is GET /api/v2/related-check-stats's answer: model.RelatedChecksReport, its
-// project echo the list project= names, where /api/v1's names one project. It is a type of its
-// own (dispatch://INFRA-4071/spec R3).
 type relatedCheckStatsV2 struct {
 	Project            []string                 `json:"project"`
 	SourceKind         *string                  `json:"source_kind"`
@@ -831,8 +649,6 @@ type relatedCheckStatsV2 struct {
 	TotalMS            model.RelatedCheckTiming `json:"total_ms"`
 }
 
-// getRelatedCheckStatsV2 answers GET /api/v2/related-check-stats: the counts GET
-// /api/v1/related-checks answers (relatedChecksReportOf), of every project project= names.
 func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

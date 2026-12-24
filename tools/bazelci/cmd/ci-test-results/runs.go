@@ -18,10 +18,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// eventFields is ci.yaml's event-fields.json, which the targets job writes on each pull-request
-// run and each dispatch: the event, the commit the run checked out (GITHUB_SHA, a pull request's
-// merge commit), the pull request's number and the dispatch inputs. The ref is read but not
-// retained: a branch name can hold a private identifier.
 type eventFields struct {
 	EventName   string                     `json:"event_name"`
 	SHA         string                     `json:"sha"`
@@ -34,10 +30,6 @@ type pullRequestFields struct {
 	Number *int64 `json:"number"`
 }
 
-// appliedSelection is the selection a run's targets job applied, ci-targets/selection.json
-// (.github/scripts/ci-targets/targets.py): the route .github/scripts/ci-route.sh gave the run and
-// the test jobs that route started, with the run, attempt and commit (GITHUB_SHA) it was written
-// in.
 type appliedSelection struct {
 	RunID   json.Number `json:"run_id"`
 	Attempt json.Number `json:"run_attempt"`
@@ -58,9 +50,6 @@ type measurementRecord struct {
 	Files   []measurementFile `json:"files"`
 }
 
-// candidateRecord is the pull request the runs are proof for: its current head and the merge base
-// of that head with its base branch, as GitHub (or, in a diagnostic, the local repository) gives
-// them.
 type candidateRecord struct {
 	PullRequest int64    `json:"pull_request"`
 	BaseRef     string   `json:"base_ref"`
@@ -69,21 +58,18 @@ type candidateRecord struct {
 	Problems    []string `json:"problems"`
 }
 
-// runRecord is one run attempt joined to the commit it claims, its event and selection, the
-// checkout of each counted job, its jobs and the executed reports it supplied.
 type runRecord struct {
-	RunID      int64             `json:"run_id"`
-	Attempt    int               `json:"attempt"`
-	Side       string            `json:"side"`
-	Commit     string            `json:"commit"`
-	Tree       string            `json:"tree,omitempty"`
-	Path       string            `json:"path,omitempty"`
-	Event      string            `json:"event"`
-	Conclusion string            `json:"conclusion,omitempty"`
-	CreatedAt  *time.Time        `json:"created_at,omitempty"`
-	Selection  *eventFields      `json:"selection,omitempty"`
-	Applied    *appliedSelection `json:"applied_selection,omitempty"`
-	// InputsCommit is the run's creation commit, whose ci.yaml declares its inputs' defaults.
+	RunID        int64              `json:"run_id"`
+	Attempt      int                `json:"attempt"`
+	Side         string             `json:"side"`
+	Commit       string             `json:"commit"`
+	Tree         string             `json:"tree,omitempty"`
+	Path         string             `json:"path,omitempty"`
+	Event        string             `json:"event"`
+	Conclusion   string             `json:"conclusion,omitempty"`
+	CreatedAt    *time.Time         `json:"created_at,omitempty"`
+	Selection    *eventFields       `json:"selection,omitempty"`
+	Applied      *appliedSelection  `json:"applied_selection,omitempty"`
 	InputsCommit string             `json:"inputs_commit,omitempty"`
 	Inputs       map[string]string  `json:"effective_inputs,omitempty"`
 	Suites       []string           `json:"suites"`
@@ -95,8 +81,6 @@ type runRecord struct {
 	reports      []preparedReport
 }
 
-// scanLog calls each with every line of a job log, without the runner's timestamp and byte-order
-// mark, until each returns an error.
 func scanLog(name string, each func(line string) error) error {
 	f, err := os.Open(name)
 	if err != nil {
@@ -120,8 +104,6 @@ func scanLog(name string, each func(line string) error) error {
 	return scanner.Err()
 }
 
-// checkoutCommits reads the commits actions/checkout printed in a job log: the line after each
-// `[command]<git> log -1 --format=%H`, which checkout runs with no shell.
 func checkoutCommits(name string) ([]string, error) {
 	var commits []string
 	expect := false
@@ -148,16 +130,8 @@ func checkoutCommits(name string) ([]string, error) {
 	return commits, nil
 }
 
-// usesLine is the line a job log of a reusable workflow's job opens with:
-// `Uses: <owner>/<repo>/<workflow path>@<ref> (<commit>)`.
 var usesLine = regexp.MustCompile(`^Uses: ([^/ ]+/[^/ ]+)/([^@ ]+)@\S+ \([0-9a-f]{40}\)$`)
 
-// producingStep names the step of a job log that printed a native report's declared command, as
-// <workflow path>:<job>:<step>. The workflow path is the log's Uses: line. The step is the display
-// name of its `##[start-action display=...]` line where it runs inside a composite action, else the
-// log's `Run <first script line>` header of the step, the only name a job log gives a run step.
-// Only the header group of a step, where the runner prints its script, is read, and exactly one
-// step must print the command.
 func producingStep(name, job string, command []string) (string, error) {
 	want := strings.Join(command, " ")
 	var workflow, step, found string
@@ -242,8 +216,6 @@ func (f *eventFields) input(name string) string {
 	return strings.Trim(string(f.Inputs[name]), `"`)
 }
 
-// dispatchDefaults reads the workflow_dispatch inputs a ci.yaml declares, each with its default
-// as the run receives it: a declared default as text, else empty.
 func dispatchDefaults(content []byte) (map[string]string, error) {
 	var w struct {
 		On struct {
@@ -267,9 +239,6 @@ func dispatchDefaults(content []byte) (map[string]string, error) {
 	return defaults, nil
 }
 
-// effectiveInputs are the inputs a run ran with: ci.yaml's dispatch defaults at its creation
-// commit, overridden by the dispatch inputs its event fields record. A pull-request run records
-// none and runs with the defaults.
 func effectiveInputs(defaults map[string]string, sel *eventFields) map[string]string {
 	effective := maps.Clone(defaults)
 	for name, raw := range sel.Inputs {
@@ -282,9 +251,6 @@ func effectiveInputs(defaults map[string]string, sel *eventFields) map[string]st
 	return effective
 }
 
-// differentInputs names the inputs whose effective values differ between two runs, but for
-// request_id: legion gh gives each dispatch its own, and it only titles the run (ci.yaml's
-// run-name).
 func differentInputs(a, b map[string]string) []string {
 	keys := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
 	slices.Sort(keys)
@@ -302,8 +268,6 @@ func differentInputs(a, b map[string]string) []string {
 	return differ
 }
 
-// reportSuite is the ci.yaml job that ran a report: its job name without the matrix suffix
-// GitHub gives each matrix job, as in `test-arm64 (7)`.
 func reportSuite(s sourceInput) string {
 	suite, _, _ := strings.Cut(s.JobName, " (")
 	return suite
@@ -338,10 +302,6 @@ func readCandidate(ctx context.Context, m *proofManifest, live bool, src *source
 	return c, nil
 }
 
-// runsRecorded joins each bound run attempt to the commit it claims and checks its route: each run
-// is a one-job dispatch of the exact head, of the exact base or of the bound measurement commit
-// whose sole parent is the base. Each counted job checked out the tree of the run's commit and
-// supplied an executed report of a declared suite.
 func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, reports []preparedReport, src *sourceRepo) ([]*runRecord, error) {
 	var runs []*runRecord
 	byRun := make(map[runKey]*runRecord)
@@ -476,8 +436,6 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 			r.Problems = append(r.Problems, fmt.Sprintf("event-fields names event %s, the run is %s", sel.EventName, r.Event))
 		}
 		r.Problems = append(r.Problems, selectionProblems(r)...)
-		// The run's creation commit is the commit its event fields name: a dispatch's own commit, or
-		// a pull-request run's merge commit, whose ci.yaml the run read.
 		r.InputsCommit = sel.SHA
 		ci, err := src.fileAt(ctx, sel.SHA, gh.CIWorkflow)
 		var defaults map[string]string
@@ -514,10 +472,6 @@ func runsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, rep
 	return runs, nil
 }
 
-// selectionProblems are what a run's event fields and applied selection refuse: each run is a
-// one-job dispatch. The selection must be the run's own: of its run, of its attempt or an earlier
-// one, since a re-run of failed jobs keeps the selection that an earlier attempt's targets job
-// wrote, and of the commit its event fields record.
 func selectionProblems(r *runRecord) []string {
 	sel, applied := r.Selection, r.Applied
 	if applied == nil {
@@ -539,11 +493,6 @@ func selectionProblems(r *runRecord) []string {
 	return append(problems, oneJobProblems(r)...)
 }
 
-// oneJobProblems are what refuse a dispatch as a one-job dispatch: one of a branch other than main,
-// at the run's commit, that records no pull request and ran on the named route, whose one started
-// job is the job it requested and the suite of each of its reports. The ref is compared exactly,
-// as ci-route.sh compares it in the shell, and is not printed: a branch name can hold a private
-// identifier.
 func oneJobProblems(r *runRecord) []string {
 	sel, applied := r.Selection, r.Applied
 	var problems []string
@@ -574,9 +523,6 @@ func oneJobProblems(r *runRecord) []string {
 	return problems
 }
 
-// checkInputs requires equal effective inputs between each head run and each base or measurement
-// run that supply reports of one suite. A difference stands only in the keys an input exception
-// names for the report.
 func checkInputs(m *proofManifest, runs []*runRecord) {
 	for _, h := range runs {
 		if h.Side != "head" || h.Inputs == nil {
@@ -628,7 +574,6 @@ func runRunsRecorded(ctx context.Context, m *proofManifest, files *sourceFiles, 
 	}
 	lines = append(lines, "SUITES "+strings.Join(suites, " "))
 	for _, r := range runs {
-		// The live API lists every job of the attempt, kept whole in runs.json; a diagnostic has none.
 		jobs := "unread"
 		if r.Jobs != nil {
 			executed := 0

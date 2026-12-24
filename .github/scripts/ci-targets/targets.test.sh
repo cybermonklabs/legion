@@ -51,7 +51,8 @@
 # //... asks for; a list that is missing, malformed, unsorted or holds a pair twice refuses, each
 # with its own message. Every test a route reads that is tagged local, no-remote, no-remote-exec or
 # exclusive, or sets local = True, refuses on every route, one the route leaves out too, each named,
-# while exclusive-if-local, no-sandbox and requires-network are selected.
+# while exclusive-if-local, no-sandbox and requires-network are selected, and so is no-remote-exec on
+# a requires-docker or requires-userns test, which runs where the CI job runs.
 # A test's timeout, size, tags and env_inherit alone keep it off pull requests: the table places no test.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
@@ -1688,7 +1689,6 @@ class Legs(unittest.TestCase):
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"])), entry)
                 self.assertEqual(entry["dispatch_host"], bool(labels & {
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
-                self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
                 self.assertEqual(entry["daily"], [label for label in entry["labels"]
                                                   if label not in ["//a:external_test", *IMAGE]], entry)
@@ -1902,20 +1902,16 @@ class Legs(unittest.TestCase):
         # dispatch-e2e-prepare.sh reads these facts alone: a target gets a preparation by declaring
         # its tag, whatever its name, a renamed Dispatch target's or a new one's, and in either
         # class, and the same target without the tag gets none.
-        for tag, fact, job, tags in (
-            ("leg-prepare:dispatch-host", "dispatch_host", "test-x86_64", ["x86_64"]),
-            ("leg-prepare:docs-chromium", "docs_chromium", "test-x86_64", ["x86_64"]),
-            ("leg-prepare:dispatch-host", "dispatch_host", "test-browser", ["browser", "e2e-project:renamed"]),
-        ):
-            other = "docs_chromium" if fact == "dispatch_host" else "dispatch_host"
+        tag = "leg-prepare:dispatch-host"
+        for job, tags in (("test-x86_64", ["x86_64"]),
+                          ("test-browser", ["browser", "e2e-project:renamed"])):
             for label in ("//packages/dispatch:e2e_renamed", "//new:screenshots_test"):
                 for tagged in (True, False):
-                    with self.subTest(tag=tag, job=job, label=label, tagged=tagged):
+                    with self.subTest(job=job, label=label, tagged=tagged):
                         graph = Graph(graph={label: {"kind": "sh_test", "tags": tags + ([tag] if tagged else [])}})
                         self.assertEqual(graph.select("full").returncode, 0, graph.stderr)
                         entry = self.leg_of(graph, job, label)
-                        self.assertEqual(entry[fact], tagged)
-                        self.assertFalse(entry[other])
+                        self.assertEqual(entry["dispatch_host"], tagged)
                         # No e2e data in its graph: the contracts bundle's fact stays false.
                         self.assertFalse(entry["playwright"])
 
@@ -2384,14 +2380,13 @@ class LegCounts(unittest.TestCase):
         self.assertEqual(legs["2"]["labels"], [f"//short:{n}_test" for n in range(3)])
 
     def test_a_leg_prepare_tag_outside_x86_64_and_browser_refuses(self):
-        for tag in ("leg-prepare:dispatch-host", "leg-prepare:docs-chromium"):
-            with self.subTest(tag=tag):
-                fixture = dict(GRAPH)
-                fixture["//a:arm_test"] = {"kind": "go_test", "tags": [tag]}
-                graph = Graph(fixture)
-                self.assertEqual(graph.select("full", event="schedule").returncode, 1, graph.stderr)
-                self.assertIn(f"//a:arm_test carries {tag} and runs in the arm64 class, but only a test-x86_64 or "
-                              f"test-browser leg makes a leg-prepare preparation", graph.stderr)
+        tag = "leg-prepare:dispatch-host"
+        fixture = dict(GRAPH)
+        fixture["//a:arm_test"] = {"kind": "go_test", "tags": [tag]}
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("full", event="schedule").returncode, 1, graph.stderr)
+        self.assertIn(f"//a:arm_test carries {tag} and runs in the arm64 class, but only a test-x86_64 or "
+                      f"test-browser leg makes a leg-prepare preparation", graph.stderr)
         # The controls: the same tag on an x86_64 or a browser test is that leg's preparation.
         for tags, job in ((["x86_64"], "test-x86_64"), (["browser", "e2e-project:p"], "test-browser")):
             fixture = {"//a:prepared_test": {"kind": "sh_test", "tags": tags + ["leg-prepare:dispatch-host"]}}
@@ -2537,7 +2532,9 @@ class PropertySets(unittest.TestCase):
 class OnTheClient(unittest.TestCase):
     """A test Bazel runs on the machine that runs Bazel, never on an executor, refuses the selection
     on every route, named with what keeps it there: the local, no-remote, no-remote-exec or
-    exclusive tag, or local = True. A test that runs alone carries exclusive-if-local."""
+    exclusive tag, or local = True. A test that runs alone carries exclusive-if-local. A
+    requires-docker or requires-userns test carries no-remote-exec (bazel/sh/defs.bzl's test_tags)
+    and runs where the CI job runs."""
 
     def assertRefused(self, graph, route, texts, **kwargs):
         self.assertEqual(graph.select(route, **kwargs).returncode, 1, graph.stderr)
@@ -2583,6 +2580,30 @@ class OnTheClient(unittest.TestCase):
         self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
         for label in controls:
             self.assertIn(label, graph.labels("test-arm64"))
+
+    def test_no_remote_exec_on_a_docker_or_userns_test_is_selected(self):
+        # bazel/sh/defs.bzl's test_tags adds no-remote-exec to each requires-docker and
+        # requires-userns test and to no other: the job's leg starts the test Docker or allows user
+        # namespaces, so the test runs where the job runs. The same tag on another test, and another
+        # client tag on such a test, still refuse, and the refusal names neither allowed test.
+        allowed = {"//c:docker_test": {"kind": "sh_test", "tags": ["no-remote-exec", "requires-docker", "requires-network"]},
+                   "//c:userns_test": {"kind": "sh_test", "tags": ["no-remote-exec", "requires-userns"]}}
+        refused = {"//c:client_test": {"kind": "sh_test", "tags": ["external", "no-remote-exec", "requires-network"]},
+                   "//c:local_userns_test": {"kind": "sh_test", "tags": ["local", "no-remote-exec", "requires-userns"]}}
+        routes = (("pull_request", lambda labels: {"impacted": sorted(labels)}), ("group", lambda _: {"event": "merge_group"}),
+                  ("full", lambda _: {"event": "schedule", "ref": "refs/heads/main"}))
+        for route, kwargs in routes:
+            with self.subTest(route=route):
+                graph = Graph({**GRAPH, **allowed})
+                self.assertEqual(graph.select(route, **kwargs(allowed)).returncode, 0, graph.stderr)
+                for label in allowed:
+                    self.assertIn(label, graph.labels("test-arm64"))
+                graph = Graph({**GRAPH, **allowed, **refused})
+                self.assertRefused(graph, route, ["//c:client_test sets the no-remote-exec tag",
+                                                  "//c:local_userns_test sets the local tag, with which"],
+                                   **kwargs({**allowed, **refused}))
+                self.assertNotIn("//c:docker_test sets", graph.stderr)
+                self.assertNotIn("//c:userns_test sets", graph.stderr)
 
 
 # A pull request's legs run the reached tests whose timeout is short or moderate (the timeout
