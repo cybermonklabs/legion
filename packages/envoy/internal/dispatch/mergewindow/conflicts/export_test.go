@@ -4,11 +4,17 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
+
+func SetGitVolumeStat(h http.Handler, statfs func(string, *syscall.Statfs_t) error) {
+	worker := h.(*handler)
+	worker.gitSpace = func() error { return checkGitVolume(worker.gitDir, statfs) }
+}
 
 func SetMaintainEvery(t testing.TB, n int64) {
 	t.Helper()
@@ -24,6 +30,30 @@ func SetKeepFetchedRefs(t testing.TB, n int) {
 	t.Cleanup(func() { keepFetchedRefs = old })
 }
 
+func SetStoreBudget(t testing.TB, bytes int64) {
+	t.Helper()
+	old := storeBudget
+	storeBudget = bytes
+	t.Cleanup(func() { storeBudget = old })
+}
+
+func SetStoreCheckEvery(t testing.TB, n int64) {
+	t.Helper()
+	old := storeCheckEvery
+	storeCheckEvery = n
+	t.Cleanup(func() { storeCheckEvery = old })
+}
+
+func SetPackLimits(t testing.TB, store, clone int) {
+	t.Helper()
+	oldStore, oldClone := storePackLimit, clonePackLimit
+	storePackLimit, clonePackLimit = store, clone
+	t.Cleanup(func() { storePackLimit, clonePackLimit = oldStore, oldClone })
+}
+
+func StoreBudget() int64 { return storeBudget }
+
+func StoreCheckEvery() int64 { return storeCheckEvery }
 func PauseRepack(t testing.TB) (reached <-chan struct{}, release func()) {
 	t.Helper()
 	stopped := make(chan struct{}, 1)
@@ -148,19 +178,6 @@ func CollectTrashInPlace(t testing.TB, h http.Handler, repo string) error {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
 	return r.collectTrash("")
-}
-
-func HoldObjectStore(t testing.TB, h http.Handler, repo string) func() {
-	t.Helper()
-	r, err := heldRepository(h, repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.objects.RLock()
-	var once sync.Once
-	release := func() { once.Do(r.objects.RUnlock) }
-	t.Cleanup(release)
-	return release
 }
 
 func HoldFetch(t testing.TB, h http.Handler, repo string) func() {

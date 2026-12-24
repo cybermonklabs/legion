@@ -23,6 +23,7 @@ import (
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -68,6 +69,7 @@ func outageIssueProjects(value string) ([]string, error) {
 }
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	boot.Push = collectPushSettings(env, problems)
 	problems.judge(env, "DISPATCH_VERDICT_APP_ID", "invalid", func(view settingValues) (err error) {
 		boot.VerdictAppID, err = verdictAppID(view)
 		return err
@@ -114,6 +116,15 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 		repos, _ := mergeWindowRepos(view, false)
 		boot.MergeBotStacks, err = mergeBotStacks(view, repos)
+		return err
+	})
+	problems.judge(env, "DISPATCH_MERGE_WINDOW_CI_GATE", "invalid", mergeWindowCIGateWithoutRepos)
+	problems.judge(env, "DISPATCH_MERGE_WINDOW_CI_GATE", "invalid", func(view settingValues) (err error) {
+		if !wellFormedSetting(view, "DISPATCH_MERGE_WINDOW_CI_GATE", mergeWindowCIGateWithoutRepos) {
+			return nil
+		}
+		repos, _ := mergeWindowRepos(view, false)
+		boot.MergeWindowCIGate, err = mergeWindowCIGate(view, repos)
 		return err
 	})
 	writes := slices.ContainsFunc(boot.MergeWindowRepos, func(repo string) bool { return mergeBotModeProfiles(boot.MergeBotModes.Of(repo)) != nil })
@@ -245,6 +256,11 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			return err
 		})
 	}
+	problems.judge(env, privacyStoresSetting, "invalid", func(view settingValues) (err error) {
+		issuers, issuersErr := oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", strings.TrimSpace(view.get("DISPATCH_OIDC_ISSUER")))
+		boot.PrivacyStores, err = privacyStores(view.get(privacyStoresSetting), issuers, issuersErr == nil)
+		return err
+	})
 	problems.judge(env, "DISPATCH_EXCLUSION_ROSTER_READERS", "invalid", func(view settingValues) (err error) {
 		boot.ExclusionRosterReaders, err = exclusionRosterReaders(view.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 		return err
@@ -328,6 +344,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	})
 	boot.ClickHouse = clickHouseConfig(env, problems)
 	signInHasNoReader(env, problems)
+	boot.PodView = podViewConfig(env, problems)
 	return boot
 }
 
@@ -400,6 +417,46 @@ func collectMergeBotSizes(env settingValues, problems *settingProblems) mergebot
 		return required != nil && accepted("DISPATCH_MERGE_WINDOW_REPOS") && accepted("DISPATCH_MERGE_BOT_MODES")
 	}, func([]string) error { return required })
 	return sizes
+}
+
+var podViewSettings = map[string]string{
+	"Project":    podViewProjectSetting,
+	"Locations":  podViewLocationsSetting,
+	"Evictions":  podViewEvictionsSetting,
+	"OOMKills":   podViewOOMKillsSetting,
+	"DiskVolume": podViewDiskVolumeSetting,
+	"SpendTable": podViewSpendTableSetting,
+	"CallsTable": podViewCallsTableSetting,
+}
+
+func podViewConfig(env settingValues, problems *settingProblems) podview.Config {
+	config := podview.Config{
+		Project:    strings.TrimSpace(env.get(podViewProjectSetting)),
+		OOMKills:   strings.TrimSpace(env.get(podViewOOMKillsSetting)),
+		DiskVolume: strings.TrimSpace(env.get(podViewDiskVolumeSetting)),
+		SpendTable: strings.TrimSpace(env.get(podViewSpendTableSetting)),
+		CallsTable: strings.TrimSpace(env.get(podViewCallsTableSetting)),
+	}
+	for name := range strings.SplitSeq(env.get(podViewEvictionsSetting), ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			config.Evictions = append(config.Evictions, name)
+		}
+	}
+	for entry := range strings.SplitSeq(env.get(podViewLocationsSetting), ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			cluster, namespace, _ := strings.Cut(entry, "/")
+			config.Locations = append(config.Locations, podview.Location{Cluster: cluster, Namespace: namespace})
+		}
+	}
+	refusals := config.Refusals()
+	for _, refusal := range refusals {
+		name := podViewSettings[refusal.Field]
+		problems.invalid(name, fmt.Errorf("%s: %w", name, refusal.Err))
+	}
+	if len(refusals) > 0 {
+		return podview.Config{}
+	}
+	return config
 }
 
 func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {

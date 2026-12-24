@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// The variables a process names its NATS credential with: its user's nkey seed, as a file holding
-// the seed or as the seed itself, or a service's platform identity token for a hub whose
-// connections the auth service admits (internal/cipher/natscallout), as a file holding the token
-// (a projected Kubernetes ServiceAccount token) or as the audience this VM's Google identity token
-// is minted for. They are exported for what writes or checks a process's environment.
 const (
 	NkeySeedFileEnvVar          = "NATS_NKEY_SEED_FILE"
 	NkeySeedEnvVar              = "NATS_NKEY_SEED"
@@ -24,12 +19,6 @@ const (
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
 )
 
-// FromEnvironment is the NATS credential the environment names, and its keeper when it is a
-// service credential. It reads credential files but never connects, starts a keeper or asks an
-// issuer for a token. It judges each credential's own value first (Credentials): a refused one is
-// the error, naming its variable alone, since unsetting it may leave one credential. A service
-// credential beside any other credential it takes is an error naming both. Neither set is no
-// credential.
 func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
 	credentials := Credentials(lookup)
 	for _, credential := range credentials {
@@ -158,12 +147,6 @@ func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
 	return nats.Nkey(public, user.Sign), nil
 }
 
-// CredentialName names the NATS user the environment names its credential as (FromEnvironment), for
-// the line an operator reads to find the user a server refused: "nkey user" and the public key of
-// a seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), the variable that names a service's token, "no
-// credential" when none is set, and the reason a credential is unusable. It never carries a seed
-// or a token: nats.Nkey keeps the public key in the options it sets, which is all this reads of
-// the seed's option.
 func CredentialName(environment func(string) (string, bool)) string {
 	option, _, err := FromEnvironment(environment)
 	switch {

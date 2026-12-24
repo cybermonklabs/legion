@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlsalert"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -500,8 +500,8 @@ func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) e
 	return c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), write, nil)
 }
 
-func (c *HTTPClient) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
-	return c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/messages", idempotencyKey, daemonWrite{
+func (c *HTTPClient) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
+	return c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/comments", idempotencyKey, daemonWrite{
 		Body:  body,
 		Actor: c.actor(key),
 	}, nil)
@@ -545,10 +545,15 @@ func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content stri
 	return response.Artifact.Slug, nil
 }
 
+// whole-document token, the number of its newest version and its count of deletes. The route also
+// answers the document's markdown, which is not kept. A 404 ARTIFACT_NOT_FOUND, an issue that
+// holds no document of that slug, is ErrDocumentNotFound wrapped around Dispatch's own refusal, so
+// a caller tells a document never written from a read that failed.
 func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error) {
 	var response struct {
-		Token   string `json:"token"`
-		Version *int   `json:"version"`
+		Token       string `json:"token"`
+		Version     *int   `json:"version"`
+		DeleteCount *int64 `json:"delete_count"`
 	}
 	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts/"+url.PathEscape(slug)+"/text", nil, &response); err != nil {
 		var refusal *Error
@@ -560,17 +565,23 @@ func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (Docum
 	if response.Token == "" {
 		return DocumentToken{}, fmt.Errorf("read the token of Dispatch document %s of %s: the answer names no token", slug, key)
 	}
-	read := DocumentToken{Token: response.Token}
+	read := DocumentToken{Token: response.Token, DeleteCount: response.DeleteCount}
 	if response.Version != nil {
 		read.Version = *response.Version
 	}
 	return read, nil
 }
 
-func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content, token string) (string, error) {
-	upload := artifactUpload{Name: name, Content: content, Actor: c.actor(key)}
-	if token != "" {
-		upload.Precondition = &uploadPrecondition{Document: token}
+// whole-document token over names (precondition.document), at the count of deletes over names
+// (delete_count), and returns the slug Dispatch filed it under. An empty token names none, which is
+// the first write of a document. A token the document moved past is refused 409
+// PRECONDITION_FAILED, whose body names the token that stands (current.document): that refusal is
+// a *StaleDocument carrying it, so the caller can write again over what stands now. Every other
+// refusal is Dispatch's *Error, as every route's is.
+func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (string, error) {
+	upload := artifactUpload{Name: name, Content: content, Actor: c.actor(key), DeleteCount: over.DeleteCount}
+	if over.Token != "" {
+		upload.Precondition = &uploadPrecondition{Document: over.Token}
 	}
 	payload, err := c.call(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", upload)
 	var refusal *Error
@@ -733,9 +744,16 @@ func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
 
-func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
+// NoticeBody is the body of one post of an issue, with Event, the type of the event that created
+// it: comment.created, or message.created for a notice a daemon before comments posted.
+type NoticeBody struct {
+	Event string
+	Body  string
+}
+
+func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since time.Time) ([]NoticeBody, error) {
 	before := int64(0)
-	bodies := []string{}
+	bodies := []NoticeBody{}
 	for {
 		query := url.Values{}
 		query.Set("order", "desc")
@@ -755,33 +773,40 @@ func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since t
 			if event.CreatedAt.Before(since) {
 				return bodies, nil
 			}
-			if event.Type != "message.created" {
+			var whole func(ctx context.Context, key, id string) (string, error)
+			switch event.Type {
+			case "comment.created":
+				whole = c.commentBody
+			case "message.created":
+				whole = c.messageBody
+			default:
 				continue
 			}
-			var message struct {
+			var post struct {
 				ID            string          `json:"id"`
 				Body          string          `json:"body"`
 				BodyTruncated bool            `json:"body_truncated"`
 				DeletedAt     json.RawMessage `json:"deleted_at"`
+				Suggestion    json.RawMessage `json:"suggestion"`
 			}
-			if err := json.Unmarshal(event.Payload, &message); err != nil {
-				return nil, fmt.Errorf("decode message.created event %d for %s: %w", event.Seq, key, err)
+			if err := json.Unmarshal(event.Payload, &post); err != nil {
+				return nil, fmt.Errorf("decode %s event %d for %s: %w", event.Type, event.Seq, key, err)
 			}
-			if len(message.DeletedAt) > 0 && string(message.DeletedAt) != "null" {
+			if present(post.DeletedAt) || present(post.Suggestion) {
 				continue
 			}
-			if message.Body == "" {
-				return nil, fmt.Errorf("decode message.created event %d for %s: payload body is required", event.Seq, key)
+			if post.Body == "" {
+				return nil, fmt.Errorf("decode %s event %d for %s: payload body is required", event.Type, event.Seq, key)
 			}
-			body := message.Body
-			if message.BodyTruncated {
-				whole, err := c.messageBody(ctx, key, message.ID)
+			body := post.Body
+			if post.BodyTruncated {
+				read, err := whole(ctx, key, post.ID)
 				if err != nil {
 					return nil, err
 				}
-				body = whole
+				body = read
 			}
-			bodies = append(bodies, body)
+			bodies = append(bodies, NoticeBody{Event: event.Type, Body: body})
 		}
 		if len(events) < eventPageLimit {
 			return bodies, nil
@@ -792,6 +817,25 @@ func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since t
 		}
 		before = next
 	}
+}
+
+func present(member json.RawMessage) bool {
+	return len(member) > 0 && string(member) != "null"
+}
+
+func (c *HTTPClient) commentBody(ctx context.Context, key, id string) (string, error) {
+	var response struct {
+		Comment struct {
+			Body string `json:"body"`
+		} `json:"comment"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v1/comments/"+url.PathEscape(id), nil, &response); err != nil {
+		return "", fmt.Errorf("read Dispatch comment %s of %s: %w", id, key, err)
+	}
+	if response.Comment.Body == "" {
+		return "", fmt.Errorf("read Dispatch comment %s of %s: the comment carries no body", id, key)
+	}
+	return response.Comment.Body, nil
 }
 
 func (c *HTTPClient) messageBody(ctx context.Context, key, id string) (string, error) {

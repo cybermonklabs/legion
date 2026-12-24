@@ -3,8 +3,6 @@
 The `envoy-dispatch` Go binary serves the Dispatch dashboard and API.
 People sign in through a configured Cognito pool, directly with Google, or through Identity-Aware Proxy.
 Dispatch identifies people by lowercase email.
-It can use short-lived, repository-scoped tokens from the secrets broker to read GitHub for check result comparisons without a GitHub App key.
-Architecture reads and the App's background jobs still use the configured App.
 Dispatch keeps application state in Postgres.
 The [`subcommands` table](subcommands.go) defines the subcommands and lists them when Dispatch refuses an unknown argument.
 See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) and [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) references.
@@ -22,11 +20,6 @@ Either-or companions appear as one requirement listing the alternatives.
 Problems are printed once per setting: own-value refusals first, then cross-check refusals and conflicts, then requirements, sorted by name within each class.
 Serving boot uses the same judgment and fails with its first problem, but ignores unknown environment variables so it can run with an older deployment's unread settings.
 Serving boot reuses the local configuration and App credentials that this judgment loaded.
-
-For a broker-backed result read, the Dispatch access line, the `dispatch: broker-backed GitHub token used` line, and the `dispatch: broker-backed GitHub comparison answered` line share `log_id`.
-Join the token-use line's `grant_id` to `grant` on the broker's `broker: released a grant` line.
-That line's `request` matches `request_id` on the broker's `broker: grant log` decision line.
-The comparison line names the repository and the compared `base` and `head`, but not the authorization header or the response body.
 
 See [Credentials and scopes](../../../../docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md) for how Dispatch authenticates and authorizes callers.
 For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/README.md#gcpdispatch).
@@ -58,4 +51,3 @@ To run the server on a database that keeps what you put in it, follow [Running i
 ## Tests
 
 Run `bazel test //packages/envoy/cmd/dispatch:dispatch_test` from the repository root.
-The [compatibility testing guide](compatibility-testing.md) covers the two-build inputs and the evidence for a restore.

@@ -67,6 +67,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		}
 		return pgdsn.Refusal(store.DSNSetting, raw)
 	})
+	boot.ConnectionBudget = collectConnectionBudget(env, problems)
 	problems.judge(env, "DISPATCH_GITHUB_API_BASE", "invalid", func(env settingValues) error {
 		boot.GitHubAPIBase = strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE"))
 		if boot.GitHubAPIBase == "" {
