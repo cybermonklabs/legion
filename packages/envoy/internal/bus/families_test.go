@@ -78,6 +78,7 @@ func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 		{"envoy_kept", bus.KeptTopicPrefix},
 		{"envoy_resume", bus.SessionResumeSubjectPrefix},
 		{"envoy_takeover", bus.TakeoverSubjectPrefix},
+		{"envoy_direct_send", bus.DirectSendReceiptPrefix},
 	} {
 		if got := eventline.SubjectFamily(row.constant + "x"); got != row.family {
 			t.Errorf("SubjectFamily(%q) = %q, want %q: the table's %s prefix is not %q", row.constant+"x", got, row.family, row.family, row.constant)
