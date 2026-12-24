@@ -19,19 +19,8 @@ const natsExitCloseBound = 2 * time.Second
 
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
 
-// gateHandBackExitWait is how long after SIGTERM a process that keeps the webhook redelivery gate
-// waits before its hard exit, so that the gate can hand the earlier sweep back its lease:
-// gateStatementTimeout and gateRenewEvery for a renewal in flight at SIGTERM, its fence and its
-// pass, gateHandBackBound for the hand-back, and a second to free the lease. gateHandBackExitWait
-// and shutdownExitReserve must fit infra/gcp's dispatchStopGraceSeconds (55 s), the time
-// Kubernetes gives Dispatch from SIGTERM to SIGKILL; TestTheHandBackFitsTheStopGraceInfraGivesDispatch
-// checks it.
 const gateHandBackExitWait = gateStatementTimeout + gateRenewEvery + gateHandBackBound + time.Second
 
-// exitDeadlineAt is when a process that SIGTERM reached at now exits whatever it still waits for:
-// stopGrace less shutdownExitReserve, or, while the redelivery gate has not stopped (handBack is
-// its stopped channel, nil for a process that keeps no gate), gateHandBackExitWait if that is
-// later.
 func exitDeadlineAt(now time.Time, handBack <-chan struct{}) time.Time {
 	deadline := now.Add(stopGrace - shutdownExitReserve)
 	if handBack == nil {
@@ -159,8 +148,6 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	}
 }
 
-// stoppedBy waits until stopped closes or by passes, and answers whether stopped closed; a nil
-// stopped, a loop the process did not start, answers true at once.
 func stoppedBy(c clock.Clock, stopped <-chan struct{}, by time.Time) bool {
 	if stopped == nil {
 		return true

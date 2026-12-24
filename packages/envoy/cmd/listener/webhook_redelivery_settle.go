@@ -14,21 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// redeliverySettleQueue bounds the accepted deliveries waiting for the settler: about a minute of
-// GitHub's webhook at its busiest, 4,500 deliveries a minute. A delivery that finds the queue full
-// is left to the sweep's read of GitHub's OK attempts.
 const redeliverySettleQueue = 4096
 
-// redeliverySettleWarnEvery is how often the settler logs the deliveries it dropped or could not
-// settle: once at the first, then at most once a minute with the count since the last line.
 const redeliverySettleWarnEvery = time.Minute
 
-// redeliverySettler closes the sweep's record of each webhook delivery the listener's GitHub route
-// answered 2xx (redeliver.Settle), so that a redelivery the sweep asked for is settled by its event
-// rather than by reading GitHub's OK attempts back. The route hands it the delivery's GUID and goes
-// on (accepted); one goroutine writes the bucket (run), so a slow or refused write neither delays nor
-// fails a delivery's answer. What it drops or cannot write, the sweep reads back
-// (redeliver.Sweeper.EventWait).
 type redeliverySettler struct {
 	hook    string
 	logger  *slog.Logger
@@ -42,8 +31,6 @@ func newRedeliverySettler(hook string, logger *slog.Logger) *redeliverySettler {
 	return &redeliverySettler{hook: hook, logger: logger, now: time.Now, queue: make(chan string, redeliverySettleQueue)}
 }
 
-// accepted queues the delivery guid, which the GitHub route answered 2xx, for run. It never
-// blocks: a full queue drops the GUID, with a WARN line at most once a minute.
 func (s *redeliverySettler) accepted(guid string) {
 	if guid == "" {
 		return
@@ -58,8 +45,6 @@ func (s *redeliverySettler) accepted(guid string) {
 	}
 }
 
-// run settles each queued delivery until ctx ends, opening the sweep's bucket through open at the
-// first, and again after a write the bucket refused.
 func (s *redeliverySettler) run(ctx context.Context, open func(context.Context) (bus.KeyValue, error)) {
 	var state bus.KeyValue
 	opened := false
@@ -91,8 +76,6 @@ func (s *redeliverySettler) run(ctx context.Context, open func(context.Context) 
 	}
 }
 
-// settleWarning counts what a settler line reports, and says when the next line is due: at the
-// first, and then at most once every redeliverySettleWarnEvery, with the count since the last.
 type settleWarning struct {
 	mu    sync.Mutex
 	said  time.Time
@@ -111,9 +94,6 @@ func (w *settleWarning) note(now time.Time) (int, bool) {
 	return count, true
 }
 
-// settleAccepted wraps GitHub's webhook route in hooks so that each POST it answers 2xx hands the
-// delivery's X-GitHub-Delivery to settle once the route has answered. The route's own handling and
-// answer are unchanged.
 func settleAccepted(hooks []webhookRoute, settle func(guid string)) []webhookRoute {
 	for i, hook := range hooks {
 		if hook.path != githubWebhookPath {
@@ -134,9 +114,6 @@ func settleAccepted(hooks []webhookRoute, settle func(guid string)) []webhookRou
 	return hooks
 }
 
-// answeredStatus records the final status a handler answered: the first status of 200 or more it
-// wrote, or 200 for a body written with no status. It unwraps, so the handler's
-// http.ResponseController calls reach the server's writer.
 type answeredStatus struct {
 	http.ResponseWriter
 	status int

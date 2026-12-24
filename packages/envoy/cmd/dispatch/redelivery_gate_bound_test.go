@@ -117,10 +117,6 @@ func TestAHandBackWhoseStatementsStallEndsByItsBound(t *testing.T) {
 	}
 }
 
-// Where infra writes the stop grace it gives Dispatch: infraStopGraceRead is the path from this
-// package's directory, infraStopGracePath names the same file from the repository root for a
-// failure read in CI, and infraStopGraceName is the constant in it. infra is a Go module of its
-// own, so the test reads the constant from its source rather than importing it.
 const (
 	infraStopGraceRead = "../../infra/gcp/dispatch.go"
 	infraStopGracePath = "packages/envoy/infra/gcp/dispatch.go"

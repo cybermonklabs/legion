@@ -44,17 +44,8 @@ const (
 	gateGiveUpWait       = 3 * gateTakeRetry
 )
 
-// gateHandBackBound bounds a whole hand-back from its start: the open of the bucket, the close of
-// the gate, the drain, the settle, the carry and the fence. The shutdown waits for the hand-back
-// (gateHandBackExitWait), so the stop grace infra gives Dispatch (infra/gcp's
-// dispatchStopGraceSeconds, 55 s) must hold gateHandBackExitWait and shutdownExitReserve.
 const gateHandBackBound = 40 * time.Second
 
-// gateDrainEnd is when a hand-back that started at start over the closed gate closed may lower the
-// fence: the gate's LastStrikeBy, on the clock of the Dispatch that wrote the gate, plus
-// gateClockSkew for the offset between that clock and the listener's, plus gateDrainMargin; and no
-// later than the same for a gate this release opened at start (gateDrainCap). The zero time for a
-// gate never opened.
 func gateDrainEnd(closed redeliver.GateState, start time.Time) time.Time {
 	last := closed.LastStrikeBy()
 	if last.IsZero() {
@@ -370,10 +361,6 @@ func handBackEarlierSweep(ctx context.Context, session leaseSession, carry *hold
 	return handBackWithin(ctx, session, carry, holder, epoch, wait, gateHandBackBound)
 }
 
-// handBackWithin is handBackEarlierSweep under a bound of its own: every statement gets
-// gateStatementTimeout or the time left of bound from the start, whichever is shorter, the drain
-// waits no further than that end, and a hand-back still unfinished there answers an error and
-// leaves the fence where it was.
 func handBackWithin(ctx context.Context, session leaseSession, carry *holdCarry, holder string, epoch int64, wait func(time.Duration), bound time.Duration) (handedBack, error) {
 	var report handedBack
 	start := time.Now()

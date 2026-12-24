@@ -103,17 +103,12 @@ const defaultDecisions = 10_000
 
 const defaultListingPages = 600
 
-// appBudgetFloorPercent is the share of the App's hourly budget, in percent of its limit, a sweep
-// leaves to the App's other calls: it stops, and holds every sweep until GitHub's reset, once an
-// answer says fewer requests than that remain, so the sweep spends at most the other 70%.
 const appBudgetFloorPercent = 30
 
-// budgetFloor is the number of requests of a budget of limit a sweep leaves to the App's other calls.
 func budgetFloor(limit int64) int64 {
 	return limit * appBudgetFloorPercent / 100
 }
 
-// underBudgetFloor says whether an answer's rate headers leave fewer requests than the floor.
 func underBudgetFloor(rate githubapp.RateHeaders) bool {
 	return rate.HasRemaining && rate.Remaining < budgetFloor(rate.Limit)
 }
@@ -139,9 +134,6 @@ func recoveryPriority(event string) bool {
 	return event == "pull_request" || event == "workflow_run"
 }
 
-// retryDeadline is when a delivery of a recoveryPriority event, whose first failed attempt GitHub
-// logged at first, must next be decided so that one sweep interval of GitHub's 72 hours is left
-// for its request; priority is false for every other event, which has no such deadline.
 func retryDeadline(event string, first time.Time) (deadline time.Time, priority bool) {
 	if !recoveryPriority(event) {
 		return time.Time{}, false
@@ -164,8 +156,6 @@ func compareCandidates(a, b deliveryCandidate) int {
 		return int(a.order) - int(b.order)
 	}
 	if a.order == fromBacklog {
-		// The listing visited the oldest saved stretch first. Preserve that order
-		// for bulk work, including when a newer stretch contains a late arrival.
 		return 0
 	}
 	if order := b.attempt.DeliveredAt.Compare(a.attempt.DeliveredAt); order != 0 {
@@ -370,9 +360,6 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 		discoveryCapped := !seg.answers && r.discoveryCapped()
 		if r.budgetHalted() || r.atPageCap() || discoveryCapped || r.atBacklogShare(seg) {
 			r.report.Complete = false
-			// A capped head can add its own continuation to r.owed before
-			// readOwed runs. Only give older work the next turn if this sweep
-			// started with a saved continuation and never reached it.
 			if discoveryCapped && r.report.Resumed && len(r.owed) > 0 && !r.oldestStarted {
 				r.progress.OlderFirst = true
 			}
@@ -527,8 +514,6 @@ func (r *sweepRun) decidePage(attempts []githubapp.Delivery, seg segment) (reach
 	return reached, finished, false, nil
 }
 
-// Discover queues the failure before advancing past its page. The retry index can bring it
-// back even if this sweep dies or spends its request budget on earlier-expiring deliveries.
 func (r *sweepRun) discover(candidate deliveryCandidate) (left bool, err error) {
 	guid := candidate.attempt.GUID
 	if !r.canKey(guid) {
@@ -541,7 +526,6 @@ func (r *sweepRun) discover(candidate deliveryCandidate) (left bool, err error) 
 	first := firstDeliveredAt(current, time.Time{})
 	candidate.first = earliest(first, candidate.first)
 	live := current.InFlight && r.s.now().Before(current.claimEndsAt())
-	// Until the first claim, the record itself must also name the newest discovery.
 	newestUnclaimed := candidate.attempt.ID > current.Delivery.ID &&
 		!current.InFlight && current.LastAttemptAt.IsZero() && current.Attempts+current.Refusals == 0 && current.Seen == 0
 	if !current.closed() && (!current.open() || candidate.first.Before(first) || newestUnclaimed) {

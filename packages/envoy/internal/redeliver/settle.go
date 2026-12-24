@@ -48,8 +48,6 @@ func Settle(kv bus.KeyValue, hook, guid string, now time.Time, logger *slog.Logg
 	return false, nil
 }
 
-// settledMeanwhile says whether guid's record is closed now: a write the sweep lost to a closed
-// record lost to the listener's Settle, or to another sweep that read the delivery's OK answer.
 func (s *Sweeper) settledMeanwhile(guid string) bool {
 	current, _, err := s.readRecord(guid)
 	return err == nil && current.closed()

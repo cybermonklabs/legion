@@ -95,9 +95,6 @@ func (s *Sweeper) readHold() (hold, uint64, error) {
 	return readState[hold](s.state, s.key(holdKey), "hold")
 }
 
-// limitHeld is the last thing a sweep does before each request to GitHub: it stops the sweep when
-// this sweeper has lost the hook's lease (leased), when the hold has not passed, or when the gate
-// is closed (Sweeper.Gate).
 func (s *Sweeper) limitHeld(ctx context.Context) error {
 	if s.Holder != "" {
 		held, holding, err := s.leased(ctx)

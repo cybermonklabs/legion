@@ -40,13 +40,6 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 	return append(values, dispatchListenerRedeliveryEnv(s)...), nil
 }
 
-// dispatchListenerRedeliveryEnv turns on the listener's webhook redelivery sweep when Dispatch's
-// GitHub App is configured. A Dispatch of this release no longer sweeps itself: it fences the
-// sweep of the release before it and opens the listener's gate, so without these variables no
-// process redelivers a failed delivery. The listener signs with the same App and key Dispatch
-// reads (the Secret's value, a PEM or its base64, is what ENVOY_WEBHOOK_REDELIVERY_APP_KEY takes),
-// and neither process sets a hook (ENVOY_WEBHOOK_REDELIVERY_HOOK, DISPATCH_REDELIVERY_HOOK), so
-// both use the bucket's unprefixed gate and state keys.
 func dispatchListenerRedeliveryEnv(s dispatchSettings) corev1.EnvVarArray {
 	if s.appClientID == "" {
 		return nil

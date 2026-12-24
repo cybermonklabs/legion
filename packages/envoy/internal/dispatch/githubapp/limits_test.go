@@ -217,8 +217,7 @@ func TestIncompleteRESTRefusalsKeepTheirRateSignal(t *testing.T) {
 		oversize bool
 		typed    bool
 		wantHold bool
-		// window is the rate window the hold is recorded on, empty for the whole installation.
-		window string
+		window   string
 	}{
 		{"typed 429", 429, map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"}, false, true, true, ""},
 		{"raw 429", 429, map[string]string{"Retry-After": "7200", "X-RateLimit-Remaining": "10"}, false, false, true, ""},

@@ -195,9 +195,8 @@ ping is opt-in: the listener's role-lane connection (`bus.ConnectRoleLane`, open
 listener's `main.go`) and session-consumer connection (`bus.ConnectSessionConsumers`, opened in
 `connectSessionDelivery`, `packages/envoy/cmd/listener/session_delivery.go`) and other Go clients
 keep nats.go's 2-minute default, so the server pings each of them when it is idle for a whole
-interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`), `natstail` (`tail` in
-`packages/envoy/cmd/natstail/main.go`) and Dispatch's `redeliver-webhooks` (`redeliverWebhooks` in
-`packages/envoy/cmd/dispatch/redeliver.go`). Apart from that, the server pings every client
+interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`) and `natstail` (`tail` in
+`packages/envoy/cmd/natstail/main.go`). Apart from that, the server pings every client
 once an hour to measure the round trip (`client.go:5966`, `const.go:224`). An idle client
 exchanges a PING and a PONG every 20 s instead of every 2 minutes: about 600 B/s of payload for
 1,000 idle clients.

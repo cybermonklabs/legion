@@ -650,8 +650,6 @@ type gateWrites struct {
 	changed chan struct{}
 }
 
-// watchGateWrites records every write of the redelivery gate from now on, each stamped with the
-// time the NATS server stored it.
 func (w *twoImages) watchGateWrites(t *testing.T) *gateWrites {
 	t.Helper()
 	kv := testwait.Until(t, "the state log to open the listener's bucket", func() (*bus.KeyValue, bool) {

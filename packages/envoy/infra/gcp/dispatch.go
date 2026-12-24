@@ -68,12 +68,6 @@ const (
 	defaultDispatchMigrateDeadlineSeconds = 1800
 	dispatchMigrateDeadlineFloorSeconds   = 120
 
-	// dispatchStopGraceSeconds is the time envoy-dispatch's shutdown takes from SIGTERM to its exit.
-	// It must hold cmd/dispatch's longest shutdown: a process that keeps the webhook redelivery
-	// gate waits gateHandBackExitWait (gateStatementTimeout 5 s and gateRenewEvery 2 s for a renewal
-	// in flight at SIGTERM, gateHandBackBound 40 s and 1 s) for the hand-back, then keeps
-	// shutdownExitReserve (5 s) to close NATS, 53 s in all;
-	// TestTheHandBackFitsTheStopGraceInfraGivesDispatch in cmd/dispatch holds it to this value.
 	dispatchStopGraceSeconds = 55
 )
 
