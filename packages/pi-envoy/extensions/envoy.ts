@@ -5364,9 +5364,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const transcriptRoleRecord = (branch: readonly unknown[]): RoleClaimEntry["data"] | undefined =>
     branch.findLast(isRoleClaimEntry)?.data;
 
-  const recordedRole = (branch: readonly unknown[]): string | null | undefined => {
+  const launchRoleOver = (
+    id: string,
+    record: RoleClaimEntry["data"] | undefined
+  ): string | undefined => {
+    if (sessionRole === undefined || id !== sessionRoleSession || record === undefined) {
+      return undefined;
+    }
+    if (record.role !== null && listenerRoleKey(record.role) === listenerRoleKey(sessionRole)) {
+      return undefined;
+    }
+    const movedUnderLaunch =
+      record.session_id === id &&
+      record.launch_role !== undefined &&
+      listenerRoleKey(record.launch_role) === listenerRoleKey(sessionRole);
+    return movedUnderLaunch ? undefined : sessionRole;
+  };
+
+  const recordedRole = (id: string, branch: readonly unknown[]): string | null | undefined => {
     const record = transcriptRoleRecord(branch);
     if (record === undefined) return undefined;
+    const launch = launchRoleOver(id, record);
+    if (launch !== undefined) return launch;
     return mayActOnRoleRecord(
       record.client_instance_id,
       registrationState.clientInstanceID,
@@ -5389,26 +5408,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ? undefined
         : role;
     const record = transcriptRoleRecord(branch);
-    if (
-      sessionRole !== undefined &&
-      id === sessionRoleSession &&
-      record !== undefined &&
-      (record.role === null || listenerRoleKey(record.role) !== listenerRoleKey(sessionRole)) &&
-      (record.launch_role === undefined ||
-        listenerRoleKey(record.launch_role) !== listenerRoleKey(sessionRole))
-    ) {
-      return sessionRole;
-    }
-    const recorded = recordedRole(branch);
+    const launch = launchRoleOver(id, record);
+    if (launch !== undefined) return launch;
+    const recorded = recordedRole(id, branch);
     if (recorded === null) return undefined;
     if (recorded !== undefined) return want(recorded);
-    if (sessionRole !== undefined && sessionRoleRefusal(id, sessionRole) === undefined) {
-      return sessionRole;
-    }
     const held = registrationState.heldRole();
     const holdID = registrationState.holdSessionID();
     const lineage = continuedBy(id);
-    if (held !== undefined && holdID !== undefined && lineage.includes(holdID)) return want(held);
+    const heldHere =
+      held !== undefined && holdID !== undefined && lineage.includes(holdID) ? held : undefined;
+    if (heldHere !== undefined && record !== undefined) return want(heldHere);
+    if (sessionRole !== undefined && sessionRoleRefusal(id, sessionRole) === undefined) {
+      return sessionRole;
+    }
+    if (heldHere !== undefined) return want(heldHere);
     const laneRole = (row: Interest | undefined): string | undefined => {
       const topic = row?.topics.find((candidate) => candidate.startsWith(ROLE_TOPIC_PREFIX));
       return topic?.slice(ROLE_TOPIC_PREFIX.length);
@@ -6293,7 +6307,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
     registrationState.endUnwantedRole(
       host,
-      launchRoleRefused ? null : recordedRole(context.sessionManager.getBranch?.() ?? []),
+      launchRoleRefused ? null : recordedRole(host, context.sessionManager.getBranch?.() ?? []),
       continuedBy(host)
     );
     if (!inbound) return;

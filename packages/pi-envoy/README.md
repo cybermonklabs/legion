@@ -75,19 +75,21 @@ session is no longer the open session.
 
 A session pod's launch names the role its session holds in `ENVOY_SESSION_ROLE`, and that
 session in `ENVOY_SESSION_ROLE_SESSION`: the id the pod starts the agent with (`omp
---session-id`). The deployment repository's sessions workload sets both. While no record written
-under that launch names another role, every pass that registers the named session — its start,
-each session event and each heartbeat — claims that role for it outright, last-claim-wins, under
-the session's own credential, which the listener holds to that very session. A record written
-before the launch does not outrank it: a session moved into a pod (`theorem-session launch --move
-... --role <role>`) whose transcript's newest record names another role, or a release, claims the
-launch's role. A holder that is another session is stale or wrong, such as an evicted pod's
-session the registry still lists as live for some minutes, so the role comes back to the live
-session at its next registration. The claim writes its transcript record once: a later claim the
-newest record already names writes none. A move the model makes with `envoy_role_set` is a
-record of its own, which names the launch's role as `launch_role`, and no pass undoes it, nor
-does a restart of the session under the same launch. Without the variables no pass claims a role
-the session's records do not name.
+--session-id`). The deployment repository's sessions workload sets both. Unless the named
+session's newest record is its own move to another role, made while it ran under that role, every
+pass that registers the session — its start, each session event and each heartbeat — claims that
+role for it outright, last-claim-wins, under the session's own credential, which the listener holds
+to that very session. Any other record does not outrank the launch: a session moved into a pod
+(`theorem-session launch --move ... --role <role>`) whose transcript's newest record names another
+role, or a release, claims the launch's role, and so does a fork launched into the role whose
+copied branch records its parent's move. A holder that is another session is stale or wrong, such
+as an evicted pod's session the registry still lists as live for some minutes, so the role comes
+back to the live session at its next registration. The claim writes its transcript record once: a
+later claim the newest record already names writes none. A move the model makes with
+`envoy_role_set` is a record of its own, which names the session and the launch's role
+(`launch_role`), and no pass undoes it: a restart, or a relaunch of the same session under the
+same role, keeps it. A record another process wrote on the same transcript leaves this process's
+own move standing. Without the variables no pass claims a role the session's records do not name.
 
 The role is that one session's alone, and each pass compares the session open then. Nothing
 takes the variables out of the environment, so every process the agent starts in the pod gets
