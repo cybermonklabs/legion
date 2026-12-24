@@ -1,7 +1,7 @@
 """Exercise the public Go wrapper with real tools, checkers and services."""
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
-load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
+load("//bazel/go:defs.bzl", "go_case_cap", "go_test", "go_test_part", "shared_deadline_refusal")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "deadline_test", "docker_refusal")
 
@@ -59,19 +59,27 @@ def wrapper_contract_tests():
         of = "pipeline_test",
         args = _run("TestNoDeadline"),
         deadline = 0,
+        fixture_binary = True,
         tags = ["ci-inner"],
         visibility = ["//visibility:private"],
     )
     fixture = native.existing_rule("no_deadline_part_inner")
+    capped = go_case_cap(
+        "no_deadline_part_test",
+        dict(fixture["env"], GO_TEST_RUN_FROM_BAZEL = "1"),
+        [":no_deadline_part_inner"] + list(fixture["data"]),
+        None,
+    )
     deadline_test(
         name = "no_deadline_part_test",
         size = fixture["size"],
         timeout = fixture["timeout"],
         src = "//bazel/go:wrapper.sh",
         args = ["$(rootpath :no_deadline_part_inner)"] + list(fixture["args"]),
-        data = [":no_deadline_part_inner"] + list(fixture["data"]),
-        env = dict(fixture["env"], GO_TEST_RUN_FROM_BAZEL = "1"),
+        data = capped.data,
+        env = capped.env,
         env_inherit = fixture["env_inherit"],
+        tags = ["go-case-cap"],
         target_compatible_with = fixture["target_compatible_with"],
     )
     go_test(name = "plain_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestNoDeadline"), env = _USER_ENV)
