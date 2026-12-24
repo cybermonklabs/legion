@@ -81,38 +81,33 @@ func readmit(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string)
 		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
 }
 
-func TestAnAnswerOnABacklogRootChangesNoStatus(t *testing.T) {
+func TestAnAnswerOnAParkedRootChangesNoStatus(t *testing.T) {
 	t.Parallel()
-	assertAnswerLeavesRoot(t, "backlog")
-}
-
-func TestAnAnswerOnAnIceboxRootChangesNoStatus(t *testing.T) {
-	t.Parallel()
-	assertAnswerLeavesRoot(t, "icebox")
-}
-
-func assertAnswerLeavesRoot(t *testing.T, status string) {
-	t.Helper()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, nil)
-	parkedRootAt(t, pool, "LEGION-ROOT", status)
-	fact := intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: record.AskQuestion, State: "answered", Actor: alice}
-	for _, duplicate := range []bool{false, true} {
-		got, err := applyRankedFact(t, t.Context(), pool, "dispatch", "dispatch-41", fact, admission.engine, admission)
-		if err != nil || got.Refusal != nil || got.Duplicate != duplicate {
-			t.Fatalf("apply the answer: %+v, %v; want no error or refusal and duplicate=%t", got, err, duplicate)
-		}
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			parkedRootAt(t, pool, "LEGION-ROOT", status)
+			fact := intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: record.AskQuestion, State: "answered", Actor: alice}
+			for _, duplicate := range []bool{false, true} {
+				got, err := applyRankedFact(t, t.Context(), pool, "dispatch", "dispatch-41", fact, admission.engine, admission)
+				if err != nil || got.Refusal != nil || got.Duplicate != duplicate {
+					t.Fatalf("apply the answer: %+v, %v; want no error or refusal and duplicate=%t", got, err, duplicate)
+				}
+			}
+			if root := issue(t, pool, fact.Key); root.Status != status || root.Phase != phase.Done {
+				t.Fatalf("answer moved root to %s at %s; want %s at done", root.Status, root.Phase, status)
+			}
+			for _, row := range effects(t, pool) {
+				switch row.kind {
+				case record.OutboxKindDispatchStatus, record.OutboxKindSupervise:
+					t.Fatalf("answer queued %s (%+v); want no status write or start", row.kind, row.payload)
+				}
+			}
+			assertNoDecisionControllerNotice(t, pool)
+		})
 	}
-	if root := issue(t, pool, fact.Key); root.Status != status || root.Phase != phase.Done {
-		t.Fatalf("answer moved root to %s at %s; want %s at done", root.Status, root.Phase, status)
-	}
-	for _, row := range effects(t, pool) {
-		switch row.kind {
-		case record.OutboxKindDispatchStatus, record.OutboxKindSupervise:
-			t.Fatalf("answer queued %s (%+v); want no status write or start", row.kind, row.payload)
-		}
-	}
-	assertNoDecisionControllerNotice(t, pool)
 }
 
 func TestNoRestartAskIsOpenedForAnyAnswer(t *testing.T) {

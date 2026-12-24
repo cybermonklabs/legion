@@ -722,7 +722,10 @@ A person's answer or approval does not change the root's status or notify the co
 For a tree Legion already ran, the next architect task names the decisions the daemon kept.
 On a first start, the architect reads the issue's decisions in Dispatch.
 
-The log names the issue and root when the daemon keeps a decision for the next architect start.
+The log names the issue and root when the daemon keeps a decision for the next architect start:
+`workflow: a person's decision is kept for the next architect start` for an answer to an ask, and `outbox decision kept for the next architect start` for a spec review.
+A decision it does not keep logs `workflow: a session's decision is not kept`, `workflow: a decision is not kept because its root is back in the workflow`, or a line that starts `outbox decision not kept:` and gives the reason.
+A copy of a decision that an older build queued for the controller finishes with `outbox controller notice finished without a publish: the controller no longer receives parked decisions`.
 The decision follows the issue if the issue moves to another tree.
 An approval or a changes request that the person has replaced does not appear in the task.
 If a start does not deliver its task, the decision stays available to the next start or to the architect that now owns the issue.

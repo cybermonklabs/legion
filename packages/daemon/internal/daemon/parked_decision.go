@@ -37,7 +37,7 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	}
 	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "root", root, "key", key}
 	now := r.now().UTC()
-	outcome, fresh, recorded, replaced := record.RelayNone, false, false, false
+	outcome, fresh, recorded, replaced := record.KeepNone, false, false, false
 	var superseded *workflow.Supersession
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		pg.OnCommit(ctx, func() {
@@ -54,14 +54,12 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 					append(args, "version", notice.Version, "approved", superseded.By.Version)...)
 			case replaced:
 				r.log.Info("outbox decision not kept: a newer changes request replaced it", append(args, "ref", notice.Ref, "version", notice.Version)...)
-			case outcome == record.RelayKept:
+			case outcome == record.Kept:
 				r.log.Info("outbox decision kept for the next architect start", args...)
-			case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
+			case outcome == record.NotKeptNoPerson:
 				r.log.Info("outbox decision not kept: it names no person", append(args, "ref", notice.Ref)...)
-			case outcome == record.RelayNotParked:
+			case outcome == record.NotKeptNotParked:
 				r.log.Info("outbox decision not kept: its root is back in the workflow", args...)
-			default:
-				r.log.Info("outbox decision not kept: its tree hears it", args...)
 			}
 		})
 		marked, err := r.records.MarkProcessed(ctx, tx, parkedDecisionSource, key)
@@ -90,7 +88,7 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 		if at.IsZero() {
 			at = now
 		}
-		outcome, err = record.RelayParkedDecision(ctx, tx, r.records, issue, *stored, true,
+		outcome, err = record.KeepParkedDecision(ctx, tx, r.records, issue, *stored, true,
 			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at, Seq: notice.Review.Seq,
 				Artifact: notice.Artifact, Version: notice.Version},
 			r.gatedSteps)

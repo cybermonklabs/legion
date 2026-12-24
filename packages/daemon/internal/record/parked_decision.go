@@ -12,14 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-type RelayOutcome int
+type KeepOutcome int
 
 const (
-	RelayNone RelayOutcome = iota
-	RelayKept
-	RelayNoPerson
-	RelayNoPersonWaiting
-	RelayNotParked
+	KeepNone KeepOutcome = iota
+	Kept
+	NotKeptNoPerson
+	NotKeptNotParked
 )
 
 func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps []DesignStep) (bool, error) {
@@ -42,40 +41,28 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 
 func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.Status) }
 
-func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
-	decision ParkedDecision, steps []DesignStep) (RelayOutcome, error) {
-	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)
-	if err != nil || outcome != RelayKept {
-		return outcome, err
-	}
-	decision.Issue = issue
-	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
-		return RelayNone, err
-	}
-	return RelayKept, nil
-}
-
-func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
-	steps []DesignStep) (RelayOutcome, error) {
+func KeepParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
+	decision ParkedDecision, steps []DesignStep) (KeepOutcome, error) {
 	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)
 	if err != nil {
-		return RelayNone, err
+		return KeepNone, err
 	}
 	if !waiting {
 		if !nobodyHears {
-			return RelayNone, nil
+			return KeepNone, nil
 		}
 		if root.Lingers() && !ParkedTree(root) {
-			return RelayNotParked, nil
+			return NotKeptNotParked, nil
 		}
 	}
-	if !PersonActor(actor) {
-		if waiting {
-			return RelayNoPersonWaiting, nil
-		}
-		return RelayNoPerson, nil
+	if !PersonActor(decision.Actor) {
+		return NotKeptNoPerson, nil
 	}
-	return RelayKept, nil
+	decision.Issue = issue
+	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
+		return KeepNone, err
+	}
+	return Kept, nil
 }
 
 type DecisionMark struct {

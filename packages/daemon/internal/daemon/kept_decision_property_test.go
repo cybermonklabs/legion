@@ -1018,7 +1018,7 @@ func (r *keptRun) decideOn(issue string) {
 	actor := []string{"user:alice", "user:bob"}[r.rng.IntN(2)]
 	kind := []record.DecisionKind{record.DecisionAskAnswered, record.DecisionAskResolved}[r.rng.IntN(2)]
 	r.at = r.at.Add(time.Minute)
-	outcome, tree := record.RelayNone, ""
+	outcome, tree := record.KeepNone, ""
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(r.ctx, tx, issue)
 		if err != nil || stored == nil {
@@ -1031,31 +1031,29 @@ func (r *keptRun) decideOn(issue string) {
 			}
 		}
 		tree = root.Key
-		outcome, err = record.RelayParkedDecision(r.ctx, tx, r.records, issue, *root, true,
+		outcome, err = record.KeepParkedDecision(r.ctx, tx, r.records, issue, *root, true,
 			record.ParkedDecision{Ref: ref, Decision: kind, Actor: actor, At: r.at}, nil)
 		return err
 	}); err != nil {
 		r.fatalf("keep the decision %s: %v", ref, err)
 	}
-	if outcome == record.RelayKept {
+	if outcome == record.Kept {
 		assertNoControllerDecisionCopies(r.t, r.pool)
 		r.tracked = append(r.tracked, keptRef{ref: ref, issue: issue})
 		r.refIssue[ref] = issue
 		r.owedTree[ref] = tree
 	}
 	r.tracef("decide ref=%s issue=%s tree=%s by=%s kind=%s outcome=%s kept=%t", ref, issue, tree, actor, kind,
-		keptOutcome(outcome), outcome == record.RelayKept)
+		keptOutcome(outcome), outcome == record.Kept)
 }
 
-func keptOutcome(outcome record.RelayOutcome) string {
+func keptOutcome(outcome record.KeepOutcome) string {
 	switch outcome {
-	case record.RelayKept:
+	case record.Kept:
 		return "kept"
-	case record.RelayNoPerson:
+	case record.NotKeptNoPerson:
 		return "no-person"
-	case record.RelayNoPersonWaiting:
-		return "no-person-waiting"
-	case record.RelayNotParked:
+	case record.NotKeptNotParked:
 		return "not-parked"
 	default:
 		return "none"

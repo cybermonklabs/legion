@@ -346,20 +346,20 @@ func (r *heldTaskRig) decide(issue string) string {
 	r.decided++
 	ref := fmt.Sprintf("dispatch://%s/ask/ask-%04d", issue, r.decided)
 	r.at = r.at.Add(time.Minute)
-	outcome := record.RelayNone
+	outcome := record.KeepNone
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(r.ctx, tx, heldTaskRoot)
 		if err != nil || stored == nil {
 			return err
 		}
-		outcome, err = record.RelayParkedDecision(r.ctx, tx, r.records, issue, *stored, true,
+		outcome, err = record.KeepParkedDecision(r.ctx, tx, r.records, issue, *stored, true,
 			record.ParkedDecision{Ref: ref, Decision: record.DecisionAskAnswered,
 				Actor: "user:alice", At: r.at}, nil)
 		return err
 	}); err != nil {
 		r.t.Fatalf("keep the decision %s: %v", ref, err)
 	}
-	if outcome != record.RelayKept {
+	if outcome != record.Kept {
 		r.t.Fatalf("the decision %s on %s was not kept: outcome %v", ref, issue, outcome)
 	}
 	assertNoControllerDecisionCopies(r.t, r.pool)

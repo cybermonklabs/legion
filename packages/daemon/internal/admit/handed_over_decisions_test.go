@@ -24,13 +24,13 @@ func keepParkedDecision(t *testing.T, pool *pgxpool.Pool, root, issue, ref strin
 		if err != nil || stored == nil {
 			t.Fatalf("read the root %s: %v", root, err)
 		}
-		outcome, err := record.RelayParkedDecision(ctx, tx, records, issue, *stored, true,
+		outcome, err := record.KeepParkedDecision(ctx, tx, records, issue, *stored, true,
 			record.ParkedDecision{Ref: ref, Decision: record.DecisionAskAnswered,
 				Actor: "user:alice", At: fixedNow}, nil)
 		if err != nil {
 			t.Fatalf("keep the decision %s: %v", ref, err)
 		}
-		if outcome != record.RelayKept {
+		if outcome != record.Kept {
 			t.Fatalf("the decision %s on %s was not kept: outcome %d", ref, issue, outcome)
 		}
 	})

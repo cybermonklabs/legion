@@ -342,10 +342,6 @@ func (a DispatchArtifact) OpensGate() bool {
 	return a.Kind == DispatchArtifactApproved && dispatch.ByPerson(a.Actor, a.ReviewKind)
 }
 
-func (a DispatchArtifact) Carry() bool {
-	return a.CarriesVersion != nil
-}
-
 type GateAboveDispatch struct {
 	Generation uint64
 	Above      int

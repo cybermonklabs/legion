@@ -48,8 +48,8 @@ func TestTheRuleOfWhoApprovedReadsDispatchsRecordNotTheReason(t *testing.T) {
 			if got := tc.review.OpensGate(); got != tc.opens {
 				t.Errorf("OpensGate() = %t, want %t", got, tc.opens)
 			}
-			if got := tc.review.Carry(); got != tc.carry {
-				t.Errorf("Carry() = %t, want %t", got, tc.carry)
+			if got := tc.review.CarriesVersion != nil; got != tc.carry {
+				t.Errorf("carries a version = %t, want %t", got, tc.carry)
 			}
 		})
 	}

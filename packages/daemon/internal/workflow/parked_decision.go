@@ -19,18 +19,18 @@ func (e *Engine) keepParkedDecision(ctx context.Context, tx pgx.Tx, key, ask str
 	if err != nil || root == nil {
 		return err
 	}
-	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
+	outcome, err := record.KeepParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
 		decision, e.cfg.Steps)
 	if err != nil {
 		return err
 	}
 	args := []any{"issue", key, "root", root.Key, "ask", ask, "decision", decision.Decision, "ref", decision.Ref, "actor", decision.Actor}
 	switch outcome {
-	case record.RelayKept:
+	case record.Kept:
 		e.logOnCommit(ctx, "workflow: a person's decision is kept for the next architect start", args...)
-	case record.RelayNoPerson, record.RelayNoPersonWaiting:
+	case record.NotKeptNoPerson:
 		e.logOnCommit(ctx, "workflow: a session's decision is not kept", args...)
-	case record.RelayNotParked:
+	case record.NotKeptNotParked:
 		e.logOnCommit(ctx, "workflow: a decision is not kept because its root is back in the workflow", args...)
 	}
 	return nil
