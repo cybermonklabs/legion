@@ -22,7 +22,7 @@ Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and 
 
 Run `scripts/e2e/engine-cases.sh v-engine-wait-order` with `LEGION_TEST_PG_DSN` to check that review readiness, evidence standing, and session facts wake the matching waits before their deadlines.
 A session fact wait names the `request_id` and `state` from Dispatch, for example `{"type":"session.fact_recorded","request_id":"00000000-0000-4000-8000-000000000031","state":"running"}`.
-A running receipt for the current attempt can satisfy the wait even if it arrived before registration.
+A running receipt can satisfy the wait even if it arrived before registration, unless a newer start, failure, end or exhaustion was recorded for that request in the same run and mode epochs.
 Other states match only after registration.
 The command prints a verdict for each expected test row and does not pass if a row is missing.
 

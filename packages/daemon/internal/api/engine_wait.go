@@ -16,16 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-type waitWireRequest struct {
-	WaitRequest
-	EndsOn []waitWirePredicate `json:"endsOn,omitempty"`
-}
-
 type waitWirePredicate struct {
 	Type      string       `json:"type"`
-	ID        waitSelector `json:"id"`
-	RequestID waitSelector `json:"request_id"`
-	State     waitSelector `json:"state"`
+	ID        waitSelector `json:"id,omitzero"`
+	RequestID waitSelector `json:"request_id,omitzero"`
+	State     waitSelector `json:"state,omitzero"`
 }
 
 type waitSelector struct {
@@ -38,11 +33,15 @@ func (s *waitSelector) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, &s.value)
 }
 
+func (s waitSelector) MarshalJSON() ([]byte, error) {
+	return json.Marshal(s.value)
+}
+
 func (s waitSelector) invalid() bool {
 	return s.present && s.value == ""
 }
 
-func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, held supervise.Claim, req waitWireRequest, wakeAt time.Time) {
+func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, held supervise.Claim, req *WaitRequest, wakeAt time.Time) {
 	text := strings.TrimSpace(req.WaitingOn)
 	if text == "" {
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for; nothing was recorded")
@@ -62,14 +61,14 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		return
 	}
 	predicates := make([]record.WaitPredicate, len(req.EndsOn))
-	for i, wire := range req.EndsOn {
-		predicate := record.WaitPredicate{Type: wire.Type, ID: wire.ID.value, RequestID: wire.RequestID.value, State: wire.State.value}
-		if wire.ID.invalid() || wire.RequestID.invalid() || wire.State.invalid() || !validEngineWaitPredicate(predicate) {
+	for i := range req.EndsOn {
+		wire := &req.EndsOn[i]
+		if !wire.valid() {
 			s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_PREDICATE_INVALID",
 				"endsOn must name a supported event with its required selectors; nothing was recorded")
 			return
 		}
-		predicates[i] = predicate
+		predicates[i] = record.WaitPredicate{Type: wire.Type, ID: wire.ID.value, RequestID: wire.RequestID.value, State: wire.State.value}
 	}
 	declared := record.EngineWait{ID: req.WaitID, Issue: held.Issue, SessionID: held.Session,
 		WaitingOn: text, EndsOn: predicates, Deadline: wakeAt, DeclaredAt: at}
@@ -102,20 +101,23 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 	}})
 }
 
-func validEngineWaitPredicate(predicate record.WaitPredicate) bool {
+func (predicate *waitWirePredicate) valid() bool {
+	if predicate.ID.invalid() || predicate.RequestID.invalid() || predicate.State.invalid() {
+		return false
+	}
 	switch predicate.Type {
 	case "work.obligation_opened":
-		return predicate.RequestID == "" && predicate.State == ""
+		return !predicate.RequestID.present && !predicate.State.present
 	case "review.ready_changed", "evidence.standing_changed":
-		return predicate.ID != "" && predicate.RequestID == "" && predicate.State == ""
+		return predicate.ID.present && !predicate.RequestID.present && !predicate.State.present
 	case "session.fact_recorded":
 	default:
 		return false
 	}
-	if predicate.ID != "" || !validWaitRequestUUID(predicate.RequestID) {
+	if predicate.ID.present || !validWaitRequestUUID(predicate.RequestID.value) {
 		return false
 	}
-	switch predicate.State {
+	switch predicate.State.value {
 	case record.SessionStarting, record.SessionRunning, record.SessionWaiting,
 		record.SessionFailed, record.SessionEnded, "exhausted":
 		return true

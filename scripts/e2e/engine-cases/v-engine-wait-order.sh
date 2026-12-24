@@ -12,8 +12,9 @@ if [[ -z ${LEGION_TEST_PG_DSN:-} ]]; then
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-wait-order.XXXXXXXX")
 log=$work/go-test.jsonl
+stderr=$work/go-test.stderr.log
 go_status=0
-(cd "$root/packages/daemon" && go test -p 1 -json -count=1 -run '^TestEngineWaitOrder(E3|SessionFact)$' ./internal/daemon) >"$log" 2>&1 || go_status=$?
+(cd "$root/packages/daemon" && go test -p 1 -json -count=1 -run '^TestEngineWaitOrder(E3|SessionFact)$' ./internal/daemon) >"$log" 2>"$stderr" || go_status=$?
 expected=(
   TestEngineWaitOrderE3/review.ready_changed
   TestEngineWaitOrderE3/evidence.standing_changed
@@ -21,8 +22,12 @@ expected=(
   TestEngineWaitOrderSessionFact/after_registration_before_check
   TestEngineWaitOrderSessionFact/replacement_still_starting
   TestEngineWaitOrderSessionFact/waiting_again
+  TestEngineWaitOrderSessionFact/running_then_ended
+  TestEngineWaitOrderSessionFact/running_then_failed
+  TestEngineWaitOrderSessionFact/running_then_starting
+  TestEngineWaitOrderSessionFact/running_then_exhausted
 )
-if ! rows=$(jq -rs '
+if rows=$(jq -rs '
   map(select(.Package == "github.com/sjawhar/legion/daemon/internal/daemon" and
     (.Action == "pass" or .Action == "fail" or .Action == "skip"))) as $results
   | $ARGS.positional[] as $name
@@ -31,16 +36,17 @@ if ! rows=$(jq -rs '
      elif $outcomes == ["fail"] then "FAIL"
      else "UNKNOWN" end) + " " + $name
 ' "$log" --args "${expected[@]}"); then
-  printf 'UNKNOWN v-engine-wait-order: unreadable test results in %s\n' "$log" >&2
-  exit 3
+  printf '%s\n' "$rows"
+else
+  printf 'UNKNOWN %s\n' "${expected[@]}"
+  rows="UNKNOWN unreadable test results"
 fi
-printf '%s\n' "$rows"
 if ((go_status != 0)) || [[ $rows == *"FAIL "* ]]; then
-  printf 'FAIL v-engine-wait-order: %s\n' "$log" >&2
+  printf 'FAIL v-engine-wait-order: go exit %s; results: %s; stderr: %s\n' "$go_status" "$log" "$stderr" >&2
   exit 1
 fi
 if [[ $rows == *"UNKNOWN "* ]]; then
-  printf 'UNKNOWN v-engine-wait-order: incomplete test results in %s\n' "$log" >&2
+  printf 'UNKNOWN v-engine-wait-order: incomplete test results in %s; stderr: %s\n' "$log" "$stderr" >&2
   exit 3
 fi
 printf 'PASS v-engine-wait-order: %s\n' "$log"

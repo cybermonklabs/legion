@@ -892,6 +892,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source": "'define'"},
 		},
 	},
+	"work_reports": {
+		meets: "the nullable review-round reference breaks the report and review-round foreign-key cycle",
+		rows:  []map[string]string{{"review_round_id": "null"}, {"review_round_id": "null"}},
+	},
 	"write_suggestions": {
 		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; write_suggestions_check2, the second row's issue",
 		rows: []map[string]string{

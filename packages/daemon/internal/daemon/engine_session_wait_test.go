@@ -15,8 +15,19 @@ import (
 )
 
 func TestEngineWaitOrderSessionFact(t *testing.T) {
-	for _, when := range []string{"after_declaration_before_registration", "after_registration_before_check", "replacement_still_starting", "waiting_again"} {
-		t.Run(when, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, invalidatedBy string
+	}{
+		{name: "after_declaration_before_registration"},
+		{name: "after_registration_before_check"},
+		{name: "replacement_still_starting"},
+		{name: "waiting_again"},
+		{name: "running_then_ended", invalidatedBy: "ended"},
+		{name: "running_then_failed", invalidatedBy: "failed"},
+		{name: "running_then_starting", invalidatedBy: "starting"},
+		{name: "running_then_exhausted", invalidatedBy: "exhausted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			w, _, _ := newEngineRequestFixture(t)
 			w.engineWaitChanged = make(chan struct{}, 1)
 			ctx := pg.Worker(t.Context(), pg.ClassFacts)
@@ -29,7 +40,7 @@ func TestEngineWaitOrderSessionFact(t *testing.T) {
 			wait := record.EngineWait{ID: "merger-running", Issue: issue, SessionID: "architect-session",
 				WaitingOn: "the merger to take its work", DeclaredAt: at, Deadline: at.Add(time.Hour)}
 			state := "running"
-			if when == "waiting_again" {
+			if tc.name == "waiting_again" {
 				state = "waiting"
 			}
 			if err := json.Unmarshal(fmt.Appendf(nil, `[{"type":"session.fact_recorded","request_id":%q,"state":%q}]`, request, state), &wait.EndsOn); err != nil {
@@ -80,35 +91,41 @@ func TestEngineWaitOrderSessionFact(t *testing.T) {
 				transact(func(ctx context.Context, tx pgx.Tx) error {
 					ready, err := record.ReadyEngineWaits(ctx, tx, at.Add(time.Second))
 					if err == nil && len(ready) != 0 {
-						t.Fatalf("an earlier or unrelated session fact woke the architect: %v", ready)
+						t.Errorf("wait ready without a current matching session fact: %v", ready)
 					}
 					if err != nil {
 						return err
 					}
 					woke, err := record.ResolveEngineWait(ctx, tx, attemptID, key.WaitID, at.Add(time.Second))
 					if err == nil && woke {
-						t.Fatal("settling the wait used an earlier or unrelated session fact")
+						t.Fatal("wait settled without a current matching session fact")
 					}
 					return err
 				})
 			}
-			switch when {
-			case "after_declaration_before_registration":
+			switch {
+			case tc.invalidatedBy != "":
+				apply(15, 2, issue, request, "running")
+				apply(16, 2, issue, request, tc.invalidatedBy)
+				register()
+				notReady()
+				apply(17, 2, issue, request, "running")
+			case tc.name == "after_declaration_before_registration":
 				apply(15, 2, issue, request, "running")
 				apply(16, 2, issue, request, "waiting")
 				register()
-			case "after_registration_before_check":
+			case tc.name == "after_registration_before_check":
 				register()
 				notReady()
 				apply(15, 2, issue, request, "running")
-			case "replacement_still_starting":
+			case tc.name == "replacement_still_starting":
 				apply(15, 2, issue, request, "running")
 				apply(16, 2, issue, request, "failed")
 				apply(17, 2, issue, request, "starting")
 				register()
 				notReady()
 				apply(18, 2, issue, request, "running")
-			case "waiting_again":
+			case tc.name == "waiting_again":
 				apply(15, 2, issue, request, "running")
 				apply(16, 2, issue, request, "waiting")
 				apply(17, 2, issue, request, "running")

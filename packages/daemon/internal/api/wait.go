@@ -19,13 +19,13 @@ import (
 )
 
 type WaitRequest struct {
-	ClaimToken claim.Token            `json:"claimToken"`
-	SessionID  string                 `json:"sessionId"`
-	Secret     string                 `json:"secret"`
-	WaitingOn  string                 `json:"waitingOn"`
-	WakeAt     string                 `json:"wakeAt"`
-	WaitID     string                 `json:"waitId,omitempty"`
-	EndsOn     []record.WaitPredicate `json:"endsOn,omitempty"`
+	ClaimToken claim.Token         `json:"claimToken"`
+	SessionID  string              `json:"sessionId"`
+	Secret     string              `json:"secret"`
+	WaitingOn  string              `json:"waitingOn"`
+	WakeAt     string              `json:"wakeAt"`
+	WaitID     string              `json:"waitId,omitempty"`
+	EndsOn     []waitWirePredicate `json:"endsOn,omitempty"`
 }
 
 type WaitView struct {
@@ -60,7 +60,7 @@ type WaitResponse struct {
 }
 
 func (s *server) wait(w http.ResponseWriter, r *http.Request) {
-	var req waitWireRequest
+	var req WaitRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.waitFields(w, r, req.ClaimToken,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"wakeAt", req.WakeAt}) {
 		return
@@ -91,7 +91,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if engineOwned {
-		s.waitForEngineEvents(w, r, held, req, wakeAt)
+		s.waitForEngineEvents(w, r, held, &req, wakeAt)
 		return
 	}
 	if req.WaitID != "" || req.EndsOn != nil {

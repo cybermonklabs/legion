@@ -57,30 +57,35 @@ func TestEngineWaitOrderE3(t *testing.T) {
 				if _, _, err := record.RunSessionAttempt(ctx, tx, attempt, 1, wait.SessionID, at); err != nil {
 					return err
 				}
-				declare := record.DeclareEngineWait
-				if tc.kind == "evidence.standing_changed" {
-					wait.AttemptID, wait.RunEpoch, wait.ModeEpoch = attempt, 2, 1
-					declare = func(ctx context.Context, tx pgx.Tx, _ string, w record.EngineWait) (record.EngineWait, bool, error) {
-						return record.RegisterEngineWait(ctx, tx, w)
-					}
-				}
-				registered, ok, err := declare(ctx, tx, claim, wait)
+				registered, ok, err := record.DeclareEngineWait(ctx, tx, claim, wait)
 				if err != nil || !ok || registered.State != "open" {
 					t.Fatalf("declare evidence wait: %+v, accepted %t, error %v", registered, ok, err)
 				}
 				return record.MarkEngineWaitFact(ctx, tx, record.EngineWaitKey{AttemptID: attempt, WaitID: wait.ID}, at)
 			})
+			notReady := func(reason string) {
+				t.Helper()
+				transact(func(tx pgx.Tx) error {
+					ready, err := record.ReadyEngineWaits(ctx, tx, at)
+					if err != nil {
+						return err
+					}
+					if len(ready) != 0 {
+						t.Errorf("%s made the wait ready: %v", reason, ready)
+					}
+					woken, err := record.ResolveEngineWait(ctx, tx, attempt, wait.ID, at)
+					if err == nil && woken {
+						t.Fatalf("%s settled the wait", reason)
+					}
+					return err
+				})
+			}
+			notReady("the matching event before declaration")
 
 			apply(11, 2, issue, other)
 			apply(12, 2, "TEST-216", target)
 			apply(13, 1, issue, target)
-			transact(func(tx pgx.Tx) error {
-				ready, err := record.ReadyEngineWaits(ctx, tx, at)
-				if err == nil && len(ready) != 0 {
-					t.Fatalf("an earlier, unrelated, or old-run event woke the wait: %v", ready)
-				}
-				return err
-			})
+			notReady("an unrelated or old-run event")
 
 			apply(14, 2, issue, target)
 			transact(func(tx pgx.Tx) error {
