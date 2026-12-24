@@ -25,6 +25,7 @@ var (
 	roleHomeMounts = HomeMountsDir
 	roleFixedRoot  = FixedRoot
 	roleTempDir    = VolumeRoot + "/.role-tmp"
+	roleHomeLayers = VolumeRoot + "/.role-homes"
 	roleSystemRoot = "/"
 )
 
@@ -36,6 +37,7 @@ type RoleCover struct {
 	HomeMounts string `json:"homeMounts"`
 	FixedRoot  string `json:"fixedRoot"`
 	TempDir    string `json:"tempDir"`
+	HomeLayers string `json:"homeLayers"`
 	AdminDir   string `json:"adminDir"`
 }
 
@@ -76,6 +78,12 @@ var roleCoverFlags = []struct {
 		at:    func(c *RoleCover) *string { return &c.TempDir },
 	},
 	{
+		flag: "home-layers", what: "pod's home layers directory",
+		usage: "the directory on the pod's volume, <volume>/.role-homes/<pod UID>, that holds the home layer of each role of this pod outside a microVM, the upper and work directories of the overlay over its home, as <dir>/<role>/upper and <dir>/<role>/work/<generation>; every namespace built from the cover is given an empty filesystem over its parent, which holds every pod's",
+		def:   func() string { return "" },
+		at:    func(c *RoleCover) *string { return &c.HomeLayers },
+	},
+	{
 		flag: "admin-dir", what: "vwsd admin directory",
 		usage:    "the directory vwsd serves its admin socket in, in a virtual-mode pod: every namespace built from the cover is given an empty read-only filesystem over it; empty in a pod with no vwsd",
 		def:      func() string { return "" },
@@ -113,11 +121,20 @@ func (c RoleCover) validate(command string) error {
 	if overlaps(c.HomeMounts, c.Home) {
 		return fmt.Errorf("%s: home mounts %q is not a directory apart from the home %q", command, c.HomeMounts, c.Home)
 	}
+	if !isOneName(filepath.Base(c.HomeLayers)) || filepath.Dir(c.HomeLayers) == string(filepath.Separator) {
+		return fmt.Errorf("%s: pod's home layers directory %q is not one pod's directory in a directory of its own below the root", command, c.HomeLayers)
+	}
 	return nil
 }
 
-func roleCoverFor(rolesDir string, virtualPod bool) RoleCover {
-	cover := RoleCover{RolesDir: rolesDir, Home: roleHome, HomeMounts: roleHomeMounts, FixedRoot: roleFixedRoot, TempDir: roleTempDir}
+// roleCoverFor is the cover of the pod whose UID is pod: each role of that pod keeps its home layer
+// under <volume>/.role-homes/<pod>, so a volume that outlives its pod gives the next pod's roles no
+// home layer of the last one's, which would shadow what a newer image ships under the home.
+func roleCoverFor(rolesDir, pod string, virtualPod bool) RoleCover {
+	cover := RoleCover{
+		RolesDir: rolesDir, Home: roleHome, HomeMounts: roleHomeMounts, FixedRoot: roleFixedRoot, TempDir: roleTempDir,
+		HomeLayers: filepath.Join(roleHomeLayers, pod),
+	}
 	if virtualPod {
 		cover.AdminDir = vwsAdminDir
 	}
@@ -185,6 +202,7 @@ func (c RoleCover) replaced() []roleReplacement {
 		{path: systemPath("dev/mqueue"), kind: roleQueues, optional: true},
 		{path: c.RolesDir, kind: roleHidden},
 		{path: c.TempDir, kind: roleHidden},
+		{path: c.homeLayersRoot(), kind: roleHidden},
 		{path: c.HomeMounts, kind: roleHidden},
 	}
 	if c.AdminDir != "" {
@@ -192,6 +210,14 @@ func (c RoleCover) replaced() []roleReplacement {
 	}
 	return append(replaced, roleReplacement{path: systemPath("proc"), kind: roleProc})
 }
+
+// homeLayersRoot is the directory that holds every pod's home layers on the volume, which the cover
+// hides whole, so a role sees neither a sibling's home layer nor what a pod before it left there.
+func (c RoleCover) homeLayersRoot() string { return filepath.Dir(c.HomeLayers) }
+
+// homeLayerOf is the directory that holds role's home layer outside a microVM: its overlay's upper
+// directory and a work directory for each generation.
+func (c RoleCover) homeLayerOf(role string) string { return filepath.Join(c.HomeLayers, role) }
 
 func makeUnlinked(root string, names ...string) error {
 	path := root
@@ -341,7 +367,7 @@ func LayOutRole(dir, role string) (RoleCover, error) {
 	cover := RoleCover{
 		RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"),
 		HomeMounts: filepath.Join(dir, "home-mounts"), FixedRoot: filepath.Join(dir, "fixed"),
-		TempDir: filepath.Join(dir, "role-tmp"),
+		TempDir: filepath.Join(dir, "role-tmp"), HomeLayers: filepath.Join(dir, "role-homes", "pod"),
 	}
 	dirs := append(cover.requiredUnder(dir), testPGDir(cover.RolesDir))
 	own, homes := filepath.Join(cover.RolesDir, role), filepath.Join(cover.RolesDir, RoleHomesDir, role)

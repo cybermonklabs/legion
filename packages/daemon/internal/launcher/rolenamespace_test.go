@@ -107,20 +107,25 @@ func namespaceScratchUnder(t *testing.T, root, socket string) string {
 	return dir
 }
 
+// useRoleLayout points the launcher's own cover at a test's layout. The pods' home layers
+// directory is role-homes beside temp, which a cover built by the launcher keys by its pod UID.
 func useRoleLayout(t *testing.T, home, homeMounts, fixed, temp string) {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(temp, 0o755); err != nil {
-		t.Fatal(err)
+	homeLayers := filepath.Join(filepath.Dir(temp), "role-homes")
+	for _, dir := range []string{temp, homeLayers} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	previousHome, previousMounts, previousFixed, previousTemp, previousLaunch := roleHome, roleHomeMounts, roleFixedRoot, roleTempDir, roleInitLaunch
-	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir = home, homeMounts, fixed, temp
+	previousHome, previousMounts, previousFixed, previousTemp, previousLayers, previousLaunch := roleHome, roleHomeMounts, roleFixedRoot, roleTempDir, roleHomeLayers, roleInitLaunch
+	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir, roleHomeLayers = home, homeMounts, fixed, temp, homeLayers
 	roleInitLaunch = roleInitHelperLaunch(t, self, roleInitOwnTemporariesEnv+"=1")
 	t.Cleanup(func() {
-		roleHome, roleHomeMounts, roleFixedRoot, roleTempDir, roleInitLaunch = previousHome, previousMounts, previousFixed, previousTemp, previousLaunch
+		roleHome, roleHomeMounts, roleFixedRoot, roleTempDir, roleHomeLayers, roleInitLaunch = previousHome, previousMounts, previousFixed, previousTemp, previousLayers, previousLaunch
 	})
 }
 

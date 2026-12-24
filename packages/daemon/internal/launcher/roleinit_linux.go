@@ -138,19 +138,31 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	role := filepath.Join(cfg.RolesDir, cfg.Role)
 	homes := filepath.Join(cfg.RolesDir, RoleHomesDir, cfg.Role)
 	stage := filepath.Join(homes, "stage")
-	works := filepath.Join(homes, "work")
+	works := filepath.Join(cfg.homeLayerOf(cfg.Role), "work")
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold this role's mounts to itself: %w", err)
 	}
 	if err := rolefile.RemoveTree(stage); err != nil {
 		return fmt.Errorf("clear the role's stage: %w", err)
 	}
-	layer := homeLayer{upper: filepath.Join(homes, "upper"), work: filepath.Join(works, shimwire.GenerationDir(cfg.Generation))}
-	dirs := []string{layer.upper, layer.work, stage}
+	if err := makeUnlinked(cfg.homeLayersRoot()); err != nil {
+		return fmt.Errorf("make the pods' home layers directory before covering it: %w", err)
+	}
+	// Outside a microVM the role's home layer is on the pod's volume, which no ephemeral-storage
+	// limit counts, under this pod's own directory there (RoleCover.HomeLayers).
+	layer := homeLayer{upper: filepath.Join(cfg.homeLayerOf(cfg.Role), "upper"), work: filepath.Join(works, shimwire.GenerationDir(cfg.Generation))}
+	dirs := []string{stage}
 	if cfg.MicroVM {
 		memory := filepath.Join(homes, homeLayerDir)
 		layer = homeLayer{upper: filepath.Join(memory, "upper"), work: filepath.Join(memory, "work"), memory: memory}
 		dirs = []string{memory, stage}
+	} else {
+		pods, pod := cfg.homeLayersRoot(), filepath.Base(cfg.HomeLayers)
+		for _, own := range [][]string{{"upper"}, {"work", filepath.Base(layer.work)}} {
+			if err := makeUnlinked(pods, append([]string{pod, cfg.Role}, own...)...); err != nil {
+				return fmt.Errorf("make the role's own home layer %s directory: %w", own[0], err)
+			}
+		}
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -880,6 +892,9 @@ func containCovered(cover RoleCover, proc procCover) error {
 	}
 	if err := makeUnlinked(cover.TempDir); err != nil {
 		return fmt.Errorf("make the roles' temporary directory before covering it: %w", err)
+	}
+	if err := makeUnlinked(cover.homeLayersRoot()); err != nil {
+		return fmt.Errorf("make the pods' home layers directory before covering it: %w", err)
 	}
 	if err := eachReplaced(cover, func(replaced roleReplacement, path string) error {
 		switch {

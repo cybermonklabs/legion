@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+    Outside a microVM, a role's home layer, the upper and work directories of the overlay over
+    `/home/legion`, is now on the issue's volume, under its pod's own directory
+    `/legion/.role-homes/<pod UID>/<role>`, and no longer on the `role-homes` disk `emptyDir`. A
+    role that wrote gigabytes under its home outside the XDG directories pushed the pod past its
+    ephemeral-storage limit, and the kubelet evicted the pod with every role of the issue in it;
+    the issue's volume does not count toward that limit. The pod's UID keys the layers, so on a
+    volume that outlives its pod no role mounts a layer the last pod's roles wrote over a newer
+    image's home, and the launcher removes every other pod's directory there through its contained
+    deleter before any role starts. Every role's namespace and every namespace the launcher builds
+    from the role cover hides `/legion/.role-homes`, and the launcher's commands that build one take
+    `--home-layers`. The note a role gets after a disk-limit eviction says the limit counts its home
+    only in a pod of a worker image from before this move.
+time: 2026-12-24T16:33:44Z
+custom:
+    Issue: INFRA-8461

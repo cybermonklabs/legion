@@ -357,7 +357,7 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 	cfg := RoleInitConfig{
 		RolesDir: filepath.Join(dir, "roles"), Role: "tester", Generation: 1,
 		Home: filepath.Join(dir, "home"), HomeMounts: filepath.Join(dir, "home-mounts"),
-		FixedRoot: filepath.Join(dir, "fixed"), TempDir: filepath.Join(dir, "role-tmp"),
+		FixedRoot: filepath.Join(dir, "fixed"), TempDir: filepath.Join(dir, "role-tmp"), HomeLayers: filepath.Join(dir, "role-homes", "pod"),
 		Argv: []string{"/bin/sh", "-c", "exec 9<" + shellprefix.Literal(lock) + "; echo holding; exec sleep 300"},
 	}
 	dirs := []string{cfg.Home, cfg.HomeMounts}

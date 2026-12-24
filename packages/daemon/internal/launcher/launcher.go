@@ -57,7 +57,7 @@ type Config struct {
 
 func (c Config) cover() RoleCover {
 	_, virtual := inVirtualRoot(c.Workspace)
-	return roleCoverFor(c.RolesDir, virtual)
+	return roleCoverFor(c.RolesDir, c.PodUID, virtual)
 }
 
 const (
@@ -139,6 +139,7 @@ func Run(ctx context.Context, cfg Config) error {
 		<-memory
 		return err
 	}
+	clearOtherPodsHomeLayers(cfg.cover(), cfg.MicroVM, pids, managers[0].log.linef)
 	locks := serveGitLockSweep(ctx, managers)
 	memory := serveMemoryGuard(ctx, cfg, managers, pids)
 	metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].log.linef)
@@ -476,6 +477,8 @@ func (c Config) validate() error {
 		return errors.New("launcher: no sandbox")
 	case c.PodUID == "":
 		return errors.New("launcher: no pod UID")
+	case !isOneName(c.PodUID):
+		return fmt.Errorf("launcher: the pod UID %q is not one path name, which the pod's home layers directory on the volume is named by", c.PodUID)
 	}
 	if err := c.validateMetadata(); err != nil {
 		return err

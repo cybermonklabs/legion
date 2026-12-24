@@ -283,6 +283,7 @@ func TestAMicroVMRoleInitRunByHandStartsNothing(t *testing.T) {
 		cover := RoleCover{
 			RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"),
 			HomeMounts: filepath.Join(dir, "home-mounts"), FixedRoot: filepath.Join(dir, "fixed"), TempDir: filepath.Join(dir, "role-tmp"),
+			HomeLayers: filepath.Join(dir, "role-homes", "pod"),
 		}
 		shim := filepath.Join(dir, "shim-ran")
 		code, said, err := roleInitByHand(t, self, byHandConfig(cover, shim), nil)
@@ -391,6 +392,7 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 	s := &microVMStage{t: t, plan: plan, cover: RoleCover{
 		RolesDir: filepath.Join(plan.Mount, "roles"), Home: filepath.Join(plan.Mount, "home"),
 		HomeMounts: filepath.Join(plan.Mount, "home-mounts"), FixedRoot: filepath.Join(plan.Mount, "fixed"), TempDir: filepath.Join(plan.Mount, "role-tmp"),
+		HomeLayers: filepath.Join(plan.Mount, "role-homes", "pod-1"),
 	}}
 	if err := s.layOut(); err != nil {
 		return err
@@ -422,7 +424,7 @@ func (s *microVMStage) layOut() error {
 	}
 	shared := filepath.Join(s.plan.Mount, "shared-config")
 	configHome := filepath.Join(s.cover.HomeMounts, ConfigHomeDir)
-	for _, dir := range []string{s.cover.Home, shared, configHome, s.cover.TempDir} {
+	for _, dir := range []string{s.cover.Home, shared, configHome, s.cover.TempDir, s.cover.homeLayersRoot()} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}

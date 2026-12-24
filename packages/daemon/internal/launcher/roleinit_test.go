@@ -71,6 +71,11 @@ func TestACoverMadeBeforeAnyRoleHelper(t *testing.T) {
 	} else {
 		fmt.Println("cover temp-entries=" + strconv.Itoa(len(entries)))
 	}
+	if entries, err := os.ReadDir(plan.Cover.homeLayersRoot()); err != nil {
+		fmt.Println("cover home-layers-entries=unreadable: " + err.Error())
+	} else {
+		fmt.Println("cover home-layers-entries=" + strconv.Itoa(len(entries)))
+	}
 	exitHelper(t)
 }
 
@@ -84,7 +89,7 @@ func TestANamespaceBuiltFromTheCoverBeforeAnyRoleStartedHidesTheRolesTemporaries
 	dir := t.TempDir()
 	plan := coverLaterPlan{System: filepath.Join(dir, "system"), Cover: RoleCover{
 		RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"), HomeMounts: filepath.Join(dir, "home-mounts"),
-		FixedRoot: filepath.Join(dir, "fixed"), TempDir: filepath.Join(dir, "role-tmp"),
+		FixedRoot: filepath.Join(dir, "fixed"), TempDir: filepath.Join(dir, "role-tmp"), HomeLayers: filepath.Join(dir, "role-homes", "pod"),
 	}}
 	for _, path := range []string{
 		plan.Cover.RolesDir, plan.Cover.Home, plan.Cover.HomeMounts,
@@ -138,6 +143,13 @@ func TestANamespaceBuiltFromTheCoverBeforeAnyRoleStartedHidesTheRolesTemporaries
 	if err := os.WriteFile(secret, []byte("sibling"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	layer := filepath.Join(plan.Cover.HomeLayers, "sibling", "upper", "secret")
+	if err := os.MkdirAll(filepath.Dir(layer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(layer, []byte("sibling"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := io.WriteString(stdin, "go\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +162,10 @@ func TestANamespaceBuiltFromTheCoverBeforeAnyRoleStartedHidesTheRolesTemporaries
 	if !slices.Contains(said, "cover temp-entries=0") {
 		t.Errorf("a namespace built from the cover before any role made %s sees %q there once a role writes %s: the watchman, the deleter, pack and the workspace read must cover it from their start, as a role's own namespace does",
 			plan.Cover.TempDir, said, secret)
+	}
+	if !slices.Contains(said, "cover home-layers-entries=0") {
+		t.Errorf("a namespace built from the cover before any role made %s sees %q there once a role writes %s under its home: it must cover the pods' home layers from its start, as a role's own namespace does",
+			plan.Cover.homeLayersRoot(), said, layer)
 	}
 }
 
@@ -167,6 +183,7 @@ type agentPlan struct {
 	RolesDir   string
 	FixedRoot  string
 	TempDir    string
+	HomeLayers string
 	Role       string
 	Sibling    string
 	Owner      string
@@ -255,7 +272,10 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		{"agent tmp-beneath", "absent", "a mount the container's /tmp hides, listed after the mount that hides it, is not carried either: the role sees nothing of the container's /tmp at its path"},
 		{"agent home-carryover", "absent", "the role's first generation starts on a home layer with nothing of its own"},
 		{"agent home-dir-rename", "ok", "the role renames a directory on its own home layer and the sandbox lives; under gVisor without userxattr the rename panics the sandbox instead"},
-		{"stage upper-home", "present", "what the role wrote under its home landed on its own layer"},
+		{"stage upper-home", "present", "what the role wrote under its home landed on its own layer, in its pod's directory on the pod's volume"},
+		{"stage homes-upper", "absent", "what the role wrote under its home is not on the role homes volume, which the pod's ephemeral-storage limit counts"},
+		{"agent home-layers-entries", "0", "the pods' home layers directory on the pod's volume is covered by an empty filesystem"},
+		{"agent sibling-home-layer", "absent", "what the sibling wrote under its home is unreachable"},
 		{"stage upper-tmp", "present", "what the role wrote in /tmp landed in its own temporary directory on the pod's volume"},
 		{"stage upper-var-tmp", "present", "what the role wrote in /var/tmp landed in its own temporary directory on the pod's volume"},
 		{"stage homes-tmp", "absent", "what the role wrote in /tmp is not on the role homes volume, which the pod's ephemeral-storage limit counts"},
@@ -468,6 +488,14 @@ func runStage(t *testing.T, plan stagePlan) error {
 	if err := os.WriteFile(filepath.Join(siblingTmp, "planted-by-sibling"), []byte(plan.Sibling), 0o600); err != nil {
 		return err
 	}
+	homeLayers := filepath.Join(plan.Mount, "role-homes", "pod")
+	siblingLayer := filepath.Join(homeLayers, plan.Sibling, "upper")
+	if err := os.MkdirAll(siblingLayer, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(siblingLayer, "planted-by-sibling"), []byte(plan.Sibling), 0o600); err != nil {
+		return err
+	}
 	home := filepath.Join(plan.Mount, "home")
 	homeMounts := filepath.Join(plan.Mount, "home-mounts")
 	if err := os.MkdirAll(filepath.Join(plan.Mount, "run", "home-mounts"), 0o755); err != nil {
@@ -584,7 +612,7 @@ func runStage(t *testing.T, plan stagePlan) error {
 	fmt.Printf("stage mqueue=%s\n", mqueue)
 	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
 	layout := agentPlan{
-		Home: home, HomeMounts: homeMounts, RolesDir: rolesDir, FixedRoot: fixedRoot, TempDir: tempDir, Role: plan.Role,
+		Home: home, HomeMounts: homeMounts, RolesDir: rolesDir, FixedRoot: fixedRoot, TempDir: tempDir, HomeLayers: homeLayers, Role: plan.Role,
 		Sibling: plan.Sibling, Owner: plan.Owner, OutsidePID: outside.Process.Pid, Detached: detachedToken(),
 		TestPGLog: true, Deadline: plan.Deadline,
 	}
@@ -601,7 +629,8 @@ func runStage(t *testing.T, plan stagePlan) error {
 		return err
 	}
 	homes := filepath.Join(rolesDir, RoleHomesDir, plan.Role)
-	fmt.Printf("stage upper-home=%s\n", presence(filepath.Join(homes, "upper", "planted")))
+	fmt.Printf("stage upper-home=%s\n", presence(filepath.Join(homeLayers, plan.Role, "upper", "planted")))
+	fmt.Printf("stage homes-upper=%s\n", presence(filepath.Join(homes, "upper", "planted")))
 	fmt.Printf("stage upper-tmp=%s\n", presence(filepath.Join(tempDir, plan.Role, "tmp", "planted")))
 	fmt.Printf("stage upper-var-tmp=%s\n", presence(filepath.Join(tempDir, plan.Role, "var-tmp", "planted")))
 	fmt.Printf("stage homes-tmp=%s\n", presence(filepath.Join(homes, "tmp", "planted")))
@@ -617,11 +646,12 @@ func runStage(t *testing.T, plan stagePlan) error {
 	}
 	siblingConfig := filepath.Join(rolesDir, RoleHomesDir, plan.Sibling, RoleConfigHomeDir)
 	siblingState := filepath.Join(rolesDir, plan.Sibling, RoleStateDir)
+	upper := filepath.Join(homeLayers, plan.Role, "upper")
 	for link, target := range map[string]string{"deep": siblingConfig, "other": siblingState} {
-		if err := os.RemoveAll(filepath.Join(homes, "upper", link)); err != nil {
+		if err := os.RemoveAll(filepath.Join(upper, link)); err != nil {
 			return err
 		}
-		if err := os.Symlink(target, filepath.Join(homes, "upper", link)); err != nil {
+		if err := os.Symlink(target, filepath.Join(upper, link)); err != nil {
 			return err
 		}
 	}
@@ -797,7 +827,7 @@ func runGeneration(t *testing.T, plan stagePlan, layout agentPlan, generation ui
 	process, err := newRoleProcess(RoleInitConfig{
 		RoleCover: RoleCover{
 			RolesDir: layout.RolesDir, Home: layout.Home,
-			HomeMounts: layout.HomeMounts, FixedRoot: layout.FixedRoot, TempDir: layout.TempDir,
+			HomeMounts: layout.HomeMounts, FixedRoot: layout.FixedRoot, TempDir: layout.TempDir, HomeLayers: layout.HomeLayers,
 		},
 		Role: plan.Role, Generation: generation,
 		Argv: append([]string{stageSelf}, reentry(t, "TestRoleInitAgentHelper")...),
@@ -1207,6 +1237,12 @@ func TestRoleInitAgentHelper(t *testing.T) {
 		say("temp-entries", strconv.Itoa(len(entries)))
 	}
 	say("sibling-tmp", presence(filepath.Join(plan.TempDir, plan.Sibling, "tmp", "planted-by-sibling")))
+	if entries, err := os.ReadDir(filepath.Dir(plan.HomeLayers)); err != nil {
+		say("home-layers-entries", "unreadable: "+err.Error())
+	} else {
+		say("home-layers-entries", strconv.Itoa(len(entries)))
+	}
+	say("sibling-home-layer", presence(filepath.Join(plan.HomeLayers, plan.Sibling, "upper", "planted-by-sibling")))
 	say("uncover", uncover(plan.RolesDir, plan.Sibling, syscall.CLONE_NEWUSER|syscall.CLONE_NEWNS))
 	say("pids", strconv.Itoa(processes()))
 	say("outside-process", presence(filepath.Join("/proc", strconv.Itoa(plan.OutsidePID))))
@@ -2094,7 +2130,8 @@ func runRoleDrain(t *testing.T, plan roleDrainPlan) error {
 	cfg := RoleInitConfig{
 		RolesDir: filepath.Join(plan.Dir, "roles"), Role: role, Generation: 1,
 		Home: filepath.Join(plan.Dir, "home"), HomeMounts: filepath.Join(plan.Dir, "home-mounts"),
-		FixedRoot: filepath.Join(plan.Dir, "fixed"), TempDir: filepath.Join(plan.Dir, "role-tmp"), Argv: []string{"/bin/sh", "-c", roleDrainShim(caught)},
+		FixedRoot: filepath.Join(plan.Dir, "fixed"), TempDir: filepath.Join(plan.Dir, "role-tmp"), HomeLayers: filepath.Join(plan.Dir, "role-homes", "pod"),
+		Argv: []string{"/bin/sh", "-c", roleDrainShim(caught)},
 	}
 	dirs := []string{cfg.Home, cfg.HomeMounts}
 	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir} {
