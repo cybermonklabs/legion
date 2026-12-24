@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -87,7 +88,7 @@ func (w *world) awaitRenewedAfter(t *testing.T, arm *router.Arm, held uint64) {
 		owned := arm.Owned()
 		reading := fmt.Sprintf("routing %t, partitions %v", arm.Routing(), owned)
 		holds := arm.Routing() && slices.Equal(owned, []uint32{0})
-		for _, slot := range []uint32{store.RouterSlot, 0} {
+		for _, slot := range []uint32{listenerwire.RouterSlot, 0} {
 			msg, err := w.ops.Leader(fanouttest.LivenessStream).LastBySubject(testnats.Context(t), fanouttest.LivenessStream, fanouttest.LivenessSubject(store.LivenessKey(slot)))
 			renewed := err == nil && msg.Sequence > held
 			reading += fmt.Sprintf(", %s renewed after the hold %t", store.LivenessKey(slot), renewed)
@@ -235,9 +236,9 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 		c := w.fullCheckpoint(t, 0)
 		return c.SourceSeq, c.SourceSeq >= s2 && c.PresenceSeq != nil && *c.PresenceSeq >= presence && c.PositionsSeq != nil && *c.PositionsSeq >= position
 	})
-	before, routerBefore := w.fullCheckpoint(t, 0), w.fullCheckpoint(t, store.RouterSlot)
+	before, routerBefore := w.fullCheckpoint(t, 0), w.fullCheckpoint(t, listenerwire.RouterSlot)
 	head := w.headRevision(t, sid, ctxN(1))
-	slots := []uint32{store.RouterSlot, 0}
+	slots := []uint32{listenerwire.RouterSlot, 0}
 	terms := map[uint32]uint64{}
 	for _, slot := range slots {
 		terms[slot] = fanouttest.OwnerTerm(t, w.ops, slot)
@@ -279,7 +280,7 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 		return reading, c.SourceSeq >= s4 && c.PresenceSeq != nil && *c.PresenceSeq >= presence && c.PositionsSeq != nil && *c.PositionsSeq >= position
 	})
 	requireNoStopFor(t, &logs, store.ErrStateWriteRefused, store.ErrRestored)
-	after, routerAfter := w.fullCheckpoint(t, 0), w.fullCheckpoint(t, store.RouterSlot)
+	after, routerAfter := w.fullCheckpoint(t, 0), w.fullCheckpoint(t, listenerwire.RouterSlot)
 	if after.SourceStreamID != before.SourceStreamID || after.MailboxStreamID != before.MailboxStreamID ||
 		after.PresenceStreamID != before.PresenceStreamID || after.PositionsStreamID != before.PositionsStreamID {
 		t.Errorf("the checkpoint after the move names the identities %s, %s, %s and %s; want those before it, %s, %s, %s and %s",

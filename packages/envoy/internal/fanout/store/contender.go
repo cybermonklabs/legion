@@ -138,14 +138,14 @@ func (h handles) status(ctx context.Context, stream, filter string) (bus.StreamS
 // fence is notifications.envoy.fanout.owner.router, and it has no mailbox fence: a Fence with no
 // subject, which install leaves alone.
 func copyFenceOf(partition uint32) Fence {
-	if partition == RouterSlot {
-		return Fence{Stream: bus.Stream, Subject: native.CopyFencePrefix + routerToken}
+	if partition == listenerwire.RouterSlot {
+		return Fence{Stream: bus.Stream, Subject: native.CopyFencePrefix + listenerwire.PartitionToken(partition)}
 	}
 	return Fence{Stream: bus.Stream, Subject: native.CopyFenceSubject(uint64(partition))}
 }
 
 func mailboxFenceOf(partition uint32) Fence {
-	if partition == RouterSlot {
+	if partition == listenerwire.RouterSlot {
 		return Fence{}
 	}
 	return Fence{Stream: native.MailboxStream, Subject: native.MailboxFenceSubject(uint64(partition))}
@@ -165,7 +165,7 @@ func controlFenceOf(partition uint32) Fence {
 // partition 0's control fence.
 func fencesOf(partition uint32) []Fence {
 	switch partition {
-	case RouterSlot:
+	case listenerwire.RouterSlot:
 		return []Fence{copyFenceOf(partition)}
 	case 0:
 		return []Fence{copyFenceOf(partition), mailboxFenceOf(partition), controlFenceOf(partition)}
@@ -241,7 +241,7 @@ func acquire(ctx context.Context, conn *nats.Conn, cfg Config, ifFree bool) (*Ow
 	if err := c.InstallCopyFence(ctx); err != nil {
 		return nil, err
 	}
-	if cfg.Partition != RouterSlot {
+	if cfg.Partition != listenerwire.RouterSlot {
 		if err := c.InstallMailboxFence(ctx); err != nil {
 			return nil, err
 		}
@@ -418,7 +418,7 @@ func (c *Contender) createKey(ctx context.Context, key string, value []byte) (ui
 		}
 	}
 	return bus.CreateIfAbsent(ctx, c.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, ownerLast uint64) (uint64, error) {
-		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, CheckpointKey(c.cfg.Partition), read.data, read.seq)
+		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
 	})
 }
 
@@ -443,7 +443,7 @@ func (c *Contender) InstallCopyFence(ctx context.Context) error {
 // version refuses it, and ENVOY_MAILBOXES under another identity than step 1's reads found, which a
 // delete of a version reads first, stops it restored (ErrRestored).
 func (c *Contender) InstallMailboxFence(ctx context.Context) error {
-	if c.cfg.Partition == RouterSlot {
+	if c.cfg.Partition == listenerwire.RouterSlot {
 		return errors.New("store: the router holds no mailbox fence")
 	}
 	seq, replaced, err := c.install(ctx, mailboxFenceOf(c.cfg.Partition))
@@ -505,7 +505,7 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	refused := func(err error) (*Owner, error) {
 		return nil, &StopError{Partition: c.cfg.Partition, Term: c.record.Term, Cause: ErrActivationRefused, Err: err}
 	}
-	if c.revision == 0 || c.copySeq == 0 || (c.mailboxSeq == 0 && c.cfg.Partition != RouterSlot) || (c.controlSeq == 0 && c.cfg.Partition == 0) {
+	if c.revision == 0 || c.copySeq == 0 || (c.mailboxSeq == 0 && c.cfg.Partition != listenerwire.RouterSlot) || (c.controlSeq == 0 && c.cfg.Partition == 0) {
 		return refused(fmt.Errorf("the owner key (revision %d), the copy fence (at %d), the mailbox fence (at %d) and partition 0's control fence (at %d) are not all this term's",
 			c.revision, c.copySeq, c.mailboxSeq, c.controlSeq))
 	}

@@ -49,7 +49,7 @@ func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
 	fake.Set(start.Add(time.Second))
 	w.awaitCheckpoint(t, p, s1)
 	stored, stateSeq, ok := w.stateAt(t, key)
-	_, checkpointSeq, _ := w.stateAt(t, store.CheckpointKey(p))
+	_, checkpointSeq, _ := w.stateAt(t, listenerwire.CheckpointKey(p))
 	if !ok || !bytes.Equal(stored, value) || checkpointSeq != stateSeq+1 {
 		t.Fatalf("the batch stored %s = %q at %d and the checkpoint at %d; want %q stored with the checkpoint, one after it", key, stored, stateSeq, checkpointSeq, value)
 	}
@@ -64,12 +64,12 @@ func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
 	fake.AwaitArmedAt(t, "the second checkpoint tick", start.Add(2*time.Second))
 	fake.Set(start.Add(2 * time.Second))
 	w.awaitCheckpoint(t, p, s2)
-	_, written, _ := w.stateAt(t, store.CheckpointKey(p))
+	_, written, _ := w.stateAt(t, listenerwire.CheckpointKey(p))
 
 	fake.AwaitArmedAt(t, "the third checkpoint tick", start.Add(3*time.Second))
 	fake.Set(start.Add(3 * time.Second))
 	fake.AwaitArmedAt(t, "the fourth checkpoint tick, armed once the third's work is done", start.Add(4*time.Second))
-	if _, again, _ := w.stateAt(t, store.CheckpointKey(p)); again != written {
+	if _, again, _ := w.stateAt(t, listenerwire.CheckpointKey(p)); again != written {
 		t.Fatalf("a tick with no progress wrote the checkpoint again: revision %d, want %d", again, written)
 	}
 }
@@ -97,7 +97,7 @@ func TestAFaultInTheMiddleOfACheckpointBatchStoresNoneOfIt(t *testing.T) {
 	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), map[string][]byte{key: stateValue(t, s1)}); err != nil {
 		t.Fatalf("progress through %d: %v", s1, err)
 	}
-	held := proxy.Withhold(stateSubject(store.CheckpointKey(p)), "Nats-Batch-Commit")
+	held := proxy.Withhold(stateSubject(listenerwire.CheckpointKey(p)), "Nats-Batch-Commit")
 	done := make(chan error, 1)
 	go func() { done <- a.Checkpoint(testnats.Context(t)) }()
 	select {
@@ -262,7 +262,7 @@ func TestACheckpointRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst(t *testing.
 				}
 				return
 			}
-			refused := refuseWrites(proxy, stateSubject(store.CheckpointKey(p)), "")
+			refused := refuseWrites(proxy, stateSubject(listenerwire.CheckpointKey(p)), "")
 			err := a.Checkpoint(ctx)
 			refused.release()
 			if !errors.Is(err, store.ErrWriteUnavailable) || a.Err() != nil {

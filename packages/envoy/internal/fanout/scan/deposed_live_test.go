@@ -88,7 +88,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			w.awaitCheckpoint(t, 0, contexts[ctxN(1)].Register(alpha))
 			w.awaitMarker(t, sid, ctxN(1))
 
-			checkpointRead := fanouttest.LastRead(fanouttest.StateSubject(store.CheckpointKey(0)))
+			checkpointRead := fanouttest.LastRead(fanouttest.StateSubject(listenerwire.CheckpointKey(0)))
 			recorded := bProxy.RecordAnswers(fanouttest.MessageGet(fanouttest.StateStream), checkpointRead)
 			request(t, bConn, fanouttest.MessageGet(fanouttest.StateStream), checkpointRead)
 			older := recorded.Answers()[0]
@@ -766,7 +766,7 @@ func TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver(t *testing.T) {
 		name, subject string
 		term          uint64
 	}{
-		{"before the owner key's creation", fanouttest.StateSubject(store.CheckpointKey(0)), 1},
+		{"before the owner key's creation", fanouttest.StateSubject(listenerwire.CheckpointKey(0)), 1},
 		{"during the owner key's creation", fanouttest.StateSubject(store.OwnerKey(0)), 1},
 		{"after the owner key's creation", native.CopyFenceSubject(0), 2},
 	} {
@@ -813,7 +813,7 @@ func (w *world) requireOwnerKeyBesideCheckpoint(t *testing.T, partition uint32, 
 	if err != nil || owner.Term != term {
 		t.Fatalf("partition %d's owner key holds %+v, %v; want term %d", partition, owner, err, term)
 	}
-	if _, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](fanouttest.LastOn(t, leader, fanouttest.StateStream, fanouttest.StateSubject(store.CheckpointKey(partition))).Data); err != nil {
+	if _, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](fanouttest.LastOn(t, leader, fanouttest.StateStream, fanouttest.StateSubject(listenerwire.CheckpointKey(partition))).Data); err != nil {
 		t.Fatalf("partition %d's checkpoint beside its owner key at term %d: %v", partition, term, err)
 	}
 }
@@ -967,7 +967,7 @@ func TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain(t *testing.T) {
 	t.Run("the checkpoint read", func(t *testing.T) {
 		r := startTakeoverRig(t)
 		r.a.crash(t)
-		checkpoint := fanouttest.StateSubject(store.CheckpointKey(0))
+		checkpoint := fanouttest.StateSubject(listenerwire.CheckpointKey(0))
 		missing := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), fanouttest.LastRead(checkpoint), 1)
 		index := r.bProxy.RecordAnswers(fanouttest.StreamInfo(fanouttest.StateStream), fanouttest.IndexRead(checkpoint))
 		r.requireCopiedToBoth(t, r.startB(t))
@@ -1008,9 +1008,9 @@ func TestAKeyTheIndexListsThatReadsAsNotFoundAgainStopsTheStepWithAnAlert(t *tes
 		r := startTakeoverRig(t)
 		r.a.crash(t)
 		missing := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream),
-			fanouttest.LastRead(fanouttest.StateSubject(store.CheckpointKey(0))), testnats.UntilReleased)
+			fanouttest.LastRead(fanouttest.StateSubject(listenerwire.CheckpointKey(0))), testnats.UntilReleased)
 		b := r.startB(t)
-		r.awaitAlert(t, b, fanouttest.StateStream, store.CheckpointKey(0))
+		r.awaitAlert(t, b, fanouttest.StateStream, listenerwire.CheckpointKey(0))
 		missing.Release()
 		r.requireCopiedToBoth(t, b)
 	})
@@ -1058,7 +1058,7 @@ func (r *takeoverRig) awaitAlert(t *testing.T, b *replica, stream, key string) {
 // over once the answer is whole.
 func TestATakeoverStateReadShortOfItsWitnessIsReadAgainAndAlertsOnlyPastItsBound(t *testing.T) {
 	shortAnswer := testnats.Answer{Header: []byte("NATS/1.0 404 No Results\r\n\r\n")}
-	chunkRead := `"multi_last":["` + fanouttest.StateSubject(store.CheckpointKey(0)) + `"`
+	chunkRead := `"multi_last":["` + fanouttest.StateSubject(listenerwire.CheckpointKey(0)) + `"`
 	direct := "$JS.API.DIRECT.GET." + fanouttest.StateStream
 	stateReadAlerts := func(records []slog.Record) []slog.Record {
 		var alerts []slog.Record
@@ -1184,7 +1184,7 @@ func TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck(t *testing.T) 
 	}
 	fanouttest.RequireTogether(t, proxy,
 		[]string{read, fanouttest.MessageGet(bus.Stream)},
-		fanouttest.StateSubject(store.OwnerKey(0)), fanouttest.StateSubject(store.CheckpointKey(0)))
+		fanouttest.StateSubject(store.OwnerKey(0)), fanouttest.StateSubject(listenerwire.CheckpointKey(0)))
 	index.Release()
 	ownerIndex.Release()
 	w.awaitOwned(t, b.Arm, "replica B to acquire the partition")

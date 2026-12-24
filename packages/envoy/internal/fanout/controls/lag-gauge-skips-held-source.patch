@@ -1,0 +1,22 @@
+Control lag-gauge-skips-held-source of fanout-v-ops-replay: the rule measures from the committed
+checkpoint alone and leaves out the held source the checkpoint names below it.
+It must fail TestTheOldestOwedSourceRuleDecidesEachCase, its rows whose held source is the oldest
+owed: a held pair older than the first source above the committed checkpoint, a held pair with the
+committed checkpoint at the stream's last sequence, retention past the held source, and a held
+source of another identity:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestTheOldestOwedSourceRuleDecidesEachCase$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/oldest_owed.go
++++ b/packages/envoy/internal/fanout/store/oldest_owed.go
+@@ -55,9 +55,8 @@ func OldestOwedSeq(checkpoint listenerwire.FanoutCheckpoint, stream bus.StreamSt
+ 		seq      uint64
+ 	}
+ 	var candidates []candidate
+-	if held {
+-		candidates = append(candidates, candidate{checkpoint.LowestHeldStreamID, *checkpoint.LowestHeldSeq})
+-	}
++	// Control lag-gauge-skips-held-source: the lag is measured from the committed checkpoint
++	// alone, leaving out a held source below it.
+ 	switch {
+ 	case !ownIdentity:
+ 		candidates = append(candidates, candidate{stream.ID, stream.FirstSequence})

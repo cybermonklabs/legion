@@ -13,10 +13,10 @@ It must fail TestEachFirstCreateReadsItsSubjectAtTheLeaderFirst, each of its row
  		}
  	}
 -	return bus.CreateIfAbsent(ctx, c.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, ownerLast uint64) (uint64, error) {
--		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, CheckpointKey(c.cfg.Partition), read.data, read.seq)
+-		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
 -	})
 +	// Control create-without-guard: the create expects the owner key empty with no read of it.
-+	return createOwnerKey(ctx, c.h.js, key, value, 0, CheckpointKey(c.cfg.Partition), read.data, read.seq)
++	return createOwnerKey(ctx, c.h.js, key, value, 0, listenerwire.CheckpointKey(c.cfg.Partition), read.data, read.seq)
  }
  
  // InstallCopyFence is the first half of step 2: it installs this term's copy fence,

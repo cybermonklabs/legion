@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -56,7 +57,7 @@ func (w *world) takeoverOverMailboxLeftover(t *testing.T) mailboxLeftoverTakeove
 	w.register(t, sid, ctxN(1), alpha)
 	w.startRouter(t, 2, w.config("replica-r"))
 	w.startOwners(t, 2, w.config("replica-c"), 0)
-	for _, slot := range []uint32{store.RouterSlot, 0} {
+	for _, slot := range []uint32{listenerwire.RouterSlot, 0} {
 		testwait.Until(t, fmt.Sprintf("slot %d's liveness", slot), func() (string, bool) {
 			msg, err := w.ops.Leader(fanouttest.LivenessStream).LastBySubject(testnats.Context(t), fanouttest.LivenessStream, fanouttest.LivenessSubject(store.LivenessKey(slot)))
 			return string(msg.Data), err == nil

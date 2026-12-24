@@ -125,7 +125,7 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 	if _, err := w.ops.JetStream(config.Name).UpdateStream(ctx, config); err != nil {
 		t.Fatal(err)
 	}
-	reconnect(t, w.ops, routerConn, routerProxy, store.RouterSlot, "replica-a", r.Term())
+	reconnect(t, w.ops, routerConn, routerProxy, listenerwire.RouterSlot, "replica-a", r.Term())
 	reconnect(t, w.ops, ownerConn, ownerProxy, 1, "replica-a", o.Term())
 	n1 := w.topic(t, alpha)
 	n2 := w.topic(t, alpha)
@@ -145,7 +145,7 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 			t.Fatalf("no copy under the restored identity at %d", seq)
 		}
 	}
-	msg, err := w.ops.Leader("KV_envoy_fanout").LastBySubject(ctx, "KV_envoy_fanout", "$KV.envoy_fanout."+store.CheckpointKey(store.RouterSlot))
+	msg, err := w.ops.Leader("KV_envoy_fanout").LastBySubject(ctx, "KV_envoy_fanout", "$KV.envoy_fanout."+listenerwire.CheckpointKey(listenerwire.RouterSlot))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestARouterStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
 	testnats.AwaitStreamCopies(t, js, state, 3)
 	s2 := w.topic(t, alpha)
 	routes := r.Counts().Routes
-	reconnect(t, w.ops, routerConn, routerProxy, store.RouterSlot, "replica-a", r.Term())
+	reconnect(t, w.ops, routerConn, routerProxy, listenerwire.RouterSlot, "replica-a", r.Term())
 	if err := r.CopyStep(ctx); !errors.Is(err, store.ErrRestored) {
 		t.Fatalf("the router's step after a restore took its owner key back: %v, want its stop for the restore", err)
 	}
@@ -263,7 +263,7 @@ func TestARouterKeepsItsTermThroughAWriterHoldReleasedWithinTheLivenessAge(t *te
 		testwait.Receive(t, "the router's run to end", ended)
 	})
 	term := r.Term()
-	leader, subject := w.ops.Leader(fanouttest.LivenessStream), fanouttest.LivenessSubject(store.LivenessKey(store.RouterSlot))
+	leader, subject := w.ops.Leader(fanouttest.LivenessStream), fanouttest.LivenessSubject(store.LivenessKey(listenerwire.RouterSlot))
 	before := fanouttest.LastOn(t, leader, fanouttest.LivenessStream, subject).Sequence
 	testwait.Until(t, "a renewal of the router's liveness", func() (uint64, bool) {
 		seq := fanouttest.LastOn(t, leader, fanouttest.LivenessStream, subject).Sequence
@@ -272,7 +272,7 @@ func TestARouterKeepsItsTermThroughAWriterHoldReleasedWithinTheLivenessAge(t *te
 
 	proxy.Cut()
 	testwait.Quiet(t, "the router's run to return within the hold", ended, routerHoldFor, "the hold lasts as long as the test holds it, and nothing the router does under it but its run's return says that it stopped")
-	fanouttest.RequireRenewal(t, w.ops, store.RouterSlot, "replica-a", term)
+	fanouttest.RequireRenewal(t, w.ops, listenerwire.RouterSlot, "replica-a", term)
 	proxy.Restore()
 	released := time.Now()
 	renewal := testwait.Until(t, "a renewal of the router's liveness since the release", func() (time.Time, bool) {
@@ -282,8 +282,8 @@ func TestARouterKeepsItsTermThroughAWriterHoldReleasedWithinTheLivenessAge(t *te
 	if late := renewal.Sub(released); late > store.LivenessEvery {
 		t.Fatalf("the router's first renewal after the release was stored %v after it, past %v", late, store.LivenessEvery)
 	}
-	fanouttest.RequireRenewal(t, w.ops, store.RouterSlot, "replica-a", term)
-	if got := fanouttest.OwnerTerm(t, w.ops, store.RouterSlot); got != term {
+	fanouttest.RequireRenewal(t, w.ops, listenerwire.RouterSlot, "replica-a", term)
+	if got := fanouttest.OwnerTerm(t, w.ops, listenerwire.RouterSlot); got != term {
 		t.Fatalf("the router's owner key holds term %d after the hold, want %d: a contender took the slot", got, term)
 	}
 	select {

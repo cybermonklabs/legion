@@ -16,8 +16,9 @@ const (
 	// checkpoint.<partition>, each project's authority state on each partition
 	// authority.<partition>.<project>, which matches that partition's checkpoint, each context's
 	// state context.<partition>.<sid>.<ctx>, the router's private routing.router.<sid>.<ctx>,
-	// and each re-store's nonce nonce.<partition>.<copy id>, until its source settles
-	// (FanoutOwner, FanoutCheckpoint, FanoutAuthorityState, FanoutContextState and FanoutNonce).
+	// each re-store's nonce nonce.<partition>.<copy id>, until its source settles, and the wakes
+	// owed to each session that ENVOY_NOTIFICATIONS refused, wake.<partition>.<h> (FanoutOwner,
+	// FanoutCheckpoint, FanoutAuthorityState, FanoutContextState, FanoutNonce and FanoutWake).
 	// A partition owner writes its owner key by compare-and-set on its revision.
 	// Every state mutation, including nonce creation and the router's view,
 	// commits in an atomic batch fenced by the owner revision.
@@ -29,14 +30,16 @@ const (
 
 // fanoutStateMaxValueBytes is FanoutStateBucket's largest value: the largest encoded maximum of the
 // records it stores, listenerwire's FanoutOwnerMaxBytes, FanoutCheckpointMaxBytes,
-// FanoutNonceMaxBytes, FanoutContextStateMaxBytes and FanoutAuthorityStateMaxBytes, each measured by
-// listenerwire/fanout_live_test.go, which is the authority state's.
+// FanoutNonceMaxBytes, FanoutContextStateMaxBytes, FanoutAuthorityStateMaxBytes and
+// FanoutWakeMaxBytes, each measured by listenerwire/fanout_live_test.go, which is the authority
+// state's.
 const fanoutStateMaxValueBytes = max(
 	listenerwire.FanoutOwnerMaxBytes,
 	listenerwire.FanoutCheckpointMaxBytes,
 	listenerwire.FanoutNonceMaxBytes,
 	listenerwire.FanoutContextStateMaxBytes,
 	listenerwire.FanoutAuthorityStateMaxBytes,
+	listenerwire.FanoutWakeMaxBytes,
 )
 
 // fanoutLivenessAge is FanoutLivenessBucket's age: three and a half times the two seconds at which
@@ -155,6 +158,8 @@ const (
 	// FanoutPerContext is one for each live context and for each absent context that the 72-hour
 	// absence bound keeps.
 	FanoutPerContext FanoutCount = "per context"
+	// FanoutPerSession is one for each session with a registered context, live or absent.
+	FanoutPerSession FanoutCount = "per session with a registered context, live or absent"
 	// FanoutPerDecidedCopy is Batch × C on each partition: one nonce key for each copy or marker
 	// of the decided sources above the partition's committed checkpoint, of which it holds at most
 	// Batch (ENVOY_FANOUT_BATCH), each source at most C copies, its largest recipient count times
@@ -245,10 +250,10 @@ type FanoutPersistedKind struct {
 // FanoutPersistedKinds is every kind of key and record that fan-out persists, in one closed list,
 // each with its capacity term: in FanoutStateBucket each partition's owner key and checkpoint, each
 // context's state, each project's authority state on each partition, each nonce key and its purge
-// marker, and the router slot's owner key and checkpoint; in FanoutLivenessBucket each partition's
-// key and the router slot's; both fences of each partition and the router slot's copy fence;
-// mailbox markers in ENVOY_MAILBOXES; authority records and pass records, each beside the
-// validation records of its subject and the pass subject beside a takeover's repair copy, the
+// marker, each wake key, and the router slot's owner key and checkpoint; in FanoutLivenessBucket
+// each partition's key and the router slot's; both fences of each partition and the router slot's
+// copy fence; mailbox markers in ENVOY_MAILBOXES; authority records and pass records, each beside
+// the validation records of its subject and the pass subject beside a takeover's repair copy, the
 // authority index and owners' retirement requests in ENVOY_NOTIFICATIONS; and partition 0's control
 // fence and its pass copies, beside the validation records of their subject, in ENVOY_CONTROL. Each
 // call returns fresh values, which a caller may change.
@@ -282,6 +287,10 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		{
 			Store: FanoutStateBucket, Form: "checkpoint.router", Count: FanoutOne, MaxBytes: listenerwire.FanoutCheckpointMaxBytes,
 			Source: "listenerwire.FanoutCheckpoint at FanoutCheckpointMaxBytes; the read-once arm's one router slot",
+		},
+		{
+			Store: FanoutStateBucket, Form: "wake.<partition>.<h>", Count: FanoutPerSession, MaxBytes: listenerwire.FanoutWakeMaxBytes,
+			Source: "listenerwire.FanoutWake at FanoutWakeMaxBytes, measured by TestTheLargestFanoutWakeEncodesWithinItsStatedBytes, which holds at most FanoutWakeProjectsMax owed wakes, one for each project of ENVOY_FANOUT_PROJECTS; at most one key on its partition for each session the partition's owner owes a wake it could not send, h the SHA-256 of the session id, deleted once it holds none",
 		},
 		{
 			Store: FanoutStateBucket, Form: "routing.router.<sid>.<ctx>", Count: FanoutPerContext, MaxBytes: listenerwire.FanoutContextStateMaxBytes,

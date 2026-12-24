@@ -67,6 +67,19 @@ const (
 // AllFanoutDamageStreams is every FanoutDamageStream, in its list's order.
 var AllFanoutDamageStreams = []FanoutDamageStream{FanoutDamageStreamNotifications}
 
+// FanoutWakeKind is the kind of a wake a wake key keeps owed (FanoutOwedWake): followed_topic for a
+// copy of a topic a session follows, and agent_message for a copy of a message sent to the session.
+// Generated from FANOUT_WAKE_KINDS.
+type FanoutWakeKind string
+
+const (
+	FanoutWakeKindAgentMessage  FanoutWakeKind = "agent_message"
+	FanoutWakeKindFollowedTopic FanoutWakeKind = "followed_topic"
+)
+
+// AllFanoutWakeKinds is every FanoutWakeKind, in its list's order.
+var AllFanoutWakeKinds = []FanoutWakeKind{FanoutWakeKindAgentMessage, FanoutWakeKindFollowedTopic}
+
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
 // contract's registration, rebuild_complete and term markers, and a gap marker of each session gap
 // kind, which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
@@ -79,6 +92,7 @@ const (
 	FanoutHolderMaxBytes     = 253
 	FanoutRecoveryIDMaxBytes = 256
 	FanoutContextTopicsMax   = 256
+	FanoutWakeProjectsMax    = 25
 )
 
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
@@ -95,6 +109,7 @@ const (
 	FanoutNonceMaxBytes          = 74
 	FanoutContextStateMaxBytes   = 34605
 	FanoutAuthorityStateMaxBytes = 1047552
+	FanoutWakeMaxBytes           = 3990
 )
 
 // FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which
@@ -407,13 +422,50 @@ type FanoutLiveness struct {
 	Unknown FanoutUnknown `json:"-"`
 }
 
+// FanoutWake is the value of envoy_fanout's key wake.<partition>.<h>, h the lowercase hexadecimal
+// SHA-256 of the session id: the wakes the partition's owner owes the session and could not send
+// while ENVOY_NOTIFICATIONS refused them, one for each project, each on that project's own wake
+// lane. The owner writes it in the batch that acknowledges the source that owed the wake, sends
+// each wake once the stream takes it, takes its entry out once the wake is stored, and deletes the
+// key once it holds none. No other component reads it. Compatibility: a field added later is
+// optional; a reader keeps each field it does not know in Unknown and writes it back unchanged
+// after its own fields when it writes the record again, and refuses a record that lacks a required
+// field.
+type FanoutWake struct {
+	// The session the wakes are owed to.
+	Session string `json:"session"`
+	// The identity of ENVOY_NOTIFICATIONS that each wake's source_seq is a sequence of.
+	SourceStreamID string `json:"source_stream_id"`
+	// Each wake owed, one for each project, in ascending order of the projects, at most
+	// FanoutWakeProjectsMax.
+	Wakes []FanoutOwedWake `json:"wakes"`
+	// Unknown is each field the value holds that this release does not know, kept.
+	Unknown FanoutUnknown `json:"-"`
+}
+
+// FanoutOwedWake is one wake a wake key keeps owed: the project whose own lane it goes to, its kind
+// and the source whose copy owed it. Compatibility: that of the record that holds it, which keeps a
+// field it does not know.
+type FanoutOwedWake struct {
+	// The project whose own wake lane the wake goes to.
+	Project string `json:"project"`
+	// The wake's kind: followed_topic for a copy of a topic, which names the copy's subject, and
+	// agent_message for a copy of a message sent to the session, which names none.
+	Kind FanoutWakeKind `json:"kind"`
+	// The sequence in ENVOY_NOTIFICATIONS of the source whose copy owed the wake, from which the owner
+	// reads the copy's subject when it sends the wake.
+	SourceSeq uint64 `json:"source_seq"`
+	// Unknown is each field the value holds that this release does not know, kept.
+	Unknown FanoutUnknown `json:"-"`
+}
+
 // AllFanoutWireTypes is every fan-out record stored on its own, each with its committed vector
 // testdata/fanout/<type>.json. Generated from FANOUT_WIRE_TYPES.
-var AllFanoutWireTypes = []string{"FanoutOwner", "FanoutFence", "FanoutCheckpoint", "FanoutNonce", "FanoutContextState", "FanoutAuthorityState", "FanoutLiveness"}
+var AllFanoutWireTypes = []string{"FanoutOwner", "FanoutFence", "FanoutCheckpoint", "FanoutNonce", "FanoutContextState", "FanoutAuthorityState", "FanoutLiveness", "FanoutWake"}
 
 // FanoutWireType is every fan-out record, which DecodeFanout and EncodeFanout take.
 type FanoutWireType interface {
-	FanoutOwner | FanoutFence | FanoutCheckpoint | FanoutNonce | FanoutContextState | FanoutAuthorityState | FanoutLiveness
+	FanoutOwner | FanoutFence | FanoutCheckpoint | FanoutNonce | FanoutContextState | FanoutAuthorityState | FanoutLiveness | FanoutWake
 }
 
 // fanoutClosedLists is the words of each closed list a field names.
@@ -422,6 +474,7 @@ var fanoutClosedLists = map[string][]string{
 	"context_status": []string{"registered", "retired", "unknown"},
 	"damage_kind":    []string{"skipped_sequence"},
 	"damage_stream":  []string{"ENVOY_NOTIFICATIONS"},
+	"wake_kind":      []string{"agent_message", "followed_topic"},
 }
 
 // fanoutHolderPattern is FANOUT_HOLDER_PATTERN of src/envoy-fanout.ts.
@@ -500,5 +553,15 @@ var fanoutShapes = map[string]fanoutShape{
 	"FanoutLiveness": {fields: []fanoutField{
 		{json: "holder", goName: "Holder", kind: fanoutHolder},
 		{json: "term", goName: "Term", kind: fanoutSeq, min: 1},
+	}},
+	"FanoutWake": {fields: []fanoutField{
+		{json: "session", goName: "Session", kind: fanoutSession},
+		{json: "source_stream_id", goName: "SourceStreamID", kind: fanoutStreamID},
+		{json: "wakes", goName: "Wakes", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutOwedWake"}, minItems: 1, maxItems: 25, sorted: true, by: "project"},
+	}},
+	"FanoutOwedWake": {fields: []fanoutField{
+		{json: "project", goName: "Project", kind: fanoutProject},
+		{json: "kind", goName: "Kind", kind: fanoutEnum, list: "wake_kind"},
+		{json: "source_seq", goName: "SourceSeq", kind: fanoutSeq, min: 1},
 	}},
 }

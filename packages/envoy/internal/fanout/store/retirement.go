@@ -33,7 +33,7 @@ type retirementKey struct {
 // other refusal, a full stream among them, and one answered ErrWriteUnavailable, leaves the
 // request for the caller to retry.
 func (o *Owner) RequestRetirement(ctx context.Context, sid, cid string, revision uint64) (uint64, error) {
-	if o.cfg.Partition == RouterSlot {
+	if o.cfg.Partition == listenerwire.RouterSlot {
 		return 0, errors.New("store: the router writes no retirement request")
 	}
 	o.retirementMu.Lock()

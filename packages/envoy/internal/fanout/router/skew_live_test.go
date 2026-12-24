@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // startSkewed runs a replica's read-once arm on a world of one partition, logging to logs, with
@@ -115,9 +116,9 @@ func TestPastTheSkewBoundTheRouterReplicaStoresNothingUntilAReadingIsBackWithinI
 		t.Fatalf("the replica published %v past the skew bound", writes)
 	}
 	w.requireCopies(t, "past the skew bound", a, ctxN(1), before)
-	for _, slot := range []uint32{0, store.RouterSlot} {
+	for _, slot := range []uint32{0, listenerwire.RouterSlot} {
 		if got := w.checkpointOf(t, slot); got >= direct {
-			t.Fatalf("past the skew bound the checkpoint %s is at %d, want it below %d", store.CheckpointKey(slot), got, direct)
+			t.Fatalf("past the skew bound the checkpoint %s is at %d, want it below %d", listenerwire.CheckpointKey(slot), got, direct)
 		}
 	}
 
@@ -126,6 +127,6 @@ func TestPastTheSkewBoundTheRouterReplicaStoresNothingUntilAReadingIsBackWithinI
 		err := arm.ClockSkew().Held()
 		return err, err == nil
 	})
-	w.awaitCheckpoint(t, store.RouterSlot, topic)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, topic)
 	w.requireCopies(t, "once a reading is back within the skew bound", a, ctxN(1), before, direct, topic)
 }

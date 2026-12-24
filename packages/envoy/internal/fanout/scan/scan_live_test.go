@@ -598,7 +598,7 @@ func (w *world) dropPassControlIdentity(t *testing.T, partition uint32) {
 	if err != nil {
 		t.Fatalf("open %s: %v", topology.FanoutStateBucket, err)
 	}
-	entry, err := kv.Get(testnats.Context(t), store.CheckpointKey(partition))
+	entry, err := kv.Get(testnats.Context(t), listenerwire.CheckpointKey(partition))
 	if err != nil {
 		t.Fatalf("read partition %d's checkpoint: %v", partition, err)
 	}
@@ -614,7 +614,7 @@ func (w *world) dropPassControlIdentity(t *testing.T, partition uint32) {
 	if err != nil {
 		t.Fatalf("encode partition %d's checkpoint: %v", partition, err)
 	}
-	if _, err := kv.Update(testnats.Context(t), store.CheckpointKey(partition), value, entry.Revision()); err != nil {
+	if _, err := kv.Update(testnats.Context(t), listenerwire.CheckpointKey(partition), value, entry.Revision()); err != nil {
 		t.Fatalf("rewrite partition %d's checkpoint: %v", partition, err)
 	}
 }

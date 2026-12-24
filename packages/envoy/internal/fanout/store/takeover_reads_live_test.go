@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -53,7 +54,7 @@ func TestATakeoverSendsItsIndependentReadsTogether(t *testing.T) {
 		guardInfo(stateStream, stateSubject(store.OwnerKey(p))),
 		lastOn(bus.Stream, native.CopyFenceSubject(p)), lastOn(native.MailboxStream, native.MailboxFenceSubject(p)),
 		lastOn(topology.ControlStream, store.ControlFenceSubject),
-		lastOn(stateStream, stateSubject(store.CheckpointKey(p))), info(bus.Stream), info(native.MailboxStream))
+		lastOn(stateStream, stateSubject(listenerwire.CheckpointKey(p))), info(bus.Stream), info(native.MailboxStream))
 
 	mark = trace.Mark()
 	cw, err := owner.CopyWriter(ctx, store.WriterConfig{ContextCap: contextCap})

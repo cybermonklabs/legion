@@ -54,7 +54,7 @@ var ErrUnconfirmed = errors.New("store: the head key settles no position of the 
 // caller holds the source and confirms it again, on the client standing then. An owner whose
 // configuration names no pinned connection confirms nothing and answers why.
 func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, rec protocol.ContextRecord, epoch uint64) (*protocol.ContextRecord, error) {
-	if o.cfg.Partition == RouterSlot {
+	if o.cfg.Partition == listenerwire.RouterSlot {
 		return nil, errors.New("store: the router confirms no registration")
 	}
 	if !rec.IsRegistration() || rec.Head.Registration.ContextRetirementPair != nil {

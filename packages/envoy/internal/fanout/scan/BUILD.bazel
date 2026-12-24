@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "scan",
     srcs = [
+        "owed.go",
         "partition.go",
         "routed.go",
         "scan.go",
@@ -37,6 +38,8 @@ go_test(
         "github_burst_live_test.go",
         "heads_live_test.go",
         "move_live_test.go",
+        "omit_live_test.go",
+        "owed_live_test.go",
         "predecessor_live_test.go",
         "readers_live_test.go",
         "replica_loss_live_test.go",

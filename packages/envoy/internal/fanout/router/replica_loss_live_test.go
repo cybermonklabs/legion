@@ -105,8 +105,8 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 
 			fanouttest.AwaitRenewal(t, w.ops, 0)
 			a.crash(t)
-			renewed := map[uint32]time.Time{0: fanouttest.LastRenewal(t, w.ops, 0), store.RouterSlot: fanouttest.LastRenewal(t, w.ops, store.RouterSlot)}
-			from := latest(renewed[0], renewed[store.RouterSlot])
+			renewed := map[uint32]time.Time{0: fanouttest.LastRenewal(t, w.ops, 0), listenerwire.RouterSlot: fanouttest.LastRenewal(t, w.ops, listenerwire.RouterSlot)}
+			from := latest(renewed[0], renewed[listenerwire.RouterSlot])
 			src := w.directMail(t, sid)
 			var leftover uint64
 			if row.leftover {
@@ -184,7 +184,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			exchanges := trace.Exchanges()
 			fanouttest.LogTakeovers(t, exchanges, renewed)
 			if row.contendEvery == 0 {
-				for _, slot := range []uint32{0, store.RouterSlot} {
+				for _, slot := range []uint32{0, listenerwire.RouterSlot} {
 					fanouttest.RequireLivenessReadsEvery(t, exchanges, slot, store.LivenessReadEvery)
 				}
 			}
@@ -264,11 +264,11 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 	cfg.ContendEvery = 0
 	armB, _ := w.startArmOn(t, conn, proxy, cfg)
 	proxy.SetLatency(fanouttest.TakeoverRoundTrip)
-	fanouttest.RenewTogether(t, w.ops, a.proxy, trace, store.RouterSlot, 0, 1, 2, 3)
+	fanouttest.RenewTogether(t, w.ops, a.proxy, trace, listenerwire.RouterSlot, 0, 1, 2, 3)
 	a.crash(t)
 	mailboxes := w.ops.Leader(native.MailboxStream)
 	var copyFences, leftovers, newest [partitions]uint64
-	renewed := map[uint32]time.Time{store.RouterSlot: fanouttest.LastRenewal(t, w.ops, store.RouterSlot)}
+	renewed := map[uint32]time.Time{listenerwire.RouterSlot: fanouttest.LastRenewal(t, w.ops, listenerwire.RouterSlot)}
 	var sources [partitions]uint64
 	var lostLeftover, lostReplaced [partitions]*testnats.LostAnswers
 	var labels []fanouttest.Label
@@ -290,10 +290,10 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 	for p, sid := range sessions {
 		w.awaitCopies(t, "after the four-partition takeover", sid, ctxN(1), sources[p])
 	}
-	fanouttest.RequireGoneAtOneRead(t, trace.Exchanges(), store.RouterSlot, 0, 1, 2, 3)
+	fanouttest.RequireGoneAtOneRead(t, trace.Exchanges(), listenerwire.RouterSlot, 0, 1, 2, 3)
 	var slow error
 	for p, sid := range sessions {
-		from := latest(renewed[uint32(p)], renewed[store.RouterSlot])
+		from := latest(renewed[uint32(p)], renewed[listenerwire.RouterSlot])
 		took := fanouttest.CopiedAt(t, mailboxes, mailboxOf(t, sid, ctxN(1)), sources[p]).Sub(from)
 		t.Logf("partition %d resumed %v after the later of its last renewal and the router's", p, took)
 		if took > fanouttest.ReplicaLossBound && slow == nil {
@@ -311,7 +311,7 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 		windows[p] = fanouttest.TakeoverWindow(t, exchanges, uint32(p), mailboxSubjects[p], sources[p])
 		fanouttest.LogTakeoverRequests(t, windows[p], kinds, labels...)
 		fanouttest.RequireTakeoverBranches(t, windows[p], uint32(p), labels...)
-		from := latest(renewed[uint32(p)], renewed[store.RouterSlot])
+		from := latest(renewed[uint32(p)], renewed[listenerwire.RouterSlot])
 		fanouttest.LogTakeoverCopy(t, windows[p], from, fanouttest.CopiedAt(t, mailboxes, mailboxSubjects[p], sources[p]).Sub(from))
 		complete := fanouttest.ThroughReplacedDelete(t, exchanges, windows[p], newest[p])
 		fanouttest.LogTakeoverRequests(t, complete, kinds, labels...)
@@ -429,7 +429,7 @@ func TestALiveOwnerRenewsItsLivenessWhileItsWritesWaitForTheirAnswers(t *testing
 		name, subject, contains string
 		late                    time.Duration
 	}{
-		{"its state batches", fanouttest.StateSubject(store.CheckpointKey(0)), "Nats-Batch-Commit", 3500 * time.Millisecond},
+		{"its state batches", fanouttest.StateSubject(listenerwire.CheckpointKey(0)), "Nats-Batch-Commit", 3500 * time.Millisecond},
 		{"its pass records", native.AuthorityPassSubject, "", 8 * time.Second},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -478,7 +478,7 @@ func TestAnOwnerSilencedPastItsKeysAgeLandsNoRenewalAfterTheTakeover(t *testing.
 	w.awaitAll(t, armA, "replica A to run the router and the partition")
 	w.awaitMarker(t, sid, ctxN(1))
 	armB, _ := w.startArm(t, 1, w.config("replica-b"))
-	slots := []uint32{0, store.RouterSlot}
+	slots := []uint32{0, listenerwire.RouterSlot}
 	renewals := make([]*fanouttest.Renewals, len(slots))
 	for i, slot := range slots {
 		renewals[i] = fanouttest.WatchRenewals(t, w.ops, slot)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A writer hold that ends the owner's connection while a due checkpoint's state batch waits for its
@@ -95,7 +96,7 @@ func TestAWriterHoldDuringADueCommitStopsTheOwnerOnlyWhereItsKeyMoved(t *testing
 				t.Fatalf("A's copy of %d: %v", s2, err)
 			}
 			hold(s2)
-			held := proxy.Withhold(stateSubject(store.CheckpointKey(p)), "Nats-Batch-Commit")
+			held := proxy.Withhold(stateSubject(listenerwire.CheckpointKey(p)), "Nats-Batch-Commit")
 			fake.AwaitArmedAt(t, "the second checkpoint tick", start.Add(2*time.Second))
 			fake.Set(start.Add(2 * time.Second))
 			testwait.Receive(t, "the commit of the batch through s2, held back", held.Held())

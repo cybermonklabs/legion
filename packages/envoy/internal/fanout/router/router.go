@@ -6,9 +6,9 @@
 //
 // # The router
 //
-// The router holds a slot of its own as an owner holds its partition (store.RouterSlot): the owner
-// key owner.router and the checkpoint checkpoint.router in envoy_fanout, its own term, its liveness
-// key and its own copy fence, notifications.envoy.fanout.owner.router, taken by the same
+// The router holds a slot of its own as an owner holds its partition (listenerwire.RouterSlot): the
+// owner key owner.router and the checkpoint checkpoint.router in envoy_fanout, its own term, its
+// liveness key and its own copy fence, notifications.envoy.fanout.owner.router, taken by the same
 // acquisition (store.Acquire), which a takeover of the router runs again at a higher term. Its
 // state batches save its private routing view beside its checkpoint under the
 // router owner revision. It acknowledges a delivery only once that checkpoint

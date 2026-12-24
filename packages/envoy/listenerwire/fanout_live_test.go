@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -71,6 +72,7 @@ var fanoutCodecs = map[string]func([]byte) ([]byte, error){
 	"FanoutContextState":   fanoutRoundTrip[listenerwire.FanoutContextState],
 	"FanoutAuthorityState": fanoutRoundTrip[listenerwire.FanoutAuthorityState],
 	"FanoutLiveness":       fanoutRoundTrip[listenerwire.FanoutLiveness],
+	"FanoutWake":           fanoutRoundTrip[listenerwire.FanoutWake],
 }
 
 // Each fan-out record has its committed vector file, every valid value of it decodes, encodes to
@@ -144,7 +146,23 @@ func requireFanoutRefused[T listenerwire.FanoutWireType](t *testing.T, what stri
 // holder or a stream identity one byte longer is refused.
 func TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
-	owner := listenerwire.FanoutOwner{
+	owner := largestFanoutOwner()
+	if size := fanoutEncodedSize(t, owner); size != listenerwire.FanoutOwnerMaxBytes {
+		t.Errorf("the largest owner encodes to %d bytes, want FanoutOwnerMaxBytes = %d", size, listenerwire.FanoutOwnerMaxBytes)
+	}
+	longer := owner
+	longer.Holder += "h"
+	requireFanoutRefused(t, "an owner whose holder is one byte past its bound", longer)
+	damaged := *owner.Damaged
+	damaged.StreamID += "s"
+	longer = owner
+	longer.Damaged = &damaged
+	requireFanoutRefused(t, "an owner whose damaged stream identity is one byte past its bound", longer)
+}
+
+// largestFanoutOwner is the owner key's value with every field at its longest.
+func largestFanoutOwner() listenerwire.FanoutOwner {
+	return listenerwire.FanoutOwner{
 		Term:            maximalSeq,
 		Holder:          maximalHolder,
 		Phase:           listenerwire.FanoutPhaseDamaged,
@@ -158,17 +176,58 @@ func TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes(t *testing.T) {
 			Seq:      maximalSeq,
 		},
 	}
-	if size := fanoutEncodedSize(t, owner); size != listenerwire.FanoutOwnerMaxBytes {
-		t.Errorf("the largest owner encodes to %d bytes, want FanoutOwnerMaxBytes = %d", size, listenerwire.FanoutOwnerMaxBytes)
+}
+
+// An owner key's value and a checkpoint of a later release, each past its record's stated bytes
+// only by fields this release does not know, decode and encode again to the same text, so a
+// rollback to this release still reads the owner key and the checkpoint a later release wrote and
+// writes their fields back unchanged. Each holds every field this release knows at its longest and
+// beside them the later release's field at its longest: on the owner key the marks gate record,
+// two stream identities of StreamIDMaxBytes and a generation, a count of held sessions and a term
+// of JSONSequenceMax; on the checkpoint ends_frontier_at, a time with nine fraction digits.
+func TestAFanoutValuePastItsBoundOnlyByUnknownFieldsRoundTrips(t *testing.T) {
+	t.Parallel()
+	seq := strconv.FormatUint(maximalSeq, 10)
+	owner := largestFanoutOwner()
+	gated := owner
+	gated.Unknown = listenerwire.FanoutUnknown{
+		"gate": `{"fanout_stream_id":"` + maximalStreamID + `","generation":` + seq + `,"held_sessions":` + seq +
+			`,"marks_stream_id":"` + maximalStreamID + `","term":` + seq + `}`,
 	}
-	longer := owner
-	longer.Holder += "h"
-	requireFanoutRefused(t, "an owner whose holder is one byte past its bound", longer)
-	damaged := *owner.Damaged
-	damaged.StreamID += "s"
-	longer = owner
-	longer.Damaged = &damaged
-	requireFanoutRefused(t, "an owner whose damaged stream identity is one byte past its bound", longer)
+	requireFanoutRoundTripPastBound(t, owner, gated, listenerwire.FanoutOwnerMaxBytes)
+
+	checkpoint := largestFanoutCheckpoint()
+	framed := checkpoint
+	framed.Unknown = listenerwire.FanoutUnknown{"ends_frontier_at": `"` + maximalTime.Format(time.RFC3339Nano) + `"`}
+	requireFanoutRoundTripPastBound(t, checkpoint, framed, listenerwire.FanoutCheckpointMaxBytes)
+}
+
+// requireFanoutRoundTripPastBound fails the test unless known encodes within maxBytes, and v, known
+// with the fields this release does not know, encodes past maxBytes, decodes to v, and encodes again
+// to the same text.
+func requireFanoutRoundTripPastBound[T listenerwire.FanoutWireType](t *testing.T, known, v T, maxBytes int) {
+	t.Helper()
+	if size := fanoutEncodedSize(t, known); size > maxBytes {
+		t.Fatalf("the known fields of %T encode to %d bytes, past its bound %d", known, size, maxBytes)
+	}
+	raw, err := listenerwire.EncodeFanout(v)
+	if err != nil {
+		t.Fatalf("EncodeFanout(%T with the fields of a later release): %v", v, err)
+	}
+	if len(raw) <= maxBytes {
+		t.Fatalf("%T with the fields of a later release encodes to %d bytes, within its bound %d", v, len(raw), maxBytes)
+	}
+	decoded, err := listenerwire.DecodeFanout[T](raw)
+	if err != nil {
+		t.Fatalf("DecodeFanout of %T at %d bytes, past its bound %d only by the fields of a later release: %v", v, len(raw), maxBytes, err)
+	}
+	if !reflect.DeepEqual(decoded, v) {
+		t.Fatalf("%s decodes to %+v, want %+v", raw, decoded, v)
+	}
+	again, err := listenerwire.EncodeFanout(decoded)
+	if err != nil || string(again) != string(raw) {
+		t.Fatalf("the decoded %T encodes to %s, %v; want %s", v, again, err, raw)
+	}
 }
 
 // A fence's body with every field at its longest encodes to exactly FanoutFenceMaxBytes.
@@ -398,4 +457,46 @@ func TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes(t *testing.T)
 	} else if !strings.Contains(err.Error(), "FanoutAuthorityState") || !strings.Contains(err.Error(), bound) {
 		t.Errorf("an authority state one byte past its bound is refused with %q, want the refusal to name FanoutAuthorityState and %s", err, bound)
 	}
+}
+
+// wakeKeyValueMaxBytes is the value bytes envoy_fanout's wake-key capacity row counts for a key,
+// rB(90, 597, 4,099), which a wake key's largest value stays within.
+const wakeKeyValueMaxBytes = 4099
+
+// A wake key's value with every field at its longest, a session id of NativeSessionIDMaxBytes, a
+// stream identity of StreamIDMaxBytes and FanoutWakeProjectsMax owed wakes, each a project key of
+// ProjectKeyMaxBytes, the kind followed_topic and a sequence of JSONSequenceMax, encodes to exactly
+// FanoutWakeMaxBytes, within the wake-key row's value bytes; one wake more, a session id one byte
+// longer, a project named twice and projects out of order are refused.
+func TestTheLargestFanoutWakeEncodesWithinItsStatedBytes(t *testing.T) {
+	t.Parallel()
+	wakes := func(n int) []listenerwire.FanoutOwedWake {
+		out := make([]listenerwire.FanoutOwedWake, n)
+		for i := range out {
+			out[i] = listenerwire.FanoutOwedWake{Project: fmt.Sprintf("P%09d", i), Kind: listenerwire.FanoutWakeKindFollowedTopic, SourceSeq: maximalSeq}
+		}
+		return out
+	}
+	wake := listenerwire.FanoutWake{Session: maximalSessionID, SourceStreamID: maximalStreamID, Wakes: wakes(listenerwire.FanoutWakeProjectsMax)}
+	size := fanoutEncodedSize(t, wake)
+	t.Logf("the largest wake key value encodes to %d bytes", size)
+	if size != listenerwire.FanoutWakeMaxBytes {
+		t.Errorf("the largest wake key value encodes to %d bytes, want FanoutWakeMaxBytes = %d", size, listenerwire.FanoutWakeMaxBytes)
+	}
+	if listenerwire.FanoutWakeMaxBytes > wakeKeyValueMaxBytes {
+		t.Errorf("FanoutWakeMaxBytes = %d, past the wake-key row's %d value bytes", listenerwire.FanoutWakeMaxBytes, wakeKeyValueMaxBytes)
+	}
+	more := wake
+	more.Wakes = wakes(listenerwire.FanoutWakeProjectsMax + 1)
+	requireFanoutRefused(t, "a wake key value with one wake past FanoutWakeProjectsMax", more)
+	longer := wake
+	longer.Session += "s"
+	requireFanoutRefused(t, "a wake key value whose session id is one byte past its bound", longer)
+	twice := wake
+	twice.Wakes = slices.Clone(wake.Wakes[:2])
+	twice.Wakes[1].Project = twice.Wakes[0].Project
+	requireFanoutRefused(t, "a wake key value that names a project twice", twice)
+	reversed := wake
+	reversed.Wakes = []listenerwire.FanoutOwedWake{wake.Wakes[1], wake.Wakes[0]}
+	requireFanoutRefused(t, "a wake key value whose projects are out of order", reversed)
 }

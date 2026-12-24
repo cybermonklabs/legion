@@ -40,7 +40,7 @@ func AddUnknownCheckpointField(t testing.TB, ops Operators, slot uint32, name, v
 	if err != nil {
 		t.Fatalf("open %s: %v", topology.FanoutStateBucket, err)
 	}
-	key := store.CheckpointKey(slot)
+	key := listenerwire.CheckpointKey(slot)
 	entry, err := state.Get(testnats.Context(t), key)
 	if err != nil {
 		t.Fatalf("read the checkpoint %s: %v", key, err)
@@ -62,7 +62,7 @@ func AddUnknownCheckpointField(t testing.TB, ops Operators, slot uint32, name, v
 // LeaderCheckpoint is slot's checkpoint as envoy_fanout's leader holds it now.
 func LeaderCheckpoint(t testing.TB, ops Operators, slot uint32) listenerwire.FanoutCheckpoint {
 	t.Helper()
-	key := store.CheckpointKey(slot)
+	key := listenerwire.CheckpointKey(slot)
 	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](LastOn(t, ops.Leader(StateStream), StateStream, StateSubject(key)).Data)
 	if err != nil {
 		t.Fatalf("decode the checkpoint %s: %v", key, err)

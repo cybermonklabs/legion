@@ -239,7 +239,7 @@ type windowCounts struct {
 // log ends the current window, and begins the next, as one line, "fan-out prototype window
 // counts", whose time is the window's end: window_start, when the window began, and
 // window_max_above_checkpoint, a JSON object from each partition the arm runs, and in the read-once
-// arm the router's slot (store.RouterSlot), to the most decided sources above its committed
+// arm the router's slot (listenerwire.RouterSlot), to the most decided sources above its committed
 // checkpoint at once in the window, {} where the replica runs none (TakeWindowMaxAboveCheckpoint).
 func (w *windowCounts) log() {
 	taken := w.arm.TakeWindowMaxAboveCheckpoint()

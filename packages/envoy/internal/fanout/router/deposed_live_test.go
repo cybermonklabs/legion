@@ -74,9 +74,9 @@ func awaitBy(t *testing.T, deadline time.Time, what string, holds func() bool) {
 	}
 }
 
-// requireOwnerKeyBesideCheckpoint fails the test unless partition's owner key, store.RouterSlot for
-// the router's, holds term and its checkpoint key holds a checkpoint, each read at envoy_fanout's
-// leader.
+// requireOwnerKeyBesideCheckpoint fails the test unless partition's owner key,
+// listenerwire.RouterSlot for the router's, holds term and its checkpoint key holds a checkpoint,
+// each read at envoy_fanout's leader.
 func (w *world) requireOwnerKeyBesideCheckpoint(t *testing.T, partition uint32, term uint64) {
 	t.Helper()
 	leader := w.ops.Leader(fanouttest.StateStream)
@@ -84,8 +84,8 @@ func (w *world) requireOwnerKeyBesideCheckpoint(t *testing.T, partition uint32, 
 	if err != nil || owner.Term != term {
 		t.Fatalf("the owner key %s holds %+v, %v; want term %d", store.OwnerKey(partition), owner, err, term)
 	}
-	if _, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](fanouttest.LastOn(t, leader, fanouttest.StateStream, fanouttest.StateSubject(store.CheckpointKey(partition))).Data); err != nil {
-		t.Fatalf("the checkpoint %s beside its owner key at term %d: %v", store.CheckpointKey(partition), term, err)
+	if _, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](fanouttest.LastOn(t, leader, fanouttest.StateStream, fanouttest.StateSubject(listenerwire.CheckpointKey(partition))).Data); err != nil {
+		t.Fatalf("the checkpoint %s beside its owner key at term %d: %v", listenerwire.CheckpointKey(partition), term, err)
 	}
 }
 
@@ -136,10 +136,10 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			aCfg.CheckpointEvery = shortCheckpointEvery
 			armA, a := w.startArm(t, 0, aCfg)
 			w.awaitAll(t, armA, "replica A to run the router and the partition")
-			w.awaitCheckpoint(t, store.RouterSlot, contexts[ctxN(1)].Register(alpha))
+			w.awaitCheckpoint(t, listenerwire.RouterSlot, contexts[ctxN(1)].Register(alpha))
 			w.awaitMarker(t, sid, ctxN(1))
 
-			checkpointRead := fanouttest.LastRead(fanouttest.StateSubject(store.CheckpointKey(store.RouterSlot)))
+			checkpointRead := fanouttest.LastRead(fanouttest.StateSubject(listenerwire.CheckpointKey(listenerwire.RouterSlot)))
 			recorded := bProxy.RecordAnswers(fanouttest.MessageGet(fanouttest.StateStream), checkpointRead)
 			request(t, bConn, fanouttest.MessageGet(fanouttest.StateStream), checkpointRead)
 			older := recorded.Answers()[0]
@@ -149,7 +149,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			contexts[ctxN(3)].Register(alpha)
 			retired := contexts[ctxN(3)].Retire()
 			w.awaitCheckpoint(t, 0, retired)
-			w.awaitCheckpoint(t, store.RouterSlot, retired)
+			w.awaitCheckpoint(t, listenerwire.RouterSlot, retired)
 			w.awaitMarker(t, sid, ctxN(2))
 			subject, err := native.RepositoryAuthoritySubject("acme", "widgets")
 			if err != nil {
@@ -177,8 +177,8 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			}
 			passed := w.publish(t, &natsgo.Msg{Subject: native.AuthorityPassSubject, Data: pass})
 			w.awaitCheckpoint(t, 0, passed)
-			w.awaitCheckpoint(t, store.RouterSlot, passed)
-			committed := w.checkpointOf(t, store.RouterSlot)
+			w.awaitCheckpoint(t, listenerwire.RouterSlot, passed)
+			committed := w.checkpointOf(t, listenerwire.RouterSlot)
 			state := fanouttest.LastOn(t, w.ops.Leader(fanouttest.StateStream), fanouttest.StateStream,
 				fanouttest.StateSubject(store.RoutingPrefix+sid+"."+contextOf(t, sid, ctxN(2))))
 			a.crash(t)
@@ -203,7 +203,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			for _, r := range replaced {
 				fanouttest.RequireReplaced(t, "B's router's takeover read", r)
 			}
-			if got := w.checkpointOf(t, store.RouterSlot); got < committed {
+			if got := w.checkpointOf(t, listenerwire.RouterSlot); got < committed {
 				t.Fatalf("B's router committed the checkpoint at %d, below A's last, %d", got, committed)
 			}
 			s := w.topic(t, alpha)
@@ -275,14 +275,14 @@ func TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver(t *testing.T) {
 		partition uint32
 		fence     string
 	}{
-		{"the router", store.RouterSlot, native.CopyFencePrefix + "router"},
+		{"the router", listenerwire.RouterSlot, native.CopyFencePrefix + "router"},
 		{"the partition", 0, native.CopyFenceSubject(0)},
 	} {
 		for _, row := range []struct {
 			name, subject string
 			term          uint64
 		}{
-			{"before the owner key's creation", fanouttest.StateSubject(store.CheckpointKey(slot.partition)), 1},
+			{"before the owner key's creation", fanouttest.StateSubject(listenerwire.CheckpointKey(slot.partition)), 1},
 			{"during the owner key's creation", fanouttest.StateSubject(store.OwnerKey(slot.partition)), 1},
 			{"after the owner key's creation", slot.fence, 2},
 		} {
@@ -356,7 +356,7 @@ func TestAStateBucketRestoredFromBeforeTheFirstAcquisitionIsAcquiredAboveEveryFe
 	awaitBy(t, by, "B's copy of a direct message", func() bool {
 		return slices.Equal(w.copiedSources(t, sid, ctxN(1)), []uint64{m1, m2})
 	})
-	w.requireOwnerKeyBesideCheckpoint(t, store.RouterSlot, 2)
+	w.requireOwnerKeyBesideCheckpoint(t, listenerwire.RouterSlot, 2)
 	w.requireOwnerKeyBesideCheckpoint(t, 0, 2)
 }
 
@@ -386,9 +386,9 @@ func startTakeoverRig(t *testing.T) *takeoverRig {
 	w.register(t, r.sid, ctxN(1), alpha)
 	registered := w.register(t, r.sid, ctxN(2), alpha)
 	w.awaitCheckpoint(t, 0, registered)
-	w.awaitCheckpoint(t, store.RouterSlot, registered)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, registered)
 	w.awaitMarker(t, r.sid, ctxN(2))
-	r.committed = w.checkpointOf(t, store.RouterSlot)
+	r.committed = w.checkpointOf(t, listenerwire.RouterSlot)
 	r.state = fanouttest.LastOn(t, w.ops.Leader(fanouttest.StateStream), fanouttest.StateStream, r.contextSubject(t))
 	return r
 }
@@ -424,13 +424,13 @@ func (r *takeoverRig) startB(t *testing.T) *router.Arm {
 func (r *takeoverRig) requireRoutedToBoth(t *testing.T, b *router.Arm) {
 	t.Helper()
 	r.awaitAll(t, b, "replica B to take the router and the partition over")
-	if got := r.checkpointOf(t, store.RouterSlot); got < r.committed {
+	if got := r.checkpointOf(t, listenerwire.RouterSlot); got < r.committed {
 		t.Fatalf("B's router committed the checkpoint at %d, below A's last, %d", got, r.committed)
 	}
 	s := r.topic(t, alpha)
 	mail := r.directMail(t, r.sid)
 	r.awaitCheckpoint(t, 0, mail)
-	r.awaitCheckpoint(t, store.RouterSlot, mail)
+	r.awaitCheckpoint(t, listenerwire.RouterSlot, mail)
 	r.requireCopies(t, "after B's checkpoints covered the sources", r.sid, ctxN(1), s, mail)
 	r.requireCopies(t, "after B's checkpoints covered the sources", r.sid, ctxN(2), s, mail)
 }
@@ -447,7 +447,7 @@ func TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain(t *testing.T) {
 	t.Run("the checkpoint read", func(t *testing.T) {
 		r := startTakeoverRig(t)
 		r.a.crash(t)
-		checkpoint := fanouttest.StateSubject(store.CheckpointKey(store.RouterSlot))
+		checkpoint := fanouttest.StateSubject(listenerwire.CheckpointKey(listenerwire.RouterSlot))
 		missing := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), fanouttest.LastRead(checkpoint), 1)
 		index := r.bProxy.RecordAnswers(fanouttest.StreamInfo(fanouttest.StateStream), fanouttest.IndexRead(checkpoint))
 		r.requireRoutedToBoth(t, r.startB(t))
@@ -465,7 +465,7 @@ func TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain(t *testing.T) {
 	})
 	t.Run("the liveness read", func(t *testing.T) {
 		r := startTakeoverRig(t)
-		reads := r.bProxy.NoMessageAnswers(t, fanouttest.DirectLastGet(fanouttest.LivenessStream, fanouttest.LivenessSubject(store.LivenessKey(store.RouterSlot))), "", 2)
+		reads := r.bProxy.NoMessageAnswers(t, fanouttest.DirectLastGet(fanouttest.LivenessStream, fanouttest.LivenessSubject(store.LivenessKey(listenerwire.RouterSlot))), "", 2)
 		b := r.startB(t)
 		fanouttest.RequireReplaced(t, "B's reads of the router's liveness", reads)
 		testwait.Until(t, "B's arm to read the router's liveness again, or to take the router", func() (int, bool) {
@@ -474,11 +474,11 @@ func TestATakeoverReadOfAKeyThatAnswersNotFoundOnceReadsItAgain(t *testing.T) {
 		if b.Routing() {
 			t.Fatal("B took the router from the live router of A")
 		}
-		r.requireOwnerKeyBesideCheckpoint(t, store.RouterSlot, 1)
+		r.requireOwnerKeyBesideCheckpoint(t, listenerwire.RouterSlot, 1)
 		if !r.armA.Routing() {
 			t.Fatal("A no longer runs the router")
 		}
-		if fanouttest.UnavailableKeyAlert(r.logs.Records(), fanouttest.LivenessStream, store.LivenessKey(store.RouterSlot)) {
+		if fanouttest.UnavailableKeyAlert(r.logs.Records(), fanouttest.LivenessStream, store.LivenessKey(listenerwire.RouterSlot)) {
 			t.Fatal("B alerted on the router's liveness key its read again returned")
 		}
 	})
@@ -515,11 +515,11 @@ const openingReadsWait = 10 * time.Second
 func TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	conn, proxy := w.rig.ConnectFanout(t, 1)
-	liveness := fanouttest.LivenessSubject(store.LivenessKey(store.RouterSlot))
+	liveness := fanouttest.LivenessSubject(store.LivenessKey(listenerwire.RouterSlot))
 	read := fanouttest.DirectLastGet(fanouttest.LivenessStream, liveness)
 	first := proxy.Withhold(read, "")
 	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream), fanouttest.IndexRead(liveness))
-	ownerIndex := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream), fanouttest.IndexRead(fanouttest.StateSubject(store.OwnerKey(store.RouterSlot))))
+	ownerIndex := proxy.Withhold(fanouttest.StreamInfo(fanouttest.StateStream), fanouttest.IndexRead(fanouttest.StateSubject(store.OwnerKey(listenerwire.RouterSlot))))
 	cfg := w.config("replica-b")
 	cfg.Clock = clocktest.TimeoutsAtGiveUp(t, clocktest.New(time.Now()))
 	b, _ := w.startArmOn(t, conn, proxy, cfg)
@@ -534,7 +534,7 @@ func TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck(t *testing.T) 
 	}
 	fanouttest.RequireTogether(t, proxy,
 		[]string{read, fanouttest.MessageGet(bus.Stream)},
-		fanouttest.StateSubject(store.OwnerKey(store.RouterSlot)), fanouttest.StateSubject(store.CheckpointKey(store.RouterSlot)))
+		fanouttest.StateSubject(store.OwnerKey(listenerwire.RouterSlot)), fanouttest.StateSubject(listenerwire.CheckpointKey(listenerwire.RouterSlot)))
 	index.Release()
 	ownerIndex.Release()
 	w.awaitAll(t, b, "replica B to take the router and the partition")
@@ -546,7 +546,7 @@ func TestAContenderStartsEveryFreePartitionTogether(t *testing.T) {
 	conn, proxy := w.rig.ConnectFanout(t, 1)
 	var indexes [partitions + 1]*testnats.Withheld
 	for i := range indexes {
-		slot := store.RouterSlot
+		slot := listenerwire.RouterSlot
 		if i > 0 {
 			slot = uint32(i - 1)
 		}
@@ -576,12 +576,12 @@ func TestAContenderStartsEveryFreePartitionTogether(t *testing.T) {
 // router's takeover while the partition's still waits.
 func TestASlotFoundFreeAtTheNextReadIsTakenWhileAnEarlierTakeoverRuns(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
-	released := fanouttest.HoldLiveness(t, w.ops, store.RouterSlot, "replica-a")
+	released := fanouttest.HoldLiveness(t, w.ops, listenerwire.RouterSlot, "replica-a")
 	conn, proxy := w.rig.ConnectFanout(t, 1)
 	index := func(slot uint32) *testnats.Withheld {
 		return proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream), fanouttest.IndexRead(fanouttest.LivenessSubject(store.LivenessKey(slot))))
 	}
-	partition, routerIndex := index(0), index(store.RouterSlot)
+	partition, routerIndex := index(0), index(listenerwire.RouterSlot)
 	b, _ := w.startArmOn(t, conn, proxy, w.config("replica-b"))
 	testwait.Receive(t, "the partition's takeover to send its opening index read", partition.Held())
 	released()
@@ -607,7 +607,7 @@ func TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert(t *testing.T) {
 			armA, a := w.startArm(t, 0, w.config("replica-a"))
 			w.awaitAll(t, armA, "replica A to run the router and the partition")
 			a.drained(t)
-			key := store.LivenessKey(store.RouterSlot)
+			key := store.LivenessKey(listenerwire.RouterSlot)
 			subject := fanouttest.LivenessSubject(key)
 			if operation == "PURGE" {
 				bucket, err := w.ops.JetStream(fanouttest.LivenessStream).KeyValue(testnats.Context(t), "envoy_fanout_liveness")
@@ -842,7 +842,7 @@ func (r *routerGapRig) damageB(t *testing.T) (arm *router.Arm, advance func(time
 		t.Fatalf("router B stopped with %v, want its stop at the damaged record of %s at %d", stop, bus.Stream, r.f)
 	}
 	r.requireCopies(t, "after router B's stop", r.sid, ctxN(1), r.m1)
-	r.stopped = fanouttest.RequireDamagedOwnerKey(t, r.ops, store.RouterSlot, listenerwire.FanoutDamageKindSkippedSequence, listenerwire.FanoutDamageStreamNotifications, r.f)
+	r.stopped = fanouttest.RequireDamagedOwnerKey(t, r.ops, listenerwire.RouterSlot, listenerwire.FanoutDamageKindSkippedSequence, listenerwire.FanoutDamageStreamNotifications, r.f)
 	return arm, ahead.Advance, at
 }
 
@@ -852,10 +852,10 @@ func (r *routerGapRig) damageB(t *testing.T) (arm *router.Arm, advance func(time
 // phase damaged with the record of f.
 func (r *routerGapRig) requireHeld(t *testing.T, holder string, since time.Time) {
 	t.Helper()
-	fanouttest.AwaitTakeover(t, r.ops, store.RouterSlot, holder, r.stopped.Term, since)
-	fanouttest.RequireStoresNothing(t, r.ops, store.RouterSlot, func() { r.m3 = r.directMail(t, r.sid) })
+	fanouttest.AwaitTakeover(t, r.ops, listenerwire.RouterSlot, holder, r.stopped.Term, since)
+	fanouttest.RequireStoresNothing(t, r.ops, listenerwire.RouterSlot, func() { r.m3 = r.directMail(t, r.sid) })
 	r.requireCopies(t, "while "+holder+" holds the router in the phase damaged", r.sid, ctxN(1), r.m1)
-	fanouttest.RequireDamagedOwnerKey(t, r.ops, store.RouterSlot, listenerwire.FanoutDamageKindSkippedSequence, listenerwire.FanoutDamageStreamNotifications, r.f)
+	fanouttest.RequireDamagedOwnerKey(t, r.ops, listenerwire.RouterSlot, listenerwire.FanoutDamageKindSkippedSequence, listenerwire.FanoutDamageStreamNotifications, r.f)
 }
 
 // requireHeldInPlace requires B, whose router stopped at damage while its replica lives, to hold
@@ -864,9 +864,9 @@ func (r *routerGapRig) requireHeld(t *testing.T, holder string, since time.Time)
 // record of f.
 func (r *routerGapRig) requireHeldInPlace(t *testing.T) {
 	t.Helper()
-	fanouttest.RequireStoresNothing(t, r.ops, store.RouterSlot, func() { r.m3 = r.directMail(t, r.sid) })
+	fanouttest.RequireStoresNothing(t, r.ops, listenerwire.RouterSlot, func() { r.m3 = r.directMail(t, r.sid) })
 	r.requireCopies(t, "while B holds the router in the phase damaged", r.sid, ctxN(1), r.m1)
-	key := fanouttest.RequireDamagedOwnerKey(t, r.ops, store.RouterSlot, listenerwire.FanoutDamageKindSkippedSequence, listenerwire.FanoutDamageStreamNotifications, r.f)
+	key := fanouttest.RequireDamagedOwnerKey(t, r.ops, listenerwire.RouterSlot, listenerwire.FanoutDamageKindSkippedSequence, listenerwire.FanoutDamageStreamNotifications, r.f)
 	if key.Holder != r.stopped.Holder || key.Term != r.stopped.Term {
 		t.Fatalf("the router's owner key names %s at term %d while B lives, want B's own %s at term %d: a contender took the router", key.Holder, key.Term, r.stopped.Holder, r.stopped.Term)
 	}
@@ -876,7 +876,7 @@ func (r *routerGapRig) requireHeldInPlace(t *testing.T) {
 // takeover: the router's owner key active, still B's at the term it stopped at.
 func (r *routerGapRig) requireResumedInPlace(t *testing.T) {
 	t.Helper()
-	if key := fanouttest.OwnerKey(t, r.ops, store.RouterSlot); key.Phase != listenerwire.FanoutPhaseActive || key.Holder != r.stopped.Holder || key.Term != r.stopped.Term {
+	if key := fanouttest.OwnerKey(t, r.ops, listenerwire.RouterSlot); key.Phase != listenerwire.FanoutPhaseActive || key.Holder != r.stopped.Holder || key.Term != r.stopped.Term {
 		t.Fatalf("the router's owner key holds %+v once the damage ended, want B's own active at term %d: B did not resume in place", key, r.stopped.Term)
 	}
 }
@@ -958,7 +958,7 @@ func TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t *t
 			r := startRouterGapRig(t, row.gap, fanouttest.Options{LivenessAge: shortLivenessAge})
 			_, advance, at := r.damageB(t)
 			r.requireHeldInPlace(t)
-			fanouttest.RequireDamageRelease(t, r.ops, store.RouterSlot, advance, at, r.bLogs.Records, func() { row.end(t, r, at) })
+			fanouttest.RequireDamageRelease(t, r.ops, listenerwire.RouterSlot, advance, at, r.bLogs.Records, func() { row.end(t, r, at) })
 			if row.inPlace {
 				r.requireResumedInPlace(t)
 			}
@@ -1003,7 +1003,7 @@ func TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWh
 		}, false, nil},
 		{"a restore gives the stream a new identity", fStays, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
 			fanouttest.ReidentifyNotifications(t, r.ops, "notifications-restored", "restore-notifications-1")
-			reconnect(t, r.ops, r.dConn, r.dProxy, store.RouterSlot, "replica-d", fanouttest.OwnerTerm(t, r.ops, store.RouterSlot))
+			reconnect(t, r.ops, r.dConn, r.dProxy, listenerwire.RouterSlot, "replica-d", fanouttest.OwnerTerm(t, r.ops, listenerwire.RouterSlot))
 			reconnect(t, r.ops, r.owners.conn, r.owners.proxy, 0, "owners", fanouttest.OwnerTerm(t, r.ops, 0))
 		}, false, func(at *testnats.ReplacedAnswers) { at.Release() }},
 	} {
@@ -1014,7 +1014,7 @@ func TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWh
 			r.bRun.crash(t)
 			advance, at, logs := r.startHolder(t, "replica-d", 1)
 			r.requireHeld(t, "replica-d", killed)
-			fanouttest.RequireDamageRelease(t, r.ops, store.RouterSlot, advance, at, logs.Records, func() { row.end(t, r, at) })
+			fanouttest.RequireDamageRelease(t, r.ops, listenerwire.RouterSlot, advance, at, logs.Records, func() { row.end(t, r, at) })
 			if row.restored != nil {
 				row.restored(at)
 			}
@@ -1027,7 +1027,7 @@ func TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWh
 		r.startHolder(t, "replica-d", 1)
 		testwait.Pause(fanouttest.ReplicaLossBound)
 		r.requireHeldInPlace(t)
-		fanouttest.RequireDamageRelease(t, r.ops, store.RouterSlot, advance, at, r.bLogs.Records, at.Release)
+		fanouttest.RequireDamageRelease(t, r.ops, listenerwire.RouterSlot, advance, at, r.bLogs.Records, at.Release)
 		r.requireResumedInPlace(t)
 		r.requireResumed(t, "once router B left the phase damaged", true)
 	})
@@ -1039,7 +1039,7 @@ func TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWh
 		var once sync.Once
 		cfg := r.config("replica-d")
 		cfg.AfterOwnerKey = func(ctx context.Context, p uint32) error {
-			if p != store.RouterSlot {
+			if p != listenerwire.RouterSlot {
 				return nil
 			}
 			once.Do(func() { close(wrote) })
@@ -1049,7 +1049,7 @@ func TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWh
 		conn, proxy := r.rig.ConnectFanout(t, 1)
 		_, d := r.startArmOn(t, conn, proxy, cfg)
 		testwait.Receive(t, "D's first write of the router's owner key", wrote)
-		written := fanouttest.OwnerKey(t, r.ops, store.RouterSlot)
+		written := fanouttest.OwnerKey(t, r.ops, listenerwire.RouterSlot)
 		if written.Holder != "replica-d" || written.Term <= r.stopped.Term {
 			t.Fatalf("the router's owner key holds %+v after D's first write, want D's at a term above %d", written, r.stopped.Term)
 		}
@@ -1099,7 +1099,7 @@ func TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker(t *
 	for _, n := range contexts {
 		w.awaitCopies(t, "router A's route of s1", sid, n, s1)
 	}
-	w.awaitCheckpoint(t, store.RouterSlot, s1)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, s1)
 	routerA.crash(t)
 
 	s2 := w.topic(t, alpha)
@@ -1124,7 +1124,7 @@ func TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker(t *
 	}
 	testwait.Until(t, fmt.Sprintf("router B's checkpoint to pass s5, at %d", s5), func() (uint64, bool) {
 		running()
-		got := w.checkpointOf(t, store.RouterSlot)
+		got := w.checkpointOf(t, listenerwire.RouterSlot)
 		return got, got >= s5
 	})
 }
@@ -1153,7 +1153,7 @@ func TestARoutedSourceThatLeavesByAgeBeforeItsOwnerReadsItIsTakenBehindARetentio
 		registered = w.register(t, sid, n, alpha)
 		w.awaitMarker(t, sid, n)
 	}
-	w.awaitCheckpoint(t, store.RouterSlot, registered)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, registered)
 	routerA.crash(t)
 
 	s1 := w.topic(t, alpha)

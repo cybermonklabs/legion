@@ -138,6 +138,10 @@ type Partition struct {
 	// cleaning is whether the term's first copy is stored, which starts the owner's delete of the
 	// mailbox-fence version its takeover replaced (store.Owner.CleanUpFence).
 	cleaning bool
+	// owedRead is the owner's published owed read (LastOwedRead), nil before its first read, and
+	// owedAt when it reads again (readOwedIfDue).
+	owedRead atomic.Pointer[OwedRead]
+	owedAt   time.Time
 
 	stored               atomic.Uint64
 	refusedSenderNotices atomic.Uint64
@@ -693,10 +697,10 @@ func (p *Partition) awaitReconnection(ctx context.Context, err error) error {
 // Start ends the owner's activation once its rebuild has ended: it opens the partition's durable,
 // which a routed owner has none of, starts its readers of envoy_presence and
 // envoy_session_positions together, each through the partition's reader durable reset to the
-// position the recovered checkpoint names (store.Owner.ReadReaders), and commits its
-// first checkpoint, through the rebuild's end, so its later batches accept it. A bucket whose
-// stream carries no identity refuses the activation, naming the bucket. The owner's steps refuse
-// to run before it.
+// position the recovered checkpoint names (store.Owner.ReadReaders), commits its first
+// checkpoint, through the rebuild's end, so its later batches accept it, and reads its oldest owed
+// source (ReadOwedNow). A bucket whose stream carries no identity refuses the activation, naming
+// the bucket. The owner's steps refuse to run before it.
 func (p *Partition) Start(ctx context.Context) error {
 	switch {
 	case p.started:
@@ -716,7 +720,11 @@ func (p *Partition) Start(ctx context.Context) error {
 		return err
 	}
 	p.started = true
-	return p.CommitStep(ctx)
+	if err := p.CommitStep(ctx); err != nil {
+		return err
+	}
+	p.readOwedIfDue(ctx, p.clock.Now())
+	return nil
 }
 
 // errNotStarted refuses a step of an owner that Start has not started.
@@ -1049,8 +1057,9 @@ func (p *Partition) runPass(ctx context.Context) error {
 // turn runs partition 0's pass where it is due, reads for a held source again, or decides each
 // source its last pull delivered, then stores what the queue owes; once each checkpoint interval
 // it checks absence (CheckAbsence) and takes CommitStep, and between them it takes CommitStep at
-// once wherever its window is full and a commit makes room in it (commitDue). A pull waits at most
-// until the next checkpoint is due. Where a read of the sources a delivery skipped found damage, the
+// once wherever its window is full and a commit makes room in it (commitDue); once each
+// LagReadEvery it reads its oldest owed source (ReadOwedNow). A pull waits at most until the next
+// checkpoint or read is due. Where a read of the sources a delivery skipped found damage, the
 // owner takes no step until the damage ends (store.Owner.HoldDamaged), and then reads them again.
 func (p *Partition) Run(ctx context.Context) error {
 	if !p.started {
@@ -1083,7 +1092,7 @@ func (p *Partition) Run(ctx context.Context) error {
 				}
 			}
 		case len(p.incoming) == 0:
-			wait := min(commitAt.Sub(p.clock.Now()), p.untilPass())
+			wait := min(commitAt.Sub(p.clock.Now()), p.untilPass(), p.owedAt.Sub(p.clock.Now()))
 			if len(p.queue) > 0 {
 				wait = min(wait, p.retryEvery())
 			}
@@ -1121,6 +1130,7 @@ func (p *Partition) Run(ctx context.Context) error {
 				p.log.Warn("the owner could not commit its checkpoint; it commits at its next interval or full window", "error", err)
 			}
 		}
+		p.readOwedIfDue(ctx, p.clock.Now())
 	}
 }
 
@@ -1435,8 +1445,13 @@ func changesState(class protocol.Class) bool {
 // left unsettled, the state before it first, which a checkpoint at the source before it carries. A
 // head whose reads the bucket does not answer yet or whose confirmation is not settled, and a
 // source the core holds for a read, are held until resolve resolves them; every other is queued
-// with the copies and markers it owes.
+// with the copies and markers it owes. A source Config.Omit selects skips the core and the decision
+// hook and is queued with nothing owed.
 func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
+	if p.cfg.Omit != nil && p.cfg.Omit(src.Subject, src.Seq) {
+		p.enqueue(&owed{src: src})
+		return nil
+	}
 	cls := protocol.Classify(src.Subject)
 	registration := false
 	if cls.Class == protocol.ClassContextRecord {

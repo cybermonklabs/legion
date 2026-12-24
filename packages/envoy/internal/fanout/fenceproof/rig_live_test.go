@@ -255,7 +255,7 @@ func (w *world) checkFences(cleaned bool) {
 func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, before func()) uint64 {
 	w.t.Helper()
 	steps := 4
-	if partition == store.RouterSlot {
+	if partition == listenerwire.RouterSlot {
 		steps = 3
 	}
 	for boundary := 1; boundary <= steps; boundary++ {
@@ -277,7 +277,7 @@ func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, before fun
 				w.t.Fatal(err)
 			}
 		}
-		if partition != store.RouterSlot && boundary >= 3 {
+		if partition != listenerwire.RouterSlot && boundary >= 3 {
 			if err := c.InstallMailboxFence(w.ctx()); err != nil {
 				w.t.Fatal(err)
 			}
@@ -314,7 +314,7 @@ func (w *world) provePausedHolder(moving bool) {
 	old := w.acquire(oldConn, 0, "paused-old-holder")
 	ackOwner := old
 	if w.arm == "router" {
-		ackOwner = w.acquire(oldConn, store.RouterSlot, "paused-old-router")
+		ackOwner = w.acquire(oldConn, listenerwire.RouterSlot, "paused-old-router")
 	}
 	cw, err := old.CopyWriter(w.ctx(), store.WriterConfig{ContextCap: 8})
 	if err != nil {
@@ -362,8 +362,8 @@ func (w *world) provePausedHolder(moving bool) {
 		t.Fatalf("takeover term %d did not pass %d", newOwner.Term(), lastTerm)
 	}
 	if w.arm == "router" {
-		last := w.crashAcquisitions(store.RouterSlot, ackOwner.Term(), func() { w.move(moving) })
-		if next := w.acquire(w.fanout, store.RouterSlot, "completed-router-takeover"); next.Term() <= last {
+		last := w.crashAcquisitions(listenerwire.RouterSlot, ackOwner.Term(), func() { w.move(moving) })
+		if next := w.acquire(w.fanout, listenerwire.RouterSlot, "completed-router-takeover"); next.Term() <= last {
 			t.Fatalf("router term %d did not pass %d", next.Term(), last)
 		}
 	}
@@ -671,11 +671,11 @@ func (w *world) proveAbandonedBatch() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, existed := w.lastState(store.CheckpointKey(0))
+	before, existed := w.lastState(listenerwire.CheckpointKey(0))
 	if err := owner.Advance(w.ctx(), w.checkpoint(0), map[string][]byte{key: value}); err != nil {
 		t.Fatal(err)
 	}
-	held := proxy.Withhold(stateSubject(store.CheckpointKey(0)), "Nats-Batch-Commit")
+	held := proxy.Withhold(stateSubject(listenerwire.CheckpointKey(0)), "Nats-Batch-Commit")
 	done := make(chan error, 1)
 	go func() { done <- owner.Checkpoint(w.ctx()) }()
 	testwait.Receive(t, "the batch commit withheld after its first message was staged", held.Held())
@@ -691,7 +691,7 @@ func (w *world) proveAbandonedBatch() {
 	if _, exists := w.lastState(key); exists {
 		t.Fatal("an abandoned state batch committed its authority key")
 	}
-	after, exists := w.lastState(store.CheckpointKey(0))
+	after, exists := w.lastState(listenerwire.CheckpointKey(0))
 	if existed && exists && bytes.Equal(before.Data, after.Data) && after.Sequence == before.Sequence {
 		t.Fatal("the new arm did not commit its activation checkpoint")
 	}
@@ -766,10 +766,10 @@ func (w *world) awaitCheckpoint(seq uint64) {
 	w.t.Helper()
 	slot := uint32(0)
 	if w.arm == "router" {
-		slot = store.RouterSlot
+		slot = listenerwire.RouterSlot
 	}
 	testwait.Until(w.t, fmt.Sprintf("%s's checkpoint to pass %d", w.arm, seq), func() (uint64, bool) {
-		msg, ok := w.lastState(store.CheckpointKey(slot))
+		msg, ok := w.lastState(listenerwire.CheckpointKey(slot))
 		if !ok {
 			return 0, false
 		}
@@ -881,7 +881,7 @@ func (w *world) awaitContextBatch(key, changeID string) {
 		if st.Change != changeID {
 			return st.Change, false
 		}
-		cp, ok := w.lastState(store.CheckpointKey(0))
+		cp, ok := w.lastState(listenerwire.CheckpointKey(0))
 		if !ok || cp.Sequence != msg.Sequence+1 || natsgo.Header(cp.Header).Get("Nats-Batch-Id") != natsgo.Header(msg.Header).Get("Nats-Batch-Id") {
 			w.t.Fatalf("context state at %d and checkpoint at %d were not committed together", msg.Sequence, cp.Sequence)
 		}

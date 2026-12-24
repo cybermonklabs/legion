@@ -301,7 +301,7 @@ func (o *Owner) admit(ctx context.Context, term uint64) (string, bool) {
 // guard's reader rule (store.ReadLast); 0 where the router never had an owner or the key holds a
 // delete or purge marker. A key the leader lists and cannot read is store.ErrKeyUnavailable.
 func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
-	key := store.OwnerKey(store.RouterSlot)
+	key := store.OwnerKey(listenerwire.RouterSlot)
 	msg, found, err := store.ReadLast(ctx, o.client, o.log, o.cfg.Unreadable, stateStream, stateSubject(key), key)
 	switch {
 	case err != nil:

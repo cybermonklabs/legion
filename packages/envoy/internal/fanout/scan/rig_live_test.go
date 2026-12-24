@@ -479,7 +479,7 @@ func (w *world) awaitMarker(t *testing.T, sid, ctx string) {
 // sequence, 0 before the first.
 func (w *world) checkpoint(t *testing.T, partition uint32) uint64 {
 	t.Helper()
-	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(partition)
+	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+listenerwire.CheckpointKey(partition)
 	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return 0

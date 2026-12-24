@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -140,7 +141,7 @@ type CopyWriter struct {
 // an identity it cannot read (ErrNoMailboxIdentity) refuse it, so an owner with no identity writes
 // nothing. The chains it reads are those its owner's activation recovers from (Recover).
 func (o *Owner) CopyWriter(ctx context.Context, cfg WriterConfig) (*CopyWriter, error) {
-	if o.cfg.Partition == RouterSlot {
+	if o.cfg.Partition == listenerwire.RouterSlot {
 		return nil, errors.New("store: the router writes no copy")
 	}
 	if _, err := native.FanoutCopyHeaderMaxBytes(cfg.ContextCap); err != nil {

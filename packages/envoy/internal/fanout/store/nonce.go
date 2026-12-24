@@ -51,7 +51,9 @@ func NonceKey(partition uint32, copyID string) string {
 }
 
 // noncePrefix is the start of each of partition's nonce keys, before the copy or marker id.
-func noncePrefix(partition uint32) string { return "nonce." + partitionToken(partition) + "." }
+func noncePrefix(partition uint32) string {
+	return "nonce." + listenerwire.PartitionToken(partition) + "."
+}
 
 // recordedNonce is one nonce key's value: the nonce, and the source sequence a committed checkpoint
 // must reach to settle it.

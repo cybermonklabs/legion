@@ -103,7 +103,7 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 	for _, box := range boxes {
 		w.awaitCopies(t, "before the crashes", box.sid, box.ctx, box.want...)
 	}
-	w.awaitCheckpoint(t, store.RouterSlot, last)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, last)
 	routerA.drained(t)
 
 	// The second router commits its activation's checkpoint and none after it.
@@ -121,7 +121,7 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 		w.awaitCopies(t, "after the owners' crash", box.sid, box.ctx, box.want...)
 	}
 	routerB.crash(t)
-	if got := w.checkpointOf(t, store.RouterSlot); got >= first {
+	if got := w.checkpointOf(t, listenerwire.RouterSlot); got >= first {
 		t.Fatalf("the router's checkpoint is at %d when the second router crashed, want it below the sources from %d that it routed", got, first)
 	}
 	if got := w.ackFloor(t); got >= first {
@@ -133,7 +133,7 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 		return arm.Routing(), arm.Routing()
 	})
 	_, last = publish(15)
-	w.awaitCheckpoint(t, store.RouterSlot, last)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, last)
 	for _, box := range boxes {
 		w.requireCopies(t, "across the router's crash", box.sid, box.ctx, box.want...)
 		fanouttest.RequireMailboxPredecessors(t, w.messagesOn(t, native.MailboxStream, mailboxOf(t, box.sid, box.ctx)))
@@ -205,7 +205,7 @@ func TestARoutedOwnerHandsTheDecisionHookEachSourceItsCoreDecides(t *testing.T) 
 	outside, outsideSubject := event("gadgets")
 	direct := w.directMail(t, sid)
 	w.awaitCopies(t, "once the owner decided the direct mail", sid, ctxN(1), authorised, direct)
-	w.awaitCheckpoint(t, store.RouterSlot, direct)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, direct)
 
 	ctx := contextOf(t, sid, ctxN(1))
 	copied := []protocol.ContextKey{{Session: sid, Context: ctx}}
@@ -251,7 +251,7 @@ func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testi
 	registered := w.register(t, s1, ctxN(1), alpha)
 	w.awaitMarker(t, s0, ctxN(1))
 	w.awaitMarker(t, s1, ctxN(1))
-	w.awaitCheckpoint(t, store.RouterSlot, registered)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, registered)
 
 	owner1.crash(t)
 	gone := w.topic(t, alpha)
@@ -261,7 +261,7 @@ func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testi
 
 	w.startOwners(t, 1, w.config("owner-1-again"), 1)
 	w.awaitCopies(t, "once a new owner took partition 1 over", s1, ctxN(1), gone)
-	w.awaitCheckpoint(t, store.RouterSlot, gone)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, gone)
 	w.awaitAckFloor(t, gone)
 
 	w.fillUp(t)
@@ -281,7 +281,7 @@ func TestTheRouterAcknowledgesNoSourceBeforeEveryConcernedOwnerConfirms(t *testi
 	for _, sid := range []string{s0, s1} {
 		w.awaitCopies(t, "once the stream accepts again", sid, ctxN(1), gone, waiting)
 	}
-	w.awaitCheckpoint(t, store.RouterSlot, quiet)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, quiet)
 	w.awaitAckFloor(t, quiet)
 }
 
@@ -291,7 +291,7 @@ func (w *world) requireUnacknowledged(t *testing.T, what string, seq uint64) {
 	t.Helper()
 	deadline := time.Now().Add(3 * store.CheckpointEvery)
 	for time.Now().Before(deadline) {
-		if got := w.checkpointOf(t, store.RouterSlot); got >= seq {
+		if got := w.checkpointOf(t, listenerwire.RouterSlot); got >= seq {
 			t.Fatalf("%s: the router's checkpoint is at %d, past source %d", what, got, seq)
 		}
 		if got := w.ackFloor(t); got >= seq {
@@ -323,7 +323,7 @@ func TestTheRouterHoldsASourceUntilEveryPartitionConfirmsItsCopyStep(t *testing.
 	registered := w.register(t, s1, ctxN(1), alpha)
 	w.awaitMarker(t, s0, ctxN(1))
 	w.awaitMarker(t, s1, ctxN(1))
-	w.awaitCheckpoint(t, store.RouterSlot, registered)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, registered)
 
 	held := owner1.proxy.Withhold("", `"status":"`+string(router.StatusCopied)+`"`)
 	src := w.topic(t, alpha)
@@ -334,7 +334,7 @@ func TestTheRouterHoldsASourceUntilEveryPartitionConfirmsItsCopyStep(t *testing.
 	w.requireUnacknowledged(t, "with partition 1's confirmation held back", src)
 
 	held.Release()
-	w.awaitCheckpoint(t, store.RouterSlot, later)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, later)
 	w.awaitAckFloor(t, later)
 }
 
@@ -363,7 +363,7 @@ func TestTheRouterSendsTheCopyStepsOfEveryPartitionTogether(t *testing.T) {
 	for _, sid := range sessions {
 		w.awaitMarker(t, sid, ctxN(1))
 	}
-	w.awaitCheckpoint(t, store.RouterSlot, registered)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, registered)
 	routerA.drained(t)
 
 	var mails [partitions]uint64
@@ -467,7 +467,7 @@ func TestACopyThatFitsUnderTheByteLimitIsStoredAtOnce(t *testing.T) {
 	// the partition's checkpoint and the router's, no write of the partition was refused, and the
 	// mailbox holds every copy owed before it.
 	w.awaitCheckpoint(t, 0, second)
-	w.awaitCheckpoint(t, store.RouterSlot, second)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, second)
 	room := size + bound
 	slack, smallest := bound-probe, fanouttest.SmallestFiller(filler)
 	t.Logf("the next copy stores %d bytes, and the server adds at most %d bytes to it (%d to the probe): the room is %d, %d above the probe's count", size, bound, probe, room, slack)
@@ -493,7 +493,7 @@ func TestACopyThatFitsUnderTheByteLimitIsStoredAtOnce(t *testing.T) {
 	})
 	time.Sleep(2 * store.CheckpointEvery)
 	w.requireCopies(t, "once the router's durable delivered the mail that fits", a, ctxN(1), first, second, fits)
-	w.awaitCheckpoint(t, store.RouterSlot, fits)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, fits)
 	if got := fanouttest.MailboxRoom(t, w.ops); got != bound {
 		t.Fatalf("%s has room for %d bytes after the copy, want %d: the copy's stored size is not the second copy's %d", native.MailboxStream, got, bound, size)
 	}
@@ -603,7 +603,7 @@ func TestARouterTermReadOverAListedUnreadableOwnerKeyAnswersUnavailable(t *testi
 	cfg.Logger = slog.New(&logs)
 	cfg.Unreadable = bus.RegisterUnreadableSubjects(registry)
 	_, owners := w.startOwners(t, 0, cfg)
-	key := store.OwnerKey(store.RouterSlot)
+	key := store.OwnerKey(listenerwire.RouterSlot)
 	unreadable := owners.proxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), fanouttest.LastRead(fanouttest.StateSubject(key)), testnats.UntilReleased)
 	_, routing := w.startRouter(t, 1, w.config("router"))
 	w.register(t, sid, ctxN(1))

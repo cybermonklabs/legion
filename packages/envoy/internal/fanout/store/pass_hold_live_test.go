@@ -316,7 +316,7 @@ func TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunn
 	if err := owner.Advance(testnats.Context(t), w.checkpointAt(t, source), nil); err != nil {
 		t.Fatalf("the owner's progress through %d: %v", source, err)
 	}
-	withheld := proxy.Withhold(stateSubject(store.CheckpointKey(0)), "Nats-Batch-Commit")
+	withheld := proxy.Withhold(stateSubject(listenerwire.CheckpointKey(0)), "Nats-Batch-Commit")
 	// The commit waits for its answer as long as its context runs (commitBatch), so the checkpoint
 	// holds the owner's lock until the test ends that context.
 	commitCtx, endCommit := context.WithCancel(testnats.Context(t))

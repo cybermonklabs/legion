@@ -93,7 +93,7 @@ func TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits(
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_unknown", 0)
 	w.register(t, sid, ctxN(1), alpha)
-	slots := []uint32{store.RouterSlot, 0}
+	slots := []uint32{listenerwire.RouterSlot, 0}
 	// commitThrough takes a's steps until source is copied and both checkpoints pass it, and
 	// answers both checkpoints.
 	commitThrough := func(what string, a *router.Router, source uint64) []listenerwire.FanoutCheckpoint {
@@ -151,7 +151,7 @@ func TestACheckpointKeepsTheFieldsThisReleaseDoesNotKnowThroughItsOwnersCommits(
 		for i, slot := range slots {
 			if want := (listenerwire.FanoutUnknown{name: value}); !maps.Equal(checkpoints[i].Unknown, want) {
 				t.Fatalf("replica-b's commit %d wrote the fields of %s this release does not know as %v, want %v kept unchanged",
-					commit, store.CheckpointKey(slot), checkpoints[i].Unknown, want)
+					commit, listenerwire.CheckpointKey(slot), checkpoints[i].Unknown, want)
 			}
 		}
 	}

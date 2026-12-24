@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -114,7 +113,7 @@ func TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources(t *testi
 		t.Fatalf("publish the following valid notice as the role service: %v", err)
 	}
 	valid := ack.Sequence
-	w.awaitCheckpoint(t, store.RouterSlot, valid)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, valid)
 	w.awaitCheckpoint(t, 1, valid)
 	w.awaitAckFloor(t, valid)
 	for _, ctx := range []string{ctxN(1), ctxN(2)} {
@@ -160,7 +159,7 @@ func TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources(t *testi
 		t.Fatalf("publish the maximal accepted notice as the role service: %v", err)
 	}
 	last := ack.Sequence
-	w.awaitCheckpoint(t, store.RouterSlot, last)
+	w.awaitCheckpoint(t, listenerwire.RouterSlot, last)
 	w.awaitCheckpoint(t, native.FanoutPartition(longest, w.partitions), last)
 	w.awaitAckFloor(t, last)
 	for _, ctx := range []string{ctxN(1), ctxN(2)} {

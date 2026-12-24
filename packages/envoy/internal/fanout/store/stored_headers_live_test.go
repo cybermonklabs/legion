@@ -320,7 +320,7 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 	const p = 0
 	ctx := testnats.Context(t)
 	ownerSubject := stateSubject(store.OwnerKey(p))
-	routerSubject := stateSubject(store.OwnerKey(store.RouterSlot))
+	routerSubject := stateSubject(store.OwnerKey(listenerwire.RouterSlot))
 	notifications, control, mailboxes := bus.Stream, topology.ControlStream, native.MailboxStream
 	batch := func(owner string) map[string]string {
 		return map[string]string{"Nats-Expected-Stream": stateStream, "Nats-Expected-Last-Subject-Sequence-Subject": owner, "Nats-Batch-Commit": "1"}
@@ -380,7 +380,7 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 	c, _, _ := w.contender(t, 0, cfg)
 	takeKey(t, c)
 	last("envoy_fanout owner key", "the state batch that creates it", stateStream, ownerSubject)
-	last("envoy_fanout checkpoint", "the state batch that creates the owner key", stateStream, stateSubject(store.CheckpointKey(p)))
+	last("envoy_fanout checkpoint", "the state batch that creates the owner key", stateStream, stateSubject(listenerwire.CheckpointKey(p)))
 	installBoth(t, c)
 	last("ENVOY_NOTIFICATIONS copy fence", "install", notifications, native.CopyFenceSubject(p))
 	last("ENVOY_MAILBOXES mailbox fence", "install", mailboxes, native.MailboxFenceSubject(p))
@@ -394,7 +394,7 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 	cw := writerOf(t, owner, 0)
 	src := w.storedSource(t, w.source(t, p))
 	w.advanceTo(t, owner, src.Seq-1)
-	last("envoy_fanout checkpoint", "a committed state batch", stateStream, stateSubject(store.CheckpointKey(p)))
+	last("envoy_fanout checkpoint", "a committed state batch", stateStream, stateSubject(listenerwire.CheckpointKey(p)))
 	write := copyTo(src, sid(p), ctxN(1))
 	copyID := copyIDOf(t, digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject), write.Mailbox)
 	w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
@@ -422,7 +422,7 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 	if _, _, err := owner.WitnessCheckpoint(ctx); err != nil {
 		t.Fatalf("witness the checkpoint: %v", err)
 	}
-	last("envoy_fanout checkpoint", "the witnessed write", stateStream, stateSubject(store.CheckpointKey(p)))
+	last("envoy_fanout checkpoint", "the witnessed write", stateStream, stateSubject(listenerwire.CheckpointKey(p)))
 
 	before := w.lastSeq(t)
 	cipher := startCipher(t, "P01")
@@ -463,12 +463,12 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 		t.Fatalf("the owner's Run: %v", err)
 	}
 
-	routerCfg := config(store.RouterSlot, holderC)
+	routerCfg := config(listenerwire.RouterSlot, holderC)
 	routerCfg.LivenessEvery = testLivenessEvery
 	rc, _, _ := w.contender(t, 2, routerCfg)
 	takeKey(t, rc)
 	last("envoy_fanout router owner key", "the state batch that creates it", stateStream, routerSubject)
-	last("envoy_fanout router checkpoint", "the state batch that creates the owner key", stateStream, stateSubject(store.CheckpointKey(store.RouterSlot)))
+	last("envoy_fanout router checkpoint", "the state batch that creates the owner key", stateStream, stateSubject(listenerwire.CheckpointKey(listenerwire.RouterSlot)))
 	if err := rc.InstallCopyFence(ctx); err != nil {
 		t.Fatalf("install the router's copy fence: %v", err)
 	}
@@ -489,12 +489,12 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 	if _, _, err := router.WitnessCheckpoint(ctx); err != nil {
 		t.Fatalf("witness the router's checkpoint: %v", err)
 	}
-	last("envoy_fanout router checkpoint", "the witnessed write", stateStream, stateSubject(store.CheckpointKey(store.RouterSlot)))
+	last("envoy_fanout router checkpoint", "the witnessed write", stateStream, stateSubject(listenerwire.CheckpointKey(listenerwire.RouterSlot)))
 	routerRunning, stopRouter := context.WithCancel(ctx)
 	routerRan := make(chan error, 1)
 	go func() { routerRan <- router.Run(routerRunning) }()
 	w.awaitRouterLiveness(t)
-	last("envoy_fanout_liveness router key", "a renewal", livenessStream, livenessSubject(store.RouterSlot))
+	last("envoy_fanout_liveness router key", "a renewal", livenessStream, livenessSubject(listenerwire.RouterSlot))
 	stopRouter()
 	if err := testwait.Receive(t, "the router's Run to end", routerRan); err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("the router's Run: %v", err)
@@ -531,7 +531,7 @@ func livenessSubject(partition uint32) string {
 // stream's leader, and returns its revision.
 func (w *world) awaitRouterLiveness(t *testing.T) uint64 {
 	t.Helper()
-	subject := livenessSubject(store.RouterSlot)
+	subject := livenessSubject(listenerwire.RouterSlot)
 	return testwait.Until(t, "the router's liveness key", func() (uint64, bool) {
 		msg, err := w.ops.Leader(livenessStream).LastBySubject(testnats.Context(t), livenessStream, subject)
 		if errors.Is(err, bus.ErrNoMessage) {

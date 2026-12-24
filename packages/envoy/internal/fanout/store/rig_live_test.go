@@ -189,7 +189,7 @@ func (w *world) requireOwner(t *testing.T, partition uint32, term uint64, holder
 // checkpoint is partition's checkpoint read at envoy_fanout's leader, and whether it holds one.
 func (w *world) checkpoint(t *testing.T, partition uint32) (listenerwire.FanoutCheckpoint, bool) {
 	t.Helper()
-	msg, err := w.ops.Leader(stateStream).LastBySubject(testnats.Context(t), stateStream, stateSubject(store.CheckpointKey(partition)))
+	msg, err := w.ops.Leader(stateStream).LastBySubject(testnats.Context(t), stateStream, stateSubject(listenerwire.CheckpointKey(partition)))
 	if errors.Is(err, bus.ErrNoMessage) {
 		return listenerwire.FanoutCheckpoint{}, false
 	}

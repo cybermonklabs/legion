@@ -495,11 +495,11 @@ func (w *world) awaitMarker(t *testing.T, sid, ctx string) {
 	})
 }
 
-// checkpointOf is the checkpoint of partition, store.RouterSlot for the router's, read at
+// checkpointOf is the checkpoint of partition, listenerwire.RouterSlot for the router's, read at
 // envoy_fanout's leader: its source sequence, 0 before the first.
 func (w *world) checkpointOf(t *testing.T, partition uint32) uint64 {
 	t.Helper()
-	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(partition)
+	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+listenerwire.CheckpointKey(partition)
 	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return 0
@@ -514,11 +514,11 @@ func (w *world) checkpointOf(t *testing.T, partition uint32) uint64 {
 	return checkpoint.SourceSeq
 }
 
-// awaitCheckpoint waits until partition's checkpoint, store.RouterSlot for the router's, is at or
-// past seq.
+// awaitCheckpoint waits until partition's checkpoint, listenerwire.RouterSlot for the router's, is
+// at or past seq.
 func (w *world) awaitCheckpoint(t *testing.T, partition uint32, seq uint64) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the checkpoint %s to pass %d", store.CheckpointKey(partition), seq), func() (uint64, bool) {
+	testwait.Until(t, fmt.Sprintf("the checkpoint %s to pass %d", listenerwire.CheckpointKey(partition), seq), func() (uint64, bool) {
 		got := w.checkpointOf(t, partition)
 		return got, got >= seq
 	})

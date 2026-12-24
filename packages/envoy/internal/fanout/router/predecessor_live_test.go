@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/router"
-	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -72,7 +71,7 @@ func (r *mailboxRouter) through(ctx context.Context, source uint64) error {
 		if err := r.router.CommitStep(ctx); err != nil {
 			return err
 		}
-		msg, err := r.world.ops.Leader(fanouttest.StateStream).LastBySubject(ctx, fanouttest.StateStream, fanouttest.StateSubject(store.CheckpointKey(store.RouterSlot)))
+		msg, err := r.world.ops.Leader(fanouttest.StateStream).LastBySubject(ctx, fanouttest.StateStream, fanouttest.StateSubject(listenerwire.CheckpointKey(listenerwire.RouterSlot)))
 		if err != nil {
 			return err
 		}

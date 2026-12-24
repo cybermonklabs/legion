@@ -1,0 +1,22 @@
+Control lag-gauge-failed-read-clears-owed of fanout-v-ops-replay: a failed read makes the outcome
+unknown and clears the kept owed read, so the gauge drops the owed source's lag while the source
+is still owed.
+It must fail TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead after its failed stored-time
+read:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheOwnersOwedReadAnswersAndKeepsItsLastAnsweredRead$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/owed.go
++++ b/packages/envoy/internal/fanout/scan/owed.go
+@@ -104,8 +104,10 @@ func (p *Partition) ReadOwedNow(ctx context.Context) (OwedRead, error) {
+ 		read.Outcome, read.Answered = OwedNothing, OwedNothing
+ 		read.NothingOwedAt, read.NothingOwedStreamID = status.ServerTime, status.ID
+ 	}
+-	if err != nil && read.Outcome == OwedNothing {
+-		read.Outcome = OwedUnknown
++	if err != nil {
++		// Control lag-gauge-failed-read-clears-owed: a failed read makes the outcome unknown and
++		// clears the kept read.
++		read.Outcome, read.StoredAt, read.Seq, read.StreamID = OwedUnknown, time.Time{}, 0, ""
+ 	}
+ 	p.owedRead.Store(&read)
+ 	return read, err

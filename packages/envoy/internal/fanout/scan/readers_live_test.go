@@ -30,7 +30,7 @@ import (
 // fullCheckpoint is partition's committed checkpoint, read at envoy_fanout's leader.
 func (w *world) fullCheckpoint(t *testing.T, partition uint32) listenerwire.FanoutCheckpoint {
 	t.Helper()
-	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(partition)
+	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+listenerwire.CheckpointKey(partition)
 	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, key)
 	if err != nil {
 		t.Fatalf("read partition %d's checkpoint at the leader: %v", partition, err)
@@ -188,7 +188,7 @@ func TestASuccessorResetsBothReadersToTheCheckpointAndTakesBothWrites(t *testing
 	a := w.activate(t, 0, w.config("replica-a"), 0)
 	w.awaitMarker(t, sid, ctxN(1))
 	before := w.fullCheckpoint(t, 0)
-	held := a.proxy.Withhold("$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(0), "")
+	held := a.proxy.Withhold("$KV."+topology.FanoutStateBucket+"."+listenerwire.CheckpointKey(0), "")
 
 	presence := fanouttest.PutPresence(t, w.ops, sid, "instance-a")
 	position := positions.Write(t, func(p *native.NativePosition) {
