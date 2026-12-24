@@ -102,7 +102,10 @@ type rigCluster struct {
 
 // startRigCluster starts three servers from text, each with routes to all three, itself included,
 // which nats-server skips: clustered JetStream refuses to start a server with no configured route
-// (jetstream_cluster.go enableJetStreamClustering), so the first member needs the others' too.
+// (jetstream_cluster.go enableJetStreamClustering), so the first member needs the others' too. The
+// routes are listed in sorted order: a reload sorts the running server's route list in place
+// (reload.go imposeOrder) while its route goroutines read it, a data race in nats-server that a
+// list already in that order never triggers.
 func startRigCluster(t *testing.T, text string) *rigCluster {
 	t.Helper()
 	c := &rigCluster{}
@@ -112,11 +115,16 @@ func startRigCluster(t *testing.T, text string) *rigCluster {
 	for range 3 {
 		port := freePort(t, host)
 		ports = append(ports, port)
-		routes = append(routes, strconv.Quote("nats-route://"+net.JoinHostPort(host, strconv.Itoa(port))))
+		routes = append(routes, "nats-route://"+net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	slices.Sort(routes)
+	quoted := make([]string, len(routes))
+	for i, route := range routes {
+		quoted[i] = strconv.Quote(route)
 	}
 	for i, port := range ports {
 		name := "layout-n" + strconv.Itoa(i+1)
-		block := fmt.Sprintf("cluster {\n  name: layout\n  listen: %q\n  no_advertise: true\n  routes: [%s]\n}\n", net.JoinHostPort(host, strconv.Itoa(port)), strings.Join(routes, ", "))
+		block := fmt.Sprintf("cluster {\n  name: layout\n  listen: %q\n  no_advertise: true\n  routes: [%s]\n}\n", net.JoinHostPort(host, strconv.Itoa(port)), strings.Join(quoted, ", "))
 		c.names = append(c.names, name)
 		c.servers = append(c.servers, startRigServer(t, name, block, text))
 	}
