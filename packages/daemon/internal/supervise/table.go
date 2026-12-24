@@ -1161,8 +1161,10 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	var refusedByHolder notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
 	var rejected notify.ErrMessageRefused
-	if errors.Is(r.Err, notify.ErrNoHolder) || workerEventUnavailable || errors.As(r.Err, &refusedByHolder) ||
-		errors.As(r.Err, &denied) || errors.As(r.Err, &rejected) {
+	knownRefusal := errors.Is(r.Err, notify.ErrNoHolder) || workerEventUnavailable || errors.As(r.Err, &refusedByHolder) ||
+		errors.As(r.Err, &denied) || errors.As(r.Err, &rejected)
+	unknown := m.publishOutcomeUnknown(*p)
+	if knownRefusal && !unknown {
 		m.recoverable = p.ID
 	}
 	level := slog.LevelWarn
@@ -1181,9 +1183,16 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again",
 			"delivery", r.DeliveryID, "error", err)
 	}
-	if holderRefused || workerEventUnavailable {
+	switch {
+	case unknown || (!knownRefusal && !holderRefused && !errors.Is(r.Err, errNoTaskPublisher)):
+		m.unknownPublishKey, m.lapsed = taskKey(*p), ""
+		m.resetPublishRetry()
+		if !m.processGone && m.claim.State != StateWorking {
+			m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
+		}
+	case holderRefused || workerEventUnavailable:
 		m.armPublishRetry(p.ID)
-	} else {
+	default:
 		m.resetPublishRetry()
 	}
 	if resend {

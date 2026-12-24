@@ -639,6 +639,8 @@ type Machine struct {
 	helloDuringSend       bool
 	publishRetry          taskPublishRetry
 	published, lapsed     string
+	unknownPublishKey     string
+	waitedAskEvent        string
 	cards                 []seenCard
 	runStopReason         string
 	runEnded              bool
@@ -785,6 +787,7 @@ func (m *Machine) build(c Claim) {
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.carryPending = false
 	m.published, m.lapsed, m.cards, m.runStopReason, m.runEnded = "", "", nil, "", false
+	m.unknownPublishKey, m.waitedAskEvent = "", ""
 	m.answeredSinceTake, m.repeatEventID = false, ""
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
@@ -3343,6 +3346,7 @@ func (m *Machine) disarmAll() {
 func (m *Machine) forgetSend() {
 	m.send, m.helloDuringSend, m.restoredTurn = nil, false, false
 	m.asked, m.askConfirmed, m.askRetired = askedTask{}, "", nil
+	m.unknownPublishKey, m.waitedAskEvent = "", ""
 	m.recoverable = ""
 	m.resetPublishRetry()
 }

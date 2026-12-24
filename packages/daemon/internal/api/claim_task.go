@@ -167,6 +167,10 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 		answer(taskRuleWait, run, "", ClaimTaskResponse{})
 		return
 	}
+	if c.NeedsPluginContract(TaskPluginFloor()) {
+		answer(taskRuleNoTask, run, "", ClaimTaskResponse{})
+		return
+	}
 	deciding, decided := s.decision(r, c.Token)
 	asked, err := m.AskTask(deciding, c, issue.Generation, position.ownPhase, func() bool { return r.Context().Err() != nil })
 	decided()

@@ -376,6 +376,8 @@ var rebuildFields = map[string]string{
 	"publishRetry":          built,
 	"published":             built + ": read off the row's delivery, as a daemon start reads it, whose event id says whether a publication of it stands",
 	"lapsed":                built + ": read off the row's delivery, as a daemon start reads it, whose event id says whether a publication of it stands",
+	"unknownPublishKey":     built,
+	"waitedAskEvent":        built,
 	"cards":                 built,
 	"runStopReason":         built,
 	"runEnded":              built,

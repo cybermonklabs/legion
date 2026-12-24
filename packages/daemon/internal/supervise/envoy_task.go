@@ -122,7 +122,11 @@ func (m *Machine) cardsAnswered() {
 
 func (m *Machine) publicationStands(p *Delivery) bool {
 	stored := p.EventID != "" && p.PublishedGeneration == m.claim.Generation
-	return (stored || m.published == p.ID) && m.lapsed != p.ID
+	return (stored || m.published == p.ID || m.publishOutcomeUnknown(*p)) && m.lapsed != p.ID
+}
+
+func (m *Machine) publishOutcomeUnknown(p Delivery) bool {
+	return m.unknownPublishKey != "" && m.unknownPublishKey == taskKey(p)
 }
 
 type taskPublishRetry struct {
@@ -162,10 +166,12 @@ func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.published, m.lapsed = p.ID, ""
+	m.unknownPublishKey = ""
 	p.DeliveredAt, p.Prompted, p.PublishedGeneration = m.deps.Clock.Now(), true, pub.Generation
 	m.repeatEventID = ""
 	switch {
 	case !pub.Stored.Duplicate:
+		m.recoverable = ""
 		p.PublishedHash = pub.Hash
 		if p.ConfirmedAt.IsZero() {
 			p.EventID = pub.Stored.EventID
@@ -287,6 +293,10 @@ func noTake(m *Machine, ctx context.Context, _ Event) error {
 	if m.asked.delivery == p.ID {
 		return nil
 	}
+	if m.publishOutcomeUnknown(*p) {
+		m.lapsed = p.ID
+		return m.sendPending(ctx)
+	}
 	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
 		if state, answered := m.readAgentState(ctx, conn); answered {
 			switch {
@@ -299,20 +309,15 @@ func noTake(m *Machine, ctx context.Context, _ Event) error {
 		}
 	}
 	m.recoverable = p.ID
-	reading, cancel := m.bounded(ctx)
-	stored, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
-	cancel()
+	delay, err := m.taskAskDelay(ctx, p)
 	if err != nil {
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 		return err
 	}
-	now := m.deps.Clock.Now()
-	if found && stored.Generation == m.claim.Generation && stored.Session == m.claim.Session &&
-		!stored.ActivityAt.IsZero() && !stored.ActivityNextReminderAt.IsZero() {
-		if delay := stored.ActivityNextReminderAt.Add(m.deps.Timeouts.RPC).Sub(now); delay > 0 {
-			m.arm(TimerTurn, delay, p.ID)
-			return nil
-		}
+	if delay > 0 {
+		m.waitedAskEvent = p.EventID
+		m.arm(TimerTurn, delay, p.ID)
+		return nil
 	}
 	m.log.Warn("supervise: the agent took no card of the published task within the wait; it is charged as a missed turn and published again",
 		"wait", m.deps.Timeouts.RPC, "delivery", p.ID, "eventID", p.EventID)
@@ -329,6 +334,31 @@ func noTake(m *Machine, ctx context.Context, _ Event) error {
 		return err
 	}
 	return m.sendPending(ctx)
+}
+
+func (m *Machine) taskAskDelay(ctx context.Context, p *Delivery) (time.Duration, error) {
+	if !HoldsTask(p) || p.Generation == 0 || p.Phase == "" || !claim.IsRole(m.claim.Role) ||
+		p.EventID == "" || p.EventID == m.waitedAskEvent {
+		return 0, nil
+	}
+	reading, cancel := m.bounded(ctx)
+	defer cancel()
+	stored, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
+	if err != nil {
+		return 0, err
+	}
+	if !found || stored.Generation != m.claim.Generation || stored.Session != m.claim.Session ||
+		stored.ActivityAt.IsZero() || stored.ActivityNextReminderAt.IsZero() {
+		return 0, nil
+	}
+	deadline := stored.ActivityNextReminderAt.Add(m.deps.Timeouts.RPC)
+	if !deadline.After(m.deps.Clock.Now()) {
+		return 0, nil
+	}
+	if holds, err := m.stepStands(reading, *p); err != nil || !holds {
+		return 0, err
+	}
+	return max(0, deadline.Sub(m.deps.Clock.Now())), nil
 }
 
 func publishTask(ctx context.Context, tasks notify.TaskPublisher, session, key string, payload taskPayload) (notify.Stored, error) {

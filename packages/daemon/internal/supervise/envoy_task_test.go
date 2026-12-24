@@ -460,6 +460,31 @@ func TestAnUnknownEnvoyPublishOutcomeIsNotAnAvailableTask(t *testing.T) {
 	}
 }
 
+func TestAnIdleWorkerGetsItsTaskOnceWhenThePublishAnswerIsLost(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	before := h.budgets()
+	h.tasks.loseNextStoredAnswer(notify.ErrUnreadAnswer)
+	h.must(askedDelivery)
+	first := h.tasks.all()
+	if len(first) != 1 || first[0].EventID == "" || first[0].Answer.EventID != "" {
+		t.Fatalf("control: Envoy must store one card without returning its receipt: %+v", first)
+	}
+	h.advance(testRPC)
+	tried := h.tasks.all()
+	if len(tried) != 2 || tried[1].DedupeKey != first[0].DedupeKey ||
+		!tried[1].Answer.Duplicate || tried[1].Answer.EventID != first[0].EventID {
+		t.Fatalf("an idle worker was left waiting after the lost publish answer: %+v; want one same-key retry recovering %s", tried, first[0].EventID)
+	}
+	h.must(StreamCardTaken{Claim: h.token, EventID: first[0].EventID})
+	h.must(StreamTurnEnd{Claim: h.token})
+	wantTaskSettled(h, askedDelivery.ID, "the only stored card's turn ended")
+	h.wantPrompts(2)
+	if got := h.budgets(); got != before {
+		t.Fatalf("retrying an unknown publish charged the worker: before %+v, after %+v", before, got)
+	}
+}
+
 func TestARecoveryOfAnUntakenEnvoyTaskKeepsItsDeliveryID(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -585,6 +610,69 @@ func TestAnUntakenCardWaitsForThePluginsReportedFirstAsk(t *testing.T) {
 	h.must(StreamTurnEnd{Claim: h.token})
 	wantTaskSettled(h, got.DeliveryID, "the recovered turn ended")
 	h.wantPrompts(1)
+}
+
+func reportTaskReminder(h *harness, deadline time.Time) {
+	h.store.mu.Lock()
+	defer h.store.mu.Unlock()
+	c := h.store.claims[h.token]
+	c.ActivityAt, c.ActivityNextReminderAt = h.clock.Now(), deadline
+	h.store.claims[h.token] = c
+}
+
+func TestAnUntakenCardWaitsThroughOnlyOneReportedAsk(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	before := h.budgets()
+	firstAsk := h.clock.Now().Add(120 * time.Second)
+	reportTaskReminder(h, firstAsk)
+	h.must(askedDelivery)
+	initial := h.tasks.all()
+	if len(initial) != 1 || initial[0].EventID == "" {
+		t.Fatalf("control: no initial task card: %+v", initial)
+	}
+	h.advance(testRPC)
+	h.wantPrompts(1)
+	h.advance(firstAsk.Sub(h.clock.Now()))
+	h.wantPrompts(1)
+	reportTaskReminder(h, firstAsk.Add(300*time.Second))
+	h.advance(testRPC)
+	sent := h.tasks.all()
+	if len(sent) != 2 || sent[1].Answer.EventID != initial[0].EventID || sent[1].Payload["delivery_id"] != askedDelivery.ID {
+		t.Fatalf("the next reported ask held the card again: %+v; want the original task republished after one wait", sent)
+	}
+	if h.budgets() == before {
+		t.Fatal("the untaken delivery was not charged after its one recovery window")
+	}
+}
+
+func TestAnUntakenRelaunchRecordDoesNotWaitForAPluginAsk(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
+	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
+	h.must(StreamTurnEnd{Claim: testToken})
+	h.reportActivity("subagent")
+	h.observe(runtime.Gone)
+	h.relaunched()
+	p := h.pending()
+	if !p.Relaunch() || p.Phase != "" || p.Generation != 0 {
+		t.Fatalf("control: pending delivery is not a relaunch record: %+v", p)
+	}
+	before := h.budgets()
+	reportTaskReminder(h, h.clock.Now().Add(120*time.Second))
+	h.advance(testRPC)
+	sent := h.tasks.all()
+	if len(sent) != 3 || sent[2].Payload["delivery_id"] != p.ID || sent[2].Answer.EventID == "" {
+		t.Fatalf("the untaken relaunch record was held for a plugin ask: %+v; want %s sent again at its take deadline", sent, p.ID)
+	}
+	if h.budgets() == before {
+		t.Fatal("the missed relaunch record was not charged")
+	}
+	if got, err := h.m.AskTask(h.ctx, h.claim(), 5, phase.Implementing, nil); err != nil || got != (AskedTask{}) {
+		t.Fatalf("recovery answered a relaunch record: %+v, %v", got, err)
+	}
 }
 
 func wantTaskUnsettled(h *harness, id string, taken bool, after string) {

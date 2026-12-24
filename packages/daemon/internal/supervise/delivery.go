@@ -474,7 +474,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if m.gatePluginTask(*p) {
 		return nil
 	}
-	if asking && (m.recoverable != p.ID || m.asked.carried) {
+	if asking && (m.recoverable != p.ID || m.asked.carried || m.publishOutcomeUnknown(*p)) {
 		return nil
 	}
 	if m.staleRefusesClaim() {
@@ -1085,7 +1085,7 @@ func (m *Machine) startSend(ctx context.Context) error {
 	message := prefix + body
 	hash := textHash(message)
 	if p := m.claim.Pending; p != nil && p.ID == d.ID && p.ConfirmedAt.IsZero() && p.EventID != "" &&
-		p.PublishedGeneration >= m.sessionFrom && p.PublishedHash != "" && p.PublishedHash != hash {
+		!m.publishOutcomeUnknown(d) && p.PublishedGeneration >= m.sessionFrom && p.PublishedHash != "" && p.PublishedHash != hash {
 		p.EarlierPublishKey = taskKey(*p)
 		p.PublishKey, p.EarlierEventID, p.EventID = p.ID+"."+hash, p.EventID, ""
 		p.EarlierCarried = p.Carried
@@ -1209,6 +1209,7 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	p := m.claim.Pending
 	p.ConfirmedAt = m.deps.Clock.Now()
 	m.recoverable, m.asked = "", askedTask{}
+	m.unknownPublishKey = ""
 	p.credit(news)
 	m.claim.Handshake = m.claim.Handshake.confirmed(*p)
 	m.disarm(TimerTurn)

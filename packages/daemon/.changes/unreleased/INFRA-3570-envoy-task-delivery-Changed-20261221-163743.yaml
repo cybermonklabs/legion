@@ -6,11 +6,11 @@ body: >-
   the card's message on the worker stream, and the task settles at the end of the turn that read it;
   a turn whose last answer failed, or that got no answer of a model, keeps the task and sends it
   again after the ladder's wait. A task that replaces one a turn took names it. A task the agent's
-  session may hold already goes again under a key of its own and says so. A claim whose plugin is
-  below the `envoy-task-delivery` contract is sent no task, charged nothing. The entry raises the
-  daemon API floor: an issue pod made below it gets an update round that replaces it rather than
-  relying on a plugin refresh. Under Claude Code, `legion claude-bridge` writes the same card when
-  Claude Code takes a delivery.
+  session may hold already goes again under a key of its own and says so. A compatible plugin can
+  recover an untaken task under the same delivery ID without starting it twice. A plugin below
+  the `envoy-task-delivery` task floor gets no task and is not charged. The existing boot
+  relaunch can move the session to a compatible plugin; the task floor does not force pod
+  replacement. Under Claude Code, `legion claude-bridge` records when Claude Code takes the card.
   Migration 20261221162418 adds the columns that record a task's publication to
   `pending_task_deliveries` and drops `marked_by` and `shim_record`.
 time: 2026-12-21T16:37:43Z
