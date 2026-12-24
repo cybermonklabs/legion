@@ -914,7 +914,9 @@ its own PostgreSQL server without a TCP listener. It seeds once using the base b
 test drives, checks that two base replays agree, then compares the head with the base. Each replay
 starts from a new copy of the template. Each GET that writes uses a separate copy.
 
-The dump walks the mounted `/api/v1` GET table. It reads 30 distinct objects, including the largest
+The dump walks the mounted `/api/v1` GET table, except the routes its left-out list names
+(`v1AnswerLeftOut`): the test log names each one with its reason, and a listed route that the table
+no longer serves fails the dump. It reads 30 distinct objects, including the largest
 seeded case, for each path, query or caller that selects an object. A row that selects no object
 reports zero selected objects and still sends a request with each of its drive's credentials and
 forms. The dump sends each request with and without display trees and with and without an `as_of`
