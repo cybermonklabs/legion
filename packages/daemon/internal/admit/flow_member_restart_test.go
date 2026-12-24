@@ -205,6 +205,53 @@ func TestFlowTargetRemovedReturnsADeferredMemberDirectly(t *testing.T) {
 	}
 }
 
+func TestFlowMemberRestartWaitsWhileItsRootIsHeld(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		event func(t *testing.T, db *pgxpool.Pool, a *Admission, higher string) *Admission
+	}{
+		{"target removed", func(t *testing.T, db *pgxpool.Pool, a *Admission, _ string) *Admission {
+			rebooted, _ := readmittedAdmission(t, a.cap)
+			rebooted.HoldForCatchUp(rmRoot)
+			applyFact(t, db, rebooted, "reboot-without-target", intake.ProjectResumed{})
+			return rebooted
+		}},
+		{"a place opens under the target", func(t *testing.T, db *pgxpool.Pool, a *Admission, higher string) *Admission {
+			a.HoldForCatchUp(rmRoot)
+			apply(t, db, a, "higher-leaves", intake.DispatchIssue{Key: higher, ResolvedRepo: flowRepoA, Seq: 2, Type: "issue.updated", Status: "backlog", Title: higher, Rank: "0"}, a.engine)
+			if got := openMemberFlowRun(t, db, higher); got != 0 {
+				t.Fatalf("closing the rank winner %s: got open run %d, want the run ended and a place open", higher, got)
+			}
+			return a
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			db, a, higher, _ := flowReadmittedTree(t, rmImplementing, true)
+			registerApprovedSpec(t, db, a, "root-gate")
+			if !outstandingFlowMember(t, db, rmImplementing) || len(memberStarts(t, db, rmImplementing)) != 0 {
+				t.Fatalf("before the root is held: got obligation %t and starts %v, want a deferred member",
+					outstandingFlowMember(t, db, rmImplementing), memberStarts(t, db, rmImplementing))
+			}
+			held := row.event(t, db, a, higher)
+			if got := len(slots(t, db)); got >= held.cap {
+				t.Fatalf("pass while the root %s catches up: got %d slots under a ceiling of %d, want room under the ceiling", rmRoot, got, held.cap)
+			}
+			if got, run := memberStarts(t, db, rmImplementing), openMemberFlowRun(t, db, rmImplementing); len(got) != 0 || run != 0 || !outstandingFlowMember(t, db, rmImplementing) {
+				t.Fatalf("member restart while its root %s catches up: got starts %+v, run %d and obligation %t, want no start and the obligation kept",
+					rmRoot, got, run, outstandingFlowMember(t, db, rmImplementing))
+			}
+			held.ReleaseCatchUp(rmRoot)
+			applyFact(t, db, held, "root-caught-up", intake.ProjectResumed{})
+			if got, run := memberStarts(t, db, rmImplementing), openMemberFlowRun(t, db, rmImplementing); len(got) == 0 || run == 0 || outstandingFlowMember(t, db, rmImplementing) {
+				t.Fatalf("member restart after its root caught up: got starts %+v, run %d and obligation %t, want a start, a run and no obligation",
+					got, run, outstandingFlowMember(t, db, rmImplementing))
+			}
+		})
+	}
+}
+
 func flowReadmittedTree(t *testing.T, dbMember string, usesFlow bool) (*pgxpool.Pool, *Admission, string, int64) {
 	t.Helper()
 	const higher = "LEGION-752"
