@@ -41,6 +41,7 @@ func TestProjectDefaultModeAppliesOnlyToNewIssues(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	existing := createTestIssue(t, handler, "MODES", "Already created before the mode change")
+	createTestProject(t, handler, "BYSTANDER")
 
 	path := "/api/v2/projects/MODES"
 	patch := map[string]any{"default_mode": "a2"}
@@ -72,6 +73,8 @@ func TestProjectDefaultModeAppliesOnlyToNewIssues(t *testing.T) {
 		readIssueEngineResponse(t, handler, issue.Key, "a2")
 	}
 	readIssueEngineResponse(t, handler, existing, "a1")
+	other := createdIssue(t, "create in another project", createIssueUnder(t, handler, "BYSTANDER", "Another project still starts in A1", "", nil)).Key
+	readIssueEngineResponse(t, handler, other, "a1")
 }
 
 func TestProjectModeRequiresTheActualOperatorBinding(t *testing.T) {

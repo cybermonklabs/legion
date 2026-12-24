@@ -43,20 +43,43 @@ func readSessionAttempt(row pgx.Row) (SessionAttempt, bool, error) {
 }
 
 func WantSessionAttempt(ctx context.Context, tx pgx.Tx, a SessionAttempt) (SessionAttempt, bool, error) {
+	return insertSessionAttempt(ctx, tx, a, "")
+}
+
+// ReplaceSessionAttempt preserves request identity without letting a feed replay create a retry.
+func ReplaceSessionAttempt(ctx context.Context, tx pgx.Tx, old SessionAttempt, id string, revision int64, at time.Time) error {
+	if _, changed, err := FinishSessionAttempt(ctx, tx, old.ID, old.LaunchGeneration, SessionFailed, "process_lost", at); err != nil || !changed {
+		return err
+	}
+	key := old.AgentKey
+	if key == FreshSessionKey(old.ID) {
+		key = ""
+	}
+	_, _, err := insertSessionAttempt(ctx, tx, SessionAttempt{
+		ID: id, Issue: old.Issue, Revision: revision, RunEpoch: old.RunEpoch, ModeEpoch: old.ModeEpoch,
+		Role: old.Role, RequestID: old.RequestID, RuntimeHandle: old.RuntimeHandle, AgentKey: key,
+		Claim: old.Claim, IntentAt: at,
+	}, old.ID)
+	return err
+}
+
+func FreshSessionKey(attemptID string) string { return "fresh:" + attemptID }
+
+func insertSessionAttempt(ctx context.Context, tx pgx.Tx, a SessionAttempt, replaces string) (SessionAttempt, bool, error) {
 	row, added, err := readSessionAttempt(tx.QueryRow(ctx, `insert into session_attempts
 		(attempt_id, issue_key, revision, run_epoch, mode_epoch, role, agent_key, request_id,
-		 runtime_handle, claim_token, session_id, state, intent_at)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8::text, '')::uuid, $9, $10, $11, 'wanted', $12)
+		 runtime_handle, claim_token, session_id, state, intent_at, replaces_attempt_id)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8::text, '')::uuid, $9, $10, $11, 'wanted', $12, nullif($13::text, '')::uuid)
 		on conflict do nothing returning `+sessionAttemptColumns,
 		a.ID, a.Issue, a.Revision, a.RunEpoch, a.ModeEpoch, a.Role, a.AgentKey, a.RequestID,
-		a.RuntimeHandle, a.Claim, a.SessionID, a.IntentAt))
+		a.RuntimeHandle, a.Claim, a.SessionID, a.IntentAt, replaces))
 	if err != nil || added {
 		return row, added, err
 	}
 	row, _, err = readSessionAttempt(tx.QueryRow(ctx, `select `+sessionAttemptColumns+` from session_attempts
-		where attempt_id = $1 or request_id = nullif($2::text, '')::uuid
+		where attempt_id = $1 or (request_id = nullif($2::text, '')::uuid and replaces_attempt_id is null)
 		   or (claim_token = $3 and `+liveSessionAttempt+`)
-		order by (request_id = nullif($2::text, '')::uuid) desc nulls last, intent_at desc limit 1`,
+		order by (attempt_id = $1) desc, (request_id = nullif($2::text, '')::uuid and replaces_attempt_id is null) desc nulls last, intent_at desc limit 1`,
 		a.ID, a.RequestID, a.Claim))
 	return row, false, err
 }
@@ -82,9 +105,9 @@ func StartSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation u
 
 func RunSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uint64, session string, at time.Time) (SessionAttempt, bool, error) {
 	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = 'running',
-		agent_key = coalesce(nullif(agent_key, ''), 'fresh:' || attempt_id::text), receipt_at = $4
+		agent_key = coalesce(nullif(agent_key, ''), $5), receipt_at = $4
 		where attempt_id = $1 and launch_generation = $2 and session_id = $3 and state = 'starting'
-		returning `+sessionAttemptColumns, id, generation, session, at))
+		returning `+sessionAttemptColumns, id, generation, session, at, FreshSessionKey(id)))
 }
 
 func FinishSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uint64, state, cause string, at time.Time) (SessionAttempt, bool, error) {
@@ -96,14 +119,31 @@ type EngineFirstTurn struct {
 	AttemptID, SessionID string
 }
 
+type EngineRequestedStart struct {
+	ID, Issue, Role, Claim string
+}
+
+func PendingEngineRequestedStarts(ctx context.Context, tx pgx.Tx, project string) ([]EngineRequestedStart, error) {
+	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.issue_key, a.role, a.claim_token
+		from session_attempts a join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
+		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
+		where a.state = 'wanted' and a.request_id is not null and a.receipt_at is null
+		  and i.status <> '' and not (i.status = any($2))
+		order by a.intent_at, a.attempt_id`, project, OutOfWorkflowStatuses)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[EngineRequestedStart])
+}
+
 func ReadyEngineFirstTurns(ctx context.Context, tx pgx.Tx, project string) ([]EngineFirstTurn, error) {
 	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.session_id from session_attempts a
 		join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
 		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
 		where a.state = 'running' and a.request_id is not null and a.first_turn_sent_at is null
 		  and a.receipt_at is not null and a.session_id <> ''
-		  and i.status not in ('backlog', 'icebox', 'done')
-		order by a.receipt_at, a.attempt_id`, project)
+		  and not (i.status = any($2))
+		order by a.receipt_at, a.attempt_id`, project, OutOfWorkflowStatuses)
 	if err != nil {
 		return nil, err
 	}
@@ -114,4 +154,20 @@ func MarkEngineFirstTurn(ctx context.Context, tx pgx.Tx, turn EngineFirstTurn, a
 	_, err := tx.Exec(ctx, `update session_attempts set first_turn_sent_at = $3
 		where attempt_id = $1 and session_id = $2 and first_turn_sent_at is null`, turn.AttemptID, turn.SessionID, at)
 	return err
+}
+
+type EngineAttemptState struct {
+	AttemptID, RequestID, Issue, Role, SessionID, State string
+}
+
+func ReadEngineAttemptState(ctx context.Context, tx pgx.Tx, project string) ([]EngineAttemptState, error) {
+	rows, err := tx.Query(ctx, `select a.attempt_id::text, coalesce(a.request_id::text, ''), a.issue_key,
+	  a.role, a.session_id, a.state from session_attempts a
+	  join engine_issues i on i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
+	    and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
+	  order by a.issue_key, a.intent_at, a.attempt_id`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[EngineAttemptState])
 }

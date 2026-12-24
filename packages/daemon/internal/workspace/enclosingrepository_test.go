@@ -18,25 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// Provisioning leaves the repository it happens to stand inside alone, and refuses outright to
-// provision below one.
-//
-// jj searches upward from the directory it runs in for the closest `.jj` and opens that
-// repository; it has no ceiling option, and the two provisioning commands that create a
-// repository — `jj git clone` and `jj git init --colocate` — open no workspace and so can take no
-// -R. A Legion issue pod runs these tests from inside $LEGION_WORKSPACE, a jj workspace of the
-// pod's real shared clone, so when a provisioning child inherited the test process's working
-// directory, jj opened and wrote that clone (dispatch://INFRA-623). The decoy below stands in for
-// the pod's clone and t.Chdir puts the test where the pod's test process stands, which is the
-// whole of what a GitHub runner cannot reproduce: its checkout has no `.jj` anywhere above it.
-//
-// Half (a), with the state directory outside the decoy, holds every call site to a directory of
-// its own. Half (b), with the state directory inside it, is what holds the ancestor walk: a
-// directory the caller named has ancestors too, and jj still walks up through them. Half (b)
-// runs once per way the state directory is reached, because the path the operator names and the
-// path the child stands in need not be the same one.
 func TestProvisionLeavesTheEnclosingRepositoryUntouched(t *testing.T) {
-	// Not parallel: the rows change the process working directory with t.Chdir.
 	t.Run("a state directory outside it", func(t *testing.T) {
 		run := newLocalRunner(t)
 		decoy := enclosingRepository(t)
@@ -54,14 +36,6 @@ func TestProvisionLeavesTheEnclosingRepositoryUntouched(t *testing.T) {
 		assertEnclosingRepositoryUnchanged(t, decoy, before)
 	})
 
-	// The first row is the live operator case: a legion.yaml kept inside a checkout, whose
-	// relative state_dir resolves lexically against the configuration file's own directory
-	// (internal/config's underConfig), with no symlink anywhere in it. The second is the state
-	// directory an operator reaches through a link, the configuration refuseSymlinkedLayout's own
-	// comment allows — the state directory itself is not checked, because an operator may reach
-	// it that way. jj reads such a directory physically: a child chdir'd into a path that holds a
-	// symlink asks the kernel where it stands, and the kernel answers with the link's target, so
-	// jj walks up from inside the decoy however the caller spelled the path.
 	for name, stateDir := range map[string]func(t *testing.T, decoy string) string{
 		"a state directory inside it": func(t *testing.T, decoy string) string {
 			return filepath.Join(decoy, "legion state")
@@ -87,8 +61,6 @@ func TestProvisionLeavesTheEnclosingRepositoryUntouched(t *testing.T) {
 			if err == nil {
 				t.Fatalf("Provision with its state directory at %s made %s, want a refusal: the shared clone would sit below %s, and every jj that creates a repository there reads that one's configuration as well, and writes it when that repository still holds a legacy .jj/repo/config.toml to migrate", req.StateDir, working.Clone, decoy)
 			}
-			// Production names the directory read physically, so the assertion resolves the decoy
-			// too: a t.TempDir() below a symlinked TMPDIR makes the lexical path a different one.
 			resolved, resolveErr := filepath.EvalSymlinks(decoy)
 			if resolveErr != nil {
 				t.Fatal(resolveErr)
@@ -101,17 +73,6 @@ func TestProvisionLeavesTheEnclosingRepositoryUntouched(t *testing.T) {
 	}
 }
 
-// enclosingRepository is the decoy: a colocated jj repository holding a commit of its own and a
-// bookmark on it, somewhere below the test's temporary directory, standing in for a pod's shared
-// clone.
-//
-// Its repository configuration is the legacy `.jj/repo/config.toml`, which jj 0.38 and later
-// migrate into the config home — moving the file away and writing a `config-id` beside where it
-// was — the first time a jj command opens the repository. That migration is this package's own
-// concern elsewhere (guardWorkspace's disarmLegacyConfig), it is the write the pod's read-only
-// `/legion/repos` mount caught, and it is what makes "jj opened this repository" visible in the
-// repository rather than only in jj's output: a jj that merely opens a repository with nothing to
-// migrate leaves no trace in it at all.
 func enclosingRepository(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -129,17 +90,6 @@ func enclosingRepository(t *testing.T) string {
 	return decoy
 }
 
-// enclosingState is what the decoy holds: refs, the colocated repository's bookmarks among them,
-// and a content fingerprint of every file under its `.jj`.
-//
-// Nothing here runs jj in the decoy, because opening the decoy with jj is itself the write under
-// test: `jj op log` would both migrate the repository configuration and, without
-// --ignore-working-copy, snapshot the working copy, so the measurement would destroy what it
-// measures. The operation log's head is read instead as the file name under
-// `.jj/repo/op_heads/heads`, which the fingerprint carries along with the working-copy state, the
-// operation and commit stores, and the repository configuration. Both halves are byte-stable
-// across repeated reads of an untouched decoy, which is what makes a difference between them
-// evidence rather than noise.
 type enclosingState struct {
 	refs  string
 	files map[string]string
@@ -157,8 +107,6 @@ func readEnclosingState(t *testing.T, decoy string) enclosingState {
 		if err != nil {
 			return err
 		}
-		// A `.jj` holds a symlink or a workspace pointer as readily as a regular file, and what
-		// such an entry is counts as much as what a file holds.
 		if !entry.Type().IsRegular() {
 			state.files[relative] = entry.Type().String()
 			return nil
@@ -181,9 +129,6 @@ func readEnclosingState(t *testing.T, decoy string) enclosingState {
 	return state
 }
 
-// assertEnclosingRepositoryUnchanged reads the decoy again and names every difference from
-// before: which file under `.jj` was written, lost or rewritten, so that a failure says what
-// provisioning did to a repository it does not own.
 func assertEnclosingRepositoryUnchanged(t *testing.T, decoy string, before enclosingState) {
 	t.Helper()
 	after := readEnclosingState(t, decoy)
@@ -211,15 +156,10 @@ func assertEnclosingRepositoryUnchanged(t *testing.T, decoy string, before enclo
 	}
 }
 
-// A command of provisioning's names an absolute working directory of its own or does not run at
-// all: an empty Dir has the child inherit the working directory of the process that started it,
-// and a relative Dir resolves against that same directory, so either way the child would run
-// somewhere its caller never chose.
 func TestTheRunnerRefusesACommandWithNoAbsoluteWorkingDirectory(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		dir string
-		// own is a directory of the command's own, the test's temporary one, in place of dir.
 		own bool
 	}{
 		"no directory at all":              {},
@@ -228,8 +168,6 @@ func TestTheRunnerRefusesACommandWithNoAbsoluteWorkingDirectory(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			// The stub records that it ran, so a refusal is one that happened before exec rather
-			// than a child that ran and failed.
 			marker := filepath.Join(dir, "ran")
 			stub := filepath.Join(dir, "git")
 			writeExecutable(t, stub, "#!/bin/sh\n: > "+shellprefix.Literal(marker)+"\n")
@@ -259,9 +197,6 @@ func TestTheRunnerRefusesACommandWithNoAbsoluteWorkingDirectory(t *testing.T) {
 	}
 }
 
-// The workspace a jj command opens is the one its -R names, and nothing else: Command.Dir is
-// purely the working directory, so the two commands that create a repository of their own open no
-// workspace however the caller names their directory.
 func TestJJWorkspaceRootIsTheRepositoryFlagAlone(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -299,17 +234,10 @@ func TestJJWorkspaceRootIsTheRepositoryFlagAlone(t *testing.T) {
 	}
 }
 
-// A jj command that creates a repository of its own is refused below a repository it does not
-// own, however far above it that repository sits, because jj reads that one's configuration as
-// well as creating its own, and writes it when that repository still holds a legacy
-// `.jj/repo/config.toml` to migrate.
 func TestAJJThatCreatesARepositoryIsRefusedInsideOne(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		// plant builds the tree below root and returns the directory the command would run in.
-		plant func(t *testing.T, root string) string
-		// repository is the directory holding the `.jj` the refusal must name, relative to root;
-		// empty when the directory is allowed.
+		plant      func(t *testing.T, root string) string
 		repository string
 	}{
 		"the directory is a repository itself": {
@@ -326,10 +254,6 @@ func TestAJJThatCreatesARepositoryIsRefusedInsideOne(t *testing.T) {
 			},
 			repository: "repository",
 		},
-		// A regular file named `.jj` is not a repository to jj: its workspace pointer is the file
-		// `.jj/repo` inside a `.jj` directory, and jj 0.45.1 below such a file answers `Error:
-		// There is no jj repo in "."`. Allowing it is right because refusing it would refuse a
-		// provisioning run jj itself would carry out with no repository in sight.
 		"a regular file named .jj, which jj does not read as a repository": {
 			plant: func(t *testing.T, root string) string {
 				makeDir(t, filepath.Join(root, "workspace"))
@@ -339,10 +263,6 @@ func TestAJJThatCreatesARepositoryIsRefusedInsideOne(t *testing.T) {
 				return makeDir(t, filepath.Join(root, "workspace", "state"))
 			},
 		},
-		// jj opens the repository the link points at: measured on jj 0.45.1, with `repository/.jj`
-		// a real repository and `workspace/.jj` a symlink to it, `jj log -r @` run in
-		// `workspace/state` printed a commit id rather than an error. os.Stat follows the link for
-		// that same reason, so a change back to os.Lstat fails this row and nothing else.
 		"a .jj that is a symlink to a repository's .jj": {
 			plant: func(t *testing.T, root string) string {
 				makeDir(t, filepath.Join(root, "workspace"))
@@ -368,9 +288,6 @@ func TestAJJThatCreatesARepositoryIsRefusedInsideOne(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// Production names the directory read physically, so the tree is planted below the
-			// resolved temporary root: a TMPDIR that is itself a symlink would otherwise leave
-			// the expectations on a path the refusal never names.
 			root, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
@@ -398,7 +315,6 @@ func TestAJJThatCreatesARepositoryIsRefusedInsideOne(t *testing.T) {
 	}
 }
 
-// makeDir is dir, with every parent of it, created.
 func makeDir(t *testing.T, dir string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {

@@ -12,24 +12,30 @@ import (
 func init() { engineCheckStateHooks = append(engineCheckStateHooks, prepareAcceptanceStanding) }
 
 func prepareAcceptanceStanding(ctx context.Context, c *checkStatesSettler, issue string, computed *checkStatesComputed) (engineCheckStateCommit, error) {
-	if c.standing == nil {
-		return nil, nil
-	}
-	rows, err := readWorkAcceptances(ctx, c.pool, issue)
+	rows, err := readWorkAcceptanceRows(ctx, c.pool, issue, "", 0, workAcceptanceRows)
 	if err != nil {
 		return nil, err
+	}
+	for rest := rows; len(rest) > 0; {
+		first := rest[0]
+		end := 1
+		for end < len(rest) && rest[end].Repo == first.Repo && rest[end].Number == first.Number {
+			end++
+		}
+		c.standing.classifyWorkAcceptances(ctx, issue, first.Repo, first.Head, first.BaseRef, rest[:end])
+		rest = rest[end:]
 	}
 	changed := rows[:0]
 	for _, row := range rows {
 		if row.Standing.EvidenceID == nil {
 			continue
 		}
-		state := c.standing.acceptanceStandingOf(ctx, issue, row.Repo, row.Head, row.BaseRef, row.Standing.AcceptedCommit)
-		if state == "unread" && c.standing.worker != nil {
+		state := row.Standing.Standing
+		if state == "unread" && row.Head != nil && c.standing.worker != nil {
 			computed.retry = true
 		}
-		if state != row.Stored {
-			row.Standing.Standing = state
+		targetChanged := state != "unread" && row.Head != nil && (row.SettledHead == nil || *row.SettledHead != *row.Head)
+		if state != row.Stored || targetChanged {
 			changed = append(changed, row)
 		}
 	}
@@ -40,28 +46,23 @@ func prepareAcceptanceStanding(ctx context.Context, c *checkStatesSettler, issue
 		var result []model.Event
 		for _, r := range changed {
 			item := r.Standing
-			write, err := tx.Exec(ctx, `update work_acceptance_receipts a set standing=$2
+			write, err := tx.Exec(ctx, `update work_acceptance_receipts a
+				set standing=$2,standing_head=case when $2<>'unread' then $6::text end
 				where a.evidence_id=$1 and a.standing=$3 and a.run_epoch=$4 and a.mode_epoch=$5
-				and exists (select 1 from work_pr_bindings b where b.issue_key=a.issue_key and b.task_id=a.task_id and b.repo=a.repo and b.number=a.number)
-				and not exists (select 1 from work_acceptance_receipts newer where newer.issue_key=a.issue_key and newer.task_id=a.task_id
-					and newer.repo=a.repo and newer.number=a.number and newer.run_epoch=a.run_epoch and newer.mode_epoch=a.mode_epoch
-					and newer.receipt_revision>a.receipt_revision)
-				and $6::text is not distinct from (select head_sha from pull_request_heads h where lower(h.repo)=a.repo and h.number=a.number
-					and h.read_via is null and h.state in ('open','merged') order by (h.repo=a.repo) desc,h.repo limit 1)
-				and $7::text is not distinct from (select base_ref from pull_request_heads h where lower(h.repo)=a.repo and h.number=a.number
-					and h.read_via is null and h.state in ('open','merged') order by (h.repo=a.repo) desc,h.repo limit 1)`,
-				*item.EvidenceID, item.Standing, r.Stored, issue.RunEpoch, issue.ModeEpoch, r.Head, r.BaseRef)
+				and a.standing_head is not distinct from $8::text and exists (
+					select 1 from work_pr_bindings b
+					left join lateral (`+workAcceptanceHead+`) h on true
+					where b.issue_key=a.issue_key and b.task_id=a.task_id and b.repo=a.repo and b.number=a.number
+					and h.head_sha is not distinct from $6::text and h.base_ref is not distinct from $7::text)`,
+				*item.EvidenceID, item.Standing, r.Stored, issue.RunEpoch, issue.ModeEpoch, r.Head, r.BaseRef, r.SettledHead)
 			if err != nil {
 				return nil, err
 			}
-			if write.RowsAffected() == 0 {
+			if write.RowsAffected() == 0 || item.Standing == r.Stored {
 				continue
 			}
-			payload := evidenceStandingPayload("acceptance", *item.EvidenceID, item.Standing, item.TaskID, item.WorkRound, r.Repo, *item.AcceptedCommit, *item.ReceiptRevision, nil)
-			row, err := events.EngineWorkEvent(issueOwner(issue.Key).event(engineevent.EngineEventEvidenceStandingChanged, model.CheckStatesActor, payload), issue.RunEpoch, issue.Mode, issue.ModeEpoch)
-			if err != nil {
-				return nil, err
-			}
+			architect, engine := evidenceStandingEnvelopes(issue, "acceptance", *item.EvidenceID, item.Standing, item.TaskID, item.WorkRound, r.Repo, *item.AcceptedCommit, *item.ReceiptRevision, nil)
+			row := events.EngineWorkEvent(issueOwner(issue.Key).event(engineevent.EngineEventEvidenceStandingChanged, model.CheckStatesActor, nil), architect, engine)
 			written, err := c.events.Append(ctx, tx, row)
 			if err != nil {
 				return nil, err

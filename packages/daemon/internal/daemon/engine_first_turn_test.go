@@ -49,7 +49,8 @@ func TestFirstRequestedTurnWaitsForReceiptAndUsesEnvoy(t *testing.T) {
 	}))
 	defer listener.Close()
 	w.outbox.notices = notify.New(listener.URL, "")
-	if _, err := w.engineWaitPass(ctx); err != nil || len(messages) != 0 {
+	retries := make(engineDeliveryRetries)
+	if _, err := w.engineWaitPass(ctx, retries); err != nil || len(messages) != 0 {
 		t.Fatalf("an unreceipted start sent %d messages, error %v", len(messages), err)
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -62,7 +63,7 @@ func TestFirstRequestedTurnWaitsForReceiptAndUsesEnvoy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := w.engineWaitPass(ctx); err != nil {
+		if _, err := w.engineWaitPass(ctx, retries); err != nil {
 			t.Fatal(err)
 		}
 	}

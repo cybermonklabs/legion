@@ -46,7 +46,7 @@ func TestAFreshAttesterRevokesOnlyTheChecksItsReportFails(t *testing.T) {
 		for _, n := range numbers {
 			prs = append(prs, map[string]any{"repo": repo, "number": n, "head": head})
 		}
-		return map[string]any{"pull_requests": prs}
+		return map[string]any{"start_commit": nil, "end_commit": nil, "link": nil, "pull_requests": prs}
 	}
 	prime("tester")
 	duplicate := r.report()
@@ -84,7 +84,7 @@ func TestAFreshAttesterRevokesOnlyTheChecksItsReportFails(t *testing.T) {
 		r.issueKey, own, carried, base); err != nil {
 		t.Fatal(err)
 	}
-	settler := newCheckStatesSettler(Deps{Store: r.database, Events: events.NewBroker(), ConflictWorker: conflicts.NewClient(worker.URL, nil)}, nil, checkStatesSchedule{}, checkStatesHooks{})
+	settler := newCheckStatesSettler(&server{deps: Deps{Store: r.database, Events: events.NewBroker(), ConflictWorker: conflicts.NewClient(worker.URL, nil)}}, nil, checkStatesSchedule{}, checkStatesHooks{})
 	settler.standing.contents = map[string]gateContentsToken{repo: {value: "fixture-only", expires: time.Now().Add(time.Hour)}}
 	var computed checkStatesComputed
 	if err := settler.prepareEngineCheckStateHooks(ctx, r.issueKey, &computed); err != nil {
@@ -97,7 +97,6 @@ func TestAFreshAttesterRevokesOnlyTheChecksItsReportFails(t *testing.T) {
 	if len(moved) != 2 || moved[0].PullRequest == nil || *moved[0].PullRequest != 31 || moved[0].Standing != "stale" || moved[1].Standing != "holds" {
 		t.Fatalf("base-only merge did not differ from own push: %+v", moved)
 	}
-	// Restore the original head so the later failure revokes a still-current report.
 	if _, err := r.database.Pool.Exec(ctx, `update pull_request_heads set head_sha=$2 where issue_key=$1`, r.issueKey, head); err != nil {
 		t.Fatal(err)
 	}
@@ -108,15 +107,41 @@ func TestAFreshAttesterRevokesOnlyTheChecksItsReportFails(t *testing.T) {
 	if _, err := settler.publish(ctx, r.issueKey, nil, 0, computed); err != nil {
 		t.Fatal(err)
 	}
-	r.sessionRequest, r.attempt = uuid.NewString(), uuid.NewString()
-	if _, err := r.database.Pool.Exec(ctx, `insert into work_session_requests
-		(request_id,issue_key,task_id,role,runtime_handle,brief,checkout,inputs)
-		values ($1::text::uuid,$2,'implementation','tester','rh_' || $1::text,'Residual checks','{}','[]')`, r.sessionRequest, r.issueKey); err != nil {
-		t.Fatal(err)
+	start := func(role, task string) {
+		t.Helper()
+		r.sessionRequest, r.attempt = uuid.NewString(), uuid.NewString()
+		if _, err := r.database.Pool.Exec(ctx, `insert into work_session_requests(request_id,issue_key,task_id,role)
+			values ($1,$2,$3,$4)`, r.sessionRequest, r.issueKey, task, role); err != nil {
+			t.Fatal(err)
+		}
+		prime(role)
 	}
-	prime("tester")
+	start("reviewer", "implementation")
+	reviewPass := r.report()
+	reviewPass["attests"], reviewPass["evidence"] = []string{"implementation"}, evidence(31)
+	requireWorkEngineStatus(t, r.postReport(t, r.worker, reviewPass), http.StatusOK)
+	for _, row := range []struct {
+		task    string
+		attests []string
+	}{
+		{"other-step", []string{"implementation"}},
+		{"implementation", []string{}},
+	} {
+		start("tester", row.task)
+		unrelated := r.report()
+		unrelated["attests"], unrelated["failed_tasks"], unrelated["outcome"], unrelated["evidence"] =
+			row.attests, []string{"implementation"}, "fail", evidence()
+		requireWorkEngineStatus(t, r.postReport(t, r.worker, unrelated), http.StatusOK)
+		for _, check := range read().Checks {
+			if check.Standing != "holds" {
+				t.Fatalf("failure from task %q attesting %v revoked a different step: %+v", row.task, row.attests, check)
+			}
+		}
+	}
+	start("tester", "implementation")
 	failure := r.report()
 	failure["attests"], failure["failed_tasks"], failure["outcome"], failure["evidence"] = []string{"implementation"}, []string{"implementation"}, "fail", evidence(31)
+	failure["work_round"] = 2
 	requireWorkEngineStatus(t, r.postReport(t, r.worker, failure), http.StatusOK)
 	record = read()
 	var stale, holds int
@@ -128,15 +153,21 @@ func TestAFreshAttesterRevokesOnlyTheChecksItsReportFails(t *testing.T) {
 			holds++
 		}
 	}
-	if stale != 1 || holds != 1 {
+	if stale != 1 || holds != 2 {
 		t.Fatalf("failure revoked checks outside its pull request or left its old pass standing: %+v", record.Checks)
 	}
-	r.sessionRequest, r.attempt = uuid.NewString(), uuid.NewString()
-	if _, err := r.database.Pool.Exec(ctx, `insert into work_session_requests(request_id,issue_key,task_id,role)
-		values ($1,$2,'implementation','retro')`, r.sessionRequest, r.issueKey); err != nil {
-		t.Fatal(err)
+	start("tester", "implementation")
+	failedWithoutHeads := r.report()
+	failedWithoutHeads["attests"], failedWithoutHeads["failed_tasks"], failedWithoutHeads["outcome"], failedWithoutHeads["evidence"] =
+		[]string{"implementation"}, []string{"implementation"}, "fail", evidence()
+	requireWorkEngineStatus(t, r.postReport(t, r.worker, failedWithoutHeads), http.StatusOK)
+	var holdsFrom []string
+	if err := r.database.Pool.QueryRow(ctx, `select coalesce(array_agg(report_id::text),'{}'::text[])
+		from work_report_evidence where issue_key=$1 and standing='holds'`, r.issueKey).Scan(&holdsFrom); err != nil ||
+		len(holdsFrom) != 1 || holdsFrom[0] != reviewPass["request_id"] {
+		t.Fatalf("a failure without heads must revoke this step, and not the review step: %v (%v)", holdsFrom, err)
 	}
-	prime("retro")
+	start("retro", "implementation")
 	retro := r.report()
 	retro["outcome"], retro["rating"] = "done", engineevent.EngineReportRating{Score: 4, Reason: "Tests named the exact heads"}
 	requireWorkEngineStatus(t, r.postReport(t, r.worker, retro), http.StatusOK)
@@ -146,7 +177,9 @@ func TestAFreshAttesterRevokesOnlyTheChecksItsReportFails(t *testing.T) {
 	finished := dispatchRequest(t, r.handler, http.MethodGet, "/api/v2/projects/"+legionProjectOf(r.issueKey)+"/finished-work", nil, "alice")
 	requireWorkEngineStatus(t, finished, http.StatusOK)
 	history := decodeBody[engineevent.EngineFinishedWork](t, finished)
-	if len(history) != 1 || len(history[0].FailedReports) != 1 || history[0].FailedReports[0].ReportID != failure["request_id"] {
+	if len(history) != 1 || len(history[0].FailedReports) != 4 ||
+		history[0].FailedReports[2].ReportID != failure["request_id"] ||
+		history[0].FailedReports[3].ReportID != failedWithoutHeads["request_id"] {
 		t.Fatalf("finished work lost its failed original report: %s", finished.Body)
 	}
 	if len(history[0].Ratings) != 1 || history[0].Ratings[0].Score != 4 || history[0].Ratings[0].Reason != "Tests named the exact heads" {

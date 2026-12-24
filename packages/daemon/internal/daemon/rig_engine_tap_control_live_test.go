@@ -33,7 +33,6 @@ func testEngineTapControl(t *testing.T) {
 	const engine = "notifications.dispatch.engine.DEMO.DEMO-1.work.report_recorded"
 	const leakedIssue = "notifications.dispatch.engine.X.X-1.work.report_recorded"
 	const issue = "notifications.dispatch.issue.DEMO.DEMO-1.work.report_recorded"
-	// The control's X subject is synthetic; the schema requires a longer project key in the body.
 	body := `{"event_id":"dispatch-1","event_seq":1,"type":"work.report_recorded","issue_key":"DEMO-1","project":"DEMO","revision":7,"run_epoch":2,"mode":"a2","mode_epoch":3,"committed_at":"2026-01-01T00:00:00Z","payload":{"obligation_id":"00000000-0000-4000-8000-000000000001","request_id":"00000000-0000-4000-8000-000000000002","session_attempt":"00000000-0000-4000-8000-000000000003","outcome":"pass","work_round":2,"late":false}}`
 	withEvidence := strings.TrimSuffix(body, "}}") + `,"evidence":{"link":"https://example.test/proof"}}}`
 	publish := func(subject, raw string) {

@@ -27,7 +27,7 @@ func (s *server) allowsEvidenceRead(w http.ResponseWriter, r *http.Request) bool
 		return true
 	}
 	if !actor.Proven || !credentialProvesSession(actor) || actor.Credential == nil || actor.Credential.Delegated || actor.Credential.Holds(model.ScopeLegionStatus) {
-		writeError(w, r, apicode.StatusWriteNotPermitted, "only a person or a session assigned to this issue may read standing")
+		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return false
 	}
 	var allowed bool
@@ -41,7 +41,7 @@ func (s *server) allowsEvidenceRead(w http.ResponseWriter, r *http.Request) bool
 		return false
 	}
 	if !allowed {
-		writeError(w, r, apicode.StatusWriteNotPermitted, "the session does not hold assigned work on this issue")
+		writeError(w, r, apicode.IssueNotFound, "issue not found")
 	}
 	return allowed
 }
@@ -56,10 +56,8 @@ func (s *server) getAcceptanceStanding(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	gate := GateReader{s: s, worker: s.deps.ConflictWorker}
 	standing := make([]engineevent.EngineAcceptanceStanding, 0, len(rows))
 	for _, row := range rows {
-		row.Standing.Standing = gate.acceptanceStandingOf(ctx, key, row.Repo, row.Head, row.BaseRef, row.Standing.AcceptedCommit)
 		standing = append(standing, row.Standing)
 	}
 	w.Header().Set("Cache-Control", "private, no-store")

@@ -46,9 +46,6 @@ type reviewMove struct {
 }
 
 func prepareReviewRounds(ctx context.Context, c *checkStatesSettler, issue string, computed *checkStatesComputed) (engineCheckStateCommit, error) {
-	if c.standing == nil {
-		return nil, nil
-	}
 	rounds, err := readReviewRounds(ctx, c.pool, issue)
 	if err != nil || len(rounds) == 0 {
 		return nil, err
@@ -59,7 +56,9 @@ func prepareReviewRounds(ctx context.Context, c *checkStatesSettler, issue strin
 	}
 	byTask := make(map[string][]workAcceptance)
 	for _, pr := range current {
-		byTask[pr.Standing.TaskID] = append(byTask[pr.Standing.TaskID], pr)
+		if pr.Head != nil && commitid.Valid(*pr.Head) {
+			byTask[pr.Standing.TaskID] = append(byTask[pr.Standing.TaskID], pr)
+		}
 	}
 	var changes []reviewMove
 	for _, row := range rounds {
@@ -117,11 +116,8 @@ func prepareReviewRounds(ctx context.Context, c *checkStatesSettler, issue strin
 	}
 	return func(ctx context.Context, tx pgx.Tx, current engineIssue) ([]model.Event, error) {
 		var published []model.Event
-		appendEvent := func(kind string, payload any) error {
-			row, err := events.EngineWorkEvent(issueOwner(current.Key).event(kind, model.CheckStatesActor, payload), current.RunEpoch, current.Mode, current.ModeEpoch)
-			if err != nil {
-				return err
-			}
+		appendEvent := func(kind string, architect, engine any) error {
+			row := events.EngineWorkEvent(issueOwner(current.Key).event(kind, model.CheckStatesActor, nil), architect, engine)
 			stored, err := c.events.Append(ctx, tx, row)
 			if err == nil {
 				published = append(published, stored)
@@ -148,13 +144,15 @@ func prepareReviewRounds(ctx context.Context, c *checkStatesSettler, issue strin
 			}
 			for _, pr := range v.Reviewed {
 				if move.state != v.RoundState {
-					if err := appendEvent(engineevent.EngineEventReviewReadyChanged, reviewRoundPayload(v.RoundID, move.state, move.row.Task, pr)); err != nil {
+					architect, engine := reviewRoundEnvelopes(current, v.RoundID, move.state, move.row.Task, pr)
+					if err := appendEvent(engineevent.EngineEventReviewReadyChanged, architect, engine); err != nil {
 						return nil, err
 					}
 				}
 				if v.EvidenceID != nil && v.ReceiptRevision != nil && v.Standing != move.standing {
-					if err := appendEvent(engineevent.EngineEventEvidenceStandingChanged, evidenceStandingPayload("review_verdict", *v.EvidenceID, move.standing, move.row.Task,
-						move.row.WorkRound, pr.Repo, pr.Head, *v.ReceiptRevision, v.Independent)); err != nil {
+					architect, engine := evidenceStandingEnvelopes(current, "review_verdict", *v.EvidenceID, move.standing, move.row.Task,
+						move.row.WorkRound, pr.Repo, pr.Head, *v.ReceiptRevision, v.Independent)
+					if err := appendEvent(engineevent.EngineEventEvidenceStandingChanged, architect, engine); err != nil {
 						return nil, err
 					}
 				}
@@ -172,7 +170,8 @@ func prepareReviewRounds(ctx context.Context, c *checkStatesSettler, issue strin
 			}
 			if ins.RowsAffected() != 0 {
 				for _, pr := range got {
-					if err := appendEvent(engineevent.EngineEventReviewReadyChanged, reviewRoundPayload(pending, "pending", move.row.Task, pr)); err != nil {
+					architect, engine := reviewRoundEnvelopes(current, pending, "pending", move.row.Task, pr)
+					if err := appendEvent(engineevent.EngineEventReviewReadyChanged, architect, engine); err != nil {
 						return nil, err
 					}
 				}

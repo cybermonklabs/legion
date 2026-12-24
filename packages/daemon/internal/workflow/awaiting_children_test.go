@@ -23,28 +23,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The parent and the open child most of these tests stand up (dispatch://INFRA-3320 R9 to R12):
-// LEGION-208, a root of its own at work on its open pull request #42, and LEGION-209, a Dispatch
-// child of it that its architect filed and has not released, which is open (record.ChildOpen).
 const (
 	cwParent = "LEGION-208"
 	cwChild  = "LEGION-209"
 )
 
-// cwAt is the test engine's clock (testEngine), which stamps every move these tests make.
 var cwAt = time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 
-// cwSeedParent records key as a root of its own standing in at, at generation 1 (seedAt), on its
-// open pull request number at head, and answers the record. A parent held from a phase shows the
-// status of the phase it was held from, as a hold leaves it.
 func cwSeedParent(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, number int, change ...func(*record.Issue)) record.Issue {
 	t.Helper()
 	return cwSeedParentOn(t, pool, key, at, number, nil, change...)
 }
 
-// cwSeedParentOn is cwSeedParent on the plan rows ownPlan writes once the issue is recorded, which
-// a test of a line of other steps seeds as its own. seedAt then places that plan's task and runs
-// and writes the issue's standing copy. Where ownPlan is nil it uses today's plan.
 func cwSeedParentOn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, number int, ownPlan func(), change ...func(*record.Issue)) record.Issue {
 	t.Helper()
 	status := PhaseStatus(at)
@@ -68,15 +58,11 @@ func cwSeedParentOn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase
 	return issue
 }
 
-// cwSeedWaiting records key already in awaiting_children, holding the start of start, and the
-// moment of the wait, as the move leaves a parent.
 func cwSeedWaiting(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase) record.Issue {
 	t.Helper()
 	return cwSeedWaitingOn(t, pool, key, start, nil)
 }
 
-// cwSeedWaitingOn is cwSeedWaiting on the plan rows ownPlan writes (cwSeedParentOn), whose task
-// runs at the place of start.
 func cwSeedWaitingOn(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, ownPlan func()) record.Issue {
 	t.Helper()
 	waited := cwAt.Add(-time.Hour)
@@ -88,10 +74,6 @@ func cwSeedWaitingOn(t *testing.T, pool *pgxpool.Pool, key string, start phase.P
 	})
 }
 
-// cwTransition applies one transition of key on trigger toward target, with handoff the row the
-// move carries and reason its words, as the handler that raises it would, inside a fact's own
-// commit scope. The move names target by its first place on the issue's walk (Walk.PlaceOf), and
-// names no place where target is "".
 func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger TriggerKind, target phase.Phase, handoff record.PhaseRow, reason string) {
 	t.Helper()
 	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -123,7 +105,6 @@ func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 	}
 }
 
-// cwPhaseEnded is every phase-ended message queued for key, oldest first.
 func cwPhaseEnded(t *testing.T, pool *pgxpool.Pool, key string) []record.PhaseEnded {
 	t.Helper()
 	var ended []record.PhaseEnded
@@ -137,7 +118,6 @@ func cwPhaseEnded(t *testing.T, pool *pgxpool.Pool, key string) []record.PhaseEn
 	return ended
 }
 
-// cwVerdict is the verdict a tester's completion carries for trigger, and "" for every other.
 func cwVerdict(trigger TriggerKind) string {
 	switch trigger {
 	case TriggerTesterPassed:
@@ -148,14 +128,6 @@ func cwVerdict(trigger TriggerKind) string {
 	return ""
 }
 
-// Every start of planning, implementing, testing, reviewing or accepting of a parent standing in
-// one of those phases is held while a Dispatch child of it is open, whatever the move is — a
-// completion, a review, or a worker's or the architect's move back — and the parent waits in
-// awaiting_children holding that start, with no worker started and the one awaiting-children
-// notice in place of the phase-finished the start would have sent. The rule holds step too, the
-// phase of a role the deployment defines. Today's line has no step, so the table this test walks
-// holds no row of it: TestAnOpenChildHoldsTheStartOfADeploymentStep and
-// TestAParentAtADeploymentStepWaitsForAnOpenChild hold step on a plan that names such a role.
 func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -198,10 +170,6 @@ func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.
 	}
 }
 
-// The rule reaches no start outside it, open child or not: the issue's first phase, which the
-// admission line holds instead; a role's move back from retro or merging, past the daemon's
-// acceptance; the architect's sign-off into retro; and any start of an issue whose pull request
-// has merged.
 func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -222,9 +190,6 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 	} {
 		key, child, number := fmt.Sprintf("LEGION-%d", 500+i), fmt.Sprintf("LEGION-%d", 800+i), 500+i
 		t.Run(tc.name, func(t *testing.T) {
-			// The gate's opening settles the run's plan before its move (gateOpened's
-			// planFirstStep): a run whose owner gave none holds the default plan, its task waiting
-			// at no act, which the move out of admitted starts.
 			var ownPlan func()
 			if tc.from == phase.Admitted {
 				ownPlan = func() { seedDefaultPlan(t, pool, key, 1) }
@@ -248,10 +213,6 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 	}
 }
 
-// The notice that replaces the start's own names the parent, the start it holds, each open child
-// with its Dispatch status, a child whose own blocked_by link names the parent above it, and what
-// ends the wait, and carries what the notice it replaces carried: the worker's summary and the
-// tester's verdict, or the words of a move back.
 func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -307,9 +268,6 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 	}
 }
 
-// Each child whose own blocked_by link names an issue above it is named in a sentence of its own,
-// ended by a full stop, in the children-first notice and in the awaiting_children notice alike:
-// two such children are two sentences, never one run together.
 func TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop(t *testing.T) {
 	t.Parallel()
 	open := []record.OpenChild{{Key: cwChild, Status: "todo", Cycle: cwParent}, {Key: "LEGION-210", Status: "backlog"},
@@ -326,11 +284,6 @@ func TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop(t *testing.T) {
 	}
 }
 
-// The children-first notice suggests no move of a child under another issue of the parent's tree,
-// since an open child holds every phase start of the issue it stands under, so that issue would
-// wait too (dispatch://INFRA-3320 R11, "so the texts stop suggesting it"): the one move it names
-// takes a child out from under the parent to an issue outside its tree or to no parent, and it
-// says the child goes never under another issue of this tree, with the reason.
 func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.T) {
 	t.Parallel()
 	reason := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}}).Reason
@@ -344,12 +297,6 @@ func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.
 	}
 }
 
-// A child of another project counts as an open child of its parent, but the parent's architect
-// neither releases nor ends it: it runs as the top of a tree of its own, in its own project, once
-// it has the legion label. Each text that tells that architect to release and run each open child
-// says so once: the children-first notice, the awaiting_children notice, the sign-off's and the
-// close's refusals over an open Dispatch child, the retro-held notice of such a child, and the
-// WAITING_ON_CHILDREN refusal an architect receives.
 func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T) {
 	t.Parallel()
 	const sentence = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
@@ -402,9 +349,6 @@ func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T
 	})
 }
 
-// The move writes what the return reads: the held start with the task the start would have given
-// its worker, its reason and the moment the wait began; the moment of the move, which outlives the
-// phase; and the status in_progress, written to Dispatch from the status the record held.
 func TestTheMoveKeepsTheHeldStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -428,13 +372,11 @@ func TestTheMoveKeepsTheHeldStart(t *testing.T) {
 	if got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(cwAt) || got.Status != "in_progress" {
 		t.Fatalf("the parent = waited at %v, status %s; want %s and in_progress", got.ChildrenWaitedAt, got.Status, cwAt)
 	}
-	// Implementing already shows in_progress, which the record holds, so no status is written.
 	if writes := statusWrites(t, pool, cwParent); len(writes) != 0 {
 		t.Fatalf("status writes = %+v, want none: the record already shows in_progress", writes)
 	}
 }
 
-// A parent that leaves a phase showing another status is written in_progress (R11).
 func TestTheMoveWritesInProgressOverAnotherStatus(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -449,13 +391,10 @@ func TestTheMoveWritesInProgressOverAnotherStatus(t *testing.T) {
 	}
 }
 
-// sameChildrenWait says whether a and b are one held start, its moment compared as an instant.
 func sameChildrenWait(a, b *record.ChildrenWait) bool {
 	return a != nil && b != nil && a.Start == b.Start && a.Task == b.Task && a.Reason == b.Reason && a.Since.Equal(b.Since)
 }
 
-// A second move of a parent already waiting writes nothing and sends nothing again: the admission
-// pass reads every parent on every pass, and the architect was told once.
 func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -488,10 +427,6 @@ func TestASecondMoveOfAWaitingParentSendsNothingAgain(t *testing.T) {
 	}
 }
 
-// The counts of a held move run as they run today (R10): a move back counts the implementer's pass
-// and its pair, while no hook of the deployment fires, since no role of the parent has a phase to
-// hear it; the same move with no child open fires the hook. A request for changes counts its
-// pass.
 func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	hooked := New(record.NewStore(), Config{
@@ -547,9 +482,6 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	})
 }
 
-// The move cancels every open backstop of the parent's pod in its own transaction, through the
-// engine's pod tables; an engine built without them moves the parent all the same and cancels
-// nothing.
 func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
 	t.Parallel()
 	openBackstops := func(t *testing.T, pool *pgxpool.Pool) int {
@@ -595,9 +527,6 @@ func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
 	})
 }
 
-// Facts that would move a phase start nothing while the parent waits (no row of the table leaves
-// awaiting_children): a conflicting head moves nothing, and a merge is recorded on the pull
-// request and leaves the held start for the return.
 func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -635,12 +564,6 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	}
 }
 
-// Releasing a hold is a phase start. An architect's retry or a todo on a held root moves a
-// parent with an open child to awaiting_children. The retried phase is held with the retry's
-// reason, and no worker starts. A todo release writes in_progress over the todo in Dispatch.
-// An escalation does not release the hold. Retrying a worker in a phase that is not held
-// resends the worker's entry without releasing a hold. The workflow core decides whether a
-// parent should wait for its children when it moves between phases.
 func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
 	heldFrom := func(from phase.Phase) func(*record.Issue) {
@@ -713,21 +636,8 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 	})
 }
 
-// cwBackAsTesting is what waitingRefusal says of where a parent holding the start of testing,
-// reviewing or accepting (%[1]s, the start it holds) comes back once no child under it is open: as
-// testing, and to the start it holds only where its pull request merged during the wait
-// (ReturnFromChildren; dispatch://INFRA-3320 R12).
 const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)"
 
-// request_backward_move — the architect's and a worker's — and sign_off on a parent in
-// awaiting_children are refused WAITING_ON_CHILDREN, naming the open children and the start the
-// parent holds, and change nothing. A parent whose last open child has gone since the last pass is
-// told that the next pass brings it back. The parent holds a start of reviewing, which comes back as
-// testing, and both refusals say so. The architect's refusals end with its levers, the children:
-// how to act on them, the sentence on a status not taken yet and the rules for ending a child
-// (record.StatusNotTakenYet, record.EndChildRule), as every refusal over children still in the
-// workflow does. A worker acts on no child, so its refusal ends by naming the architect that does
-// and gives none of the architect's rules.
 func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -769,10 +679,6 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 		"no Dispatch child of it is open now: at the next admission pass it "+back)
 }
 
-// A completion of a phase the wait stopped is refused while the parent waits and after it comes
-// back: a role whose phase entry was raised before the parent's last move into awaiting_children
-// reports work the wait ended, which the return starts again on an entry of its own; a completion
-// of an entry raised after that move is recorded as a left phase's always is.
 func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 	t.Parallel()
 	waited := cwAt.Add(-time.Hour)
@@ -798,7 +704,6 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 				}
 			})
 			seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Claim: tester})
-			// Its ended stored run keeps the entry and task that this late completion reports.
 			seedRunAt(t, pool, cwParent, 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 3}, tester,
 				record.RunEntry{Entry: 1, Task: "test it"}, tc.raised, false)
 			if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
@@ -820,27 +725,10 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 	}
 }
 
-// A retried start of a task's step is held by an open Dispatch child unless the entry of that
-// step's own role is one a move out of retro or merging raised (samePhaseExempt, R9's exemption),
-// whatever entry the role of an earlier step at the same phase stands on. The issue's one task
-// runs `checker linter`, two steps of roles the deployment defines (deploymentEngine's checker and
-// linter) at the one phase step, and is held at the linter's step 2 for a failed claim under an
-// open child. The architect's retry starts the linter's step again. Where the checker's ended run
-// stands on an entry a move out of retro raised and the linter's on none, the child holds the
-// start: the issue waits in awaiting_children holding step, and no linter is started. Where the
-// linter's run stands on such an entry and the checker's on none, R9 leaves the start alone, and
-// the linter is started again while the child is open. An unbound child holds no start of a plan
-// of several tasks (unboundChildrenHold), so the two steps are one task's.
-//
-// The fault it catches is the exemption read for the role the phase alone names, the first step at
-// step on the task's line, not the role of the step at the task's place (its control:
-// samePhaseExempt reading record.PlaceRoleAt of Walk.PlaceOf(step), the checker, which decides
-// each row the other way).
 func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// accepted is the role whose run stands on an entry a move out of retro raised.
+		name     string
 		accepted claim.Role
 		held     bool
 	}{
@@ -850,7 +738,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Step)
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"checker", "linter"}, agents: []claim.Agent{"checker", "linter"}, state: record.TaskHeld, place: stepPlace(2)})
@@ -886,10 +774,6 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 	}
 }
 
-// A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the
-// parent, so R9's guard holds its start for its open child as it holds an unmerged parent's
-// (childrenHoldingStart): the tester's pass of a parent whose pull request merged into another
-// issue's branch moves it into awaiting_children, holding the start of reviewing.
 func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChildren(t *testing.T) {
 	t.Parallel()
 	t.Run("merged into another issue's branch", func(t *testing.T) {
@@ -916,20 +800,12 @@ func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChil
 	})
 }
 
-// The children a return names as merged during the wait are those whose own merge the record holds
-// (mergedChildren). A child whose pull request merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) has no merge of its own, so the held implementing of a
-// parent whose two children merged, one into main and one into another issue's branch, comes back
-// on a task that names the first and its pull request alone. The control is the same two children
-// both merged into main, whose return names both, each with its pull request, in the order the
-// wait recorded them.
 func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesBranch(t *testing.T) {
 	t.Parallel()
 	const sibling = "LEGION-210"
 	for _, tc := range []struct {
-		name    string
-		stacked bool
-		// named is each name the task holds, in that order, and unnamed each name it holds none of.
+		name           string
+		stacked        bool
 		named, unnamed []string
 	}{
 		{name: "one merged into main and one into another issue's branch", stacked: true,
@@ -967,20 +843,6 @@ func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesB
 	}
 }
 
-// A move of one task writes the one Dispatch status of where its tasks put the issue, by the rule
-// the issue's write keeps (tasksStanding, derivedStanding), so Dispatch is shown no status the
-// issue never stood in. The root runs task a, `implementer tester`, at its implementer's step,
-// and task b, `implementer reviewer`, each step its own agent's, b with its own pull request and a
-// with stepRoot's #42 on the issue's branch, and c, which needs both, waits. With a Dispatch child
-// of the root open, b is the owner of the wait a released parent of one task held, holding its
-// start of implementing at its step 1, which a later version gave its other tasks (cwOwnedWait):
-// the root stands in implementing, where a's work puts it. a's implementation moves a on to its
-// tester's step, and the root then stands in testing, where a's work puts it beside b's wait,
-// with the one status of testing. The twin, with no child: b runs at its step 1, and a's move puts
-// the root in implementing, b's phase, coming first in today's order, with no status written.
-//
-// The fault it catches is a move that writes the status of a phase its tasks do not put the issue
-// in.
 func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -116,7 +116,6 @@ function goType(node: Node, path: string, resolveRef: ResolveRef): string {
       const field = goName(key);
       let type = goType(value, `${path}.${key}`, resolveRef);
       if (optional) {
-        // An optional nullable field must distinguish explicit null from omission.
         type = nullableMember(value) || value.type === "null" ? "json.RawMessage" : `*${type}`;
       }
       return `\t${field} ${type} \`json:"${key}${optional ? ",omitempty" : ""}"\``;
@@ -156,7 +155,6 @@ function goType(node: Node, path: string, resolveRef: ResolveRef): string {
   }
 }
 
-// The TypeScript projection owns field presence, literal values and discriminated object shapes.
 const renderedPayloadKeywords = [
   "$ref",
   "type",
@@ -173,8 +171,6 @@ const renderedPayloadKeywords = [
   "then",
 ] as const;
 
-// The validator owns UUID patterns, lengths and numeric bounds. TypeScript marks all projected
-// fields readonly, regardless of the schema's readOnly annotation.
 const validatorPayloadKeywords = [
   "format",
   "readOnly",
@@ -191,8 +187,6 @@ const architectDefinitionKeywords = [
   "properties",
   "required",
   "additionalProperties",
-  // These rules can correlate payload fields with envelope fields like mode. The validator
-  // enforces them; ArchitectEngineEvent projects only the type and payload.
   "allOf",
   "if",
   "then",
@@ -313,22 +307,25 @@ export function renderArchitectEvents(defs: Definitions): string {
 }
 export async function engineGoOutputs() {
   const files = [...new Bun.Glob("engine-*.schema.json").scanSync(schemaDir)].sort();
-  const schemas = new Map(
-    await Promise.all(
-      files.map(async (file) => {
-        const { $defs } = (await Bun.file(resolve(schemaDir, file)).json()) as {
-          $defs: Definitions;
-        };
-        return [file, $defs] as const;
-      })
+  const documents = await Promise.all(
+    files.map(
+      async (file) =>
+        [file, (await Bun.file(resolve(schemaDir, file)).json()) as { $defs: Definitions }] as const
     )
   );
-  const outputs = [...schemas].map(([file, defs]) => ({
+  const schemas = new Map(documents.map(([file, body]) => [file, body.$defs]));
+  const outputs = documents.map(([file, body]) => ({
     path: resolve(
       outputDir,
       `${file.replace(/\.schema\.json$/, "").replaceAll("-", "_")}_generated.go`
     ),
-    rendered: render(file, defs, schemaRefResolver(file, schemas)),
+    rendered:
+      render(file, body.$defs, schemaRefResolver(file, schemas)) +
+      (file === "engine-requests.schema.json"
+        ? `\nconst RequestJSONSchema = ${JSON.stringify(JSON.stringify(body))}\n`
+        : file === "engine-events.schema.json"
+          ? `\nconst EventJSONSchema = ${JSON.stringify(JSON.stringify(body))}\n`
+          : ""),
     language: "go" as const,
   }));
   const file = "engine-events.schema.json";

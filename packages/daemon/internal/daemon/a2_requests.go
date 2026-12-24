@@ -3,6 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/base32"
+	"errors"
+	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -35,7 +38,7 @@ func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engin
 	var attempt record.SessionAttempt
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, found, err := record.ReadEngineIssue(ctx, tx, fact.IssueKey)
-		if err != nil || !found || issue.Mode != "a2" || issue.Status != "in_progress" ||
+		if err != nil || !found || issue.Mode != "a2" || issue.Status == "" || record.OutOfWorkflow(issue.Status) ||
 			issue.RunEpoch != fact.RunEpoch || issue.ModeEpoch != fact.ModeEpoch {
 			return err
 		}
@@ -50,9 +53,59 @@ func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engin
 	}); err != nil {
 		return err
 	}
-	if attempt.State != record.SessionWanted || attempt.RequestID != fact.Payload.RequestID {
-		return nil
+	if attempt.State == record.SessionWanted && attempt.ReceiptAt == nil {
+		select {
+		case w.engineStartChanged <- struct{}{}:
+		default:
+		}
 	}
+	return nil
+}
+
+func (w *workflowRuntime) runEngineRequestedStarts(ctx context.Context) {
+	for ctx.Err() == nil {
+		var timer *time.Timer
+		var retry <-chan time.Time
+		if err := w.startEngineRequests(ctx); err != nil {
+			w.log.Error("could not start a requested engine session", "error", err)
+			timer = time.NewTimer(time.Second)
+			retry = timer.C
+		}
+		select {
+		case <-ctx.Done():
+		case <-w.engineStartChanged:
+		case <-retry:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+	}
+}
+
+func (w *workflowRuntime) startEngineRequests(ctx context.Context) error {
+	var attempts []record.EngineRequestedStart
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		attempts, err = record.PendingEngineRequestedStarts(ctx, tx, w.dispatchProject)
+		return err
+	}); err != nil {
+		return err
+	}
+	project, err := claim.ProjectToken(w.dispatchProject)
+	if err != nil {
+		return err
+	}
+	var failed error
+	for _, attempt := range attempts {
+		if err := w.startEngineRequest(ctx, project, attempt); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("start engine attempt %s: %w", attempt.ID, err))
+		}
+	}
+	return failed
+}
+
+func (w *workflowRuntime) startEngineRequest(ctx context.Context, project string, attempt record.EngineRequestedStart) error {
+	token := claim.Token(attempt.Claim)
 	machine, release, _, err := w.outbox.supervisor.Create(ctx, supervise.Claim{Token: token, Project: project,
 		Tree: attempt.Issue, Issue: attempt.Issue, Role: claim.Role(attempt.Role), State: supervise.StateQueued}, "")
 	if err != nil {

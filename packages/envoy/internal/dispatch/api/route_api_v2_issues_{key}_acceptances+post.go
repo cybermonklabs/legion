@@ -52,15 +52,6 @@ func (s *server) postWorkAcceptance(w http.ResponseWriter, r *http.Request) {
 		}
 		return "", err
 	}, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (engineevent.EngineHTTPAnswer, error) {
-		if in.SessionAttempt == nil {
-			var authority *int64
-			if err := tx.QueryRow(ctx, `select (to_jsonb(i)->>'architect_authority_epoch')::bigint from issues i where key=$1`, issue.Key).Scan(&authority); err != nil {
-				return engineevent.EngineHTTPAnswer{}, err
-			}
-			if authority != nil && (in.AuthorityEpoch == nil || *in.AuthorityEpoch != *authority) {
-				return engineAnswerRefused("authority_stale"), nil
-			}
-		}
 		return s.recordWorkAcceptance(ctx, tx, issue, actor, in)
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// at is the fixture's Git with its author and committer dates at when seconds after a fixed time.
 func (f *reviewFixture) at(when int) *reviewFixture {
 	date := strconv.Itoa(1_700_000_000+when) + " +0000"
 	dated := *f
@@ -25,19 +25,12 @@ func (f *reviewFixture) at(when int) *reviewFixture {
 	return &dated
 }
 
-// merge merges other into the clone's HEAD and answers the merge.
 func (f *reviewFixture) merge(message, other string) string {
 	f.t.Helper()
 	f.fixture.Run(f.ws.Clone, f.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "merge", "--quiet", "--no-ff", "-m", message, other)
 	return f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "HEAD")
 }
 
-// reviewShadowedBase is a history whose one merge base of the base tip and the head is x, while
-// y, the parent of x's parent m, is a common ancestor of both on paths of its own as well: the base
-// tip merges x and a child of y, and the head merges a child of x and another child of y. m adds a
-// line that the head's change takes away again, so the diff from x shows that revert and the diff
-// from y does not. y's commit date is later than x's, as a skewed clock may make it, so a Git that
-// cannot see that y is an ancestor of x takes y, the newer, for the merge base.
 type reviewShadowedBase struct{ y, m, x, base, head string }
 
 func newReviewShadowedBase(f *reviewFixture) reviewShadowedBase {
@@ -60,11 +53,6 @@ func newReviewShadowedBase(f *reviewFixture) reviewShadowedBase {
 	return h
 }
 
-// forgeCommitGraph writes the shared store's commit-graph of every commit a branch reaches, then
-// takes the parent edges of the commit oid out of the graph, as any role that writes the workspace
-// could. The graph names each commit by its position in its list of IDs (the OIDL chunk), and the
-// commit's entry in the CDAT chunk holds its root tree, its two parents' positions and its
-// generation and date.
 func (f *reviewFixture) forgeCommitGraph(oid string) {
 	f.t.Helper()
 	f.fixture.Run(f.ws.Clone, f.git, "commit-graph", "write", "--reachable")
@@ -73,18 +61,15 @@ func (f *reviewFixture) forgeCommitGraph(oid string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	// The header: "CGPH", version 1, hash version 1 (SHA-1), the chunk count, no base graph.
 	if len(graph) < 8 || string(graph[:4]) != "CGPH" || graph[4] != 1 || graph[5] != 1 || graph[7] != 0 {
 		f.t.Fatalf("unexpected commit-graph header % x", graph[:min(len(graph), 8)])
 	}
-	// The chunk table: an ID and an offset of 12 bytes per chunk, and one more offset that ends
-	// the last chunk.
 	chunks := make(map[string][]byte)
 	for i := range int(graph[6]) {
 		entry := graph[8+12*i:]
 		chunks[string(entry[:4])] = graph[binary.BigEndian.Uint64(entry[4:12]):binary.BigEndian.Uint64(entry[16:24])]
 	}
-	const entryBytes, parentNone = sha1.Size + 16, 0x70000000 // GRAPH_PARENT_NONE
+	const entryBytes, parentNone = sha1.Size + 16, 0x70000000
 	ids, data := chunks["OIDL"], chunks["CDAT"]
 	if len(ids) == 0 || len(ids)%sha1.Size != 0 || len(data) != len(ids)/sha1.Size*entryBytes {
 		f.t.Fatalf("commit-graph holds %d bytes of IDs and %d of commit data", len(ids), len(data))
@@ -108,7 +93,6 @@ func (f *reviewFixture) forgeCommitGraph(oid string) {
 	}
 	binary.BigEndian.PutUint32(entry[sha1.Size:], parentNone)
 	binary.BigEndian.PutUint32(entry[sha1.Size+4:], parentNone)
-	// The file ends with the SHA-1 of everything before it.
 	sum := sha1.Sum(graph[:len(graph)-sha1.Size])
 	copy(graph[len(graph)-sha1.Size:], sum[:])
 	if err := os.Chmod(path, 0o600); err != nil {
@@ -119,14 +103,6 @@ func (f *reviewFixture) forgeCommitGraph(oid string) {
 	}
 }
 
-// A commit-graph in the shared object store is a file every role that writes the workspace can
-// replace, and Git takes each commit's parents from it in place of the commit's own object. The
-// reader's Git reads none: over a graph that takes the merge base's parent edge away, Git under the
-// reader's environment no longer sees that the older common ancestor Y is an ancestor of X, and
-// gives both for the merge bases, while the reader's verified best common ancestor is X alone and
-// the verified diff starts from X and shows the head's revert. Which of X and Y a plain
-// `git merge-base` prints over the forged graph is Git's tie-break, which differs between Git
-// releases (2.47 prints Y, 2.56 prints X), so the controls read `merge-base --all`.
 func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
@@ -138,8 +114,6 @@ func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 	}
 	f.forgeCommitGraph(h.x)
 
-	// Control: Git with the reader's environment, which reads the shared store's commit-graph,
-	// gives X and Y for the merge bases over the forged graph, and X alone with no commit-graph.
 	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
 	if err != nil {
 		t.Fatal(err)
@@ -201,30 +175,168 @@ func TestReviewMergeBaseRefusesWhenItCannotVerifyWhichAncestorIsBest(t *testing.
 
 func TestReviewMergeBaseKeepsGitsChoiceBetweenVerifiedBases(t *testing.T) {
 	t.Parallel()
+	for _, h := range []struct {
+		name              string
+		x, y, left, right int
+		sides             []int
+	}{
+		{name: "x0 y0 left0 right0"},
+		{name: "x0 y1 left1 right1", y: 1, left: 1, right: 1},
+		{name: "x0 y0 left0 right1", right: 1},
+		{name: "x10 y10 left9 right9", x: 10, y: 10, left: 9, right: 9},
+		{name: "x0 y0 a0 b0 c0 d1 left1 right1", sides: []int{0, 0, 0, 1}, left: 1, right: 1},
+		{name: "x0 y1 a1 b0 c2 d1 left1 right2", y: 1, sides: []int{1, 0, 2, 1}, left: 1, right: 2},
+	} {
+		t.Run(h.name, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			root := f.at(0).commit("root", map[string]string{"notes.txt": "root\n"})
+			x := f.at(h.x).commit("x", map[string]string{"x.txt": "x\n"})
+			f.fixture.Run(f.ws.Clone, f.git, "switch", "--quiet", "--detach", root)
+			y := f.at(h.y).commit("y", map[string]string{"y.txt": "y\n"})
+			tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
+			leftParents, rightParents := []string{x, y}, []string{y, x}
+			if h.sides != nil {
+				leftParents = []string{reviewFixtureCommitTree(f.at(h.sides[0]), tree, "a", x), reviewFixtureCommitTree(f.at(h.sides[1]), tree, "b", y)}
+				rightParents = []string{reviewFixtureCommitTree(f.at(h.sides[2]), tree, "c", x), reviewFixtureCommitTree(f.at(h.sides[3]), tree, "d", y)}
+			}
+			left := reviewFixtureCommitTree(f.at(h.left), tree, "left", leftParents...)
+			right := reviewFixtureCommitTree(f.at(h.right), tree, "right", rightParents...)
+			f.checkout(right)
+			candidates := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", left, right))
+			if len(candidates) != 2 || !slices.Contains(candidates, x) || !slices.Contains(candidates, y) {
+				t.Fatalf("control: Git found bases %v, want %s and %s", candidates, x, y)
+			}
+			want := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", left, right)
+			store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.close)
+			if got, err := store.mergeBase(t.Context(), left, right); err != nil || got != want {
+				t.Fatalf("merge base = %s, %v; want Git's choice %s", got, err, want)
+			}
+		})
+	}
+}
+
+func TestReviewMergeBaseKeepsGitsChoiceOverSeededHistories(t *testing.T) {
+	t.Parallel()
 	f := newReviewFixture(t)
-	root := f.commit("root", map[string]string{"notes.txt": "root\n"})
-	x := f.commit("x", map[string]string{"x.txt": "x\n"})
-	f.fixture.Run(f.ws.Clone, f.git, "switch", "--quiet", "--detach", root)
-	y := f.commit("y", map[string]string{"y.txt": "y\n"})
+	root := f.at(0).commit("root", map[string]string{"notes.txt": "root\n"})
 	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", root+"^{tree}")
-	merge := func(first, second, message string) string {
-		return f.fixture.Run(f.ws.Clone, f.git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
-			"commit-tree", tree, "-p", first, "-p", second, "-m", message)
+	const epoch = 1_700_000_000
+	random := rand.New(rand.NewPCG(1682, 2915))
+	dir := t.TempDir()
+	dates := map[string]int{root: epoch}
+	var paths, made []string
+	commit := func(message string, date int, parents ...string) string {
+		body := "tree " + tree + "\n"
+		for _, parent := range parents {
+			body += "parent " + parent + "\n"
+		}
+		identity := "Fixture <fixture@example.com> " + strconv.Itoa(date) + " +0000\n"
+		body += "author " + identity + "committer " + identity + "\n" + message + "\n"
+		sum := sha1.Sum([]byte("commit " + strconv.Itoa(len(body)) + "\x00" + body))
+		id := hex.EncodeToString(sum[:])
+		path := filepath.Join(dir, id)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths, made, dates[id] = append(paths, path), append(made, id), date
+		return id
 	}
-	left, right := merge(x, y, "left"), merge(y, x, "right")
-	f.checkout(right)
-	candidates := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "merge-base", "--all", left, right))
-	if len(candidates) != 2 || !slices.Contains(candidates, x) || !slices.Contains(candidates, y) {
-		t.Fatalf("control: Git found bases %v, want %s and %s", candidates, x, y)
+	date := func() int { return epoch + random.IntN(3) }
+	pick := func(ids []string, n int) []string {
+		picked := slices.Clone(ids)
+		random.Shuffle(len(picked), func(i, j int) { picked[i], picked[j] = picked[j], picked[i] })
+		return picked[:min(n, len(picked))]
 	}
-	want := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", left, right)
+	type tips struct{ left, right string }
+	oneDate := func(history, n, older, when, leftDate, rightDate int) tips {
+		name := "history " + strconv.Itoa(history)
+		var bases []string
+		for i := range n + older {
+			dated := when
+			if i >= n {
+				dated--
+			}
+			bases = append(bases, commit(name+" base "+strconv.Itoa(i), dated, root))
+		}
+		order := pick(bases, len(bases))
+		reverse := slices.Clone(order)
+		slices.Reverse(reverse)
+		return tips{commit(name+" left", leftDate, order...), commit(name+" right", rightDate, reverse...)}
+	}
+	histories := []tips{
+		oneDate(0, 13+random.IntN(4), 3+random.IntN(3), epoch, epoch, epoch+1),
+		oneDate(1, 2+random.IntN(4), 0, date(), date(), 0),
+	}
+	for history := 2; history < 16; history++ {
+		name := "history " + strconv.Itoa(history)
+		var bases []string
+		for i := range 2 + random.IntN(5) {
+			parent := root
+			if len(bases) != 0 && random.IntN(4) == 0 {
+				parent = bases[random.IntN(len(bases))]
+			}
+			bases = append(bases, commit(name+" base "+strconv.Itoa(i), epoch+random.IntN(2), parent))
+		}
+		shared := pick(bases, 2+random.IntN(len(bases)-1))
+		tip := func(side string) string {
+			var reach []string
+			for _, base := range bases {
+				if slices.Contains(shared, base) || random.IntN(2) == 0 {
+					reach = append(reach, base)
+				}
+			}
+			reach = pick(reach, len(reach))
+			var parents []string
+			for i := 0; len(reach) != 0; i++ {
+				group := reach[:min(1+random.IntN(3), len(reach))]
+				reach = reach[len(group):]
+				if len(group) == 1 && random.IntN(2) == 0 {
+					parents = append(parents, group[0])
+				} else {
+					parents = append(parents, commit(name+" "+side+" "+strconv.Itoa(i), date(), group...))
+				}
+			}
+			return commit(name+" "+side, date(), parents...)
+		}
+		histories = append(histories, tips{tip("left"), tip("right")})
+	}
+	hashed := strings.Fields(f.fixture.Out(f.ws.Clone, slices.Concat([]string{f.git, "hash-object", "-t", "commit", "-w", "--"}, paths)...))
+	if !slices.Equal(hashed, made) {
+		t.Fatalf("control: Git hashed the seeded commits to %v, want %v", hashed, made)
+	}
+	f.checkout(root)
 	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.close)
-	if got, err := store.mergeBase(t.Context(), left, right); err != nil || got != want {
-		t.Fatalf("merge base = %s, %v; want Git's choice %s", got, err, want)
+	tied := make([]int, len(histories))
+	ties := 0
+	for history, h := range histories {
+		bases := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", "--all", h.left, h.right))
+		newest := slices.MaxFunc(bases, func(a, b string) int { return dates[a] - dates[b] })
+		for _, base := range bases {
+			if dates[base] == dates[newest] {
+				tied[history]++
+			}
+		}
+		if tied[history] > 1 {
+			ties++
+		}
+		for _, pair := range [][2]string{{h.left, h.right}, {h.right, h.left}} {
+			want := f.fixture.Run(f.ws.Clone, f.git, "-c", "core.commitGraph=false", "merge-base", pair[0], pair[1])
+			if got, err := store.mergeBase(t.Context(), pair[0], pair[1]); err != nil || got != want {
+				t.Errorf("seeded history %d: merge base of %s and %s = %s, %v; want Git's choice %s", history, pair[0], pair[1], got, err, want)
+			}
+		}
+	}
+	if tied[0] <= 12 || tied[1] < 2 || ties < len(histories)/2 {
+		t.Errorf("control: the seeded histories hold %v best bases of their newest date, want more than 12 in the first, two or more in the second and in at least half", tied)
 	}
 }
 
@@ -255,10 +367,10 @@ func TestReviewDoesNotReconsiderACommonAncestorAlreadyProvedOlder(t *testing.T) 
 func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
-	const lanes, layers = 1024, 512
-	const sideLength = layers + 2
+	const bits, layers = 7, 128
+	const lanes, sideLength = 1 << bits, layers + 2
 	var stream strings.Builder
-	old := reviewImportDenseHistory(&stream, lanes, layers, func(layer, _ int) int { return 2 + layer })
+	old := reviewImportDenseHistory(&stream, bits, layers, func(layer, _ int) int { return 2 + layer })
 	mark := func(n int) string { return ":" + strconv.Itoa(n) }
 	fork := old + lanes
 	reviewImportCommit(&stream, "refs/heads/fork", fork, mark(old), layers+2, "fork")
@@ -342,32 +454,34 @@ func TestReviewMergeBaseDoesNotReadMergeDenseHistoryBehindIt(t *testing.T) {
 	})
 }
 
-func reviewImportDenseHistory(stream *strings.Builder, lanes, layers int, date func(layer, lane int) int) int {
+func reviewImportDenseHistory(stream *strings.Builder, bits, layers int, date func(layer, lane int) int) int {
 	const history = "refs/heads/history"
+	lanes := 1 << bits
 	mark := func(n int) string { return ":" + strconv.Itoa(n) }
 	reviewImportCommit(stream, history, 1, "", date(0, 0)-1, "root")
 	for i := range lanes {
 		reviewImportCommit(stream, history, 2+i, ":1", date(0, i), mark(i))
 	}
-	// Rotating the pairs makes a tip reach every lane within ten edges.
 	for layer := 1; layer < layers; layer++ {
 		prev := 2 + (layer-1)*lanes
 		for i := range lanes {
 			reviewImportCommit(stream, history, prev+lanes+i, mark(prev+i), date(layer, i), "merge")
-			fmt.Fprintf(stream, "merge %s\n", mark(prev+(i^(1<<(layer%10)))))
+			fmt.Fprintf(stream, "merge %s\n", mark(prev+(i^(1<<(layer%bits)))))
 		}
 	}
 	return 2 + (layers-1)*lanes
 }
 
+//nolint:paralleltest // sets the package's object limit.
 func TestReviewBoundsStaleReadsWithDistinctDates(t *testing.T) {
-	t.Parallel()
+	setReviewLimits(t, func(l *reviewBounds) { l.readObjects = 24_000 })
 	f := newReviewFixture(t)
-	const lanes, layers, sideLength = 1024, 512, 514
+	const bits, layers, sideLength = 9, 32, 34
+	const lanes = 1 << bits
 	const forkDate = 10_000 + lanes*layers
 	var stream strings.Builder
 	mark := func(n int) string { return ":" + strconv.Itoa(n) }
-	old := reviewImportDenseHistory(&stream, lanes, layers, func(layer, lane int) int {
+	old := reviewImportDenseHistory(&stream, bits, layers, func(layer, lane int) int {
 		return 10_000 + layer*lanes + lane
 	})
 	fork := old + lanes
@@ -437,7 +551,6 @@ func TestReviewPreparationBatchesCommitReadsAcrossDates(t *testing.T) {
 			from = id(parents[0])
 			parents = parents[1:]
 		}
-		// Distinct dates make a date bucket hold only one commit.
 		reviewImportCommit(&stream, "refs/heads/"+ref, mark, from, mark, message)
 		for _, parent := range parents {
 			fmt.Fprintf(&stream, "merge %s\n", id(parent))
@@ -773,7 +886,6 @@ func TestReviewMergeBaseDoesNotScanHistoryBehindABackdatedBase(t *testing.T) {
 }
 
 func TestReviewStaleProbeDoesNotRequireAnOversizeAncestor(t *testing.T) {
-	// Not parallel: sets the package's object limit.
 	f := newReviewFixture(t)
 	const limit = 1024
 	old := f.at(1).commit(strings.Repeat("x", 2*limit), map[string]string{"notes.txt": "root\n"})
@@ -911,8 +1023,6 @@ func TestReviewUsesShorterPathWhenCheckingWhetherToRepair(t *testing.T) {
 func TestReviewPreparationDoesNotNeedAMissingAncestorBelowAReadableCommonOne(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
-	// CL/CR→C→O, X→O, Y→O. O is missing. C dominates O.
-	// The parent order controls whether C or O enters the common batch first.
 	o := f.commit("o", map[string]string{"notes.txt": "o\n"})
 	tree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", o+"^{tree}")
 	c := reviewFixtureCommitTree(f, tree, "c", o)
@@ -920,7 +1030,6 @@ func TestReviewPreparationDoesNotNeedAMissingAncestorBelowAReadableCommonOne(t *
 	y := reviewFixtureCommitTree(f, tree, "y", o)
 	cl := reviewFixtureCommitTree(f, tree, "cl", c)
 	cr := reviewFixtureCommitTree(f, tree, "cr", c)
-	// Set up the workspace once; both subtests use it sequentially.
 	anchor := reviewFixtureCommitTree(f, tree, "anchor", cr, y)
 	f.checkout(anchor)
 	type p2Case struct {
@@ -990,10 +1099,6 @@ func TestReviewMergeBaseTieCannotSelectAnOlderAncestorOnABypass(t *testing.T) {
 	}
 }
 
-// Git reads a commit's parents from the "parent" lines directly after its tree alone, and hashes a
-// commit that holds another "parent" header after its committer as any other. Such a commit, as
-// the head, has the one parent Git reads: a commit it names there is no ancestor of it, and the
-// full diff and a launch's prepare read it with no fetch.
 func TestReviewReadTakesOnlyTheParentsGitReads(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)

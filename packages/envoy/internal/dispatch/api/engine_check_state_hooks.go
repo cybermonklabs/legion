@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A hook can read external evidence during compute. Its commit closure must recheck
-// the local facts it relies on under the same issue lock as the check-state write.
 type engineCheckStateCommit func(context.Context, pgx.Tx, engineIssue) ([]model.Event, error)
 type engineCheckStateHook func(context.Context, *checkStatesSettler, string, *checkStatesComputed) (engineCheckStateCommit, error)
 

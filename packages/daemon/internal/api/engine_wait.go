@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -26,18 +27,21 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration; nothing was recorded")
 		return
 	}
+	if !s.waitFields(w, r, held.Token, field{"waitId", req.WaitID}) {
+		return
+	}
+	if len(req.EndsOn) == 0 {
+		s.refuseBadBody(w, r, errors.New("endsOn must contain at least one predicate"))
+		return
+	}
 	for _, predicate := range req.EndsOn {
 		if !validEngineWaitPredicate(predicate) {
 			s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_PREDICATE_INVALID",
-				"a session fact predicate needs a request_id UUID and a valid state, not id; other predicates use id")
+				"endsOn must name a supported event with its required selectors; nothing was recorded")
 			return
 		}
 	}
-	id := req.WaitID
-	if id == "" {
-		id = uuid.NewString()
-	}
-	declared := record.EngineWait{ID: id, Issue: held.Issue, SessionID: held.Session,
+	declared := record.EngineWait{ID: req.WaitID, Issue: held.Issue, SessionID: held.Session,
 		WaitingOn: text, EndsOn: req.EndsOn, Deadline: wakeAt, DeclaredAt: at}
 	var stored record.EngineWait
 	var accepted bool
@@ -52,7 +56,11 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		return
 	}
 	if !accepted {
-		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "the claim has no attempt in the current run; nothing was recorded")
+		message := "the claim has no attempt in the current run; nothing was recorded"
+		if stored.ID != "" {
+			message = "waitId is already taken; declare the wait with a new waitId"
+		}
+		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", message)
 		return
 	}
 	if s.engineWaitChanged != nil {
@@ -65,8 +73,14 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 }
 
 func validEngineWaitPredicate(predicate record.WaitPredicate) bool {
-	if predicate.Type != "session.fact_recorded" {
+	switch predicate.Type {
+	case "work.obligation_opened":
 		return predicate.RequestID == "" && predicate.State == ""
+	case "review.ready_changed", "evidence.standing_changed":
+		return predicate.ID != "" && predicate.RequestID == "" && predicate.State == ""
+	case "session.fact_recorded":
+	default:
+		return false
 	}
 	if predicate.ID != "" || len(predicate.RequestID) != 36 || uuid.Validate(predicate.RequestID) != nil {
 		return false

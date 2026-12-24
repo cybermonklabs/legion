@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// A tmux pane has no identity of its own to trade, and must never hold the box's machine token:
-// the box's daemon trades that token for its own session, which the machine identity's entry fixes
-// (legion-daemon:<project>). A pane session registration (POST /v1/oauth/exchange/pane-sessions,
-// written by the box's daemon with the machine token as it starts the pane) is what lets one pane
-// trade under its role's session: the pane's trade names the machine M as the subject of
-// oauthwire.SubjectTokenTypePaneSession, its session S and a DPoP proof of its key K, and the
-// exchange admits it as S's own only when a live, unreleased registration of M names S and K's
-// thumbprint (paneDecision).
-
 var (
 	// ErrMachineTokenInvalid is a machine subject token the pane routes refuse: of a type this
 	// broker does not exchange, unparseable, of another issuer or audience, badly signed, outside
@@ -57,7 +48,7 @@ func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string
 	if !ok || tt.ActorOnly || !tt.Configured() {
 		return exchange.Claims{}, fmt.Errorf("%w: the token type %q is not one this broker exchanges", ErrMachineTokenInvalid, tokenType)
 	}
-	keysCtx := exchangeKeysContext(ctx)
+	keysCtx := exchangeKeysContext(ctx, p.exchange.KeysWaitArm)
 	validate := keyFunc(keysCtx, tt.Keys)
 	if len(tt.Issuers) > 0 {
 		validate = issuersKeyFunc(keysCtx, tt.Issuers)
@@ -75,7 +66,6 @@ func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string
 	token := parsed.Claims.ToMapClaims()
 	window := tt.Tolerance
 	if window == 0 {
-		// The library's own default for a type that sets none.
 		window = time.Hour
 	}
 	now := time.Now()

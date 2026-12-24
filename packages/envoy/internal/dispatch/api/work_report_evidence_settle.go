@@ -59,9 +59,6 @@ func readWorkReportChecks(ctx context.Context, tx pgx.Tx, record *engineevent.En
 }
 
 func prepareReportStanding(ctx context.Context, c *checkStatesSettler, key string, computed *checkStatesComputed) (engineCheckStateCommit, error) {
-	if c.standing == nil {
-		return nil, nil
-	}
 	rows, err := reportStandingRows(ctx, c.pool, key)
 	if err != nil {
 		return nil, err
@@ -104,11 +101,8 @@ func prepareReportStanding(ctx context.Context, c *checkStatesSettler, key strin
 			if changed.RowsAffected() == 0 {
 				continue
 			}
-			payload := evidenceStandingPayload("check_result", e.EvidenceID, move.next, e.TaskID, e.WorkRound, e.Repo, e.Commit, e.ReceiptRevision, new(true))
-			fact, err := events.EngineWorkEvent(issueOwner(issue.Key).event(engineevent.EngineEventEvidenceStandingChanged, model.CheckStatesActor, payload), issue.RunEpoch, issue.Mode, issue.ModeEpoch)
-			if err != nil {
-				return nil, err
-			}
+			architect, engine := evidenceStandingEnvelopes(issue, "check_result", e.EvidenceID, move.next, e.TaskID, e.WorkRound, e.Repo, e.Commit, e.ReceiptRevision, new(true))
+			fact := events.EngineWorkEvent(issueOwner(issue.Key).event(engineevent.EngineEventEvidenceStandingChanged, model.CheckStatesActor, nil), architect, engine)
 			stored, err := c.events.Append(ctx, tx, fact)
 			if err != nil {
 				return nil, err

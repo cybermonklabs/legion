@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
-import { LegionWaitEnd, LegionWaitRequest, LegionWaitResponse } from "./legion-api";
+import type { z } from "zod";
+import {
+  type LegionEngineWaitRequest,
+  LegionWaitEnd,
+  LegionWaitRequest,
+  LegionWaitResponse,
+} from "./legion-api";
 
 test("the wait codecs preserve a typed predicate and still accept an untyped request", () => {
   const wakeAt = "2026-12-23T09:00:00Z";
   const waits = {
-    wait_id: "request-report",
-    ends_on: [{ type: "work.obligation_opened" }],
+    waitId: "request-report",
+    endsOn: [{ type: "work.obligation_opened" as const }],
   };
   const request = {
     claimToken: "claim",
@@ -15,8 +21,14 @@ test("the wait codecs preserve a typed predicate and still accept an untyped req
     wakeAt,
   };
   expect(LegionWaitRequest.parse(request)).toEqual(request);
-  expect(LegionWaitRequest.parse({ ...request, ...waits })).toEqual({ ...request, ...waits });
-  const view = { id: waits.wait_id, wakeAt };
+  const typedRequest = { ...request, ...waits } satisfies z.input<typeof LegionEngineWaitRequest>;
+  expect(LegionWaitRequest.parse(typedRequest)).toEqual(typedRequest);
+  expect(LegionWaitRequest.safeParse({ ...request, endsOn: waits.endsOn }).success).toBe(false);
+  expect(LegionWaitRequest.safeParse({ ...request, waitId: waits.waitId }).success).toBe(false);
+  expect(
+    LegionWaitRequest.safeParse({ ...request, waitId: waits.waitId, endsOn: [] }).success
+  ).toBe(false);
+  const view = { id: waits.waitId, wakeAt };
   expect(LegionWaitResponse.parse({ wait: view })).toEqual({ wait: view });
 });
 

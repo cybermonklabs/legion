@@ -19,4 +19,6 @@ CREATE TABLE work_review_rounds (
 
 CREATE INDEX work_review_rounds_issue_task ON work_review_rounds (issue_key, task_id, run_epoch, mode_epoch, created_at);
 
-ALTER TABLE work_reports ADD COLUMN review_round_id uuid REFERENCES work_review_rounds(round_id) ON DELETE SET NULL;
+ALTER TABLE work_reports
+    ADD COLUMN review_round_id uuid REFERENCES work_review_rounds(round_id) ON DELETE SET NULL,
+    ADD COLUMN submitted_review_round_id uuid;

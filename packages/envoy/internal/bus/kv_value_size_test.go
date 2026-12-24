@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A KV write whose value the bus refuses for its size is refused the same way however often it is
-// sent, so every write of a handle names it the ErrTooLarge it is: a value past the server's max
-// payload, which nats.go refuses before sending it, and a value past the bucket's largest value,
-// which the stream refuses. Each refusal names the value's size and the bound it is past. A value
-// under both bounds is the control: the same calls store it.
 func TestAKeyValueWriteOfAValueTooLargeForTheBusIsErrTooLarge(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})

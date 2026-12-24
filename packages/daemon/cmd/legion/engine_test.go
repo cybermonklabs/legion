@@ -13,7 +13,6 @@ import (
 )
 
 func TestEngineEventsCommand(t *testing.T) {
-	// The command reads its machine identity from the process environment.
 	const valid = `{"event_id":"dispatch-9","event_seq":9,"type":"issue.status_changed","issue_key":"RIG-1","project":"RIG","revision":6,"run_epoch":2,"mode":"a2","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"old_status":"backlog","new_status":"todo","writer_kind":"person","reason":"direct","request_id":null,"previous_run_epoch":2}}`
 	for _, tc := range []struct {
 		name string
@@ -58,7 +57,8 @@ func TestEngineEventsCommand(t *testing.T) {
 			if err := json.Unmarshal(stdout.Bytes(), &event); err != nil {
 				t.Fatalf("read output %q: %v", &stdout, err)
 			}
-			if event.Type != "issue.status_changed" || event.Revision != 6 || event.RunEpoch != 2 || event.Payload.NewStatus != "todo" {
+			if event.Type != "issue.status_changed" || event.Revision != 6 || event.RunEpoch != 2 ||
+				event.Mode != "a2" || event.ModeEpoch != 1 || event.Payload.NewStatus != "todo" {
 				t.Fatalf("unexpected status event: %+v", event)
 			}
 		})

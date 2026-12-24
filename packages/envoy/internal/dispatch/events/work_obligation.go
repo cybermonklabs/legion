@@ -51,14 +51,21 @@ func (b *Broker) OpenWorkObligation(ctx context.Context, tx pgx.Tx, actor model.
 	if err := tx.QueryRow(ctx, `select run_epoch, mode, mode_epoch from issues where key = $1`, obligation.AddressedIssue).Scan(&epoch, &mode, &modeEpoch); err != nil {
 		return "", model.Event{}, err
 	}
-	payload := engineevent.WorkObligationOpenedArchitect{}.Payload
-	payload.ObligationID, payload.OwedSince, payload.Deadline = id, storedOwed.UTC().Format(time.RFC3339Nano), storedDeadline.UTC().Format(time.RFC3339Nano)
-	payload.Kind, payload.SourceKind, payload.SourceID, payload.SubjectIssue = obligation.Kind, obligation.SourceKind, obligation.SourceID, obligation.SubjectIssue
-	row, err := EngineWorkEvent(model.Event{IssueKey: &obligation.AddressedIssue,
-		Type: engineevent.EngineEventWorkObligationOpened, Actor: actor.Recorded(), Payload: payload}, epoch, mode, modeEpoch)
-	if err != nil {
-		return "", model.Event{}, err
-	}
+	architect := engineevent.WorkObligationOpenedArchitect{RunEpoch: epoch, Mode: mode, ModeEpoch: modeEpoch}
+	architect.Payload.ObligationID = id
+	architect.Payload.OwedSince = storedOwed.UTC().Format(time.RFC3339Nano)
+	architect.Payload.Deadline = storedDeadline.UTC().Format(time.RFC3339Nano)
+	architect.Payload.Kind = obligation.Kind
+	architect.Payload.SourceKind = obligation.SourceKind
+	architect.Payload.SourceID = obligation.SourceID
+	architect.Payload.SubjectIssue = obligation.SubjectIssue
+
+	engine := engineevent.WorkObligationOpenedEngine{RunEpoch: epoch, Mode: mode, ModeEpoch: modeEpoch}
+	engine.Payload.ObligationID = id
+	engine.Payload.OwedSince = architect.Payload.OwedSince
+	engine.Payload.Deadline = architect.Payload.Deadline
+	row := EngineWorkEvent(model.Event{IssueKey: &obligation.AddressedIssue,
+		Type: engineevent.EngineEventWorkObligationOpened, Actor: actor.Recorded()}, architect, engine)
 	appended, err := b.Append(ctx, tx, row)
 	return id, appended, err
 }

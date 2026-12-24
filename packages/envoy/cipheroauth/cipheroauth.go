@@ -19,7 +19,7 @@ import (
 const LegionDaemonSessionPrefix = oauthwire.LegionDaemonSessionPrefix
 
 const (
-	ScopeLegionRuntime = oauthwire.ScopeLegionRuntime
+	ScopeLegionRuntime         = oauthwire.ScopeLegionRuntime
 	LegionRuntimeSessionPrefix = oauthwire.LegionRuntimeSessionPrefix
 )
 

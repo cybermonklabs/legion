@@ -3,5 +3,4 @@
 ALTER TABLE issues
     ADD COLUMN run_epoch bigint NOT NULL DEFAULT 1,
     ADD COLUMN mode text NOT NULL DEFAULT 'a1',
-    ADD COLUMN mode_epoch bigint NOT NULL DEFAULT 1,
-    ADD COLUMN mode_state text NOT NULL DEFAULT 'active';
+    ADD COLUMN mode_epoch bigint NOT NULL DEFAULT 1;

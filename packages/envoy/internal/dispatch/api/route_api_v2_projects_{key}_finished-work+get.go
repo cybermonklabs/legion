@@ -27,7 +27,7 @@ func (s *server) getFinishedWork(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
 	if _, person := personLogin(actor); !person && (!actor.Proven || !credentialProvesSession(actor) || actor.Credential == nil ||
 		actor.Credential.Delegated || actor.Credential.Holds(model.ScopeLegionStatus) || projectOfWorkActor(actor) != project) {
-		writeError(w, r, apicode.StatusWriteNotPermitted, "only a person or a session assigned to this project may read finished work")
+		writeError(w, r, apicode.ProjectNotFound, "project not found")
 		return
 	}
 	ctx := r.Context()

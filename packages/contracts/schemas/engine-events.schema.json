@@ -52,6 +52,7 @@
         { "$ref": "#/$defs/review.ready_changed.engine" },
         { "$ref": "#/$defs/evidence.standing_changed.engine" },
         { "$ref": "#/$defs/merge_queue.entry_changed.engine" },
+        { "$ref": "#/$defs/session.fact_recorded.engine" },
         { "$ref": "#/$defs/work.session_requested.engine" },
         { "$ref": "#/$defs/work.session_cancelled.engine" },
         { "$ref": "#/$defs/work.plan_selected.engine" },
@@ -96,15 +97,24 @@
     "EngineSessionState": {
       "enum": ["starting", "running", "waiting", "failed", "ended", "exhausted"]
     },
+    "CloseConditionRef": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/#%-]*$" },
     "EngineCloseCondition": {
       "type": "object",
       "additionalProperties": false,
       "required": ["condition", "ref"],
       "properties": {
         "condition": {
-          "enum": ["check", "after_merge", "delivery_set", "delivery", "defect", "request"]
+          "enum": [
+            "check",
+            "after_merge",
+            "delivery_set",
+            "delivery",
+            "defect",
+            "request",
+            "open_child"
+          ]
         },
-        "ref": { "$ref": "#/$defs/RecordKey" }
+        "ref": { "$ref": "#/$defs/CloseConditionRef" }
       }
     },
     "EngineEventPullRequest": {
@@ -675,7 +685,9 @@
           "properties": {
             "holds": { "type": "boolean" },
             "basis_revision": { "type": "integer", "minimum": 0 },
-            "verification_version": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] }
+            "verification_version": {
+              "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }]
+            }
           }
         }
       }
@@ -722,7 +734,9 @@
             "basis_revision": { "type": "integer", "minimum": 0 },
             "unmet": { "type": "array", "items": { "$ref": "#/$defs/EngineCloseCondition" } },
             "work_record_revision": { "type": "integer", "minimum": 0 },
-            "verification_version": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] }
+            "verification_version": {
+              "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }]
+            }
           }
         }
       }
@@ -992,7 +1006,7 @@
                           "type": "array",
                           "items": {
                             "type": "string",
-                            "enum": ["person", "approve", "p0", "issue-create"]
+                            "enum": ["person", "approve", "p0", "settings", "issue-create"]
                           }
                         },
                         "agent": { "type": "string" },
@@ -1023,7 +1037,7 @@
                           "type": "array",
                           "items": {
                             "type": "string",
-                            "enum": ["person", "approve", "p0", "issue-create"]
+                            "enum": ["person", "approve", "p0", "settings", "issue-create"]
                           }
                         },
                         "agent": { "type": "string" },
@@ -1136,7 +1150,7 @@
                           "type": "array",
                           "items": {
                             "type": "string",
-                            "enum": ["person", "approve", "p0", "issue-create"]
+                            "enum": ["person", "approve", "p0", "settings", "issue-create"]
                           }
                         },
                         "agent": { "type": "string" },
@@ -1181,7 +1195,7 @@
                               "type": "array",
                               "items": {
                                 "type": "string",
-                                "enum": ["person", "approve", "p0", "issue-create"]
+                                "enum": ["person", "approve", "p0", "settings", "issue-create"]
                               }
                             },
                             "agent": { "type": "string" },
@@ -1212,7 +1226,7 @@
                               "type": "array",
                               "items": {
                                 "type": "string",
-                                "enum": ["person", "approve", "p0", "issue-create"]
+                                "enum": ["person", "approve", "p0", "settings", "issue-create"]
                               }
                             },
                             "agent": { "type": "string" },
@@ -1318,7 +1332,7 @@
                                   "type": "array",
                                   "items": {
                                     "type": "string",
-                                    "enum": ["person", "approve", "p0", "issue-create"]
+                                    "enum": ["person", "approve", "p0", "settings", "issue-create"]
                                   }
                                 },
                                 "agent": { "type": "string" },
@@ -1349,7 +1363,7 @@
                                   "type": "array",
                                   "items": {
                                     "type": "string",
-                                    "enum": ["person", "approve", "p0", "issue-create"]
+                                    "enum": ["person", "approve", "p0", "settings", "issue-create"]
                                   }
                                 },
                                 "agent": { "type": "string" },
@@ -1459,7 +1473,7 @@
                                   "type": "array",
                                   "items": {
                                     "type": "string",
-                                    "enum": ["person", "approve", "p0", "issue-create"]
+                                    "enum": ["person", "approve", "p0", "settings", "issue-create"]
                                   }
                                 },
                                 "agent": { "type": "string" },
@@ -1490,7 +1504,7 @@
                                   "type": "array",
                                   "items": {
                                     "type": "string",
-                                    "enum": ["person", "approve", "p0", "issue-create"]
+                                    "enum": ["person", "approve", "p0", "settings", "issue-create"]
                                   }
                                 },
                                 "agent": { "type": "string" },
@@ -1657,7 +1671,7 @@
                       "type": "array",
                       "items": {
                         "type": "string",
-                        "enum": ["person", "approve", "p0", "issue-create"]
+                        "enum": ["person", "approve", "p0", "settings", "issue-create"]
                       }
                     },
                     "agent": { "type": "string" },
@@ -2922,8 +2936,11 @@
         "payload": {
           "type": "object",
           "additionalProperties": false,
-          "required": [],
-          "properties": {}
+          "required": ["request_id", "state"],
+          "properties": {
+            "request_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] },
+            "state": { "$ref": "#/$defs/EngineSessionState" }
+          }
         }
       }
     },
@@ -3862,7 +3879,7 @@
       "additionalProperties": false,
       "required": ["evidence_id", "standing"],
       "properties": {
-        "evidence_id": { "$ref": "#/$defs/UUID" },
+        "evidence_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] },
         "standing": { "enum": ["holds", "stale", "unread"] }
       }
     },

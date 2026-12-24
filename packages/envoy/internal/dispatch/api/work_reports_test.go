@@ -16,7 +16,7 @@ const reportWorkerSession = "engine-report-worker"
 type workReportRig struct {
 	*legionStatusRig
 	issueKey, sessionRequest, attempt string
-	worker legionCredential
+	worker                            legionCredential
 }
 
 func newWorkReportRig(t *testing.T) workReportRig {
@@ -26,21 +26,29 @@ func newWorkReportRig(t *testing.T) workReportRig {
 	request, attempt := uuid.NewString(), uuid.NewString()
 	ctx := t.Context()
 	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer tx.Rollback(ctx)
 	for _, stmt := range []string{
 		`update issues set mode = 'a2', status = 'in_progress' where key = $1`,
 		`insert into work_records (issue_key, record_revision) values ($1, 1)`,
 		`insert into work_tasks (issue_key, task_id, state) values ($1, 'implementation', 'open')`,
 	} {
-		if _, err := tx.Exec(ctx, stmt, key); err != nil { t.Fatal(err) }
+		if _, err := tx.Exec(ctx, stmt, key); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into work_session_requests
 		  (request_id, issue_key, task_id, role, state, run_epoch, mode_epoch, runtime_handle, brief, checkout, inputs)
 		values ($2::text::uuid, $1, 'implementation', 'implementer', 'wanted', 1, 1, $2, '', '{}', '[]')
-	`, key, request); err != nil { t.Fatal(err) }
-	if err := tx.Commit(ctx); err != nil { t.Fatal(err) }
+	`, key, request); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	return workReportRig{rig, key, request, attempt, rig.provenSession(t, reportWorkerSession)}
 }
 
@@ -50,7 +58,7 @@ func (r workReportRig) report() map[string]any {
 		"authority_epoch": nil, "session_request_id": r.sessionRequest, "session_attempt": r.attempt,
 		"outcome": "pass", "work_round": 1, "round_id": nil, "summary": "Implemented the task",
 		"evidence": map[string]any{"start_commit": nil, "end_commit": nil, "link": nil, "pull_requests": []any{}},
-		"attests": []any{}, "failed_tasks": []any{}, "rating": nil,
+		"attests":  []any{}, "failed_tasks": []any{}, "rating": nil,
 	}
 }
 
@@ -61,7 +69,9 @@ func (r workReportRig) postReport(t *testing.T, who legionCredential, body map[s
 
 func requireWorkEngineStatus(t *testing.T, response *httptest.ResponseRecorder, status int) {
 	t.Helper()
-	if response.Code != status { t.Fatalf("HTTP %d, want %d: %s", response.Code, status, response.Body.String()) }
+	if response.Code != status {
+		t.Fatalf("HTTP %d, want %d: %s", response.Code, status, response.Body.String())
+	}
 }
 
 func requireWorkWriterRefused(t *testing.T, response *httptest.ResponseRecorder) {
@@ -108,7 +118,9 @@ func (r workReportRig) reportCounts(t *testing.T, awaiting, credited, obligation
 		select (select count(*) from work_reports where issue_key = $1 and state = 'awaiting_receipt'),
 		       (select count(*) from work_reports where issue_key = $1 and state = 'credited'),
 		       (select count(*) from work_obligations where addressed_issue = $1 and kind = 'report')
-	`, r.issueKey).Scan(&held, &given, &opened); err != nil { t.Fatal(err) }
+	`, r.issueKey).Scan(&held, &given, &opened); err != nil {
+		t.Fatal(err)
+	}
 	if held != awaiting || given != credited || opened != obligations {
 		t.Fatalf("held=%d credited=%d report obligations=%d; want %d, %d, %d", held, given, opened, awaiting, credited, obligations)
 	}

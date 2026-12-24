@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/engineevent"
@@ -15,11 +16,18 @@ import (
 
 func TestReviewRoundBindsTheRuntimeAndCreditsOnlyItsAssignedReport(t *testing.T) {
 	t.Parallel()
-	t.Run("different agent key", func(t *testing.T) { proveReviewRound(t, "implementer-agent", true) })
-	t.Run("same agent key in another session", func(t *testing.T) { proveReviewRound(t, "reviewer-agent", false) })
+	t.Run("different agent key", func(t *testing.T) { proveReviewRound(t, "implementer-agent", true, "current") })
+	t.Run("same agent key in another session", func(t *testing.T) { proveReviewRound(t, "reviewer-agent", false, "current") })
+	t.Run("superseded verdict remains historical", func(t *testing.T) { proveReviewRound(t, "implementer-agent", true, "superseded") })
+	t.Run("report after a head move queues carry settlement", func(t *testing.T) { proveReviewRound(t, "implementer-agent", true, "moved") })
+	t.Run("superseded held report still finishes the current request", func(t *testing.T) { proveReviewRound(t, "implementer-agent", true, "held") })
+	t.Run("formerly current commit still requests review", func(t *testing.T) { proveReviewRound(t, "implementer-agent", true, "former") })
+	t.Run("unknown checkout cannot approve the current head", func(t *testing.T) {
+		proveReviewRound(t, "implementer-agent", true, "unknown")
+	})
 }
 
-func proveReviewRound(t *testing.T, implementer string, independent bool) {
+func proveReviewRound(t *testing.T, implementer string, independent bool, scenario string) {
 	rig, caller, key, revision := newWorkLedgerRig(t)
 	path := "/api/v2/issues/" + key
 	head := strings.Repeat("a", 40)
@@ -30,13 +38,19 @@ func proveReviewRound(t *testing.T, implementer string, independent bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if scenario == "former" {
+		pushHead(t, rig.database, repo, 31, head, strings.Repeat("b", 40), key, time.Now())
+	}
+	if scenario == "unknown" {
+		head = strings.Repeat("e", 40)
+	}
 	set := engineevent.EngineDeliverySetRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
-		AuthorityEpoch: 1, VerificationVersion: 1, Delivers: "Original code", PullRequests: []engineevent.EngineDeliveryPullRequest{{Repo: repo, Number: 31, TaskID: "build", CarrierIssue: key}}}
+		AuthorityEpoch: 1, VerificationVersion: 1, Delivers: "repository", PullRequests: []engineevent.EngineDeliveryPullRequest{{Repo: repo, Number: 31, TaskID: "build", CarrierIssue: key}}}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPut, path+"/work-record/delivery-set", "architect", set)), http.StatusOK)
 	body := workLedgerBody(revision)
 	body["expected_record_revision"] = 1
 	body["actions"] = []engineevent.EngineSessionRequestAction{{ActionID: uuid.NewString(), Kind: "session_request", TaskID: "build", Role: "reviewer", Brief: "Review this head",
-		Checkout: engineevent.EngineCheckout{Repo: repo, Commit: &head}, Inputs: []string{}}}
+		Checkout: engineevent.EngineCheckout{Repo: repo, Ref: "work", Commit: &head}, Inputs: []string{}}}
 	started := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", "architect", body))
 	requireWorkEngineStatus(t, started, http.StatusOK)
 	answer := decodeBody[engineevent.EngineHTTPAnswer](t, started)
@@ -57,8 +71,14 @@ func proveReviewRound(t *testing.T, implementer string, independent bool) {
 		} `json:"review_round"`
 	}
 	if err := json.Unmarshal(opened.Body.Bytes(), &pinned); err != nil || pinned.Round == nil || len(pinned.Round.PullRequests) != 1 ||
-		pinned.Round.PullRequests[0].Number != 31 || pinned.Round.PullRequests[0].Head != head {
+		pinned.Round.PullRequests[0].Number != 31 {
 		t.Fatalf("reviewer has no exact round: %s", opened.Body)
+	}
+	if pinned.Round.PullRequests[0].Head != head {
+		t.Errorf("round pins %s while reviewer checks out %s", pinned.Round.PullRequests[0].Head, head)
+	}
+	if scenario == "former" {
+		return
 	}
 	if _, err := rig.database.Pool.Exec(t.Context(), `with impl as (
 		insert into work_session_requests(request_id,issue_key,task_id,role,session_id,state)
@@ -72,7 +92,17 @@ func proveReviewRound(t *testing.T, implementer string, independent bool) {
 	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
 	fact := engineevent.EngineSessionFactRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: json.RawMessage("null"),
 		RequestIDOfSession: &request, SessionAttempt: attempt, SessionID: new("worker"), Role: "reviewer", AgentKey: new("reviewer-agent"), State: "running", Cause: "running"}
-	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
+	postFact := func(fact engineevent.EngineSessionFactRequest) {
+		t.Helper()
+		requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
+	}
+	if scenario == "held" {
+		starting := fact
+		starting.RequestID, starting.State, starting.Cause = uuid.NewString(), "starting", "starting"
+		postFact(starting)
+	} else {
+		postFact(fact)
+	}
 	report := engineevent.EngineWorkReportRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, SessionRequestID: request,
 		SessionAttempt: &attempt, WorkRound: 1, Outcome: "pass", RoundID: &pinned.Round.ID, Summary: "Approve", Attests: []string{}, FailedTasks: []string{},
 		Evidence: engineevent.EngineReportEvidence{PullRequests: pinned.Round.PullRequests}}
@@ -80,6 +110,54 @@ func proveReviewRound(t *testing.T, implementer string, independent bool) {
 		return rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/reports", who, report))
 	}
 	requireWorkWriterRefused(t, send("architect"))
+	if scenario == "unknown" {
+		requireWorkEngineStatus(t, send("worker"), http.StatusOK)
+		standing := rig.serve(caller.presenting(t, http.MethodGet, path+"/review-standing", "architect", nil))
+		requireWorkEngineStatus(t, standing, http.StatusOK)
+		got := decodeBody[[]engineevent.EngineReviewStanding](t, standing)
+		if len(got) != 1 || got[0].RoundID != pinned.Round.ID || got[0].Standing != "unread" {
+			t.Fatalf("a pass from the unknown checkout must not hold for the current head: %s", standing.Body)
+		}
+		return
+	}
+	if scenario == "superseded" || scenario == "held" {
+		if _, err := rig.database.Pool.Exec(t.Context(), `update work_review_rounds set state='superseded' where request_id=$1`, request); err != nil {
+			t.Fatal(err)
+		}
+		requireWorkEngineStatus(t, send("worker"), http.StatusOK)
+		if scenario == "held" {
+			postFact(fact)
+		}
+		var state string
+		var requestState string
+		var obligation bool
+		if err := rig.database.Pool.QueryRow(t.Context(), `select r.state,w.state,r.payload->>'obligation_id' is not null
+			from work_reports r join work_review_rounds v on v.round_id=r.review_round_id
+			join work_session_requests w on w.request_id=v.request_id
+			where v.request_id=$1 and r.report_id=$2 and v.report_id is null`, request, report.RequestID).
+			Scan(&state, &requestState, &obligation); err != nil || state != "credited" || requestState != "reported" || !obligation {
+			t.Fatalf("uncounted review lost its report or request: %s %s %t (%v)", state, requestState, obligation, err)
+		}
+		return
+	}
+	if scenario == "moved" {
+		if _, err := rig.database.Pool.Exec(t.Context(), `update pull_request_heads set head_sha=$3 where repo=$2 and issue_key=$1`,
+			key, repo, strings.Repeat("c", 40)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rig.database.Pool.Exec(t.Context(), `delete from check_states_owed where issue_key=$1`, key); err != nil {
+			t.Fatal(err)
+		}
+		requireWorkEngineStatus(t, send("worker"), http.StatusOK)
+		var standing, verdict string
+		var owed bool
+		if err := rig.database.Pool.QueryRow(t.Context(), `select v.standing,v.verdict,exists(select 1 from check_states_owed where issue_key=$1)
+			from work_review_rounds v where v.request_id=$2 and v.report_id=$3`, key, request, report.RequestID).
+			Scan(&standing, &verdict, &owed); err != nil || standing != "unread" || verdict != "approve" || !owed {
+			t.Fatalf("moved head receipt must wait for the carry read: %q %q owed=%t (%v)", standing, verdict, owed, err)
+		}
+		return
+	}
 	approved := send("worker")
 	requireWorkEngineStatus(t, approved, http.StatusOK)
 	requireSameWorkAnswer(t, approved, send("worker"))
@@ -105,7 +183,7 @@ func proveReviewRound(t *testing.T, implementer string, independent bool) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `update work_pr_bindings set number=32 where issue_key=$1 and repo=$2 and number=31`, key, repo); err != nil {
 		t.Fatal(err)
 	}
-	settler := newCheckStatesSettler(Deps{Store: rig.database, Events: events.NewBroker()}, nil, checkStatesSchedule{}, checkStatesHooks{})
+	settler := newCheckStatesSettler(&server{deps: Deps{Store: rig.database, Events: events.NewBroker()}}, nil, checkStatesSchedule{}, checkStatesHooks{})
 	var computed checkStatesComputed
 	if err := settler.prepareEngineCheckStateHooks(t.Context(), key, &computed); err != nil {
 		t.Fatal(err)

@@ -3,17 +3,15 @@ package api
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *server) creditReportEvidence(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report engineevent.EngineWorkReport, revision int64) error {
-	if len(report.Attests) == 0 || len(report.Evidence.PullRequests) == 0 || (report.Outcome != "pass" && report.Outcome != "fail") {
+	if report.Outcome != "pass" && report.Outcome != "fail" {
 		return nil
 	}
 	var role string
@@ -23,62 +21,25 @@ func (s *server) creditReportEvidence(ctx context.Context, tx pgx.Tx, issue engi
 	if role != "tester" && role != "reviewer" && role != "attester" {
 		return nil
 	}
+	if report.Outcome == "fail" {
+		return s.revokeReportEvidence(ctx, tx, issue, actor, report)
+	}
+	settle := false
 	for _, task := range report.Attests {
-		if report.Outcome == "fail" && !slices.Contains(report.FailedTasks, task) {
+		independent, err := independentOfImplementation(ctx, tx, issue.Key, task, report.Author.AgentKey)
+		if err != nil {
+			return err
+		}
+		if !independent {
 			continue
 		}
 		for _, pr := range report.Evidence.PullRequests {
-			if !commitid.Valid(pr.Head) {
-				continue
-			}
-			pr.Repo, pr.Head = strings.ToLower(pr.Repo), strings.ToLower(pr.Head)
-			var current, independent bool
+			var current, bound bool
 			if err := tx.QueryRow(ctx, `select exists(select 1 from work_pr_bindings b join pull_request_heads h
 				on lower(h.repo)=b.repo and h.number=b.number where b.issue_key=$1 and b.task_id=$2 and b.repo=$3 and b.number=$4
 				and h.head_sha=$5 and h.state in ('open','merged') and h.read_via is null),
-				not exists(select 1 from work_reports r join work_session_requests w on w.request_id=r.session_request_id
-				where r.issue_key=$1 and r.task_id=$2 and r.state='credited' and w.role='implementer'
-				and r.payload->'author'->>'agent_key'=$6)`, issue.Key, task, pr.Repo, pr.Number, pr.Head, report.Author.AgentKey).
-				Scan(&current, &independent); err != nil {
-				return err
-			}
-			if !independent {
-				continue
-			}
-			if report.Outcome == "fail" {
-				if !current {
-					continue
-				}
-				rows, err := tx.Query(ctx, `update work_report_evidence set revoked=true,standing='stale' where issue_key=$1
-					and task_id=$2 and repo=$3 and number=$4 and work_round=$5 and run_epoch=$6 and mode_epoch=$7 and not revoked
-					returning evidence_id::text,commit_sha,receipt_revision`, issue.Key, task, pr.Repo, pr.Number, report.WorkRound, issue.RunEpoch, issue.ModeEpoch)
-				if err != nil {
-					return err
-				}
-				revoked, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
-					ID, Commit string
-					Revision   int64
-				}])
-				if err != nil {
-					return err
-				}
-				for _, item := range revoked {
-					if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventEvidenceStandingChanged,
-						evidenceStandingPayload("check_result", item.ID, "stale", task, report.WorkRound, pr.Repo, item.Commit, item.Revision, &independent)); err != nil {
-						return err
-					}
-				}
-				if len(revoked) != 0 {
-					if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventPullRequestIndependentPassChanged,
-						independentPassPayload(task, pr, "failed", "attester_failed")); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-			var bound bool
-			if err := tx.QueryRow(ctx, `select exists(select 1 from work_pr_bindings where issue_key=$1 and task_id=$2 and repo=$3 and number=$4)`,
-				issue.Key, task, pr.Repo, pr.Number).Scan(&bound); err != nil {
+				exists(select 1 from work_pr_bindings where issue_key=$1 and task_id=$2 and repo=$3 and number=$4)`,
+				issue.Key, task, pr.Repo, pr.Number, pr.Head).Scan(&current, &bound); err != nil {
 				return err
 			}
 			if !bound {
@@ -97,23 +58,74 @@ func (s *server) creditReportEvidence(ctx context.Context, tx pgx.Tx, issue engi
 			if row.RowsAffected() == 0 {
 				continue
 			}
-			if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventEvidenceStandingChanged,
-				evidenceStandingPayload("check_result", id, standing, task, report.WorkRound, pr.Repo, pr.Head, revision, &independent)); err != nil {
+			settle = settle || !current
+			architect, engine := evidenceStandingEnvelopes(issue, "check_result", id, standing, task, report.WorkRound, pr.Repo, pr.Head, revision, &independent)
+			if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventEvidenceStandingChanged, architect, engine); err != nil {
 				return err
 			}
-			if current {
-				if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventPullRequestIndependentPassChanged,
-					independentPassPayload(task, pr, "holds", "attester_passed")); err != nil {
-					return err
-				}
+		}
+	}
+	if settle {
+		_, err := tx.Exec(ctx, `select check_states_owe($1)`, issue.Key)
+		return err
+	}
+	return nil
+}
+
+func (s *server) revokeReportEvidence(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report engineevent.EngineWorkReport) error {
+	for _, task := range report.FailedTasks {
+		if !slices.Contains(report.Attests, task) {
+			continue
+		}
+		independent, err := independentOfImplementation(ctx, tx, issue.Key, task, report.Author.AgentKey)
+		if err != nil {
+			return err
+		}
+		if !independent {
+			continue
+		}
+		rows, err := tx.Query(ctx, `update work_report_evidence e set revoked=true,standing='stale'
+			from work_reports r join work_session_requests source on source.request_id=r.session_request_id,
+			work_session_requests failed
+			where e.issue_key=$1 and e.task_id=$2 and e.run_epoch=$3 and e.mode_epoch=$4 and not e.revoked
+			  and r.issue_key=e.issue_key and r.report_id=e.report_id and failed.request_id=$5
+			  and source.task_id=failed.task_id and source.role=failed.role
+			  and (jsonb_array_length($6::jsonb)=0 or exists (
+			    select 1 from jsonb_to_recordset($6::jsonb) as pr(repo text,number bigint,head text)
+			    where pr.repo=e.repo and pr.number=e.number and (pr.head=e.commit_sha or exists (
+			      select 1 from work_pr_bindings b join pull_request_heads h on lower(h.repo)=b.repo and h.number=b.number
+			      where b.issue_key=e.issue_key and b.task_id=e.task_id and b.repo=e.repo and b.number=e.number
+			        and h.head_sha=pr.head and h.state in ('open','merged') and h.read_via is null))))
+			returning e.evidence_id::text,e.repo,e.commit_sha,e.work_round,e.receipt_revision`,
+			issue.Key, task, issue.RunEpoch, issue.ModeEpoch, report.RequestID, workList(report.Evidence.PullRequests))
+		if err != nil {
+			return err
+		}
+		revoked, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+			ID, Repo, Commit string
+			Round, Revision  int64
+		}])
+		if err != nil {
+			return err
+		}
+		for _, item := range revoked {
+			architect, engine := evidenceStandingEnvelopes(issue, "check_result", item.ID, "stale", task, item.Round, item.Repo, item.Commit, item.Revision, &independent)
+			if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventEvidenceStandingChanged, architect, engine); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
 }
 
-func independentPassPayload(task string, pr engineevent.EnginePullRequestHead, state, reason string) any {
-	payload := engineevent.PullRequestIndependentPassChangedArchitect{}.Payload
-	payload.Repo, payload.Number, payload.Head, payload.TaskID, payload.State, payload.Reason = pr.Repo, pr.Number, pr.Head, &task, state, reason
-	return payload
+func independentOfImplementation(ctx context.Context, tx pgx.Tx, issue, task, agent string) (bool, error) {
+	var independent bool
+	err := tx.QueryRow(ctx, `select not exists(select 1 from work_session_requests w
+		where w.issue_key=$1 and w.task_id=$2 and w.role='implementer' and (
+		  (w.agent_key=$3 and w.current_attempt is not null) or exists (
+		    select 1 from issue_session_facts f where f.issue_key=w.issue_key and f.payload->>'request_id'=w.request_id::text
+		      and f.proves_running and f.agent_key=$3) or exists (
+		    select 1 from work_reports r where r.session_request_id=w.request_id and r.state='credited'
+		      and r.payload->'author'->>'agent_key'=$3)))`, issue, task, agent).Scan(&independent)
+	return independent, err
 }

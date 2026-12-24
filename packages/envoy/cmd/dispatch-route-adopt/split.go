@@ -17,7 +17,6 @@ import (
 	"strings"
 )
 
-// The old layout's files and the names its route facts stood under, in package api.
 const (
 	tableFile       = "routes_table.go"
 	shapesFile      = "routes_shapes.go"
@@ -31,59 +30,38 @@ const (
 	routeShapesName     = "routeShapes"
 	readClassesName     = "readClasses"
 
-	// hooksCondition is the one condition of routes() whose rows are the test hooks', mounted
-	// only where Deps.TestHooksEnabled is set. readRows refuses a row under any other condition,
-	// and sharedCode cuts the rows of this one alone.
 	hooksCondition = "s.deps.TestHooksEnabled"
 )
 
-// oldLayoutFiles are the old layout's files that hold its route facts, in the order the split
-// reads them and the adopter takes them whole from the new side: the table, the shapes and the
-// read classes. A side may hold none of one only where mayBeMissing says so.
 var oldLayoutFiles = []string{tableFile, shapesFile, readClassesFile}
 
-// mayBeMissing reports whether a side may hold none of one of oldLayoutFiles. Every old layout
-// holds the table and the shapes; read_classes.go is #4557's, and a side made before it has none.
 func mayBeMissing(name string) bool { return name == readClassesFile }
 
-// tree is the files of one revision of package api: a commit read through git, or a directory.
 type tree interface {
-	// read answers the bytes of one file of the package, by its base name.
 	read(name string) ([]byte, error)
-	// filesNaming answers the base names of the package's Go files whose text holds word.
 	filesNaming(word string) ([]string, error)
 }
 
-// oldRoute is everything the old layout said of one route: its row of routes() and its entry in
-// each side map. Each expression is the source text it was written as, so a description built
-// with fmt.Sprintf or a shared constant keeps being built that way.
 type oldRoute struct {
-	method  string // GET, POST, ...
-	pattern string // the pattern's value, which names the route's file
-	key     string // "<method> <pattern>"
+	method  string
+	pattern string
+	key     string
 
 	methodExpr, patternExpr, authExpr, descriptionExpr string
-	handler                                            string // the method of *server that serves it
+	handler                                            string
 	testHook                                           bool
 
 	writeClass, id, scopes, shape, read fact
 	readScope, approveOnly              bool
 
-	// packages are the import names the route's expressions qualify an identifier with.
 	packages map[string]bool
 }
 
-// fact is one side map's entry for a route: its value's source text, empty where the map holds
-// no entry, and the comments the map wrote above it.
 type fact struct {
 	value    string
 	comments []string
 }
 
-// splitOldLayout reads the old layout of src - the rows of routes() and the side maps beside them
-// in routes_table.go and routes_shapes.go - and answers one route file per route, by file name.
-// It fails on a fact it cannot place: a side-map entry no row has, a row two rows share, a comment
-// between rows, or a pattern it cannot read the value of.
 func splitOldLayout(src tree) (map[string][]byte, error) {
 	routes, imports, err := readOldLayout(src)
 	if err != nil {
@@ -107,8 +85,6 @@ func splitOldLayout(src tree) (map[string][]byte, error) {
 	return files, nil
 }
 
-// hasOldLayout reports whether src's routes_table.go still holds the table the side maps stand
-// beside: a []routeRow literal in routes().
 func hasOldLayout(src tree) (bool, error) {
 	content, err := src.read(tableFile)
 	if err != nil {
@@ -133,10 +109,6 @@ func hasOldLayout(src tree) (bool, error) {
 	return found, nil
 }
 
-// readOldLayout parses the old layout's files and joins every route's row to its side-map
-// entries. It answers the routes in the table's order and the import path of every package name
-// those files import. It reads each of oldLayoutFiles, and only a file mayBeMissing names may be
-// missing.
 func readOldLayout(src tree) ([]*oldRoute, map[string]string, error) {
 	fset := token.NewFileSet()
 	parsed := map[string]*ast.File{}
@@ -188,13 +160,11 @@ func readOldLayout(src tree) ([]*oldRoute, map[string]string, error) {
 		byKey[route.key] = route
 	}
 
-	// A key written as a package constant, such as read_classes.go's whoamiRow.
 	constants := stringConstants(parsed)
 	constantOf := func(name string) (string, bool) {
 		if text, known := constants[name]; known {
 			return text, known
 		}
-		// A constant another file of the package declares, such as the going catalogue's path.
 		text, err := packageStringConstant(src, name)
 		if err != nil {
 			return "", false
@@ -210,14 +180,11 @@ func readOldLayout(src tree) ([]*oldRoute, map[string]string, error) {
 		{tableFile, idRoutesName, func(route *oldRoute) *fact { return &route.id }},
 		{tableFile, routeScopesName, func(route *oldRoute) *fact { return &route.scopes }},
 		{shapesFile, routeShapesName, func(route *oldRoute) *fact { return &route.shape }},
-		// #4557 moved the read from a list beside the table into a map of its own file. A branch
-		// made before it has the list and no map, and one made after has the map and no list, so
-		// each is read where it is and neither is required.
 		{readClassesFile, readClassesName, func(route *oldRoute) *fact { return &route.read }},
 	}
 	for _, side := range maps {
 		file, read := parsed[side.file]
-		if !read { // a file mayBeMissing names, which src holds none of
+		if !read {
 			continue
 		}
 		literal := packageLiteral(file, side.name)
@@ -241,12 +208,6 @@ func readOldLayout(src tree) ([]*oldRoute, map[string]string, error) {
 		}
 	}
 
-	// The two facts the old layout wrote as a list of keys rather than as a map entry. Each is
-	// read where it is, and a branch that holds neither says nothing of that fact:
-	//   - readScopeRoutes is the pre-#4557 spelling of the read, a list of the routes a read-only
-	//     token may call, which is now the map above.
-	//   - approveScopeRoutes (#5239) is every route an approve-only token may call, which is the
-	//     ApproveOnly field. A branch made before #5239 has no such list and no such route.
 	lists := []struct {
 		name string
 		into func(*oldRoute) *bool
@@ -274,8 +235,6 @@ func readOldLayout(src tree) ([]*oldRoute, map[string]string, error) {
 	return routes, imports, nil
 }
 
-// readRows reads the rows of routes(): the []routeRow literal, and the routeRow literals the test
-// hooks append under `if s.deps.TestHooksEnabled`.
 func readRows(fset *token.FileSet, file *ast.File, text func(ast.Node) string, imports map[string]string, src tree) ([]*oldRoute, error) {
 	body := routesBody(file)
 	if body == nil {
@@ -297,10 +256,6 @@ func readRows(fset *token.FileSet, file *ast.File, text func(ast.Node) string, i
 					}
 					return false
 				}
-				// Any other condition decides whether its rows mount, and this reader does not know
-				// what it decides, so a row under it is refused rather than written as always
-				// mounted. `if s.deps.TestHooksEnabled && s.deps.Store != nil` is such a condition:
-				// read as a hooks block it would be right, read as none it writes 15 hooks ungated.
 				ast.Inspect(n, func(inner ast.Node) bool {
 					literal, isLiteral := inner.(*ast.CompositeLit)
 					if !isLiteral {
@@ -404,7 +359,6 @@ func readRows(fset *token.FileSet, file *ast.File, text func(ast.Node) string, i
 	return routes, nil
 }
 
-// routesBody is the body of func (s *server) routes(), nil where the file declares none.
 func routesBody(file *ast.File) *ast.BlockStmt {
 	for _, declared := range file.Decls {
 		function, ok := declared.(*ast.FuncDecl)
@@ -415,7 +369,6 @@ func routesBody(file *ast.File) *ast.BlockStmt {
 	return nil
 }
 
-// isRowSlice reports whether a composite literal's type is []routeRow.
 func isRowSlice(expression ast.Expr) bool {
 	slice, ok := expression.(*ast.ArrayType)
 	if !ok || slice.Len != nil {
@@ -425,7 +378,6 @@ func isRowSlice(expression ast.Expr) bool {
 	return ok && element.Name == "routeRow"
 }
 
-// packageLiteral is the composite literal a package-level var of that name is declared with.
 func packageLiteral(file *ast.File, name string) *ast.CompositeLit {
 	for _, declared := range file.Decls {
 		general, ok := declared.(*ast.GenDecl)
@@ -448,20 +400,12 @@ func packageLiteral(file *ast.File, name string) *ast.CompositeLit {
 	return nil
 }
 
-// mapEntry is one entry of a side map: its key, its value's expression and the fact it states.
 type mapEntry struct {
 	key  string
 	expr ast.Expr
 	fact fact
 }
 
-// mapEntries reads a side map's entries in their order, each with the comments written for it: a
-// comment above an entry, up to the entry above it, and a comment on the line an entry ends on.
-//
-// A comment that heads a group of entries is read as the first entry's alone. How far such a
-// group reaches is the reader's to tell - the maps nest one group in another, and most of
-// routeShapes' comments stand above one entry with the next entry right below - so reading it
-// onto every entry up to the next blank line would set it on routes it says nothing of.
 func mapEntries(fset *token.FileSet, file *ast.File, literal *ast.CompositeLit, text func(ast.Node) string, constant func(string) (string, bool)) ([]mapEntry, error) {
 	line := func(pos token.Pos) int { return fset.Position(pos).Line }
 	var comments []*ast.CommentGroup
@@ -508,7 +452,6 @@ func mapEntries(fset *token.FileSet, file *ast.File, literal *ast.CompositeLit, 
 	return entries, nil
 }
 
-// commentLines is a comment group's lines as written, each a // or /* */ comment of its own.
 func commentLines(group *ast.CommentGroup) []string {
 	lines := make([]string, 0, len(group.List))
 	for _, comment := range group.List {
@@ -517,8 +460,6 @@ func commentLines(group *ast.CommentGroup) []string {
 	return lines
 }
 
-// noCommentBetween fails on a comment inside a literal's braces that is in none of its elements:
-// such a comment would stand for no route once the rows are split.
 func noCommentBetween(fset *token.FileSet, file *ast.File, lbrace, rbrace token.Pos, elements []ast.Expr) error {
 	for _, group := range file.Comments {
 		if group.Pos() <= lbrace || group.End() >= rbrace {
@@ -534,17 +475,10 @@ func noCommentBetween(fset *token.FileSet, file *ast.File, lbrace, rbrace token.
 	return nil
 }
 
-// stringValue is the value of a string a key is written as: a literal, an `http.MethodX` constant,
-// or the two joined with `+`, which is how a key naming the method by its constant is written
-// ("GET /api/v1/whoami" as `http.MethodGet + " /api/v1/whoami"`). Any other expression is refused:
-// its value is the Go compiler's to know, and a key read wrongly would move a route's fact onto
-// another route.
 func stringValue(expression ast.Expr) (string, error) {
 	return stringValueWith(expression, func(name string) (string, bool) { return "", false })
 }
 
-// stringValueWith is stringValue with a package constant's value, for a key written as one
-// (`whoamiRow`, which read_classes.go declares beside its map).
 func stringValueWith(expression ast.Expr, constant func(string) (string, bool)) (string, error) {
 	switch value := expression.(type) {
 	case *ast.Ident:
@@ -583,8 +517,6 @@ func stringValueWith(expression ast.Expr, constant func(string) (string, bool)) 
 	}
 }
 
-// stringConstants is every package-level string constant the files declare, by name: a key
-// written as one (`whoamiRow`) reads as its value.
 func stringConstants(files map[string]*ast.File) map[string]string {
 	constants := map[string]string{}
 	for _, file := range files {
@@ -612,15 +544,12 @@ func stringConstants(files map[string]*ast.File) map[string]string {
 	return constants
 }
 
-// httpMethodConstants is net/http's method constants by their name, so a key that names its method
-// by the constant reads as the method.
 var httpMethodConstants = map[string]string{
 	"MethodGet": http.MethodGet, "MethodHead": http.MethodHead, "MethodPost": http.MethodPost,
 	"MethodPut": http.MethodPut, "MethodPatch": http.MethodPatch, "MethodDelete": http.MethodDelete,
 	"MethodConnect": http.MethodConnect, "MethodOptions": http.MethodOptions, "MethodTrace": http.MethodTrace,
 }
 
-// text is an expression as Go prints it, for a refusal naming what it could not read.
 func text(expression ast.Expr) string {
 	var out strings.Builder
 	if err := printer.Fprint(&out, token.NewFileSet(), expression); err != nil {
@@ -629,7 +558,6 @@ func text(expression ast.Expr) string {
 	return out.String()
 }
 
-// qualifiers adds to into every import name expression qualifies an identifier with.
 func qualifiers(expression ast.Node, imports map[string]string, into map[string]bool) {
 	ast.Inspect(expression, func(node ast.Node) bool {
 		if selector, ok := node.(*ast.SelectorExpr); ok {
@@ -643,8 +571,6 @@ func qualifiers(expression ast.Node, imports map[string]string, into map[string]
 	})
 }
 
-// packageStringConstant is the value of one package-level string constant of the package's
-// non-test files, written as one string literal: the value a row's pattern may name.
 func packageStringConstant(src tree, name string) (string, error) {
 	files, err := src.filesNaming(name)
 	if err != nil {
@@ -681,8 +607,6 @@ func packageStringConstant(src tree, name string) (string, error) {
 	return "", errors.New("no file of the package declares it a constant")
 }
 
-// renderRoute writes one route's file: the package clause, the imports its expressions name, and
-// the one declaration that registers it, formatted as gofmt formats it.
 func renderRoute(route *oldRoute, imports map[string]string) ([]byte, error) {
 	var out bytes.Buffer
 	out.WriteString("package api\n\n")
@@ -760,8 +684,6 @@ func renderRoute(route *oldRoute, imports map[string]string) ([]byte, error) {
 		}
 		field(route.read.comments, "Read", value)
 	case route.readScope:
-		// A branch made before #4557, whose read is a name in readScopeRoutes and not an entry:
-		// the route it named is a read that writes nothing, which is what the list meant.
 		field(nil, "Read", "readEntry{Writes: readWritesNothing}")
 	}
 	if route.approveOnly {
@@ -782,8 +704,6 @@ func renderRoute(route *oldRoute, imports map[string]string) ([]byte, error) {
 	return formatted, nil
 }
 
-// typedLiteral names the type of an entry's value, which the map's own type elided: {...} becomes
-// typeName{...}. A value written with its type already is answered as written.
 func typedLiteral(typeName, value string) (string, error) {
 	switch {
 	case strings.HasPrefix(value, "{"):

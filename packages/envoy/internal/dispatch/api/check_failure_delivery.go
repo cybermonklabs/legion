@@ -8,10 +8,8 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -23,27 +21,37 @@ type committedCIMessage struct {
 }
 
 func prepareCIFailureDelivery(_ context.Context, c *checkStatesSettler, _ string, computed *checkStatesComputed) (engineCheckStateCommit, error) {
-	var failures []struct{ repo, head, check, run, link string }
+	type ciFailure struct {
+		repo, head, check, link string
+		version                 int
+		ci                      bool
+	}
+	var failures []ciFailure
 	for _, head := range computed.heads {
 		for _, check := range head.states {
-			link, err := url.Parse(check.ciLink)
-			if check.ciRun != "" && err == nil && link.Scheme == "https" && link.Host != "" {
-				failures = append(failures, struct{ repo, head, check, run, link string }{head.repo, head.head, check.check, check.ciRun, check.ciLink})
+			if !check.isCI && check.state == model.PassStandsNo && check.reason == model.PassSubjectReasonFail {
+				failures = append(failures, ciFailure{head.repo, head.head, check.check, "", check.version, false})
+			} else if check.isCI && check.ciRun != "" {
+				link, err := url.Parse(check.ciLink)
+				if err == nil && link.Scheme == "https" && link.Host != "" {
+					failures = append(failures, ciFailure{head.repo, head.head, check.check, check.ciLink, check.version, true})
+				}
 			}
 		}
 	}
-	if len(failures) == 0 || c.standing == nil {
+	if len(failures) == 0 {
 		return nil, nil
 	}
 	var messages []committedCIMessage
 	computed.afterCommit = append(computed.afterCommit, func(ctx context.Context) {
 		for _, message := range messages {
-			if err := c.standing.s.finishStoredMessage(ctx, &message.message, message.written); err != nil {
-				slog.Warn("dispatch: deliver committed CI failure", "message", message.message.ID, "error", err)
-			}
+			c.messages.finishStoredMessage(ctx, &message.message, message.written)
 		}
 	})
 	return func(ctx context.Context, tx pgx.Tx, issue engineIssue) ([]model.Event, error) {
+		if issue.Mode != "a2" {
+			return nil, nil
+		}
 		var published []model.Event
 		for _, failure := range failures {
 			rows, err := tx.Query(ctx, `select distinct b.task_id from work_pr_bindings b
@@ -59,8 +67,20 @@ func prepareCIFailureDelivery(_ context.Context, c *checkStatesSettler, _ string
 			if err != nil {
 				return nil, err
 			}
+			if !failure.ci {
+				if len(tasks) != 0 {
+					event, err := c.openCheckFailure(ctx, tx, issue.Key, failure.repo, failure.head, failure.check, failure.version)
+					if err != nil {
+						return nil, err
+					}
+					if event.ID != 0 {
+						published = append(published, event)
+					}
+				}
+				continue
+			}
 			for _, task := range tasks {
-				source := failure.repo + ":" + failure.head + ":" + failure.check + ":" + failure.run
+				source := failure.repo + ":" + failure.head + ":" + failure.check
 				created, err := tx.Exec(ctx, `insert into work_ci_failures
 					(issue_key,task_id,source_id,repo,head,check_id,failure_link,run_epoch,mode_epoch)
 					values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict do nothing`, issue.Key, task, source,
@@ -69,6 +89,10 @@ func prepareCIFailureDelivery(_ context.Context, c *checkStatesSettler, _ string
 					return nil, err
 				}
 				if created.RowsAffected() == 0 {
+					if _, err := tx.Exec(ctx, `update work_ci_failures set failure_link=$4 where issue_key=$1 and task_id=$2 and source_id=$3
+						and run_epoch=$5 and mode_epoch=$6`, issue.Key, task, source, failure.link, issue.RunEpoch, issue.ModeEpoch); err != nil {
+						return nil, err
+					}
 					continue
 				}
 				var target sql.NullString
@@ -80,41 +104,21 @@ func prepareCIFailureDelivery(_ context.Context, c *checkStatesSettler, _ string
 					return nil, err
 				}
 				if target.Valid {
-					in := createMessageInput{Body: fmt.Sprintf("Check %s failed on current work for %s. Job log: %s", failure.check, task, failure.link), Target: new("session:" + target.String)}
+					in := createMessageInput{Body: fmt.Sprintf("Check %s failed on current work for %s. Job log: %s", failure.check, task, failure.link), Target: new("session:" + target.String), Delivery: new("steer")}
 					var pending committedCIMessage
-					var err error
-					pending.message, _, err = c.standing.s.writeStoredMessage(ctx, tx, "", nil, in, "steer", false, model.CheckStatesActor, &pending.written)
+					delivery, err := validateCreateMessage(&in)
+					if err != nil {
+						slog.Warn("dispatch: invalid CI failure notice", "issue", issue.Key, "error", err)
+						continue
+					}
+					pending.message, _, err = c.messages.writeStoredMessage(ctx, tx, "", nil, in, delivery, false, model.CheckStatesActor, &pending.written)
 					if err != nil {
 						return nil, err
 					}
 					messages = append(messages, pending)
 				}
-				if issue.Mode == "a1" {
-					payload := engineevent.WorkCIFailureEngine{}.Payload
-					payload.TaskID, payload.ObligationID = task, uuid.NewString()
-					if err := tx.QueryRow(ctx, `select coalesce(max((r.payload->>'work_round')::bigint),1)
-						from work_reports r join work_session_requests w on w.request_id=r.session_request_id
-						where r.issue_key=$1 and r.task_id=$2 and r.state='credited' and w.run_epoch=$3 and w.mode_epoch=$4`,
-						issue.Key, task, issue.RunEpoch, issue.ModeEpoch).Scan(&payload.WorkRound); err != nil {
-						return nil, err
-					}
-					row, err := events.EngineWorkEvent(issueOwner(issue.Key).event(engineevent.EngineEventWorkCIFailure, model.CheckStatesActor, payload), issue.RunEpoch, issue.Mode, issue.ModeEpoch)
-					if err != nil {
-						return nil, err
-					}
-					fact, err := c.events.Append(ctx, tx, row)
-					if err != nil {
-						return nil, err
-					}
-					published = append(published, fact)
-				} else if issue.Mode == "a2" && !open {
-					var now time.Time
-					if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
-						return nil, err
-					}
-					_, event, err := c.events.OpenWorkObligation(ctx, tx, model.CheckStatesActor, engineevent.EngineWorkObligation{
-						AddressedIssue: issue.Key, Kind: "check_state", SourceKind: "check_state", SourceID: task + ":" + source, OwedSince: workTime(now),
-					})
+				if !open {
+					event, err := c.openCheckFailure(ctx, tx, issue.Key, failure.repo, failure.head, failure.check, failure.version)
 					if err != nil {
 						return nil, err
 					}
@@ -126,4 +130,15 @@ func prepareCIFailureDelivery(_ context.Context, c *checkStatesSettler, _ string
 		}
 		return published, nil
 	}, nil
+}
+
+func (c *checkStatesSettler) openCheckFailure(ctx context.Context, tx pgx.Tx, key, repo, head, check string, version int) (model.Event, error) {
+	var now time.Time
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		return model.Event{}, err
+	}
+	_, event, err := c.events.OpenWorkObligation(ctx, tx, model.CheckStatesActor, engineevent.EngineWorkObligation{
+		AddressedIssue: key, Kind: "check_state", SourceKind: "check_state", SourceID: fmt.Sprintf("%s:%s:%s:%d", repo, head, check, version), OwedSince: workTime(now),
+	})
+	return event, err
 }

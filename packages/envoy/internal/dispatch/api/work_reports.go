@@ -58,7 +58,7 @@ func (s *server) postWorkReport(w http.ResponseWriter, r *http.Request) {
 	}
 	var proof workReportProof
 	s.commitEngineRequest(w, r, key, req, func(ctx context.Context, tx pgx.Tx, issue engineIssue, _ model.Actor) (string, error) {
-		if issue.Mode != "a1" && issue.Mode != "a2" {
+		if issue.Mode != "a2" {
 			return "writer_not_permitted", nil
 		}
 		var err error
@@ -81,7 +81,6 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 	var requestState string
 	var current, ran bool
 	var runEpoch, modeEpoch int64
-	// The daemon's first bound receipt, not the report body, proves the launch identity.
 	err := tx.QueryRow(ctx, `
 		select r.task_id, r.state, r.run_epoch, r.mode_epoch,
 		       coalesce(r.current_attempt = $3::text::uuid and r.session_id = $4, false),
@@ -122,12 +121,12 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 }
 
 func (s *server) recordWorkReport(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, in engineevent.EngineWorkReportRequest, proof workReportProof) (engineevent.EngineHTTPAnswer, error) {
-	reason, err := validateReviewReport(ctx, tx, issue, in)
+	round, decided, err := reviewReportRound(ctx, tx, issue, in)
 	if err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
-	if reason != "" {
-		return engineAnswerRefused(reason), nil
+	if decided {
+		return engineAnswerRefused("round_already_decided"), nil
 	}
 	var report engineevent.EngineWorkReport
 	err = tx.QueryRow(ctx, `
@@ -151,9 +150,9 @@ func (s *server) recordWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 		Summary: in.Summary, Evidence: in.Evidence, Attests: in.Attests, FailedTasks: in.FailedTasks, Rating: in.Rating,
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into work_reports (issue_key, report_id, task_id, session_request_id, session_attempt, state, payload, review_round_id)
-		values ($1, $2::text::uuid, $3, $4::text::uuid, $5::text::uuid, $6, $7::jsonb, $8::text::uuid)
-	`, issue.Key, report.ReportID, report.TaskID, report.RequestID, *report.SessionAttempt, proof.state, report, in.RoundID); err != nil {
+		insert into work_reports (issue_key, report_id, task_id, session_request_id, session_attempt, state, payload, review_round_id, submitted_review_round_id)
+		values ($1, $2::text::uuid, $3, $4::text::uuid, $5::text::uuid, $6, $7::jsonb, $8::text::uuid, $9::text::uuid)
+	`, issue.Key, report.ReportID, report.TaskID, report.RequestID, *report.SessionAttempt, proof.state, report, round, in.RoundID); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
 	switch proof.state {
@@ -205,15 +204,13 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 	if err := tx.QueryRow(ctx, `select record_revision from work_records where issue_key = $1`, issue.Key).Scan(&revision); err != nil {
 		return err
 	}
-	if issue.Mode == "a2" {
-		id, _, err := s.openWorkObligation(ctx, tx, actor, engineevent.EngineWorkObligation{
-			AddressedIssue: issue.Key, Kind: "report", SourceKind: "report", SourceID: report.ReportID, RecordRevision: revision,
-		})
-		if err != nil {
-			return err
-		}
-		report.ObligationID = &id
+	id, _, err := s.openWorkObligation(ctx, tx, actor, engineevent.EngineWorkObligation{
+		AddressedIssue: issue.Key, Kind: "report", SourceKind: "report", SourceID: report.ReportID, RecordRevision: revision,
+	})
+	if err != nil {
+		return err
 	}
+	report.ObligationID = &id
 	if _, err := tx.Exec(ctx, `
 		with credited as (
 		    update work_reports set state = 'credited', payload = $3::jsonb
@@ -227,17 +224,23 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 	`, issue.Key, report.ReportID, *report, report.RequestID, report.TaskID); err != nil {
 		return err
 	}
-	if err := s.creditReviewReceipt(ctx, tx, issue, actor, *report, revision); err != nil {
+	counted, err := s.creditReviewReceipt(ctx, tx, issue, actor, *report, revision)
+	if err != nil {
 		return err
 	}
-	if err := s.creditReportEvidence(ctx, tx, issue, actor, *report, revision); err != nil {
+	if counted {
+		if err := s.creditReportEvidence(ctx, tx, issue, actor, *report, revision); err != nil {
+			return err
+		}
+	}
+	if err := s.appendWorkReportRecorded(ctx, tx, issue, actor, *report); err != nil {
 		return err
 	}
-	return s.appendWorkReportRecorded(ctx, tx, issue, actor, *report)
+	return s.refreshEngineCloseBasis(ctx, tx, issue.Key, actor)
 }
 
 func (s *server) appendWorkReportRecorded(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report engineevent.EngineWorkReport) error {
-	var recorded engineevent.WorkReportRecordedArchitect
+	recorded := engineevent.WorkReportRecordedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
 	p := &recorded.Payload
 	p.ObligationID, p.RequestID, p.SessionAttempt = report.ObligationID, report.RequestID, report.SessionAttempt
 	p.Outcome, p.WorkRound, p.Late = report.Outcome, report.WorkRound, report.Late
@@ -259,7 +262,10 @@ func (s *server) appendWorkReportRecorded(ctx context.Context, tx pgx.Tx, issue 
 	for i, pr := range report.Evidence.PullRequests {
 		p.Evidence.PullRequests[i] = pr
 	}
-	return s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkReportRecorded, recorded)
+	engine := engineevent.WorkReportRecordedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+	engine.Payload.ObligationID, engine.Payload.RequestID, engine.Payload.SessionAttempt = p.ObligationID, p.RequestID, p.SessionAttempt
+	engine.Payload.Outcome, engine.Payload.WorkRound, engine.Payload.Late = p.Outcome, p.WorkRound, p.Late
+	return s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkReportRecorded, recorded, engine)
 }
 
 func readWorkRecordReports(ctx context.Context, q queryer, key string) ([]engineevent.EngineWorkReport, error) {

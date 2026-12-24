@@ -18,11 +18,3 @@ CREATE TABLE work_report_evidence (
 
 CREATE INDEX work_report_evidence_subject ON work_report_evidence
     (issue_key, task_id, repo, number, run_epoch, mode_epoch, receipt_revision DESC);
-
-CREATE TABLE work_check_round_outcomes (
-    issue_key text NOT NULL,
-    report_id uuid NOT NULL,
-    outcome text NOT NULL,
-    PRIMARY KEY (issue_key, report_id),
-    FOREIGN KEY (issue_key, report_id) REFERENCES work_reports(issue_key, report_id) ON DELETE CASCADE
-);

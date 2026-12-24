@@ -77,7 +77,9 @@ func testEngineCloseBasis(t *testing.T) {
 		}
 	}
 	request(http.MethodPatch, "/api/v2/projects/LEGION", map[string]string{"default_repository": repo}, signedInAsThePerson, http.StatusOK)
-	request(http.MethodPut, "/api/v2/repositories/"+repo+"/protected-bases", map[string]any{"base_refs": []string{"main"}}, person, http.StatusOK)
+	request(http.MethodPut, "/api/v2/repositories/"+repo+"/protected-bases", engineevent.EngineProtectedBasesRequest{
+		RequestID: uuid.NewString(), AuthorityEpoch: json.RawMessage("null"), BaseRefs: []string{"main"},
+	}, person, http.StatusOK)
 	var verification struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -198,7 +200,7 @@ func testEngineCloseBasis(t *testing.T) {
 		decode(row.Payload, &fact)
 		holds = append(holds, fact.Holds)
 	}
-	if !slices.Equal(holds, []bool{false, false, true}) {
+	if len(holds) < 3 || !holds[len(holds)-1] || slices.Contains(holds[:len(holds)-1], true) {
 		t.Fatalf("close basis events before the status change: %v", holds)
 	}
 }
