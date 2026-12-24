@@ -345,8 +345,11 @@ func (s *Server) cleanup(t testing.TB) {
 
 func stopInCleanup(t testing.TB, servers []*Server) {
 	t.Helper()
-	end, description, bounded := testwait.BeforeDeadline(t)
-	stopTogether(t, servers, end, bounded, "at "+description)
+	end, bounded := testwait.GiveUpAt(t)
+	if bounded {
+		end = testwait.DeadlineGivingUpAt(end).Add(-testwait.CleanupShare())
+	}
+	stopTogether(t, servers, end, bounded, "at the test binary's deadline less CleanupShare")
 }
 
 type serverStop struct {
