@@ -1,4 +1,4 @@
-import Engine.Proofs.R9ADelivery.FenceLink
+import Engine.Contracts
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -29,6 +29,52 @@ theorem departedDutyFromLaterObservation {rules : Rules} (r : Runner rules) (b :
   by_cases early : k < later
   · exact unread k lower early
   · exact unreadFrom k (Nat.le_of_not_gt early) upper
+
+/-- A configured A1 drain cannot take an exact typed delivery receipt:
+the passive reader exception is only for a frozen A2 duty. -/
+theorem reverseDrainHasNoTypedReceipt (r : Runner Original) (input : InputTrace)
+    {cut : Nat} {key : EscalationKey} {duty : DutyId} {id : SessionId} {limits : Limits}
+    (configured : (r.state cut).native.limits = some limits)
+    (phase : IssueDrainPhase (r.state cut) key.issue .a1 .a2)
+    (reader : (world (r.state (cut + 1))).currentArchitect key id) :
+    ¬ (project r input).deliveryReceipts cut duty id := by
+  intro receipt
+  obtain ⟨label, delivered⟩ := (projectedDutyIntake r input cut duty id).mp receipt
+  obtain ⟨_, _, actual, _, _, actualReader, fresh, written, _, _⟩ := delivered.deliveryExactly
+  have same : actual = key :=
+    congrArg Attempt.key (Option.some.inj (actualReader.2.symm.trans reader.2))
+  subst actual
+  have allowed : (r.state cut).permitsDutyIntake duty.native id (r.state (cut + 1)).native.duties := by
+    have step := r.nativeStepAt cut _ label (by intro _ bad; cases bad)
+    cases step
+    assumption
+  rcases allowed with missing | allowed
+  · rw [configured] at missing
+    cases missing
+  have recorded : (r.state (cut + 1)).native.duties.reads (duty.native, id) = some key := by
+    rw [written]
+    simp [put]
+  rcases allowed key recorded fresh.1 with active | ⟨_, _, _, draining, _⟩
+  · obtain ⟨_, _, _, _, nowActive, _⟩ := active.1
+    cases phase.symm.trans nowActive
+  · have sameOwner := (OpaqueModeDrain.Phase.draining.inj (phase.symm.trans draining)).1
+    cases sameOwner
+
+theorem reverseDrainHasNoWorkOrRefusalRead (r : Runner Original) (input : InputTrace)
+    {cut : Nat} {key : EscalationKey} {duty : DutyId} {id : SessionId} {limits : Limits}
+    (configured : (r.state cut).native.limits = some limits)
+    (phase : IssueDrainPhase (r.state cut) key.issue .a1 .a2)
+    (nonParent : ∀ parent, duty ≠ .parent parent) :
+    ¬ ReadDuty r (project r input) cut duty key id := by
+  intro read
+  apply reverseDrainHasNoTypedReceipt r input configured phase read.1
+  cases duty with
+  | work owed => exact read.2.2
+  | refusal refused => exact read.2.2
+  | parent parent => exact (nonParent parent rfl).elim
+
+#print axioms reverseDrainHasNoTypedReceipt
+#print axioms reverseDrainHasNoWorkOrRefusalRead
 
 #print axioms dutyModeDispositionFromLaterObservation
 #print axioms departedDutyFromLaterObservation
