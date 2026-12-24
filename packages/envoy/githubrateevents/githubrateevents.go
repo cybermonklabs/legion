@@ -442,9 +442,6 @@ func (p *Pass) Once(ctx context.Context, at time.Time) {
 	}
 }
 
-// queue makes the minute's next messages for state (Envelopes) and buffers each until the stream
-// acknowledges it (flush).
-// A message that cannot be made, or that a full buffer drops, leaves its seq as a gap.
 func (p *Pass) queue(state *scopeState, at time.Time, leaving bool) error {
 	callers, holds := p.cfg.Accumulator.Take(state.scope.key())
 	windows := []githubrate.Window{}
