@@ -478,6 +478,23 @@ func DeliverSubject(sessionID string) string {
 // none.
 const RelayReplyPrefix = NotificationTopicPrefix + "envoy.relayreply."
 
+// The replies a session sends on a relay frame's reply subject, each exactly one ASCII word: the
+// listener's session relay reads them (cmd/listener's sessionRelays.onReply), and every session
+// client and stand-in answers with them. Beside them a session may send two replies that are no
+// word, a refusal's class and a refusal summary (cmd/listener's parseRelayRefusedClass and
+// parseRelayRefusalSummary); the relay socket passes on no other body.
+const (
+	// RelayReplyReceived: the frame decoded, before any host work. The receipt.
+	RelayReplyReceived = "received"
+	// RelayReplyProgress: the frame is held unwritten; its ack wait starts again.
+	RelayReplyProgress = "progress"
+	// RelayReplyDone: the frame is written (or skipped); the message is acked. Also a receipt.
+	RelayReplyDone = "done"
+	// RelayReplyNak: the session cannot take the frame; the server delivers it again after the
+	// delay the message's own delivery count earns (cmd/listener's relayNakDelayFor).
+	RelayReplyNak = "nak"
+)
+
 // SessionReplySubject is the reply subject of one request made of session sessionID,
 // <inbox>.<session id>.<token>: inbox a reply inbox of the requester's own (nats.NewInbox), or an
 // edge listener's receipt family and a nuid (RelayReplyPrefix), then the session's id, then a
@@ -639,7 +656,12 @@ var streamSubjects = []string{
 	ExceptionTopicPrefix + "notifications.team.>",
 }
 
-var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
+var listenerOwnStreamLanes = []string{
+	KeptTopicPrefix + ">",
+	SessionResumeSubjectPrefix + ">",
+	TakeoverSubjectPrefix + ">",
+	DirectSendReceiptPrefix + ">",
+}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
@@ -688,6 +710,7 @@ var privateStreamSubjects = []string{
 	KeptTopicPrefix + ">",
 	SessionResumeSubjectPrefix + ">",
 	TakeoverSubjectPrefix + ">",
+	DirectSendReceiptPrefix + ">",
 }
 
 // PrivateStreamSubjects returns a copy of the stream's private subject patterns.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -740,15 +741,27 @@ func TestTheBackfillMarksEveryRequestWithItsUserAgent(t *testing.T) {
 }
 
 type callerTransport struct {
-	base http.RoundTripper
+	base   http.RoundTripper
+	prefix string
 
 	mu      sync.Mutex
 	callers map[string][]string
 }
 
+func newBackfillCallerTransport(t *testing.T, apiBase string) *callerTransport {
+	t.Helper()
+	u, err := url.Parse(apiBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &callerTransport{base: http.DefaultTransport.(*http.Transport).Clone(),
+		prefix: strings.TrimSuffix(u.Path, "/"), callers: map[string][]string{}}
+}
+
 func (c *callerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	key := req.Method + " " + strings.TrimPrefix(req.URL.Path, c.prefix)
 	c.mu.Lock()
-	c.callers[req.Method+" "+req.URL.Path] = append(c.callers[req.Method+" "+req.URL.Path], githubrate.CallerOf(req.Context()))
+	c.callers[key] = append(c.callers[key], githubrate.CallerOf(req.Context()))
 	c.mu.Unlock()
 	return c.base.RoundTrip(req)
 }
@@ -759,7 +772,7 @@ func TestTheBackfillsCallsCountUnderCIBackfill(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
 	rig.openPR(1, backfillSHA(1))
-	recorder := &callerTransport{base: http.DefaultTransport.(*http.Transport).Clone(), callers: map[string][]string{}}
+	recorder := newBackfillCallerTransport(t, rig.github.url)
 	rig.network = recorder
 
 	code, out := rig.run("--steady-hour", "acme=0")

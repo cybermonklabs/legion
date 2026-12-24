@@ -60,6 +60,10 @@ func TestADurableDeclaredOnTheCIEventsRowReachesTheWebhookListenersGrants(t *tes
 		"$JS.API.CONSUMER.INFO." + stream + ".example-ci-reader",
 		"$JS.API.CONSUMER.CREATE." + stream + ".example-ci-reader",
 		"$JS.API.CONSUMER.CREATE." + stream + ".example-ci-reader.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>",
 	}
 	for name, grant := range map[string]Permissions{
 		"WebhookListener":     webhookListener(Listener("example-hub"), table),
