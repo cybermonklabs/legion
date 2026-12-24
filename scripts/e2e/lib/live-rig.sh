@@ -90,9 +90,6 @@ live_rig_cleanup() {
   fi
   if [ -n "$work" ]; then
     removal_log=$evidence/work-removal.log
-    # An unlink stuck in the kernel may not exit even after SIGKILL. Wait on
-    # a result pipe with a deadline, not on the remover, and give it no copy
-    # of the transcript's stdout/stderr that could keep the transcript open.
     if IFS= read -r -t "$remove_wait" removed < <(
       trap - EXIT
       unset LEGION_E2E_RUN

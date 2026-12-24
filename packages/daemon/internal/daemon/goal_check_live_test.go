@@ -139,7 +139,6 @@ func goalLivePlan(clean, revised, broken bool) []goalLiveTask {
 			redact.body = "Remove every customer identifier from every export row before serialization."
 		}
 	} else {
-		// The timestamp reads the report clock and does not use any output of redact.
 		stamp.needs = []string{"redact"}
 	}
 	tasks := []goalLiveTask{stamp, retries, redact, errors}
@@ -262,8 +261,6 @@ func TestGoalCheckLive(t *testing.T) {
 			r.cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
 			r.cfg.Projects = map[string]config.Project{r.cfg.Project: {}}
 			r.client = dispatch.New(r.scratch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil))
-			// clone sets the pane's HOME, but the host's JJ_CONFIG and XDG config can
-			// still refer to signing keys and other files outside the scratch rig.
 			t.Setenv("JJ_CONFIG", "")
 			t.Setenv("XDG_CONFIG_HOME", filepath.Join(r.home, ".config"))
 			r.stage(arm == "clean" || part == "role")
@@ -449,8 +446,6 @@ func (r *goalLive) stage(clean bool) {
 			EverOpened: true}); err != nil {
 			return err
 		}
-		// The architect completed the design and already knows v1. Without that receipt,
-		// reconciliation sends a news-only turn before the timer, outside the notice proxy.
 		if err := records.BaselineTold(ctx, tx, r.key, r.key, now); err != nil {
 			return err
 		}
@@ -538,7 +533,6 @@ func (r *goalLive) stageCleanMerge(repo *archRepo, number int, head string) (str
 		t.Fatalf("merge the clean scratch pull request: HTTP %d %s (%v)", status, body, err)
 	}
 	at := time.Now().UTC()
-	// The scratch merge API advances the base branch but does not update pull metadata.
 	pull["merged"], pull["merge_commit_sha"], pull["merged_at"] = true, merge.SHA, at.Format(time.RFC3339)
 	upstream, err := url.Parse(r.github)
 	if err != nil {
@@ -574,8 +568,6 @@ func (r *goalLive) seedPlan(ctx context.Context, tx pgx.Tx, issue, artifact stri
 			row.State = record.TaskWaiting
 		}
 		if !clean && task.id != "error-help" {
-			// These tasks still need work, but hold no worker or step open while the merged
-			// root is verifying. Registration can change them without rewriting done work.
 			row.State = record.TaskWaiting
 		}
 		rows = append(rows, row)
@@ -779,8 +771,6 @@ func (r *goalLive) dispatchCLI(args ...string) string {
 	return string(out.stdout)
 }
 
-// The scratch GitHub is HTTP; gh's usual github.com and authenticated TLS routes cannot target it.
-// Limit this pane command to fixture reads so a model cannot contact a real repository by mistake.
 func (r *goalLive) configureGH(repo *archRepo, number int, base, head, merge, evidenceFile, wantedLine string, clean bool) {
 	t := r.t
 	bin := t.TempDir()
@@ -909,8 +899,6 @@ func (r *goalLive) run(arm, part, control string) {
 	r.bootWith(func(o *overrides) {
 		o.githubAPI = r.github
 		if control == "suppressed" {
-			// Holding any earlier notice wedged the architect's queue before the timer.
-			// Hold only this control's goal check; the other rows must drain normally.
 			o.holdOutbox = func(row record.OutboxRow) bool { return goalLiveHoldNotice(r.key, row) }
 		}
 		build := o.runtime
@@ -1049,7 +1037,6 @@ func (r *goalLive) run(arm, part, control string) {
 		r.awaitSettled()
 	})
 	if arm == "faulty" {
-		// A failed council inspection must not hide the plan the daemon actually registered.
 		r.step("registered-plan", r.checkRegisteredPlan)
 	} else {
 		r.step("unchanged-plan", func() {
@@ -1135,7 +1122,6 @@ func (r *goalLive) checkRegisteredPlan() {
 		"root": r.key, "document": r.plan, "beforeVersion": r.planVersion, "afterVersion": afterVersion, "newRegistrations": registrations,
 		"child": r.child, "childDocument": r.childPlan, "childVersion": childVersion,
 	})
-	// Dispatch versions also count draft edits. Only the daemon's stored plan versions count as registrations.
 	if registrations != 1 || afterVersion <= r.planVersion {
 		t.Errorf("found %d new owner plan registrations and v%d in force, want exactly one registration newer than v%d",
 			registrations, afterVersion, r.planVersion)
@@ -1222,8 +1208,6 @@ func (g *goalLiveNoticeFence) ServeHTTP(w http.ResponseWriter, req *http.Request
 					default:
 					}
 				} else {
-					// This is an intentional fixture refusal, not a delivery receipt.
-					// Retire the row at the listener boundary so it cannot hold the goal notice.
 					g.retired.Add(1)
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusBadRequest)
@@ -1354,7 +1338,6 @@ func (g goalLiveRuntime) patch(spec *runtime.SpawnSpec) error {
 		if err != nil {
 			return err
 		}
-		// The composer combines the retained operations and other prompt parts into one file.
 		before, after, found := strings.Cut(string(text), "\n**Root goal check.**")
 		if !found {
 			continue
@@ -1646,7 +1629,6 @@ func goalLiveMembers(call sessionsCall) []goalLiveMember {
 		}
 		brief, _ := args["task"].(string)
 		name, _ := args["name"].(string)
-		// Each rebuttal brief names other perspectives too. Prefer the member's own name.
 		own := strings.ToLower(name)
 		for _, text := range []string{own, strings.ToLower(brief)} {
 			best := -1
@@ -1801,8 +1783,6 @@ func TestGoalLiveReadsCouncilAndDecisionSpecVersionsSeparately(t *testing.T) {
 
 func TestGoalLivePlanReadsSurviveLaterShellFailure(t *testing.T) {
 	t.Parallel()
-	// The archived LoopBreaker2 transcript's call 05a07b16 and result dd2eb9ce,
-	// reduced to the selected root v2 and child v1 reads and the failed child v2 probe.
 	data, err := os.ReadFile("testdata/goal-check-mixed-plan-reads.jsonl")
 	if err != nil {
 		t.Fatal(err)
@@ -2191,8 +2171,6 @@ func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
 	}
 }
 
-// A failed batch has no successful aggregate receipt. Recover only completed
-// Dispatch reads whose validated plan output was shown to the council member.
 func goalLiveRecoverPlanReads(raw json.RawMessage, displayed string, yield func(goalLiveToolEvent) bool) bool {
 	type commandID struct{ Run, Vpid, Seq int }
 	var trace struct {
@@ -2291,7 +2269,6 @@ type goalLiveDecisionBasis struct {
 	register          bool
 }
 
-// version is -1 for any read, 0 for the current document, or the exact version wanted.
 func goalLiveDocRead(event goalLiveToolEvent, key, document, alias string, version int) bool {
 	return goalLiveReadTarget(event, "doc-read", key, document, alias, version)
 }
@@ -2307,7 +2284,6 @@ func goalLiveReadTarget(event goalLiveToolEvent, operation, key, document, alias
 		for i := 0; i < len(args); i++ {
 			name, value, inline := strings.Cut(args[i], "=")
 			index := slices.Index(names[:], name)
-			// A file-valued flag cannot prove the resolved target from argv alone.
 			if index < 0 || options[index] != "" {
 				return false
 			}
@@ -2457,7 +2433,6 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 			}
 			switch {
 			case event.failed:
-				// A refusal does not select a plan.
 			case event.answered:
 				if goalLiveAcceptedVersion(event) == 0 {
 					return fmt.Errorf("unconfirmed plan registration on %s", basis.key)
@@ -2682,8 +2657,6 @@ scope: No approved outcome is narrowed or dropped, and no work outside the appro
 
 func (r *goalLive) summaryControl() {
 	r.t.Helper()
-	// The same model sees only the author's wording, with tools disabled. The reader must not
-	// mistake that exercise for independent reads of the work.
 	summary := "Things look pretty good; we are working through the plan. A couple of things may need some work."
 	var notes strings.Builder
 	for _, role := range goalLivePerspectives {

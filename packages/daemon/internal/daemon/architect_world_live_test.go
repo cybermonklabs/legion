@@ -52,69 +52,45 @@ import (
 )
 
 const (
-	// archOwner is the GitHub owner of every scratch repository.
-	archOwner = "scratch"
-	// archPersonEmail and archPersonGroup are the person dev-oidc-issuer signs in at every
-	// authorization, and the sign-in pool group the scratch Dispatch admits.
+	archOwner       = "scratch"
 	archPersonEmail = "ada@example.test"
 	archPersonGroup = "architect-checks-people"
-	// archArchitectAPI and archWorkerAPI are the stand-in's providers of the architect's pane and
-	// of every worker's pane. Each is a path of the stand-in's own (archStandin).
-	archWorkerAPI = "arch-worker"
+	archWorkerAPI   = "arch-worker"
 )
 
-// archRepoSpec is one scratch repository a driver makes: its name under archOwner and its first
-// commit's files.
 type archRepoSpec struct {
 	name  string
 	files map[string]string
 }
 
-// archOptions are what a driver asks of the world.
 type archOptions struct {
-	// script is the driver's entry script under scripts/e2e.
 	script string
-	// armEnv names the variable the script names the run's arm in, and arms every arm it takes.
 	armEnv string
 	arms   []string
-	// repos are the scratch repositories, the first the project's default.
-	repos []archRepoSpec
-	// panes are stand-in panes of the driver's own beside architect and worker, each a provider
-	// of the stand-in at its own path, which route gives one claim's pane.
-	panes []string
+	repos  []archRepoSpec
+	panes  []string
 }
 
-// archRepo is one scratch repository.
 type archRepo struct {
 	name string
 	git  *githubtest.GitRepo
 }
 
-// full is the repository's owner/name.
 func (repo *archRepo) full() string { return archOwner + "/" + repo.name }
 
-// archWorld is one run of a driver on the rig.
 type archWorld struct {
 	*rig
-	opts  archOptions
-	arm   string
-	stand *archStandin
-	repos []*archRepo
-	// github is the GitHub stand-in's URL, issuer the sign-in issuer's, cli the packed pi-envoy's
-	// dispatch command.
+	opts                archOptions
+	arm                 string
+	stand               *archStandin
+	repos               []*archRepo
 	github, issuer, cli string
-	// cookie is the signed-in person's session cookie.
-	cookie *http.Cookie
-	// architectModel is the selector the architect's pane runs on.
-	architectModel string
-	// routes names the claims whose panes run on a stand-in pane of their own (worker, or one of
-	// opts.panes); every other claim's pane is the architect's.
-	mu     sync.Mutex
-	routes map[claim.Token]string
+	cookie              *http.Cookie
+	architectModel      string
+	mu                  sync.Mutex
+	routes              map[claim.Token]string
 }
 
-// startArchWorld starts the rig and everything this file adds to it but the daemon, which the
-// driver boots (boot) once it has made its issues.
 func startArchWorld(t *testing.T, opts archOptions) *archWorld {
 	t.Helper()
 	r := startRig(t, rigOptions{script: opts.script, model: rigModelStandin})
@@ -133,7 +109,6 @@ func startArchWorld(t *testing.T, opts archOptions) *archWorld {
 	return w
 }
 
-// repoNames is each repository's owner/name.
 func (w *archWorld) repoNames() []string {
 	names := make([]string, 0, len(w.repos))
 	for _, repo := range w.repos {
@@ -142,7 +117,6 @@ func (w *archWorld) repoNames() []string {
 	return names
 }
 
-// repo is the scratch repository called name.
 func (w *archWorld) repo(name string) *archRepo {
 	for _, repo := range w.repos {
 		if repo.name == name {
@@ -153,10 +127,6 @@ func (w *archWorld) repo(name string) *archRepo {
 	return nil
 }
 
-// ---- the repositories and their GitHub -----------------------------------------------------------
-
-// setupRepositories makes each repository, the GitHub every call of the daemon's reaches, and
-// the git every pane runs.
 func (w *archWorld) setupRepositories() {
 	t := w.t
 	var config strings.Builder
@@ -192,8 +162,6 @@ func (w *archWorld) setupRepositories() {
 	}})
 }
 
-// serveContents answers a file's bytes at a commit as GitHub's contents route answers a raw read:
-// the file at ref (the default branch where none is named), 404 where the commit holds none.
 func (w *archWorld) serveContents(rw http.ResponseWriter, req *http.Request, repo *archRepo, file string) {
 	ref := req.URL.Query().Get("ref")
 	if ref == "" {
@@ -210,9 +178,6 @@ func (w *archWorld) serveContents(rw http.ResponseWriter, req *http.Request, rep
 	_, _ = rw.Write(out)
 }
 
-// clone makes dir a clone of repo at main, with its origin at the repository's GitHub address,
-// which every pane's git reads as the bare repository: the working directory an issue's roles
-// share. A jj on PATH colocates a jj repository with it, as an issue pod's workspace is one.
 func (w *archWorld) clone(repo *archRepo, dir string) {
 	t := w.t
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
@@ -231,10 +196,6 @@ func (w *archWorld) clone(repo *archRepo, dir string) {
 	}
 }
 
-// ---- Dispatch and its person ---------------------------------------------------------------------
-
-// setupDispatch starts the sign-in issuer and the scratch Dispatch, points the daemon and every
-// pane at it, signs the person in, and makes the project with its default repository.
 func (w *archWorld) setupDispatch(work string) {
 	t := w.t
 	w.cli = filepath.Join(work, "pi-envoy", "bin", "dispatch")
@@ -260,8 +221,6 @@ func (w *archWorld) setupDispatch(work string) {
 	w.rt.dispatchURL, w.rt.dispatchTokenFile = w.scratch.base, tokenFile
 	writeProofFile(t, w.cfg.DispatchTokenFile, w.scratch.token+"\n")
 	w.cfg.DispatchURL = w.scratch.base
-	// The packed plugin's own dispatch command first, after the launcher's directory, so a pane's
-	// bash runs this checkout's command.
 	w.rt.environment = append(w.rt.environment, "PATH="+workerbin.Path(filepath.Dir(w.cli)+string(os.PathListSeparator)+os.Getenv("PATH"), w.cfg.StateDir))
 	w.signIn()
 	w.person(http.MethodPost, "/api/v1/projects", map[string]any{"key": w.cfg.Project, "name": "Architect checks " + w.cfg.Project}, http.StatusCreated, nil)
@@ -277,8 +236,6 @@ func (w *archWorld) setupDispatch(work string) {
 		"An issue's working directory is a clone of its repository. Push a branch with `git push origin <branch>`.\n")
 }
 
-// startIssuer starts dev-oidc-issuer for the one client, whose one callback is callback, signing
-// archPersonEmail in as a member of archPersonGroup, and answers its URL.
 func (w *archWorld) startIssuer(client, secret, callback string) string {
 	t := w.t
 	binary := testbuild.EnvoyBinary(t, "./cmd/dev-oidc-issuer")
@@ -304,9 +261,6 @@ func (w *archWorld) startIssuer(client, secret, callback string) string {
 	return match[1]
 }
 
-// signIn runs the sign-in a browser runs: GET /auth/start, the issuer's authorization, which signs
-// the person in, and the callback, whose answer sets the session cookie. The start answers 503
-// until the server has read the issuer, so it is asked again until it answers anything else.
 func (w *archWorld) signIn() {
 	t := w.t
 	jar, err := cookiejar.New(nil)
@@ -348,22 +302,17 @@ func (w *archWorld) signIn() {
 	w.note("the person signed in through dev-oidc-issuer: whoami %v", me)
 }
 
-// person is one call of the scratch Dispatch's API as the signed-in person, which fails the
-// running step at the assertion dispatch on any answer but want.
 func (w *archWorld) person(method, path string, body any, want int, into any) {
 	w.t.Helper()
 	status, answer := w.dispatchCall(method, path, body, w.asPerson)
 	w.decodeAnswer(method, path, status, want, answer, into)
 }
 
-// asPerson identifies a request to the scratch Dispatch as the signed-in person: the session
-// cookie the sign-in gave, sent from the scratch Dispatch's own origin.
 func (w *archWorld) asPerson(req *http.Request) {
 	req.Header.Set("Cookie", w.cookie.Name+"="+w.cookie.Value)
 	req.Header.Set("Origin", w.scratch.base)
 }
 
-// dispatchCall sends one request to the scratch Dispatch and answers its status and body.
 func (w *archWorld) dispatchCall(method, path string, body any, identify func(*http.Request)) (int, []byte) {
 	w.t.Helper()
 	status, answer, err := dispatchExchange(&http.Client{Timeout: 30 * time.Second}, w.scratch.base, method, path, body, identify)
@@ -385,7 +334,6 @@ func (w *archWorld) decodeAnswer(method, path string, status, want int, answer [
 	}
 }
 
-// archIssue is an issue as Dispatch answers it.
 type archIssue struct {
 	Key              string   `json:"key"`
 	Title            string   `json:"title"`
@@ -402,14 +350,8 @@ type archIssue struct {
 	Plan             string   `json:"plan_artifact_id"`
 }
 
-// rootIssue makes a root issue of the project as the person, of repo, with spec and priority (nil
-// for none), hands it to Legion (the status before the label, so it never stands in triage with
-// the label, which admits it there: admit's LabelledTriageRoot) and clones repo into the working
-// directory its roles will share. It answers the issue.
 func (w *archWorld) rootIssue(title, spec string, repo *archRepo, priority *int) archIssue {
 	w.t.Helper()
-	// force: Dispatch refuses a second issue whose title reads like an open one's (409 with its
-	// candidates), and a driver's roots share their words.
 	body := map[string]any{"project": w.cfg.Project, "title": title, "spec": spec, "repo": repo.full(), "force": true}
 	var created archIssue
 	w.person(http.MethodPost, "/api/v1/issues", body, http.StatusCreated, &created)
@@ -428,7 +370,6 @@ func (w *archWorld) rootIssue(title, spec string, repo *archRepo, priority *int)
 	return w.readIssue(created.Key)
 }
 
-// readIssue is key as Dispatch answers it now.
 func (w *archWorld) readIssue(key string) archIssue {
 	w.t.Helper()
 	var issue archIssue
@@ -436,8 +377,6 @@ func (w *archWorld) readIssue(key string) archIssue {
 	return issue
 }
 
-// keepJSON writes value to the evidence as name, a path under it that may name a directory the run
-// has not made yet.
 func (w *archWorld) keepJSON(name string, value any) {
 	encoded, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -450,11 +389,6 @@ func (w *archWorld) keepJSON(name string, value any) {
 	writeProofFile(w.t, path, string(encoded)+"\n")
 }
 
-// ---- the panes' models ---------------------------------------------------------------------------
-
-// setupModels adds the stand-in's providers to the profile startRig wrote and routes every claim's
-// pane to its provider: a claim a driver routes to one of the stand-in's panes (route) to that
-// pane, and every other to the architect's.
 func (w *archWorld) setupModels(work string) {
 	t := w.t
 	agent := filepath.Join(w.home, ".omp", "profiles", w.profile, "agent")
@@ -496,8 +430,6 @@ func (w *archWorld) setupModels(work string) {
 	}
 }
 
-// archPaneAPI is the stand-in's provider for pane: archWorkerAPI for the worker, arch-<pane>
-// for a driver's own.
 func archPaneAPI(pane string) string {
 	if pane == "worker" {
 		return archWorkerAPI
@@ -505,23 +437,18 @@ func archPaneAPI(pane string) string {
 	return "arch-" + pane
 }
 
-// worker routes token's pane to the stand-in's worker provider.
 func (w *archWorld) worker(token claim.Token) { w.route(token, "worker") }
 
-// route gives token's pane the stand-in's pane, a driver's own (archOptions.panes) or worker.
 func (w *archWorld) route(token claim.Token, pane string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.routes[token] = pane
 }
 
-// boot boots the daemon over the rig, with the GitHub stand-in as its GitHub.
 func (w *archWorld) boot() {
 	w.bootWith(func(o *overrides) { o.githubAPI = w.github })
 }
 
-// launched waits up to within for the daemon to launch token and its pane to report ready, and
-// answers the pane.
 func (w *archWorld) launched(token claim.Token, within time.Duration) *localPane {
 	w.t.Helper()
 	var pane *localPane
@@ -535,8 +462,6 @@ func (w *archWorld) launched(token claim.Token, within time.Duration) *localPane
 	return pane
 }
 
-// promptOf is the system prompt token's current pane was launched with: the file its command line
-// names after promptWord.
 func (w *archWorld) promptOf(token claim.Token) string {
 	w.t.Helper()
 	pane := w.rt.current(token)
@@ -557,21 +482,14 @@ func (w *archWorld) promptOf(token claim.Token) string {
 	return ""
 }
 
-// stopPanes ends every pane, so no model turn runs past what the run reads; the runtime launches
-// none after it.
 func (w *archWorld) stopPanes() {
 	w.rt.killEverything()
 }
 
-// ---- sessions and their subagents ----------------------------------------------------------------
-
-// archSession is one session's transcript.
 type archSession struct {
 	read sessionsTranscript
 }
 
-// session reads token's session file as it stands now; an empty session where the claim names no
-// file yet.
 func (w *archWorld) session(token claim.Token) archSession {
 	held, ok := w.heldClaim(token)
 	if !ok || held.SessionFile == "" {
@@ -581,10 +499,6 @@ func (w *archWorld) session(token claim.Token) archSession {
 	return archSession{read: sessionsReadTranscript(body)}
 }
 
-// keepSession copies token's session file and every file under its subagents' directory to the
-// evidence's transcripts/<label>/. A transcript the run reads is required evidence: a claim that
-// names no session file, and any read or write of the copy that fails, fails the running test
-// (Errorf, so every other copy is still made and the evidence kept).
 func (w *archWorld) keepSession(token claim.Token, label string) {
 	held, ok := w.heldClaim(token)
 	if !ok || held.SessionFile == "" {
@@ -605,7 +519,6 @@ func (w *archWorld) keepSession(token claim.Token, label string) {
 	}
 	dir := strings.TrimSuffix(held.SessionFile, ".jsonl")
 	if err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		// A session that started no subagent has no directory of them.
 		if path == dir && errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -630,9 +543,6 @@ func (w *archWorld) keepSession(token claim.Token, label string) {
 	}
 }
 
-// ---- the stand-in --------------------------------------------------------------------------------
-
-// archTool calls tool with input, its intent named as every Oh My Pi tool takes one.
 func archTool(tool string, input map[string]any) archAnswer {
 	if _, ok := input["i"]; !ok {
 		input["i"] = "Running the scratch check's step"
@@ -640,7 +550,6 @@ func archTool(tool string, input map[string]any) archAnswer {
 	return archAnswer{tool: tool, input: input}
 }
 
-// repoShow is file's bytes in repo at ref, as `git show <ref>:<file>` prints them.
 func repoShow(repo *archRepo, ref, file string) ([]byte, error) {
 	return exec.Command("git", "--git-dir", repo.git.Dir(), "show", ref+":"+file).Output()
 }

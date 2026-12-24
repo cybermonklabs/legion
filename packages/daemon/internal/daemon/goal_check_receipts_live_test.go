@@ -14,8 +14,6 @@ import (
 	"testing"
 )
 
-// The eval tool records which operations ran and any structured values they displayed.
-// Its source code is not evidence that a nested tool ran.
 type goalLiveEvalCell struct {
 	Status, Output string
 	ExitCode       *int

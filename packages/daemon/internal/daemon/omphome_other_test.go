@@ -19,5 +19,4 @@ func takeDownOmpHome(t *testing.T, home string) {
 	}
 }
 
-// The managed rig's separate process sweep is Linux-only.
 func stopOmpHomeProcesses(_ *testing.T, _ string) {}

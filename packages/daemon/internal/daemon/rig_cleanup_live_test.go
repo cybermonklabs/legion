@@ -41,8 +41,6 @@ func TestLiveRigCleanupKeepsTheProofVerdict(t *testing.T) {
 				t.Fatal(err)
 			}
 			trace := filepath.Join(dir, "trace")
-			// Simulate a removal worker that the inner timeout cannot stop. A caller
-			// that waits for timeout(1) would wait for rm here, too.
 			if err := os.WriteFile(filepath.Join(dir, "timeout"), []byte(`#!/bin/bash
 while [[ $1 == -* ]]; do shift; done
 shift

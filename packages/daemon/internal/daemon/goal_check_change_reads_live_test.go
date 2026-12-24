@@ -59,8 +59,6 @@ func newGoalLivePullSnapshot(metadata, changes []byte) (goalLivePullSnapshot, er
 	seen := make(map[string]bool, len(snapshot.files))
 	for i := range snapshot.files {
 		file := &snapshot.files[i]
-		// The scratch changes add text files, so the one full addition hunk
-		// supplies the exact content at the pull request head.
 		path := file.Filename
 		patch := strings.TrimSuffix(file.Patch, "\n")
 		_, hunk, ok := strings.Cut(patch, "\n--- /dev/null\n+++ b/"+path+"\n")
@@ -255,8 +253,6 @@ func (snapshot goalLivePullSnapshot) matchRawPatch(output string) bool {
 	if len(snapshot.files) == 0 {
 		return false
 	}
-	// Git prints a single exact patch block per path. Compare the whole body
-	// of every block, without depending on the order in the files API.
 	blocks := strings.Split(strings.TrimSuffix(output, "\n"), "\ndiff --git ")
 	if len(blocks) != len(snapshot.files) {
 		return false
@@ -301,9 +297,6 @@ func (snapshot goalLivePullSnapshot) matchStat(output string) bool {
 	return strings.TrimSpace(rows[len(rows)-1]) == fmt.Sprintf("%d %s changed, %d %s(+)", len(snapshot.files), label, total, inserts)
 }
 
-// Recover the stdout each successful command retrieved, not matching text
-// from a different command in the batch. For `git show | cat -n`, cat supplied
-// the displayed bytes and both commands must have succeeded.
 func goalLiveChangeReceipts(raw json.RawMessage, yield func([]string, string, bool)) {
 	type node struct {
 		Kind   string `json:"k"`
@@ -368,10 +361,6 @@ func goalLiveChangeReceipts(raw json.RawMessage, yield func([]string, string, bo
 	}
 }
 
-// A diff can be retrieved in full even when the shell displays a line-shortened
-// preview and links to the full artifact. The stat route instead requires the
-// complete file contents to be displayed. Neither route trusts the preview as
-// the source of the bytes.
 func goalLiveChangeOutputDisplayed(displayed, stdout string, allowArtifactPreview bool) bool {
 	if strings.Contains(displayed, strings.TrimSuffix(stdout, "\n")) {
 		return true
@@ -465,8 +454,6 @@ func TestGoalLiveMemberEvidenceRequiresCompletePinnedChange(t *testing.T) {
 	statRead := receipt{git("diff", "--stat", base+"..."+head), stat, false}
 	codeRead := receipt{git("show", merge+":report_export.py"), numbered.String(), true}
 	logRead := receipt{git("show", merge+":retry-test.log"), log, false}
-	// The archived Bash tool abbreviated the long patch line, not the file
-	// list or its traced stdout.
 	patchLine := strings.Split(string(recorded.Files), "\n")[4]
 	if !strings.Contains(patchLine, `"patch"`) || len(patchLine) <= 768 {
 		t.Fatal("need the archived long patch line to exercise the preview")
