@@ -159,7 +159,8 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * - FanoutNonce: a 32-character nonce and a settling sequence at its longest.
  * - FanoutContextState: the status `registered`, a change id, a cut, a retirement sequence, a
  *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
- *   as many followed topic digests of 64 characters each, a presence time and an absence clock. It
+ *   as many followed topic digests of 64 characters each, a presence time, an absence clock, and a
+ *   hold position of a stream identity of STREAM_ID_MAX_BYTES and a sequence with its hold time. It
  *   holds digests, never a topic's text or the authority's bytes, which an owner reads again from
  *   `envoy_context_records`.
  * - FanoutWake: a session id of ENVOY_NATIVE_SESSION_ID_MAX_BYTES, a stream identity of
@@ -172,7 +173,7 @@ export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
 export const FANOUT_CHECKPOINT_MAX_BYTES = 1780;
 export const FANOUT_NONCE_MAX_BYTES = 74;
-export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
+export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34760;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
 
 /**
@@ -574,7 +575,8 @@ export const FANOUT_SHAPES = {
   },
   FanoutContextState: {
     kind: "record",
-    doc: "The value of envoy_fanout's key context.<partition>.<sid>.<ctx>, or the router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in envoy_context_records at the writer's checkpoint (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the revision and epoch of the newest head read, and the context's absence clock. It holds digests and a count, never a topic's text or the authority's bytes, which the reader loads from envoy_context_records, and no follow history.",
+    together: [["hold_stream_id", "hold_seq"]],
+    doc: "The value of envoy_fanout's key context.<partition>.<sid>.<ctx>, or the router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in envoy_context_records at the writer's checkpoint (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the revision and epoch of the newest head read, the context's absence clock, and the hold position of a session hold that this context began. It holds digests and a count, never a topic's text or the authority's bytes, which the reader loads from envoy_context_records, no follow history and no hold cause, which an owner derives again at each activation.",
     fields: [
       {
         name: "status",
@@ -592,7 +594,8 @@ export const FANOUT_SHAPES = {
         name: "cut",
         go: "Cut",
         type: seq(1),
-        doc: "The registration in force's cut, its registration_seq: the sequence in ENVOY_NOTIFICATIONS at which its commit's sourced head landed.",
+        optional: true,
+        doc: "The registration in force's cut, its registration_seq: the sequence in ENVOY_NOTIFICATIONS at which its commit's sourced head landed. Absent from a held value whose head the owner has not put in force: the head at the hold position, which it could not resolve, whose status, change, revision, epoch, parts and topics the value then holds.",
       },
       {
         name: "retired_seq",
@@ -655,6 +658,27 @@ export const FANOUT_SHAPES = {
         go: "AbsenceMs",
         type: seq(0),
         doc: "The absence clock: milliseconds of stream time the session has been absent while an owner was active, paused across owner outages; at 72 hours the owner requests the context's retirement.",
+      },
+      {
+        name: "hold_stream_id",
+        go: "HoldStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS that hold_seq is a sequence of; absent, with hold_seq, while this context began no hold of its session that is still stored.",
+      },
+      {
+        name: "hold_seq",
+        go: "HoldSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The context's hold position: the earliest source of its session that the hold this context began holds back, or the stream's first retained source once retention passed it and its retention gap is written. The session's copies and markers are written again from the lowest such position of its contexts, in order, when the hold ends; the owner writes it in the checkpoint batch that first passes it and removes it only in the checkpoint batch stored after the hold's drain has caught up and every source the drain read has settled.",
+      },
+      {
+        name: "hold_at",
+        go: "HoldAt",
+        type: { of: "time" },
+        optional: true,
+        doc: "When the hold this context began started: the earliest start of its causes on this context, kept across restarts and takeovers until the hold position is removed.",
       },
     ],
   },
@@ -859,7 +883,7 @@ export interface FanoutNonce extends Kept {
 export interface FanoutContextState extends Kept {
   readonly status: FanoutContextStatus;
   readonly change: string;
-  readonly cut: number;
+  readonly cut?: number;
   readonly retired_seq?: number;
   readonly revision: number;
   readonly epoch: number;
@@ -868,6 +892,9 @@ export interface FanoutContextState extends Kept {
   readonly follows: readonly string[];
   readonly presence_at?: string;
   readonly absence_ms: number;
+  readonly hold_stream_id?: string;
+  readonly hold_seq?: number;
+  readonly hold_at?: string;
 }
 
 export interface FanoutAuthorityState extends Kept {

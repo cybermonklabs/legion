@@ -54,14 +54,52 @@
 // A context's head reaches the core only through the store's head-record adapter
 // (store.HeadRecords), which each owner reads envoy_context_records through, at the bucket stream's
 // leader on the owner's own connection: a message on a head subject is a record only when the
-// bucket's source stored it, and a head the context takes copies by waits until its authority parts
-// and its topics' texts are read, holding its source as every held read does. An owner recovers
-// each context's state from envoy_fanout, its topics by digest, and reads its scope and texts again
-// from the bucket. The epoch of the bucket's source the adapter knows is the one ENVOY_NOTIFICATIONS'
-// source names, by catch-up's rule (store.ReadContextEpoch), which the owner reads at its activation
-// and again at each recovery in place; a head of an epoch past it holds its source. A registration
-// the core would apply with no position is confirmed first; a
-// confirmation the head key does not settle yet holds its source too.
+// bucket's source stored it, and a head the context takes copies by needs its authority parts and
+// its topics' texts read. An owner recovers each context's state from envoy_fanout, its topics by
+// digest, and reads its scope and texts again from the bucket. The epoch of the bucket's source the
+// adapter knows is the one ENVOY_NOTIFICATIONS' source names, by catch-up's rule
+// (store.ReadContextEpoch), which the owner reads at its activation and again at each recovery in
+// place. A registration the core would apply with no position is confirmed first. A head of a
+// session of the partition whose reads the bucket does not answer yet, or whose confirmation the
+// head key does not settle yet, holds its session (below), not the partition.
+//
+// # Session holds
+//
+// A session has at most one hold, whatever holds it, carrying its causes, each keyed by its cause
+// (protocol.HoldCauses) and the context it names (Partition.HoldSession, Partition.EndHoldCause):
+// unavailable stands on a context whose head the owner cannot resolve, from that head on, until
+// the head resolves, a registration that replaces the context commits after it, or it resolves
+// unknown. While a cause stands, the owner decides every source as ever and stores none of the
+// session's copies and markers, and puts none of the session's heads in force, so the session's
+// state stays as it was at the hold position; the session's queued writes not stored yet leave the
+// queue and enter the hold. Each context a cause began on records the hold position, the earliest
+// source the hold holds back, and its start in its value in envoy_fanout (hold_stream_id,
+// hold_seq, hold_at), written in the checkpoint batch that passes the held source and in every
+// batch after: so the checkpoint and the acknowledgements go on past held sources, which a crash
+// before that batch leaves unacknowledged. A cause that ends while another stands changes neither.
+// Once the last cause ends, the drain decides the held sources again, from the session's lowest
+// hold position on, in order, with a core of the session's own (protocol.Partition.ForkSession),
+// whose state is the session's at the hold position and which takes each pass after a repository
+// event to decide it; it reads them beside the owner's steps, so a long hold delays no other
+// session; its writes go through the write path of live ones, a write a full stream refuses
+// waiting unsettled; a context whose cause a replacing registration ended copies nothing until that
+// registration; and once retention has passed the held source and the retention marker of its gap
+// is stored in each registered mailbox of the session, the hold position is the first retained
+// source. The session leaves the hold only once the drain has decided every source through the
+// partition's live position and every write it made is stored, when the session's state becomes
+// the drain's (protocol.Partition.JoinSession); the hold positions leave the values only in the
+// first checkpoint batch whose state holds that. Causes are not stored: each activation resolves
+// again the head at each stored hold position, through its checkpoint, before its first decision,
+// and begins the cause again on each context that still cannot resolve, keeping the stored
+// position and start; a resolution whose read fails is read again and ends no hold. A hold whose
+// causes all resolved drains from its stored position. Partition.HoldPosition answers the lowest
+// hold position, stored or not.
+//
+// A session is pending while a mark of it at a source is undecided (Partition.SetPending,
+// Partition.EndPending): its absence retirement requests wait, the retire step's still publish
+// (Partition.Retire), its wakes are as any session's, and the checkpoint does not pass the mark's
+// source until EndPending or until the window holds Config.Batch sources above the checkpoint,
+// where it passes it and the session stays pending. The view is not stored.
 package scan
 
 import (
@@ -221,6 +259,13 @@ type Config struct {
 	AfterOwnerKey func(ctx context.Context, partition uint32) error
 	// MarksHooks, which only a test sets, are each owner's test seams of its reads (MarksHooks).
 	MarksHooks MarksHooks
+	// HoldHooks, which only a test sets, are each owner's test seams of its session holds
+	// (HoldHooks).
+	HoldHooks HoldHooks
+	// RetireEnd is the replica's retire-end hook, which each owner's retire step calls on its
+	// goroutine with the session once its heads view holds the session's contexts retired
+	// (Partition.Retire); nil answers done.
+	RetireEnd func(ctx context.Context, sid string) (bool, error)
 	// LagReadEvery is how often each owner reads its partition's oldest owed source again after its
 	// acquisition (Partition.ReadOwedNow), 0 for DefaultLagReadEvery.
 	LagReadEvery time.Duration

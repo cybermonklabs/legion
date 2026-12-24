@@ -142,6 +142,8 @@ type Partition struct {
 	// owedAt when it reads again (readOwedIfDue).
 	owedRead atomic.Pointer[OwedRead]
 	owedAt   time.Time
+	holds    map[string]*sessionHold
+	pending  map[string]*pendingView
 
 	stored               atomic.Uint64
 	refusedSenderNotices atomic.Uint64
@@ -201,6 +203,7 @@ type owed struct {
 	backfill *store.Backfill
 	before   *snapshot
 	refusal  error
+	retained uint64
 }
 
 func (o *owed) settled() bool { return o.stored == len(o.writes) }
@@ -267,7 +270,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	p := &Partition{
 		cfg: cfg, partition: partition, log: cfg.logger().With("partition", partition, "holder", cfg.Holder),
 		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
-		running: running, halt: halt, halted: make(chan struct{}),
+		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: map[string]*pendingView{},
 	}
 	go func() {
 		<-running.Done()
@@ -452,6 +455,14 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 			}
 		}
 	}
+	for {
+		if err = p.rederive(ctx, rec.After.Seq); err == nil {
+			break
+		}
+		if err = p.undecided(ctx, "the activation's resolution of its held heads", err); err != nil {
+			return nil, err
+		}
+	}
 	p.rec, p.rebuilding = rec, true
 	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
 		return nil, err
@@ -577,6 +588,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	}
 	waiting = append(waiting, p.incoming...)
 	p.held, p.queue, p.window, p.lowSettledAt = nil, nil, nil, time.Time{}
+	p.stopDrains()
 	p.aboveCheckpoint.Set(len(p.window))
 	p.incoming, p.behind = survivors(rec, waiting), survivors(rec, p.behind)
 	next := p.core.State()
@@ -888,7 +900,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	if k := p.kept; k != nil {
 		through, state, identity, mailboxes = k.through, k.state, k.source, k.mailboxes
 	}
-	changed, next, err := p.changes(state.state)
+	changed, next, err := p.changes(state.state, through)
 	if err != nil {
 		return err
 	}
@@ -926,6 +938,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		return err
 	}
 	p.committed, p.accepted, p.saved, p.weighed = true, through, next, weighed
+	p.dropJoined(through)
 	if len(p.window) >= p.batch() && !p.lowSettledAt.IsZero() {
 		p.noteLag(p.clock.Now())
 	}
@@ -1080,6 +1093,9 @@ func (p *Partition) Run(ctx context.Context) error {
 		// The pass ends on this goroutine before the owner's next step (runPass), which the
 		// delivery-promise model's stepping, no step between a pass's copy and its record, depends on.
 		if err := p.passIfDue(ctx); err != nil {
+			return err
+		}
+		if err := p.holdTurn(ctx); err != nil {
 			return err
 		}
 		switch {
@@ -1442,12 +1458,14 @@ func changesState(class protocol.Class) bool {
 // decide gives src, the partition's next source, to the core: a head's value through the
 // head-record adapter (store.HeadRecords), confirmed first where the core would apply it as a
 // registration whose position the head records do not hold (store.Owner.ConfirmRegistration), and,
-// where src may change the core's state while an earlier source is unsettled or src may itself be
-// left unsettled, the state before it first, which a checkpoint at the source before it carries. A
-// head whose reads the bucket does not answer yet or whose confirmation is not settled, and a
-// source the core holds for a read, are held until resolve resolves them; every other is queued
-// with the copies and markers it owes. A source Config.Omit selects skips the core and the decision
-// hook and is queued with nothing owed.
+// where src may change the core's state while an earlier source is unsettled, src may itself be
+// left unsettled or a pending view holds the checkpoint below it, the state before it first, which
+// a checkpoint at the source before it carries. A head of a session of this partition whose reads
+// the bucket does not answer yet or whose confirmation is not settled holds its session from it
+// (the session hold), and a head of a held session is decided by its hold; a source the core holds
+// for a read is held until resolve resolves it; every other is queued with the copies and markers
+// it owes, but those of a held session. A source Config.Omit selects skips the core and the
+// decision hook and is queued with nothing owed.
 func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	if p.cfg.Omit != nil && p.cfg.Omit(src.Subject, src.Seq) {
 		p.enqueue(&owed{src: src})
@@ -1456,6 +1474,10 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	cls := protocol.Classify(src.Subject)
 	registration := false
 	if cls.Class == protocol.ClassContextRecord {
+		if h := p.holds[cls.Session]; h != nil && !h.caughtUp {
+			return p.decideHeldHead(ctx, src, cls, h)
+		}
+		ours := native.FanoutPartition(cls.Session, p.cfg.Partitions) == p.partition
 		var known *protocol.ContextState
 		if st, ok := p.core.Context(protocol.ContextKey{Session: cls.Session, Context: cls.Context}); ok {
 			known = &st
@@ -1468,9 +1490,9 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 			if stop := p.stopped(ctx); stop != nil {
 				return stop
 			}
-			p.log.Warn("the head-record adapter could not read what a head needs; the source is held and read again", "seq", src.Seq, "subject", src.Subject, "error", err)
-			p.held = &heldSource{src: src, head: true}
-			return nil
+			if ours {
+				return p.holdHead(ctx, src, cls, err)
+			}
 		case rec != nil:
 			if p.confirms(cls, known, *rec, src.Seq) {
 				confirmed, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
@@ -1478,9 +1500,7 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 					if stop := p.stopped(ctx); stop != nil {
 						return stop
 					}
-					p.log.Warn("the owner could not settle a registration's confirmation; the source is held and confirmed again on the same revision", "seq", src.Seq, "subject", src.Subject, "revision", rec.Revision, "error", err)
-					p.held = &heldSource{src: src, head: true}
-					return nil
+					return p.holdHead(ctx, src, cls, err)
 				}
 				rec = confirmed
 			}
@@ -1491,7 +1511,7 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 		}
 	}
 	var before *snapshot
-	if changesState(cls.Class) && (p.held != nil || len(p.queue) > 0 || p.controlHeld || registration) {
+	if changesState(cls.Class) && (p.held != nil || len(p.queue) > 0 || p.controlHeld || registration || p.barrier(src.Seq)) {
 		before = &snapshot{state: p.core.State(), presence: p.presenceAt}
 	}
 	src.ControlStreamID = p.control
@@ -1542,14 +1562,20 @@ func (p *Partition) confirms(cls protocol.Classification, known *protocol.Contex
 	return applied
 }
 
-// owedOf is what result, src's, owes: its copies and markers, in order. A wake and a retirement
-// request are no part of this arm: the core's decision that one is owed is all it builds.
+// owedOf is what result, src's, owes: its copies and markers, in order, but a held session's,
+// which its hold writes again (sessionHold). A wake and a retirement request are no part of this
+// arm: the core's decision that one is owed is all it builds.
 func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *snapshot, backfill *store.Backfill) *owed {
 	o := &owed{src: src, before: before, backfill: backfill}
 	for _, w := range result.Writes {
-		if w.Kind == protocol.WriteCopy || w.Kind == protocol.WriteMarker {
-			o.writes = append(o.writes, w)
+		if w.Kind != protocol.WriteCopy && w.Kind != protocol.WriteMarker {
+			continue
 		}
+		if p.heldFor(w.Session) {
+			o.backfill = nil
+			continue
+		}
+		o.writes = append(o.writes, w)
 	}
 	return o
 }
@@ -1594,10 +1620,10 @@ func (p *Partition) report(src protocol.Source, result protocol.Result) {
 	p.cfg.OnDecided(d)
 }
 
-// enqueue queues o behind the decided sources, or, with none unsettled before it and nothing to
-// store, settles it at once.
+// enqueue queues o behind the decided sources, or, with none unsettled before it, nothing to store
+// and no pending view holding the checkpoint below it, settles it at once.
 func (p *Partition) enqueue(o *owed) {
-	if len(p.queue) == 0 && len(o.writes) == 0 {
+	if len(p.queue) == 0 && len(o.writes) == 0 && p.settles(o.src.Seq) {
 		p.settled = o.src.Seq
 		return
 	}
@@ -1615,45 +1641,9 @@ func (p *Partition) resolve(ctx context.Context) error {
 		p.held = nil
 		return p.decide(ctx, h.src)
 	}
-	pending := p.core.Pending()
-	if pending == nil {
-		return errors.New("scan: the core holds no source, though the arm holds one")
-	}
-	var result protocol.Result
-	switch pending.Kind {
-	case protocol.PendingPass:
-		read, err := p.owner.ReadPass(ctx, *pending)
-		if err != nil {
-			if stop := p.stopped(ctx); stop != nil {
-				return stop
-			}
-			p.log.Warn("the owner could not read the authority after a held source; it reads again", "seq", pending.Source.Seq, "error", err)
-			return nil
-		}
-		if result, err = p.core.Resume(read); err != nil {
-			return err
-		}
-	case protocol.PendingBackfill, protocol.PendingBackfillAuthority:
-		if h.backfill == nil {
-			bf, err := p.owner.Backfill(p.core)
-			if err != nil {
-				return err
-			}
-			h.backfill = bf
-		}
-		var err error
-		if result, err = h.backfill.Resume(ctx); err != nil {
-			if stop := p.stopped(ctx); stop != nil {
-				return stop
-			}
-			p.log.Warn("the owner could not read a registration's backfill; it reads again", "seq", pending.Source.Seq, "error", err)
-			return nil
-		}
-	default:
-		return fmt.Errorf("scan: the core holds a source for a %s read, which this arm makes none of", pending.Kind)
-	}
-	if result.Pending != nil {
-		return nil
+	result, done, err := p.readFor(ctx, p.core, h)
+	if err != nil || !done {
+		return err
 	}
 	p.held = nil
 	p.report(h.src, result)
@@ -1661,12 +1651,53 @@ func (p *Partition) resolve(ctx context.Context) error {
 	return nil
 }
 
+func (p *Partition) readFor(ctx context.Context, core *protocol.Partition, h *heldSource) (protocol.Result, bool, error) {
+	pending := core.Pending()
+	if pending == nil {
+		return protocol.Result{}, false, errors.New("scan: the core holds no source, though the arm holds one")
+	}
+	var result protocol.Result
+	switch pending.Kind {
+	case protocol.PendingPass:
+		read, err := p.owner.ReadPass(ctx, *pending)
+		if err != nil {
+			if stop := p.stopped(ctx); stop != nil {
+				return protocol.Result{}, false, stop
+			}
+			p.log.Warn("the owner could not read the authority after a held source; it reads again", "seq", pending.Source.Seq, "error", err)
+			return protocol.Result{}, false, nil
+		}
+		if result, err = core.Resume(read); err != nil {
+			return protocol.Result{}, false, err
+		}
+	case protocol.PendingBackfill, protocol.PendingBackfillAuthority:
+		if h.backfill == nil {
+			bf, err := p.owner.Backfill(core)
+			if err != nil {
+				return protocol.Result{}, false, err
+			}
+			h.backfill = bf
+		}
+		var err error
+		if result, err = h.backfill.Resume(ctx); err != nil {
+			if stop := p.stopped(ctx); stop != nil {
+				return protocol.Result{}, false, stop
+			}
+			p.log.Warn("the owner could not read a registration's backfill; it reads again", "seq", pending.Source.Seq, "error", err)
+			return protocol.Result{}, false, nil
+		}
+	default:
+		return protocol.Result{}, false, fmt.Errorf("scan: the core holds a source for a %s read, which this arm makes none of", pending.Kind)
+	}
+	return result, result.Pending == nil, nil
+}
+
 // drain stores what the queue owes, in source order. A source whose write is refused, by a full
 // stream among the causes, is unsettled, and holds the partition: no write of a later source is
 // stored until it settles. A control write partition 0 could not store holds every source past
 // controlAfter the same way. An unsettled source's writes are stored again from retryAt. The
 // settled sources at the queue's head leave it, and the last of them is the partition's settled
-// source.
+// source, but none at or past the mark of a pending view (SetPending) until the window is full.
 func (p *Partition) drain(ctx context.Context) error {
 	if n := int64(p.unsettled()); n > p.maxUnsettled.Load() {
 		p.maxUnsettled.Store(n)
@@ -1683,7 +1714,7 @@ func (p *Partition) drain(ctx context.Context) error {
 			break
 		}
 	}
-	for len(p.queue) > 0 && p.queue[0].settled() {
+	for len(p.queue) > 0 && p.queue[0].settled() && p.settles(p.queue[0].src.Seq) {
 		p.settled = p.queue[0].src.Seq
 		p.queue[0] = nil
 		p.queue = p.queue[1:]

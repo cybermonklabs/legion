@@ -1,0 +1,16 @@
+Control unavailable-ends-at-first-context: the unavailable cause ends when the first of two unavailable contexts resolves, so the hold ends early.
+It must fail TestASessionHoldEndsOnlyWhenItsLastCauseEnds:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestASessionHoldEndsOnlyWhenItsLastCauseEnds$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -176,7 +176,8 @@
+ 	if _, ok := h.causes[key]; !ok {
+ 		return
+ 	}
+-	delete(h.causes, key)
++	// Control unavailable-ends-at-first-context: the first cause that ends ends them all.
++	clear(h.causes)
+ 	if replacedAt != 0 {
+ 		h.replaced[key.Context] = replacedAt
+ 	}

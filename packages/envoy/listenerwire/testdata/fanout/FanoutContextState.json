@@ -14,6 +14,14 @@
       "value": "{\"status\":\"unknown\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":12,\"epoch\":2,\"parts\":1,\"accepted\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"follows\":[],\"absence_ms\":1500}"
     },
     {
+      "name": "a held context with its registration in force, its hold position and when its hold began",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[\"1111111111111111111111111111111111111111111111111111111111111111\"],\"absence_ms\":0,\"hold_stream_id\":\"notifications-identity-1\",\"hold_seq\":51,\"hold_at\":\"2026-12-12T04:00:00.123Z\"}"
+    },
+    {
+      "name": "a held value whose head the owner has not put in force, with no cut",
+      "value": "{\"status\":\"registered\",\"change\":\"fedcba9876543210fedcba9876543210\",\"revision\":8,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0,\"hold_stream_id\":\"notifications-identity-1\",\"hold_seq\":51,\"hold_at\":\"2026-12-12T04:00:00.123Z\"}"
+    },
+    {
       "name": "a context state of a later release, whose field this one does not know is kept",
       "value": "{\"rewritten_at\":\"2026-12-12T04:00:00Z\",\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}",
       "encoded": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0,\"rewritten_at\":\"2026-12-12T04:00:00Z\"}"
@@ -79,6 +87,14 @@
     {
       "name": "follows that are a string",
       "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"absence_ms\":0}"
+    },
+    {
+      "name": "a hold sequence with no stream identity",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0,\"hold_seq\":51,\"hold_at\":\"2026-12-12T04:00:00.123Z\"}"
+    },
+    {
+      "name": "a hold sequence of 0",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0,\"hold_stream_id\":\"notifications-identity-1\",\"hold_seq\":0}"
     }
   ]
 }

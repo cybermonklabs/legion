@@ -90,6 +90,10 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 			return protocol.State{}, saved{}, fmt.Errorf("scan: partition %d's context state %s: %w", p.partition, key, err)
 		}
 		ck := protocol.ContextKey{Session: sid, Context: ctxID}
+		if p.storedHold(sid, ctxID, value) {
+			kept.contexts[ck] = value
+			continue
+		}
 		st, err := p.heads.Resume(ctx, sid, ctxID, value)
 		if err != nil {
 			return protocol.State{}, saved{}, fmt.Errorf("scan: partition %d's context %s/%s: %w", p.partition, sid, ctxID, err)
@@ -118,28 +122,48 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 // changes are the state keys a state batch carrying state writes, each with its encoded value, and
 // the keys as they stand once it commits: each context a head put in force whose state changed,
 // or whose presence or absence clock moved stateQuantum or more since it was written, and each
-// project whose authority changed.
-func (p *Partition) changes(state protocol.State) (map[string][]byte, saved, error) {
+// project whose authority changed. A context of a held session carries its hold position, and a
+// held context whose head is not in force its held value, in each batch through, the batch's
+// checkpoint, until the hold's drain has caught up and through passes it.
+func (p *Partition) changes(state protocol.State, through uint64) (map[string][]byte, saved, error) {
 	changed := map[string][]byte{}
 	next := saved{contexts: maps.Clone(p.saved.contexts), authority: maps.Clone(p.saved.authority)}
+	write := func(key protocol.ContextKey, value listenerwire.FanoutContextState) error {
+		p.markValue(&value, key, through)
+		if before, ok := next.contexts[key]; ok {
+			// A field a later release wrote is kept and written back unchanged.
+			value.Unknown = before.Unknown
+			if !moved(before, value) {
+				return nil
+			}
+		}
+		encoded, err := listenerwire.EncodeFanout(value)
+		if err != nil {
+			return fmt.Errorf("scan: partition %d's state of %s/%s: %w", p.partition, key.Session, key.Context, err)
+		}
+		changed[contextKey(p.partition, key)] = encoded
+		next.contexts[key] = value
+		return nil
+	}
 	for key, st := range state.Contexts {
 		value, ok := store.ContextStateValue(st, state.Presence[key.Session])
 		if !ok {
 			continue
 		}
-		if before, ok := next.contexts[key]; ok {
-			// A field a later release wrote is kept and written back unchanged.
-			value.Unknown = before.Unknown
-			if !moved(before, value) {
+		if err := write(key, value); err != nil {
+			return nil, saved{}, err
+		}
+	}
+	for sid, h := range p.holds {
+		for ctx, value := range h.values {
+			key := protocol.ContextKey{Session: sid, Context: ctx}
+			if _, ok := state.Contexts[key]; ok {
 				continue
 			}
+			if err := write(key, value); err != nil {
+				return nil, saved{}, err
+			}
 		}
-		encoded, err := listenerwire.EncodeFanout(value)
-		if err != nil {
-			return nil, saved{}, fmt.Errorf("scan: partition %d's state of %s/%s: %w", p.partition, key.Session, key.Context, err)
-		}
-		changed[contextKey(p.partition, key)] = encoded
-		next.contexts[key] = value
 	}
 	for project, value := range state.Authority {
 		encoded, err := listenerwire.EncodeFanout(value)

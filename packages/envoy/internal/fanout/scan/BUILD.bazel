@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "scan",
     srcs = [
+        "hold.go",
         "owed.go",
         "partition.go",
         "routed.go",
