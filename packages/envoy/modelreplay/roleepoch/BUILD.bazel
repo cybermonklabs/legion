@@ -71,9 +71,9 @@ with_tools_test(
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [
-        "go-case-cap",
         "block-network",
         "cpu:16",
+        "go-case-cap",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
