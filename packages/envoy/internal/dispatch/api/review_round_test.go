@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -162,7 +163,18 @@ func proveReviewRound(t *testing.T, implementer string, independent bool, scenar
 	requireWorkEngineStatus(t, approved, http.StatusOK)
 	requireSameWorkAnswer(t, approved, send("worker"))
 	report.RequestID, report.Outcome = uuid.NewString(), "fail"
-	requireSameWorkAnswer(t, approved, send("worker"))
+	conflicting := send("worker")
+	requireWorkEngineStatus(t, conflicting, http.StatusOK)
+	var first, second struct {
+		Answer string         `json:"answer"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal(approved.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(conflicting.Body.Bytes(), &second); err != nil || second.Answer != "committed" || !reflect.DeepEqual(first.Result, second.Result) {
+		t.Fatalf("a second verdict of the decided round's attempt answered %s, want the first report's result %s (%v)", conflicting.Body, approved.Body, err)
+	}
 	standing := rig.serve(caller.presenting(t, http.MethodGet, path+"/review-standing", "architect", nil))
 	requireWorkEngineStatus(t, standing, http.StatusOK)
 	got := decodeBody[[]engineevent.EngineReviewStanding](t, standing)

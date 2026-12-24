@@ -64,7 +64,9 @@ func TestACIFailureReachesTheAssignedTesterAndTheHandleInputs(t *testing.T) {
 	observe := func(head string, id uint64, status, conclusion string) []checkStatesEvent {
 		t.Helper()
 		rig.ci.webhook(owner, name, 70, head, checkStatesJob, id, status, conclusion, time.Now().UTC().Format(time.RFC3339Nano))
-		rig.ci.settleRecord(owner, name, 70, head)
+		if status == "completed" {
+			rig.ci.settleRecord(owner, name, 70, head)
+		}
 		execute(`insert into check_states_owed (issue_key) values ($1)`, rig.issue)
 		return settleOwed(t, rig)
 	}
