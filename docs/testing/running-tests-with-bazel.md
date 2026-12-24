@@ -99,6 +99,9 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.
+Only a wait for a Dispatch test process slot is taken off a case's time: the time in which every running test of the case waited in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), which the check names with the seconds left.
+A test counts as waiting beside such a wait only once a parallel subtest of it has started, that is, once its own function has returned.
+Work in goroutines or processes that the test started still runs during such a wait, and the check does not count it.
 A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
 The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
 Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
