@@ -537,7 +537,7 @@ func e7IssueMachine(t *testing.T) {
 	if actor := f.caller(controller); actor.Session != controllerID || actor.Project != "LEGION" {
 		t.Fatalf("controller credential not recognized: %+v", actor)
 	}
-	set := func(key, from, to, writer string, caller func(*http.Request), allowed bool) {
+	set := func(key, from, to, writer string, caller func(*http.Request), reason string) {
 		t.Helper()
 		before := f.snapshot(key)
 		row, state := f.row(before, key), f.issueState(key)
@@ -545,14 +545,14 @@ func e7IssueMachine(t *testing.T) {
 			t.Fatalf("%s %s → %s: absent initial status or sequence: %+v, %+v", writer, from, to, row, state)
 		}
 		status := http.StatusForbidden
-		if allowed {
+		if reason != "" {
 			status = http.StatusOK
 		}
 		writeID := uuid.NewString()
 		raw := f.call(http.MethodPost, "/api/v2/issues/"+key+"/status-writes",
 			map[string]any{"status": to, "expected_sequence": state.LastSeq, "write_id": writeID}, caller, status)
 		after := f.row(f.snapshot(key), key)
-		if !allowed {
+		if reason == "" {
 			if !bytes.Contains(raw, []byte(`"STATUS_WRITE_NOT_PERMITTED"`)) || after.Status != from || after.Revision != row.Revision ||
 				len(f.matching("issue.status_changed", key, before.Watermark)) != 0 {
 				t.Fatalf("%s %s → %s refusal did not preserve issue and replay: %s, %+v", writer, from, to, raw, after)
@@ -564,25 +564,30 @@ func e7IssueMachine(t *testing.T) {
 		if answer.Status != to || after.Status != to || after.Revision <= row.Revision {
 			t.Fatalf("%s %s → %s was not persisted and returned: %s, %+v", writer, from, to, raw, after)
 		}
+		epoch := row.RunEpoch
+		if reason == "stop" {
+			epoch++
+		}
 		f.observe("issue.status_changed", key, before.Watermark, func(wire json.RawMessage) bool {
 			e := e7Decode[engineevent.IssueStatusChangedEngine](t, wire)
 			return e.Payload.OldStatus == from && e.Payload.NewStatus == to && e.Payload.WriterKind == writer &&
-				e.Payload.Reason == "direct" && e.Payload.RequestID == nil
+				e.Payload.Reason == reason && e.Payload.RequestID != nil && *e.Payload.RequestID == writeID &&
+				e.Payload.PreviousRunEpoch == row.RunEpoch && e.RunEpoch == epoch && after.RunEpoch == epoch
 		})
 		t.Logf("%s %s → %s: issue %s, write %s, revision %d", writer, from, to, key, writeID, after.Revision)
 	}
 
 	root := f.issue("Status writer root", "legion")
 	f.patch(root, map[string]any{"status": "todo"})
-	set(root, "todo", "in_progress", "worker", worker, false)
+	set(root, "todo", "in_progress", "worker", worker, "")
 	workerCLI := engineArchitectCLI(f.engineContractRig, f.caller(worker).Session)
 	refused := workerCLI(1, "issue-update", "--issue", root, "--status", "in_progress")
 	if !bytes.Contains(refused, []byte("STATUS_WRITE_NOT_PERMITTED")) ||
 		bytes.Contains(refused, []byte("issue-update --issue "+root+" --status in_progress")) {
 		t.Fatalf("CLI did not surface the refusal without advising the refused transition: %s", refused)
 	}
-	set(root, "todo", "in_progress", "daemon", f.daemon, false)
-	set(root, "todo", "backlog", "unbound controller", controller, false)
+	set(root, "todo", "in_progress", "daemon", f.daemon, "")
+	set(root, "todo", "backlog", "unbound controller", controller, "")
 	controllerPath := "/api/v2/projects/LEGION/controller"
 	type controllerRecord struct {
 		Session       string `json:"session"`
@@ -598,31 +603,31 @@ func e7IssueMachine(t *testing.T) {
 	if got := e7Decode[controllerRecord](t, f.call(http.MethodGet, controllerPath, nil, f.daemon, http.StatusOK)); got != wantController {
 		t.Fatalf("controller read returned %+v; want %+v", got, wantController)
 	}
-	set(root, "todo", "in_progress", "controller", controller, false)
-	set(root, "todo", "backlog", "controller", controller, true)
-	set(root, "backlog", "todo", "controller", controller, false)
-	set(root, "backlog", "todo", "person", person, true)
-	set(root, "todo", "in_progress", "person", person, true)
+	set(root, "todo", "in_progress", "controller", controller, "")
+	set(root, "todo", "backlog", "controller", controller, "stop")
+	set(root, "backlog", "todo", "controller", controller, "")
+	set(root, "backlog", "todo", "person", person, "direct")
+	set(root, "todo", "in_progress", "person", person, "direct")
 
 	f.claimFor(root, architect)
-	set(root, "in_progress", "testing", "worker", worker, false)
-	set(root, "in_progress", "testing", "controller", controller, false)
-	set(root, "in_progress", "testing", "architect", architect, true)
-	set(root, "testing", "needs_review", "architect", architect, true)
+	set(root, "in_progress", "testing", "worker", worker, "")
+	set(root, "in_progress", "testing", "controller", controller, "")
+	set(root, "in_progress", "testing", "architect", architect, "display")
+	set(root, "testing", "needs_review", "architect", architect, "display")
 	f.call(http.MethodDelete, "/api/v2/issues/"+root+"/claim", nil, architect, http.StatusOK)
 	f.claimFor(root, worker)
-	set(root, "needs_review", "in_progress", "replaced architect", architect, false)
-	set(root, "needs_review", "in_progress", "architect", worker, true)
+	set(root, "needs_review", "in_progress", "replaced architect", architect, "")
+	set(root, "needs_review", "in_progress", "architect", worker, "display")
 
 	child := f.issue("Child status writer", "legion")
 	f.patch(child, map[string]any{"parent": root, "status": "in_progress"})
 	for _, to := range []string{"triage", "icebox", "done"} {
-		set(child, "in_progress", to, "managing architect", worker, false)
+		set(child, "in_progress", to, "managing architect", worker, "")
 	}
-	set(child, "in_progress", "backlog", "unrelated architect", architect, false)
-	set(child, "in_progress", "backlog", "architect", worker, true)
-	set(child, "backlog", "todo", "unrelated architect", architect, false)
-	set(child, "backlog", "todo", "architect", worker, true)
+	set(child, "in_progress", "backlog", "unrelated architect", architect, "")
+	set(child, "in_progress", "backlog", "architect", worker, "stop")
+	set(child, "backlog", "todo", "unrelated architect", architect, "")
+	set(child, "backlog", "todo", "architect", worker, "direct")
 }
 
 func e7OverdueChildPremise(t *testing.T) {
