@@ -10,29 +10,17 @@ import (
 	"testing"
 )
 
-// The refusals of `answers.providers` and `answers.routes_file` the tests assert, in the loader's
-// words.
 const (
 	providersNoMapping = "answers.providers must be a mapping of provider, by the name answers.routes_file gives it, to its base_url and key"
 	noEndpoint         = "answers.providers names no provider with an endpoint: give a provider of answers.routes_file its base_url and its key, or remove the key to leave the loop off"
 	noRoutesFile       = "answers.routes_file is required where answers.providers names a provider: the Oh My Pi model-routes file (models.yml) the deployment's agents read, whose names for its providers are the keys of answers.providers"
 	routesNoProviders  = "answers.routes_file names a file with no top-level providers mapping, which is where an Oh My Pi model-routes file (models.yml) names each provider"
-	// notInRoutes ends the refusal of an answers.providers key the routes file does not name,
-	// after the key's field, or its field and line where its name has no key's shape.
-	notInRoutes = " is no provider answers.routes_file names: a key of answers.providers is the name the routes file gives a provider (a key of its providers mapping), since the loop calls only a provider of the agents' routes; remove it, or name the provider as the routes file does"
-	// notNamedPrice ends the refusal of a price whose provider answers.providers does not name.
-	notNamedPrice = "answers.providers does not name, so the loop never calls it; remove it or configure the provider"
+	notInRoutes        = " is no provider answers.routes_file names: a key of answers.providers is the name the routes file gives a provider (a key of its providers mapping), since the loop calls only a provider of the agents' routes; remove it, or name the provider as the routes file does"
+	notNamedPrice      = "answers.providers does not name, so the loop never calls it; remove it or configure the provider"
 )
 
-// lineAfterMinimal is the line of the n-th line written after minimalFile, from 1.
 func lineAfterMinimal(n int) int { return strings.Count(minimalFile, "\n") + n }
 
-// A block whose routes file names a provider of each API the loop may call a model through,
-// anthropic on Anthropic's Messages, openai on OpenAI's Responses and gateway on a gateway's
-// OpenAI Chat Completions, and whose providers name all three, loads with the three and with the
-// price of the gateway's model, under Load and LoadForValidation (`legion config check`'s) alike:
-// a provider is keyed by the name the routes file gives it, whatever its API. Each call's output
-// limit, bounds.output_tokens, is 4,000 where the file sets none.
 func TestAnswersLoadsEachProviderTheRoutesFileNamesWhateverItsAPI(t *testing.T) {
 	body := minimalFile + answersBlock(anthropicByFile+openaiByCommand+gatewayByFile, opusPrice+gptPrice+kimiPrice, "")
 	for name, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
@@ -71,8 +59,6 @@ func TestAnswersLoadsEachProviderTheRoutesFileNamesWhateverItsAPI(t *testing.T) 
 	}
 }
 
-// routes_file resolves against the directory of legion.yaml where it is relative, never against
-// the directory the load runs in, and is kept as written where it is absolute.
 func TestAnswersRoutesFileResolvesARelativePathAndKeepsAnAbsoluteOne(t *testing.T) {
 	block := func(routesFile string) string {
 		return minimalFile + "answers:\n  routes_file: " + routesFile + "\n  providers:\n" + gatewayByFile + "  prices:\n" + kimiPrice
@@ -105,11 +91,6 @@ func TestAnswersRoutesFileResolvesARelativePathAndKeepsAnAbsoluteOne(t *testing.
 	})
 }
 
-// Load refuses a block whose routes file it cannot use, each refusal naming answers.routes_file:
-// a block that names a provider and no routes file, a routes file that cannot be read, one that
-// does not parse as YAML, and one with no top-level providers mapping (none at all, one that is
-// no mapping, an empty file). No refusal names the path, nor any text of the file, where an Oh My
-// Pi provider can carry its key.
 func TestAnswersRefusesARoutesFileItCannotUseNamingItsKey(t *testing.T) {
 	block := "  providers:\n" + gatewayByFile + "  prices:\n" + kimiPrice
 	for _, tc := range []struct{ name, routesLine, routes, want string }{
@@ -136,11 +117,6 @@ func TestAnswersRefusesARoutesFileItCannotUseNamingItsKey(t *testing.T) {
 	}
 }
 
-// Every key of answers.providers must be the name the routes file gives a provider, a key written
-// with no value beside a provider among them: a key the routes file does not name is refused by
-// its field, and a name of no key's shape by its field's place and its line, never as written,
-// since it can be a token pasted where the name goes. A name is the routes file's exactly, so
-// `Gateway` is no name of the routes file's gateway.
 func TestAnswersRefusesAProviderKeyTheRoutesFileDoesNotName(t *testing.T) {
 	for _, tc := range []struct{ name, providers, want, hidden string }{
 		{"a provider no routes file names", anthropicByFile + "    gemini: {base_url: https://gateway.internal.example/gemini, api_key_file: keys/gemini}\n",
@@ -164,10 +140,6 @@ func TestAnswersRefusesAProviderKeyTheRoutesFileDoesNotName(t *testing.T) {
 	}
 }
 
-// A price whose provider answers.providers does not name is refused naming the price, a provider
-// the routes file names and the block leaves out among them (gateway, which the loop then never
-// calls); where that provider has no key's shape the price is named by its place and its line,
-// never as written.
 func TestAnswersRefusesAPriceOfAProviderTheBlockDoesNotName(t *testing.T) {
 	for _, tc := range []struct{ name, prices, want, hidden string }{
 		{"a provider of the routes file the block leaves out", opusPrice + kimiPrice,
@@ -187,10 +159,6 @@ func TestAnswersRefusesAPriceOfAProviderTheBlockDoesNotName(t *testing.T) {
 	}
 }
 
-// A provider the routes file names with no key's shape, as a name holding a "-" has
-// (`openai-codex`), loads under that name, and every refusal of it names it by its place, never as
-// written: its entry (`answers.providers[1]`) and the reads of its key, a provider written twice,
-// and a price of one of its models (`answers.prices[1]`), a model priced twice among them.
 func TestAnswersNamesAProviderOfNoKeysShapeByItsPlace(t *testing.T) {
 	routes := routesYAML + "  openai-codex:\n    baseUrl: https://gateway.internal.example/codex\n    api: openai-responses\n    models: [{id: gpt-6.1-codex}]\n"
 	const (

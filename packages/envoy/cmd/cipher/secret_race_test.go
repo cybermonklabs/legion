@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// racingTagWrites is a awstest.Local whose first tag write lets another writer's write (race) land
-// first, as a second retag of the same secret between this one's read and its write does.
 type racingTagWrites struct {
 	*awstest.Local
 	race  func()
@@ -42,8 +40,6 @@ func (r *racingTagWrites) first() {
 	}
 }
 
-// loginWithOwnersLeft is a google-login secret that still holds the github-owners tag a github-app
-// type left on it, as retagging a GitHub App secret to a Google login leaves it.
 func loginWithOwnersLeft(name string) map[string]string {
 	tags := awstest.TypeSecret(name, "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)).Tags
 	tags[policy.TagGitHubOwners] = "ada"
@@ -59,8 +55,9 @@ func loginWithOwnersLeft(name string) map[string]string {
 // finds the pair the broker refuses, and reports it: it names the tags it read and the tags it
 // found, and the command that sets the secret right, and it writes nothing, so the other
 // writer's retag stands rather than being taken back.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestAConcurrentRetagIsReportedAndOverwritesNothing(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	t.Run("aws", func(t *testing.T) {
 		secret := awstest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
 		secret.Tags = loginWithOwnersLeft("APP_KEY")
@@ -154,15 +151,14 @@ func TestAConcurrentRetagIsReportedAndOverwritesNothing(t *testing.T) {
 // to be told which type the broker is still serving, because that is what says whether the retag
 // has to be run again or something else wrote the secret. A secret the broker serves with no
 // type at all is named "a stored secret" (typeName), the words the refusal uses for it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestARetagExitsOneWhileTheBrokerServesTheOldType(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	for _, row := range []struct {
 		name, served string
 		args         []string
 		code         int
-		// refusal is what the stderr of a refused row must name: the type the broker serves and
-		// the type the retag wrote, in the refusal's own words.
-		refusal string
+		refusal      string
 	}{
 		{"stale: still stored", "", []string{"--type", policy.TypeGoogleLogin}, 1, "serves LOGIN_KEY as a stored secret, not " + policy.TypeGoogleLogin},
 		{"stale: the other type", policy.TypeGitHubApp, []string{"--type", policy.TypeGoogleLogin}, 1, "serves LOGIN_KEY as " + policy.TypeGitHubApp + ", not " + policy.TypeGoogleLogin},

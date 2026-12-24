@@ -21,7 +21,6 @@ func TestCommentThreadPageAnswersAnETagOverEveryParameter(t *testing.T) {
 	create(map[string]any{"body": "A first note"}, 2)
 	create(map[string]any{"body": "A second note"}, 3)
 	first := list + "?order=activity"
-	// A limit of one yields a position that actually divides the fixture.
 	one := pageJSON(t, h, list, "&limit=1")
 	fields := []string{"limit=1", "before=" + url.QueryEscape(*one.Before), "author=alice", "person=in", "artifact=" + issue.PrimaryArtifactID}
 	targets := []string{first}
@@ -46,7 +45,6 @@ func TestCommentThreadPageAnswersAnETagOverEveryParameter(t *testing.T) {
 		requireNotModified(t, listRead(t, h, target, listReadOptions{trees: true, etag: etag}), etag, target)
 	}
 	for _, target := range targets {
-		// Send the tag from a URL that differs by one parameter, including order.
 		base := list
 		if i := strings.LastIndexByte(target, '&'); i != -1 {
 			base = target[:i]

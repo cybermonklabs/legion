@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storedVerdict reads the open an issue's design-gate publication stored, spelled true, false or
-// null, and whether the row says the publication carried open at all.
 func storedVerdict(t *testing.T, database *store.Store, issueKey string) (string, bool) {
 	t.Helper()
 	var open *bool
@@ -24,7 +22,6 @@ func storedVerdict(t *testing.T, database *store.Store, issueKey string) (string
 	return verdictOf(open), present
 }
 
-// storedPublisher reads the kind and id of the actor an issue's design-gate publication records.
 func storedPublisher(t *testing.T, database *store.Store, issueKey string) (string, string) {
 	t.Helper()
 	var kind, id string
@@ -41,8 +38,6 @@ func verdictOf(open *bool) string {
 	return strconv.FormatBool(*open)
 }
 
-// publishGates publishes body as the design gates of a new issue of the rig's project with the
-// inventory's credential named credential, and answers the issue's key.
 func publishGates(t *testing.T, rig *legionStatusRig, credential string, body map[string]any) string {
 	t.Helper()
 	key := rig.issue(t, nil, "", "")
@@ -63,21 +58,15 @@ func publishGates(t *testing.T, rig *legionStatusRig, credential string, body ma
 	return key
 }
 
-// The merge bot admits a head by the open its issue's publication stored
-// (mergebotstore.DesignGate), so Dispatch stores open only from the issue's Legion daemon's own
-// broker token. Any other publication on an issue with no verdict, a bearer whose body names the
-// daemon's session included, is stored as one that carried no open. Each stored publication
-// records who published it.
 func TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
 	daemon := legionDaemonSessionPrefix + brokerTestProject
 	for _, tc := range []struct {
-		credential  string
-		open        bool
-		wantOpen    string
-		wantPresent bool
-		// wantKind and wantID are the publisher recorded, unchecked where wantID is empty.
+		credential       string
+		open             bool
+		wantOpen         string
+		wantPresent      bool
 		wantKind, wantID string
 	}{
 		{legionDaemonToken, true, "true", true, "session", daemon},
@@ -99,9 +88,6 @@ func TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken(t *testing.T)
 	}
 }
 
-// Only the daemon of the issue's own project sets its gate verdict. Another project's daemon may
-// write the issue's other records as itself (isIssueDaemon), but its publication of the issue's
-// design gates stores no open, whatever its body carries.
 func TestDesignGatePublicationStoresNoOpenFromAnotherProjectsDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -147,10 +133,6 @@ func TestDesignGatePublicationDistinguishesMissingAndNullOpen(t *testing.T) {
 	}
 }
 
-// The merge bot admits a head by its issue's stored verdict, so no write but the daemon's own
-// changes it: a later publication by another credential, whatever open it carries, and a PATCH
-// /api/v2/issues/{key} of design_gates leave the daemon's closed verdict, its presence and its
-// publisher as they were.
 func TestOnlyTheDaemonChangesAStoredGateVerdict(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)

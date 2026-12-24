@@ -188,8 +188,8 @@ class ItemReads:
         self.seeded = seeded or {}
         self._known = {}
         self._rows = {}
-        # Items whose owner neither the read API nor the seeded file gave: the removal rule
-        # cannot decide them, so they stay in the score and the command names them.
+
+
         self.owner_unknown = set()
 
     def owner(self, key):
@@ -252,7 +252,7 @@ class ItemReads:
             seed = self.seeded.get(key)
             return ItemMetadata(seed["owner"] if seed else None, None)
         if kind in ("comment", "message", "ask"):
-            row = self._record(row, kind, identifier)
+            row = self.record(row, kind, identifier)
         if kind == "issue":
             owner = identifier
         else:
@@ -294,7 +294,7 @@ class ItemReads:
             self._cache(target, text)
         if kind == "doc":
             title, excerpt = text
-            # Saved answers contain no snippet text; the slot stays empty for those answers.
+
             return f"{title}\nSearch snippet: {snippet or ''}\nText around the matched block:\n{excerpt}"
         return text
 
@@ -303,7 +303,7 @@ class ItemReads:
         return f"{key} [{row['status']}]: {row['title']}"
 
     @staticmethod
-    def _record(row, kind, identifier):
+    def record(row, kind, identifier):
         if kind != "message":
             return row[kind]
         root = row.get("message")
@@ -331,7 +331,7 @@ class ItemReads:
             text = self._row(path + "/text")["markdown"]
             excerpt = _block_excerpt(text, self._row(path + "/blocks"), block_id) if block_id else text[:1500]
             return title, excerpt
-        record = self._record(row, kind, identifier)
+        record = self.record(row, kind, identifier)
         owner, project = record.get("issue_key"), None
         if not owner and record.get("artifact_id"):
             artifact = self._row(self._item_path(f"doc:{record['artifact_id']}"))
@@ -358,7 +358,7 @@ def _block_excerpt(text, blocks, block_id):
     block = next((row for row in (blocks or ()) if row["id"] == block_id), None)
     if block is None:
         return text[:1500]
-    # Document block offsets count UTF-8 bytes; the excerpt limit counts characters.
+
     encoded = text.encode()
     start, end = block["from"], block["to"]
     if not 0 <= start <= end <= len(encoded):

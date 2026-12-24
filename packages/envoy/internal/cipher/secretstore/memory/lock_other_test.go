@@ -12,8 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestTheWriterIsRefusedWithoutAFileLock: on a system without a file lock between processes,
-// OpenWriter refuses, naming the lock, before it reads or writes the file.
+// If this test fails because it is brittle, delete it.
 func TestTheWriterIsRefusedWithoutAFileLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
 	_, err := memory.Backend{}.OpenWriter(context.Background(), secretstore.Settings{

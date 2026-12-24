@@ -10,9 +10,6 @@ import (
 
 func init() { addTourSteps("merge-bot", mergeBotTourSteps) }
 
-// mergeBotTourSteps covers the day reads and the shadow route's repository boundary.
-// The configured shadow read reaches the tour's unavailable GitHub and answers 502. A repository
-// outside the configured window answers 404 without a GitHub read.
 func mergeBotTourSteps() []tourStep {
 	day := func(*testing.T, *routeTour) tourRequest {
 		return tourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "day": {"2026-12-07"}}, As: tourPerson("alice")}

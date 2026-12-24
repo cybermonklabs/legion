@@ -12,10 +12,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// reviewsCapture is one answer of testdata/reviews, as a real Dispatch served it (its README names
-// each file, the build that served it and the writes before it).
 func reviewsCapture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", "reviews", name))
@@ -25,10 +25,6 @@ func reviewsCapture(t *testing.T, name string) []byte {
 	return body
 }
 
-// capturedDocument is a client of a stand-in Dispatch that serves one document's two reads:
-// reviews as its review list (GET /api/v1/artifacts/{id}/reviews) and artifact as its artifact read
-// (GET /api/v1/artifacts/{id}), under the id artifact names, which it returns. Any other request
-// fails the test.
 func capturedDocument(t *testing.T, reviews, artifact []byte) (*HTTPClient, string) {
 	t.Helper()
 	var head struct {
@@ -55,11 +51,9 @@ func capturedDocument(t *testing.T, reviews, artifact []byte) (*HTTPClient, stri
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	return New(server.URL, BearerTransport(dispatchToken, nil)), head.ID
+	return New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)), head.ID
 }
 
-// changedCapture is body, a capture, with key of the one object at finds in it set to value, the
-// whole of a synthetic row's change; the capture must hold key there, so only its value changes.
 func changedCapture(t *testing.T, body []byte, at func(capture any) (map[string]any, bool), key string, value json.RawMessage) []byte {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(body))
@@ -83,7 +77,6 @@ func changedCapture(t *testing.T, body []byte, at func(capture any) (map[string]
 	return changed
 }
 
-// firstReview is the newest review of a captured review list.
 func firstReview(capture any) (map[string]any, bool) {
 	list, ok := capture.([]any)
 	if !ok || len(list) == 0 {
@@ -93,7 +86,6 @@ func firstReview(capture any) (map[string]any, bool) {
 	return review, ok
 }
 
-// capturedApproval is the approval of a captured artifact read.
 func capturedApproval(capture any) (map[string]any, bool) {
 	artifact, ok := capture.(map[string]any)
 	if !ok {
@@ -103,8 +95,6 @@ func capturedApproval(capture any) (map[string]any, bool) {
 	return approval, ok
 }
 
-// reviewRecord is what the rule of who approved reads of one decoded review: its version, state
-// and maker, its kind and carry as Dispatch records them, and whether it is a person's.
 type reviewRecord struct {
 	Version        int
 	State          string
@@ -115,7 +105,6 @@ type reviewRecord struct {
 	ByPerson       bool
 }
 
-// recordsOfReviews is the record of each review of reviews, in their order.
 func recordsOfReviews(reviews []Review) []reviewRecord {
 	records := make([]reviewRecord, 0, len(reviews))
 	for _, review := range reviews {
@@ -130,9 +119,6 @@ func (r reviewRecord) String() string {
 		r.Version, r.State, r.Actor.Name(), shownString(r.Kind), shownInt(r.CarriesVersion), r.CarryKnown, r.ByPerson)
 }
 
-// approvalRecord is what the rule of who approved reads of one decoded approval: its state, the
-// version it shows and the latest, who gave the review it shows, that review's kind and carry as
-// Dispatch records them, and whether it is a person's.
 type approvalRecord struct {
 	State          string
 	Version        *int
@@ -168,20 +154,6 @@ func shownInt(value *int) string {
 	return fmt.Sprint(*value)
 }
 
-// The client reads each review's `kind` and `carries_version` as Dispatch records them, on the
-// review list (Reviews) and on the artifact read's approval (Approval), for every shape a real
-// Dispatch served (testdata/reviews/README): a review with no `kind` key, the shape of a Dispatch
-// before review kinds, reads a nil kind and is a person's where its maker is a person, since
-// Dispatch's column defaults to `person`; a review with no `carries_version` key, the shape of a
-// review stored before Dispatch recorded carries, reads CarryKnown false and is no carry; a
-// present null is no carry, with the key sent; and a carry reads the version the person approved,
-// which every carry of a carry names, the back-filled ones included. A plan review, whatever its
-// maker, is no person's.
-//
-// The synthetic rows are a captured shape with one key changed, which no Dispatch writes: a `kind`
-// that is present and empty, null or no string reads as the empty kind, which is no person's, and
-// the read does not fail; a `carries_version` that is neither null nor a version of 1 or more fails
-// the read with an error that names the document, so no such review reads as no carry.
 func TestTheClientReadsKindAndCarriesVersionOfEachReview(t *testing.T) {
 	smoke := Actor{Kind: "user", ID: "smoke"}
 	planner := Actor{Kind: "session", ID: "00000000-0000-7000-8000-000000000001"}

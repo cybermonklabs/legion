@@ -14,20 +14,13 @@ import (
 	"github.com/zricethezav/gitleaks/v8/regexp"
 )
 
-// hashRun is 16 URL-safe base64 characters of a hash of seed: a run of the shape gitleaks' rule
-// generic-api-key takes as a secret after a key's name, of the key of nothing.
 func hashRun(seed string) string {
 	sum := sha256.Sum256([]byte(seed))
 	return base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
-// The credential rules refuse a secret that starts with true, holds false or ends with null.
-// gitleaks' global allowlist passes each, since its regex `(?i)^true|false|null$` binds its
-// alternation looser than its anchors, and each row checks that gitleaks' default rules as the
-// release writes them pass it, so the row reaches that allowlist. Plain configuration passes, as
-// it does with that allowlist: a flag set to true, false or null, a variable reference, a template
-// and a placeholder where a secret goes.
 func TestTheCredentialRulesRefuseASecretThatStartsWithTrueHoldsFalseOrEndsWithNull(t *testing.T) {
+	t.Parallel()
 	holdsFalse := hashRun("holds false")[:8] + "false" + hashRun("holds false")[8:]
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, tc := range []struct{ name, line, rule string }{
@@ -64,8 +57,6 @@ func TestTheCredentialRulesRefuseASecretThatStartsWithTrueHoldsFalseOrEndsWithNu
 		"auth_required = false",
 		"api_key: null",
 		`PGPASSWORD="$PGPASSWORD" psql -h db.example`,
-		// The flag and its word are split, so no line of this file gives curl a credential
-		// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
 		"curl -u" + ` "$DEPLOY_USER:$DEPLOY_TOKEN" https://api.example/v1`,
 		"password: ${{ secrets.DB_PASSWORD }}",
 		"api_key: {{ .Values.apiKey }}",
@@ -82,14 +73,8 @@ func TestTheCredentialRulesRefuseASecretThatStartsWithTrueHoldsFalseOrEndsWithNu
 	}
 }
 
-// gitleaks' rule curl-auth-user ships an allowlist for a placeholder password (changeit, changeme,
-// pass, password, pwd, test, token, asterisks or x's) with no anchor after the word, so it allows
-// any password that starts with one. The credential rules refuse such a password in each form the
-// rule reads it in: bare, in double quotes and in single quotes. A placeholder that is the whole
-// password passes, and so does GitHub's fixed password x-oauth-basic after a variable or a
-// placeholder user (`"<token>:x-oauth-basic"`, as GitHub's documentation writes it); a password
-// that only starts with x-oauth-basic is refused.
 func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsWithAPlaceholder(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	for _, word := range []string{"x", "test", "token", "pass", "pwd", "changeit", "changeme"} {
 		password := word + hashRun("a curl password after "+word)
@@ -130,19 +115,12 @@ func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsWithAPlaceholder(t *
 	}
 }
 
-// gitleaks' rule curl-auth-user ships an allowlist for a password that is a variable reference
-// ($NAME, ${NAME}, a positional $1) with no anchor after it, so it allows any password that starts
-// with $ and a word character, such as `$3cr3t…`. The credential rules refuse such a password,
-// bare, in single quotes and as a run of digits in double quotes, as gitleaks' default rules alone
-// pass it: unbraced, a shell reads one digit as the positional, so `$31415…` is $3 and the literal
-// rest. A positional passes as one digit unbraced, `$1`, or any digits braced, `${12}`.
 func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsLikeAVariable(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	password := "$3cr3t" + hashRun("a curl password that starts like a variable")
 	for _, form := range []string{"admin:" + password, "'admin:" + password + "'", `"admin:$31415926535"`} {
 		t.Run(form[:min(len(form), 10)], func(t *testing.T) {
-			// The flag and its word are split, so no line of this file gives curl a credential
-			// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
 			text := "curl -u" + " " + form + " https://api.example/v1\n"
 			alone, err := defaults.Credentials(bound(t), text)
 			if err != nil {
@@ -167,17 +145,11 @@ func TestTheCredentialRulesRefuseACurlPasswordThatOnlyStartsLikeAVariable(t *tes
 	}
 }
 
-// gitleaks' rule curl-auth-user ships allowlists for a user and password that are both
-// placeholders, <user>:<password> or <user:password>, user:[password], $(command):$(command) and
-// {{user}}:{{password}}, with no anchor at their end, so each allows a password that starts with
-// such a placeholder and goes on with a secret. The credential rules refuse each such pair, as
-// gitleaks' default rules alone pass it, and pass each whole placeholder pair.
 func TestTheCredentialRulesRefuseACurlPairThatOnlyStartsWithPlaceholders(t *testing.T) {
+	t.Parallel()
 	defaults, rules := defaultRulesAlone(t), credentialRules(t)
 	secret := hashRun("a secret after a placeholder pair")
 	for _, tc := range []struct {
-		// whole is the pair alone, which passes; start is the pair a secret follows, a password
-		// generic-api-key does not read, so the row reaches the placeholder allowlist.
 		whole, start string
 	}{
 		{"<user>:<password>", "<user>:<pw>"},
@@ -186,8 +158,6 @@ func TestTheCredentialRulesRefuseACurlPairThatOnlyStartsWithPlaceholders(t *test
 		{"$(cat /run/user):$(cat /run/pass)", "$(cat /run/user):$(cat /run/pass)"},
 		{"{{user}}:{{password}}", "{{user}}:{{password}}"},
 	} {
-		// The flag and its word are split, so no line of this file gives curl a credential
-		// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
 		whole := "curl -u" + ` "` + tc.whole + `" https://api.example/v1` + "\n"
 		if err := CheckCredentials(bound(t), "the rebuilt case", whole); err != nil {
 			t.Errorf("CheckCredentials of the whole pair %s = %v, want it cleared", tc.whole, err)
@@ -212,17 +182,11 @@ func TestTheCredentialRulesRefuseACurlPairThatOnlyStartsWithPlaceholders(t *test
 	}
 }
 
-// A curl -u user that is a token, 20 or more hexadecimal digits or a GitHub token, is refused
-// with a placeholder, variable or bracketed password: gitleaks' allowlists for those passwords read
-// any user, so they pass the token. A user that is a word, shorter than 20 hexadecimal digits, or
-// empty, as Azure DevOps writes a token as the password (`":$PAT"`), passes with the same
-// passwords.
 func TestTheCredentialRulesRefuseATokenAsTheCurlUser(t *testing.T) {
+	t.Parallel()
 	sum := sha256.Sum256([]byte("a token as the curl user"))
 	for _, user := range []string{hex.EncodeToString(sum[:20]), "ghp_" + hex.EncodeToString(sum[:18])} {
 		for _, form := range []string{user + ":x", user + ":changeme", user + ":$PASS", `"` + user + `:[password]"`} {
-			// The flag and its word are split, so no line of this file gives curl a credential
-			// (textcheck's TestNoTextGivesACredentialAsACommandArgument).
 			if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u"+" "+form+" https://api.example/v1\n"); err == nil {
 				t.Errorf("CheckCredentials cleared curl -u %s…, want a token as the user refused", form[:12])
 			}
@@ -238,11 +202,8 @@ func TestTheCredentialRulesRefuseATokenAsTheCurlUser(t *testing.T) {
 	}
 }
 
-// In single quotes a shell writes $ as it is, so there a password is a variable placeholder only in
-// the forms gitleaks' global allowlist reads as one: $NAME in one case, ${NAME}, $1 or ${1}. A
-// single-quoted password such as `$Secret…` is a literal and is refused. Unquoted or in double
-// quotes the shell expands any $NAME, so it passes.
 func TestTheCredentialRulesReadASingleQuotedDollarAsALiteral(t *testing.T) {
+	t.Parallel()
 	sum := sha256.Sum256([]byte("a single-quoted dollar password"))
 	literal := "'admin:$Secret" + hex.EncodeToString(sum[:8]) + "'"
 	if err := CheckCredentials(bound(t), "the rebuilt case", "curl -u"+" "+literal+" https://api.example/v1\n"); err == nil {
@@ -258,10 +219,8 @@ func TestTheCredentialRulesReadASingleQuotedDollarAsALiteral(t *testing.T) {
 	}
 }
 
-// An allowlist regex the credential rules anchor is anchored wherever the release holds it: a
-// release that repeats gitleaks' true, false or null regex in a second global allowlist keeps no
-// copy of it.
 func TestTheCredentialRulesAnchorEveryCopyOfARegex(t *testing.T) {
+	t.Parallel()
 	unanchored := func() *config.Allowlist {
 		return &config.Allowlist{Regexes: []*regexp.Regexp{regexp.MustCompile(globalBooleanValue)}}
 	}
@@ -278,11 +237,8 @@ func TestTheCredentialRulesAnchorEveryCopyOfARegex(t *testing.T) {
 	}
 }
 
-// gitleaks' global allowlist holds more than its true, false and null regex: its stopwords, the
-// lower-case alphabet and a placeholder UUID, which match any secret that holds them. The
-// credential rules keep it, so code that names an alphabet after a word such as token or key
-// passes, as two production files of this repository do, and so does the placeholder UUID.
 func TestTheCredentialRulesKeepGitleaksGlobalStopwords(t *testing.T) {
+	t.Parallel()
 	for _, line := range []string{
 		`if token == "" || strings.Trim(token, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {`,
 		`const TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";`,
@@ -295,11 +251,8 @@ func TestTheCredentialRulesKeepGitleaksGlobalStopwords(t *testing.T) {
 	}
 }
 
-// A release that holds none of an unanchored regex, the global true, false or null value or
-// curl-auth-user's placeholder or variable password, is an error of the credential rules, not a
-// set with that allowlist left as the release wrote it. The control is the release this module
-// links, which holds all three.
 func TestTheCredentialRulesFailWhereTheReleaseHoldsNoAllowlistTheyAnchor(t *testing.T) {
+	t.Parallel()
 	if err := anchorGlobalBooleanValue(&config.Config{}); err == nil {
 		t.Error("anchoring the true, false or null value of a release with no global allowlist answered no error")
 	}
@@ -321,11 +274,8 @@ func TestTheCredentialRulesFailWhereTheReleaseHoldsNoAllowlistTheyAnchor(t *test
 	}
 }
 
-// The credential rules pin every regex of gitleaks' global allowlists and of curl-auth-user's
-// allowlists: a release that adds one, such as an unanchored `[^:]+:hunter` that no canary covers,
-// drops one or holds one twice is an error, which names the regex. The control is the release this
-// module links.
 func TestTheCredentialRulesPinTheReleaseAllowlistRegexes(t *testing.T) {
+	t.Parallel()
 	if err := pinReleaseAllowlists(defaultRulesAlone(t).detector.Config); err != nil {
 		t.Fatalf("pinning the linked release's allowlists = %v, want them as pinned", err)
 	}
@@ -367,13 +317,8 @@ func TestTheCredentialRulesPinTheReleaseAllowlistRegexes(t *testing.T) {
 	}
 }
 
-// Every allowlist of the release, the global ones and each rule's, is pinned by a digest per rule:
-// a release that adds a regex to generic-api-key's allowlists (`hunter`, which then passes
-// `API_KEY=hunter…`), adds a stopword, or gives an allowlist to a rule that has none is an error
-// naming the rule, the digest of the allowlists the release holds for it and the digest this
-// package pins. Reordering a rule's allowlists or an allowlist's regexes is no change. The control
-// is the release this module links.
 func TestTheCredentialRulesPinEveryRulesAllowlists(t *testing.T) {
+	t.Parallel()
 	if err := pinReleaseAllowlists(defaultRulesAlone(t).detector.Config); err != nil {
 		t.Fatalf("pinning the linked release's allowlists = %v, want them as pinned", err)
 	}
@@ -401,7 +346,6 @@ func TestTheCredentialRulesPinEveryRulesAllowlists(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		// id is the rule changed, "" for the global allowlists.
 		name, id string
 		change   func(cfg *config.Config)
 	}{
@@ -464,11 +408,8 @@ func TestTheCredentialRulesPinEveryRulesAllowlists(t *testing.T) {
 	}
 }
 
-// The credential rules refuse each of credentialCanaries before they answer, so a set in which
-// one of the regexes they anchor is left unanchored, as a release that holds it where the
-// anchoring does not reach would leave it, is an error rather than a set that passes it; the
-// command exits 2. The control is the set CredentialRules builds, which refuses every canary.
 func TestTheCredentialRulesFailWhereAnUnanchoredRegexLetsACanaryPass(t *testing.T) {
+	t.Parallel()
 	if err := credentialRules(t).refuseCredentialCanaries(); err != nil {
 		t.Fatalf("the credential rules: %v, want every canary refused", err)
 	}

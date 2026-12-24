@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "proxyrulestest",
@@ -6,6 +6,10 @@ go_library(
         "airlocktest.go",
         "castand.go",
         "github.go",
+        "github_comments.go",
+        "github_events.go",
+        "github_nodes.go",
+        "github_tokens.go",
         "model.go",
         "stands.go",
     ],
@@ -14,31 +18,5 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/placeholder",
-    ],
-)
-
-go_test(
-    name = "proxyrulestest_test",
-    srcs = [
-        "airlocktest_test.go",
-        "castand_test.go",
-        "github_expiry_test.go",
-        "github_routes_test.go",
-        "github_test.go",
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    embed = [":proxyrulestest"],
-    deps = [
-        "//packages/envoy/agentloop",
-        "//packages/envoy/internal/cipher/githubname",
-        "//packages/envoy/internal/cipher/judge",
-        "//packages/envoy/internal/cipher/secrets",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/githubappjwt",
-        "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/googleidentity",
-        "//packages/envoy/internal/logtest",
-        "@com_github_aws_aws_sdk_go_v2//aws",
-        "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",
     ],
 )

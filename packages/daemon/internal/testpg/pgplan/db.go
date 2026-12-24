@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,20 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Execer is the pool Seal and Roomy send their statements through, each outside any transaction: a
-// pgxpool or the store's own pool.
 type Execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// Seal ends the seed of the database pool reaches, so each scan of relation reads only its key's
-// live rows: `vacuum (index_cleanup on, analyze)`, run outside any transaction, removes every dead
-// index entry a rolled-back insert or a non-HOT update left (a plain vacuum may skip the indexes
-// where few pages hold dead tuples), and a statement trigger then refuses each insert, update and
-// delete of relation, a rolled-back one included, naming the database. An index scan counts an
-// entry before it checks the heap tuple's visibility (index_getnext_tid before index_fetch_heap),
-// so a dead entry would let one scan read past its key's rows. A row whose store call writes
-// relation runs on a copy of a template made with Roomy instead.
 func Seal(t testing.TB, pool Execer, relation string) {
 	t.Helper()
 	ctx := context.Background()
@@ -50,9 +39,6 @@ func Seal(t testing.TB, pool Execer, relation string) {
 	}
 }
 
-// Roomy ends the seed of a template whose copies a store call writes relation on: each page keeps
-// half its room (fillfactor 50, `vacuum full`), so a write of a column no index reads stays HOT and
-// adds no index entry, and the template holds no dead entry.
 func Roomy(t testing.TB, pool Execer, relation string) {
 	t.Helper()
 	ctx := context.Background()
@@ -68,16 +54,10 @@ func Roomy(t testing.TB, pool Execer, relation string) {
 	}
 }
 
-// Copy is a new database copied from the database source names, as a URL with source's query (its
-// pool bounds among them), dropped when t ends. PostgreSQL copies only a database that has no
-// connection, so every pool on source must be closed first.
 func Copy(t testing.TB, source string) string {
 	t.Helper()
 	ctx := context.Background()
-	server := os.Getenv("LEGION_TEST_PG_DSN")
-	if server == "" {
-		t.Skip(testdb.SkipMessage)
-	}
+	server := testdb.ServerDSN(t)
 	parsed, err := url.Parse(source)
 	if err != nil {
 		t.Fatal("the source database's URL does not parse")
@@ -96,11 +76,7 @@ func Copy(t testing.TB, source string) string {
 		t.Fatalf("connect to the admin database: %v", err)
 	}
 	t.Cleanup(admin.Close)
-	// An autovacuum worker that attached to the freshly seeded source holds it for a moment, and
-	// PostgreSQL copies no database another session is in (55006): the copy is tried again until
-	// the test's teardown bound.
-	copyContext, cancel := testwait.TeardownContext(t)
-	defer cancel()
+	copyContext := testwait.Context(t)
 	for {
 		_, err := admin.Exec(copyContext, "create database "+name+" template "+pgx.Identifier{from}.Sanitize()+" strategy file_copy")
 		if err == nil {

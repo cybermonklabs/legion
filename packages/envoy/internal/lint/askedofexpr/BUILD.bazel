@@ -4,7 +4,10 @@ go_library(
     name = "askedofexpr",
     srcs = ["askedofexpr.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/askedofexpr",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/routes",
@@ -14,14 +17,11 @@ go_library(
 
 go_analysis_test(
     name = "askedofexpr_test",
+    size = "small",
     srcs = ["askedofexpr_test.go"],
-    data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deps = [
         ":askedofexpr",
-        "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

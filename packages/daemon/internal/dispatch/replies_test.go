@@ -6,11 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// strictBody decodes r's body as Dispatch's handlers do (decodeJSON: unknown fields refused) into
-// into, and fails the test on a field the route does not take.
 func strictBody(t *testing.T, r *http.Request, into any) {
 	t.Helper()
 	if r.Header.Get("Content-Type") != "application/json" {
@@ -23,11 +24,6 @@ func strictBody(t *testing.T, r *http.Request, into any) {
 	}
 }
 
-// Each answer is written as the agent's own session, on the route and with exactly the fields that
-// route's handler takes (packages/envoy/internal/dispatch/api: replyMessage, replyComment,
-// createComment, the last for a reply on an ask's thread and for one in a comment's thread). The
-// client writes as the daemon's session (WritesAs), as it does under dispatch_token_broker, and
-// the answers name the agent's session all the same.
 func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 	var got []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,17 +77,33 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 				body.AskID != nil || body.Body != "Kiwi." {
 				t.Fatalf("thread comment = %+v", body)
 			}
+		case "/api/v2/comments/c-7/direct-replies":
+			var body struct {
+				Actor   actor   `json:"actor"`
+				Attempt int     `json:"attempt"`
+				Target  *string `json:"target"`
+				Body    *string `json:"body"`
+			}
+			strictBody(t, r, &body)
+			if body.Actor != (actor{"session", "ses_tester"}) || body.Attempt != 2 || body.Target == nil || *body.Target != "session:ses_tester" ||
+				body.Body == nil || *body.Body != "Quince." {
+				t.Fatalf("direct reply = %+v", body)
+			}
 		default:
 			t.Fatalf("request %s %s", r.Method, r.URL.Path)
 		}
 		if r.Method != http.MethodPost {
 			t.Fatalf("method = %s, want POST", r.Method)
 		}
+		status := http.StatusCreated
+		if r.URL.Path == "/api/v2/comments/c-7/direct-replies" && slices.Contains(got, r.URL.Path) {
+			status = http.StatusOK
+		}
 		got = append(got, r.URL.Path)
-		writeJSONStatus(t, w, http.StatusCreated, map[string]any{"id": "reply"})
+		writeJSONStatus(t, w, status, map[string]any{"id": "reply"})
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:LEGION"))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:LEGION"))
 	ctx := context.Background()
 	if err := client.ReplyToMessage(ctx, "m-1", 2, "ses_tester", "Plum."); err != nil {
 		t.Fatal(err)
@@ -105,12 +117,16 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 	if err := client.ReplyInThread(ctx, "LEGION-10", "c-6", "ses_tester", "Kiwi."); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 4 {
-		t.Fatalf("routes called = %v, want all four", got)
+	for range 2 {
+		if err := client.ReplyToDirectPost(ctx, "c-7", "session:ses_tester", 2, "ses_tester", "Quince."); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(got) != 6 {
+		t.Fatalf("routes called = %v, want all five, the direct reply twice", got)
 	}
 }
 
-// An ask reads with its author and every reply, for the loop's read-back before an ask-thread post.
 func TestAnAskReadsWithItsAuthorAndReplies(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -122,7 +138,7 @@ func TestAnAskReadsWithItsAuthorAndReplies(t *testing.T) {
 			`"replies":[{"id":"c-1","author":{"kind":"user","id":"p@example.com"},"body":"Why?"}],"edits":[],"answers":[],"followers":[]}`))
 	}))
 	defer server.Close()
-	ask, err := New(server.URL, BearerTransport(dispatchToken, nil)).AskThread(context.Background(), "a-1")
+	ask, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).AskThread(context.Background(), "a-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,9 +148,6 @@ func TestAnAskReadsWithItsAuthorAndReplies(t *testing.T) {
 	}
 }
 
-// A comment reads with every reply in its thread, oldest first, each with its id, its author and
-// its body: what the answer loop decides a reply in that thread by, and reads back before it
-// posts there.
 func TestACommentReadsWithItsThread(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -149,7 +162,7 @@ func TestACommentReadsWithItsThread(t *testing.T) {
 			`"reply_to":"c-1","answers":"c-2","created_at":"2026-10-26T12:02:00Z"}]}`))
 	}))
 	defer server.Close()
-	thread, err := New(server.URL, BearerTransport(dispatchToken, nil)).Thread(context.Background(), "c-1")
+	thread, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).Thread(context.Background(), "c-1")
 	if err != nil {
 		t.Fatal(err)
 	}

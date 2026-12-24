@@ -19,33 +19,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// This file runs the proof's rows: it finds golangci-lint at the pinned release, checks that each
-// planted file loads, runs depguard over each run's fixture packages, and holds the report to each
-// row's expected set.
-
-// golangciPinFile holds GolangciVersion, the release of golangci-lint that the repository pins.
 const golangciPinFile = "tools/quality/internal/tools/golangci.go"
 
-// golangciName is the executable that prove takes from PATH where no --golangci-lint names one.
 const golangciName = "golangci-lint"
 
 var (
-	// golangciPinLine is the line of golangciPinFile that //.github/scripts:dispatch_boundary reads.
 	golangciPinLine = regexp.MustCompile(`(?m)^const GolangciVersion = "(v[0-9]+\.[0-9]+\.[0-9]+)"$`)
-	// releaseNumber reads the release number of what version --short prints: 2.15.0, v2.15.0, or
-	// a build of it such as custom-gcl's v2.15.0-custom-gcl-<hash>.
-	releaseNumber = regexp.MustCompile(`^v?([0-9]+\.[0-9]+\.[0-9]+)(?:[-+].*)?$`)
-	// depguardText is depguard's finding for a refused import, with the desc that may follow.
-	depguardText = regexp.MustCompile(`(?s)^import '([^']*)' is not allowed from list '([^']*)'(?:: .*)?$`)
+	releaseNumber   = regexp.MustCompile(`^v?([0-9]+\.[0-9]+\.[0-9]+)(?:[-+].*)?$`)
+	depguardText    = regexp.MustCompile(`(?s)^import '([^']*)' is not allowed from list '([^']*)'(?:: .*)?$`)
 )
 
-// golangci is the executable that runs the proof's lint, and the version that it printed.
 type golangci struct {
 	path, version string
 }
 
-// golangciPin reads GolangciVersion from the checkout's golangciPinFile, by the line that the lint
-// step reads: const GolangciVersion = "v<version>".
 func golangciPin(root string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(golangciPinFile)))
 	if err != nil {
@@ -58,10 +45,6 @@ func golangciPin(root string) (string, error) {
 	return string(m[1]), nil
 }
 
-// findGolangci takes the executable that flagPath names, relative to packages/envoy where it is
-// relative, and with no flag golangci-lint from pathList, a PATH; it runs <executable> version
-// --short and refuses an executable that fails, or whose release number is not the pin's, naming
-// both.
 func findGolangci(repo repository, flagPath, pathList string) (golangci, error) {
 	pin, err := golangciPin(repo.root)
 	if err != nil {
@@ -71,7 +54,7 @@ func findGolangci(repo repository, flagPath, pathList string) (golangci, error) 
 	switch {
 	case exe == "":
 		if exe, err = lookPath(golangciName, pathList); err != nil {
-			return golangci{}, fmt.Errorf("%w; prove runs golangci-lint at the release that %s pins, %s: put it on PATH or name it with --golangci-lint <path>", err, golangciPinFile, pin)
+			return golangci{}, fmt.Errorf("%w; dispatch-modules runs golangci-lint at the release that %s pins, %s: put it on PATH or name it with --golangci-lint <path>", err, golangciPinFile, pin)
 		}
 	case !filepath.IsAbs(exe):
 		exe = filepath.Join(repo.envoy, exe)
@@ -89,13 +72,11 @@ func findGolangci(repo repository, flagPath, pathList string) (golangci, error) 
 		return golangci{}, fmt.Errorf("golangci-lint at %s prints the version %q, which holds no release number, and %s pins %s", exe, version, golangciPinFile, pin)
 	}
 	if m[1] != strings.TrimPrefix(pin, "v") {
-		return golangci{}, fmt.Errorf("golangci-lint at %s is the release %s (it prints %q), and %s pins %s: prove runs the pinned release", exe, m[1], version, golangciPinFile, pin)
+		return golangci{}, fmt.Errorf("golangci-lint at %s is the release %s (it prints %q), and %s pins %s: dispatch-modules runs the pinned release", exe, m[1], version, golangciPinFile, pin)
 	}
 	return golangci{path: exe, version: version}, nil
 }
 
-// lookPath finds an executable file name in the absolute directories of pathList, as
-// exec.LookPath does in PATH.
 func lookPath(name, pathList string) (string, error) {
 	for _, dir := range filepath.SplitList(pathList) {
 		if !filepath.IsAbs(dir) {
@@ -109,9 +90,6 @@ func lookPath(name, pathList string) (string, error) {
 	return "", fmt.Errorf("no %s on PATH (%s), and no --golangci-lint <path> names one", name, pathList)
 }
 
-// lintProof runs the proof's lint over the run's tree: the load check in each build context of its
-// rows, then in each context golangci-lint's depguard, whose report it reads and holds to the rows'
-// expected sets. It returns each problem it finds.
 func (p *proof) lintProof(run *proofRun, exe string) ([]string, error) {
 	problems, err := p.loadCheck(run)
 	if err != nil {
@@ -127,7 +105,6 @@ func (p *proof) lintProof(run *proofRun, exe string) ([]string, error) {
 	return problems, nil
 }
 
-// loadCheck is the load check over each build context of the run's rows.
 func (p *proof) loadCheck(run *proofRun) ([]string, error) {
 	var problems []string
 	for _, rows := range contextRows(run.Rows) {
@@ -140,8 +117,6 @@ func (p *proof) loadCheck(run *proofRun) ([]string, error) {
 	return problems, nil
 }
 
-// contextRows groups rows by the build context that their files' names set, the default context
-// first; a group keeps the rows' order.
 func contextRows(rows []*proofRow) [][]*proofRow {
 	groups := map[string][]*proofRow{}
 	for _, r := range rows {
@@ -154,13 +129,10 @@ func contextRows(rows []*proofRow) [][]*proofRow {
 	return out
 }
 
-// contextEnv is the environment that the proof's go list and golangci-lint run under in a build
-// context: GOWORK=off, since packages/envoy builds alone, and the context's GOOS and GOARCH.
 func contextEnv(goos, goarch string) []string {
 	return append([]string{"GOWORK=off"}, contextVars(goos, goarch)...)
 }
 
-// contextLabel names a build context in a problem: "" for the default one.
 func contextLabel(goos, goarch string) string {
 	if c := contextName(goos, goarch); c != "" {
 		return " under " + c
@@ -168,7 +140,6 @@ func contextLabel(goos, goarch string) string {
 	return ""
 }
 
-// fixturePatterns are the package patterns of the rows' files, relative to packages/envoy, sorted.
 func fixturePatterns(rows []*proofRow) []string {
 	var patterns []string
 	for _, r := range rows {
@@ -185,9 +156,6 @@ func fixturePatterns(rows []*proofRow) []string {
 	return patterns
 }
 
-// fixtureImportPaths are the import paths of the rows' packages, sorted, each once: envoyImportPath
-// of each row's directory in the module modulePath that packages/envoy holds, the key by which
-// loadProblems reads the package.
 func fixtureImportPaths(modulePath string, rows []*proofRow) []string {
 	var paths []string
 	for _, r := range rows {
@@ -197,8 +165,6 @@ func fixtureImportPaths(modulePath string, rows []*proofRow) []string {
 	return slices.Compact(paths)
 }
 
-// command runs a command in dir with env added to the process's, and returns its standard output,
-// its standard error and its exit status; an error is a command that did not start or did not exit.
 func command(dir string, env []string, name string, args ...string) ([]byte, []byte, int, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
@@ -217,19 +183,6 @@ func command(dir string, env []string, name string, args ...string) ([]byte, []b
 	}
 }
 
-// loadContext is the load check of rows, all of one build context: go list -e -json=<fields> -deps,
-// with the fields that goListJSON names, over their packages in the run's packages/envoy, which
-// depguard's syntax-mode load does not do, read by loadProblems. It names the fields because a bare
-// -json asks for Stale too: to compute it go list builds the action ID of every listed package,
-// hashing each file of the package and of its dependencies and running go tool compile -V=full and
-// the other tools for their versions, and it stamps each main package's build info from its version
-// control status. Where -json names neither Stale nor StaleReason, it does none of that (Go
-// 1.27.3's cmd/go/internal/list runList: needStale, and SuppressBuildInfo in its load options). It
-// names each package by its import path, where lintContext gives golangci-lint fixturePatterns'
-// local patterns: on each pass of its loader, go turns each directory of a local pattern into an
-// import path by reading the directory with go/build's ImportDir, and it takes a literal import
-// path as written, with no such reading (Go 1.27.3's cmd/go/internal/modload LoadPackages, whose
-// updateMatches calls resolveLocalPackage for each directory of a local pattern).
 func (p *proof) loadContext(run *proofRun, goos, goarch string, rows []*proofRow) ([]string, error) {
 	envoy := filepath.Join(run.Root, tables.EnvoyTree)
 	args := append([]string{"list", "-e", goListJSON, "-deps"}, fixtureImportPaths(p.repo.modulePath, rows)...)
@@ -248,7 +201,6 @@ func (p *proof) loadContext(run *proofRun, goos, goarch string, rows []*proofRow
 	return runProblems(run, problems...), nil
 }
 
-// runProblems gives each problem of a run with the run's number before it.
 func runProblems(run *proofRun, problems ...string) []string {
 	for i := range problems {
 		problems[i] = fmt.Sprintf("run %d: ", run.Number) + problems[i]
@@ -256,8 +208,6 @@ func runProblems(run *proofRun, problems ...string) []string {
 	return problems
 }
 
-// goListPackage is what the load check reads of a package that go list -e -json=<fields> -deps
-// prints; goListJSON names each of its exported fields, so that go list prints each one it decodes.
 type goListPackage struct {
 	ImportPath     string
 	Incomplete     bool
@@ -267,12 +217,6 @@ type goListPackage struct {
 	DepsErrors     []*goListError
 }
 
-// goListJSON is the load check's -json flag of go list, -json=<fields>: each exported field of
-// goListPackage, in its order, then EmbedFiles. No rule reads EmbedFiles. It is named because go
-// list resolves a package's //go:embed patterns only where -json names EmbedFiles or names no
-// field, and a pattern that matches no file is the package's Error and leaves it Incomplete, which
-// the load check must read as the full listing prints it (Go 1.27.3's cmd/go/internal/list runList,
-// SuppressEmbedFiles, and cmd/go/internal/load (*Package).load, which calls resolveEmbed).
 var goListJSON = func() string {
 	t := reflect.TypeFor[goListPackage]()
 	var fields []string
@@ -284,18 +228,15 @@ var goListJSON = func() string {
 	return "-json=" + strings.Join(append(fields, "EmbedFiles"), ",")
 }()
 
-// goListError is go list's PackageError: the import stack from the listed package and the error.
 type goListError struct {
 	ImportStack []string
 	Err         string
 }
 
-// broken says whether go list loads the package incomplete or with an error.
 func (pkg *goListPackage) broken() bool {
 	return pkg.Incomplete || pkg.Error != nil || len(pkg.DepsErrors) > 0
 }
 
-// errors gives the package's own error and its dependencies', each on one line.
 func (pkg *goListPackage) errors() []string {
 	var errs []string
 	if pkg.Error != nil {
@@ -307,13 +248,6 @@ func (pkg *goListPackage) errors() []string {
 	return errs
 }
 
-// loadProblems reads the output of go list -e -json=<fields> -deps, with the fields that goListJSON
-// names, over the packages of rows, in the build context that label names, and names each row that
-// does not load: one whose package go list does not print; one whose file is not among the
-// package's GoFiles, so that the build leaves it out; one whose import does not load, by the
-// imported package's errors or by an error among DepsErrors that names it; and each row of a
-// package that is Incomplete or holds an error that none of the rows' imports explains. modulePath
-// is the module that packages/envoy holds.
 func loadProblems(modulePath, label string, rows []*proofRow, out []byte) ([]string, error) {
 	pkgs := map[string]*goListPackage{}
 	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
@@ -371,8 +305,6 @@ func loadProblems(modulePath, label string, rows []*proofRow, out []byte) ([]str
 	return problems, nil
 }
 
-// importFailure says why pkg's import of imp does not load, or "": the errors of imp's own package
-// where go list loads it incomplete, or an error among pkg's DepsErrors that names imp.
 func importFailure(pkg, dep *goListPackage, imp string) string {
 	if dep != nil && dep.broken() {
 		if errs := dep.errors(); len(errs) > 0 {
@@ -390,12 +322,8 @@ func importFailure(pkg, dep *goListPackage, imp string) string {
 	return ""
 }
 
-// oneLine writes an error of go list on one line, so that a problem is one line of prove's list.
 func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
 
-// lintContext runs golangci-lint over the packages of rows, all of one build context, in the run's
-// packages/envoy with GOWORK=off, depguard alone, and the JSON report in a file; reads the report;
-// and holds it to the rows.
 func (p *proof) lintContext(run *proofRun, exe, goos, goarch string, rows []*proofRow) ([]string, error) {
 	report, err := os.CreateTemp(filepath.Dir(run.Root), fmt.Sprintf("run%d-golangci-lint-*.json", run.Number))
 	if err != nil {
@@ -425,19 +353,10 @@ func (p *proof) lintContext(run *proofRun, exe, goos, goarch string, rows []*pro
 	return runProblems(run, compareReport(label, rows, findings)...), nil
 }
 
-// reportFinding is one depguard finding of the report: the file, repository-relative, the import
-// and the rule.
 type reportFinding struct {
 	File, Import, Rule string
 }
 
-// readReport reads golangci-lint's exit status, JSON report and standard error as golangciParse
-// (tools/quality/internal/tools/golangci.go) reads them: an exit other than 0 (no finding) or 1
-// (findings), a report that does not parse or holds no Issues list, a file outside packages/envoy
-// and a finding of typecheck each fail the proof. It keeps each depguard finding of a rule that
-// rules names, the rules that write made, reading the import and the rule from depguard's message,
-// and fails on a depguard finding whose message it cannot read. The report names each file
-// relative to packages/envoy (run.relative-path-mode: cfg).
 func readReport(exit int, report, stderr []byte, rules []string) ([]reportFinding, error) {
 	if exit != 0 && exit != 1 {
 		return nil, fmt.Errorf("golangci-lint exited %d: %s", exit, lastLines(string(stderr), 20))
@@ -488,11 +407,6 @@ func readReport(exit int, report, stderr []byte, rules []string) ([]reportFindin
 	return findings, nil
 }
 
-// compareReport holds the findings to rows, all of one build context that label names: for each
-// fixture file, the set of (import, rule) that the findings hold against the union of its rows'
-// expected sets. It names each row whose expected refusal the report lacks, and each row that
-// plants an import the report refuses by a rule that the row does not expect (each row of the
-// file, where none plants it). A finding in a file that no row plants is no row's.
 func compareReport(label string, rows []*proofRow, findings []reportFinding) []string {
 	type refusal struct{ imp, rule string }
 	byFile := map[string][]*proofRow{}
@@ -541,7 +455,6 @@ func compareReport(label string, rows []*proofRow, findings []reportFinding) []s
 	return problems
 }
 
-// lastLines gives the last n lines of text, trimmed.
 func lastLines(text string, n int) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")

@@ -10,34 +10,19 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestASignInThroughAnUnreadableKeySetAnswersSignInUnavailableWithRetryAfter: a sign-in that could
-// not reach its provider is answered 503 "Sign-in unavailable" with Retry-After, and is no refusal
-// of the person. At the callback, a key set that cannot be read when the ID token is checked
-// reached no verdict on the token: the wait is that key set's FailureSpacing, 5 s by default, and
-// the sign-in status reports issuer_unreachable. At the sign-in start, a discovery document that
-// cannot be read carries no key set's wait, and the page asks for the default, the same 5 s.
-// An ID token signed by another key under the published key id, while the set reads, is a verdict:
-// 403 SIGN_IN_UNVERIFIED with no Retry-After, and the status reports bad_signature.
+// If this test fails because it is brittle, delete it.
 func TestASignInThroughAnUnreadableKeySetAnswersSignInUnavailableWithRetryAfter(t *testing.T) {
-	// A browser with no live session reads no record when it starts a sign-in, and no row's
-	// sign-in completes, so the record the sign-in returns to need not exist.
 	recordID := strings.Repeat("a", 64)
 	for _, row := range []struct {
-		name string
-		// drive takes a sign-in through r and answers the broker's last answer to the browser.
-		drive  func(t *testing.T, r *rig) ciphertest.Response
-		status int
-		// heading is the page's heading, code the refusal its answer's record names ("" for an
-		// answer that refuses nothing) and retryAfter its Retry-After ("" for none).
+		name                      string
+		drive                     func(t *testing.T, r *rig) ciphertest.Response
+		status                    int
 		heading, code, retryAfter string
-		// reason is what the sign-in status reports afterwards, "" for no failure written.
-		reason string
+		reason                    string
 	}{
 		{"callback unreadable", func(t *testing.T, r *rig) ciphertest.Response {
 			b := r.browser(t)
 			authURL := b.StartSignIn(t, "/approve/"+recordID)
-			// The start read the provider's discovery document and no key set: the code flow
-			// reads its keys for the first ID token it checks, the callback's.
 			r.issuer.FailKeys(http.StatusServiceUnavailable)
 			return b.Get(t, b.Authorize(t, authURL, person(ada)))
 		}, http.StatusServiceUnavailable, "Sign-in unavailable", "", "5", "issuer_unreachable"},

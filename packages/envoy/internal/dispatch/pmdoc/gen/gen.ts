@@ -1,11 +1,3 @@
-// Regenerate fixtures.json, splices.json, task-form-near.json, task-form-live.json,
-// task-form-paste.json, typed-fence-lines.json, testdata/engine-answers.json and
-// schema/editor-node-names.json from the browser editor's engine. task-form-live.json also takes
-// testdata/task-form-live-main.json, which `bun run gen/capture-main-live.ts --main <checkout>`
-// writes from a checkout of task-form-live.ts's MAIN.
-// With --check, compare the fixtures without writing them. With --questions, take the engine
-// inputs from the given JSONL file instead of testdata/engine-answers.json.
-// Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createProofEditor } from "@legion/proof-editor";
@@ -34,8 +26,8 @@ import {
 } from "./engine.ts";
 import {
   LIVE_ALIGNMENT_POLICY,
-  LIVE_SCHEMA_DEFAULT_POLICY,
   liveFixtures,
+  liveSchemaDefaults,
   MAIN,
   mainReadings,
   taskFormInputs,
@@ -57,35 +49,40 @@ const here = import.meta.dir;
 const corpus = join(here, "..", "testdata", "corpus");
 const out = join(here, "..", "testdata", "fixtures.json");
 const spliceOut = join(here, "..", "testdata", "splices.json");
+const stagedPlanOut = join(here, "..", "testdata", "plan-with-pull-request.json");
 
-// One happy-dom document draws every file's reading: `readDocument` serializes into the document
-// it is given, and a window per corpus file would buy nothing. It is also the global one, because
-// the commonmark preset's inline `html` node draws itself from `globalThis.document` rather than
-// from the document the serializer hands its `toDOM`.
 const domWindow = new Window();
 const domDocument = domWindow.document as unknown as Document;
 Object.assign(globalThis, { document: domDocument });
 
-const fixtures = [];
-for (const file of readdirSync(corpus)
-  .filter((f) => f.endsWith(".md"))
-  .sort()) {
+async function renderFixture(path: string, name: string) {
   let blockNumber = 0;
   const engine = await createEngine(false, () => `b-${String(++blockNumber).padStart(6, "0")}`);
-  const markdown = readFileSync(join(corpus, file), "utf8");
+  const markdown = readFileSync(path, "utf8");
   const doc = engine.parseMarkdown(markdown);
-  fixtures.push({
-    name: file.replace(/\.md$/, ""),
+  return {
+    name,
     markdown,
     pm_json: doc.toJSON(),
     yjs_update_v1_b64: yjsUpdateOf(doc),
     rendered_by_milkdown: engine.serializeMarkdown(doc),
     reading: readDocument(doc, domDocument),
-  });
+  };
 }
 
-// Near misses may be refused by the engine, and a document Go refuses cannot join the corpus.
-// Keep each reading or refusal beside the headless writer's output without requiring a round trip.
+const fixtures = [];
+for (const file of readdirSync(corpus)
+  .filter((f) => f.endsWith(".md"))
+  .sort()) {
+  fixtures.push(await renderFixture(join(corpus, file), file.replace(/\.md$/, "")));
+}
+
+const stagedPlan = await renderFixture(
+  join(here, "..", "testdata", "plan-with-pull-request.md"),
+  "plan-with-pull-request"
+);
+const nextStagedPlan = `${JSON.stringify([stagedPlan], null, 2)}\n`;
+
 const taskFormNear = join(here, "..", "testdata", "task-form-near");
 const taskFormNearOut = join(here, "..", "testdata", "task-form-near.json");
 const nearFixtures = [];
@@ -112,8 +109,6 @@ for (const file of readdirSync(taskFormNear)
 }
 const nextTaskFormNear = `${JSON.stringify(nearFixtures, null, 2)}\n`;
 
-// Record the task form's live trees and each plain-text paste's changes with tests/live-paste.ts.
-// The header of task-form-live.ts states the live policies and raw-capture tie.
 const testdata = join(here, "..", "testdata");
 const taskFormLiveOut = join(testdata, "task-form-live.json");
 const taskFormPasteOut = join(testdata, "task-form-paste.json");
@@ -126,15 +121,12 @@ for (const fixture of nearFixtures) {
 const { schema, readMarkdown } = await createMarkdownReader();
 const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
 const blockSchema = readBlockSchema();
-// MAIN's raw capture stays unchanged. The head schema supplies plan_task's absent size/skills/docs
-// (#8725, c45f34c8) and issue (#8196, d32f68c9), and check's absent branches (#6335, aa8dc2d4), as
-// null; the existing alignment rule supplies "none" for null-aligned cells and headers (#8501,
-// 48cd1b3b8). liveFixtures refuses any other difference.
+const defaults = liveSchemaDefaults(blockSchema);
 function deriveLiveTree(tree: DocumentJSON): DocumentJSON {
   return withNullAlignmentsAsNone(documentFromJSON(schema, tree)).toJSON() as DocumentJSON;
 }
 const liveTrees = await withLiveReader(blockSchema, (read) =>
-  liveFixtures(taskForm, mainTrees, pmJsonOf, read, deriveLiveTree)
+  liveFixtures(taskForm, mainTrees, pmJsonOf, read, deriveLiveTree, defaults)
 );
 const pastes = [];
 for (const [index, { name, live_pm_json: tree }] of liveTrees.entries()) {
@@ -150,7 +142,7 @@ const taskFormLive = {
   schema: "pmdoc/task-form-live/v1",
   main: MAIN,
   soft_breaks: "inline",
-  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  schema_defaults: defaults.policy,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: liveTrees,
 };
@@ -158,7 +150,7 @@ const nextTaskFormLive = `${JSON.stringify(taskFormLive, null, 2)}\n`;
 const taskFormPaste = {
   schema: "pmdoc/task-form-paste/v1",
   main: MAIN,
-  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  schema_defaults: defaults.policy,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: pastes,
 };
@@ -167,8 +159,6 @@ const nextTaskFormPaste = `${JSON.stringify(taskFormPaste, null, 2)}\n`;
 let spliceBlockNumber = 0;
 const engine = await createEngine(false, () => `b-${String(++spliceBlockNumber).padStart(6, "0")}`);
 
-// These are browser-oracle replaceRange cases. A single paragraph replacement
-// is sliced open to model Splice's inline paragraph replacement contract.
 type ReplaceRangeCase = {
   name: string;
   markdown: string;
@@ -554,8 +544,6 @@ const replaceRangeCases = replaceRangeInputs.map((replace) => {
     pm_json: transformed.doc.toJSON(),
   };
 });
-// Cases conform to the pmdoc/replace-range-oracle/v1 schema: {schema, cases},
-// each case a browser-oracle ProseMirror replaceRange result Splice must match.
 const replaceRangeOracle = {
   schema: "pmdoc/replace-range-oracle/v1",
   cases: replaceRangeCases,
@@ -577,12 +565,6 @@ function quotePosition(doc: ProseMirrorNode, quote: string): number {
   if (result < 0) throw new Error(`quote not found: ${quote}`);
   return result;
 }
-// Where the browser editor's parser ends a typed block. Each case is a tree and the markdown the Go
-// renderer writes for it: a callout, alone or inside a blockquote, a list item, a footnote
-// definition or another callout, whose code holds a line of colons, inside the container the case
-// names. The engine reads whether the markdown keeps the tree's blocks - the callout holding its
-// code - or ends a typed block at the line. The renderer's fences are held to keeping every case
-// whole (directive_fence_test.go).
 type TreeJSON = { type: string; content?: TreeJSON[]; text?: string };
 const treeShape = (node: TreeJSON): string =>
   node.type === "code_block"
@@ -604,7 +586,6 @@ const fenceOut = join(here, "..", "testdata", "typed-fence-lines.json");
 const fenceCases: { name: string; tree: TreeJSON; markdown: string }[] = JSON.parse(
   readFileSync(fenceOut, "utf8")
 );
-// One case per line, so a changed verdict is one changed line.
 const nextFences = `[\n${fenceCases
   .map(({ name, tree, markdown }) =>
     JSON.stringify({
@@ -617,8 +598,6 @@ const nextFences = `[\n${fenceCases
   .map((line) => `  ${line}`)
   .join(",\n")}\n]\n`;
 
-// The names the browser editor's ProseMirror schema carries, which pmdoc's nodeTypes and
-// markTypes are held to (editor_node_names_test.go names every deliberate difference).
 const editorNamesOut = join(here, "..", "schema", "editor-node-names.json");
 const nextEditorNames = `${JSON.stringify(
   {
@@ -653,13 +632,6 @@ try {
 }
 
 const names = await entityNames();
-// The live editor (`createProofEditor`) writes the markdown a `serialize` question asks for: its
-// serializer is the one a person's browser runs. It is built as
-// packages/proof-editor/tests/marks-editor.ts builds it, in the global happy-dom window, over a
-// Y.Doc of its own, with the block schema a browser's editor is built with, and each question
-// replaces its whole document through the editor's own import, `setDocumentJSON`. ProseMirror's
-// view reads the global `window`, which the readings above do not need, so it is installed here,
-// after them.
 Object.assign(globalThis, { window: domWindow });
 const proofRoot = domDocument.body.appendChild(domDocument.createElement("div"));
 const proof = await createProofEditor(proofRoot as unknown as HTMLElement, {
@@ -678,12 +650,6 @@ function writeWithProofEditor(input: string) {
     return { err: String(error) };
   }
 }
-// The headless engine (`createHeadlessProof`) writes the markdown a `serialize-headless` question
-// asks for: the writer each corpus fixture's rendered_by_milkdown comes from, here the splice
-// cases' engine, built as each file's is, with the block schema. It rebuilds the document's JSON
-// against its own schema through `documentFromJSON`, as compare-writers.ts does, since
-// `Schema.nodeFromJSON` refuses an attribute the readers write
-// (packages/proof-editor/src/document-json.ts).
 function writeWithHeadlessProof(input: string) {
   try {
     return engine.serializeMarkdown(documentFromJSON(engine.schema, JSON.parse(input)));
@@ -691,10 +657,6 @@ function writeWithHeadlessProof(input: string) {
     return { err: String(error) };
   }
 }
-// A `named-markdown` question is the JSON text of `{"name": …, "markdown": …}`: a markdown a Go
-// test wrote, under the name a test of packages/proof-editor finds it by in this file. Its answer
-// is the engine's reading of the markdown, as a `markdown` question's is. namedMarkdown is the
-// markdown such an input holds, or undefined for an input that is not one.
 function namedMarkdown(input: string): string | undefined {
   let question: unknown;
   try {
@@ -748,7 +710,6 @@ for (const kind of (Object.keys(answerers) as (keyof typeof answerers)[]).sort()
     answers.push(JSON.stringify({ kind, input, answer: run(input) }));
   }
 }
-// One answer per line so an engine change that affects one input changes one line.
 const nextAnswers = `[\n  ${answers.join(",\n  ")}\n]\n`;
 
 const next = `${JSON.stringify(fixtures, null, 2)}\n`;
@@ -757,6 +718,7 @@ if (check) {
   const currentSplices = readFileSync(spliceOut, "utf8");
   if (
     current !== next ||
+    readFileSync(stagedPlanOut, "utf8") !== nextStagedPlan ||
     currentSplices !== nextSplices ||
     readFileSync(taskFormNearOut, "utf8") !== nextTaskFormNear ||
     readFileSync(taskFormLiveOut, "utf8") !== nextTaskFormLive ||
@@ -780,6 +742,7 @@ if (check) {
   console.log(`task-form-paste.json up to date (${pastes.length} pastes)`);
 } else {
   writeFileSync(out, next);
+  writeFileSync(stagedPlanOut, nextStagedPlan);
   writeFileSync(spliceOut, nextSplices);
   writeFileSync(taskFormNearOut, nextTaskFormNear);
   writeFileSync(taskFormLiveOut, nextTaskFormLive);

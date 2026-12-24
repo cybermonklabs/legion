@@ -1,18 +1,9 @@
-/**
- * The project page's `Blocked on you · N` pill, which draws the count of the project's asks that
- * wait on the reader (`projectAsksWaitingCountQuery`, by `waitingOnYou`'s rule in
- * `BlockedOnYou.tsx`). Only the project page (`ProjectPage.tsx`) draws this.
- */
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 
-/** The project page's `Blocked on you · N` pill, linking to the Inbox: the reader's own
- *  questions on the project, and no credential request, since a request belongs to no project.
- *  Absent while nothing waits on the reader, and while the count has not answered
- *  (`undefined`), which no number is drawn from. */
 export function BlockedOnYou({
   className,
   count,

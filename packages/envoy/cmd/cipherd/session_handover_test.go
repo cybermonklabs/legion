@@ -38,8 +38,6 @@ const (
 	handoverRegistrar2     = "system:serviceaccount:example-ns:example-second-registrar"
 )
 
-// handoverDeclaration is the operator's JSON wire format, not the broker's configuration type:
-// process tests exercise the environment contract independently of internal configuration types.
 type handoverDeclaration struct {
 	Session   string `json:"session"`
 	From      string `json:"from"`
@@ -56,9 +54,6 @@ func handoverJSON(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-// handoverState keeps complete, ordered rows in memory. Diagnostics name only the table that
-// changed: OAuth request JSON and login rows must never become a credential dump on failure.
-// Nonces, replay proofs, audit and serving heartbeats are deliberately not state under test.
 type handoverState map[string][]string
 
 func readHandoverState(t *testing.T, db *pgx.Conn, session string) handoverState {
@@ -152,8 +147,6 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 	for _, session := range []string{handoverPrimary, handoverWrongHolder, handoverReleased, handoverOtherRegistrar, handoverRace, handoverRollback, handoverNoSetting} {
 		declarations = append(declarations, handoverDeclaration{session, from, to, registrarAccount})
 	}
-	// The other process alone fixes this name. Its locked database row, not this process's
-	// configuration, must prevent a handover whose declared holder even matches it exactly.
 	declarations = append(declarations, handoverDeclaration{readerSession, kubernetes.Principal(readerAccount), to, registrarAccount})
 	parsedURL, err := url.Parse(databaseURL)
 	if err != nil {
@@ -231,10 +224,8 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, body := endpoint.postJSON(t, "/v1/oauth/exchange/pod-sessions", map[string]any{
-			"pod_token": mintPodToken(t, cluster, clusterKey, account, enrolmentAudience, uid),
-			"session":   session, "thumbprint": thumbprint,
-		}, registrar)
+		token := mintPodToken(t, cluster, clusterKey, account, enrolmentAudience, uid)
+		status, body := endpoint.registerPodSession(t, token, session, thumbprint, registrar)
 		if status != http.StatusOK || body["session"] != session {
 			t.Fatalf("register pod %s for %s = status %d; want 200 naming that session", uid, session, status)
 		}
@@ -253,8 +244,6 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 	}
 	register(t, live, podAccount, "handover-main-pod", handoverPrimary, registrarToken, key)
 
-	// Assert the successful swap before any log wait or row that depends on it, so a failed
-	// prerequisite reports the exchange refusal instead of a later dependent failure.
 	if !t.Run("the exact declaration takes only the retained name", func(t *testing.T) {
 		before := readHandoverState(t, db, handoverPrimary)
 		status, body := trade(t, live, podAccount, "handover-main-pod", handoverPrimary)
@@ -333,9 +322,8 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 	t.Run("a reserved daemon name cannot be registered or exchanged", func(t *testing.T) {
 		const reserved = "legion-daemon:EXAMPLE"
 		before := readHandoverState(t, db, reserved)
-		status, body := live.postJSON(t, "/v1/oauth/exchange/pod-sessions", map[string]any{
-			"pod_token": mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, "handover-reserved-pod"), "session": reserved,
-		}, registrarToken)
+		token := mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, "handover-reserved-pod")
+		status, body := live.registerPodSession(t, token, reserved, "", registrarToken)
 		if status != http.StatusBadRequest || body["code"] != "SESSION_INVALID" {
 			t.Fatalf("registering a reserved name = status %d code=%v; want 400 SESSION_INVALID", status, body["code"])
 		}
@@ -419,7 +407,6 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// This defer runs before any process/database cleanup, even if the wait fails.
 		defer tx.Rollback(context.Background())
 		actual := kubernetes.Principal(listedAccount)
 		if _, err := tx.Exec(testwait.Context(t), `update oauth_session_bindings set principal=$2 where session=$1`, handoverRace, actual); err != nil {
@@ -435,7 +422,7 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 			status, body := trade(t, live, podAccount, "handover-racing-pod", handoverRace)
 			done <- result{status, body}
 		}()
-		const lockedRead = `select principal, expires_at > now() from oauth_session_bindings where session = $1 for update`
+		const lockedRead = `select principal, expires_at > now(), expires_at = 'infinity'::timestamptz from oauth_session_bindings where session = $1 for update`
 		var waiterPID int
 		queryCtx := testwait.Context(t)
 		testwait.Until(t, "the exact broker claim backend to queue behind this transaction", func() (string, bool) {
@@ -488,8 +475,6 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 	})
 	t.Run("a commit failure rolls back the attempted swap and tokens", func(t *testing.T) {
 		register(t, live, podAccount, "handover-rollback-pod", handoverRollback, registrarToken, key)
-		// nextval survives rollback. It proves this deferred trigger saw the exact swap at
-		// COMMIT, rather than accepting an unrelated server error as a rollback proof.
 		if _, err := db.Exec(testwait.Context(t), `create sequence test_handover_commit_reached;
 			create function test_refuse_handover_commit() returns trigger language plpgsql as $$
 			begin
@@ -551,8 +536,6 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		}
 	})
 	t.Run("a fixed infinite hold is not transferable", func(t *testing.T) {
-		// The handover process already exchanged at bootstrap. Its one-time reservation pass
-		// cannot now release the infinity claim this other process is about to reserve.
 		fixed := startBroker(t, brokerOptions{Binary: binary, Env: append(slices.Clone(baseEnv),
 			"BROKER_SESSION_HANDOVERS=", "BROKER_EXCHANGE_READ_ACCOUNTS="+readerAccount+"="+readerService+"="+readerSession)})
 		fixedLive := newLiveBroker(fixed.Addr, proofKey(t))
@@ -649,8 +632,6 @@ func TestTheBrokerBootsOnlyWithAWellFormedHandoverList(t *testing.T) {
 				t.Fatalf("the boot refusal did not name BROKER_SESSION_HANDOVERS:\n%s", log)
 			}
 		}) {
-			// Stop at the first failed refusal rather than starting more brokers that
-			// repeat the same failed boot contract.
 			t.FailNow()
 		}
 	}

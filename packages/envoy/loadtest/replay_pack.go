@@ -20,11 +20,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// replay-pack moves a bundle as zstd-compressed tar parts small enough to attach anywhere;
-// replay-unpack reassembles them. Packing is deterministic: sorted paths, mtime 0, mode 0644,
-// uid/gid 0 and a single-threaded encoder, so identical bundles pack to identical bytes.
-
-// packResult is what replay-pack prints.
 type packResult struct {
 	TarZstSHA256 string     `json:"tar_zst_sha256"`
 	Bytes        int64      `json:"bytes"`
@@ -32,7 +27,7 @@ type packResult struct {
 }
 
 type packPart struct {
-	File   string `json:"file"` // base name, <prefix base>.partNN
+	File   string `json:"file"`
 	Bytes  int64  `json:"bytes"`
 	SHA256 string `json:"sha256"`
 }
@@ -61,7 +56,6 @@ func runReplayPack(args []string) error {
 	return nil
 }
 
-// parseByteSize reads "1048576", "512KiB", "24MiB" or "1GiB".
 func parseByteSize(s string) (int64, error) {
 	mult := int64(1)
 	for suffix, m := range map[string]int64{"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30} {
@@ -77,8 +71,6 @@ func parseByteSize(s string) (int64, error) {
 	return n * mult, nil
 }
 
-// packBundle writes dir's bundle files (raw/ excluded) as a tar, zstd-compressed and split into
-// parts of at most partSize bytes.
 func packBundle(dir, prefix string, partSize int64) (*packResult, error) {
 	sp := &splitWriter{prefix: prefix, size: partSize, whole: sha256.New()}
 	enc, err := zstd.NewWriter(sp, zstd.WithEncoderLevel(zstd.SpeedBestCompression), zstd.WithEncoderConcurrency(1))
@@ -122,7 +114,6 @@ func packBundle(dir, prefix string, partSize int64) (*packResult, error) {
 	return &packResult{TarZstSHA256: hex.EncodeToString(sp.whole.Sum(nil)), Bytes: sp.total, Parts: sp.parts}, nil
 }
 
-// splitWriter writes a stream as <prefix>.partNN files of at most size bytes each.
 type splitWriter struct {
 	prefix string
 	size   int64
@@ -176,7 +167,6 @@ func (s *splitWriter) closePart() error {
 	return err
 }
 
-// abort removes the parts written so far.
 func (s *splitWriter) abort() {
 	_ = s.closePart()
 	for _, p := range s.parts {
@@ -196,8 +186,6 @@ func runReplayUnpack(args []string) error {
 	return unpackBundle(*out, fl.Args())
 }
 
-// unpackBundle extracts the parts, in order, into out. It refuses an entry whose path is absolute
-// or leaves out, and any entry but a regular file or a directory.
 func unpackBundle(out string, parts []string) error {
 	var readers []io.Reader
 	for _, p := range parts {
@@ -256,7 +244,6 @@ func unpackBundle(out string, parts []string) error {
 	}
 }
 
-// safeEntryPath is a tar entry's cleaned slash path, refused when absolute or escaping the root.
 func safeEntryPath(name string) (string, error) {
 	if name == "" || path.IsAbs(name) || filepath.IsAbs(name) || strings.Contains(name, `\`) {
 		return "", fmt.Errorf("tar entry %q: absolute or not a slash path", name)

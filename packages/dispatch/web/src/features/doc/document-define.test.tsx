@@ -49,7 +49,6 @@ function DocumentHost({
   );
 }
 
-/** The document `doc-1` drawn live, or at the saved version `version`. */
 function renderHost(retryKey: string, version?: number) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -148,9 +147,6 @@ test("a selection starting in the document and running into a decision block, or
   expect(calls[1]).toMatchObject({ document: "doc-1" });
 });
 
-// A saved version the page draws names itself, for the document's own words and for a decision
-// block's: Dispatch reads the words where the reader reads them, the block's question as that
-// version holds it, and not the latest version's.
 test("a saved version names its version, for a selection of the document and of a decision block", async () => {
   const user = userEvent.setup();
   const { calls } = mockDefinition();

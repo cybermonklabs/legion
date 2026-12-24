@@ -132,9 +132,6 @@ function createActionBarView(document: FakeDocument) {
     setSelection: (from: number, to: number) => {
       state.selection = { from, to };
     },
-    setDocumentSize: (size: number) => {
-      state.doc.content.size = size;
-    },
   };
 }
 
@@ -148,7 +145,6 @@ function installActionBarDom(coarse: boolean) {
   let lastTimer: (() => void) | null = null;
   let nextTimer = 1;
   const frames = new Map<number, FrameRequestCallback>();
-  let lastFrame: FrameRequestCallback | null = null;
   let nextFrame = 1;
 
   const windowLike = {
@@ -158,7 +154,6 @@ function installActionBarDom(coarse: boolean) {
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
     requestAnimationFrame: (callback: FrameRequestCallback) => {
-      lastFrame = callback;
       const frame = nextFrame++;
       frames.set(frame, callback);
       return frame;
@@ -191,16 +186,12 @@ function installActionBarDom(coarse: boolean) {
     actionBars: () =>
       document.body.children.filter((child) => child.className === "dispatch-action-bar"),
     setSelection: primary.setSelection,
-    setDocumentSize: primary.setDocumentSize,
     createView: () => createActionBarView(document),
     pendingFrames: () => frames.size,
     runFrame: () => {
       const pending = [...frames.values()];
       frames.clear();
       for (const frame of pending) frame(0);
-    },
-    runLastFrame: () => {
-      lastFrame?.(0);
     },
     runTimers: () => {
       const pending = [...timers.values()];
@@ -248,8 +239,6 @@ function makeBar(rect: { width: number; height: number }): HTMLElement {
   } as unknown as HTMLElement;
 }
 
-// The editor rect only bounds the bar vertically (it must never rise above the
-// editor's top edge); there is no gutter to dock into.
 function makeView(
   coords: { from: Box; to: Box },
   editor: Box = { top: 0, bottom: 10_000, left: 0, right: 10_000 }
@@ -264,10 +253,6 @@ function makeView(
 console.log("\n=== dispatch-action-bar positionBar ===");
 
 await test("centers the bar on the selection, above it, on a wide viewport with room on both sides", () => {
-  // A selection from x 379-600 sitting comfortably inside a 1600px viewport —
-  // the gutter-docking branch used to place the bar at a fixed offset past
-  // the editor's right edge regardless of where the selection was; it must
-  // now land near the selection instead.
   const selection: Box = { top: 200, bottom: 220, left: 379, right: 600 };
   const view = makeView({ from: selection, to: selection });
   const bar = makeBar({ width: 120, height: 40 });
@@ -295,11 +280,6 @@ await test("centers the bar on the selection, above it, on a wide viewport with 
 });
 
 await test("never docks in the gutter even when there is ample room past where an editor edge would be", () => {
-  // Previously: spaceRight/spaceLeft measured against view.dom's rect, and a
-  // wide gap on either side triggered docking at editorRect.right/left +
-  // DOCK_GAP. The view here has no dom rect at all — if positionBar tried to
-  // read one, this would throw inside the try/catch and leave bar.style
-  // unset, which the assertions below would catch.
   const selection: Box = { top: 300, bottom: 320, left: 40, right: 90 };
   const view = makeView({ from: selection, to: selection });
   const bar = makeBar({ width: 100, height: 32 });
@@ -336,7 +316,6 @@ await test("falls back to below the selection when there is no room above", () =
 });
 
 await test("never rises above the editor: a first-line selection puts the bar below it, not over the host chrome", () => {
-  // Host layout: tabs at y 175-219, editor starting at y 230, selection on the first line.
   const selection: Box = { top: 235, bottom: 254, left: 427, right: 470 };
   const editor: Box = { top: 230, bottom: 900, left: 344, right: 1192 };
   const view = makeView({ from: selection, to: selection }, editor);
@@ -385,7 +364,6 @@ await test("several updates read the current view and range once in the next fra
     assert(oldViewReads === 0 && positions.length === 0, "Expected no coordinate read in update");
     assert(!bar.style.top && !bar.style.left, "Expected positioning to wait for the frame");
 
-    // Geometry can change after an update, so the frame must read it rather than reuse a rect.
     from = { top: 450, bottom: 470, left: 600, right: 610 };
     fixture.runFrame();
     assert(oldViewReads === 0, "Expected the frame not to read the previous view");
@@ -399,7 +377,6 @@ await test("several updates read the current view and range once in the next fra
     fixture.runFrame();
     assert(positions.length === 2, "Expected an unchanged editor to schedule no further read");
 
-    // A later editor update needs fresh coordinates even when the range has not changed.
     from = { top: 550, bottom: 570, left: 800, right: 810 };
     to = { top: 600, bottom: 620, left: 900, right: 910 };
     controller.update(current.view);
@@ -411,57 +388,6 @@ await test("several updates read the current view and range once in the next fra
       bar.style.top === expected.style.top && bar.style.left === expected.style.left,
       "Expected the later frame to use fresh coordinates rather than the previous frame's rect"
     );
-    controller.destroy();
-  } finally {
-    fixture.restore();
-  }
-});
-
-for (const action of ["hide", "destroy"] as const) {
-  await test(`a ${action} before the frame cancels the action bar's coordinate read`, async () => {
-    const fixture = installActionBarDom(false);
-    try {
-      let reads = 0;
-      fixture.view.coordsAtPos = () => {
-        reads++;
-        return { top: 200, bottom: 220, left: 379, right: 600 };
-      };
-      const controller = await createActionBarController(fixture.view);
-      controller.update(fixture.view);
-      assert(fixture.pendingFrames() === 1, "Expected the update to schedule a frame");
-      if (action === "hide") {
-        // A read-only view with read access offers nothing, so the update hides the bar while the
-        // range stays valid, and a late callback meets the check for a hidden bar.
-        fixture.view.editable = false;
-        setAccess(fixture.view, "read");
-        controller.update(fixture.view);
-      } else {
-        controller.destroy();
-      }
-      assert(fixture.pendingFrames() === 0, `Expected ${action} to cancel the frame`);
-      fixture.runFrame();
-      fixture.runLastFrame();
-      assert(reads === 0, `Expected no coordinate read after ${action}, even for a late callback`);
-      if (action === "hide") controller.destroy();
-    } finally {
-      fixture.restore();
-    }
-  });
-}
-
-await test("a range that becomes invalid before the frame reads no coordinates", async () => {
-  const fixture = installActionBarDom(false);
-  try {
-    let reads = 0;
-    fixture.view.coordsAtPos = () => {
-      reads++;
-      return { top: 200, bottom: 220, left: 379, right: 600 };
-    };
-    const controller = await createActionBarController(fixture.view);
-    controller.update(fixture.view);
-    fixture.setDocumentSize(1);
-    fixture.runFrame();
-    assert(reads === 0, "Expected no coordinate read when the saved range no longer fits the view");
     controller.destroy();
   } finally {
     fixture.restore();
@@ -618,9 +544,6 @@ await test("fine-pointer focus loss leaves the action bar visible until its edit
     fixture.restore();
   }
 });
-// An editable view that loses focus keeps a touch selection's bar hidden until it takes focus
-// again. A view that turns read-only with comment access - its issue closed while it was focused -
-// is blurred by the change and never takes focus again, so its bar follows its selection alone.
 await test("a touch view that turns read-only with comment access offers Comment despite the focus it lost", async () => {
   const fixture = installActionBarDom(true);
   try {

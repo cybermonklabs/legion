@@ -2,12 +2,6 @@
 
 package main
 
-// The live proof of a deploy's generation surface: the real envoy-dispatch process, on
-// a Postgres database of its own and with a local NATS server, records the deploys of one program
-// by generation through POST /api/v2/deploys, proving each commit through a GitHub stand-in
-// (DISPATCH_GITHUB_API_BASE), and the dispatch command (packages/envoy-client/bin/dispatch.ts,
-// run with bun) reads the program's current deploy after each post.
-
 import (
 	"bytes"
 	"context"
@@ -23,22 +17,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The two builds the posts deploy: generationBuild first, then generationRollback, an older build
-// the program rolls back to.
 const (
 	generationBuild    = "1111111111111111111111111111111111111111"
 	generationRollback = "2222222222222222222222222222222222222222"
 )
 
-// generationSession is the agent session the dispatch command runs as (DISPATCH_SESSION_ID).
 const generationSession = "0195d1a0-7389-7000-8000-00000000e2e0"
 
-// listedDeploy is one row of `dispatch deploys --json`.
 type listedDeploy struct {
 	ID                int64   `json:"id"`
 	Program           string  `json:"program"`
@@ -58,9 +49,6 @@ func (d listedDeploy) String() string {
 	return fmt.Sprintf("deploy %d of %s at %s, generation %s, fingerprint %s", d.ID, d.Program, d.Commit, generation, fingerprint)
 }
 
-// startGenerationGitHub stands in for GitHub: the App's installation on acme/widgets, its token,
-// and the two builds' commits, which the repository holds. Any other request answers 404. proofs
-// counts the reads of a build's commit, each of which a deploy's post makes to prove its commit.
 func startGenerationGitHub(t *testing.T) (url string, proofs *atomic.Int64) {
 	t.Helper()
 	proofs = new(atomic.Int64)
@@ -82,12 +70,6 @@ func startGenerationGitHub(t *testing.T) (url string, proofs *atomic.Int64) {
 	}}), proofs
 }
 
-// TestDeploysByGeneration posts six deploys of program widgets to POST /api/v2/deploys and, after
-// each, reads the program's current deploy with `dispatch deploys --repo acme/widgets`: a first
-// deploy at generation 1 (201), a config-only roll of the same build at generation 2 (201, a new
-// deploy), generation 2 again (200, the same deploy), a rollback to an older build at generation 4
-// (201), generation 3, below the newest (409 DEPLOY_NOT_NEWEST, the current deploy unchanged), and
-// generation 4 again (200, the same deploy).
 func TestDeploysByGeneration(t *testing.T) {
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
@@ -109,7 +91,7 @@ func TestDeploysByGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("bun runs the dispatch command: %v", err)
 	}
@@ -184,16 +166,16 @@ func TestDeploysByGeneration(t *testing.T) {
 		fingerprint string
 		status      int
 		refusal     string
-		// same is the step whose current deploy this step's must be; "" is a deploy of its own.
-		same string
+		same        string
+		repeat      bool
 	}
 	steps := []step{
 		{name: "a first deploy at generation 1", commit: generationBuild, generation: 1, fingerprint: "config-1", status: http.StatusCreated},
 		{name: "a config-only roll at generation 2", commit: generationBuild, generation: 2, fingerprint: "config-2", status: http.StatusCreated},
-		{name: "generation 2 again", commit: generationBuild, generation: 2, fingerprint: "config-2", status: http.StatusOK, same: "a config-only roll at generation 2"},
+		{name: "generation 2 again", commit: generationBuild, generation: 2, fingerprint: "config-2", status: http.StatusOK, same: "a config-only roll at generation 2", repeat: true},
 		{name: "a rollback to an older build at generation 4", commit: generationRollback, generation: 4, fingerprint: "config-4", status: http.StatusCreated},
 		{name: "generation 3, below the newest", commit: generationBuild, generation: 3, fingerprint: "config-3", status: http.StatusConflict, refusal: "DEPLOY_NOT_NEWEST", same: "a rollback to an older build at generation 4"},
-		{name: "generation 4 again", commit: generationRollback, generation: 4, fingerprint: "config-4", status: http.StatusOK, same: "a rollback to an older build at generation 4"},
+		{name: "generation 4 again", commit: generationRollback, generation: 4, fingerprint: "config-4", status: http.StatusOK, same: "a rollback to an older build at generation 4", repeat: true},
 	}
 	read := map[string]listedDeploy{}
 	ids := map[int64]string{}
@@ -204,7 +186,10 @@ func TestDeploysByGeneration(t *testing.T) {
 			if status != s.status || !strings.Contains(body, s.refusal) {
 				t.Fatalf("POST answered HTTP %d %s, want %d %s", status, body, s.status, s.refusal)
 			}
-			if proofs.Load() == proved {
+			if s.repeat && proofs.Load() != proved {
+				t.Fatalf("a repeat asked the GitHub stand-in for its commit")
+			}
+			if !s.repeat && proofs.Load() == proved {
 				t.Fatalf("the post asked the GitHub stand-in for no commit, so the deploy's commit went unproved")
 			}
 			got := current(t)

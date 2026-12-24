@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -14,8 +15,15 @@ go_library(
 go_test(
     name = "ratelimit_test",
     srcs = ["ratelimit_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimit_test.tsv",
     embed = [":ratelimit"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
-    deps = ["//packages/envoy/internal/dispatch/store/storetest"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )

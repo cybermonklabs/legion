@@ -11,8 +11,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// testPGDiskOptions are goldenOptions for a deployment that serves the pod's own test database,
-// with its disk sized where disk is not "" (runtime.kubernetes.test_postgres_disk).
 func testPGDiskOptions(disk string) Options {
 	opts := goldenOptions()
 	opts.TestPostgres = true
@@ -23,8 +21,6 @@ func testPGDiskOptions(disk string) Options {
 	return opts
 }
 
-// testPGVolumes are the pod's volumes named testpg: one where the pod runs the test database,
-// none where it does not.
 func testPGVolumes(pod corev1.PodSpec) []corev1.Volume {
 	var found []corev1.Volume
 	for _, v := range pod.Volumes {
@@ -35,20 +31,11 @@ func testPGVolumes(pod corev1.PodSpec) []corev1.Volume {
 	return found
 }
 
-// testPGFlags reports whether the roles container's command carries --test-postgres, and
-// whether --test-postgres-disk follows it.
 func testPGFlags(c corev1.Container) (serves, disk bool) {
 	at := slices.Index(c.Command, "--test-postgres")
 	return at >= 0, at >= 0 && at+1 < len(c.Command) && c.Command[at+1] == "--test-postgres-disk"
 }
 
-// Where the deployment sizes the test database's disk, an issue pod that runs the test database
-// keeps its cluster on a generic ephemeral volume of that size, ReadWriteOnce on the class the
-// issue's own disk is claimed on — the operator's storage class under gVisor, the microVM block's
-// in a microVM — mounted writable where the cluster lives, with no emptyDir of that name, so the
-// kubelet's ephemeral-storage limit does not count it. Its launcher is told so, right after
-// --test-postgres. The Sandbox carries the claim in fields the CRD declares, so the API server
-// keeps every one of them.
 func TestPGDiskAnIssuePodKeepsTheTestDatabaseOnADiskOfItsOwn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -113,8 +100,6 @@ func TestPGDiskAnIssuePodKeepsTheTestDatabaseOnADiskOfItsOwn(t *testing.T) {
 	}
 }
 
-// Where the deployment sizes no disk, an issue pod that runs the test database keeps today's
-// emptyDir on the node's disk, byte for byte, and its launcher is told of no disk.
 func TestPGDiskWithoutTheSettingTheTestDatabaseStaysInItsEmptyDir(t *testing.T) {
 	t.Parallel()
 	r, err := configure(testPGDiskOptions(""))
@@ -131,9 +116,6 @@ func TestPGDiskWithoutTheSettingTheTestDatabaseStaysInItsEmptyDir(t *testing.T) 
 	}
 }
 
-// A pod that runs no test database has neither the volume nor the flag, whatever the disk is set
-// to: the controller's pod of a deployment that sizes the disk, and an issue pod of a runtime that
-// serves no test database.
 func TestPGDiskAPodThatRunsNoTestDatabaseHasNoDisk(t *testing.T) {
 	t.Parallel()
 	sized, err := configure(testPGDiskOptions("20Gi"))

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// natsContextWaits counts the subscribing goroutine's children waiting on the watch context.
 func natsContextWaits(creator uint64) int {
 	n := 0
 	for _, trace := range startedIn(creator, "") {
@@ -34,32 +33,19 @@ func natsContextWaits(creator uint64) int {
 	return n
 }
 
-// A watcher's subscription can end while its scan is under way and its idle wait armed: a watch
-// that replaces it stops it, the connection it reads through closes, or End stops it at shutdown.
-// Each is done here at the worst moment for nats.go's legacy watcher, with the cache holding the
-// scan's first record, so the 256-entry updates buffer is full and nats.go's delivery is parked on
-// it holding the watcher's lock. None may panic the process; the idle wait of that scan is
-// disarmed, and its callback, run late as an already-started time.AfterFunc callback can be, ends
-// nothing: no timed-out warm-up, no re-read; and the goroutine nats.go parks on the watch's context
-// is released once the watcher has been stopped or has ended.
+// If this test fails because it is brittle, delete it.
 func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *testing.T) {
 	t.Parallel()
 	const records = 600
 	for _, test := range []struct {
-		name string
-		// end ends the subscription of w, whose scan is held, and returns once it has asked for
-		// that end. release lets the held record go. client is the bus client whose connection w
-		// reads through.
-		end func(t *testing.T, w *kvwatch.Watcher, client *bus.Client, uri string, release func())
-		// stopped is the terminal error the end leaves, "" for none.
+		name    string
+		end     func(t *testing.T, w *kvwatch.Watcher, client *bus.Client, uri string, release func())
 		stopped string
 	}{
 		{name: "a replacing watch stops it", end: func(t *testing.T, w *kvwatch.Watcher, _ *bus.Client, uri string, release func()) {
 			_, other := bucket(t, uri)
 			done := make(chan error, 1)
 			watching := make(chan uint64, 1)
-			// The switch waits for the held apply (applyMu), so the release comes once the watch is
-			// parked on it, and the watch stops the replaced watcher while its scan is under way.
 			go func() {
 				watching <- goroutinetest.ID()
 				done <- kvwatch.WatchOn(w, other)
@@ -133,17 +119,12 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 				return n, n == 0
 			})
 			if test.stopped != "" {
-				testwait.Until(t, "the ended watcher's error", func() (error, bool) {
-					err := w.Err()
-					return err, err != nil
-				})
+				eventually(t, "the ended watcher's error", func() bool { return w.Err() != nil })
 			}
 			if !idle.stopped.Load() {
 				t.Fatal("the ended scan's idle wait was left armed")
 			}
 
-			// The idle wait's callback runs late, past the timeout, as a time.AfterFunc callback
-			// already started when its Stop came would.
 			rereads := len(timers.armed(5 * time.Second))
 			now.advance(2 * kvwatch.ScanIdleTimeout)
 			idle.fire()
@@ -165,10 +146,6 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 	}
 }
 
-// A key scan returns its completed listing at the nil entry, even under a live caller, or its
-// caller's cancellation before that entry, without waiting for the watcher's consumer delete.
-// Each row owns a real bucket and stream, a client clock and an abandonKV watch whose Stop is
-// held. The completed listing includes a key only the stream's list and leader read can supply.
 func TestAScanReturnsWhileItsWatcherStopIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -214,7 +191,6 @@ func TestAScanReturnsWhileItsWatcherStopIsHeld(t *testing.T) {
 				read <- answer{scan, err}
 			}()
 			reader := testwait.Receive(t, "the key scan to take its watcher's updates", abandon.reading)
-			// Unbuffered sends deliver each entry to the scan itself, before retirement takes over.
 			for _, entry := range [...]jetstream.KeyValueEntry{
 				revisionEntry{fakeEntry: fakeEntry{key: "watched"}, revision: want["watched"]},
 				nil,
@@ -269,7 +245,6 @@ func TestAScanReturnsWhileItsWatcherStopIsHeld(t *testing.T) {
 			release()
 			testwait.Receive(t, "the key scan's watcher's stop to return", abandon.stopped)
 			fake.AwaitArmedAt(t, "the key scan's drain bound, armed once its stop returned", bound)
-			// Nothing closes these updates until cleanup, so only the existing bound ends the drain.
 			fake.Advance(bus.AbandonedWatcherDrain)
 			returned(t, "the key scan's caller goroutine to return", reader)
 			testwait.Until(t, "the key scan's retirement to join its stop and return", func() ([]string, bool) {
@@ -297,20 +272,6 @@ func TestAScanReturnsWhileItsWatcherStopIsHeld(t *testing.T) {
 	}
 }
 
-// A scan run under a ScanStops' Context hands its watcher's Stop to its owner before it returns,
-// and the owner's Wait returns once that Stop has returned and the watch's context is cancelled.
-// It does not wait for the rest of the retirement, which goes on reading and dropping the stopped
-// watcher's updates for up to bus.AbandonedWatcherDrain after the Stop. A scan whose watch closed
-// before its end stops nothing, and leaves the owner nothing to wait for.
-//
-// Each watch is in memory (ownedStopWatch), so the scans and their retirements run whole in a
-// testing/synctest bubble, and synctest.Wait says when every other goroutine of the bubble has gone
-// as far as it can. The case reads the owner only then, and never waits for a Stop to begin first:
-// a retirement that never calls Stop fails at the owner's check, not at a wait. The drain's bound
-// runs on the bubble's clock, which moves only while every goroutine of the bubble is blocked, so
-// a Wait that returns with the clock where the Stop's release left it did not wait that bound out,
-// and the retirement still takes an update after it. The case ends that tail by closing the
-// watcher's updates.
 func TestAScanStopOwnerJoinsTheStopNotTheDiscardedTail(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
@@ -331,8 +292,6 @@ func TestAScanStopOwnerJoinsTheStopNotTheDiscardedTail(t *testing.T) {
 		}
 
 		held := newOwnedStopWatcher()
-		// Released and closed whether the case passes or fails, a Stop never called included, so
-		// no goroutine of the bubble is left blocked.
 		defer held.end()
 		type answer struct {
 			scan kvwatch.KeyScan
@@ -392,8 +351,6 @@ func TestAScanStopOwnerJoinsTheStopNotTheDiscardedTail(t *testing.T) {
 	})
 }
 
-// ownerWaited reports whether owner's Wait has returned once every other goroutine of the bubble
-// has gone as far as it can.
 func ownerWaited(owner *kvwatch.ScanStops) bool {
 	waited := make(chan struct{})
 	go func() {
@@ -409,10 +366,6 @@ func ownerWaited(owner *kvwatch.ScanStops) bool {
 	}
 }
 
-// ownedStopWatcher is the one watcher of an in-memory watch (ownedStopWatch): its updates are the
-// case's to send, unbuffered, so a send that does not block is one a reader took, and its Stop
-// returns only once the case releases it (releaseStop). watchCtx is the context the scan watched
-// under. Unlike nats.go's, a Stop here closes no updates: the case closes them (closeUpdates).
 type ownedStopWatcher struct {
 	updates  chan jetstream.KeyValueEntry
 	watchCtx context.Context
@@ -434,7 +387,6 @@ func newOwnedStopWatcher() *ownedStopWatcher {
 	}
 }
 
-// handle is a bucket handle whose one watch hands out w, on no connection.
 func (w *ownedStopWatcher) handle() bus.KeyValue {
 	return bus.NewKeyValue(bucketNameOnly{}, ownedStopWatch{watcher: w}, nil)
 }
@@ -448,7 +400,6 @@ func (w *ownedStopWatcher) Stop() error {
 	return nil
 }
 
-// began reports whether w's Stop has been called.
 func (w *ownedStopWatcher) began() bool {
 	select {
 	case <-w.entered:
@@ -458,7 +409,6 @@ func (w *ownedStopWatcher) began() bool {
 	}
 }
 
-// stopReturned reports whether w's Stop has returned.
 func (w *ownedStopWatcher) stopReturned() bool {
 	select {
 	case <-w.returned:
@@ -472,14 +422,11 @@ func (w *ownedStopWatcher) releaseStop() { w.releasing.Do(func() { close(w.relea
 
 func (w *ownedStopWatcher) closeUpdates() { w.closing.Do(func() { close(w.updates) }) }
 
-// end releases w's Stop and closes its updates, which ends any retirement still reading them.
 func (w *ownedStopWatcher) end() {
 	w.releaseStop()
 	w.closeUpdates()
 }
 
-// ownedStopWatch is the jetstream side of an ownedStopWatcher's handle: its watch records the
-// context it was made under and hands out the watcher.
 type ownedStopWatch struct {
 	jetstream.KeyValue
 	watcher *ownedStopWatcher
@@ -490,8 +437,6 @@ func (k ownedStopWatch) Watch(ctx context.Context, _ string, _ ...jetstream.Watc
 	return k.watcher, nil
 }
 
-// bucketNameOnly is the legacy side of an ownedStopWatcher's handle, of which a watch asks only
-// the bucket's name. Any other call reaches the nil handle it embeds, and panics.
 type bucketNameOnly struct {
 	natsgo.KeyValue
 }

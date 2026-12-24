@@ -16,9 +16,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// The refresh's record, search_items_refresh, comes with the migration that adds the words of
-// slash-joined tokens to search_items.
-const searchItemsRefreshVersion = 20261221014431
+const searchItemsRefreshVersion = 20261224171044
 
 // searchItemsRefreshRecord is the refresh's record: its cursor, whether it is done, and whether it
 // says when.
@@ -287,6 +285,42 @@ func TestSearchTableRefreshRewritesRowsOfAnOlderFormWithoutHoldingSearch(t *test
 	}
 }
 
+func TestSearchItemsRefreshUpdatesStoredBM25TermCounts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	before := migrationBefore(t, searchItemsRefreshVersion)
+	db := openMigratedTestStore(t, before)
+	seedSearchItemsProject(t, db)
+	issue := seedSearchItemsIssue(t, db, 1, "Search notes")
+	body := "Dispatch/Legion/Envoy " + strings.Repeat("padding ", 520)
+	comment := seedSearchItemsRow(t, db, "a long comment before the slash trigger", `
+		insert into comments (issue_key, author, body) values ($1, $2, $3) returning id::text`, issue, searchItemsAlice, body)
+	drainSearchItems(t, db)
+	countsContainLegion := func() bool {
+		t.Helper()
+		var found bool
+		if err := db.Pool.QueryRow(ctx, `
+			select 'legion' = any(lexemes) from search_items_bm25_terms
+			where kind = 'comment' and id = $1`, comment).Scan(&found); err != nil {
+			t.Fatalf("read the long comment's stored BM25 terms: %v", err)
+		}
+		return found
+	}
+	if countsContainLegion() {
+		t.Fatal("control: before the slash trigger, the long comment already has the separate term legion")
+	}
+	migrateAbove(t, db, before, latestVersion)
+	if countsContainLegion() {
+		t.Fatal("the migration rewrote the comment's stored terms before the refresh")
+	}
+	if written, err := db.RefreshSearchItemsWhen(ctx, nil); err != nil || written != 1 {
+		t.Fatalf("refresh wrote %d rows, error %v; want one rewritten comment", written, err)
+	}
+	if !countsContainLegion() {
+		t.Fatal("the refreshed comment's stored BM25 terms lack legion")
+	}
+}
+
 // The refresh asks pause before each batch and stops at its error, recorded not done, and rests
 // after each batch as long as the batch took, on the store's clock: a first batch that waits held
 // behind the search items lock is followed by a rest of held, so the refresh arms its rest for
@@ -402,9 +436,6 @@ func TestSearchTableRefreshRecordFromTheMigration(t *testing.T) {
 	})
 }
 
-// searchItemsUpsertOfTheReleaseBefore is the upsert of the release before 20261221014431, which
-// its worker sends during a roll and after a rollback, written out whole so that a later change to
-// this build's upsert does not change it: the item's text and vector as its source reads them.
 const searchItemsUpsertOfTheReleaseBefore = `
 	insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
 	select u.kind, u.id, u.project_key, u.issue_key, u.author::jsonb, u.written_at, u.node_kind, u.node_id, u.name, u.text,
@@ -422,17 +453,12 @@ const searchItemsUpsertOfTheReleaseBefore = `
 	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
 	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search)`
 
-// nameOfTheReleaseBefore is SearchNameWords as the release before 20261221014431 has it, which
-// keeps a `/` inside a word.
 func nameOfTheReleaseBefore(text string) string {
 	return strings.Join(strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		return r == '-' || r == '_' || r == '.' || unicode.IsSpace(r)
 	}), " ")
 }
 
-// documentNameOfTheReleaseBefore is SearchNameOfDocument as the release before 20261221014431 has
-// it: its words keep `/`, so a name holding one never equals its slug's words, and the slug's
-// words are never left out as the name's.
 func documentNameOfTheReleaseBefore(name, slug string) string {
 	stem, extension := documentNameExtension(name)
 	nameWords, slugWords := nameOfTheReleaseBefore(stem), nameOfTheReleaseBefore(slug)

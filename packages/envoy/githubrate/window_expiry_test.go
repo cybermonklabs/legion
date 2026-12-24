@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// Idle answers across three hours leave at most the live hour's calls in the own counts.
 func TestIdleAnswersCannotKeepWindowAliveAcrossHours(t *testing.T) {
 	start := time.Date(2026, 11, 30, 14, 35, 25, 0, time.UTC)
 	server, path := newWindowServer(t)
@@ -14,11 +13,11 @@ func TestIdleAnswersCannotKeepWindowAliveAcrossHours(t *testing.T) {
 	now := start.Add(10 * time.Second)
 	counter.now = func() time.Time { return now }
 	counter.Register("ghs_first", "101")
-	client := &http.Client{Transport: counter.Transport(nil)}
+	client := &http.Client{Transport: counter.Transport("", nil)}
 	server.set(start.Add(time.Hour), 1)
 	call(t, client, path, "Bearer ghs_first", "api")
-	for step := 1; step <= 45; step++ { // 3 hours
-		counter.Register("ghs_first", "101") // re-registered, as each hourly token mint does
+	for step := 1; step <= 45; step++ {
+		counter.Register("ghs_first", "101")
 		now = start.Add(time.Duration(step) * 4 * time.Minute)
 		server.set(now.Add(time.Hour-time.Second), 0)
 		call(t, client, path, "Bearer ghs_first", "anomaly")

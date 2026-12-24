@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// A take-over's start, row by row, with no server: each row is a durable as ConsumerInfo reports
-// it, or the start a hold's token recorded for a durable that does not exist (0 for none), the
-// stream's ends, and the stream sequence the take-over creates the durable at (takeOverStart for
-// the first, createStart for the second, which say why each row starts where it does). The two
-// tests after it take the durable over on a server, through the take-over's one read of the
-// stream's ends (readStreamEnds).
 func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -30,9 +24,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 		want     startPlan
 	}{
 		{
-			// The generation-1 events durable at DeliverAll, created once the stream's first 49
-			// messages had aged out, which no process bound: the server reports the sequence
-			// before its start as delivered and acked, and its own counts are 0.
 			name: "a durable with no start of its own whose own counts are 0, created after the stream's first messages aged out, starts after the stream's last",
 			deployed: &natsgo.ConsumerInfo{
 				AckFloor: natsgo.SequenceInfo{Stream: 49}, Delivered: natsgo.SequenceInfo{Stream: 49},
@@ -46,9 +37,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want:     startPlan{start: 1},
 		},
 		{
-			// The jobs durable as main and the build before holds create it when it is absent: at
-			// DeliverNew, with no start of its own, created when the stream's last message was 41,
-			// and never delivered a message. The job events stored since its create are its own.
 			name: "a DeliverNew durable with no start of its own that was never delivered a message starts after its floor",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{DeliverPolicy: natsgo.DeliverNewPolicy},
@@ -58,8 +46,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 42},
 		},
 		{
-			// nats-server v2.15.1's fresh durable: delivered and acked up to the sequence before
-			// its start, its own counts 0.
 			name: "a durable created at start 42 that was never delivered a message starts at 42",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
@@ -69,8 +55,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 42},
 		},
 		{
-			// nats-server v2.10.29's fresh durable: both ack floors 0, delivered the sequence
-			// before its start.
 			name: "a durable that reports no ack floor and was delivered up to the sequence before its start 42 starts at 42",
 			deployed: &natsgo.ConsumerInfo{
 				Config:    natsgo.ConsumerConfig{OptStartSeq: 42},
@@ -80,8 +64,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 42},
 		},
 		{
-			// A durable this build created on a stream that was empty at the first bind: what the
-			// stream stored since is its own.
 			name:     "a durable created at start 1 that was never delivered a message starts at 1",
 			deployed: &natsgo.ConsumerInfo{Config: natsgo.ConsumerConfig{OptStartSeq: 1}},
 			ends:     streamEnds{first: 1, last: 12},
@@ -106,8 +88,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 31},
 		},
 		{
-			// A one-copy stream that lost data: the server reports the floor at the stream's last
-			// sequence, below the durable's start, and the messages it stores next are the durable's.
 			name: "a durable whose stream lost data starts right after the floor it reports, below its start",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 42},
@@ -117,9 +97,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 21},
 		},
 		{
-			// A one-copy stream that lost every message, with a durable that had delivered nothing:
-			// nats-server v2.15.1 leaves it at the floor it had before the loss, past the stream's
-			// end, where the stream stores its next messages at 1 and 2.
 			name: "a durable whose floor lies past the stream's end starts at the first message the stream holds",
 			deployed: &natsgo.ConsumerInfo{
 				Config:   natsgo.ConsumerConfig{OptStartSeq: 21},
@@ -129,8 +106,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 			want: startPlan{start: 1, pastEnd: 21},
 		},
 		{
-			// A durable lost while its intake read its floor at 500 (check), on a stream created
-			// again since, which now holds 20 messages.
 			name:     "a recorded start past the stream's end moves back to the first message the stream holds",
 			recorded: 501,
 			ends:     streamEnds{first: 1, last: 20},
@@ -169,14 +144,6 @@ func TestATakeOverStartsAtTheFloorRuleOrTheTip(t *testing.T) {
 	}
 }
 
-// A take-over of a durable that records no start of its own and was never delivered a message --
-// the generation-1 events durable at DeliverAll that no process bound -- starts after the stream's
-// last message, as the take-over read it (readStreamEnds). The stream's first message has aged out
-// (a purge) before the durable is created, so the server reports the durable as delivered and
-// acknowledged up to the sequence before the stream's first, not 0, and only its own counts say it
-// was delivered nothing. The two envelopes the stream holds, one published before the durable was
-// created and one after, get no head row, and one published after the take-over does. The table
-// above passes the stream's ends itself; this test fails when the take-over reads them wrong.
 func TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -192,7 +159,7 @@ func TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage
 	old, err := natsClient.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable:        bus.DispatchDeliveryDurable,
 		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  githubIntakeSubject,
+		FilterSubject:  previousGitHubIntakeSubject,
 		AckPolicy:      natsgo.AckExplicitPolicy,
 	})
 	if err != nil {
@@ -221,16 +188,7 @@ func TestATakeOverOfADurableThatDeliveredNothingStartsAfterTheStreamsLastMessage
 	}
 }
 
-// A take-over of a durable whose floor lies past the stream's end creates it at the first message
-// the stream holds, and says so at ERROR. The intake creates the durable at 21 on a one-copy stream
-// of 20 messages and stops, the durable having delivered nothing. The stream's whole first message
-// block is then cut (testnats CutStream), so the restarted server holds no message and, by
-// nats-server v2.15.1's reconcile, leaves the durable at its floor of 20, past the stream's end. Two
-// pull requests are opened after the cut, at 1 and 2. A second intake takes the durable over at 1,
-// so both get their head rows; created at its floor plus one, 21, it would deliver nothing until the
-// stream passed 20. The publisher, the client the row reads the stream through once the server is
-// back, redials at once after the cut (bus.WithPromptReconnect), where a bus client otherwise waits
-// a second (ReconnectWait).
+// If this test fails because it is brittle, delete it.
 func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessage(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)

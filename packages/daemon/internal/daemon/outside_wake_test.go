@@ -12,15 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The queue a relaunch after an end from outside the pod waits in (dispatch://INFRA-5682 R2), on
-// the rig of message_wake_test.go (priorityWakeRig): such an end charges no death, though its
-// decision writes the mark a death's does (supervise.Claim.DeathCharged), so its relaunch waits
-// in the second queue, as a displaced relaunch does, on one daemon and at the boot's pass.
-
-// observeOutside tells c's machine that the runtime found its process gone with a pod it read as
-// ended by something outside it (runtime.PodEndNotOurs), which the machine continues in the
-// claim's own session and charges nothing (supervise's endedFromOutside). That decision writes
-// the claim, so the store then holds the end decided from outside the pod.
 func (r *priorityWakeRig) observeOutside(c supervise.Claim) {
 	r.t.Helper()
 	m, _ := r.sup.Machine(c.Token)
@@ -31,17 +22,11 @@ func (r *priorityWakeRig) observeOutside(c supervise.Claim) {
 	}
 }
 
-// owedWork is a claim whose task the boot finds owed since at (bootOwing).
 type owedWork struct {
 	token claim.Token
 	at    time.Time
 }
 
-// bootOwing stops the rig's supervisor and starts a new one over the same database, as a
-// daemon's restart does, with each claim of owed holding a task queued at its moment, so the
-// owed order of the boot's pass is the test's alone. It runs that pass over the launches the
-// first supervisor left unfinished and the ends its claims record decided (recordedDeaths), and
-// answers the claims the boot read. restart (message_wake_test.go) boots through it.
 func (r *priorityWakeRig) bootOwing(owed ...owedWork) []supervise.Claim {
 	r.t.Helper()
 	r.sup.stop()
@@ -51,7 +36,7 @@ func (r *priorityWakeRig) bootOwing(owed ...owedWork) []supervise.Claim {
 		}
 	}
 	r.st = outboxTreeStore(r.t, r.pool)
-	claims, err := r.st.EveryClaimOfProject(r.t.Context(), "legion")
+	claims, err := snapshotClaims(r.t.Context(), r.st, "legion")
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -67,8 +52,6 @@ func (r *priorityWakeRig) bootOwing(owed ...owedWork) []supervise.Claim {
 	return claims
 }
 
-// wantQueueLines is the wake line of each claim of want saying the queue want names for it,
-// `message` for the first and `other` for the second.
 func (r *priorityWakeRig) wantQueueLines(want map[claim.Token]string) {
 	r.t.Helper()
 	for token, queue := range want {
@@ -78,13 +61,6 @@ func (r *priorityWakeRig) wantQueueLines(want map[claim.Token]string) {
 	}
 }
 
-// R2: with four relaunches after ends from outside the pod paced, the relaunch of a role whose
-// own process died runs at the earliest turn still held, and the four run after it in their
-// order, each from the other queue and charged nothing: an end from outside the pod charges no
-// death and takes no place in the first queue, as a displaced relaunch takes none
-// (TestADeathRelaunchGoesAheadOfDisplacedRelaunches). Negative control: supervise.WakeQueue
-// reading Claim.DeathCharged in place of Claim.chargedDeath puts all five in the first queue,
-// where the death's relaunch, raised last, runs last.
 func TestADeathRelaunchGoesAheadOfRelaunchesAfterEndsFromOutsideThePod(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
@@ -111,13 +87,6 @@ func TestADeathRelaunchGoesAheadOfRelaunchesAfterEndsFromOutsideThePod(t *testin
 	r.wantQueueLines(want)
 }
 
-// R2 at the boot's pass: a claim the previous daemon left over an end from outside the pod that
-// it decided, as the store holds one after that decision's write, is placed by the boot in the
-// other queue, in the order its work was owed among that queue's places: behind the rule resume
-// owed before it, ahead of the one owed after it, and behind the recorded charged death, whose
-// relaunch alone waits in the first queue though its work is owed last of all. Negative control:
-// supervise.WakeQueue reading Claim.DeathCharged in place of Claim.chargedDeath places the end
-// from outside the pod in the first queue, where its work owed before the death's runs it first.
 func TestARestartPlacesTheRelaunchAfterAnEndFromOutsideThePodInTheSecondQueue(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)

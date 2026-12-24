@@ -10,17 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/testservicetiming"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Template migrates one database and gives every test a separate file-copy clone. The caller
-// supplies the migration because this package must not import internal/store: the store's own
-// tests import this package, so that import would be a cycle.
-// A file copy avoids writing the schema into WAL for every test; asynchronous drops share
-// checkpoints without making the next test wait behind all of its predecessors' drops.
 type Template struct {
 	prefix    string
 	migrate   func(context.Context, string) error
@@ -31,59 +27,147 @@ type Template struct {
 	server   string
 	admin    *pgxpool.Pool
 	template string
+	borrowed string
+
+	spare       chan spareClone
+	startSpares sync.Once
+	stopSpares  chan struct{}
+	spares      sync.WaitGroup
 
 	drops     sync.WaitGroup
 	dropMu    sync.Mutex
 	dropFails []string
 }
 
-// Clone returns an isolated database carrying the initial schema, with JIT disabled and the
-// test DSN's pool bounds. Main must enclose the package's test run so all cleanup is awaited.
+type spareClone struct {
+	name string
+	err  error
+}
+
+const spareMakers = templateAdminConns / 2
+
 func (s *Template) Clone(t testing.TB, prefix string) string {
+	t.Helper()
+	return s.clone(t, prefix, "")
+}
+
+// PreparedName returns the immutable database that Main drops after the run.
+func (s *Template) PreparedName(t testing.TB) string {
+	t.Helper()
+	s.prepareFor(t, "")
+	return s.template
+}
+
+// ClonePrepared clones a database owned by another process on the same test server.
+func (s *Template) ClonePrepared(t testing.TB, prefix, name string) string {
+	t.Helper()
+	if name == "" {
+		t.Fatal("testdb: no prepared template name")
+	}
+	return s.clone(t, prefix, name)
+}
+
+func (s *Template) prepareFor(t testing.TB, borrowed string) {
 	t.Helper()
 	if s.migrate == nil {
 		t.Fatal("enclose the package's test run with testdb.Template.Main or testpg.Main before cloning a database")
 	}
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(SkipMessage)
+	dsn := ServerDSN(t)
+	s.once.Do(func() {
+		s.borrowed = borrowed
+		s.err = s.prepare(dsn)
+	})
+	if s.borrowed != borrowed {
+		t.Fatal("testdb: the test process cannot change its template")
 	}
-	s.once.Do(func() { s.err = s.prepare(dsn) })
 	if s.err != nil {
 		t.Fatal(s.err)
 	}
-	name, err := RandomName(prefix)
-	if err != nil {
-		t.Fatal(err)
+}
+
+func (s *Template) clone(t testing.TB, prefix, borrowed string) string {
+	t.Helper()
+	s.prepareFor(t, borrowed)
+	if borrowed == "" {
+		s.startSpares.Do(func() {
+			for range spareMakers {
+				s.spares.Go(s.makeSpares)
+			}
+		})
 	}
-	clone, err := DatabaseURL(s.server, name)
+	var made spareClone
+	if borrowed == "" && prefix == s.prefix {
+		select {
+		case made = <-s.spare:
+		case <-testwait.Context(t).Done():
+			t.Fatalf("testdb: no spare maker had made a clone of %s by the end of the wait (testwait.Context)", s.prefix)
+		}
+	} else {
+		made.name, made.err = s.newClone(prefix)
+	}
+	if made.err != nil {
+		t.Fatal(made.err)
+	}
+	t.Cleanup(func() { s.dropInBackground(made.name) })
+	clone, err := DatabaseURL(s.server, made.name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if clone, err = PoolBounded(s.server, clone); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy file_copy"); err != nil {
-		t.Fatalf("clone %s from the template: %v", name, err)
-	}
-	t.Cleanup(func() { s.dropInBackground(name) })
-	if _, err := s.admin.Exec(context.Background(), WithoutJIT(name)); err != nil {
-		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
-	}
 	return clone
 }
 
-// Main runs the tests, waits for their clone drops, then drops the initial schema. A failed
-// drop makes a passing run fail instead of leaving a database behind silently.
-//
-// migrate builds the initial schema. It runs once, lazily at the first Clone, and never when no
-// test clones. It gets a URL of the new database that carries the test DSN's pool bounds, and it
-// must close every pool it opens before it returns: Postgres does not copy a database that has a
-// connection.
+func (s *Template) newClone(prefix string) (string, error) {
+	name, err := RandomName(prefix)
+	if err != nil {
+		return "", err
+	}
+	ctx := context.Background()
+	source := s.template
+	if s.borrowed != "" {
+		source = pgx.Identifier{s.borrowed}.Sanitize()
+	}
+	if _, err := s.admin.Exec(ctx, "create database "+name+" template "+source+" strategy file_copy"); err != nil {
+		return "", fmt.Errorf("clone %s from the template: %w", name, err)
+	}
+	if _, err := s.admin.Exec(ctx, WithoutJIT(name)); err != nil {
+		s.dropInBackground(name)
+		return "", fmt.Errorf("turn JIT off on the clone %s: %w", name, err)
+	}
+	if _, err := s.admin.Exec(ctx, GenericPlans(name)); err != nil {
+		s.dropInBackground(name)
+		return "", fmt.Errorf("plan generically on the clone %s: %w", name, err)
+	}
+	return name, nil
+}
+
+func (s *Template) makeSpares() {
+	for {
+		var made spareClone
+		made.name, made.err = s.newClone(s.prefix)
+		select {
+		case s.spare <- made:
+		case <-s.stopSpares:
+			if made.err == nil {
+				s.dropInBackground(made.name)
+			}
+			return
+		}
+	}
+}
+
 func (s *Template) Main(prefix string, migrate func(context.Context, string) error, run func() int) int {
 	s.prefix, s.migrate = prefix, migrate
 	s.dropSlots = make(chan struct{}, templateAdminConns/2)
+	s.spare, s.stopSpares = make(chan spareClone), make(chan struct{})
 	code := run()
+	close(s.stopSpares)
+	if !returnsBy(s.spares.Wait, testwait.TeardownDeadline()) {
+		fmt.Fprintf(os.Stderr, "testdb: the spare makers of %s had not ended by the teardown deadline (testwait.TeardownDeadline): a clone is still being made\n", s.prefix)
+		return max(code, 1)
+	}
 	if s.admin == nil {
 		return code
 	}
@@ -109,10 +193,6 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	return code
 }
 
-// templateAdminConns is the size of each Template's admin pool. At most half of those connections
-// drop databases at once (dropSlots), leaving connections for clones. A forced drop waits for a
-// checkpoint, so letting drops occupy every connection would move that wait back onto the next
-// test's clock.
 const templateAdminConns = 4
 
 func (s *Template) dropInBackground(name string) {
@@ -133,6 +213,22 @@ func templateTeardownContext() (context.Context, context.CancelFunc) {
 	return context.WithDeadline(context.Background(), testwait.TeardownDeadline())
 }
 
+func returnsBy(wait func(), end time.Time) bool {
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		wait()
+	}()
+	bound := time.NewTimer(time.Until(end))
+	defer bound.Stop()
+	select {
+	case <-returned:
+		return true
+	case <-bound.C:
+		return false
+	}
+}
+
 func (s *Template) prepare(dsn string) error {
 	s.server = dsn
 	config, err := templateAdminConfig(dsn)
@@ -145,6 +241,16 @@ func (s *Template) prepare(dsn string) error {
 		return fmt.Errorf("open the admin pool: %w", err)
 	}
 	s.admin = admin
+	if s.borrowed != "" {
+		var immutable bool
+		if err := admin.QueryRow(ctx, "select not datallowconn from pg_database where datname = $1", s.borrowed).Scan(&immutable); err != nil {
+			return fmt.Errorf("read prepared template %s: %w", s.borrowed, err)
+		}
+		if !immutable {
+			return fmt.Errorf("prepared template %s still allows connections", s.borrowed)
+		}
+		return nil
+	}
 	started := time.Now()
 	name, err := RandomName(s.prefix + "_template")
 	if err != nil {
@@ -176,7 +282,6 @@ func (s *Template) prepare(dsn string) error {
 	if err := testservicetiming.Template(took, server); err != nil {
 		return err
 	}
-	// Refuse every later connection, so no session holds the template when a test clones it.
 	if _, err := admin.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close the template database to connections: %w", err)
 	}

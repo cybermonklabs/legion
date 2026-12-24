@@ -11,19 +11,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// unreadableLegionRecord is bytes no read of the Legion agent registry decodes, as an entry or as
-// a project's answering record.
 const unreadableLegionRecord = "not a registry record"
 
-// A record the legion_agents bucket holds and the listener cannot decode is answered
-// listenerwire.FaultStatus with no Retry-After and the code listenerwire.CodeMalformedRecord,
-// naming the record: a session's entry, an issue listing's key and a project's answering record on
-// the reads, and a session's stored entry on the two entry writes, which read it before they write,
-// the batch answering that it wrote none. The bucket answered, and will answer the same record
-// again, so a Retry-After would only send the caller back for it, and the bus-unavailable 503 would
-// send an operator after an outage that never happened; the code is what tells a writer this 500
-// from any other. The records are left as they were. The control is the same reads once NATS has
-// stopped: a read the bucket does not answer is still the 503 with Retry-After: 1, and no code.
 func TestALegionRegistryRecordThatDoesNotDecodeIsAServerError(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
@@ -47,8 +36,6 @@ func TestALegionRegistryRecordThatDoesNotDecodeIsAServerError(t *testing.T) {
 	requests := []struct {
 		name, method, target, body, names string
 
-		// read marks the requests the control asks again with NATS stopped; batch the one whose
-		// answer carries written.
 		read, batch bool
 	}{
 		{name: "a session's entry", method: http.MethodGet, target: "/v1/legion/agents/sessions/ses-bad", names: "legion agent ses-bad", read: true},

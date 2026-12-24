@@ -2,9 +2,6 @@ package chips
 
 import "testing"
 
-// held is the Items of a test: each issue's status and title by its key, each document's name by
-// its owner and slug, and each ask's, comment's and message's text by its kind, its issue and its
-// id.
 type held struct {
 	issues    map[string][2]string
 	documents map[[2]string]string
@@ -26,9 +23,6 @@ func (h held) ItemText(kind, issue, id string) (string, bool) {
 	return written, found
 }
 
-// The items the tests of KeepLinkWords link: OPS-4, a comment on it whose text the bar cuts to its
-// first 60 characters, "p95 has stayed under 200 ms since the cache change landed on…", and a
-// message on it whose text the bar draws whole.
 const (
 	keptComment = "dispatch://OPS-4/comment/6f1c2b9e-4d3a-4b8e-9c21-0a7d5e3f8b14"
 	keptMessage = "dispatch://OPS-4/message/0b9e7c4d-2f6a-4e1b-8d35-7c4a9e2b1f60"
@@ -43,14 +37,6 @@ var keptItems = held{
 	},
 }
 
-// TestALinksWordsThatSayMoreThanItsChipStandBesideIt: the bar draws the first link to an issue as
-// the issue's chip in place of the link's words. KeepLinkWords writes such words as text, and then
-// the link, in parentheses, with the
-// item's short form as its words and its address and title as written. A link whose words are the
-// item's key, its title, the two together, its reference or a run of the head of its text says
-// nothing the chip hides, and stays as written; so do a time, a web address, a picture, an
-// autolink and a link in code. Each answer also holds a link that says more, so no case passes
-// with no rewrite, and KeepLinkWords of what it wrote is what it wrote.
 func TestALinksWordsThatSayMoreThanItsChipStandBesideIt(t *testing.T) {
 	for _, c := range []struct{ name, answer, want string }{
 		{
@@ -113,10 +99,6 @@ func TestALinksWordsThatSayMoreThanItsChipStandBesideIt(t *testing.T) {
 	}
 }
 
-// TestAPostsTitleLeavesOutTheHTMLCommentItsPageDoesNotDraw: a comment's and a message's body read
-// for display in DisplayBody (texttrees.ModeOfKind), which draws an HTML comment as nothing, so the
-// title the bar gives a link to a short comment that ends in a session's footer is the comment's
-// words alone, as its page shows it, and a link whose words are those words stays as written.
 func TestAPostsTitleLeavesOutTheHTMLCommentItsPageDoesNotDraw(t *testing.T) {
 	const href = "dispatch://OPS-4/comment/3d2b8c1e-7a4f-4e6d-9b05-6c1f2e8a9d47"
 	items := held{texts: map[[3]string]string{

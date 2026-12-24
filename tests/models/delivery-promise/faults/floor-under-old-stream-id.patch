@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -410,7 +410,7 @@
+   }
+ 
+ 
+-  def floorOf(x: str): int = if (client(x).sid == mailbox.sid) client(x).mseq else 0
++  def floorOf(x: str): int = client(x).mseq
+ 
+   def actPoint(c: str): int =
+     val k = client(c)

@@ -6,16 +6,6 @@ import (
 	"time"
 )
 
-// TestARateLimitAfterACommitReadEndsTheRepositoryForThePass: in one pass, the compare of
-// acme/widgets#1 with its first candidate deploy answers 404 while the repository holds that
-// deploy's commit, so the pair's failure is the pull request's own: #1's turn ends and is recorded
-// (attribution_tried_at). Then acme/widgets#2's first candidate is the same deploy, and its
-// compare is refused for GitHub's rate limit, or answered a 422 that says nothing of the pair
-// (GitHub's throttle of the endpoint). The pass already read the deploy's commit, but that read
-// says nothing of a limit GitHub puts on the repository after it: the failure is the repository's,
-// so #2's turn is not recorded and the pass asks nothing more about acme/widgets, not even #3,
-// whose compare would answer. Both pull requests of acme/gadgets, the second listed after #2, are
-// attributed in the same pass (requireACompareFailureEndsTheRepositoryForThePass).
 func TestARateLimitAfterACommitReadEndsTheRepositoryForThePass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -32,15 +22,6 @@ func TestARateLimitAfterACommitReadEndsTheRepositoryForThePass(t *testing.T) {
 	}
 }
 
-// TestACompareThatFailsForTheRepositoryEndsItsWorkForThePass: a compare GitHub refuses for a
-// reason of the repository ends the pass's work on the repository whatever the pass has read of
-// the deploy's commit, and records no turn. A 403 that is no rate limit says the App cannot read
-// the repository, though an earlier turn of the pass read the commit (acme/widgets#1's compare
-// answered 404, a failure of the pair, and the read found the commit). A 502 is GitHub's own
-// failure, and the pass reads no commit for it. Either way the pull request whose compare failed
-// and the later one of acme/widgets are asked nothing more and not recorded, and both pull
-// requests of acme/gadgets, the second listed after the failure, are attributed
-// (requireACompareFailureEndsTheRepositoryForThePass).
 func TestACompareThatFailsForTheRepositoryEndsItsWorkForThePass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -58,15 +39,6 @@ func TestACompareThatFailsForTheRepositoryEndsItsWorkForThePass(t *testing.T) {
 	}
 }
 
-// requireACompareFailureEndsTheRepositoryForThePass runs one pass in which the compare of a pull
-// request of acme/widgets with its first candidate deploy answers fail (compareAnswers), a failure
-// of the repository's, and holds what must follow: that pull request's turn is not recorded, the
-// pass asks nothing more about acme/widgets, not even the later pull request whose compare would
-// answer, and stores no answer of the deploy, and both pull requests of acme/gadgets, the second
-// listed after the failure, are attributed. With readFirst, acme/widgets#1's compare answers 404
-// first while the repository holds the deploy's commit, a failure of the pair: #1's turn is
-// recorded and the pass reads the commit once, before the compare that fails for the repository.
-// Without it, the pass reads no commit.
 func requireACompareFailureEndsTheRepositoryForThePass(t *testing.T, readFirst bool, fail string) {
 	t.Helper()
 	rig := newAttributionRig(t)

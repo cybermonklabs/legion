@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "kvchunk_test",
+    size = "small",  # keep
     srcs = [
         "callers_loss_recovery_test.go",
         "kvchunk_handshake_test.go",

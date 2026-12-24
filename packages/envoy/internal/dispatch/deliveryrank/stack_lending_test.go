@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestLoadAcrossAnswersTheStoredStackLendingOfReadableLayers reads the stack lending the merge
-// window completed for AA-1: AA-2's layer #2 of o/r lends to #1, HH-1's layer #3 of o/r
-// lends to #8, and BB-1's layer #5 of o/q lends to #4. HH is private and BB is public.
-// AA-2 also lends to AA-4, which no read asks for, and nothing lends to AA-3. A read
-// answers the lending to its keys alone, and only where it reads both layers' projects.
 func TestLoadAcrossAnswersTheStoredStackLendingOfReadableLayers(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `
@@ -134,9 +129,6 @@ func TestLoadAcrossAnswersTheStoredStackLendingOfReadableLayers(t *testing.T) {
 	})
 }
 
-// Candidate ranks are resolved separately from the requested issues' explanation graph, with
-// exactly the caller's readable inputs, even when a hidden dependant lends through a readable
-// intermediate issue.
 func TestLoadAcrossChoosesStackLendersByTheCallersReadableRank(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `

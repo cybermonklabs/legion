@@ -22,7 +22,6 @@ interface Located {
   readonly quotes: number;
 }
 
-/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings. */
 function locate(
   nodes: readonly Block[],
   line: number,
@@ -82,7 +81,6 @@ function indentation(line: string, quotes: number) {
 function markerWidth(token: string, padding: string, column: number): number {
   const after = column + token.length;
   const width = columns(padding, after) - after;
-  // CommonMark treats more than four padding columns as one, followed by code indentation.
   return token.length + (width >= 1 && width <= 4 ? width : 1);
 }
 
@@ -123,10 +121,8 @@ function markerLine(
   };
 }
 
-/** Reads an offset of the source as the same offset of `text`, when the two are one string. */
 const sameOffset = (offset: number) => offset;
 
-/** `original` reads an offset of the source `locate` parsed as an offset of `text`. */
 function marker(text: string, item: Item, quotes: number, original = sameOffset) {
   const point = item.position?.start;
   if (point?.offset === undefined) return undefined;
@@ -142,7 +138,6 @@ interface SourceEdit {
   readonly text: string;
 }
 
-/** Moves the item's source subtree and, on lift, adopts its later siblings at their old depth. */
 export function listTabEdit(text: string, caret: number, outdent: boolean) {
   const start = caret === 0 ? 0 : text.lastIndexOf("\n", caret - 1) + 1;
   const candidate = markerLine(text, start);
@@ -151,9 +146,6 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   let found = locate(fromMarkdown(text).children, line);
   let original = sameOffset;
   if (found === undefined && candidate.empty) {
-    // A bare nested marker can be a lazy paragraph continuation, and one with no space after it
-    // a setext underline. Probe its list context with content, but build the edit only from the
-    // original, still-empty source.
     const probeAt = candidate.end;
     const probe = candidate.padding === "" ? " x" : "x";
     const probed = `${text.slice(0, probeAt)}${probe}${text.slice(probeAt)}`;
@@ -182,7 +174,6 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
       nested.ordered &&
       first !== undefined &&
       marker(text, first, quotes)?.token.at(-1) === token.at(-1);
-    // A new ordered sublist can interrupt the parent's paragraph only when it starts at 1.
     if (!compatible) token = `1${token.at(-1)}`;
   }
   const edits: SourceEdit[] = [];
@@ -226,8 +217,6 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   const childColumn = moveItem(found.item, current, by, token);
   if (childColumn === undefined) return undefined;
   if (outdent) {
-    // Proof's lift wraps the remaining siblings in a new sublist under the lifted item.
-    // Count that list from 1 so CommonMark does not read it as a lazy continuation.
     const first = found.list.children.indexOf(found.item) + 1;
     for (let index = first; index < found.list.children.length; index++) {
       const item = found.list.children[index];
@@ -264,10 +253,6 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   return { end, map, replacement, start };
 }
 
-/** Runs after reference-picker keys. The native edit reaches the box's history as one step and
- *  leaves the reader's selection carried through the edit, in its direction: the step's undo puts
- *  back the selection the key found, and its redo the carried one. It is the browser's own edit
- *  in every box, one in a row's document editor too (`replaceNatively`). */
 export function textareaListKey(
   event: KeyboardEvent | ReactKeyboardEvent<HTMLTextAreaElement>,
   field: HTMLTextAreaElement
@@ -286,7 +271,6 @@ export function textareaListKey(
   const edit = listTabEdit(field.value, field.selectionStart, event.shiftKey);
   if (edit === undefined) return false;
   const { scrollTop } = field;
-  // replaceNatively lifts maxLength, so refuse a Tab that would exceed the box's limit.
   const maxLength = field.maxLength;
   if (
     (edit.start === edit.end && edit.replacement === "") ||
@@ -297,8 +281,6 @@ export function textareaListKey(
     event.stopPropagation();
     return true;
   }
-  // The browser edits this source range; the reader's selection then follows the source mapping.
-  // Where no edit is made, the box keeps the selection it had.
   const at = selectionOf(field);
   const settled = { ...at, end: edit.map(at.end), start: edit.map(at.start) };
   if (replaceNatively(field, edit.start, edit.end, edit.replacement, settled) !== "made") {

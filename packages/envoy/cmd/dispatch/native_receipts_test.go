@@ -15,17 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Boot the actual linker-stamped Dispatch on a real database so its production emitter must
-// write an open receipt with that revision. One installation REST request supplies an exact
-// caller/credential/API total. Wait for the sampled pass, then terminate and drain the process:
-// its production shutdown must write the matching close receipt, not a test-made substitute.
-// Run the built github-native-cost command on that stream and the shared manifest/membership
-// inputs to require PASS and exactly one attempt, including both bounds.
 func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	t.Parallel()
-	// stepDone logs how long the step it names took: from the previous call, or from here for the
-	// first. The steps run back to back, so their times add up to the test's own, and its events
-	// (go test -json, as CI records them) show where that time goes.
 	stepStart := time.Now()
 	stepDone := func(name string) {
 		now := time.Now()
@@ -54,13 +45,10 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 		coreUsed: 1, coreLimit: 5000, graphQLUsed: 1, graphQLLimit: 5000,
 		permissions: map[string]string{"metadata": "read", "contents": "read", "pull_requests": "read"}})
 	env := githubAppEnv(t, base)
-	// The shutdown tests' probe setting shortens the shutdown's pause between two checks that no
-	// pool connection is in use (shutdownProbes), and changes no receipt: main's deferred
-	// ReceiptStream().Close() still writes the close receipt.
 	env["DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT"] = quickShutdownProbe.String()
 	stepDone("fixtures, GitHub stand-in and App key")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit), Env: env,
+		Binary: cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit, serverTag), Env: env,
 	})
 	stepDone("process start: slot, connection ceiling, stamped build, exec")
 	process.waitHealthy(t)
@@ -90,8 +78,6 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 		opened.Revision != natsDownCommit || closed.Revision != natsDownCommit {
 		t.Fatalf("production stream has no matching lifecycle: open %+v close %+v\n%s", opened, closed, process.Output.String())
 	}
-	// The request went through the GitHub proxy, whose calls count under the caller kind proxy
-	// (api.GitHubProxyCaller), so the manifest reads that caller's totals.
 	manifest.Start, manifest.End, manifest.ApprovedAt, manifest.Caller = opened.At, closed.At, opened.At.Add(-time.Minute), "proxy"
 	manifest.Revision = natsDownCommit
 	membership.Start, membership.End = opened.At, closed.At
@@ -140,8 +126,6 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	stepDone("reader run")
 }
 
-// nativeReceiptReaderCommand is shared with the selected smoke's early build so both requests
-// join the same cmdtest memo entry.
 func nativeReceiptReaderCommand() cmdtest.Command {
 	return cmdtest.Command{Name: "github-native-cost", Dir: "../github-native-cost"}
 }

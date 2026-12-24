@@ -1,18 +1,12 @@
 import { beforeAll, expect, test } from "bun:test"
 import { mkdir, readdir, stat, symlink } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { STAND_IN_USER_CODE, stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
-// The packed Codex plugin's `dispatch` command run in a person's terminal for the one thing it is
-// shipped for: `dispatch login --device`, which waits for a person's approval longer than the
-// plugin's `dispatch` tool holds a command. The package is built and packed as release.yaml's
-// claude_envoy_build does it (scripts/build.ts --codex-out, then `bun pm pack`), unpacked where
-// npm installs a package, and started three ways against a stand-in broker: through the link npm
-// makes for the package bin, as the installed plugin's bin/dispatch, and as the install text's
-// `bun <plugin>/dist/dispatch.js`. Each must start the device login and keep it, the same way.
 const packageRoot = resolve(import.meta.dir, "..")
+const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
 
 type Run = { readonly exitCode: number; readonly stdout: string; readonly stderr: string }
 
@@ -33,9 +27,7 @@ async function run(
 const scratch = temporaryDirectory("codex-envoy-terminal", {
   root: bunModuleRoot({ outsideRepository: true }),
 })
-/** The packed package unpacked where npm installs it. */
 let installed = ""
-/** The link npm makes for the package's `dispatch` bin. */
 let npmLink = ""
 
 beforeAll(async () => {
@@ -74,7 +66,7 @@ async function deviceLogin(name: string, command: string[]) {
       [...command, "login", "--device", "--person", "ada@example.com"],
       home,
       {
-        PATH: process.env["PATH"] ?? "",
+        PATH: bunFirstPath,
         HOME: home,
         AGENT_SECRETS_URL: broker.url,
       },
@@ -129,13 +121,11 @@ test("the packed dispatch starts and keeps a device login, as the install text's
 }, 60_000)
 
 test("bin/dispatch started by a relative path from the package's directory runs under an exported CDPATH", async () => {
-  // A shell profile may export CDPATH=.:<dirs>; a `cd` whose operand CDPATH resolves prints the
-  // directory it entered, which a `$(cd … && pwd)` then holds as well.
   const result = await run(
     ["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", installed],
     scratch,
     {
-      PATH: process.env["PATH"] ?? "",
+      PATH: bunFirstPath,
       HOME: scratch,
       CDPATH: ".",
     },

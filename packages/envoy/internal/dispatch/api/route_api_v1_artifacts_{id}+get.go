@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}",
 	Auth:    authAny,
+	Sight:   sightPath,
 	Description: "Read a document's metadata and current version. " + documentRetiredText +
 		" At a cut the header comes from the retirement record as it stood then. Writes of a retired document's " +
 		"text are refused: 409 DECISIONS_ARE_NODES for an issue's decisions document and 409 DOCUMENT_RETIRED " +
@@ -22,9 +23,7 @@ var _ = declareRoute(routeDecl{
 		"Metadata reads use the row's length without rendering the Markdown or reading document history.",
 	Handler:   (*server).getArtifact,
 	Successor: successorIs(http.MethodGet, "/artifacts/{id}"),
-	// The {id} is an artifact, looked for among every document and file, as a whole artifact id
-	// is. The read goes through loadArtifact, which answers ARTIFACT_NOT_FOUND.
-	ID:    &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:  readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut},
-	Shape: routeShape{Status: http.StatusOK, Response: artifactRead{}, Params: asOfQuery{}},
+	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut},
+	Shape:     routeShape{Status: http.StatusOK, Response: artifactRead{}, Params: asOfQuery{}},
 })

@@ -16,8 +16,6 @@ import (
 
 func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 	t.Parallel()
-	// No case sends an empty claim: the route's completion carries its grant's claim (api's
-	// handoff.go), which is never empty.
 	for _, which := range []string{"no entry", "entry without task", "started", "no report", "cleared issue", "cleared tree"} {
 		t.Run(which, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -25,8 +23,6 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}
 			seedAt(t, pool, issue, issue.Phase)
 			token := seedPhaseWorker(t, pool, issue.Key, claim.RoleTester, "")
-			// The tester's run of its step raised entry 1 with its task, the durable start
-			// (the workflow core's ranUnreported), but where the case names no entry or no task.
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token})
 			switch which {
 			case "no entry":
@@ -83,8 +79,6 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 				}
 			}
 			if which == "cleared issue" || which == "cleared tree" {
-				// The new generation's start of the tester's step raises its entry, with the task of
-				// the new run, on the run it starts.
 				raised := entryOf(t, pool, issue.Key, claim.RoleTester).Entry.Entry + 1
 				seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: raised, Task: "test the new run"}, stepClock)
 				if next := complete(t, pool, engine, "new-start", fact); next.Refusal != nil {

@@ -31,7 +31,7 @@ func createEditableAsk(t *testing.T, handler http.Handler, issueKey string) edit
 
 func TestEditOpenAskByAuthorPersistsUpdatedAskAndEditEvent(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Edit ask", "A spec")
 	ask := createEditableAsk(t, handler, issue.Key)
 
@@ -127,7 +127,6 @@ func TestEditOpenAskByAuthorPersistsUpdatedAskAndEditEvent(t *testing.T) {
 		t.Fatalf("persisted ask.edited payload=%#v unpublished=%t", persisted, unpublished)
 	}
 
-	// Every rewording is readable back as a version, not only the latest one.
 	again := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
 		"question": "Which transport, REST or gRPC?", "actor": sessionActor(),
 	})

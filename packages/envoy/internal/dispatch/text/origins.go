@@ -16,6 +16,9 @@ import (
 // reads only `dispatch://` references.
 type Origins struct {
 	urls []*url.URL
+	// key is urls spelled out, one per line: what a cut kept for later reads keys these origins by
+	// (mentions.HeadRefs), since a cut reads a dashboard URL of one of them as a reference.
+	key string
 }
 
 func NewOrigins(canonical string, others ...string) Origins {
@@ -27,10 +30,7 @@ func NewOrigins(canonical string, others ...string) Origins {
 // and each of former (DISPATCH_FORMER_ORIGINS). It is the one constructor of that list:
 // cmd/dispatch's main and rebuild-refs, cmd/dispatch-seed and api.NewDeps build theirs through it,
 // so the reference index, the document service, the API's URL parameters, rebuild-refs, the seed's
-// mentions and a result line's words read one list. textcheck's
-// TestOnlyOneConstructorBuildsTheServersOrigins scans the non-test files of cmd/dispatch,
-// cmd/dispatch-seed and internal/dispatch for a call of NewOrigins outside this function, under any
-// name their file imports text with or through a dot import. The `/` trimmed is not redundant with
+// mentions and a result line's words read one list. The `/` trimmed is not redundant with
 // parseServer, which trims one from each base path: together they read a server URL ending in `//`
 // as the one ending in `/`.
 func ServerOrigins(canonical string, served, former []string) Origins {
@@ -45,15 +45,23 @@ func ServerOrigins(canonical string, served, former []string) Origins {
 // server URL reads only the others.
 func parseOrigins(raw []string) Origins {
 	var origins Origins
+	var key strings.Builder
 	for _, value := range raw {
 		parsed, err := url.Parse(value)
 		if value == "" || err != nil || parsed.Scheme == "" || parsed.Host == "" {
 			continue
 		}
 		origins.urls = append(origins.urls, parsed)
+		key.WriteString(parsed.String())
+		key.WriteByte('\n')
 	}
+	origins.key = key.String()
 	return origins
 }
+
+// Key is the origins spelled out, one URL per line, in their order: two Origins of one key read
+// every text alike. The zero value's is "".
+func (o Origins) Key() string { return o.key }
 
 // base is the origin whose scheme and host page has, or nil when it is none of them. Both are
 // compared as the web page compares them when it reads a link's origin: without regard to case,

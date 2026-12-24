@@ -1,4 +1,3 @@
-// Package verdict reads checker output without running checkers or printing reports.
 package verdict
 
 import (
@@ -40,7 +39,6 @@ var (
 	quintPassed = regexp.MustCompile(`(?m)^\s*[1-9][0-9]* passing \([0-9]+ms\)`)
 )
 
-// Fetched names the tool a Quint command tried to download, or "" when it fetched none.
 func Fetched(out checker.Output) string {
 	if m := fetch.FindStringSubmatch(manifest.NormalizeLines(out.Text) + manifest.NormalizeLines(out.Stderr)); m != nil {
 		return m[1] + m[2]
@@ -74,7 +72,7 @@ func Typecheck(out checker.Output, resultPath string) Verdict {
 			encoder := json.NewEncoder(&trace)
 			encoder.SetEscapeHTML(false)
 			encoder.SetIndent("", "  ")
-			_ = encoder.Encode(result.Errors) // The raw messages were validated by Unmarshal.
+			_ = encoder.Encode(result.Errors)
 			return Verdict{Status: Fail, Detail: "Quint reported errors", Trace: strings.TrimSuffix(trace.String(), "\n")}
 		}
 		if result.Stage == "typechecking" && len(result.Modules) != 0 && len(result.Types) != 0 {

@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "principal_test",
+    size = "small",  # keep
     srcs = ["principal_test.go"],
     embed = [":principal"],
 )

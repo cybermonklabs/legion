@@ -35,7 +35,7 @@ func TestDeliveryIdentityWriterAndReaderAgree(t *testing.T) {
 		{"literal body token supplied", delivery.Slack, bodyToken},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			identity, err := delivery.NewIdentity(row.route, row.sender, digest)
+			identity, err := (delivery.Delivery{Route: row.route, SenderID: row.sender, Digest: digest}).Identity()
 			require.NoError(t, err)
 			require.Equal(t, row.route, identity.Route())
 			want := bus.SenderToken(row.sender)
@@ -62,7 +62,7 @@ func TestDeliveryIdentityWriterAndReaderAgree(t *testing.T) {
 		r := newRig(t)
 		d := intaketest.Delivery(delivery.Slack, "", bytes.Repeat([]byte("b"), delivery.InlineLimit+1))
 		d.Attempt = strings.Repeat("a", 22)
-		identity := intaketest.Identity(t, d.Route, d.SenderID, d.Digest)
+		identity := intaketest.Identity(t, d)
 		d.Object = delivery.ObjectName(identity, d.Attempt)
 		msg := r.write(t, d)
 		require.LessOrEqual(t, len(msg.Subject), 86)
@@ -97,7 +97,7 @@ func TestDeliveryIdentityWriterAndReaderAgree(t *testing.T) {
 	}
 	for _, badDigest := range []string{"a", strings.Repeat("a", 63), strings.Repeat("a", 65), strings.Repeat("A", 64)} {
 		for _, route := range delivery.Routes() {
-			_, err := delivery.NewIdentity(route, "", badDigest)
+			_, err := (delivery.Delivery{Route: route, Digest: badDigest}).Identity()
 			require.ErrorContains(t, err, "digest")
 			d := intaketest.Delivery(route, "sender", body)
 			d.SenderID, d.Digest = "", badDigest
@@ -105,13 +105,11 @@ func TestDeliveryIdentityWriterAndReaderAgree(t *testing.T) {
 			require.ErrorContains(t, err, "digest")
 		}
 	}
-	_, err := delivery.NewIdentity(delivery.GitHub, "", digest)
+	_, err := (delivery.Delivery{Route: delivery.GitHub, Digest: digest}).Identity()
 	require.Error(t, err)
-	_, err = delivery.NewIdentity("gitlab", "sender", digest)
+	_, err = (delivery.Delivery{Route: "gitlab", SenderID: "sender", Digest: digest}).Identity()
 	require.Error(t, err)
 
-	// The writer derives inline tokens, so conflicting token tuples can only be
-	// supplied through an object name. Neither writer nor reader may accept them.
 	for _, row := range []struct {
 		name          string
 		route         delivery.Route

@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault captures the missing-evidence refusal after sweep.
 func TestDaemonDelegationTradeAfterPodStops(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the missing-evidence refusal after sweep.
 	for _, state := range []string{"released", "expired", "swept"} {
 		t.Run(state, func(t *testing.T) {
 			capture := &logtest.Recorder{}
@@ -70,6 +72,7 @@ func TestDaemonDelegationTradeAfterPodStops(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDaemonDelegationReleasedPodExchange(t *testing.T) {
 	t.Parallel()
 	f := ciphertest.NewDelegationRig(t)
@@ -139,8 +142,10 @@ func TestDaemonDelegationTradeShorterConfiguredLifetime(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault captures the delegated-token-as-actor refusal.
 func TestDaemonDelegationTradeCannotEscalate(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the delegated-token-as-actor refusal.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := ciphertest.NewDelegationRig(t)
@@ -175,8 +180,8 @@ func TestDaemonDelegationTradeCannotEscalate(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // logtest.SetDefault captures the edge gate's refusal from the process-wide logger.
 func TestDaemonDelegationEdgeRefusal(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the edge gate's refusal from the process-wide logger.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	f := ciphertest.NewDelegationRig(t, ciphertest.WithEdge())
@@ -200,16 +205,8 @@ func TestDaemonDelegationEdgeRefusal(t *testing.T) {
 	}
 }
 
-// TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation: the edge's gate refusals stay as
-// quiet as before but for a delegation the gate can identify. A token request refused before
-// its form parses, for its caller's address, its body's type or a form that does not parse,
-// writes no delegation refusal line, even when its body carries delegation fields; a parsed form
-// of a grant the edge does not trade writes none when it carries no delegation field; and a
-// parsed form of any grant that carries one writes the line, naming EDGE_GRANT_REFUSED, no actor,
-// and the subject only where the form names a registered session. No line holds the request's
-// token bytes.
+//nolint:paralleltest // logtest.SetDefault captures every line the edge writes to the process-wide logger.
 func TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures every line the edge writes to the process-wide logger.
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	r := ciphertest.NewRig(t, ciphertest.WithEdge())
@@ -224,8 +221,7 @@ func TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation(t *testing.T) {
 	podTrade := ciphertest.PodExchangeForm("not-logged-subject-token", "acme-edge-agent")
 	for _, row := range []struct {
 		name, body, contentType, forwarded, code string
-		// subject is the delegation refusal line's subject, "" for a refusal that writes none.
-		subject string
+		subject                                  string
 	}{
 		{"delegation_without_a_client_address", delegation, formType, "", "REQUEST_INVALID", ""},
 		{"delegation_of_another_body_type", delegation, "text/plain", client, "REQUEST_INVALID", ""},
@@ -265,19 +261,13 @@ func TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation(t *testing.T) {
 	}
 }
 
-// Kept apart from TestDaemonDelegationEdgeRefusesDelegationFieldsOnEveryGrant: this refusal
-// predates delegation and must also hold on a broker without it.
-func TestDaemonDelegationEdgeRefusesActorTokenGrant(t *testing.T) {
-	t.Parallel()
-	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts(), ciphertest.WithEdge())
-	daemon := r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)
-	assertDelegationEdgeRefusal(t, r, ciphertest.DelegationForm("acme-agent", daemon.AccessToken))
-}
-
 func TestDaemonDelegationEdgeRefusesDelegationFieldsOnEveryGrant(t *testing.T) {
 	t.Parallel()
 	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts(), ciphertest.WithEdge())
 	daemon := r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)
+	t.Run("token_exchange", func(t *testing.T) {
+		assertDelegationEdgeRefusal(t, r, ciphertest.DelegationForm("acme-agent", daemon.AccessToken))
+	})
 	t.Run("refresh_token", func(t *testing.T) {
 		form := ciphertest.DelegationForm("acme-agent", daemon.AccessToken)
 		form.Set("grant_type", "refresh_token")

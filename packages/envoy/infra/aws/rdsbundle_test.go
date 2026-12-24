@@ -10,10 +10,7 @@ import (
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
 )
 
-// The components embed a copy of the RDS CA bundle, since go:embed reads only inside this module,
-// and the Envoy image ships packages/envoy/docker/rds-global-bundle.pem. Both bootstraps write
-// roots from the first and the broker's service verifies with the second, so a refresh of one copy
-// alone fails verify-full on the other's path: the two are the same file, byte for byte.
+// If this test fails because it is brittle, delete it.
 func TestTheComponentsBundleIsTheImagesBundle(t *testing.T) {
 	image, err := os.ReadFile("../../docker/rds-global-bundle.pem")
 	require.NoError(t, err)

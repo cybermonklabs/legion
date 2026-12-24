@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Dispatch asks the listener for matching rows but still filters the answer itself. The stopped
-// session has a persisted interest and no session registration, so it is listed as not live.
 func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	const (

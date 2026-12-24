@@ -1,30 +1,18 @@
-// Agreement's arithmetic: the one-sided exact lower bound on a rate, the backtest's score of its
-// judged cases, and the seeded draw of the cases it judges.
 import type { Outcome, OutcomeEvent } from "../owner-proxy/graph/outcome.ts";
 import type { Exclusion, JudgeAnswer } from "./backtest-judge.ts";
 
-/**
- * The confidence of every bound here: the one-sided 95% exact (Clopper-Pearson) lower bound, which
- * is the lower end of the two-sided 90% interval. 18 of 20 gives 0.717.
- */
 export const DEFAULT_CONFIDENCE = 0.95;
 
-/** Where the continued fraction gives up: it converges in far fewer steps at every count here. */
 const BETA_ITERATIONS = 300;
-/** How close two successive terms of the continued fraction must be before it is done. */
 const BETA_EPSILON = 3e-16;
-/** A stand-in for a zero denominator, which the modified Lentz method may not divide by. */
 const BETA_TINY = 1e-300;
-/** Bisection steps on [0, 1]: 60 already reaches the spacing of a double near 1. */
 const QUANTILE_ITERATIONS = 80;
-/** Lanczos coefficients (g = 7, n = 9), the usual set for a double-precision log gamma. */
 const LANCZOS = [
   0.999_999_999_999_809_93, 676.520_368_121_885_1, -1259.139_216_722_402_8, 771.323_428_777_653_13,
   -176.615_029_162_140_6, 12.507_343_278_686_905, -0.138_571_095_265_720_12,
   9.984_369_578_019_572e-6, 1.505_632_735_149_311_6e-7,
 ];
 
-/** log Γ(x) for x > 0, by the Lanczos approximation. */
 function logGamma(x: number): number {
   const z = x - 1;
   let series = LANCZOS[0] as number;
@@ -33,10 +21,6 @@ function logGamma(x: number): number {
   return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(series);
 }
 
-/**
- * The continued fraction of the incomplete beta function, by the modified Lentz method. It
- * converges quickly only for x below (a + 1) / (a + b + 2), which is why its caller reflects.
- */
 function betaContinuedFraction(a: number, b: number, x: number): number {
   const qab = a + b;
   const qap = a + 1;
@@ -68,10 +52,6 @@ function betaContinuedFraction(a: number, b: number, x: number): number {
   return h;
 }
 
-/**
- * The regularized incomplete beta function I_x(a, b): for whole a and b a sum of binomial terms,
- * so the bound built on it is exact binomial arithmetic rather than an approximation of it.
- */
 function regularizedIncompleteBeta(x: number, a: number, b: number): number {
   if (x <= 0) return 0;
   if (x >= 1) return 1;
@@ -83,7 +63,6 @@ function regularizedIncompleteBeta(x: number, a: number, b: number): number {
     : 1 - (front * betaContinuedFraction(b, a, 1 - x)) / b;
 }
 
-/** The x at which I_x(a, b) is `p`, found by bisection on a function that only rises. */
 function betaQuantile(p: number, a: number, b: number): number {
   let low = 0;
   let high = 1;
@@ -96,12 +75,7 @@ function betaQuantile(p: number, a: number, b: number): number {
   return (low + high) / 2;
 }
 
-/**
- * The one-sided Clopper-Pearson lower bound on the rate of `successes` in `trials`: the smallest
- * rate under which what was seen is not yet improbable at `confidence`, read as one minus the
- * upper bound on the failure rate, BetaInv(confidence; failures + 1, trials - failures).
- */
-export function clopperPearsonLower(successes: number, trials: number, confidence: number): number {
+function clopperPearsonLower(successes: number, trials: number, confidence: number): number {
   if (!Number.isInteger(trials) || trials <= 0) {
     throw new RangeError(`trials must be a whole number above zero, not ${trials}`);
   }
@@ -113,7 +87,6 @@ export function clopperPearsonLower(successes: number, trials: number, confidenc
   }
   const failures = trials - successes;
   if (failures === trials) return 0;
-  // I_x(1, n) = 1 - (1 - x)^n, so the quantile at no failure at all is closed form.
   if (failures === 0) return (1 - confidence) ** (1 / trials);
   return 1 - betaQuantile(confidence, failures + 1, trials - failures);
 }
@@ -121,16 +94,13 @@ export function clopperPearsonLower(successes: number, trials: number, confidenc
 export interface ClassScore {
   agreed: number;
   total: number;
-  /** The one-sided lower bound at DEFAULT_CONFIDENCE; null with no scored case. */
   lower: number | null;
 }
 
 interface BacktestScore {
   byClass: Record<Outcome, ClassScore>;
   overall: ClassScore;
-  /** Answering `ask` to every scored case: the baseline the judge must beat. */
   alwaysAsk: ClassScore;
-  /** Rows: the expected outcome; columns: the judge's verdict, `none` for no verdict. */
   confusion: Record<Outcome, Record<Outcome | "none", number>>;
   excluded: Record<Exclusion, number>;
 }
@@ -189,7 +159,6 @@ export function scoreBacktest(
   };
 }
 
-/** A seeded draw, so a backtest's cases can be drawn again. */
 function seeded(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -201,16 +170,8 @@ function seeded(seed: number): () => number {
   };
 }
 
-/** The procedure's order of acts (graph-items.md, "Choose one act, in this order"). */
 const ACT_ORDER: readonly Outcome[] = ["close", "link", "hand_on", "ask"];
 
-/**
- * One event for each packet. A packet is built from a record's path and a cut alone, so the events
- * of one path and cut are one case whatever their outcome, `from` or evidence: scoring each would
- * judge one packet twice, or against two answers. The one kept is the act first in the procedure's
- * order, which the judge is told to choose first, then the earliest `from`; the rest are dropped
- * and counted.
- */
 export function distinctPackets(events: readonly OutcomeEvent[]): {
   kept: OutcomeEvent[];
   dropped: number;
@@ -231,10 +192,6 @@ export function distinctPackets(events: readonly OutcomeEvent[]): {
   return { kept: [...kept.values()], dropped: events.length - kept.size };
 }
 
-/**
- * At most `perClass` cases of each outcome and 2 of each record, in a seeded order, of the events
- * `distinctPackets` keeps: one case for each packet.
- */
 export function drawCases(
   events: readonly OutcomeEvent[],
   perClass: number,

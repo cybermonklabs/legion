@@ -1,0 +1,359 @@
+package metrics
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+func scopeHistory(t *testing.T, unrelated int) *store.Store {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("seed (%s): %v", sql, err)
+		}
+	}
+	exec(`insert into projects (key, name, default_assignee) values ('TREES', 'TREES', 'alice'), ('OTHER', 'OTHER', 'alice')`)
+	number := 0
+	issue := func(key, project, parent string) {
+		t.Helper()
+		number++
+		var link *string
+		if parent != "" {
+			link = &parent
+		}
+		exec(`insert into issues (key, project_key, number, title, status, rank, parent_key, created_by, created_at)
+			values ($1, $2, $3::int, $1, 'in_progress', lpad($3::int::text, 8, '0'), $4, '{"kind":"user","id":"alice"}'::jsonb, $5)`,
+			key, project, number, link, after(float64(number)))
+	}
+	moment := 0
+	observe := func(project, key, field, value string) {
+		t.Helper()
+		moment++
+		exec(`insert into legion_observations (project, issue_key, field, value, observed_at) values ($1, $2, $3, $4::jsonb, $5)`,
+			project, key, field, value, after(float64(moment)/60))
+	}
+	tree := func(key, value string) { observe("TREES", key, legion.FieldTree, value) }
+
+	issue("OTHER-1", "OTHER", "")
+	issue("OTHER-2", "OTHER", "OTHER-1")
+	observe("OTHER", "OTHER-2", legion.FieldTree, `"T-1"`)
+	for _, one := range []struct{ key, parent string }{
+		{"T-1", ""}, {"T-2", "T-1"}, {"T-3", "T-2"}, {"T-4", ""}, {"T-5", "T-4"}, {"T-20", ""}, {"T-6", "T-2"},
+		{"T-7", "T-6"}, {"T-17", ""}, {"T-8", "T-1"}, {"T-9", "T-8"}, {"T-10", ""}, {"T-11", "T-10"},
+		{"T-12", ""}, {"T-13", "T-3"}, {"T-14", "T-3"}, {"T-15", "T-2"}, {"T-16", "OTHER-1"}, {"T-18", ""}, {"T-19", "T-18"},
+	} {
+		issue(one.key, "TREES", one.parent)
+	}
+	exec(`update issues set parent_key = 'T-11' where key = 'T-10'`)
+	tree("T-4", `"T-1"`)
+	tree("T-6", `"T-20"`)
+	tree("T-17", `"T-7"`)
+	tree("T-8", `"T-8"`)
+	tree("T-12", `"OTHER-1"`)
+	tree("T-18", `"OTHER-1"`)
+	tree("T-13", `"T-1"`)
+	tree("T-13", `null`)
+	tree("T-14", `5`)
+	tree("T-15", `""`)
+	for _, key := range []string{"T-1", "T-2", "T-4", "T-7", "T-9", "T-13"} {
+		observe("TREES", key, legion.FieldPhase, `"implementing"`)
+	}
+	exec(`
+		insert into issues (key, project_key, number, title, status, rank, parent_key, created_by, created_at)
+		select 'U-' || n, 'TREES', 1000 + n, 'An unrelated issue', 'in_progress', lpad((1000 + n)::text, 8, '0'),
+			case when n % 2 = 0 then 'U-' || (n - 1) end, '{"kind":"user","id":"alice"}'::jsonb, $2
+		from generate_series(1, $1::int) as n`, unrelated, after(-1))
+	exec(`
+		insert into legion_observations (project, issue_key, field, value, observed_at)
+		select 'TREES', 'U-' || n, field, value, $2
+		from generate_series(1, $1::int) as n,
+			lateral (values ('tree', to_jsonb('U-' || (n - (n + 1) % 2))), ('phase', '"testing"'::jsonb)) as observed (field, value)`,
+		unrelated, after(-1))
+	exec(`analyze issues, legion_current`)
+	return database
+}
+
+func scopeSeeds(whole *Population) [][]string {
+	seeds := [][]string{{"OTHER-1"}, {"NOPE-1"}, {"T-3", "T-9"}, {"T-7", "T-12"}, {"T-10", "T-16", "T-5"}}
+	for _, key := range whole.Keys {
+		if strings.HasPrefix(key, "T-") {
+			seeds = append(seeds, []string{key})
+		}
+	}
+	return seeds
+}
+
+func wholeLinks(whole *Population) map[string]string {
+	links := map[string]string{}
+	for _, key := range whole.Keys {
+		issue := whole.Issues[key]
+		links[key], _ = legion.TreeAbove(key, legion.TreeNode{Tree: issue.Tree, Parent: issue.Parent})
+	}
+	return links
+}
+
+func parentsAbove(whole *Population, keys []string) map[string]bool {
+	above := map[string]bool{}
+	for _, key := range keys {
+		for at := whole.Issues[key].Parent; at != "" && !above[at]; {
+			issue := whole.Issues[at]
+			if issue == nil {
+				break
+			}
+			above[at] = true
+			at = issue.Parent
+		}
+	}
+	return above
+}
+
+func TestTheScopeWalkInTheDatabaseIsTheScopeOfTheWholeProject(t *testing.T) {
+	database := scopeHistory(t, 40)
+	ctx := t.Context()
+	whole, err := ReadProject(ctx, database.Pool, "TREES", after(48))
+	if err != nil {
+		t.Fatalf("read TREES whole: %v", err)
+	}
+	links := wholeLinks(whole)
+	project, err := ProjectTreeLinks(ctx, database.Pool, "TREES")
+	if err != nil {
+		t.Fatalf("read TREES's links whole: %v", err)
+	}
+	if !maps.Equal(project, links) {
+		t.Errorf("ProjectTreeLinks answers %v, and the whole read's links are %v", project, links)
+	}
+	for _, key := range []string{"T-12", "T-18", "T-19"} {
+		if root := whole.TreeRoot(key); root != "OTHER-1" {
+			t.Fatalf("the whole read puts %s under %s, want OTHER-1, so the history holds no tree whose root TREES does not hold", key, root)
+		}
+	}
+	walked := 0
+	for _, seeds := range scopeSeeds(whole) {
+		want := whole.treeScopeKeys(seeds)
+		got, err := TreeLinksOf(ctx, database.Pool, "TREES", seeds)
+		if err != nil {
+			t.Fatalf("read the links of %v: %v", seeds, err)
+		}
+		if keys := slices.Sorted(maps.Keys(got)); !slices.Equal(keys, slices.Sorted(slices.Values(want))) {
+			t.Errorf("the links of %v hold %v, and the scope of the whole project is %v", seeds, keys, want)
+		}
+		for key, up := range got {
+			if up != links[key] {
+				t.Errorf("the links of %v put %q above %s, and the whole project's put %q", seeds, up, key, links[key])
+			}
+		}
+		narrow, err := ReadIssues(ctx, database.Pool, "TREES", seeds, nil, after(48), nil)
+		if err != nil {
+			t.Fatalf("read %v narrowly: %v", seeds, err)
+		}
+		if scope := narrow.treeScopeKeys(seeds); !slices.Equal(scope, want) {
+			t.Errorf("the narrow read of %v walks the scope %v, and the whole project's is %v", seeds, scope, want)
+		}
+		parents := parentsAbove(whole, want)
+		for _, key := range narrow.Keys {
+			if !slices.Contains(want, key) && !parents[key] {
+				t.Errorf("the narrow read of %v holds %s, which is neither in its scope %v nor a parent above it", seeds, key, want)
+			}
+		}
+		for key := range parents {
+			if narrow.Issues[key] == nil {
+				t.Errorf("the narrow read of %v holds no %s, a parent above its scope %v", seeds, key, want)
+			}
+		}
+		for _, key := range want {
+			if got, root := narrow.TreeRoot(key), whole.TreeRoot(key); got != root {
+				t.Errorf("the narrow read of %v puts %s under %s, and the whole read under %s", seeds, key, got, root)
+			}
+			held := narrow.Issues[key]
+			if held == nil {
+				t.Errorf("the narrow read of %v holds no %s, an issue of its scope %v", seeds, key, want)
+				continue
+			}
+			if got, children := held.Children, whole.Issues[key].Children; !slices.Equal(got, children) {
+				t.Errorf("the narrow read of %v gives %s the children %v, and the whole read %v", seeds, key, got, children)
+			}
+		}
+		roots := map[string]bool{}
+		for _, key := range want {
+			roots[whole.TreeRoot(key)] = true
+		}
+		for _, key := range whole.Keys {
+			if root := whole.TreeRoot(key); roots[root] && narrow.TreeRoot(key) != root {
+				t.Errorf("the whole read puts %s under %s, the root of an issue of the scope %v of %v, and the narrow read under %s",
+					key, root, want, seeds, narrow.TreeRoot(key))
+			}
+		}
+		walked += len(want)
+		t.Logf("%v: the scope %v", seeds, want)
+	}
+	if walked == 0 {
+		t.Fatal("every scope walked was empty, which compares nothing")
+	}
+}
+
+func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
+	const unrelated = 400
+	database := scopeHistory(t, unrelated)
+	ctx := t.Context()
+	whole, err := ReadProject(ctx, database.Pool, "TREES", after(48))
+	if err != nil {
+		t.Fatalf("read TREES whole: %v", err)
+	}
+	seeds := []string{"T-3"}
+	scope := whole.treeScopeKeys(seeds)
+	held := len(scope) + len(parentsAbove(whole, scope))
+	bound := int64(4 * (held + 1))
+	if bound*2 >= unrelated {
+		t.Fatalf("the bound %d is no tenth of the %d unrelated issues, so it cannot tell a read of the trees from one of the project", bound, unrelated)
+	}
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	args := []any{"TREES", seeds, []string{}}
+	types := []string{"text", "text[]", "text[]"}
+	literals := []string{"'TREES'", pgTextArrayLiteral(seeds), "'{}'::text[]"}
+	statements := []struct{ name, sql string }{
+		{"scopeIssuesStatement", scopeIssuesStatement},
+		{"scopeLinksStatement", scopeLinksStatement},
+	}
+	check := func(tb testing.TB, name, mode string, plan json.RawMessage) {
+		tb.Helper()
+		if unkeyed := explaintest.ScansWithoutIndexCond(tb, plan); len(unkeyed) > 0 {
+			tb.Errorf("%s (%s): scans without an index condition: %v\n%s", name, mode, unkeyed, explaintest.Outline(tb, plan))
+		}
+		_, byTable := rowsReadByTable(tb, plan)
+		for _, table := range []string{"issues", "legion_current"} {
+			if byTable[table] > bound {
+				tb.Errorf("%s (%s): read %d rows of %s, bound %d (four times the %d issues the walk holds)\n%s",
+					name, mode, byTable[table], table, bound, held, explaintest.Outline(tb, plan))
+			}
+		}
+	}
+	for at, statement := range statements {
+		custom := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_seqscan = off"}, args...)
+		check(t, statement.name, "the plan for its values", custom)
+		generic := explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("scope_walk_%d", at), statement.sql,
+			types, literals, "set local enable_seqscan = off")
+		check(t, statement.name, "the generic plan", generic)
+		_, read := rowsReadByTable(t, custom)
+		t.Logf("%s from %v: the scope %v (%d issues held), read %d rows of issues and %d of legion_current, bound %d",
+			statement.name, seeds, scope, held, read["issues"], read["legion_current"], bound)
+
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the control's transaction: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `drop index legion_current_tree_above`); err != nil {
+			t.Fatalf("drop legion_current_tree_above for the control: %v", err)
+		}
+		control := explaintest.AnalyzedPlanUnder(t, ctx, tx, statement.sql, []string{"set local enable_seqscan = off"}, args...)
+		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Fatalf("roll the control back: %v", err)
+		}
+		explaintest.RequireControlFails(t, statement.name+" with legion_current_tree_above dropped", "the control",
+			"a walk down the reported trees through their index from one that reads every `tree` row of the project", control,
+			func(tb testing.TB) { check(tb, statement.name, "the control", control) })
+	}
+}
+
+func TestTheIntakeRecordsAReportedTreeOfAnyLength(t *testing.T) {
+	database := scopeHistory(t, 0)
+	ctx := t.Context()
+	const write = `insert into legion_observations (project, issue_key, field, value, observed_at)
+		values ('TREES', 'T-9', 'tree', to_jsonb((select string_agg(md5(n::text), '') from generate_series(1, 313) as n)), $1)`
+	func() {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the control's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `drop index legion_current_tree_above`); err != nil {
+			t.Fatalf("drop legion_current_tree_above for the control: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `create index legion_current_tree_above on legion_current (project, (value #>> '{}')) where field = 'tree'`); err != nil {
+			t.Fatalf("build the B-tree for the control: %v", err)
+		}
+		if _, err := tx.Exec(ctx, write, after(40)); err == nil {
+			t.Fatal("the control recorded a tree of 10,016 characters under a B-tree of its text, so the test cannot tell the hash index from it")
+		} else {
+			t.Logf("the control's write under a B-tree of the tree's text fails as the intake's would: %v", err)
+		}
+	}()
+
+	if _, err := database.Pool.Exec(ctx, write, after(40)); err != nil {
+		t.Fatalf("record a tree of 10,016 characters: %v", err)
+	}
+	var length int
+	if err := database.Pool.QueryRow(ctx, `select length(value #>> '{}') from legion_current
+		where project = 'TREES' and issue_key = 'T-9' and field = 'tree'`).Scan(&length); err != nil || length != 10016 {
+		t.Fatalf("legion_current holds T-9's tree as %d characters (%v), want the 10,016 recorded", length, err)
+	}
+	whole, err := ReadProject(ctx, database.Pool, "TREES", after(48))
+	if err != nil {
+		t.Fatalf("read TREES whole: %v", err)
+	}
+	narrow, err := ReadIssues(ctx, database.Pool, "TREES", []string{"T-9"}, nil, after(48), nil)
+	if err != nil {
+		t.Fatalf("read T-9 narrowly: %v", err)
+	}
+	if got, want := narrow.TreeRoot("T-9"), whole.TreeRoot("T-9"); got != want {
+		t.Errorf("the narrow read puts T-9 under %.40q, and the whole read under %.40q", got, want)
+	}
+}
+
+func TestTheDepthOfAnIssueCountsAParentOutsideItsTree(t *testing.T) {
+	database := corpus(t)
+	ctx := t.Context()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("seed (%s): %v", sql, err)
+		}
+	}
+	exec(`insert into issues (key, project_key, number, title, status, rank, created_by, created_at)
+		values ('INFRA-10', 'INFRA', 10, 'Another root', 'in_progress', 'u', '{"kind":"user","id":"alice"}'::jsonb, $1)`, after(-1))
+	exec(`insert into issues (key, project_key, number, title, status, rank, parent_key, created_by, created_at)
+		values ('INFRA-9', 'INFRA', 9, 'A middle issue', 'in_progress', 'v', 'INFRA-1', '{"kind":"user","id":"alice"}'::jsonb, $1)`, after(-1))
+	exec(`update issues set parent_key = 'INFRA-9' where key = 'INFRA-2'`)
+	exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
+		values ('INFRA', 'INFRA-9', $1, '"INFRA-10"'::jsonb, $2), ('INFRA', 'INFRA-2', $1, '"INFRA-1"'::jsonb, $2)`, legion.FieldTree, after(0.5))
+
+	whole, err := ReadProject(ctx, database.Pool, "INFRA", after(24))
+	if err != nil {
+		t.Fatalf("read INFRA whole: %v", err)
+	}
+	narrow, err := ReadIssues(ctx, database.Pool, "INFRA", []string{"INFRA-2"}, nil, after(24), nil)
+	if err != nil {
+		t.Fatalf("read INFRA-2 narrowly: %v", err)
+	}
+	if scope := narrow.treeScopeKeys([]string{"INFRA-2"}); slices.Contains(scope, "INFRA-9") {
+		t.Fatalf("INFRA-2's scope %v holds INFRA-9, so the parent this test is about is no parent outside the scope", scope)
+	}
+	want, got := factsAt(whole, nil)["INFRA-2"], factsAt(narrow, nil)["INFRA-2"]
+	if want.Tree != "INFRA-1" || want.TreeDepth != 2 {
+		t.Fatalf("the whole read puts INFRA-2 under %q at depth %d, want INFRA-1 at 2, so the history is not the one this test is about",
+			want.Tree, want.TreeDepth)
+	}
+	if got.Tree != want.Tree || got.TreeDepth != want.TreeDepth {
+		t.Errorf("the narrow read of INFRA-2 puts it under %q at depth %d, and the whole read under %q at depth %d",
+			got.Tree, got.TreeDepth, want.Tree, want.TreeDepth)
+	}
+}

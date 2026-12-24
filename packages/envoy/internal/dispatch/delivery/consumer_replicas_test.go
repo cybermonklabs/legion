@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// Dispatch's two durables, created with the policy their intakes stamp on them (which sets no
-// replica count), follow the stream when a start raises it from one copy to the deployment's three:
-// a durable left on one copy would lose its place with that one server.
 func TestDispatchDurablesMoveToThreeCopiesWhenAStartRaisesTheStream(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)

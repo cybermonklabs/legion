@@ -19,14 +19,11 @@ const (
 	openDocsDayMemoryCadence = 60 * time.Second
 )
 
-// openDocsDayDeps lets tests inject stdout and zero logging pacing without altering production
-// defaults.
 type openDocsDayDeps struct {
 	stdout      io.Writer
 	loggingPace time.Duration
 }
 
-// openDocsDayRun is the main entrypoint for `loadgen open-docs-day`.
 func openDocsDayRun(args []string) error {
 	return openDocsDayRunWith(context.Background(), args, openDocsDayDeps{
 		stdout:      os.Stdout,
@@ -80,8 +77,6 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 	if !to.After(from) {
 		return fmt.Errorf("-to (%s) must be after -from (%s)", to.Format(time.RFC3339), from.Format(time.RFC3339))
 	}
-	// The day's readings run each cadence from -from to one cadence before -to, so a span of whole
-	// cadences ends one cadence after the last reading, where the judge takes the day's end to be.
 	if span := to.Sub(from); span%openDocsDayDocCadence != 0 {
 		return fmt.Errorf("the span from -from (%s) to -to (%s) is %s, which is not a whole number of the %s cadence of the day's readings",
 			from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), span, openDocsDayDocCadence)
@@ -114,7 +109,6 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 	}
 	keepLines := *linesOut != ""
 
-	// Read access lines.
 	var lineRes openDocsLineReadResult
 	var lineSource string
 	if *linesPath != "" {
@@ -144,7 +138,6 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 		}
 	}
 
-	// Read memory series.
 	var memExtract openDocsMemoryExtract
 	var memSource string
 	if *memoryPath != "" {
@@ -167,7 +160,6 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 		memSource = "cloud-monitoring:projects/" + *project
 	}
 
-	// Filter sockets to the day window and compute readings + peak.
 	daySockets := openDocsFilterDaySockets(lineRes.Sockets, from, to, *closeMargin)
 	docReadings, peak := openDocsAnalyzeDay(daySockets, from, to, openDocsDayDocCadence)
 	procs := openDocsBuildDayProcesses(memExtract, from, to, openDocsDayMemoryCadence)
@@ -269,8 +261,6 @@ type openDocsArtifactVersion struct {
 	Size      int64  `json:"size"`
 }
 
-// openDocsFetchArtifactSizeAt fetches GET <baseURL>/api/v1/artifacts/{id} and returns the
-// size of the newest version whose created_at is at or before peakAt.
 func openDocsFetchArtifactSizeAt(
 	ctx context.Context,
 	httpClient *http.Client,

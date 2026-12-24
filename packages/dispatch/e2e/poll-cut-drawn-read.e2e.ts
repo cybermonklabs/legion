@@ -40,17 +40,10 @@ import {
   type WireRead,
 } from "./wire-reads";
 
-/** The check's deadline for the two states reads after a step, on the page's clock: two of the
- *  shell's 15 s polls and a third of one more. */
 const READS_MS = 40_000;
-/** The check's deadline for a renamed title to show, on the page's clock: c-fresh's 25 s. */
 const RENAME_MS = 25_000;
-/** How far the row moves the page's clock between two looks: a third of the shell's 15 s poll. */
 const STEP_MS = 5_000;
 
-// Each title is one word that no other text of the page holds, so a title found in the page's
-// text is that session drawn. A title is short because a Contents entry draws its line on one
-// row of the 260 px pane, cut at a word where it is longer.
 const s = boxSession("drawn-s", "Ochre");
 const t = boxSession("drawn-t", "Onyx");
 const u = boxSession("drawn-u", "Juniper");
@@ -58,11 +51,8 @@ const w1 = boxSession("drawn-w1", "Larch");
 const w2 = boxSession("drawn-w2", "Marlin");
 const pHolder = boxSession("drawn-p-holder", "Cobalt");
 const qHolder = boxSession("drawn-q-holder", "Garnet");
-/** S's title from the rename after step 4 on. */
 const RENAMED = "Flint";
 
-/** One seeded session, by the name a failure gives it and every title it has had in the walk: a
- *  page that still draws S's first title after the rename draws S. */
 interface Seeded {
   readonly name: string;
   readonly session: FakeSession;
@@ -79,46 +69,24 @@ const SEEDED: readonly Seeded[] = [
   { name: "Q's holder", session: qHolder, titles: [qHolder.title] },
 ];
 
-/** The fake Envoy's sessions, S titled `sTitle`. */
 function live(sTitle: string): FakeSession[] {
   return [{ ...s, title: sTitle }, t, u, w1, w2, pHolder, qHolder];
 }
 
-/** What the page drew of the seeded sessions, as `watchDrawn` keeps it in the page, each by id
- *  with how it was drawn: `text`, `label` (an `aria-label` or `title` attribute) or `mark` (its
- *  state mark, `[data-agent-name]`), joined by `+`. */
 interface Drawn {
-  /** The page's pathname when it was last read. */
   readonly pathname: string;
-  /** Each seeded session the page draws now. */
   readonly now: Readonly<Record<string, string>>;
-  /** Each seeded session the page drew at any moment since its pathname last changed. */
   readonly since: Readonly<Record<string, string>>;
 }
 
 declare global {
   interface Window {
-    /** Reads the page again and answers what it drew (`watchDrawn`). */
     __drawnRead?: () => Drawn;
   }
 }
 
-/** The mention options' candidates. The options read the full list, which names every session,
- *  so a title drawn among them draws no session (the check's clause (b), as c-read-switch step 3
- *  says). */
 const CANDIDATES = `${SELECTORS.newThread} [role="listbox"]`;
 
-/**
- * Keeps, in the page, what it draws of `seeded` from its first load on: at every change of the
- * DOM, each session whose title stands in the page's text or in an `aria-label` or `title`
- * attribute, or for which the page draws a state mark, outside the mention options' candidates.
- * A hidden element counts, since the page holds it and names what it holds: a live view lingers
- * hidden beside the routes after its route is left. What the page drew since its pathname last
- * changed is the set its states read may keep, so `since` starts again where the pathname
- * changes, as `AgentRegistryPoller` starts the page's set again. The record is kept at every
- * change rather than read at a step's end, so a session drawn for a moment between two reads of
- * the row counts as drawn.
- */
 async function watchDrawn(page: Page, seeded: readonly Seeded[]): Promise<void> {
   await page.addInitScript(
     ({ candidates, sessions }) => {
@@ -178,7 +146,6 @@ async function watchDrawn(page: Page, seeded: readonly Seeded[]): Promise<void> 
   );
 }
 
-/** What the page drew of the seeded sessions (`watchDrawn`), read again now. */
 function drawnNow(page: Page): Promise<Drawn> {
   return page.evaluate(() => {
     const read = window.__drawnRead;
@@ -187,7 +154,6 @@ function drawnNow(page: Page): Promise<Drawn> {
   });
 }
 
-/** The seeded sessions of `byId`, as a failure names them: `S (drawn-s) by text`, or `none`. */
 function sessionsOf(byId: Readonly<Record<string, string>>): string {
   const named = SEEDED.filter(({ session }) => byId[session.session_id] !== undefined).map(
     ({ name, session }) => `${name} (${session.session_id}) by ${byId[session.session_id]}`
@@ -195,13 +161,6 @@ function sessionsOf(byId: Readonly<Record<string, string>>): string {
   return named.length === 0 ? "none" : named.join(", ");
 }
 
-/**
- * The check's three clauses over `judged`, the second states read sent after step `step`: (a) it
- * names every seeded session the page draws now (`drawn.now`); (b) it names no seeded session
- * the page has not drawn since its last route change (`drawn.since`); (c) `listed`, the requests
- * on the full list between the step and `judged`, is empty. One line per failure, each naming the
- * step, the clause and the session, so a control can match `step N (x) for <session>`.
- */
 function clauses(
   step: number,
   drawn: Drawn,
@@ -232,8 +191,6 @@ function clauses(
   return failures;
 }
 
-/** `failures`, then the sessions the page draws, those it drew since its last route change, the
- *  ids `judged` read and `judged` itself: a step's message, and its evidence line. */
 function judgement(failures: readonly string[], drawn: Drawn, judged: WireRead): string {
   return [
     ...failures,
@@ -244,17 +201,6 @@ function judgement(failures: readonly string[], drawn: Drawn, judged: WireRead):
   ].join("\n");
 }
 
-/**
- * The issues the walk reads. P holds two asks of its holder's, E and F, and under each a comment
- * of the reader's that cites a comment S or T wrote on a third issue. Such a comment is an entry
- * of P's Contents list nested in its ask's entry (`contentsOf`), and the outline draws an ask's
- * branch folded (`tree-fold.ts`), so the entry's line is all of the page that draws S or T. P
- * also holds a comment of its holder's, tied to no text, whose address is the route step 3 moves
- * to: it is no entry of the list, so the move leaves the list's current entry, and with it what
- * the list draws, as it was, and only the move's new naming generation names T again. Q, the
- * other issue page, is claimed by a holder of its own. U, W1 and W2 write nothing: the mention
- * options list U, and the agent workspace opens W1 and W2.
- */
 async function seedWalk() {
   await createProject({ key: "DR", name: "Drawn" });
   await setLiveSessions(live(s.title));
@@ -312,25 +258,16 @@ async function seedWalk() {
   };
 }
 
-// The page's set of session ids grows while the page stays at its route and starts again at a
-// route change, so each step is judged on what the page drew since its last route change. The
-// steps change which reader names a session: a fold and an unfold with no route change, a move
-// inside one issue page, the mention options opened and closed with no move, the active one of
-// two workspace views closed while their host stays mounted, and moves between issue pages.
 // SLOW(>=2s): seeds three issues and seven sessions, then walks ten steps, each followed by up to
-// two of the shell's 15 s polls moved on the page's clock.
 test("each states read after a step names every session the page draws and none it has not drawn since its last route change", async ({
   browser,
 }) => {
-  // Ten steps, each followed by up to two polls moved on the page's clock, take a few seconds of
-  // wall time each: more than the suite's 60 s budget holds.
   test.setTimeout(150_000);
   const seeded = await seedWalk();
   const alice = await asUser(browser, "alice");
   await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
-    // 1440 px, where the issue page draws its Contents pane beside the outline.
     await page.setViewportSize(viewportAt(1440));
     await page.clock.install();
     const reads = await recordWireReads(page);
@@ -344,8 +281,6 @@ test("each states read after a step names every session the page draws and none 
     const citingLine = (id: string) => entry(id).locator("[data-contents-line]");
     const citation = (title: string) => `${seeded.citedKey} · comment by ${title}`;
 
-    /** Makes step `step` with `act`, which returns once the page shows what the step changed,
-     *  waits for two states reads sent after it to answer, and judges the second (`clauses`). */
     const judgedStep = async (step: number, act: () => Promise<void>): Promise<void> => {
       const begun = reads.mark();
       await act();
@@ -367,8 +302,6 @@ test("each states read after a step names every session the page draws and none 
         () => reads.answers(STATES, after).length >= 2
       );
       const judged = reads.answers(STATES, after)[1];
-      // One read of the page as the judged read has answered, on purpose: clause (a) is what the
-      // page draws then, and the page's own record keeps every earlier drawing for clause (b).
       const drawn = await drawnNow(page);
       const failures = clauses(
         step,
@@ -378,11 +311,9 @@ test("each states read after a step names every session the page draws and none 
       );
       const said = judgement(failures, drawn, judged);
       console.log(`c-drawn-read step ${step}:\n${said}\n${describeReads(family(begun))}`);
-      // Soft: each control names the step it must fail at, and an earlier failure must not hide it.
       expect.soft(failures, said).toEqual([]);
     };
 
-    // (1) The issue page: entry E's line cites S, entry F's cites T, and nothing else draws them.
     await judgedStep(1, async () => {
       await page.goto(conversation(seeded.p));
       await expect(
@@ -410,7 +341,6 @@ test("each states read after a step names every session the page draws and none 
       await expect(page.getByText(u.title), "step 1: the page draws U").toHaveCount(0);
     });
 
-    // (2) Entry E folded, with no route change: S's line goes, and nothing else draws S.
     await judgedStep(2, async () => {
       await entry(seeded.askE)
         .getByRole("button", { exact: true, name: CONTROL_LABELS.fold })
@@ -428,8 +358,6 @@ test("each states read after a step names every session the page draws and none 
       );
     });
 
-    // (3) A move to one of P's comments, which keeps the Contents pane mounted: entry E stays
-    // folded and entry F drawn.
     await judgedStep(3, async () => {
       const comment = `/issues/${seeded.p}/comments/${seeded.moveTo}`;
       await navigateInApp(page, comment);
@@ -447,7 +375,6 @@ test("each states read after a step names every session the page draws and none 
       );
     });
 
-    // (4) Entry E unfolded, with no route change: S's line comes back.
     await judgedStep(4, async () => {
       await entry(seeded.askE)
         .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
@@ -457,8 +384,6 @@ test("each states read after a step names every session the page draws and none 
         "step 4: unfolding entry E does not draw S's line"
       ).toContainText(citation(s.title));
     });
-    // S renamed right after the judged read answered: the next poll is a whole cadence away,
-    // the worst case for the line to show the new title.
     const change = reads.mark();
     await setLiveSessions(live(RENAMED));
     const took = await moveClockUntil(
@@ -485,14 +410,10 @@ test("each states read after a step names every session the page draws and none 
       `c-drawn-read step 4, rename: shown ${took} ms after the rename\n${describeReads(reads.answers(STATES, change))}`
     );
 
-    // (5) New thread's mention options, on P's Threads view. They read the full list, so the
-    // page polls it in place of the states read, as c-read-switch step 2 says.
     const toThreads = reads.mark();
     await navigateInApp(page, threadsPath(seeded.p));
     const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
     await expect(newThread, "step 5: P's Threads view draws no New thread").toBeVisible();
-    // The Threads view's own states read answers before the options open, so a states read sent
-    // after the first full-list read is one the open options sent.
     await moveClockUntilAnswers(page, reads, {
       after: toThreads,
       count: 1,
@@ -535,9 +456,6 @@ test("each states read after a step names every session the page draws and none 
       `step 5: a states read while the full list is read:\n${describeReads(family(opened))}`
     ).toBe("none");
 
-    // (6) The options closed with no pick. Below 1024 px New thread draws Back to the list, which
-    // closes it in place: a move would start the page's set again and hide a candidate the
-    // options kept in it.
     await judgedStep(6, async () => {
       await page.setViewportSize(viewportAt(900));
       await backToList(page).click();
@@ -547,15 +465,12 @@ test("each states read after a step names every session the page draws and none 
       await expect(page.getByText(u.title), "step 6: U stays drawn").toHaveCount(0);
     });
 
-    // (7) W1's and W2's workspace views, W1 active, then W1's closed: W2 becomes active, and
-    // `MountedLiveViews`, mounted beside every route, names W2 in W1's place.
     const view1 = { id: w1.session_id, name: w1.title };
     const view2 = { id: w2.session_id, name: w2.title };
     await judgedStep(7, async () => {
       await navigateInApp(page, `/agents/${view2.id}/live`);
       await expectPane(pane(page, "left"), view2);
       const host = page.getByTestId("agent-pane-area");
-      // The mark goes with the element, so a host mounted again draws none.
       await host.evaluate((element) => element.setAttribute("data-drawn-read-host", "kept"));
       await navigateInApp(page, `/agents/${view1.id}/live`);
       await expectPane(pane(page, "left"), view1);
@@ -578,7 +493,6 @@ test("each states read after a step names every session the page draws and none 
       );
     });
 
-    // (8) Issue page P again, a route change: both entries are drawn unfolded again.
     await judgedStep(8, async () => {
       await navigateInApp(page, conversation(seeded.p));
       await expect(
@@ -591,7 +505,6 @@ test("each states read after a step names every session the page draws and none 
       ).toContainText(citation(t.title));
     });
 
-    // (9) Issue page Q.
     await judgedStep(9, async () => {
       await navigateInApp(page, conversation(seeded.q));
       await expect
@@ -601,7 +514,6 @@ test("each states read after a step names every session the page draws and none 
         .toContain(qHolder.session_id);
     });
 
-    // (10) Back to issue page P.
     await judgedStep(10, async () => {
       await navigateInApp(page, conversation(seeded.p));
       await expect(

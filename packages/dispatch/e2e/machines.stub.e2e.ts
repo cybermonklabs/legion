@@ -47,9 +47,6 @@ const SHARED_NAME_HOST = "legion-infra";
 const UNDRAWN_HOST = "example-host-split";
 const REPEATED_HOST = "sand-twoservers";
 
-/** The four-pane window above with its lower right pane split in two: the layout the session in
- *  the new pane `%7` reports, which the window is not drawn from while a fresher registration
- *  still carries the four-pane string. */
 const FIVE_PANE_LAYOUT =
   "c8d2,200x50,0,0[200x24,0,0{100x24,0,0,0,99x24,101,0,1}," +
   "200x25,0,25{100x25,0,25,2,99x25,101,25[99x12,101,25,3,99x12,101,38,7]}]";
@@ -69,20 +66,12 @@ const repeatedIds = {
   shell: "019a1e11-0000-7000-8000-000000000001",
 } as const;
 
-/**
- * A session in a pane the drawn layout does not name: the four-pane window with its lower right
- * pane split in two. Each session reports its own copy of the window's layout, read at its own
- * moment, and a window is drawn from the layout of the report heard from most recently that
- * carries one, so the Planner's four-pane string wins over the split session's five-pane one.
- */
 function undrawnMachineSessions(now: number) {
   const place = (overrides: Partial<TmuxPlace>): TmuxPlace =>
     tmuxPlace({ layout: FOUR_PANE_LAYOUT, window_id: "@1", window_index: 1, ...overrides });
   return [
     machineSession(undrawnIds.planner, "Planner", {
       host: UNDRAWN_HOST,
-      // The freshest report of this window, and its layout was read from the cache before the
-      // split below, so it names four panes and not five.
       lastSeen: now,
       place: place({ pane_id: "%0", pane_index: 0 }),
     }),
@@ -101,8 +90,6 @@ function undrawnMachineSessions(now: number) {
       lastSeen: now - 20_000,
       place: place({ pane_id: "%3", pane_index: 3 }),
     }),
-    // The session in the pane the split made, heard from a moment before the Planner above and
-    // reporting the layout that names its own pane.
     machineSession(undrawnIds.split, "Just split", {
       host: UNDRAWN_HOST,
       lastSeen: now - 1_000,
@@ -115,13 +102,6 @@ function undrawnMachineSessions(now: number) {
   ];
 }
 
-/**
- * One machine running two tmux servers, the person's own and a Legion daemon's, each holding a
- * window `@0` and a window `@1`: tmux numbers windows from `@0` on each server it starts, so
- * the ids repeat across the two and `@1` alone names no window on this machine. Each window
- * holds one pane, and each pane's number is its own, so which window was drawn is read off the
- * pane in it.
- */
 function twoServerSessions(now: number) {
   return [
     machineSession(repeatedIds.shell, "Shell", {
@@ -181,9 +161,6 @@ function twoServerSessions(now: number) {
   ];
 }
 
-/** The five machines every row below one reads: one whose sessions are all outside tmux, one
- *  whose name several directories share, the one the width case measures, the one holding a
- *  pane its drawn layout does not name, and the one running two tmux servers. */
 const test = stubbed(async () => {
   const now = Date.now();
   await setLiveSessions([
@@ -195,7 +172,6 @@ const test = stubbed(async () => {
       host: CLUSTER_HOST,
       lastSeen: now - 30_000,
     }),
-    // On another machine, so the Agents page the link opens has something to leave out.
     machineSession(honestyIds.elsewhere, "Devbox planner", {
       host: "some-devbox",
       lastSeen: now - 30_000,
@@ -229,7 +205,6 @@ const test = stubbed(async () => {
   };
 });
 
-/** One machine and no other, for the row that counts the rows of the machines list. */
 const oneMachine = stubbed(async () => {
   await setLiveSessions(drawnMachineSessions(Date.now()));
   return { drawHost: DRAW_HOST };
@@ -246,7 +221,6 @@ test.describe("@machines-draw", () => {
       await expect(rows).toHaveCount(1);
       const row = rows.first();
       await expect(row).toHaveAttribute("data-machine", scene.drawHost);
-      // Seven sessions on the machine, six of them in a pane.
       await expect(row).toHaveAttribute("data-sessions", "7");
       await expect(row).toHaveAttribute("data-in-tmux", "6");
       await expect(row).toContainText("7 sessions · 6 in a pane");
@@ -265,16 +239,21 @@ test.describe("@machines-draw", () => {
 });
 
 test.describe("@machines-honesty", () => {
-  test("a machine whose sessions are all outside tmux draws nothing and sends the reader to its agents", async ({
+  test("a machine whose sessions are all outside tmux lists each by its title and draws no server", async ({
     page,
     scene,
   }) => {
     const host = scene.clusterHost;
     await openMachine(page, host);
 
-    await expect(page.locator('[data-testid="machine-none-in-tmux"]')).toHaveText(
-      "No session on this machine is in tmux, so there is no layout to draw."
-    );
+    const outside = page.locator('[data-testid="machine-outside-tmux"]');
+    await expect(outside.getByRole("heading", { name: "Not in tmux" })).toBeVisible();
+    const rows = outside.locator('[data-testid="machine-outside-session"]');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toHaveAttribute("data-agent", scene.kubeOne);
+    await expect(rows.nth(0).getByRole("link", { name: "Runner one" })).toBeVisible();
+    await expect(rows.nth(1)).toHaveAttribute("data-agent", honestyIds.kubeTwo);
+    await expect(rows.nth(1).getByRole("link", { name: "Runner two" })).toBeVisible();
     await expect(page.locator('[data-testid="machine-server"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="window-drawing"]')).toHaveCount(0);
 
@@ -284,9 +263,6 @@ test.describe("@machines-honesty", () => {
     await expect(toAgents).toHaveAttribute("href", `/agents?machine=${host}`);
     await toAgents.click();
     await expect(page).toHaveURL(/\/agents\?machine=cluster-pool$/);
-    // The Agents page opens on this machine's filter, so the session on another machine is
-    // left out of the list; the windowed list draws a row it excludes only while the reader
-    // has it open, so that one is not on the page at all.
     await openAgentFilters(page);
     await expect(agentFilter(page, "machine")).toContainText("1");
     await expect(page.locator(`[data-agent-row="${scene.elsewhere}"]`)).toBeHidden();
@@ -305,18 +281,11 @@ test.describe("@machines-honesty", () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------
-// k8: the page reads and never writes.
-// ---------------------------------------------------------------------------------------------
-
-/** One request the page made, as this check reads it. */
 interface Recorded {
   readonly method: string;
   readonly path: string;
 }
 
-/** Every request the page makes from here on. The live stream rides a websocket, which
- *  Playwright reports as neither a request nor a response, so nothing here counts it. */
 function recordRequests(page: Page): Recorded[] {
   const made: Recorded[] = [];
   page.on("request", (request) => {
@@ -325,14 +294,8 @@ function recordRequests(page: Page): Recorded[] {
   return made;
 }
 
-/** Every page of the app a control on these pages may open: the machine list, a machine, the
- *  Agents page and a session's live view. */
 const APP_PAGE_PATH = /^\/machines(\/[^/]+)?$|^\/agents$|^\/agents\/[^/]+\/live$/;
 
-/** A path a route of these pages' own would be named by. The pages read the agents list and the
- *  per-person agent state, and a machine's page each session's count of asks too
- *  (`GET /api/v1/me/asks/by-session`, the Agents page's read); what they must not do is ask for a
- *  route of their own. */
 const OWN_ROUTE = /machine|tmux|pane|window/i;
 
 test.describe("@machines-readonly", () => {
@@ -343,10 +306,8 @@ test.describe("@machines-readonly", () => {
       await openMachine(page, scene.drawHost);
       await expect(page.locator('[data-testid="window-layout"]').first()).toBeVisible();
 
-      // A person picks each window of each server: the person's two and the daemon's one.
       const picks = page.locator('[data-testid="window-pick"]');
       await expect(picks).toHaveCount(3);
-      // The count above waited for all three picks, so the read takes every window there is.
       const windows = await picks.evaluateAll((nodes) =>
         nodes.map((node) => node.dataset.window ?? "")
       );
@@ -358,7 +319,6 @@ test.describe("@machines-readonly", () => {
         ).toBeVisible();
       }
 
-      // Every control of the page is a link, and every link opens a page of this app.
       const controls = await page
         .locator('[data-testid="machine-page"]')
         .locator("a, button")
@@ -378,7 +338,6 @@ test.describe("@machines-readonly", () => {
       );
       expect(notPages, "every control is a link to a page of this app").toEqual([]);
 
-      // Every request the page made while it drew and while the windows were picked is a read.
       expect(
         made.filter((request) => request.method !== "GET"),
         "the page made a request that is not a GET"
@@ -386,7 +345,6 @@ test.describe("@machines-readonly", () => {
       const read = [
         ...new Set(made.filter((r) => r.path.startsWith("/api/")).map((r) => r.path)),
       ].sort();
-      // The agents list is the one read the drawing itself needs, and it is the shell's own.
       expect(read).toContain("/api/v1/agents");
       expect(
         read.filter((path) => OWN_ROUTE.test(path)),
@@ -397,8 +355,6 @@ test.describe("@machines-readonly", () => {
 });
 
 test.describe("@machines-width", () => {
-  // Untagged, and so this project's alone: it sets a laptop viewport of its own, which a phone
-  // project would only have to undo.
   test("at 1440 pixels the strip is one row, the drawing fills the width of the page, and every pane keeps its proportion", async ({
     page,
     scene,
@@ -411,15 +367,12 @@ test.describe("@machines-width", () => {
     expect(await stripIsOneRow(page), "the strip is one row").toBe(true);
     expect(await stripScrolls(page), "the strip scrolls sideways").toBe(false);
 
-    // The drawing fills the width of the page: nothing between it and the page takes any of
-    // that width.
     const drawn = page.locator('[data-testid="window-drawing"]');
     const pageWidth = await page
       .locator('[data-testid="machine-page"]')
       .evaluate((section) => section.clientWidth);
     const layout = page.locator('[data-testid="window-layout"]');
     await expect(layout).toBeVisible();
-    // The wait above drew the layout, and a drawn element has a box, so the box is there.
     const whole = await layout.boundingBox();
     if (whole === null) throw new Error("the drawing has no box");
     expect(Math.abs(whole.width - pageWidth), "the drawing fills the page").toBeLessThan(1);
@@ -427,8 +380,6 @@ test.describe("@machines-width", () => {
     await expect(drawn).toHaveAttribute("data-drawn", "layout");
     await assertPaneProportions(drawn, THREE_PANES, THREE_PANE_SIZE);
 
-    // At this width every box of the 22-pane window is wide enough to read, so the window is
-    // drawn, and its boxes are in the layout's own order.
     await page.locator('[data-testid="window-pick"][data-window="@3"]').click();
     await expect(drawn).toHaveAttribute("data-window", "@3");
     await expect(drawn).toHaveAttribute("data-drawn", "layout");
@@ -445,12 +396,10 @@ test.describe("@machines-accounts-for-every-session", () => {
     await openMachine(page, scene.undrawnHost);
     await expect(page.locator('[data-testid="machine-server"]')).toHaveCount(1);
 
-    // What the page says it holds.
     await expect(page.locator('[data-testid="machine-page"] header')).toContainText(
       "5 sessions · 5 in a pane"
     );
 
-    // What the page shows. Every pane box and every pane row names its session in `data-agent`.
     const accounted = await page
       .locator('[data-testid="machine-page"] [data-agent]')
       .evaluateAll((nodes) => [
@@ -472,8 +421,6 @@ test.describe("@machines-two-servers-one-window-id", () => {
 
     const servers = page.locator('[data-testid="machine-server"]');
     await expect(servers).toHaveCount(2);
-    // In socket order: the person's own server first, the Legion daemon's second. Each part
-    // names its server by its socket, in its heading and in `data-socket`.
     const person = servers.nth(0);
     const daemon = servers.nth(1);
     await expect(person).toHaveAttribute("data-socket", PERSON_SOCKET);
@@ -481,8 +428,6 @@ test.describe("@machines-two-servers-one-window-id", () => {
     await expect(daemon).toHaveAttribute("data-socket", DAEMON_SOCKET);
     await expect(daemon.getByRole("heading", { level: 2 })).toHaveText(DAEMON_SOCKET);
 
-    // Both servers hold a `@0` and a `@1`, and the same id in the two strips is two links:
-    // each names the server its window is on.
     const personPicks = person.locator('[data-testid="window-pick"]');
     const daemonPicks = daemon.locator('[data-testid="window-pick"]');
     for (const picks of [personPicks, daemonPicks]) {
@@ -495,7 +440,6 @@ test.describe("@machines-two-servers-one-window-id", () => {
       await daemonPicks.nth(1).getAttribute("href")
     );
 
-    // With nothing in the address, each server draws its own first window.
     const personDrawing = person.locator('[data-testid="window-drawing"]');
     const daemonDrawing = daemon.locator('[data-testid="window-drawing"]');
     await expect(personDrawing).toHaveAttribute("data-window", "@0");
@@ -503,13 +447,10 @@ test.describe("@machines-two-servers-one-window-id", () => {
 
     await personPicks.nth(1).click();
 
-    // The address names the server and the window together, never the bare `@1`, which on
-    // this machine would name a window on each of the two servers.
     await expect
       .poll(() => new URL(page.url()).searchParams.get("window"))
-      .toBe(`${PERSON_SOCKET}:4242:@1`);
+      .toBe(`${[scene.repeatedHost, PERSON_SOCKET, "4242"].map(encodeURIComponent).join(":")}:@1`);
 
-    // The person's server draws its own `@1`: the one pane that window holds and no other.
     await expect(personDrawing).toHaveAttribute("data-window", "@1");
     await expect(personDrawing).toHaveAttribute("data-window-name", "agents");
     const personPanes = personDrawing.locator('[data-testid="window-pane"]');
@@ -518,8 +459,6 @@ test.describe("@machines-two-servers-one-window-id", () => {
     await expect(personPanes.first()).toHaveAttribute("data-agent", scene.repeated.editor);
     await expect(personPicks.nth(1)).toHaveAttribute("data-picked", "true");
 
-    // The daemon's server is where it was: its drawing is still its own `@0`, holding its own
-    // pane, and its strip still highlights that window.
     await expect(daemonDrawing).toHaveAttribute("data-window", "@0");
     await expect(daemonDrawing).toHaveAttribute("data-window-name", "daemon");
     const daemonPanes = daemonDrawing.locator('[data-testid="window-pane"]');
@@ -533,13 +472,12 @@ test.describe("@machines-two-servers-one-window-id", () => {
     page,
     scene,
   }) => {
-    const choice = encodeURIComponent(`${DAEMON_SOCKET}:9001:@1`);
+    const parts = [scene.repeatedHost, DAEMON_SOCKET, "9001"].map(encodeURIComponent);
+    const choice = encodeURIComponent(`${parts.join(":")}:@1`);
     await page.goto(`/machines/${encodeURIComponent(scene.repeatedHost)}?window=${choice}`);
     await expect(page.getByRole("heading", { level: 1, name: scene.repeatedHost })).toBeVisible();
 
     const servers = page.locator('[data-testid="machine-server"]');
-    // The link names the daemon's server, so the daemon's `@1` is drawn and the person's
-    // server - which holds a `@1` of its own - is at its first window.
     await expect(servers.nth(1).locator('[data-testid="window-drawing"]')).toHaveAttribute(
       "data-window",
       "@1"

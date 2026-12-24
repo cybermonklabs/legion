@@ -1,12 +1,5 @@
 package store
 
-// The store's text rule, measured against the PostgreSQL LEGION_TEST_PG_DSN names: on the UTF8
-// server encoding a text value refuses a NUL and a byte that is not UTF-8 (SQLSTATE 22021), and a
-// jsonb value refuses a \u0000 escape (22P05) and a surrogate escape that is not half of a pair
-// (22P02).
-// Every way a statement reaches the daemon's pool stores each of them as U+FFFD instead, whatever
-// Go shape the value has, and stores every other value as it was written.
-
 import (
 	"context"
 	"encoding/json"
@@ -23,26 +16,19 @@ import (
 )
 
 const (
-	// unstorableText holds a NUL and a lone 0xff, and storedText is what the store keeps of it.
 	unstorableText = "a\x00b\xffc"
 	storedText     = "a\uFFFDb\uFFFDc"
-	// unstorableJSON holds, in its strings and a key, each escape jsonb refuses and a raw NUL and
-	// 0xff, beside a surrogate pair jsonb takes.
 	unstorableJSON = `{"escape":"x\u0000y","high":"\ud800z","low":"\udc00","pair":"\ud83d\ude00","key\u0000":1,"raw":"p` +
 		"\x00" + `q` + "\xff" + `r"}`
 )
 
-// storedJSON is unstorableJSON as the store keeps it, read back into Go.
 var storedJSON = map[string]any{
 	"escape": "x\uFFFDy", "high": "\uFFFDz", "low": "\uFFFD", "pair": "\U0001F600", "key\uFFFD": float64(1),
 	"raw": "p\uFFFDq\uFFFDr",
 }
 
-// storableLabel is a named string type, which pgx gives to the codec of its parameter's type.
 type storableLabel string
 
-// storableShape is one Go shape of a value: insert writes it as $2 into the row keyed $1, and
-// column, read back from that row, holds stored.
 type storableShape struct {
 	name   string
 	insert string
@@ -57,7 +43,6 @@ const (
 	insertJSON  = "insert into storable (key, j) values ($1, $2)"
 )
 
-// unstorableShapes are the shapes of a value whose text the server refuses as it is.
 var unstorableShapes = []storableShape{
 	{"a string into text", insertText, unstorableText, "t", storedText},
 	{"a *string into text", insertText, new(unstorableText), "t", storedText},
@@ -85,7 +70,6 @@ var unstorableShapes = []storableShape{
 	},
 }
 
-// storableShapes are values the server takes as they are, which the rule leaves as they are.
 var storableShapes = []storableShape{
 	{
 		"a *string to a uuid parameter", "insert into storable (key, u) values ($1, $2)",
@@ -99,15 +83,12 @@ var storableShapes = []storableShape{
 	},
 }
 
-// statements is what the pool and each of its transactions run a statement through.
 type statements interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// statementWay runs one insert through one method of db. insert ends where a returning clause
-// may follow.
 type statementWay func(ctx context.Context, db statements, insert string, args ...any) error
 
 func execWay(ctx context.Context, db statements, insert string, args ...any) error {
@@ -139,22 +120,17 @@ func queryRowWay(ctx context.Context, db statements, insert string, args ...any)
 	return db.QueryRow(ctx, insert+" returning key", args...).Scan(&key)
 }
 
-// storableEntry is one way a statement reaches the daemon's pool.
 type storableEntry struct {
 	name string
 	run  func(ctx context.Context, pool *Pool, insert string, args ...any) error
 }
 
-// onThePool runs way on the pool itself, with no transaction.
 func onThePool(way statementWay) func(context.Context, *Pool, string, ...any) error {
 	return func(ctx context.Context, pool *Pool, insert string, args ...any) error {
 		return way(ctx, pool, insert, args...)
 	}
 }
 
-// inATransaction runs way in a transaction of the pool and commits it, on a context with a hold
-// mark when marked is true. Under a mark it also requires that the transaction holds the mark
-// while it is open and that its commit clears it.
 func inATransaction(marked bool, way statementWay) func(context.Context, *Pool, string, ...any) error {
 	return func(ctx context.Context, pool *Pool, insert string, args ...any) error {
 		if marked {
@@ -212,8 +188,6 @@ var storableEntries = []storableEntry{
 	})},
 }
 
-// storableTable is a store on a database of the test's own with the table every shape is written
-// into: a column of each type the daemon stores text in, and a uuid and a bytea column.
 func storableTable(t *testing.T) *Store {
 	t.Helper()
 	store := emptyStore(t)
@@ -224,7 +198,6 @@ func storableTable(t *testing.T) *Store {
 	return store
 }
 
-// requireStored writes shape through entry and fails unless the row reads back what shape says.
 func requireStored(t *testing.T, pool *Pool, entry storableEntry, shape storableShape) {
 	t.Helper()
 	ctx := context.Background()
@@ -241,10 +214,6 @@ func requireStored(t *testing.T, pool *Pool, entry storableEntry, shape storable
 	}
 }
 
-// Each NUL, each lone 0xff and, in jsonb, each \u0000 escape and lone surrogate escape is stored
-// as U+FFFD, whatever Go shape carries it and whichever way the statement reaches the pool: the
-// pool itself, a transaction on a context with a hold mark or with none, Transact, a
-// savepoint, a batch. Without the rule the server refuses each of these writes.
 func TestEveryWayIntoThePoolStoresANULAnInvalidByteAndARefusedJSONEscapeAsAReplacementCharacter(t *testing.T) {
 	t.Parallel()
 	pool := storableTable(t).Pool()
@@ -257,9 +226,6 @@ func TestEveryWayIntoThePoolStoresANULAnInvalidByteAndARefusedJSONEscapeAsARepla
 	}
 }
 
-// The rule changes only what the server would refuse: a *string to a parameter that is not text,
-// a clean string, the six characters \u0000 in a text column (text, not a JSON escape there) and
-// a bytea value holding 0x00 are stored as they were written, through every way into the pool.
 func TestTheRuleThatReplacesANULKeepsEveryValueTheServerTakesAsItIs(t *testing.T) {
 	t.Parallel()
 	pool := storableTable(t).Pool()
@@ -272,12 +238,10 @@ func TestTheRuleThatReplacesANULKeepsEveryValueTheServerTakesAsItIs(t *testing.T
 	}
 }
 
-// withExecMode is the test server's DSN with default_query_exec_mode set to mode.
 func withExecMode(t *testing.T, mode string) string {
 	t.Helper()
 	dsn, err := url.Parse(testDSN(t))
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("LEGION_TEST_PG_DSN does not parse")
 	}
 	values := dsn.Query()
@@ -286,10 +250,6 @@ func withExecMode(t *testing.T, mode string) string {
 	return dsn.String()
 }
 
-// The codec rule needs each parameter's type, which pgx learns from the server only in
-// cache_statement, cache_describe and describe_exec. A DSN that names exec or simple_protocol is
-// refused by PoolConfig and by Open, with an error that names the key, before any connection is
-// opened; one that names cache_describe opens, and a NUL written through it is stored as U+FFFD.
 func TestAnExecModeWithoutParameterTypesIsRefusedAndCacheDescribeStoresANUL(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

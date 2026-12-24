@@ -27,6 +27,7 @@ go_library(
 
 go_test(
     name = "procgroup_test",
+    size = "small",  # keep
     srcs = [
         "exit_linux_test.go",
         "procgroup_unix_test.go",

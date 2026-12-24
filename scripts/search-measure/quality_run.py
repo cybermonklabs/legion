@@ -203,7 +203,7 @@ def _run_input(path, *, half="all", set_issue=REFERENCE_SET_ISSUE):
         return query_set.version, queries
     if half != "all":
         raise RunRefused("half tuning requires a canonical set with authoritative held_out selection")
-    # Copy-runner inputs intentionally carry only meta.version and query id/text/filters.
+
     queries = []
     seen = set()
     for number, row in rows:
@@ -343,9 +343,9 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
             parameters["keywords_only"] = "true"
         requests = []
         for attempt in range(2):
-            # Searches start at least pace_s apart; a retry also waits retry_wait_s after the
-            # failed request ended, so a request that ran into the server's own bound is not
-            # sent again at once.
+
+
+
             ready = last_start + pace_s if last_start is not None else 0.0
             if attempt:
                 ready = max(ready, last_end + retry_wait_s)
@@ -366,8 +366,8 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
             raise RunRefused(f"query {qid}: last try {failure}")
         lines.append({"id": qid, "requests": requests, "results": results})
         if len(lines) % 25 == 0 or len(lines) == len(queries):
-            # A production run lasts hours and writes its file only at the end: say how far it is,
-            # with counts alone, since a query's text must not reach a log.
+
+
             unanswered = sum(line["requests"][-1]["status"] != 200 for line in lines)
             print(f"{label}: {len(lines)} of {len(queries)} queries, {unanswered} with no 200 answer",
                   file=sys.stderr, flush=True)

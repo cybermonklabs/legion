@@ -15,43 +15,28 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// commandBroker is a fake broker for what a run sends and what a release says of itself: every
-// request for one name is granted at once, its name released as "<NAME>-v1" unless answers names
-// another value, and the broker records every call it receives, each POST /v1/requests body with
-// the request object it verified, and each release's body. A release answers the target its
-// grant's request signed as its locations, as the broker does, unless confirmsTarget says what to
-// answer in its place.
-//
-// knows is the release body's vintage the broker reads. A broker from before a field decodes the
-// release's body as the broker's readJSON (internal/cipher/api) does, refusing a field it does not
-// declare, and writes that refusal as readJSON writes it, 400 INVALID_NARROWING with the decoder's
-// own text. A release of REFUSED_APP is refused 400 INVALID_NARROWING on its own account, which
-// names no unknown field.
 type commandBroker struct {
 	srv   *httptest.Server
 	knows releaseBodyFields
 
-	mu       sync.Mutex
-	calls    int                            // every call the broker received, on any route
-	requests []map[string]any               // each POST /v1/requests body, as the JSON object it was sent as
-	objects  []record.RequestObject         // the request object each of those bodies signed, as the broker verified it
-	bodies   []string                       // each release's body, "" for none
-	values   map[string]string              // what a name is released as, where it is not "<NAME>-v1"
-	leftOut  map[string]map[string][]string // the values answer's github_left_out, nil for none
-	targets  map[string][]string            // grant id -> the locations its request signed
-	// confirms says whether confirmed replaces the locations a release answers: nil confirmed
-	// answers none, as a broker from before the target does.
+	mu        sync.Mutex
+	calls     int
+	requests  []map[string]any
+	objects   []record.RequestObject
+	bodies    []string
+	values    map[string]string
+	leftOut   map[string]map[string][]string
+	targets   map[string][]string
 	confirms  bool
 	confirmed []string
 }
 
-// releaseBodyFields is which fields of the release body a fake broker reads.
 type releaseBodyFields int
 
 const (
-	knowsEveryField releaseBodyFields = iota // command and reason
-	knowsNoField                             // neither: a broker from before command
-	knowsCommand                             // command alone: a broker from before reason
+	knowsEveryField releaseBodyFields = iota
+	knowsNoField
+	knowsCommand
 )
 
 func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
@@ -93,7 +78,6 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 		b.bodies = append(b.bodies, string(raw))
 		b.mu.Unlock()
 		if len(raw) > 1<<20 {
-			// The broker's own cap on a JSON body (maxJSONBodyBytes, internal/cipher/api).
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			writeJSON(w, map[string]string{"code": "REQUEST_TOO_LARGE", "error": "request body exceeds 1048576 bytes"})
 			return
@@ -142,8 +126,6 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 		}
 		writeJSON(w, answer)
 	})
-	// The handler reads b.srv.URL, so b.srv is assigned before the server serves: Start, which
-	// sets the URL, runs after the assignment and before the goroutine that serves.
 	b.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		b.calls++
@@ -155,24 +137,18 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 	return b
 }
 
-// answers makes each release from here on answer values, by name, in place of "<NAME>-v1", and
-// leftOut as its github_left_out, none for nil.
 func (b *commandBroker) answers(values map[string]string, leftOut map[string]map[string][]string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.values, b.leftOut = values, leftOut
 }
 
-// confirmsTarget makes each release from here on answer locations in place of the target its
-// grant's request signed, none for nil, as a broker that does not confirm that target does.
 func (b *commandBroker) confirmsTarget(locations []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.confirms, b.confirmed = true, locations
 }
 
-// take returns the release bodies the broker recorded since the last take, each without its
-// trailing line ending, and forgets them.
 func (b *commandBroker) take() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -184,9 +160,6 @@ func (b *commandBroker) take() []string {
 	return bodies
 }
 
-// takeRequests returns how many calls the broker received on any route, each POST /v1/requests
-// body, and each request object those bodies signed, since the last takeRequests, and forgets
-// them.
 func (b *commandBroker) takeRequests() (calls int, bodies []map[string]any, objects []record.RequestObject) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -195,9 +168,7 @@ func (b *commandBroker) takeRequests() (calls int, bodies []map[string]any, obje
 	return calls, bodies, objects
 }
 
-// TestExecSendsItsCommandWithTheRelease: the exec form names the command it runs, the arguments
-// after --, in the release's body, beside the --reason its own call gave, so the broker can log
-// what the grant was spent on and why this call spent it; the command then runs with the value.
+// If this test fails because it is brittle, delete it.
 func TestExecSendsItsCommandWithTheRelease(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -224,11 +195,7 @@ func TestExecSendsItsCommandWithTheRelease(t *testing.T) {
 	}
 }
 
-// TestExecReleasesFromAnOlderBrokerWithoutTheCommand: a broker from before the command field, or
-// from before the reason field, refuses the whole body as INVALID_NARROWING naming the unknown
-// field and releases nothing, so the exec form sends the same release once more without the
-// command and the reason, and the command runs. Any other INVALID_NARROWING is the broker's answer
-// to the release itself: it is not sent again, and nothing runs.
+// If this test fails because it is brittle, delete it.
 func TestExecReleasesFromAnOlderBrokerWithoutTheCommand(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -269,11 +236,6 @@ func TestExecReleasesFromAnOlderBrokerWithoutTheCommand(t *testing.T) {
 	})
 }
 
-// TestExecReleasesACommandOverTheBodyCap: a command of 9,001 arguments, about 1.1 MB and well
-// under the kernel's limit, runs as it did before the release named its command: the client
-// sends the broker the first 32 arguments alone, each cut to 256 bytes on a character's
-// boundary, which is all the broker records, so the body never reaches the broker's 1 MiB cap.
-// The command itself gets every argument.
 func TestExecReleasesACommandOverTheBodyCap(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -303,12 +265,6 @@ func TestExecReleasesACommandOverTheBodyCap(t *testing.T) {
 	}
 }
 
-// TestLeftOutPermissionsAreNamedOnStderr: a release whose values answer carries github_left_out
-// writes one line on stderr for each account it names, the accounts in order, each naming the
-// profile, the account and every entry left out since the installation does not hold it. The
-// command runs with the value the release carries, a GitHub profile's JSON object of
-// installations exactly as it came, and no line on stderr holds any part of its token. A release
-// that leaves nothing out writes no such line.
 func TestLeftOutPermissionsAreNamedOnStderr(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)

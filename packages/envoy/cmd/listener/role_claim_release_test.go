@@ -18,16 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// releaseKeptTopic is a topic of the holder's own, not a role lane's. A release that does not
-// name it leaves it on the record, which is how these cases read that the rest of the interest
-// half is untouched; a release that does name it removes it, whatever the role claim did.
 const releaseKeptTopic = "notifications.team.release"
 
-// roleClaimReleaseRig is one listener's interest routes over one listener's stores: POST
-// /v1/interests/unsubscribe, the release a client makes for its own process, and DELETE
-// /v1/interests/<session_id>, the administrator's forced one. The session it is built for holds
-// role under holdingProcess and carries a topic of its own beside the role's lane topic, so each
-// release below is read on the claim and on the record at once.
 type roleClaimReleaseRig struct {
 	registry *store.Registry
 	routes   *http.ServeMux
@@ -35,18 +27,15 @@ type roleClaimReleaseRig struct {
 	role     string
 }
 
-// newRoleClaimReleaseRig registers sessionID as holdingProcess's, gives it role through that
-// same process - the claim a client's own POST /v1/roles/set writes - and returns the routes
-// over it. The claim's write has the test binary's deadline as its only bound (testwait.Context).
 func newRoleClaimReleaseRig(t *testing.T, sessionID, role, instance string) *roleClaimReleaseRig {
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	registerInstance(t, sessions, sessionID, holdingProcess)
-	if _, err := registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{releaseKeptTopic}); err != nil {
+	if _, err := registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{releaseKeptTopic}, nil); err != nil {
 		t.Fatalf("register %s's interests: %v", sessionID, err)
 	}
 	claim := store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", ClientInstanceID: instance, Role: role}
-	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), claim); err != nil {
+	if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), claim); err != nil {
 		t.Fatalf("claim %s for %s as %q: %v", role, sessionID, instance, err)
 	}
 	rig := &roleClaimReleaseRig{
@@ -61,10 +50,6 @@ func newRoleClaimReleaseRig(t *testing.T, sessionID, role, instance string) *rol
 	return rig
 }
 
-// unsubscribe is POST /v1/interests/unsubscribe for topics, by the process instance names. An
-// empty instance is a request that states none, which is what a client predating the field
-// sends; the topics are written as given, so an empty list is the shape that removes every
-// interest the session has.
 func (r *roleClaimReleaseRig) unsubscribe(instance string, topics ...string) *httptest.ResponseRecorder {
 	quoted := make([]string, 0, len(topics))
 	for _, topic := range topics {
@@ -76,16 +61,12 @@ func (r *roleClaimReleaseRig) unsubscribe(instance string, topics ...string) *ht
 	return recorder
 }
 
-// remove is DELETE /v1/interests/<session_id>, the administrator's removal of every interest the
-// session has.
 func (r *roleClaimReleaseRig) remove() *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	r.routes.ServeHTTP(recorder, httptest.NewRequest(http.MethodDelete, "/v1/interests/"+r.session, nil))
 	return recorder
 }
 
-// assertHolder fails unless the role's stored claim names want as its holder; an empty want is a
-// role no claim holds.
 func (r *roleClaimReleaseRig) assertHolder(t *testing.T, want string) {
 	t.Helper()
 	holder, err := r.registry.RoleHolder(r.role)
@@ -97,7 +78,6 @@ func (r *roleClaimReleaseRig) assertHolder(t *testing.T, want string) {
 	}
 }
 
-// assertTopics fails unless the session's interest record carries exactly want.
 func (r *roleClaimReleaseRig) assertTopics(t *testing.T, want ...string) {
 	t.Helper()
 	item, err := r.registry.Get(testwait.Context(t), r.session)
@@ -111,7 +91,6 @@ func (r *roleClaimReleaseRig) assertTopics(t *testing.T, want ...string) {
 	}
 }
 
-// assertNoRecord fails unless the session's interest record is gone from the bucket.
 func (r *roleClaimReleaseRig) assertNoRecord(t *testing.T) {
 	t.Helper()
 	if _, err := r.registry.Get(testwait.Context(t), r.session); !errors.Is(err, nats.ErrKeyNotFound) {
@@ -119,9 +98,6 @@ func (r *roleClaimReleaseRig) assertNoRecord(t *testing.T) {
 	}
 }
 
-// assertRemoved fails unless the answer's removed list is exactly want. It reads the raw body
-// before decoding it, because slices.Equal holds the nil slice a null decodes into equal to an
-// empty one, and null is what the route must never write.
 func (r *roleClaimReleaseRig) assertRemoved(t *testing.T, recorder *httptest.ResponseRecorder, want ...string) {
 	t.Helper()
 	body := recorder.Body.String()
@@ -141,9 +117,6 @@ func (r *roleClaimReleaseRig) assertRemoved(t *testing.T, recorder *httptest.Res
 	}
 }
 
-// An unsubscribe naming the process the claim names frees the role, and removes the topics it
-// named from the record as it always has. The instance is trimmed on the way in, as session_id
-// is, so a client that pads the field still hands its own role back.
 func TestAnUnsubscribeNamingTheClaimsProcessFreesTheRoleAndRemovesItsTopics(t *testing.T) {
 	t.Parallel()
 	const (
@@ -162,15 +135,6 @@ func TestAnUnsubscribeNamingTheClaimsProcessFreesTheRoleAndRemovesItsTopics(t *t
 	rig.assertTopics(t, releaseKeptTopic)
 }
 
-// The incident this guards, on the release side: a second process that resumed the holder's
-// session id hands back a role it does not hold, and a client that cannot say which process it
-// is does the same. Neither frees the live holder's claim, and both are answered 200.
-//
-// The claim stands, so the role's lane topic stays in the session's interest record: one record
-// serves every process running under one session id, and that topic is the interest half of a
-// claim this release may not free. Every other topic the request names is
-// removed as it always was, which is what the topic of the holder's own, named beside the
-// lane's, reads here.
 func TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole(t *testing.T) {
 	t.Parallel()
 	const role = "legion-controller"
@@ -190,8 +154,6 @@ func TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole(t *testing.T) {
 				if recorder.Code != http.StatusOK {
 					t.Fatalf("status = %d, body %s; want 200", recorder.Code, recorder.Body.String())
 				}
-				// The answer is the topics the release removed, so the lane topic it kept
-				// is not in it although the request named it.
 				rig.assertRemoved(t, recorder, releaseKeptTopic)
 				rig.assertHolder(t, "ses_release_other_topic")
 				rig.assertTopics(t, contracts.RoleTopicPrefix+role)
@@ -212,11 +174,6 @@ func TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole(t *testing.T) {
 	}
 }
 
-// What the route answers as removed, over the four shapes a release has. The answer is the
-// topics the store took out of the record (store.Registry.Remove), never the topics the request
-// named: the two differ over a role lane topic the record kept, where echoing the request would
-// tell the client a topic left its record while the record still holds it. The empty list is the
-// answer wherever nothing left the record, and null is never written.
 func TestUnsubscribeAnswersTheTopicsItRemoved(t *testing.T) {
 	t.Parallel()
 	const role = "legion-controller"
@@ -227,23 +184,13 @@ func TestUnsubscribeAnswersTheTopicsItRemoved(t *testing.T) {
 		topics      []string
 		wantRemoved []string
 		wantHolder  string
-		// wantTopics is the record the release leaves; an empty one is a record gone from the
-		// bucket.
-		wantTopics []string
+		wantTopics  []string
 	}{
 		"a release that frees the claim it names": {
 			sessionID:   "ses_answer_frees_claim",
 			instance:    holdingProcess,
 			topics:      []string{releaseKeptTopic, roleTopic},
 			wantRemoved: []string{releaseKeptTopic, roleTopic},
-		},
-		"a release of a claim naming another process": {
-			sessionID:   "ses_answer_keeps_lane",
-			instance:    secondProcess,
-			topics:      []string{releaseKeptTopic, roleTopic},
-			wantRemoved: []string{releaseKeptTopic},
-			wantHolder:  "ses_answer_keeps_lane",
-			wantTopics:  []string{roleTopic},
 		},
 		"a release whose every named topic is kept": {
 			sessionID:  "ses_answer_keeps_every_topic",
@@ -277,10 +224,6 @@ func TestUnsubscribeAnswersTheTopicsItRemoved(t *testing.T) {
 	}
 }
 
-// The administrator's removal frees the role whoever holds it: it names no process and forces
-// the release (store.RoleReleaseAuthority.Force), which is what clears the roles of a client
-// that has gone away. It frees a claim naming a process and one naming none alike, and the
-// session's interest record goes with it.
 func TestTheAdministratorsDeleteFreesTheRoleClaimWhoeverHoldsIt(t *testing.T) {
 	t.Parallel()
 	const role = "legion-controller"

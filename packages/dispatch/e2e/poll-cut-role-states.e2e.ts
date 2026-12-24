@@ -18,22 +18,17 @@ import {
 
 const ROLE = "e2e-on-call-reviewer";
 const DEADLINE_MS = 25_000;
-/** How far the row moves the page's clock between two looks: a third of the shell's 15 s poll,
- *  so a drawing is read at most this late, and a poll's change lands well inside the deadline. */
 const STEP_MS = 5_000;
 
 const holderA = boxSession("role-holder-a", "First holder", { roles: [ROLE] });
 const holderB = boxSession("role-holder-b", "Second holder", { roles: [ROLE] });
 
 // SLOW(>=2s): one issue page loaded, and three changes of the role's holder, each followed on the
-// page's clock until the drawing shows it.
 test("a role reference reads its holder by role through the states read, and follows the holder from none to A, to B and back to none", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Who reviews on call" });
-  // A person writes it, so no session is drawn by its author and the states read names the role
-  // alone.
   const comment = await createComment(issue.key, { body: `Ask dispatch://role/${ROLE} to look.` });
   await setLiveSessions([]);
 

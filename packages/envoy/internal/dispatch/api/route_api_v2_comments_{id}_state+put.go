@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/comments/{id}/state", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any " +
 			"caller, a bearer naming its session in actor; it is also how a suggestion that can no longer be accepted or " +
 			"rejected is closed. {state: open} reopens a resolved thread root (a resolved reply or ask thread's comment " +
@@ -37,15 +38,12 @@ var _ = declareRow(func(s *server) routeRow {
 		}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: shapedComment{},
-			Also: []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
-			// An accept whose replacement a concurrent change removed first (docs.ErrEditLost).
+			Also:     []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
-		// A state projects the margin record again, and an accept writes the suggestion's
-		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out.
 		Refusals: documentContentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
 			editLostRefusal,

@@ -1,0 +1,93 @@
+{
+  "source": {
+    "read": "2026-12-22T19:43:02Z",
+    "command": "bazel test --config=ci //packages/dispatch:e2e_verified_github (build jobs bj-20261222t185621-9c113450-ba27 and bj-20261222t190244-f4e9cc8c-a2f4)",
+    "runs": []
+  },
+  "projects": { "chromium": 2.87 },
+  "files": {
+    "chromium": {
+      "github-account-link.multiprocess.e2e.ts": 5.96,
+      "github-line-snippets.e2e.ts": 2.34,
+      "github-snippet-cache.multiprocess.e2e.ts": 5.39
+    }
+  },
+  "rows": {
+    "chromium": {
+      "github-account-link.multiprocess.e2e.ts": {
+        "GitHub verifies the linked numeric identity": 4.14,
+        "a callback carrying another flow's authorization code is refused": 2.84,
+        "a relink over a connected account revokes the access token it replaces": 1.34,
+        "a shared authorization address links no other browser's account": 1.32,
+        "an existing link is not inherited by another issuer's same email and subject": 4.62,
+        "connect and disconnect do not replace Dispatch sign-in": 7.32,
+        "cross-site Strict-cookie callback completes only as its initiating person": 3.21,
+        "email-only headers and owner-bearing machine tokens cannot link": 2.51,
+        "lost or invalid refresh requires reconnect: invalid": 2.2,
+        "lost or invalid refresh requires reconnect: lost": 1.97,
+        "one callback completes from either Dispatch hostname": 4.29,
+        "same email with another provider subject inherits no link": 3.49,
+        "same subject reconnects after Dispatch logout": 1.55,
+        "signed IAP › a shared authorization address links no other browser's account": 11.2,
+        "signed IAP › connect and disconnect do not replace Dispatch sign-in": 13.38,
+        "signed IAP › cross-site Strict-cookie callback completes only as its initiating person": 13.14,
+        "signed IAP › forged or wrong IAP assertions and unsigned headers cannot link": 11.26,
+        "signed IAP › same email with another provider subject inherits no link": 13.71,
+        "signed IAP › wrong expired replayed or switched-person completion is refused": 13.74,
+        "stored tokens are sealed and absent from browser and logs": 3.38,
+        "the relay says a release is in progress after its last wait": 10.84,
+        "the relay sends its completion again past an older build's missing route": 4.94,
+        "the relay sends no completion again after any other refusal": 8.59,
+        "the relay shows a completion whose outcome is unknown as possibly linked": 3.16,
+        "two replicas rotate one refresh pair": 4.19,
+        "unlink defeats held callback and refresh": 2.08,
+        "wrong expired replayed or switched-person completion is refused": 6.64
+      },
+      "github-line-snippets.e2e.ts": {
+        "a GitHub line link draws its lines in a agent for a reader of a project that names its repository, and a link for another reader": 3.54,
+        "a GitHub line link draws its lines in a ask for a reader of a project that names its repository, and a link for another reader": 2.63,
+        "a GitHub line link draws its lines in a comment for a reader of a project that names its repository, and a link for another reader": 2.46,
+        "a GitHub line link draws its lines in a document for a reader of a project that names its repository, and a link for another reader": 2.52,
+        "a GitHub line link draws its lines in a message for a reader of a project that names its repository, and a link for another reader": 2.82,
+        "a cold page of twenty line links to two files, half at a branch and half at its commit, reads GitHub at most once for each file and ref": 1.09,
+        "a linked reader whose stored token cannot be opened still reads public source": 1.27,
+        "a page of twenty line links at a branch reads each of its two files from GitHub once, and the same files at the branch's commit read none": 1.68,
+        "a page of twenty line links at a commit reads each of its two files from GitHub once, and a second draw reads none": 1.73,
+        "header and source link at a branch and commit": 1.46,
+        "metadata edits cannot grant private source": 2.46,
+        "missing visibility grants nothing": 1.73,
+        "one line and inline sentence": 1.08,
+        "private and internal reader authority": 9.45,
+        "public outside installation uses only available public authority": 1.44,
+        "public project filter": 1.86,
+        "unlinked and machine readers receive no private source": 1.24,
+        "unreadable oversized and out-of-range files stay links": 1.19,
+        "warm and in-flight source never grants another reader": 2.89
+      },
+      "github-snippet-cache.multiprocess.e2e.ts": {
+        "a dead read claimant cannot publish after replacement": 11.74,
+        "a held public read cannot restore invalidated authority": 0.44,
+        "a link mounted after a targeted invalidation reads again and keeps its fresh lines": 3.92,
+        "an invalid signature changes no authority": 0.32,
+        "another private reader needs one repository proof": 5.8,
+        "browser gets only remaining lifetime": 5.87,
+        "denied and null answers recover after one minute": 1.39,
+        "duplicate and delayed publicized events never grant source": 0.69,
+        "expired authority shares one recheck across replicas": 0.54,
+        "failed durable application is retried before acknowledgement": 26.41,
+        "late or metadata-free answers give no reusable grant": 19.57,
+        "missed notification and reconnect use durable invalidation": 2.63,
+        "one GitHub user cannot exhaust another user or the App": 4.12,
+        "private proof expires at one hour or earlier token expiry": 6,
+        "renamed transferred deleted and uninstalled repositories end warm authority": 1.31,
+        "resolved commit and second commit draw cost no further reads": 5.57,
+        "revocation ends matching accounts only": 2.58,
+        "round-robin mixed branch and commit forms cost at most four reads": 4.15,
+        "round-robin twenty ranges share two branch reads": 4.31,
+        "signed privatization removes public previews on both processes": 1.44,
+        "token rotation preserves the numeric-user quota": 2.66,
+        "visibility expires at twenty-four hours with and without event coverage": 7.16
+      }
+    }
+  }
+}

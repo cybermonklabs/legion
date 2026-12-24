@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// recordingHelper listens at a fresh socket, answers every op as enrolled, and records each
-// request it got. Its register answer names this test's parent as the session's root: register
-// without --exec attaches, and prints the helper's answer only when the root it names is above the
-// caller (isAncestor, which reads /proc, so this file is Linux's alone, as hostmode_linux_test.go
-// is).
 func recordingHelper(t *testing.T) (string, func() []helper.Request) {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "h.sock")
@@ -54,9 +49,6 @@ func recordingHelper(t *testing.T) (string, func() []helper.Request) {
 	}
 }
 
-// TestRegisterReadsAgentSecretsProjects: register and enroll --helper name the session's projects
-// to the helper from AGENT_SECRETS_PROJECTS, sorted, and --projects overrides the variable; a list
-// that is no list is refused before the helper is asked.
 func TestRegisterReadsAgentSecretsProjects(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at session_projects_linux_test.go:64); it sets a package variable the package's other tests read (main.stubLauncher, nearestLauncher set at hostmode_linux_test.go:469).
 	stubLauncher(t, 0, errNoLauncher)

@@ -15,19 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// closedTurnStops is the first fixed sentence of every notice a close publishes to a claim it
-// keeps in a turn of the issue's phase work (closedTurnNotice).
 const closedTurnStops = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
 
-// closedTurnSparesRetroAndLook is the last fixed sentence of every notice. The outbox publishes
-// the notice after the close commits, so it can reach a later turn, such as the retro's or a
-// look's queued behind the phase turn.
 const closedTurnSparesRetroAndLook = "This notice does not stop a task of this issue's retro or of a look of its production check: if you hold one, in this turn or a later one, do it and report it."
 
-// closedTurnNotice is the body of the notice tellKeptTurns publishes to a kept claim's role topic:
-// that key left the workflow, who moved it (by) to status and when (at, in RFC 3339 UTC), then
-// closedTurnStops. retro adds that the issue's retro follows, for a claim the close keeps for a
-// retro. closedTurnSparesRetroAndLook ends every body.
 func closedTurnNotice(key, status, by string, at time.Time, retro bool) string {
 	body := fmt.Sprintf("%s left the workflow: %s moved it to %s at %s. %s", key, by, status, at.UTC().Format(time.RFC3339), closedTurnStops)
 	if retro {
@@ -36,16 +27,6 @@ func closedTurnNotice(key, status, by string, at time.Time, retro bool) string {
 	return body + " " + closedTurnSparesRetroAndLook
 }
 
-// phaseTurn says whether held is in a turn (supervise.StateWorking) whose work is neither a retro
-// nor a production check's look. A confirmed pending task is the running turn's: a retro's
-// (RetroRun, or the retro phase) or a look's is no phase work, and a phase's is. A task that
-// carries no phase, no look and no retro (a wake's, an operator's, a relaunch record's) says
-// nothing of the turn, as supervise's serving reads it, so such a turn is read as one with no task
-// behind it: it serves what the claim retired last (a task queued behind a running turn retires
-// that turn's task onto the claim, supervise's Machine.queue), and a turn an Envoy message starts
-// has no task at all. That turn is no phase work where the claim was left serving a retro
-// (ServingRetroRun) or one of openLooks, the issue's looks still open (ServingCheckLook); the look
-// of a check that closed holds nothing back, since a tester does a look in every run.
 func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {
 	if held == nil || held.State != supervise.StateWorking {
 		return false
@@ -66,15 +47,6 @@ func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {
 	})
 }
 
-// tellKeptTurns tells each claim the close of issue at status keeps that is in a turn of the
-// issue's phase work (phaseTurn) that the phase work of that turn stops: one record.RoleMessage to
-// the claim's own role topic (the outbox's roleMessage publishes it under record.OutboxKey of its
-// row, so a replay is one message), which names who moved the issue (by). The kept claims are
-// retro, the agents of retros the close keeps (keptRetroAgents), each told that the retro follows,
-// and checking, the checking role's worker that a merged child's close keeps, or its park while a
-// check of it stands open (leave), or "". running, the agent of a retro running at the close
-// (retroClosePlan.runningAgent), is told nothing: its turn is the retro. It reads nothing where no
-// other claim is kept.
 func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string,
 	retro []claim.Token, running, checking claim.Token) error {
 	kept := slices.DeleteFunc(spareClaim(slices.Clone(retro), checking), func(token claim.Token) bool {
@@ -112,10 +84,6 @@ func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return nil
 }
 
-// movedBy names who moved the issue of fact out of the workflow, for the notice a close publishes
-// to a kept turn (closedTurnNotice): the person who wrote the event (PersonActor), else the role
-// that asked a route's own write (Requester), else the session that wrote it (ActorSession), else
-// Legion itself (DaemonActor). An event that names none of them is said to name no actor.
 func movedBy(fact intake.DispatchIssue) string {
 	switch {
 	case fact.PersonActor != "":
