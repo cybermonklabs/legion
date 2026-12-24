@@ -116,7 +116,6 @@ go_test(
     ],  # keep
     data = [
         ":spec-check",  # keep
-        "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
     embed = [":spec-check_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
@@ -127,6 +126,9 @@ go_test(
         }],
     })},  # keep
     package_test_files = False,  # keep
+    runtime_data = [
+        "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",
+    ],  # keep
     shards = 3,
     tags = ["x86_64"],  # keep
     tools = [
@@ -207,7 +209,7 @@ go_test_part(
     data = [],
     deadline = 55,
     env = {},
-    package_test_files = False,
+    shared = True,
     tags = ["x86_64"],
     tools = [],
 )

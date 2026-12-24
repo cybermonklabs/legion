@@ -50,7 +50,7 @@ go_test(
         "-test.skip",
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
-    data = glob(["testdata/**"]) + [
+    data = [
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_pgbouncer",  # keep
         "//bazel/postgres:bin_postgres",  # keep
@@ -64,7 +64,13 @@ go_test(
         "LEGION_TEST_POSTGRES16": "$(rlocationpath //bazel/postgres:bin_postgres16)",
         "LEGION_TEST_POSTGRES18": "$(rlocationpath //bazel/postgres:bin_postgres)",
     },  # keep
+    package_test_files = False,  # keep
+    runtime_data = glob(["testdata/settings/*.txt"]) + [
+        "testdata/pg16-opening-status.txt",
+        "testdata/pg18-opening-status.txt",
+    ],
     services = ["postgres"],  # keep
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/platform/pg",
@@ -87,14 +93,7 @@ go_test_part(
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
     ],
-    data = [
-        "//bazel/postgres",
-        "//bazel/postgres:bin_pgbouncer",
-        "//bazel/postgres:bin_postgres",
-        "//bazel/postgres:bin_postgres16",
-        "//bazel/postgres:pgbouncer",
-        "//bazel/postgres:postgres16",
-    ],
     services = [],
+    shared = True,
     tags = ["x86_64"],
 )

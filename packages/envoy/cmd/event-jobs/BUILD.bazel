@@ -53,8 +53,10 @@ go_test(
         "-test.skip",
         anchored(CONTAINERS),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = ["testdata/schema.sql"],  # keep
     embed = [":event-jobs_lib"],
+    package_test_files = False,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/codesurvival",
         "//packages/envoy/internal/dispatch/telemetry",
@@ -74,11 +76,13 @@ go_test(
             "-test.run",
             anchored(cases),
         ],
+        data = ["testdata/git_facts_schema.sql"] if name == "event_jobs_git_facts_containers_test" else [],
         deadline = 120,
         services = [
             "clickhouse",
             "nats_event_store",
         ],
+        shared = True,
         tags = [
             "resources:memory:1500",
         ],

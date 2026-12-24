@@ -257,7 +257,9 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     embed = [":supervise"],
+    package_test_files = False,  # keep
     services = ["postgres"],  # keep
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
@@ -304,6 +306,7 @@ go_test_part(
         anchored(TABLE_PINS),
     ],
     services = [],
+    shared = True,
     tags = [],
 )
 
