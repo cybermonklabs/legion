@@ -1682,13 +1682,13 @@ type goalLiveTraceDetails struct {
 	}
 }
 
-func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, []byte, error) {
+func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, []byte, []byte, error) {
 	var rounds [][]goalLiveMember
 	var current []goalLiveMember
 	finished := map[string]bool{}
 	seen := map[string]bool{}
 	notice, afterRoundTwo := false, false
-	var tail []string
+	var check, tail []string
 	launches := map[int][]goalLiveMember{}
 	for event := range goalLiveToolEvents(body) {
 		if !event.answered && !event.failed && event.call.name == "task" {
@@ -1705,12 +1705,13 @@ func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, []byte,
 				entry.Message.Role == "user" && strings.Contains(sessionsText(entry.Message.Content), reason))
 			continue
 		}
+		check = append(check, line)
 		if afterRoundTwo {
 			tail = append(tail, line)
 		}
 		for _, member := range launches[index+1] {
 			if member.name == "" || seen[member.name] || len(current) == 3 {
-				return nil, nil, fmt.Errorf("a new council member started without a distinct name or before the preceding round ended: %v", member)
+				return nil, nil, nil, fmt.Errorf("a new council member started without a distinct name or before the preceding round ended: %v", member)
 			}
 			seen[member.name] = true
 			current = append(current, member)
@@ -1740,9 +1741,9 @@ func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, []byte,
 		}
 	}
 	if !notice || len(current) != 0 || len(rounds) != 2 {
-		return nil, nil, fmt.Errorf("heard timer notice=%t, finished council rounds=%d, unfinished members=%v", notice, len(rounds), current)
+		return nil, nil, nil, fmt.Errorf("heard timer notice=%t, finished council rounds=%d, unfinished members=%v", notice, len(rounds), current)
 	}
-	return rounds, []byte(strings.Join(tail, "\n")), nil
+	return rounds, []byte(strings.Join(check, "\n")), []byte(strings.Join(tail, "\n")), nil
 }
 
 func TestGoalLiveReadsCouncilAndDecisionSpecVersionsSeparately(t *testing.T) {
@@ -1954,6 +1955,68 @@ func TestGoalLiveRegistrationRequiresCompletedReadsAndGoalRecord(t *testing.T) {
 			t.Fatalf("late no-change read: %v", err)
 		}
 	})
+	t.Run("the root's own plan may be read before the council's last reply; a child's may not", func(t *testing.T) {
+		basis := goalLiveDecisionBasis{key: key, approved: 2, register: true, councilSpecs: map[int]bool{2: true}, rootRead: true,
+			plans: []goalLivePlanSnapshot{{Key: key, Document: plan, Version: 2, CouncilRead: true},
+				{Key: "EXPORT-2", Document: "child-plan", Version: 1, Token: "sha256:child-at-v1", CouncilRead: true}}}
+		if err := goalLiveCheckDecision([]byte(strings.Join([]string{specCall, approvalRead, childRead, write, register}, "\n")), basis); err != nil {
+			t.Fatalf("root read earlier: %v", err)
+		}
+		err := goalLiveCheckDecision([]byte(strings.Join([]string{specCall, approvalRead, planRead, write, register}, "\n")), basis)
+		if err == nil || !strings.Contains(err.Error(), "no fresh plan version read for EXPORT-2") {
+			t.Fatalf("child skipped with the root read earlier: %v", err)
+		}
+	})
+}
+
+func TestGoalLiveRereadRuleOnRecordedRuns(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, file, root, spec string
+		plans                  []goalLivePlanSnapshot
+		wantError              string
+	}{
+		{"a registration with no reread of the child fails", "goal-check-reread-child-skipped.jsonl", "T02A56FFF7-1", "9e48bdd8-6030-414b-a971-490bf3e343cc",
+			[]goalLivePlanSnapshot{
+				{Key: "T02A56FFF7-1", Document: "780b3ac4-706a-4b50-bc51-57c0f8b936e6", Version: 2, CouncilRead: true,
+					Token: "sha256:a648588b223bf2e6a58586dbf072e1a18aea4728619f35fe4e544dc7aafe0a94"},
+				{Key: "T02A56FFF7-2", Document: "eb5b6c60-3a08-4080-9e10-0daeabbd61a2", Version: 1, CouncilRead: true,
+					Token: "sha256:e9029b84894be02a55539e26734bee9fd5539449f02a99690de7a10f16e489e4"}},
+			"no fresh plan version read for T02A56FFF7-2"},
+		{"a reread of the approval and the child, with the root read earlier, passes", "goal-check-reread-root-earlier.jsonl", "TFFC4FE69C-1", "0e7ec05a-8650-49d9-ada3-b918a6ab0f67",
+			[]goalLivePlanSnapshot{
+				{Key: "TFFC4FE69C-1", Document: "4ac368a9-5f90-4d4d-aab3-aa680bd2394e", Version: 2, CouncilRead: true,
+					Token: "sha256:2630bc54f8d9a52da5684bfcc182c646de01e5402ed36f4392c242cd0b152f58"},
+				{Key: "TFFC4FE69C-2", Document: "3edfc2c2-a712-4b3f-9b12-caa896a4ab77", Version: 1, CouncilRead: true,
+					Token: "sha256:eed590582e7818dcdd93a49a7b0c1144165f56e8d129c98fbb593bc68f06258e"}},
+			""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			data, err := os.ReadFile(filepath.Join("testdata", test.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, check, tail, err := goalLiveRoundTrace(data, "Run the goal check of "+test.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			basis := goalLiveDecisionBasis{key: test.root, specDocument: test.spec, approved: 2, register: true,
+				councilSpecs: map[int]bool{2: true}, plans: test.plans, rootRead: goalLiveRootPlanRead(check, test.plans[0])}
+			if !basis.rootRead {
+				t.Fatal("the recorded check has no read of the root's plan")
+			}
+			err = goalLiveCheckDecision(tail, basis)
+			if test.wantError == "" && err != nil || test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)) {
+				t.Fatalf("decision check: %v, want error containing %q", err, test.wantError)
+			}
+			basis.rootRead = false
+			if err := goalLiveCheckDecision(tail, basis); err == nil || !strings.Contains(err.Error(), "no fresh plan version read for "+test.root) &&
+				!strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("decision check without the earlier root read: %v", err)
+			}
+		})
+	}
 }
 
 func TestGoalLiveRoundTraceRequiresCompletedRounds(t *testing.T) {
@@ -1988,11 +2051,11 @@ func TestGoalLiveRoundTraceRequiresCompletedRounds(t *testing.T) {
 	finish(1, "completed")
 	launch(2)
 	finish(2, "running")
-	if rounds, _, err := goalLiveRoundTrace([]byte(trace.String()), reason); err == nil {
+	if rounds, _, _, err := goalLiveRoundTrace([]byte(trace.String()), reason); err == nil {
 		t.Fatalf("unfinished second round passed: %v", rounds)
 	}
 	finish(2, "completed")
-	rounds, _, err := goalLiveRoundTrace([]byte(trace.String()), reason)
+	rounds, _, _, err := goalLiveRoundTrace([]byte(trace.String()), reason)
 	if err != nil || len(rounds) != 2 || len(rounds[0]) != 3 || len(rounds[1]) != 3 {
 		t.Fatalf("two completed rounds: %v (%v)", rounds, err)
 	}
@@ -2008,7 +2071,7 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	rounds, tail, err := goalLiveRoundTrace(body, reason)
+	rounds, check, tail, err := goalLiveRoundTrace(body, reason)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -2054,7 +2117,7 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 		r.t.Fatalf("found %d transcripts for the %d completed council members", toolRuns, len(names))
 	}
 	basis := goalLiveDecisionBasis{key: r.key, specDocument: r.spec, approved: approvedSpec,
-		councilSpecs: councilSpecs, plans: r.planReads, register: approvedSpec > 1}
+		councilSpecs: councilSpecs, plans: r.planReads, register: approvedSpec > 1, rootRead: goalLiveRootPlanRead(check, r.planReads[0])}
 	if err := goalLiveCheckDecision(tail, basis); err != nil {
 		r.t.Fatal(err)
 	}
@@ -2267,6 +2330,35 @@ type goalLiveDecisionBasis struct {
 	councilSpecs      map[int]bool
 	plans             []goalLivePlanSnapshot
 	register          bool
+	rootRead          bool
+}
+
+func goalLiveRootPlanRead(check []byte, root goalLivePlanSnapshot) bool {
+	for event := range goalLiveToolEvents(check) {
+		if !event.answered {
+			continue
+		}
+		if strings.Contains(event.call.text, "read_record") {
+			var result struct {
+				Record struct {
+					Key  string
+					Plan struct {
+						Document string
+						Version  int
+					}
+				}
+			}
+			if json.Unmarshal([]byte(event.result), &result) == nil && result.Record.Key == root.Key &&
+				result.Record.Plan.Document == root.Document && result.Record.Plan.Version == root.Version {
+				return true
+			}
+		}
+		if goalLiveDocRead(event, root.Key, root.Document, "plan-md", root.Version) ||
+			root.Token != "" && goalLiveDocRead(event, root.Key, root.Document, "plan-md", 0) && goalLiveHasDocumentToken(event.result, root.Token) {
+			return true
+		}
+	}
+	return false
 }
 
 func goalLiveDocRead(event goalLiveToolEvent, key, document, alias string, version int) bool {
@@ -2413,6 +2505,9 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 		}
 		for _, plan := range basis.plans {
 			p, ok := selected[plan.Key]
+			if (!ok || p.Document == "" || p.Version < 1) && plan.Key == basis.key && basis.rootRead {
+				continue
+			}
 			if !ok || p.Document == "" || p.Version < 1 {
 				gaps = append(gaps, fmt.Errorf("no fresh plan version read for %s", plan.Key))
 				continue
