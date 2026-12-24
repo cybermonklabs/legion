@@ -1,2 +1,0 @@
-exit 0
-REVIEW	ci.yaml:test-arm64	('check' == needs.gate.outputs.decision)	reads needs.gate.outputs.decision == 'check'
