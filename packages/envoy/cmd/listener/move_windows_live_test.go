@@ -113,7 +113,7 @@ authorization {
 			subscribe: {allow: [">"]}
 		}}
 	]
-}`, public), []string{"-js"}, false)
+}`, public), []string{"-js"}, true)
 	const machine, sessionID = "move-windows", "ses_move_windows"
 	publisher := connectPublisher(t, uri)
 	a := startMoveListenerOf(t, pacedMoveListenerBinary(t), uri, machine, false)
