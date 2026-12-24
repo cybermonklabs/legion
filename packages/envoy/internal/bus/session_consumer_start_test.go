@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-)
-
-const (
-	capturedServerVersion = "2.15.1"
-	capturedServer        = "nats-server v" + capturedServerVersion
 )
 
 const bindingFixtureFile = "binding-consumer-info-v" + capturedServerVersion + ".json"
@@ -74,21 +67,6 @@ func (b *bindingReplies) write(t *testing.T) {
 		Server:  capturedServer,
 		Replies: b.replies,
 	})
-}
-
-func writeFixture(t *testing.T, conn *nats.Conn, name string, fixture any) {
-	t.Helper()
-	if version := conn.ConnectedServerVersion(); version != capturedServerVersion {
-		t.Fatalf("the server answering is nats-server %q, want %s, the version %s names", version, capturedServerVersion, name)
-	}
-	data, err := json.MarshalIndent(fixture, "", "  ")
-	if err != nil {
-		t.Fatalf("encode %s: %v", name, err)
-	}
-	if err := os.WriteFile(filepath.Join("testdata", name), append(data, '\n'), 0o644); err != nil {
-		t.Fatalf("write %s: %v", name, err)
-	}
-	t.Logf("wrote testdata/%s", name)
 }
 
 func lastSeqRead(t *testing.T, owner *Client) uint64 {

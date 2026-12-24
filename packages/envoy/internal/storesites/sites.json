@@ -477,6 +477,32 @@
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "ensureFreshDurable",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).StreamInfoTime",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": "fresh"
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": "fresh"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "ensureFreshDurable",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
       "store": "ENVOY_NOTIFICATIONS",
       "ordinal": 0,
@@ -535,6 +561,54 @@
         }
       ],
       "gate": "bus.openKeyValue on the connection of a client with ENVOY_STREAMS_OPERATOR_MADE=1 creates no bucket (a missing one ends it with bus.MissingStore's error, ErrBucketMissing for a copied bucket) and raises no copies (it does not call raiseStream)"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "listenerDurable",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).StreamInfoTime",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": ""
+          },
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_CONSUMER_NAMES": ""
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "main",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).StreamInfoTime",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch-listener",
+          "settings": {},
+          "use": "read"
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "read"
+        }
+      ]
     },
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
@@ -6019,7 +6093,7 @@
     {
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
-      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "call": "github.com/sjawhar/envoy/internal/topology.write",
       "store": "ENVOY_CI_EVENTS",
       "ordinal": 0,
       "verbs": [
@@ -6031,7 +6105,7 @@
     {
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
-      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "call": "github.com/sjawhar/envoy/internal/topology.write",
       "store": "ENVOY_MEASURE",
       "ordinal": 0,
       "verbs": [
@@ -6043,7 +6117,7 @@
     {
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
-      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "call": "github.com/sjawhar/envoy/internal/topology.write",
       "store": "KV_envoy_listener",
       "ordinal": 0,
       "verbs": [
@@ -6055,7 +6129,7 @@
     {
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
-      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "call": "github.com/sjawhar/envoy/internal/topology.write",
       "store": "KV_envoy_merge_state",
       "ordinal": 0,
       "verbs": [
@@ -6067,7 +6141,7 @@
     {
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
-      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "call": "github.com/sjawhar/envoy/internal/topology.write",
       "store": "KV_envoy_presence",
       "ordinal": 0,
       "verbs": [
@@ -6079,7 +6153,7 @@
     {
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
-      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "call": "github.com/sjawhar/envoy/internal/topology.write",
       "store": "KV_envoy_webhook_redelivery",
       "ordinal": 0,
       "verbs": [
@@ -6091,7 +6165,7 @@
     {
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
-      "call": "github.com/sjawhar/envoy/internal/topology.request",
+      "call": "github.com/sjawhar/envoy/internal/topology.write",
       "store": "KV_legion_tasks",
       "ordinal": 0,
       "verbs": [

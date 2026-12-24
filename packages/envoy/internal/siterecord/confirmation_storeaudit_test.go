@@ -153,7 +153,7 @@ func tracedConnection(t *testing.T, uri string, options ...nats.Option) (*nats.C
 
 func tracedContext(t *testing.T, conn *nats.Conn, opts ...nats.JSOpt) nats.JetStreamContext {
 	t.Helper()
-	js, err := conn.JetStream(append(opts, LegacyTrace(conn)...)...)
+	js, err := conn.JetStream(LegacyTrace(conn, opts)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +197,35 @@ func TestARefusedRequestReturnsAndItsFenceConfirmsExactlyOneSite(t *testing.T) {
 	if got.Subject != "$JS.API.STREAM.NAMES" || got.Verb != "NAMES" || got.Store != "" || got.Method != "StreamNameBySubject" ||
 		got.LocalAddr != conn.LocalAddr() || got.RemoteAddr == "" || !framesHold(got, "TestARefusedRequestReturnsAndItsFenceConfirmsExactlyOneSite") {
 		t.Fatalf("confirmed %+v, want the call's STREAM.NAMES from %s", got, conn.LocalAddr())
+	}
+}
+
+// TestACallersClientTraceRunsBesideTheRecorders: a handle built with a ClientTrace of its own, as
+// internal/bus's stampedRead builds one to read the server's time off an answer, keeps that trace's
+// callbacks, and the recorder still confirms the request. It fails where the recorder's trace
+// replaces the caller's, since nats.go keeps only the last ClientTrace it is given.
+func TestACallersClientTraceRunsBesideTheRecorders(t *testing.T) {
+	path := recorderFile(t)
+	uri := startRefusing(t)
+	conn, _ := tracedConnection(t, uri, asUser(uri, "admin"))
+	sent, answered := make(chan string, 1), make(chan string, 1)
+	js := tracedContext(t, conn, nats.ClientTrace{
+		RequestSent:      func(subject string, _ []byte) { sent <- subject },
+		ResponseReceived: func(subject string, _ []byte, _ nats.Header) { answered <- subject },
+	})
+	if _, err := js.StreamInfo("absent", nats.Context(testwait.Context(t))); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("the read of a stream the server lacks answered %v, want not found", err)
+	}
+	const subject = "$JS.API.STREAM.INFO.absent"
+	if got := testwait.Receive(t, "the caller's RequestSent", sent); got != subject {
+		t.Fatalf("the caller's RequestSent saw %s, want %s", got, subject)
+	}
+	if got := testwait.Receive(t, "the caller's ResponseReceived", answered); got != subject {
+		t.Fatalf("the caller's ResponseReceived saw %s, want %s", got, subject)
+	}
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 1 || ends[candidates[0].ID] != "confirmed" || candidates[0].Subject != subject {
+		t.Fatalf("candidates %+v ended %v, want the read's one confirmed", candidates, ends)
 	}
 }
 

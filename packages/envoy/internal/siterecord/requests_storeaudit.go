@@ -101,11 +101,40 @@ func (c *connection) source() Source {
 	return c.transport.Snapshot()
 }
 
-func LegacyTrace(conn *nats.Conn) []nats.JSOpt {
+// LegacyTrace returns opts with the recorder's trace of conn's requests. nats.go keeps only the
+// last ClientTrace it is given, so the last ClientTrace of opts is folded into the one returned,
+// which calls the recorder's callbacks and then its own.
+func LegacyTrace(conn *nats.Conn, opts []nats.JSOpt) []nats.JSOpt {
 	if conn == nil {
-		return nil
+		return opts
 	}
-	return []nats.JSOpt{legacyTrace(connectionFor(conn), nil)}
+	var own nats.ClientTrace
+	kept := make([]nats.JSOpt, 0, len(opts)+1)
+	for _, opt := range opts {
+		switch trace := opt.(type) {
+		case nats.ClientTrace:
+			own = trace
+		case *nats.ClientTrace:
+			own = *trace
+		default:
+			kept = append(kept, opt)
+		}
+	}
+	recorder := legacyTrace(connectionFor(conn), nil)
+	return append(kept, nats.ClientTrace{
+		RequestSent: func(subject string, payload []byte) {
+			recorder.RequestSent(subject, payload)
+			if own.RequestSent != nil {
+				own.RequestSent(subject, payload)
+			}
+		},
+		ResponseReceived: func(subject string, payload []byte, header nats.Header) {
+			recorder.ResponseReceived(subject, payload, header)
+			if own.ResponseReceived != nil {
+				own.ResponseReceived(subject, payload, header)
+			}
+		},
+	})
 }
 
 func legacyTrace(c *connection, s *scope) nats.ClientTrace {

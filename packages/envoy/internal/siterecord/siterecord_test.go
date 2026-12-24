@@ -33,7 +33,10 @@ func TestTheDefaultHooksReturnTheirHandle(t *testing.T) {
 	require.Same(t, legacy, siterecord.JetStream(legacy, conn))
 	streams := &jetStream{}
 	require.Same(t, streams, siterecord.JetStreamNew(streams))
-	require.Nil(t, siterecord.LegacyTrace(conn))
+	given := []nats.JSOpt{nats.ClientTrace{}}
+	traced := siterecord.LegacyTrace(conn, given)
+	require.Len(t, traced, 1)
+	require.Same(t, &given[0], &traced[0])
 	require.Nil(t, siterecord.TypedTrace(conn))
 	ctx := context.Background()
 	allocations := testing.AllocsPerRun(10, func() {
