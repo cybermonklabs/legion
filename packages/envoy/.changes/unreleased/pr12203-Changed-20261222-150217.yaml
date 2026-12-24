@@ -15,4 +15,4 @@ body: |-
   `scripts/corpus-copy.sh` now requires `artifact_version_forms` in a night's export and refuses a night that lacks it, naming the table, since a delta row restored without its form row would read as a file version.
 time: 2026-12-22T15:02:17Z
 custom:
-  Issue: INFRA-7363
+  Issue: pr12203
