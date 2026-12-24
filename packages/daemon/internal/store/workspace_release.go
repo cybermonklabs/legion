@@ -18,13 +18,12 @@ import (
 type PodReleaseAct string
 
 const (
-	PodReleaseIdleRelease  PodReleaseAct = "idle_release"
 	PodReleaseLeftPodClose PodReleaseAct = "left_pod_close"
 	PodReleaseUpdateRound  PodReleaseAct = "update_round"
 )
 
 func (a PodReleaseAct) valid() bool {
-	return a == PodReleaseIdleRelease || a == PodReleaseLeftPodClose || a == PodReleaseUpdateRound
+	return a == PodReleaseLeftPodClose || a == PodReleaseUpdateRound
 }
 
 const workspaceNoReaderKind = "workspace-no-reader"

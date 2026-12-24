@@ -404,7 +404,6 @@
 ["TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot"]	300
 ["TestControllerTickNamesABackgroundStalledWorkerByTheStartOfItsStretch"]	300
 ["TestControllerTickNamesTheSilentIssues"]	300
-["TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits"]	300
 ["TestEachPathThatOpensAGenerationSaysItsPlan"]	300
 ["TestEachRepairStartsTheStepOfItsOwnClaimAndRow"]	300
 ["TestEveryDispatchIssueBranchOwesItsPassAndReadsNoProject"]	300
@@ -615,7 +614,6 @@
 ["TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder"]	300
 ["TestTickNoticeCarriesTheSlotsLine"]	300
 ["TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrite"]	300
-["TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice"]	300
 ["TestTwoFactsOpenedFromOneCtxEachOweTheirOwn"]	300
 ["TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent"]	300
 ["TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises"]	300
