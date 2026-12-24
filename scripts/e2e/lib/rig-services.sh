@@ -32,6 +32,11 @@ start_docker_postgres() {
 start_scratch_dispatch() {
   local binary=$1 dispatch_token envoy_token
   shift
+  local -a launch=(start_held dispatch port_dispatch) dispatch_ready_probe=(curl -fsS)
+  if [[ -n ${dispatch_keeper_pid:-} ]]; then
+    launch=(start_kept dispatch dispatch_keeper)
+    dispatch_ready_probe+=(--max-time 5)
+  fi
   dispatch_token=$(cat "$work/dispatch-token")
   envoy_token=$(cat "$work/envoy-token")
   mkdir -p "$work/dispatch-home"
@@ -41,14 +46,14 @@ start_scratch_dispatch() {
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
     DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://$nats_host:$port_nats" \
     ENVOY_URL="http://$listener_host:$port_listener" \
-    start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
+    "${launch[@]}" DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
     "${dispatch_broker_dispatch_env[@]}" "$@" \
     "$binary"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
-    curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
+    "${dispatch_ready_probe[@]}" "http://127.0.0.1:$port_dispatch/api/v1"
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
 

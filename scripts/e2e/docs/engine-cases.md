@@ -6,6 +6,8 @@ Additional arguments go to the selected case.
 Live cases use the [single-node rig](single-node-acceptance.md) and its operator session, services and test repository.
 
 Run `scripts/e2e/engine-cases.sh architect-a2-e4 --source CHECKOUT` to check keyed conversations, cancellation and late reports, an architect's wait for a person, sub-owner startup, and acknowledged handover.
+The subset case matches the original task's request, attempt and report in the source and claimant records while the source worker continues its separate task.
+The handover case restarts Dispatch on the same socket before and after transfer, then observes the original worker's completion and the retained branch.
 Use separate GitHub Apps for implementation and review so the preparation-step check can distinguish who opened and who approved its pull request.
 The case records Dispatch and daemon reads in the single-node rig's evidence directory.
 
@@ -32,7 +34,7 @@ The evidence directory retains the command's JSON Lines and the NATS control: th
 Run `scripts/e2e/engine-cases.sh v-engine-wait-order` with `LEGION_TEST_PG_DSN` to check that matching engine events wake registered waits before their deadlines and unrelated events do not.
 Use `--person-answer` to have a scratch Dispatch commit a person's answer between declaring and checking the architect's wait.
 Use `--test-first` to apply a real child's status change before declaring the wait, then check readiness after declaration.
-The control must print `FAIL` because no child status changed after the wait was declared.
+The control must print `FAIL`: the wait has not seen a child status change since it was declared.
 
 Run `scripts/e2e/engine-cases.sh engine-first-turn-receipt` with the same test database to check that a launch without a receipt sends no work.
 Run `scripts/e2e/engine-cases.sh engine-launch-receipt-recovery` to check that boot adopts a process of an unreceipted attempt, a lost reply retries with the same receipt ID, and each receipted attempt gets one first turn.
