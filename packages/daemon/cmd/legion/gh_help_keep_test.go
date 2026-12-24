@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func loggingGh(t *testing.T) (stub, log string) {
@@ -146,14 +144,28 @@ func TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp(t *testing.T) {
 
 func savedHelpPaths(t *testing.T, dir string) (paths [][]string, files int) {
 	t.Helper()
-	entries, err := os.ReadDir(testcheckout.In(t, dir))
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	inRunfiles := os.Getenv("TEST_SRCDIR") != ""
 	for _, entry := range entries {
-		switch name := entry.Name(); {
-		case name == "VERSION" || dir == ghHelpDir && name == "reference.txt":
-		case !entry.Type().IsRegular() || !strings.HasSuffix(name, ".txt"):
+		name := entry.Name()
+		if name == "VERSION" || dir == ghHelpDir && name == "reference.txt" {
+			continue
+		}
+		kind := entry.Type()
+		if inRunfiles && kind&os.ModeSymlink != 0 {
+			// Bazel can link a declared runfile to its source.
+			info, err := os.Stat(filepath.Join(dir, name))
+			if err != nil {
+				t.Error(err)
+				continue
+			}
+			kind = info.Mode().Type()
+		}
+		switch {
+		case !kind.IsRegular() || !strings.HasSuffix(name, ".txt"):
 			t.Errorf("%s holds %s, which is no saved help", dir, name)
 		case name == "gh.txt":
 			paths = append(paths, nil)

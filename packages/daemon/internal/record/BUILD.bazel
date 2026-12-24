@@ -373,14 +373,16 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS + FENCE_READ_TESTS),
     ],  # keep
-    data = [
+    embed = [":record"],
+    package_test_files = False,  # keep
+    runtime_data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
-    ],
-    embed = [":record"],
+    ],  # keep
     services = ["postgres"],
+    shared_inner = True,  # keep
     tags = [
         "x86_64",
     ],  # keep
@@ -429,7 +431,7 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = [],
-    package_test_files = False,
+    shared = True,
 )
 
 # keep
@@ -441,6 +443,6 @@ go_test_part(
         anchored(FENCE_READ_TESTS),
     ],
     data = [],
-    package_test_files = False,
     services = ["postgres"],
+    shared = True,
 )

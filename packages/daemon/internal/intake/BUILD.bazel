@@ -211,6 +211,7 @@ go_test(
         "postgres",
     ],
     shard_count = 2,  # keep
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -276,8 +277,8 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
-    data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
-    race = "on",
+    data = ["//packages/contracts:check_state_contract"],
+    shared = True,
 )
 
 # keep
@@ -311,6 +312,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/admit:__pkg__",
+        "//packages/daemon/internal/blockers:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
     ],
 )

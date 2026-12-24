@@ -3,6 +3,12 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
 
+# keep
+exports_files(
+    ["testdata/golden/pod-with-dispatch-broker.json"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 go_library(
     name = "sandbox",
     srcs = [

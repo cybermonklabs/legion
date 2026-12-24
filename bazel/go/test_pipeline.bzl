@@ -10,8 +10,9 @@ _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
 def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None):
     """The public tests that run the go_test `inner` with inner_args: one, `name`, or with shards
-    one a shard, `name` the first and `<name>_shard_<n>` the n-th. A tag, a check or shards runs
-    the inner through wrapper.sh; public holds the run attributes (env, env_inherit, size, ...)."""
+    one a shard, `name` the first and `<name>_shard_<n>` the n-th. Use wrapper.sh when runner
+    options are needed or when no other wrapper would expose the inner binary to the inventory."""
+    with_tools = tools or images or race_memory_limit_kb != None
     for index in range(shards or 1):
         public_name = name if index == 0 else "%s_shard_%d" % (name, index + 1)
         runner_args = []
@@ -24,7 +25,7 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
         if check:
             runner_args += ["--check", "$(rootpath %s)" % check]
             runner_data.append(check)
-        if runner_args:
+        if runner_args or (deadline == None and not with_tools and not services):
             src = "//bazel/go:wrapper.sh"
             run_data = merge_data([":" + inner], merge_data(runner_data, data))
             args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
@@ -45,7 +46,7 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
             target_compatible_with = target_compatible_with,
             **public
         )
-        if tools or images or race_memory_limit_kb != None:
+        if with_tools:
             with_tools_test(test = src, tools = tools, images = images, race_memory_limit_kb = race_memory_limit_kb, **run)
         else:
             deadline_test(src = src, **run)

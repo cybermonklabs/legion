@@ -51,9 +51,7 @@ go_test(
         "unpushed_test.go",
         "workspace_work_test.go",
     ],
-    data = [
-        "//packages/daemon/internal/workspace:all_files",  # keep
-    ],
+    data = [],  # keep
     embed = [":shim"],
     services = ["postgres"],  # keep
     tags = [

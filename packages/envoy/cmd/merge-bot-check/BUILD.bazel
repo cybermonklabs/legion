@@ -91,12 +91,16 @@ go_test(
         "verdict_time_test.go",
         "writer_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = glob([
+        "testdata/*/*.json",
+        "testdata/whole-tree/*.log.gz",
+    ]) + [
         "job-minutes.sh",
         "//.github/scripts:base-tool.sh",
         "//.github/scripts:leg-failed-targets.sh",
     ],
     embed = [":merge-bot-check_lib"],
+    package_test_files = False,  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/internal/dispatch/mergebot",

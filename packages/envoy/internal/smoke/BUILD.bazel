@@ -42,6 +42,7 @@ go_test(
         "requires-docker",
         "x86_64",
     ],  # keep
+    tools = ["docker"],  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",

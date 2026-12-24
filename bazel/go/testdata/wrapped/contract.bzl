@@ -26,12 +26,12 @@ def _declaration_test_impl(ctx):
         (["requires-docker"], [_DOCKER_IMAGE], {"IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"]}, False),
     ]:
         asserts.equals(env, accepted, not docker_refusal(tags, images, variables), "Docker declaration %r %r %r" % (tags, images, variables))
-    for tags, deadline, accepted in [
-        ([], 45, True),
-        (["deadline:45"], None, True),
-        (["deadline:45"], 0, False),
+    for deadline, accepted in [
+        (None, True),
+        (45, True),
+        (0, False),
     ]:
-        asserts.equals(env, accepted, not shared_deadline_refusal("base", {"tags": tags}, deadline), "shared deadline %r %r" % (tags, deadline))
+        asserts.equals(env, accepted, not shared_deadline_refusal(deadline), "shared deadline %r" % deadline)
     return unittest.end(env)
 
 _declaration_test = unittest.make(_declaration_test_impl)

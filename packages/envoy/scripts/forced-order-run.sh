@@ -24,7 +24,7 @@ if (( shards > 1 )); then
 fi
 
 list_tests() (
-  cd "$root/$module/$1" || exit
+  cd "$work/$1" || exit
   "$2" -test.list '^TestForcedOrder' | awk '/^TestForcedOrder[[:alnum:]_]*$/'
 )
 
@@ -32,7 +32,7 @@ run_case() {
   local path=$1 binary=$2 name=$3 events status=0
   events=$(mktemp "$events_dir/$name.XXXXXX.jsonl")
   (
-    cd "$root/$module/$path" || exit
+    cd "$work/$path" || exit
     "$test2json" -t -p "$import_prefix/$path" "$binary" \
       -test.paniconexit0 -test.v=test2json -test.count=1 \
       -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^${name}$"
@@ -54,9 +54,11 @@ run_case() {
 
 pids=() logs=()
 seen=0 ran=0 failed=0 matrix_found=0
+work=$(mktemp -d "$TEST_TMPDIR/forced-order.XXXXXX")
 for package; do
   path=${package#./}
   binary=$binaries/${path##*/}.test
+  mkdir -p "$work/$path"
   listing=$(list_tests "$path" "$binary")
   if [[ -z $listing ]]; then
     echo "FAIL $import_prefix/$path (no TestForcedOrder test listed)" >&2
