@@ -46,7 +46,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 	requiresApproval := len(a.engine.GatedSteps()) > 0
 	var stalls []architectStall
 	for _, held := range read.holders {
-		if held.role != claim.RoleArchitect {
+		if held.role != claim.RoleArchitect || held.issue.A2() {
 			continue
 		}
 		root, run := held.issue, read.runs[held.token]

@@ -2974,6 +2974,9 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 	var owed []owedEntryRole
 	for i := range read.holders {
 		held := &read.holders[i]
+		if held.issue.A2() {
+			continue
+		}
 		run := read.runs[held.token]
 		entry := record.PhaseEntry{Entry: held.run.Entry.Entry, RaisedAt: held.run.StartedAt}
 		current := held.step.Phase
