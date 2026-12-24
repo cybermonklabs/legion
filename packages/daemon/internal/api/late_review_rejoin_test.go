@@ -92,6 +92,27 @@ func TestALateReviewWhoseStepStartsItsTaskAgainTellsTheReportTheStepCarried(t *t
 	}
 }
 
+func TestANewReportFromTheEntryBeforeTheRestartIsNotToldTheEarlierOneStands(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-211"
+	const newHead = "fedcba9876543210fedcba9876543210fedcba98"
+	endpoint := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/compare/source-a2..."+newHead && r.URL.Path != "/repos/acme/widgets/compare/source-b..."+newHead {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
+	}})
+	h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, func(o *Options) { o.GitHubAPI = endpoint })
+	lateReviewOfReturnedInput(t, h, key, true)
+	req.FailedTasks, req.GrantID = []string{"a"}, reviewer.grant(t)
+	completion(t, h.complete(req))
+	req.Commit, req.GrantID = newHead, reviewer.grant(t)
+	if says := refused(t, h.complete(req), http.StatusConflict, "HANDOFF_STALE_ENTRY"); strings.Contains(says, "stands") {
+		t.Fatalf("a report at a new head from the entry before the restart is told %q: it is no retry of the report the daemon took", says)
+	}
+}
+
 func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-211"
