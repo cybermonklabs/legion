@@ -953,4 +953,104 @@ def recoveryWorkOriginalPrefix (merge : OpaqueMerge.State) : Prefix Original 27 
 #print axioms recoveryWorkerEnded
 #print axioms recoveryWorkOriginalPrefix
 
+private theorem recoveryOriginalWorkerEnd (merge : OpaqueMerge.State) :
+    (recoveryWorkOriginalPrefix merge).state 27 = recoveryWorkerEnded merge ∧
+      (recoveryWorkOriginalPrefix merge).sender 27 = {} :=
+  appendPrefixEnd (recoveryReadWorkPrefix merge false) (recoveryWorkerSuffix merge) _ _
+
+private def committedEnd (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
+  if faulty then recoveryReplyRead merge true else recoveryWorkerEnded merge
+
+private theorem committedEndNoWorker (merge : OpaqueMerge.State) (faulty : Bool) (id : Nat) (k : EscalationKey) :
+    (world (committedEnd merge faulty)).daemon.attempts id ≠ some ⟨k, .worker, .running⟩ := by
+  intro found
+  by_cases architect : id = 3
+  · subst id; cases faulty <;> cases found
+  by_cases worker : id = 9
+  · subst id; cases faulty <;> cases found
+  cases faulty
+  · change put (put (put (put (put (fun _ : Nat => (none : Option Attempt))
+        3 (some ⟨key, .architect, .pending⟩)) 3 (some ⟨key, .architect, .running⟩))
+        9 (some acceptedWorker)) 9 (some runningAttempt)) 9 (some { runningAttempt with phase := .ended })
+        id = some _ at found
+    simp [put, worker, architect] at found
+  · change put (put (fun _ : Nat => (none : Option Attempt)) 3 (some ⟨key, .architect, .pending⟩))
+        3 (some ⟨key, .architect, .running⟩) id = some _ at found
+    simp [put, architect] at found
+
+private def committedTakesGrant (merge : OpaqueMerge.State) (faulty : Bool) :
+    Prefix (repliedArm faulty).rules 3 where
+  state _ := committedEnd merge faulty
+  sender
+    | 0 => {}
+    | 1 => CloseMail.offered {} recoveryGrant
+    | 2 => CloseMail.arrived {} recoveryGrant
+    | _ => recoveryMail
+  owner
+    | 0 => .dispatch
+    | _ => .daemon
+  event
+    | 0 => .sender (.offer recoveryGrant)
+    | 1 => .sender (.arrive recoveryGrant)
+    | _ => .sender (.receive recoveryGrant)
+  senderEvent
+    | 0 => some (.offer recoveryGrant)
+    | 1 => some (.arrive recoveryGrant)
+    | _ => some (.receive recoveryGrant)
+  valid n before := by
+    have recorded : RuleRunner.RequestRecorded (committedEnd merge faulty) recoveryGrant := by
+      cases faulty <;> intro impossible <;> cases impossible
+    have actual : RuleRunner.DurableReply (committedEnd merge faulty) recoveryGrant = some recoveryGrantReply := by
+      cases faulty <;> rfl
+    have unbuffered : (committedEnd merge faulty).native.pendingInput = none := by cases faulty <;> rfl
+    obtain ⟨offer, arrives, receive⟩ := CloseMail.exchange (rules := (repliedArm faulty).rules)
+      (fun _ h => by cases h) recorded actual (CloseMail.vacantEmpty recoveryGrant) unbuffered
+    rcases n with _ | _ | _ | later
+    · exact offer
+    · exact arrives
+    · exact receive
+    · omega
+
+def recoverySplitPrefix (merge : OpaqueMerge.State) : Prefix WorkArm.splitsIntent.rules 25 :=
+  appendPrefix (recoveryReadWorkPrefix merge true) (committedTakesGrant merge true)
+    (recoveryReadWorkPrefixEnds merge true).1.symm (recoveryReadWorkPrefixEnds merge true).2.symm
+
+def recoveryGoodPrefix (merge : OpaqueMerge.State) : Prefix Original 30 :=
+  appendPrefix (recoveryWorkOriginalPrefix merge) (committedTakesGrant merge false)
+    (recoveryOriginalWorkerEnd merge).1.symm (recoveryOriginalWorkerEnd merge).2.symm
+
+private def committedClockTail (merge : OpaqueMerge.State) (faulty : Bool) : Runner (repliedArm faulty).rules where
+  state := atClock (committedEnd merge faulty)
+  sender _ := recoveryMail
+  owner _ := .daemon
+  event _ := .fleet .tick
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    cases faulty <;> exact CloseMail.normalLocalStep
+      (settledClockStep (committedEnd merge _) n rfl rfl rfl rfl (committedEndNoWorker merge _)) trivial
+
+private theorem recoverySplitPrefixEnds (merge : OpaqueMerge.State) :
+    (recoverySplitPrefix merge).state 25 = committedEnd merge true ∧
+      (recoverySplitPrefix merge).sender 25 = recoveryMail :=
+  appendPrefixEnd (recoveryReadWorkPrefix merge true) (committedTakesGrant merge true) _ _
+
+private theorem recoveryGoodPrefixEnds (merge : OpaqueMerge.State) :
+    (recoveryGoodPrefix merge).state 30 = committedEnd merge false ∧
+      (recoveryGoodPrefix merge).sender 30 = recoveryMail :=
+  appendPrefixEnd (recoveryWorkOriginalPrefix merge) (committedTakesGrant merge false) _ _
+
+def recoverySplitBadRun (merge : OpaqueMerge.State) : Runner WorkArm.splitsIntent.rules :=
+  (recoverySplitPrefix merge).join (committedClockTail merge true) rfl
+    (recoverySplitPrefixEnds merge).1.symm (recoverySplitPrefixEnds merge).2.symm
+
+def recoveryWorkGoodRun (merge : OpaqueMerge.State) : Runner Original :=
+  (recoveryGoodPrefix merge).join (committedClockTail merge false) rfl
+    (recoveryGoodPrefixEnds merge).1.symm (recoveryGoodPrefixEnds merge).2.symm
+
+#print axioms recoverySplitPrefix
+#print axioms recoveryGoodPrefix
+#print axioms recoverySplitBadRun
+#print axioms recoveryWorkGoodRun
+
 end Engine.V7.Proofs.R12b.RecoveredDecision
