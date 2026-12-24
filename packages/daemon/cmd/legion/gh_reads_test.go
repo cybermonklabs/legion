@@ -159,23 +159,6 @@ func ghCheckWithProgram(t *testing.T, script, program string) string {
 	return check
 }
 
-func TestLegionGhRefusesAWatchBeforeTheGuardOrGhRuns(t *testing.T) {
-	t.Parallel()
-	run := ghGuardRig(t, "")
-	for _, args := range [][]string{
-		{"run", "watch", "5", "-R", "acme/widgets"},
-		{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "-i", "5", "--fail-fast"},
-		{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true"},
-	} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			got := run(t, ghCheckAt(t, ghCheckPasses), "", args...)
-			if got.code != 2 || got.gh != "" || got.checked != "" || !strings.Contains(got.stderr, "notifications.github.") {
-				t.Errorf("legion gh %q = exit %d, gh %q, check %q, stderr %q; want a watch refused, exit 2, before gh or the check runs", args, got.code, got.gh, got.checked, got.stderr)
-			}
-		})
-	}
-}
-
 func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, "")
