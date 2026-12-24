@@ -585,6 +585,106 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 	})
 }
 
+// A statement a lock wait prepared under its lift, whose result type a migration then changed,
+// fails at most one statement on each connection (advisorystore.RefreshLiftedPrepares, which
+// PoolConfig and Connect install). The keyword spec vector restore locks the keyword fill's cursor
+// through ExecLockWaitTag, and the fill reads that cursor with the same text bare: pgx runs the
+// statement the lift prepared for both, and once a column it returns changed type, the server
+// answers each run of it SQLSTATE 0A000 (cached plan must not change result type). Each row runs
+// such a lock wait, of a statement that reads a row's varchar column, changes that column to text
+// from another session, and then sends the same text bare. On a pool of PoolConfig's with one
+// connection, the first bare read may answer 0A000, and the next bare read and the next lock wait
+// answer the row. On a connection of Connect's, a bare read that answers 0A000 leaves the
+// connection closed. Without the hook, every later statement of that text on the connection
+// answers 0A000.
+func TestAStatementALockWaitPreparedFailsOnceOnAConnectionAfterItsResultTypeChanges(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openEmptyTestStore(t)
+	staleTable := func(t *testing.T, table string) (lockSQL string, change func()) {
+		t.Helper()
+		if _, err := s.Pool.Exec(ctx, `create table `+table+` (id int primary key, name varchar(20)); insert into `+table+` values (1, 'one')`); err != nil {
+			t.Fatalf("create the table the lock statement reads: %v", err)
+		}
+		return `select name from ` + table + ` where id = 1 for update`, func() {
+			if _, err := s.Pool.Exec(ctx, `alter table `+table+` alter column name type text`); err != nil {
+				t.Fatalf("change the column's type: %v", err)
+			}
+		}
+	}
+	wait := func(t *testing.T, on lockWaitBeginner, lockSQL string) error {
+		t.Helper()
+		tx, err := on.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the lock wait's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		tag, err := ExecLockWaitTag(ctx, tx, lockSQL)
+		if err == nil && tag.RowsAffected() != 1 {
+			return errors.New("ExecLockWaitTag answered the tag " + tag.String() + ", not the lock statement's one row")
+		}
+		return err
+	}
+	read := func(t *testing.T, on lockWaitBeginner, lockSQL string) (string, error) {
+		t.Helper()
+		tx, err := on.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the bare read's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var name string
+		err = tx.QueryRow(ctx, lockSQL).Scan(&name)
+		return name, err
+	}
+	cachedPlanChanged := func(err error) bool {
+		var pgErr *pgconn.PgError
+		return errors.As(err, &pgErr) && pgErr.Code == "0A000"
+	}
+	t.Run("a pool of PoolConfig's", func(t *testing.T) {
+		lockSQL, change := staleTable(t, "lifted_stale_pool")
+		config := s.Pool.Config()
+		config.MaxConns = 1
+		pool, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatalf("open a pool of one connection: %v", err)
+		}
+		t.Cleanup(pool.Close)
+		if err := wait(t, pool, lockSQL); err != nil {
+			t.Fatalf("the lock wait before the change answered %v, want nil", err)
+		}
+		change()
+		if _, err := read(t, pool, lockSQL); err != nil && !cachedPlanChanged(err) {
+			t.Fatalf("the first bare read after the change answered %v, want nil or SQLSTATE 0A000", err)
+		}
+		if name, err := read(t, pool, lockSQL); err != nil || name != "one" {
+			t.Fatalf("the second bare read after the change answered %q, %v, want %q, nil: a statement a lock wait prepared fails one statement on its connection", name, err, "one")
+		}
+		if err := wait(t, pool, lockSQL); err != nil {
+			t.Fatalf("the lock wait after the change answered %v, want nil", err)
+		}
+	})
+	t.Run("a connection of Connect's", func(t *testing.T) {
+		lockSQL, change := staleTable(t, "lifted_stale_connect")
+		conn, err := Connect(ctx, s.Pool.Config().ConnString(), "dispatch-test-lifted-stale")
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		if err := wait(t, conn, lockSQL); err != nil {
+			t.Fatalf("the lock wait before the change answered %v, want nil", err)
+		}
+		change()
+		if _, err := read(t, conn, lockSQL); err != nil {
+			if !cachedPlanChanged(err) {
+				t.Fatalf("the bare read after the change answered %v, want nil or SQLSTATE 0A000", err)
+			}
+			if !conn.IsClosed() {
+				t.Fatal("the bare read answered SQLSTATE 0A000 and left its connection open, where every later statement of that text answers 0A000")
+			}
+		}
+	})
+}
+
 type lockWaitBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
