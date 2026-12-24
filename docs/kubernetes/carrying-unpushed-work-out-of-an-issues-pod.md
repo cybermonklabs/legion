@@ -67,7 +67,6 @@ refuse() { echo "refused: $*" >&2; exit 1; }
 bad=$(tar -tvf "$git" | awk '$1 !~ /^[-d]/'); test -z "$bad" || refuse "$git holds $bad"
 bad=$(tar -tvf "$tree" | awk '$1 !~ /^[-dl]/'); test -z "$bad" || refuse "$tree holds $bad"
 cd "$(mktemp -d)"
-# Keep the format inside the temporary workspace setup. Only the checkout is used below.
 (
   id= packed_refs=
   for g in $(tar -tf "$git" | grep -Ex 'worktrees/[^/]*/gitdir|packed-refs'); do
@@ -80,7 +79,6 @@ cd "$(mktemp -d)"
   test -n "$id" || refuse "no worktree record names $ws"
   base=$(tar -xOf "$git" "$id/HEAD")
   case "$base" in '' | *[!0-9a-f]*) refuse "$id/HEAD is not a commit id" ;; esac
-  # Ask Git for the ID width of each format without reading configuration from the pod.
   pod_git=
   for fmt in sha1 sha256; do
     candidate=pod-$fmt.git
