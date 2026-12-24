@@ -95,6 +95,17 @@ class CaseGraphTests(unittest.TestCase):
                 else:
                     self.assertEqual(errors, [])
 
+    def test_a_removed_case_row_can_only_move_once(self):
+        origin = f'[{json.dumps(A)},"go",{OLD}]'
+        moved = [row(B, f'["TestMoved{index}"]', origin=origin) for index in range(4)]
+        for entries, count in ((moved[:1], 0), (moved, 3)):
+            with self.subTest(count=len(entries)):
+                errors = []
+                compare(rows(*entries), rows(row()), {B: 122}, errors)
+                self.assertEqual(len(errors), count, errors)
+                for error in errors:
+                    self.assertIn("source already moved", error)
+
     def test_removing_lower_ceiling_does_not_raise_runnable_case(self):
         errors = []
         compare(rows(), rows(row(limit=59)), {A: 60}, errors)

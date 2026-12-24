@@ -313,6 +313,13 @@ def compare_budget(label, budget, old, caps, problems):
             )
 
 
+def consume_move(moved, source, destination):
+    previous = moved.get(source)
+    if previous is None:
+        moved[source] = destination
+    return previous
+
+
 def compare(head, budgets, before, caps, problems, earlier):
     """A moved or changed row cannot exceed the base row or the source test's budget."""
     moved = {}
@@ -338,12 +345,10 @@ def compare(head, budgets, before, caps, problems, earlier):
                     f"{label}: from {source}: source has no exception at the change base"
                 )
                 continue
-            if source in moved:
-                problems.append(
-                    f"{label}: from {source}: source already moved to {moved[source]}"
-                )
+            previous = consume_move(moved, source, label)
+            if previous is not None:
+                problems.append(f"{label}: from {source}: source already moved to {previous}")
                 continue
-            moved[source] = label
         elif row and row.moved_from and row.moved_from != old.moved_from:
             problems.append(
                 f"{label}: from is only for a newly moved exception"
