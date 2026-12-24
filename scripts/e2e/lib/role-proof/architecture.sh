@@ -127,6 +127,25 @@ role_proof_architecture() {
   role_proof_logged architecture-check env -u GOWORK go -C "$role_proof_work/head/packages/envoy" run ./cmd/architecture-check ../../.dispatch/architecture ||
     checker_exit=$?
 
+  local side model=""
+  if [ -d "$role_proof_work/head/.dispatch/architecture" ] || [ -d "$role_proof_work/base/.dispatch/architecture" ]; then
+    model="$role_proof_work/head/packages/envoy/role-proof-notes-model"
+    mkdir -p "$model" 2>/dev/null && cp "$role_proof_root/scripts/e2e/lib/role-proof/notes-model.go.txt" "$model/main.go" 2>/dev/null ||
+      role_proof_setup_failed "notes-model.go.txt could not be copied into the head's packages/envoy"
+    role_proof_logged notes-model-build env -u GOWORK go -C "$role_proof_work/head/packages/envoy" build -buildvcs=false -o "$role_proof_work/bin/notes-model" ./role-proof-notes-model ||
+      role_proof_setup_failed "the notes reader did not build against the head's packages/envoy (logs/notes-model-build.err)"
+    rm -rf "$model"
+  fi
+  for side in head base; do
+    if [ -n "$model" ]; then
+      role_proof_logged "notes-model-$side" "$role_proof_work/bin/notes-model" "$role_proof_work/$side/.dispatch/architecture" "$role_proof_out/logs/notes-$side.json" ||
+        role_proof_setup_failed "the notes reader did not read the $side's notes (logs/notes-model-$side.err)"
+    else
+      printf '{"missing":true,"problems":[],"components":[]}\n' >"$role_proof_out/logs/notes-$side.json" ||
+        role_proof_setup_failed "logs/notes-$side.json could not be written"
+    fi
+  done
+
   local -a sources=()
   local file
   for file in "$role_proof_root"/scripts/e2e/lib/role-proof/*.go; do
@@ -173,6 +192,7 @@ role_proof_architecture() {
     -checker-exit "$checker_exit" \
     -checker-stdout "$role_proof_out/logs/architecture-check.out" \
     -checker-stderr "$role_proof_out/logs/architecture-check.err" \
+    -head-notes "$role_proof_out/logs/notes-head.json" -base-notes "$role_proof_out/logs/notes-base.json" \
     -out "$role_proof_out" "${cache[@]}" || rc=$?
   cat "$role_proof_out/logs/inventory.out"
   case $rc in
