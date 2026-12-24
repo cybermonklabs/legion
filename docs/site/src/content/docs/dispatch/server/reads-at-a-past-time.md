@@ -158,7 +158,7 @@ At a cut, `GET /api/v1/agents/{session_id}/answers` reads the rows of `event_rec
 A row that a write recorded at its event's commit counts where the events shadow holds that event.
 A row that the outbox's lookup path or the catch-up pass recorded, for an event that an older build wrote or published, counts only where the event's `published_at` is at or before the cut, whenever the row was written: the lookup path writes rows at every attempt, and the catch-up pass writes the rows of unpublished events too.
 A delivery that a post's own write committed (its create, or an edit that adds a mention) counts where its intent was created by the cut and its attempt had no receipt at or before the cut, whatever it ended in.
-A delivery the listener took counts where its receipt is at or before the cut, and a delivery that a Retry or an older build opened counts only so.
+A delivery the listener took counts where its receipt is at or before the cut, and a delivery that a Retry or an older build opened, or a command a person sent to the session itself, counts only so.
 So the answer gives its items and its total at every cut, and leaves out only the question of an item's ask whose wording at the cut no record gives.
 At a cut that route answers no `cursor`, and a read with `after` answers no change and the cursor it was given: nothing changes after any point of a cut.
 At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.

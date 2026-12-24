@@ -25,9 +25,10 @@ body: |-
   An agent's answers read (`GET /api/v1/agents/{session_id}/answers` and its `/api/v2` successor)
   lists an item from its write's commit, before any copy is sent: a routed item from its rows, and
   a mention or a message to the session from the delivery intent its own write commits, until
-  that delivery's receipt. A Retry's delivery is listed once the listener takes it. A copy to a
-  role adds no item to any session's answers, and the holder's taken attempt stays an item of the
-  holder's. At a past time the read no longer leaves out `items` and `total`.
+  that delivery's receipt. A Retry's delivery, and a command a person sent to the session itself,
+  is listed once the listener takes it. A copy to a role adds no item to any session's answers,
+  and the holder's taken attempt stays an item of the holder's. At a past time the read no longer
+  leaves out `items` and `total`.
 
   The v1 incremental read accounts for recipient rows that catch-up can add after publication,
   including a marked event that an older outbox sent. Its opaque cursors identify these membership
