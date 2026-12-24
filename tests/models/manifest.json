@@ -416,7 +416,7 @@
         "packages/daemon/internal/agentsession/executor",
         "packages/envoy/agentloop"
       ],
-      "quint": { "main": "liveness.qnt", "module": "liveness" },
+      "quint": { "main": "liveness.qnt", "module": "liveness", "tests": [] },
       "properties": [
         { "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }
       ],
