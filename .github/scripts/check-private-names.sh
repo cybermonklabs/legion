@@ -529,6 +529,8 @@ sanitized() {
   return "$status"
 }
 
+scan_phase() { printf 'BAZEL_SCAN_PHASE %s %s\n' "$EPOCHREALTIME" "$1" >&2; }
+scan_phase enumerate-enter
 if [ ${#targets[@]} -eq 0 ]; then
   if ! sanitized git -c core.quotePath=false ls-files -z --cached --others --exclude-standard > "$matches"; then
     echo "check-private-names: git ls-files failed, so the repository's files are unknown" >&2
@@ -541,6 +543,7 @@ else
     exit 2
   fi
 fi
+scan_phase enumerate-exit
 entries=0
 regular=0
 while IFS= read -r -d '' path; do
@@ -553,6 +556,7 @@ while IFS= read -r -d '' path; do
     printf '%s\0' "$path"
   fi
 done < "$paths" > "$files"
+scan_phase select-exit
 if [ ${#targets[@]} -eq 0 ]; then
   scanned="$entries files in the repository"
 else
@@ -629,8 +633,10 @@ if [ "$rules" = all ]; then
     if [ "$bare_hosts" = yes ]; then folded+=(-e "$bare_host_rule"); fi
     : > "$matches"
     scan_files -l -Z -I -E -i "${folded[@]}"
+    scan_phase folded-exit
     scan_files -l -Z -I -E -e "$proper_noun_rule"
     sort -z -u "$matches" > "$files"
+    scan_phase candidates-ready
   fi
   search "$repository_label" repository_rule -E -i -e "$repository_rule"
   search "$company_label" company_rule -E -i -e "$company_rule"
@@ -639,10 +645,12 @@ if [ "$rules" = all ]; then
   if [ "$bare_hosts" = yes ]; then
     search "$private_host_label" bare_host_rule -E -i -e "$bare_host_rule"
   fi
+  scan_phase contents-exit
   search_paths "$repository_label" -E -i -e "$repository_rule"
   search_paths "$company_label" -E -i -e "$company_rule"
   search_paths "$company_label" -E -e "$proper_noun_rule"
 fi
+scan_phase paths-exit
 if [ ${#terms[@]} -gt 0 ]; then
   search "$term_label" term -E -i -f "$patterns_file"
   search_paths "$term_label" -E -i -f "$patterns_file"

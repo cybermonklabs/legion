@@ -21,7 +21,13 @@ fi
 
 root=$TEST_TMPDIR/root
 mkdir -p "$root" "$TEST_TMPDIR/home"
+if [[ $harness = .github/scripts/check-private-names.sh ]]; then
+  printf 'BAZEL_SCAN_PHASE %s copy-enter\n' "$EPOCHREALTIME" >&2
+fi
 cp -RL "$TEST_SRCDIR/_main/." "$root/"
+if [[ $harness = .github/scripts/check-private-names.sh ]]; then
+  printf 'BAZEL_SCAN_PHASE %s copy-exit\n' "$EPOCHREALTIME" >&2
+fi
 export HOME=$TEST_TMPDIR/home
 cd "$root"
 
