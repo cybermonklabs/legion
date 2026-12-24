@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+const flowDeadlineRetry = 30 * time.Second
+
 func (w *workflowRuntime) wakeAtFlowDeadlines(ctx context.Context) {
 	clock := w.flowClock
 	if clock == nil {
