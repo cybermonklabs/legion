@@ -131,6 +131,7 @@ The three share one module, which pins their dependency versions, and one image;
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
+  A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
   A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it; both writes land only while the entry carries the admission token and registration time of the claim's own refresh.
@@ -149,7 +150,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames and receipt answers) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers and the role service's chain request and answer) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
@@ -184,7 +185,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 

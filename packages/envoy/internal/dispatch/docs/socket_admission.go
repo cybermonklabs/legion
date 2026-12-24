@@ -17,10 +17,10 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
 type admissionRendering struct {
@@ -130,22 +130,27 @@ func socketRoom(r *http.Request) string {
 	return path.Base(r.URL.Path)
 }
 
-type SocketCaller struct {
-	Actor model.Actor
-}
-
-type socketCallerContextKey struct{}
-
-func WithSocketCaller(ctx context.Context, caller SocketCaller) context.Context {
-	return context.WithValue(ctx, socketCallerContextKey{}, caller)
-}
-
-func PersonCaller(login string) SocketCaller {
-	return SocketCaller{Actor: model.Actor{Kind: "user", ID: login, Proven: true}}
-}
-
+// request's context names, else the person its sign-in cookie names (resolveSocketCaller). A
+// caller that does not resolve is refused 401, except a person whose lapsed confirmation the
+// sign-in issuer could not renew (identity.ErrSignInUnavailable), who is still signed in and is
+// refused 503 SIGNIN_UNAVAILABLE as every other route refuses them (identity.WriteError). A
+// socket's admission resolves the caller and reads the document's issue once each, here, and hands
+// both to ygo's authorization of the same request (authorize) on the connection's state; a warm
+// room's schema verdict is the one its commit note recorded (residentVerdict), so admitting a
+// socket to a warm room walks no rooms and renders nothing, and a cold one renders its document
+// once (admitDocument).
+// An earlier page's socket (webcaps.DocumentSocketIsEarlierPage) is refused 409 before its upgrade
+// for a document deleted at least once, marked or restored, before the document's issue is read
+// (refuseEarlierPage), so it is answered 409 and not the 404 a marked document answers. A socket is
+// held to the document's count of deletes once the document is found live, before it takes any
+// place (admitDeleteFence): a page with the capability that sends a count (the query's
+// delete_count) below the document's, or none at a count above 0, is closed with
+// documentDeletedCloseCode, and a malformed count is refused 400; a resident room instance that is
+// behind the document's count, or that holds an update the store never will, is closed, and the
+// socket with it, so that it connects again to a room loaded from the store. The socket's token
+// step reads the count again (authorizeSchemaVersion).
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	caller, signIn := s.requestCaller(r)
+	caller, checkWrite, signIn := s.resolveSocketCaller(r)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
@@ -167,12 +172,27 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here "+id.String(), http.StatusNotFound)
 		return
 	}
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	admission := &schemaAdmission{key: schemaAdmissionKey{room: room}, canWrite: checkWrite, cancel: cancel, end: newSocketEnd(ctx, r.Context())}
+	s.schemaAdmissions.admit(admission)
+	defer s.schemaAdmissions.remove(admission)
+	query := r.URL.Query()
+	earlier := webcaps.DocumentSocketIsEarlierPage(query)
+	var earlierDeletes int64
+	if earlier {
+		var refused bool
+		if earlierDeletes, refused = s.refuseEarlierPage(w, r, room); refused {
+			return
+		}
+	}
 	issue, err := s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
 		documentNotFound(w)
 		return
 	}
-	if s.admitDeleteFence(w, r, room) {
+	deletes, refused := s.admitDeleteFence(w, r, query, room, earlier, earlierDeletes)
+	if refused {
 		return
 	}
 	if s.refuseRetired(w, r, room) {
@@ -182,6 +202,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	admission.joining.Store(true)
 	if !s.reserveConnection() {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
@@ -192,11 +213,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.retireSettlementRoom(room)
-	ctx, cancel := context.WithCancelCause(r.Context())
-	defer cancel(nil)
-	connection := &connectionState{caller: caller, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
+	connection := &connectionState{caller: caller, issue: issue, admission: admission}
+	admission.earlierPage, admission.deletes = earlier, deletes
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
+		s.hooks.endAnswers(room, connection.admission)
 		s.releaseRoom(room)
 		if connection.added {
 			s.removeConnection(connection.room, connection.id)
@@ -256,6 +277,8 @@ func documentNotFound(w http.ResponseWriter) {
 	http.Error(w, "document not found", http.StatusNotFound)
 }
 
+// RefuseHiddenDocument gives an inaccessible room the same 404 and process header as a
+// nonexistent room, without serving the room.
 func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
@@ -300,6 +323,9 @@ type processHeaderConn struct {
 	net.Conn
 	line []byte
 }
+
+// CloseWrite shuts the connection's write side alone (closeWrite).
+func (c *processHeaderConn) CloseWrite() error { return closeWrite(c.Conn) }
 
 func (c *processHeaderConn) Write(p []byte) (int, error) {
 	line := c.line
@@ -409,15 +435,16 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	state.recordIssueLocked(connection.issue)
 	open := connection.issue.open && !state.closed
 	admission := connection.admission
-	admission.key = key
-	admission.page = page
-	admission.writable = connection.caller.Actor.Kind == "user" && open && fleet.admits(admission.page, admission.documentSince)
+	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.documentSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
-	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, admission.writable)
+	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, writable)
 	s.unlockState(room, state)
-	s.schemaAdmissions.admit(admission)
+	s.schemaAdmissions.decide(admission, key, page, writable)
+	if s.liveInstance(room).deliveryFailure() != nil {
+		return websocket.ConnectionConfig{}, false
+	}
 	if s.srv.GetDoc(room) != nil {
 		s.awarenessRelay.query(room)
 	}
@@ -429,28 +456,20 @@ func sharesPresenceReadOnly(connection *connectionState) bool {
 }
 
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
-	var admission *schemaAdmission
 	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
-	if connection != nil {
-		admission = connection.admission
+	admission := socketAdmissionOf(ctx)
+	if admission == nil {
+		return websocket.ConnectionConfig{ReadOnly: true}, nil
+	}
+	s.socketPause(ctx, room, SocketPauseBeforeToken)
+	deletes, err := readLiveDeletes(ctx, s.queryFrom(ctx), room)
+	s.socketPause(ctx, room, SocketPauseAfterTokenRead)
+	if cause := admission.countClose(deletes, err); cause != nil && s.safeDeleteHooks.DeleteCountFenceOn() {
+		admission.closeFor(cause)
+		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}
 	return websocket.ConnectionConfig{
 		ReadOnly:               !s.schemaAdmissions.writable(admission, room, token),
 		AwarenessWhileReadOnly: sharesPresenceReadOnly(connection),
 	}, nil
-}
-
-func (s *Service) requestCaller(r *http.Request) (SocketCaller, error) {
-	if caller, handed := r.Context().Value(socketCallerContextKey{}).(SocketCaller); handed {
-		return caller, nil
-	}
-	if s.identity == nil {
-		return SocketCaller{}, errors.New("document identity required")
-	}
-	login, err := s.identity.Login(r)
-	if err != nil {
-		return SocketCaller{}, err
-	}
-	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	return PersonCaller(login), nil
 }

@@ -15,12 +15,6 @@ func standInAccount(t *testing.T) paneuser.Account {
 	return paneuser.Account{Name: "legion-pane", UID: os.Getuid(), GID: os.Getgid(), Home: t.TempDir()}
 }
 
-// Host holds every op to its bound, whatever its caller's context: a helper the pane user stopped
-// with SIGSTOP, and one that writes a line with no end, each hold the call only to that bound.
-// The call then fails naming the op and the bound, and the helper is gone, ended rather than left
-// behind, though it neither exits nor reads the close of its input.
-//
-// Not parallel: it gives the op a bound of its own (paneusertest.Bound).
 //
 //nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
@@ -48,15 +42,6 @@ func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
 	}
 }
 
-// The end of a helper that does not stop is a helper of the pane user's too, so a pane can stop
-// it, or have it fail before it answers, as it stopped the helper it ends. The process the daemon
-// started for the op is its own child all the same — sudo, or here, with no sudo, the helper
-// itself — which the daemon's user may signal: the call still sends it SIGCONT, kills it where it
-// does not exit, and reaps it, and the end's own the same, so an act leaves no process of the
-// daemon's stopped for good and no wait of the daemon's on one. The act fails at the op's bound,
-// naming it.
-//
-// Not parallel: it gives the ops bounds of their own (paneusertest.Bound).
 //
 //nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {

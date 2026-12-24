@@ -233,6 +233,7 @@ func (rig *callerRig) credentials(t *testing.T) callerCredentials {
 		Projects:     []string{callerProject},
 		Scope:        "dispatch.write",
 		ExpiresAt:    expires.Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   rig.holder.JKT(),
 	}))
@@ -276,10 +277,10 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 	get := func(path string) []callerProbe { return []callerProbe{{method: http.MethodGet, path: path}} }
 	cookieOnly := []string{credentialCookie}
 	return map[string]callerRow{
-		"GET /auth/whoami":   {takes: cookieOnly, probes: get("/auth/whoami")},
+		"GET /auth/whoami":   {takes: []string{credentialCookie, credentialPersonal}, probes: get("/auth/whoami")},
 		"POST /auth/logout":  {takes: cookieOnly, signsOut: true, probes: []callerProbe{{method: http.MethodPost, path: "/auth/logout"}}},
 		githubapi.Prefix:     {takes: cookieOnly, probes: get(githubapi.Prefix + "repos/o/r/pulls/1")},
-		"GET /ws/doc/{room}": {takes: []string{credentialCookie, credentialCut, credentialSession}, socket: true, probes: get("/ws/doc/" + room)},
+		"GET /ws/doc/{room}": {takes: []string{credentialCookie, credentialPersonal, credentialCut, credentialSession}, socket: true, probes: get("/ws/doc/" + room)},
 		"GET /ws/live":       {takes: tableRowTakes["any"], socket: true, probes: get("/ws/live")},
 		"GET /auth/start": {
 			noCaller: "it sends a browser to the sign-in issuer before anyone has signed in, reading no credential",

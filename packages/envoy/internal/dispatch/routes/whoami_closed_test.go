@@ -74,7 +74,7 @@ func whoamiLineStatus(t *testing.T, logged *logBuffer) int {
 	return status
 }
 
-// A whoami whose client leaves while the router's login reads its cookie's session is logged 499,
+// A whoami whose client leaves while its sign-in read (pageLogin) reads its cookie's session is logged 499,
 // and no line of the run says 5xx. The session store's read waits on the request's own context and
 // ends with that context's error, as a database read on the request's context ends once its client
 // has gone; the client leaves only once the read has begun, so the request ends inside the read.
@@ -95,7 +95,7 @@ func TestAWhoamiWhoseClientLeftDuringTheSessionReadIsLoggedClosed(t *testing.T) 
 	leaving, leave := context.WithCancel(t.Context())
 	defer leave()
 	answered := serveWhoamiOn(t, handler, leaving)
-	testwait.Receive(t, "the router's login to read the cookie's session", reading)
+	testwait.Receive(t, "the sign-in read to read the cookie's session", reading)
 	leave()
 	testwait.Receive(t, "the answer to a whoami whose client left during its session read", answered)
 

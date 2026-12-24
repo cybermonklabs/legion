@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -342,6 +343,90 @@ func (m versionManifest) differences(reading versionManifest, builds readingBuil
 		additions = append(additions, added...)
 	}
 	return lines, additions
+}
+
+// v42.2.0 predates the repo field on results checks. Compare its historical
+// answers without the marker for that field, not without the entire header.
+func (m versionManifest) withCompatibleResultsAbsentMarker(previous string, reading versionManifest) versionManifest {
+	const release = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+	const header = "Dispatch-As-Of-Absent"
+	const marker = "/checks/*/repo"
+	if previous != release {
+		return reading
+	}
+	cloned := false
+	for _, read := range m.reads {
+		if read.route != "GET /api/v1/issues/{key}/results" {
+			continue
+		}
+		target, err := url.ParseRequestURI(read.target)
+		if err != nil || target.Query().Get("as_of") == "" {
+			continue
+		}
+		key := read.key()
+		base, other := m.answers[key], reading.answers[key]
+		if base.status != http.StatusOK || other.status != http.StatusOK {
+			continue
+		}
+		want, got := base.header.Values(header), other.header.Values(header)
+		if len(want) != 1 || len(got) != 1 {
+			continue
+		}
+		known, observed := strings.Split(want[0], ","), strings.Split(got[0], ",")
+		at := slices.Index(observed, marker)
+		if at < 0 || slices.Contains(known, marker) || !slices.Equal(slices.Delete(observed, at, at+1), known) {
+			continue
+		}
+		if !cloned {
+			reading.answers = maps.Clone(reading.answers)
+			cloned = true
+		}
+		other.header = other.header.Clone()
+		other.header.Set(header, want[0])
+		reading.answers[key] = other
+	}
+	return reading
+}
+
+func TestPreviousResultsComparisonAllowsOnlyTheNewRepoAbsentMarker(t *testing.T) {
+	const previous = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+	const header = "Dispatch-As-Of-Absent"
+	const known = "/checks/*/pass_stands,/checks/*/sha256"
+	const added = "/checks/*/pass_stands,/checks/*/repo,/checks/*/sha256"
+	const body = `{"checks":[{"name":"go"}]}`
+	for _, row := range []struct {
+		name, commit, route, query, old, current, currentBody string
+		equal                                                 bool
+	}{
+		{"new marker", previous, "/results", "?as_of=2026-12-01", known, added, body, true},
+		{"known marker removed", previous, "/results", "?as_of=2026-12-01", known, "/checks/*/repo,/checks/*/sha256", body, false},
+		{"unrelated marker added", previous, "/results", "?as_of=2026-12-01", known, added + ",/unrelated", body, false},
+		{"duplicate new marker", previous, "/results", "?as_of=2026-12-01", known, added + ",/checks/*/repo", body, false},
+		{"marker was already known", previous, "/results", "?as_of=2026-12-01", added, known, body, false},
+		{"no historical cut", previous, "/results", "", known, added, body, false},
+		{"different build", strings.Repeat("f", 40), "/results", "?as_of=2026-12-01", known, added, body, false},
+		{"different route", previous, "/checks", "?as_of=2026-12-01", known, added, body, false},
+		{"changed old body", previous, "/results", "?as_of=2026-12-01", known, added, `{"checks":[{"name":"changed"}]}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := versionRead{route: "GET /api/v1/issues/{key}" + row.route,
+				target: "/api/v1/issues/KEEP-1" + row.route + row.query}
+			answer := func(absent, text string) versionAnswer {
+				h := http.Header{"Content-Type": {"application/json"}}
+				h.Set(header, absent)
+				return versionAnswer{status: http.StatusOK, header: h, body: []byte(text)}
+			}
+			old := readEvery([]versionRead{read}, func(versionRead) versionAnswer { return answer(row.old, body) })
+			current := readEvery([]versionRead{read}, func(versionRead) versionAnswer { return answer(row.current, row.currentBody) })
+			comparable := old.withCompatibleResultsAbsentMarker(row.commit, current)
+			if line, _ := old.difference(read, comparable, acrossBuilds); (line == "") != row.equal {
+				t.Errorf("comparison = %q, want equal %t", line, row.equal)
+			}
+			if got := current.answers[read.key()].header.Get(header); got != row.current {
+				t.Errorf("comparison mutated the observed header: got %q, want %q", got, row.current)
+			}
+		})
+	}
 }
 
 func (m versionManifest) withAnswer(read versionRead, change func(*versionAnswer)) versionManifest {

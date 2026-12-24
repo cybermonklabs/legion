@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -152,6 +153,7 @@ type AppContextOptions struct {
 	SearchHedgeAfter             time.Duration
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
+	PodView                      api.PodReader
 	LargeFileStorage             string
 	TestHooksEnabled             bool
 	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
@@ -167,6 +169,7 @@ type AppContextOptions struct {
 	ListenerRosterUncached       bool
 	StagedCI                     bool
 	CIRecords                    api.CIRecords
+	SafeDeleteHooks              *safedeletehooks.Switches
 	CheckStatesCurrentHeadExpiry bool
 	DispatchChecks               cievents.DispatchChecks
 	Metrics                      *metrics.Registry
@@ -275,6 +278,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
+		PodView:                      opts.PodView,
 		LargeFileStorage:             opts.LargeFileStorage,
 		TestHooksEnabled:             opts.TestHooksEnabled,
 		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
@@ -289,6 +293,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ListenerRosterUncached:       opts.ListenerRosterUncached,
 		StagedCI:                     opts.StagedCI,
 		CIRecords:                    opts.CIRecords,
+		SafeDeleteHooks:              opts.SafeDeleteHooks,
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 		DispatchChecks:               opts.DispatchChecks,
 		Metrics:                      opts.Metrics,
@@ -402,6 +407,7 @@ type router struct {
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
 	pagePolicies  pagePolicies
+	pageLogin     func(http.ResponseWriter, *http.Request) (login string, signIn, ok bool)
 	cspReportRate *rate.Limiter
 	apiV1Ending   apiV1Ending
 }
@@ -451,6 +457,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
+	r.pageLogin = background.PageLogin
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
 	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout))))
@@ -621,13 +628,22 @@ type whoamiAnswer struct {
 }
 
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
-	email, principal, verified, err := r.browserPrincipal(req)
-	if err != nil {
-		writeLoginError(w, err)
+	email, signIn, ok := r.pageLogin(w, req)
+	if !ok {
 		return
 	}
-	accesslog.Note(req.Context(), accesslog.KindUser, email)
-	api.HoldSignedInPerson(req.Context(), email)
+	answer := whoamiAnswer{Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	if signIn {
+		principal, verified, err := r.principalOf(req, email)
+		if err != nil {
+			writeLoginError(w, err)
+			return
+		}
+		if verified {
+			payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
+			answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
+		}
+	}
 	head, err := r.eventHead(req.Context())
 	if err != nil {
 		if req.Context().Err() == nil {
@@ -640,11 +656,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
 		return
 	}
-	answer := whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
-	if verified {
-		payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
-		answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
-	}
+	answer.EventHead = strconv.FormatInt(head, 10)
 	api.WriteJSON(w, http.StatusOK, answer)
 }
 

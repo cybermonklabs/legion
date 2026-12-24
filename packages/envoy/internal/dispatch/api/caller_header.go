@@ -37,8 +37,9 @@ func holdCaller(ctx context.Context, actor model.Actor, human bool) {
 // HoldSignedInPerson records login, the person a request's sign-in resolved, as the caller its
 // answer names, as optionalActor resolves a sign-in (signedInPerson). The routes package calls it
 // where it names that person on the request's access-log line: in its login, which resolves the
-// caller of POST /auth/logout, the RUM forward and the GitHub proxy, and in GET /auth/whoami and
-// the GitHub link's start and completion.
+// caller of POST /auth/logout, the RUM forward and the GitHub proxy, and in the GitHub link's start
+// and completion. GET /auth/whoami resolves its caller through optionalActor (pageLogin), which
+// holds it.
 func HoldSignedInPerson(ctx context.Context, login string) {
 	holdCaller(ctx, signedInPerson(login), true)
 }
