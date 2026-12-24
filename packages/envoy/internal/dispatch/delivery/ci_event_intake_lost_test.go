@@ -298,20 +298,13 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 // A continuous stream of committed work does not become behind merely because
 // the intake never becomes quiet. Mutant: advance behind_since only when quiet.
 func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
-	// Not parallel: its holds of a second under a 2-second MaxAge are a bound a busy process can pass, which records a gap the row does not make.
-	counts := &heldCalls{}
+	held := make(chan cievents.HeldMessage, 1)
 	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_traffic", &recordingCI{},
 		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
 			if !strings.HasPrefix(msg.ID, "held-") {
 				return nil
 			}
-			msg.AfterCommit(func(h cievents.HeldMessage) {
-				counts.started.Add(1)
-				testwait.Span(t, time.Second, "each hold must outlast the gaps between deliveries so holds overlap; no state of the intake shows held work running")
-				if err := h.Ack(); err != nil {
-					t.Errorf("acknowledge held traffic: %v", err)
-				}
-			})
+			msg.AfterCommit(func(h cievents.HeldMessage) { held <- h })
 			return cievents.Held
 		}))
 	r := newCIRig(t, registry, ciRigOptions{maxAge: 2 * time.Second})
@@ -319,21 +312,38 @@ func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 	r.awaitBound()
 	end := time.Now().Add(6 * time.Second)
 	var last uint64
+	var previous cievents.HeldMessage
+	overlaps := 0
+	ack := func(h cievents.HeldMessage) {
+		t.Helper()
+		if err := h.Ack(); err != nil {
+			t.Fatalf("acknowledge held traffic: %v", err)
+		}
+	}
 	for i := 0; time.Now().Before(end); i++ {
 		id := fmt.Sprintf("traffic-%d", i)
 		if i%10 == 0 {
 			id = fmt.Sprintf("held-%d", i)
 		}
 		last = r.publishDelivery(ciTestKind, id, `{}`)
-		if i > 50 && i%10 == 0 && r.consumer().NumAckPending == 0 {
-			t.Error("the durable became quiet during overlapping holds")
+		if i%10 == 0 {
+			next := testwait.Receive(t, "the next committed delivery to start its hold", held)
+			if previous.Ack != nil {
+				if pending := r.consumer().NumAckPending; pending < 2 {
+					t.Fatalf("the durable had %d pending acknowledgments during two overlapping holds", pending)
+				}
+				overlaps++
+				ack(previous)
+			}
+			previous = next
 		}
 		testwait.Span(t, 20*time.Millisecond, "the traffic's pace is the fact under test: a steady stream of deliveries that never lets the durable go quiet")
 	}
-	r.awaitAckFloor(last)
-	if counts.started.Load() < 2 {
-		t.Errorf("held work started %d times, want overlapping holds", counts.started.Load())
+	if overlaps == 0 {
+		t.Fatal("the traffic never held two deliveries at once")
 	}
+	ack(previous)
+	r.awaitAckFloor(last)
 	if gaps := r.gapRows(); len(gaps) != 0 {
 		t.Errorf("continuous traffic produced gaps %+v", gaps)
 	}

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "delivery",
@@ -126,6 +126,12 @@ go_library(
         "@org_golang_x_sync//errgroup",
     ],
 )
+
+# keep
+_WINDOW_MATRIX_PARTS = {
+    "delivery_window_checks_order_test": "TestWindowChecksOrdersWithCurrentWriterAndAsk",
+    "delivery_window_unread_facts_test": "TestWindowReconcilePassReadsEachUnreadFactAgain",
+}
 
 go_test(
     name = "delivery_test",
@@ -331,6 +337,10 @@ go_test(
         "window_unread_ways_test.go",
         "xid_window_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_WINDOW_MATRIX_PARTS.values()),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
@@ -406,6 +416,21 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "delivery_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, test in _WINDOW_MATRIX_PARTS.items()
+]
 
 # keep
 go_test_part(
