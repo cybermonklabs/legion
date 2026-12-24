@@ -259,23 +259,23 @@ theorem oneSlotOfMatchedTemporal (original : CertifiedOriginal Temporal ParentRe
       · exact (equalAt n equal).symm
     · intro n req present _
       by_cases equal : n = 25
-      · subst n; change none = some (.senderAccepted req) at present; cases present
+      · subst n; change none = some (Input.senderAccepted req) at present; cases present
       · exact equalAt n equal
     · intro n receipt present _
       by_cases equal : n = 25
-      · subst n; change some (.senderAccepted (.parent duty)) = some (.stopFeed receipt) at present; cases present
+      · subst n; change some (Input.senderAccepted (.parent duty)) = some (Input.stopFeed receipt) at present; cases present
       · exact (equalAt n equal).symm
     · intro n receipt present _
       by_cases equal : n = 25
-      · subst n; change none = some (.stopFeed receipt) at present; cases present
+      · subst n; change none = some (Input.stopFeed receipt) at present; cases present
       · exact equalAt n equal
     · intro n duty attempt present _
       by_cases equal : n = 25
-      · subst n; change some (.senderAccepted (.parent ParentTrace.duty)) = some (.dutyTaken duty attempt) at present; cases present
+      · subst n; change some (Input.senderAccepted (.parent ParentTrace.duty)) = some (Input.dutyTaken duty attempt) at present; cases present
       · exact (equalAt n equal).symm
     · intro n duty attempt present _
       by_cases equal : n = 25
-      · subst n; change none = some (.dutyTaken duty attempt) at present; cases present
+      · subst n; change none = some (Input.dutyTaken duty attempt) at present; cases present
       · exact equalAt n equal
   refine ⟨onlyParentFault, original, good, bad, aInput, bInput, 18, duty, aBoot, bBoot, aFit, bFit, rfl,
     pairMatches, causal, sameStates, sameMoves, aFair, bFair,
