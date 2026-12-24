@@ -135,7 +135,9 @@ func (s *server) commitEngineRequest(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 	s.publish(ctx, committed.published...)
-	loseEngineAnswer(req.kind)
+	if refusal == "" {
+		loseEngineAnswer(req.kind)
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }
 
