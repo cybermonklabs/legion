@@ -469,14 +469,18 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 	}()
 	var started time.Time
 	var current *time.Time
+	var counts []*int64
 	var catchUp bool
 	if err := r.pool.QueryRow(ctx, `
-		select clock_timestamp(),
-			(select f.read_at from `+windowCurrentFiles+`
-				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.base_ref = $4 and `+windowFilesCounted+`),
+		select clock_timestamp(), saved.read_at, saved.counts,
 			exists (select from (`+windowCatchUpFileLists+`) b
-				where b.number = $2 and b.head_sha = $3 and b.base_ref = $4)`,
-		repo.full, head.Number, head.HeadSHA, head.BaseRef).Scan(&started, &current, &catchUp); err != nil {
+				where b.number = $2 and b.head_sha = $3 and b.base_ref = $4)
+		from (select 1) seed left join lateral (
+			select f.read_at, case when $5 then array[w.changed_files, w.additions, w.deletions] end as counts
+			from `+windowCurrentFiles+`
+			where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.base_ref = $4 and `+windowFilesCounted+`
+		) saved on true`,
+		repo.full, head.Number, head.HeadSHA, head.BaseRef, aged).Scan(&started, &current, &counts, &catchUp); err != nil {
 		return false, false, err
 	}
 	if aged {
@@ -539,29 +543,14 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 		}
 	}
 	if aged {
+		if unread != "" {
+			return false, false, errors.New(unread)
+		}
 		if pull.State != "open" {
 			return false, false, nil
 		}
-		var wrote bool
-		err := r.pool.QueryRow(ctx, `
-			with refreshed as (
-				update pull_request_window_files f set
-					files = $5, unread = $6, read_at = $7, changed_files = $8, additions = $9, deletions = $10
-				where f.repo = $1 and f.number = $2 and f.head_sha = $3 and f.base_ref = $4 and f.read_at = $11
-					and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo)
-						and h.number = f.number and h.state = 'open' and h.head_sha = f.head_sha and h.base_ref = f.base_ref)
-				returning f.repo, f.number, f.head_sha, f.changed_files, f.additions, f.deletions
-			), counted as (
-				update pull_request_window_facts w set changed_files = f.changed_files, additions = f.additions, deletions = f.deletions
-				from refreshed f
-				where w.repo = f.repo and w.number = f.number and w.head_sha = f.head_sha and w.updated_at <= $7
-					and w.changed_files is not null
-					and (w.changed_files, w.additions, w.deletions) is distinct from (f.changed_files, f.additions, f.deletions)
-			)
-			select exists (select from refreshed)`,
-			repo.full, head.Number, head.HeadSHA, head.BaseRef, append([]string{}, files...), unread, started,
-			pull.ChangedFiles, pull.Additions, pull.Deletions, *current).Scan(&wrote)
-		return wrote, unread != "", err
+		stored, err := r.replaceAgedFileList(ctx, head, pull, files, *current, started, counts)
+		return stored, false, err
 	}
 	_, err = r.pool.Exec(ctx, `
 		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at, changed_files, additions, deletions)
@@ -571,6 +560,48 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 			changed_files = excluded.changed_files, additions = excluded.additions, deletions = excluded.deletions`,
 		repo.full, head.Number, head.HeadSHA, head.BaseRef, append([]string{}, files...), unread, started, pull.ChangedFiles, pull.Additions, pull.Deletions)
 	return err == nil, unread != "", err
+}
+
+func (r *WindowReconcile) replaceAgedFileList(ctx context.Context, head PullRequestHead, pull pullRequestPayload, files []string, previous, started time.Time, counts []*int64) (bool, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := lockWindowBase(ctx, tx, head.Repo); err != nil {
+		return false, err
+	}
+	if err := lockWindowFacts(ctx, tx, head.Repo, head.Number); err != nil {
+		return false, err
+	}
+	var wrote bool
+	err = tx.QueryRow(ctx, `
+		with refreshed as (
+			update pull_request_window_files kept set
+				files = $5, read_at = $6, changed_files = $7, additions = $8, deletions = $9
+			where kept.repo = $1 and kept.number = $2 and kept.head_sha = $3 and kept.base_ref = $4 and kept.read_at = $10
+				and exists (select from `+windowCurrentFiles+`
+					`+windowOpenFileHead+`
+					where c.repo = kept.repo and c.number = kept.number and c.unread = ''
+						and (w.changed_files is null or w.head_sha = c.head_sha)
+						and array[w.changed_files, w.additions, w.deletions] is not distinct from $11::bigint[]
+						and not exists (select from merge_window_base_force_pushes p
+							where p.repo = c.repo and p.base_ref = c.base_ref and p.invalidated_at >= $6)
+						and `+windowFilesCounted+`)
+			returning kept.repo, kept.number, kept.head_sha, kept.changed_files, kept.additions, kept.deletions
+		), counted as (
+			update pull_request_window_facts w set changed_files = f.changed_files, additions = f.additions, deletions = f.deletions
+			from refreshed f
+			where w.repo = f.repo and w.number = f.number and w.head_sha = f.head_sha and w.changed_files is not null
+				and (w.changed_files, w.additions, w.deletions) is distinct from (f.changed_files, f.additions, f.deletions)
+		)
+		select exists (select from refreshed)`,
+		head.Repo, head.Number, head.HeadSHA, head.BaseRef, files, started, pull.ChangedFiles, pull.Additions, pull.Deletions, previous, counts).Scan(&wrote)
+	if err != nil || !wrote {
+		return false, err
+	}
+	err = tx.Commit(ctx)
+	return err == nil, err
 }
 
 const (

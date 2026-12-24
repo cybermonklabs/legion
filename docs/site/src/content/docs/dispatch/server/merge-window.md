@@ -106,7 +106,9 @@ In each group, a pass reads every repository's readiness-blocking lists, in repo
 After missing and catch-up lists, the pass uses its remaining file-read time to reread up to ten complete lists across the repositories it read, oldest first.
 A list becomes eligible at six hours old, even if its head and base branch name have not changed: an ordinary merge to the base can change GitHub's list at the same head.
 A backlog can delay the reread past six hours.
-The window keeps using the list while it waits for a turn, and a failed reread defers another attempt for one hour.
+The window keeps using the last complete list until a complete reread replaces it, unless the head, base, or recorded counts invalidate it first.
+A failed reread, including a truncated response, defers another attempt for one hour.
+A rate limit or the end of the file phase does not start that wait.
 Each wakes the evaluator when it records any list.
 The window reads a list again if the pull request's head or base branch name changes, if its last pull_request body gives other counts of its change (`changed_files`, `additions`, `deletions`) than the list was read at, if GitHub reports a force push to that base branch, or if that branch is deleted or created.
 `merge_window_base_force_pushes` records these base branch events.
@@ -135,13 +137,13 @@ A mismatch fails the read and leaves the list to be read again, except when the 
 A pass forgets the files and failed file reads of a pull request that is no longer open.
 Each page of the list is read within 16 MiB, the bound of the other large GitHub listings.
 A page of 100 files past that bound is read again from the first page as pages of 10.
-A successful page of 10 still past the bound is recorded as unread at that head and base.
+If a page of 10 still exceeds the bound, Dispatch records a missing list as unread and keeps an aged complete list.
 One pull request's file read, its pages and the read that confirms its head and base, takes at most 30 seconds, less than the file reads' least time, so the first read of every pass meets its own bound before their end;
-a read that bound cuts short records no list, so that pull request's code owners stay unread until a later read, and the reads go on to the next pull request.
+a read that bound cuts short records no list, and the reads go on to the next pull request.
 A read that fails on its own, its bound among the reasons, records its failure, which puts that pull request behind those in its part whose read never failed there;
 a read cut off by the end of file reads, a rate limit, or the catch-up allowance keeps its place.
 The end of the file reads stops them where they stand and is no failure of the pass, so a backlog of file lists never keeps a repository's read from completing;
-a rate limit ends that repository's file reads and is a failure of the pass.
+a rate limit ends that repository's file reads and is a failure of the pass unless it occurs during the optional rereads.
 The pass log counts completed repository reads (`complete`), whole lists recorded (`files_read`), lists recorded unread because GitHub counts more files than the 3,000 it lists or a page passes the bound (`files_capped`), failed file reads (`files_failed`), and chosen lists left unread (`files_left`), including those held by the catch-up allowance.
 It gives the time spent choosing lists (`files_choosing`) and the longest read that recorded a list (`files_longest`).
 Changes to reviews, window facts, checks, repository facts, and merge groups notify the evaluator on `dispatch_merge_window`.
