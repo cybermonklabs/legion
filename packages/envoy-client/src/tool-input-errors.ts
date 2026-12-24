@@ -12,14 +12,15 @@ export class ToolInputError extends Error {
   ) {
     const count = problems.length;
     const spec = commandSpec(tool);
-    const help = spec !== undefined
-      ? [
-          ...(options?.aboutAFlag === false
-            ? []
-            : [`Allowed flags: ${commandFlags(tool).join(", ")}`]),
-          `Example: ${commandLine(tool, { ...spec.example })}`,
-        ]
-      : [];
+    const help =
+      spec !== undefined
+        ? [
+            ...(options?.aboutAFlag === false
+              ? []
+              : [`Allowed flags: ${commandFlags(tool).join(", ")}`]),
+            `Example: ${commandLine(tool, { ...spec.example })}`,
+          ]
+        : [];
     super(
       [
         `${spec === undefined ? tool : `dispatch ${commandName(tool)}`} was not called: ${count} problem${count === 1 ? "" : "s"}`,

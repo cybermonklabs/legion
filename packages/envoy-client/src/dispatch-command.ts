@@ -5,8 +5,8 @@ import {
   PROJECT_KEY_RULE,
   zodSchemaApi,
 } from "@legion/contracts";
-import { goBlankPattern } from "@legion/contracts/go-blank";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import {
   type CommandFlagRow,

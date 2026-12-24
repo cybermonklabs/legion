@@ -754,7 +754,9 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     (result) => ({ outcome: "result" as const, text: result.text }),
     (error: Error) => ({ outcome: "error" as const, text: error.message })
   );
-  const text = tool.startsWith("dispatch_work_") ? run.text.replace(UUID_PATTERN, "<id>") : run.text;
+  const text = tool.startsWith("dispatch_work_")
+    ? run.text.replace(UUID_PATTERN, "<id>")
+    : run.text;
   const recorded: RecordedRun = {
     tool,
     call,

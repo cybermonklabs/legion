@@ -82,8 +82,8 @@ type Deps struct {
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
 	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
 	// renewal back.
-	Store     *store.Store
-	Publisher Publisher
+	Store            *store.Store
+	Publisher        Publisher
 	HoldPublishTypes []string
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker

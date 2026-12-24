@@ -1429,10 +1429,8 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
 
 test("issue JSON read prints the recorded mode and epochs without reading the event log", async () => {
   const issue = { ...issueBody("CORE-1"), mode: "a2", mode_epoch: 2, run_epoch: 3 };
-  const { result, requests } = run(
-    "dispatch_read",
-    { issue: issue.key, json: true },
-    () => Response.json(issue)
+  const { result, requests } = run("dispatch_read", { issue: issue.key, json: true }, () =>
+    Response.json(issue)
   );
 
   expect(JSON.parse((await result).text)).toEqual(issue);

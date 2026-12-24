@@ -11,8 +11,8 @@ import {
   commandNamePattern,
   commandsHelp,
   type ParsedCommand,
-  parseCommand,
   PROJECT_UPDATE_COMMAND,
+  parseCommand,
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
@@ -450,7 +450,8 @@ export async function runDispatchCli(
     print(JSON.stringify(parsed.args, null, 2));
     return OK;
   }
-  const hostless = (isProjectUpdate || command?.hostless !== undefined) && ledgerHost() === undefined;
+  const hostless =
+    (isProjectUpdate || command?.hostless !== undefined) && ledgerHost() === undefined;
   const privateReservation =
     parsed.tool === "dispatch_api" &&
     parsed.args.method === "POST" &&

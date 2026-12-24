@@ -16,8 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: engineevent.EngineHTTPAnswer{}},
 		Scope:       scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true,
 		CLI: []cliBinding{{
-			Path:     "work report",
-			Bind:     []cliBind{{cliInput: cliInput{partPath, "key"}, Flag: "--issue"}},
+			Path: "work report",
+			Bind: []cliBind{{cliInput: cliInput{partPath, "key"}, Flag: "--issue"}},
 			Examples: []string{
 				"work report --issue CORE-1 --file report.json",
 				"work report --issue CORE-1 --file -",
