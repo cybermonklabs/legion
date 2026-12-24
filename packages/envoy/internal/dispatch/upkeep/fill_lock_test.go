@@ -90,8 +90,6 @@ func TestTheCountsFillWaitsForItsInputsPastTheRolesDefault(t *testing.T) {
 	}
 }
 
-// holdUpkeep takes search upkeep's hold for a holder of its own and answers that holder, so a
-// test can run the holder's work on a pool of its choosing.
 func holdUpkeep(t *testing.T, f *fixture) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
@@ -106,9 +104,6 @@ func holdUpkeep(t *testing.T, f *fixture) uuid.UUID {
 	return id
 }
 
-// oneConnection opens a pool of config's settings that holds one connection, and answers it with
-// that connection's backend process id, so a test can watch the one backend a worker on the pool
-// runs on.
 func oneConnection(t *testing.T, config *pgxpool.Config) (*pgxpool.Pool, uint32) {
 	t.Helper()
 	config = config.Copy()

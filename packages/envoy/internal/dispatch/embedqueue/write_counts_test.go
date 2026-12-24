@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The write counts of embeddings (store migration 20261224022140_embeddings_write_counts) count the
-// writes that the content triggers' enqueue and this queue make, through their own code.
-
 type writeCountRow struct {
 	at    time.Time
 	class string
@@ -41,8 +38,6 @@ func readWriteCountRows(t *testing.T, database *store.Store) []writeCountRow {
 	return counts
 }
 
-// countsOf runs act and answers the counts of the rows of embeddings_write_counts it added, summed
-// by class.
 func countsOf(t *testing.T, database *store.Store, act func()) map[string]int64 {
 	t.Helper()
 	before := readWriteCountRows(t, database)
@@ -60,8 +55,6 @@ func countsOf(t *testing.T, database *store.Store, act func()) map[string]int64 
 	return counts
 }
 
-// openWriteCountsStore is a migrated test database with the write counts' triggers installed, as
-// the server's maintenance pass installs them (store.InstallEmbeddingsWriteCountsTriggers).
 func openWriteCountsStore(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -71,13 +64,6 @@ func openWriteCountsStore(t *testing.T) *store.Store {
 	return database
 }
 
-// queueWrites makes, through the content trigger of issues and this queue's own batch, every write
-// the two make of an issue's row, and answers what each added to the write counts: the insert of
-// an issue whose title has nothing to embed and of one whose title has (the trigger's
-// embeddings_enqueue inserts each row); a write of the second's title as it was (the enqueue's
-// upsert writes nothing); a change of its title (the upsert updates the row and keeps its vector);
-// and one batch (ProcessBatch, under the queue's hold with the queue on, testBatch), which settles
-// the first row with no vector and commits the second's vector, with no claim.
 func queueWrites(t *testing.T, database *store.Store) map[string]map[string]int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -102,7 +88,6 @@ func queueWrites(t *testing.T, database *store.Store) map[string]map[string]int6
 	return got
 }
 
-// wantQueueWrites is what each step of queueWrites adds to the write counts.
 var wantQueueWrites = map[string]map[string]int64{
 	"insert":        {"insert": 2},
 	"same title":    {},
