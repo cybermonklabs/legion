@@ -119,9 +119,6 @@ A pull request's ordinary run passes `--test_timeout_filters=short,moderate --te
 So no test on a pull request reads the module cache.
 The Go build-tag and test-name checks use the declared Go SDK in the sandbox. They do not require the job's module cache.
 
-The x86-64 leg sets up its Buildx builder only when a selected target needs to build an image or a selected target reads the listener image.
-Its step took 10 s at the median and 13 s at p90 of the 15 test-x86_64 pull request legs below.
-
 What a skipped restore changes is speed alone, never a key or a result.
 The tests see the caches through `GOCACHE` and `GOMODCACHE` (`.bazelrc`'s `test:ci --test_env` lines), whose values setup-bazel's `export-go-env` reads from `go env` (with `GOROOT`) and which name the same paths with or without a restore; `GOPATH` is a bare `--test_env` that the job leaves unset.
 Cached tests that invoke `go` or `gofmt` declare the tool in their Bazel target.

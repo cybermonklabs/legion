@@ -482,11 +482,6 @@ all_files()
 
 workspace_sources(name = "tree")
 
-workspace_sources(
-    name = "context_tree",
-    kind = "context",
-)
-
 exports_files(
     ["ARCHITECTURE.md"],
     visibility = ["//scripts:__pkg__"],

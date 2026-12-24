@@ -13,7 +13,6 @@ A validated empty part runs no tests and passes; the result reader itself refuse
 
 `restores`, the first step after the selection's download, validates the manifest and writes the step outputs of the leg's own job that `cmd_restores` in `.github/scripts/ci-leg.sh` names. Among them, one a line:
 
-- `buildx`, on which a test-x86_64 leg sets up the image builds' buildx builder: false on the `pull_request` route, as `host-go` is ([which legs restore the host Go caches](ci-caches.md#which-legs-restore-the-host-go-caches)).
 - `docker`, on which `setup-bazel` starts the test Docker and the step "Check the test Docker's contract" runs its canary.
 - `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload.
 - `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` and only where `host-go` is true ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).

@@ -155,5 +155,5 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# This package's context_files and go_files, and its aggregates (bazel/go/defs.bzl, all_files).
+# This package's go_files, and its aggregates (bazel/go/defs.bzl, all_files).
 all_files()
