@@ -147,6 +147,50 @@ func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
 	}
 }
 
+func TestRecordHeldUnderAnEndedContextRefusesAtOnce(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := standingFake()
+	s := openStore(t, conn, WithClock(fake))
+	h := head{"acme", "widgets", "7", heldCommit}
+	settledRecord(t, s, h, fake)
+	unread(t, s)
+
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	type answer struct {
+		heads []contracts.CIHead
+		err   error
+	}
+	at := fake.Now()
+	done := make(chan answer, 1)
+	go func() {
+		heads, err := s.RecordHeld(ended, heldRun(h.owner, h.repo, h.sha))
+		done <- answer{heads, err}
+	}()
+	var got answer
+	// The test never moves fake: a call that waits for the copy's first read past its caller's end
+	// arms that wait on the store's clock and never answers, so the armed wait is what fails it.
+	waiting := testwait.Until(t, "RecordHeld under an ended context to answer, or to arm a wait on the store's clock", func() ([]time.Time, bool) {
+		select {
+		case got = <-done:
+			return nil, true
+		default:
+		}
+		armed := fake.Armed()
+		return armed, len(armed) > 0
+	})
+	if len(waiting) > 0 {
+		t.Fatalf("RecordHeld under an ended context armed %v on the store's clock to wait for the copy's first read, want it to answer at once", waiting)
+	}
+	if !errors.Is(got.err, kvwatch.ErrRefilling) || len(got.heads) != 0 {
+		t.Fatalf("RecordHeld under an ended context before the copy's first read answered %+v, %v, want no head and kvwatch.ErrRefilling", got.heads, got.err)
+	}
+	if armed, now := fake.Armed(), fake.Now(); len(armed) != 0 || !now.Equal(at) {
+		t.Fatalf("RecordHeld under an ended context left %v armed on the store's clock at %v, want nothing armed and the clock still at %v", armed, now, at)
+	}
+}
+
 type heldWaitKey struct{}
 
 type heldWaitArm struct {
