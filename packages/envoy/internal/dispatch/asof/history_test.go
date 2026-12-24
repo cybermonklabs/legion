@@ -495,11 +495,18 @@ func TestAVersionBeforeTheIssuesHistoryAnswersAtItsCut(t *testing.T) {
 	versionsBeforeTheHistoryAnswerAtTheirCut(t, issueHistories)
 }
 
-// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the comments and the messages.
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the comments and their delivery attempts.
 //
 //nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
-func TestAVersionBeforeThePostsHistoryAnswersAtItsCut(t *testing.T) {
-	versionsBeforeTheHistoryAnswerAtTheirCut(t, postHistories)
+func TestAVersionBeforeTheCommentsHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, commentHistories)
+}
+
+// TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the messages and their delivery attempts.
+//
+//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
+func TestAVersionBeforeTheMessagesHistoryAnswersAtItsCut(t *testing.T) {
+	versionsBeforeTheHistoryAnswerAtTheirCut(t, messageHistories)
 }
 
 // TestAVersionBeforeTheHistoryAnswersAtItsCut's runs for the projects.
@@ -512,14 +519,15 @@ func TestAVersionBeforeTheProjectsHistoryAnswersAtItsCut(t *testing.T) {
 var (
 	askHistories     = []string{"ask_followers", "asks"}
 	issueHistories   = []string{"issue_components", "issue_external_links", "issue_links", "issues"}
-	postHistories    = []string{"comments", "messages"}
+	commentHistories = []string{"comment_deliveries", "comments"}
+	messageHistories = []string{"message_deliveries", "messages"}
 	projectHistories = []string{"projects"}
 )
 
 func ungroupedHistories(t *testing.T) []string {
 	t.Helper()
 	grouped := map[string]bool{}
-	for _, group := range [][]string{askHistories, issueHistories, postHistories, projectHistories} {
+	for _, group := range [][]string{askHistories, issueHistories, commentHistories, messageHistories, projectHistories} {
 		for _, table := range group {
 			if historyEntities[table] == nil {
 				t.Fatalf("a group of TestAVersionBeforeTheHistoryAnswersAtItsCut names %s, which no registered history holds", table)
