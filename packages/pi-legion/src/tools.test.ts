@@ -3030,21 +3030,17 @@ test.each([
     },
   ]);
   expect(declared).toEqual([]);
+  const clockOnly = { op: "declare_wait", waiting_on: "a deadline", wake_at: golden.wait.wakeAt };
   for (const invalid of [
-    { op: params.op, waiting_on: params.waiting_on, wake_at: params.wake_at, endsOn },
-    { op: params.op, waiting_on: params.waiting_on, wake_at: params.wake_at, waitId },
+    clockOnly,
+    { ...clockOnly, endsOn },
+    { ...clockOnly, waitId },
     { ...params, endsOn: [] },
   ]) {
     const rejected = await tool.execute("", invalid, undefined, undefined, context());
     expect(rejected.isError).toBe(true);
   }
   expect(posted).toHaveLength(1);
-  const clockOnly = { op: "declare_wait", waiting_on: "a deadline", wake_at: golden.wait.wakeAt };
-  const clockAnswer = await tool.execute("", clockOnly, undefined, undefined, context());
-  expect(clockAnswer.isError).not.toBe(true);
-  expect(posted).toHaveLength(2);
-  expect(posted[1]).not.toHaveProperty("endsOn");
-  expect(posted[1]).not.toHaveProperty("waitId");
   expect(declared).toEqual([]);
 });
 

@@ -55,22 +55,22 @@
 
 - Use `dispatch ask --issue KEY` only for a person's authority, taste or risk appetite. Use `envoy_send` for a question another agent can answer.
   If an item in `obligations` still needs evidence, put its ID in `defer` as in step 2.
-- After asking, request any steps whose dependencies already hold. Include `{"type":"ask.answered","id":"ASK_ID"}` in your next wait's `ends_on`, using the ID Dispatch returned.
+- After asking, request any steps whose dependencies already hold. Include `{"type":"ask.answered","id":"ASK_ID"}` in your next wait's `endsOn`, using the ID Dispatch returned.
   On wake, read the ask with `dispatch read --ref dispatch://KEY/ask/ASK_ID`. In the work record, find its `answers[]` row by `ask_id`. Read the `ask_answer` obligation whose `obligation_id` matches that row.
   Apply the answer in your decision, with that obligation ID in `obligation_ids`. If no answer arrived, check whether you still need it before waiting again.
 - If a task needs a child's result, read `status` with `dispatch read --issue CHILD_KEY --json`.
-  Include `{"type":"issue.status_changed","id":"CHILD_KEY"}` in your wait's `ends_on`.
+  Include `{"type":"issue.status_changed","id":"CHILD_KEY"}` in your wait's `endsOn`.
   After `declare_wait` succeeds, read the child's `status` once more with the same command.
   Compare it to the status you read before declaring the wait.
   If it changed, use the new status to decide what can run now. If nothing can run, end the turn.
   If it did not change, end the turn. Do not poll.
   The status read does not end the registered wait. Legion can still wake you for a matching event or deadline.
-  To replace an open wait, declare a new one with a fresh `wait_id` and `ends_on`.
+  To replace an open wait, call `declare_wait` with a fresh `waitId`. Include every event you still need in `endsOn`, even if the list has not changed.
   On wake, read the child's status with the same command. Read your own work record with `dispatch work read --issue KEY`.
   Do not repeat a decision or request that the work record already shows.
   Request work only after the child result required in your task's `needs` holds.
 - When no step can run, call `declare_wait` once with all events that can unblock work, including the ask and child predicates above when both apply.
-  Include `{"type":"work.obligation_opened"}` when a new obligation can make work ready. Use a fresh `wait_id` from `uuidgen`. Name what you are waiting on in `waiting_on`. Use the earliest next check time in RFC 3339 for `wake_at`.
+  Include `{"type":"work.obligation_opened"}` when a new obligation can make work ready. Use a fresh `waitId` from `uuidgen`. Name what you are waiting on in `waiting_on`. Use the earliest next check time in RFC 3339 for `wake_at`.
 - You can message the project controller directly. It receives no automatic notice of your issue's work.
   For a project decision, such as which issues to admit first, run `envoy_role_get` with role `legion-PROJECT-controller`.
   Use the lowercase value of `LEGION_PROJECT` for `PROJECT`. Send the question to the reported session ID with `envoy_send`.
@@ -106,10 +106,11 @@
 
 - To assign a task to a child architect, set `sub_owner: {"child_issue":"CHILD_KEY"}` on that task in `plan_select`.
   Check `tasks[].sub_owner` for the child and the `request_id` it will use as `session_request_id` in its report.
-  Request the parent-owned steps when their dependencies hold. Leave the child architect to plan and request its own steps, then report the joined work against the parent request.
+  Request the parent-owned steps when their dependencies hold. The child's architect plans and joins the child's work, then reports that work against the sub-owner request. Do not report on the child's behalf.
 - To take in unclaimed work, run `dispatch read --issue SOURCE --json`. Check that `claim` is null, `project` matches yours, and `mode` is `"a2"`.
   Run `dispatch issue-update --issue SOURCE --parent KEY`. Keep the source issue key and existing tasks.
-  Once you hold its custody, read `dispatch work read --issue SOURCE`. Select a first plan only if `plan` is null.
+  This leaves the child unclaimed. Set `sub_owner.child_issue` to the source issue key on the task in your own plan.
+  The child's architect claims the child and selects a plan if it has none. It reports against your task's sub-owner request.
 - Before moving an issue that has a session claim, find `claim.actor.id` with `dispatch read --issue SOURCE --json`.
   Use `envoy_sessions` to find that session. If it holds the live claim, use `envoy_send` to ask it to acknowledge handover. A missing session listing does not remove a Dispatch claim.
   The outgoing architect records `kind: handover_acknowledge` and your issue key as `parent_issue` in `dispatch work decide` on the source.
