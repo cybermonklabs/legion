@@ -116,7 +116,7 @@ func (st *workflowRouting) tableEffect(at core.Time, f TableEffect) {
 }
 
 func (st *workflowRouting) wake(at core.Time, ref ID) {
-	if ref.Kind != workflow.ObligationStep && ref.Kind != "start" {
+	if ref.Kind != "start" {
 		return
 	}
 	if issue, _, cut := strings.Cut(ref.Subject, "/"); cut {

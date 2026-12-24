@@ -4,16 +4,18 @@
 -- LastOutage keys, which the release's strict decoder refuses. A project whose table holds an
 -- open outage item gets that item's end queued on the issue that opened it, under the table's
 -- next effect id, as the table's own end would have been; nothing ends it after this release.
--- The queued work, alert and outage points, the owner notices of work points and the alerts of
--- alert points are deleted: this release knows none of them. core_outage_origins, read only to
--- end an outage, is dropped.
+-- The queued work, alert and outage points, the owner notices of work points, the alerts of
+-- alert points and the issue messages of those alerts, whose words promise an outage item, are
+-- deleted: this release knows none of them. core_outage_origins, read only to end an outage, is
+-- dropped.
 --
 -- Run the way back for the release that removes the obligation timers with every daemon sharing
 -- the database stopped. It recreates core_outage_origins empty, takes each entry's Until key off
 -- the saved tables, which the release before does not decode, and deletes each queued point of a
--- declared wait, which it refuses. The deleted points, owner notices and alerts do not return,
--- and the entries keep no work, alert or outage point, so the release before times none of the
--- obligations this release saved.
+-- declared wait, which it refuses. The deleted points, owner notices, alerts and messages do not
+-- return, and the entries keep no work, alert or outage point, so the release before times none
+-- of the obligations this release saved. The tables keep no LastOutage, so the release before
+-- numbers its next outage item from 1 again.
 --
 -- begin;
 -- create table if not exists core_outage_origins (
@@ -56,6 +58,7 @@ update core_obligation_tables t set state = jsonb_set(t.state, '{Table}',
 delete from outbox where kind = 'core_point' and payload->>'point' in ('work', 'alert', 'outage');
 
 delete from outbox where (kind = 'notice' and payload->>'kind' = 'core-obligation-owner')
-  or (kind = 'controller_notice' and payload->>'kind' = 'core-obligation-alert');
+  or (kind = 'controller_notice' and payload->>'kind' = 'core-obligation-alert')
+  or (kind = 'dispatch_message' and payload->>'body' like 'Obligation % remains open at its alert point; no agent carries it%');
 
 drop table core_outage_origins;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -82,7 +83,8 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 			}
 		} else {
 			for _, entry := range next.Table.Entries {
-				if entry.ID.Kind != kind || entry.ID.Episode != int64(effect.ID) || !strings.HasPrefix(entry.ID.Subject, subject+"/") {
+				if entry.ID.Kind != kind || entry.ID.Episode != int64(effect.ID) || !strings.HasPrefix(entry.ID.Subject, subject+"/") ||
+					slices.ContainsFunc(before.Table.Entries, func(old composed.Entry) bool { return old.ID == entry.ID }) {
 					continue
 				}
 				if ref.Kind != "" {
