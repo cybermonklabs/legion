@@ -8,6 +8,7 @@ import (
 )
 
 func TestTwoChecksOfOneIssueStandSideBySide(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := migratedStore(t)
 	records := NewStore()

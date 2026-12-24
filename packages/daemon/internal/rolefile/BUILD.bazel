@@ -20,7 +20,6 @@ go_test(
         "rename_test.go",
         "rolefile_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":rolefile"],
     tags = ["x86_64"],
     deps = [

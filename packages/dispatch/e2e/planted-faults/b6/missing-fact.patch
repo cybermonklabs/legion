@@ -1,0 +1,17 @@
+diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
+index bc2b3ca814de20246f860e1b2d26c7520f6690bb..a63e177132c48e7fe54a791ccad3f1832f4fea6c 100644
+--- a/packages/dispatch/e2e/load-settled-expected.ts
++++ b/packages/dispatch/e2e/load-settled-expected.ts
+@@ -29,7 +29,10 @@
+     requests: PAGE_LOAD,
+   },
+   query: {
+-    loaded: "[data-testid=issue-column]",
+-    requests: PAGE_LOAD,
++    loaded: "[data-planted-late-query]",
++    requests: [
++      { count: 2, route: "/api/v1/issues/:id" },
++      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
++    ],
+   },
+ };

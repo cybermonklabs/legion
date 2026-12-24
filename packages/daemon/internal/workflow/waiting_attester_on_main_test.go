@@ -8,21 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A implements and passed at head-a. M tests A and implements nothing; Z needs M, so M does not
-// merge. M's tester fails A before M ever passed, so A goes back to its implementation and M waits
-// for its attestation at the passed head "". GitHub then merges M's own pull request as M's own.
-// A's implementer passes A again at the same head, head-a, so M's join of A stays current and only
-// M's failed row calls for its rejoin. The settle of A's pass finds M ready, its row failed: M is
-// joined again, as an attester whose own work is on main is (the settle's waiting branch rejoins it
-// as the stale join does): it runs again at its first attesting place
-// and waits for its join at the next attempt, one pass counted, its passed head still "" and its
-// own pull request still merged, and Z, which needs it, still waits. With M's own pull request
-// open, the control, M is joined again the same way.
-//
-// The fault it catches is the waiting branch's on-main guard: M, on main, moves on past its failed
-// row and passes at head "", where no attestation finishes it and, its join current, no stale-join
-// rejoin reaches it. A new head of A would hide the fault: the stale-join rejoin, which reads no
-// on-main fact, joins M again in the same fact after it passed.
 func TestAWaitingAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain(t *testing.T) {
 	t.Parallel()
 	for _, merged := range []bool{true, false} {

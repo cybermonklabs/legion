@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// assertTodoWakeRow reads the durable wake itself, held or released. The payload must remain a
-// normal controller todo notice that the strict outbox decoder understands.
 func assertTodoWakeRow(t *testing.T, pool *pgxpool.Pool, issue string, created, next time.Time) record.OutboxRow {
 	t.Helper()
 	var count int
@@ -61,7 +59,6 @@ func assertNoTodoWake(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// assertTodoWakeDue uses the outbox's real due-row rule, not a next_at comparison in the test.
 func assertTodoWakeDue(t *testing.T, pool *pgxpool.Pool, at time.Time, wantID int64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -99,9 +96,6 @@ func finishTodoWake(t *testing.T, pool *pgxpool.Pool, row record.OutboxRow, at t
 	})
 }
 
-// A committed todo event keeps its first issue and original due across a stop before payment.
-// Boot and recovery use the same durable intent even with owed=paid=0. Their final slot judgement
-// either releases the wake or consumes it; freeing a slot later cannot revive a consumed wake.
 func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) {
 	t.Parallel()
 	const first, second, running = "LEGION-FIRST", "LEGION-SECOND", "LEGION-RUNNING"
@@ -130,7 +124,6 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 					seedSlotted(t, pool, running, "A")
 				}
 				applyUnsettled(t, pool, "dispatch", "first", unlabelledTodo(first), engineStub{}, stopped)
-				// Redelivery of the same committed event must not add an intent or an owe.
 				applyUnsettled(t, pool, "dispatch", "first", unlabelledTodo(first), engineStub{}, stopped)
 				now = fixedNow.Add(5 * time.Second)
 				applyUnsettled(t, pool, "dispatch", "second", unlabelledTodo(second), engineStub{}, stopped)
@@ -148,15 +141,14 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 					finishTodoWake(t, pool, row, fixedNow.Add(todoWakeDelay))
 				}
 
-				// Discard stopped: the new admission shares only the database with it.
 				booted := quiet(t, 1)
 				booted.now = func() time.Time { return fixedNow.Add(10 * time.Second) }
 				if owed, paid := owedCounts(booted); owed != 0 || paid != 0 {
 					t.Fatalf("new admission has owed=%d paid=%d, want 0, 0", owed, paid)
 				}
 				if recovery {
-					if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-						if err := intake.SerializeFacts(ctx, tx); err != nil {
+					if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+						if err := testpg.TakeExclusive(ctx, tx); err != nil {
 							return err
 						}
 						_, err := booted.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
@@ -194,8 +186,6 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 	}
 }
 
-// A failure after admission has written its intent or paid it rolls back that effect too. A
-// rolled-back payment can neither release an unjudged wake nor lose a held one by consuming it.
 func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 	t.Parallel()
 	for _, full := range []bool{false, true} {
@@ -208,7 +198,7 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 				seedSlotted(t, pool, "LEGION-RUNNING", "A")
 			}
 			abort := errors.New("abort after admission")
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", "todo", unlabelledTodo("LEGION-1"),
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "todo", unlabelledTodo("LEGION-1"),
 				engineStub{}, admission, abortTodoFact{abort}); !errors.Is(err, abort) {
 				t.Fatalf("aborted event returned %v, want %v", err, abort)
 			}
@@ -218,7 +208,7 @@ func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 			}
 			applyUnsettled(t, pool, "dispatch", "todo", unlabelledTodo("LEGION-1"), engineStub{}, admission)
 			held := assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, record.TodoHeldAt)
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "owed-pass", "pay", intake.OwedPass{},
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "owed-pass", "pay", intake.OwedPass{},
 				admission, abortTodoFact{abort}); !errors.Is(err, abort) {
 				t.Fatalf("aborted payment returned %v, want %v", err, abort)
 			}
@@ -245,9 +235,6 @@ func (h abortTodoFact) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Resul
 	return intake.Result{}, h.err
 }
 
-// The paying transaction releases its wake even when the store cannot yet report its commit.
-// After that wake is delivered, a later event's held row survives the older pass's real late
-// hooks, both before and after a newer pass pays it. No in-memory deletion decides either row.
 func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *testing.T) {
 	t.Parallel()
 	for _, payBeforeHook := range []bool{false, true} {
@@ -294,8 +281,6 @@ func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *tes
 	}
 }
 
-// Only a real paying pass may consume an intent. Facts with no promotion pass leave it held,
-// even when they judge the admission block for their own purpose.
 func TestAFactWithoutAPayingPassLeavesTheTodoWakeHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -328,8 +313,6 @@ func TestAFactWithoutAPayingPassLeavesTheTodoWakeHeld(t *testing.T) {
 	assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, fixedNow.Add(todoWakeDelay))
 }
 
-// A normal todo notice already awaiting publication supersedes the held intent. Payment consumes
-// only the held row and leaves the publishable notice's identity, payload and due time alone.
 func TestAPublishableTodoWakeCoversAHeldIntent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -350,9 +333,6 @@ func TestAPublishableTodoWakeCoversAHeldIntent(t *testing.T) {
 	assertTodoWakeRow(t, pool, publishable.Issue, publishable.CreatedAt, publishable.NextAt)
 }
 
-// Two unknown commits can report in reverse order after another event has committed. Both
-// payments already changed their own rows durably, so neither late hook may consume that event's
-// newer intent, and the next pass must still release it at its own original due time.
 func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	t.Parallel()
 	r := newOutcomeRig(t)
@@ -372,7 +352,7 @@ func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	r.clock.Set(second(35))
 	applyUnsettled(t, r.shared, "dispatch", "second-todo", unlabelledTodo("LEGION-SECOND"), engineStub{}, r.admission)
 	proxied, laterFault := testdb.CommitFaults(t, r.direct.Config().ConnString())
-	laterPool := store.NewPool(openOutcomePool(t, proxied))
+	laterPool := testpg.ForProject(openOutcomePool(t, proxied))
 	r.clock.Set(second(36))
 	laterFired := laterFault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	secondPayment := applying(laterPool, "owed-pass", "second-payment", intake.OwedPass{Since: second(1)}, r.admission)

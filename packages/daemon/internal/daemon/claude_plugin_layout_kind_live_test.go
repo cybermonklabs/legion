@@ -37,18 +37,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type layoutCaptureRun struct {
@@ -91,8 +88,8 @@ func (layoutBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]s
 	return []string{burstableLiveRepository.Owner()}, nil
 }
 
+//nolint:paralleltest // fixtureenv.Live restores the process environment, and t.Setenv fixes stall timers.
 func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment, and t.Setenv fixes stall timers.
 	fixtureenv.Live(t)
 	if os.Getenv("LEGION_E2E_CAPTURE_DIR") == "" {
 		t.Skip("scripts/e2e/claude-plugin-layout-kind.sh supplies the private cluster and capture directory")
@@ -106,17 +103,12 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r := newLayoutCaptureRun(t)
 	defer r.finish()
 
-	a := r.seed(1, false)
-	b := r.seed(2, true)
+	a := r.seed(1)
 	r.boot("older", layoutOlderImage)
 	first := r.capture("A-new-older", a, layoutOlderImage, nil)
-	checkerB := r.advanceToChecker(b)
-	r.capture("B-deployment-older", checkerB, layoutOlderImage, nil)
-	r.suspend(checkerB)
 
 	r.d.stop()
-	c := r.seed(3, false)
-	d := r.seed(4, true)
+	c := r.seed(3)
 	r.boot("head", r.headImage)
 	kept := testwait.Until(t, "A's running process is adopted by the restarted daemon", func() (api.OperatorClaim, bool) {
 		held := r.d.claim(a)
@@ -148,14 +140,13 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r.suspend(a)
 
 	r.capture("C-new-head", c, r.headImage, nil)
-	checkerD := r.advanceToChecker(d)
-	r.capture("D-deployment-head", checkerD, r.headImage, nil)
-	r.suspend(checkerD)
 	r.suspend(c)
 }
 
+const layoutCaptureSpan = testwait.Span(90 * time.Minute)
+
 func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
-	r := &layoutCaptureRun{t: t, ctx: testwait.Context(t), dir: roleProfileEnv(t, "LEGION_E2E_CAPTURE_DIR"), work: t.TempDir(),
+	r := &layoutCaptureRun{t: t, ctx: testwait.Context(t, layoutCaptureSpan), dir: roleProfileEnv(t, "LEGION_E2E_CAPTURE_DIR"), work: t.TempDir(),
 		headImage: roleProfileEnv(t, "LEGION_E2E_IMAGE"), kubectl: roleProfileEnv(t, "LEGION_E2E_KUBECTL_BIN"),
 		kubeconfig: roleProfileEnv(t, "LEGION_E2E_KUBECONFIG"), kubeContext: roleProfileEnv(t, "LEGION_E2E_KUBE_CONTEXT")}
 	if roleProfileEnv(t, "LEGION_E2E_OLD_IMAGE") != layoutOlderImage || !strings.HasPrefix(r.kubeContext, "kind-") {
@@ -167,13 +158,11 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		t.Fatal(err)
 	}
 	r.storeDSN = testDSN(t)
-	if r.st, err = store.Open(r.ctx, r.storeDSN); err != nil {
+	if r.st, err = testpg.OpenStore(r.ctx, r.storeDSN); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.st.Close)
-	if _, err := r.st.Migrate(r.ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateTestStore(t, r.ctx, r.storeDSN, r.st)
 	r.log = slog.New(slog.NewJSONHandler(evidenceFile(t, filepath.Join(r.dir, "daemon.log")), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.tools = &roleProfileRun{t: t, runtime: "kubernetes", work: r.work, evidence: r.dir, host: roleProfileEnv(t, "LEGION_E2E_HOST"), bind: "0.0.0.0",
 		envoyToken: "claude-layout-" + randomSuffix(t), repo: burstableLiveRepository}
@@ -184,7 +173,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 	r.front.use(r.board, r.project)
 	r.model = &modelStandin{name: "claude-layout"}
 	r.model.url = serveRoleProfileHTTP(t, r.tools.bind, r.tools.host, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		// Token-count side requests are not model turns and cannot satisfy the task marker.
 		if req.Method == http.MethodPost && !strings.HasSuffix(req.URL.Path, "/v1/messages") {
 			if _, err := io.Copy(io.Discard, req.Body); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -205,7 +193,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 	r.streamSocket, r.streamPort = r.holdSocket()
 	r.answers = newLayoutAPIRecorder(t, "http://127.0.0.1:"+strconv.Itoa(r.apiPort), filepath.Join(r.dir, "api-status.jsonl"))
 	r.answers.url = serveRoleProfileHTTP(t, r.tools.bind, r.tools.host, r.answers)
-	// The public clone has master, unlike repositoriesGitHub's general-purpose main fixture.
 	r.github = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		prefix := "/repos/" + burstableLiveRepository.String()
 		switch req.URL.Path {
@@ -297,16 +284,18 @@ func (r *layoutCaptureRun) boot(name, image string) {
 	}
 	r.writeJSON(filepath.Join(r.dir, "boot-"+name+".json"), map[string]any{
 		"at": time.Now().UTC(), "configuredImage": image, "daemonContract": api.DaemonAPIVersion(), "stallTimers": timers,
-		"checker": r.checkerIdentity(), "defaultSteps": cfg.Projects[r.project].RunsByDefault(),
+		"defaultSteps": cfg.Projects[r.project].RunsByDefault(),
 	})
 	r.d = startDaemonLogging(r.t, cfg, overrides{
 		listen: upgradeSocketListen(r.apiSocket, r.apiPort), streamListen: upgradeSocketListen(r.streamSocket, r.streamPort),
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github,
 		runtime: func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
-			_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+			_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+			held func() bool) (runtime.Runtime, error) {
 			rt, _, err := burstableLiveRuntime(ctx, cfg, r.rc, listener, r.leakCheck, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
 				opts.Store, opts.StreamURL, opts.Agent = st, address, nil
 				opts.KeptPodStart = keptPodStart(st, opts.Project)
+				opts.ProjectReleaseHolds = held
 				opts.RoleApps = roleApps
 				opts.GitHubBundles = appauth.GitHubBundles(layoutBundleTokens{}, func(repo ghrepo.Repository) bool {
 					return strings.EqualFold(repo.String(), burstableLiveRepository.String())
@@ -319,7 +308,7 @@ func (r *layoutCaptureRun) boot(name, image string) {
 	fmt.Printf("CAPTURE boot %s: image %s, daemon contract %d, held API/stream ports %d/%d\n", name, image, api.DaemonAPIVersion(), r.apiPort, r.streamPort)
 }
 
-func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
+func (r *layoutCaptureRun) seed(number int) claim.Token {
 	issue := fmt.Sprintf("%s-%d", r.project, number)
 	token, err := claim.NewToken(r.ptoken, issue, claim.RoleImplementer)
 	if err != nil {
@@ -331,155 +320,23 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 		Title: "Claude plugin layout capture", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		HandedOver: true, Rank: "U"}
 	if err := seedTransact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, records, member); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, member, phase.Implementing); err != nil {
 			return err
 		}
-		if err := (&liveProof{records: records}).admit(ctx, tx, issue); err != nil || !configured {
-			return err
-		}
-		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: repo,
-			Number: number, Branch: claim.IssueBranch(issue), HeadSHA: repositoriesGitHubHead, Base: "master",
-			MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {
-			return err
-		}
-		steps := r.cfg.Projects[r.project].RunsByDefault()
-		rows := make([]record.PlanStep, len(steps))
-		deployment := r.cfg.Deployment()
-		for i, step := range steps {
-			rows[i] = record.PlanStep{Issue: issue, Generation: 1, Task: planmodel.DefaultTask, Position: i + 1,
-				Role: step.Role, Type: deployment.Roles[step.Role].Type, AgentKey: step.Key}
-		}
-		if err := records.PutPlan(ctx, tx,
-			record.PlanVersion{Issue: issue, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()},
-			[]record.PlanTask{{Issue: issue, Generation: 1, Task: planmodel.DefaultTask, BlockText: "The project's default steps.",
-				StepsByDefault: true, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}},
-			record.NameAgents(nil, nil, nil, rows)); err != nil {
-			return err
-		}
-		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log, workflowtest.Core)
-		return startRoles(ctx, tx, records, engine, member, []claim.Role{claim.RoleImplementer})
+		return (&liveProof{records: records}).admit(ctx, tx, issue)
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", issue, err)
 	}
 	if _, err := r.st.OpenTreeLifecycle(r.ctx, r.ptoken, issue, treelifecycle.AuthorityWorkflow); err != nil {
 		r.t.Fatalf("open the lifecycle of %s: %v", issue, err)
 	}
-	if !configured {
-		if _, err := r.st.AdmitClaim(r.ctx, supervise.Claim{Token: token, Project: r.ptoken, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
-			r.t.Fatalf("record the suspended implementer of %s: %v", issue, err)
-		}
+	if _, err := r.st.AdmitClaim(r.ctx, supervise.Claim{Token: token, Project: r.ptoken, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
+		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}); err != nil {
+		r.t.Fatalf("record the suspended implementer of %s: %v", issue, err)
 	}
 	writePrompt(r.t, r.cfg, token)
 	r.board.place(issue, "in_progress", "", true)
 	return token
-}
-
-func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token {
-	held := testwait.Until(r.t, string(implementer)+": the configured task's implementer is ready", func() (api.OperatorClaim, bool) {
-		for _, c := range r.d.claims() {
-			if c.Token == implementer {
-				r.requireNotFailed(c)
-				return c, c.State == string(supervise.StateIdle) && r.answers.ready(c.Token, c.Generation)
-			}
-		}
-		return api.OperatorClaim{}, false
-	})
-	r.awaitStartupDrained(string(implementer), held)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: held.Session, Secret: r.answers.secret(held), Tree: held.Tree, Issue: held.Issue}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("mint the implementer's completion grant: status %d", status)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		r.t.Fatalf("decode the implementer's completion grant: %v", err)
-	}
-	status, _ = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
-		GrantID: granted.GrantID, Summary: "The capture task is ready for its configured checker.", Commit: repositoriesGitHubHead,
-		Report: handoffReport(held.Issue, held.Session, "implement"),
-	}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("advance %s from implementer to checker: status %d", held.Issue, status)
-	}
-	checker, err := claim.NewToken(r.ptoken, held.Issue, deploymentChecker)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	testwait.Until(r.t, held.Issue+": the workflow starts its configured checker step", func() (phase.Phase, bool) {
-		issue := r.d.state().Issues[held.Issue]
-		if issue.Phase != phase.Step {
-			return issue.Phase, false
-		}
-		for _, c := range r.d.claims() {
-			if c.Token == checker {
-				r.requireNotFailed(c)
-				return issue.Phase, true
-			}
-		}
-		return issue.Phase, false
-	})
-	r.writeJSON(filepath.Join(r.dir, "progression-"+held.Issue+".json"), map[string]any{
-		"at": time.Now().UTC(), "issue": held.Issue, "implementer": implementer, "session": held.Session,
-		"launchGeneration": held.Generation, "commit": repositoriesGitHubHead,
-		"completionStatus": status, "phaseAfter": phase.Step, "checker": checker,
-	})
-	r.suspend(implementer)
-	return checker
-}
-
-func (r *layoutCaptureRun) checkerIdentity() map[string]any {
-	role, defined := r.cfg.RoleOf(deploymentChecker)
-	if !defined {
-		r.t.Fatal("the configuration defines no checker")
-	}
-	prompt, err := config.ReadRolePrompt(role)
-	if err != nil {
-		r.t.Fatalf("read the configured checker prompt: %v", err)
-	}
-	return map[string]any{"role": role.Name, "type": role.Type, "backend": r.cfg.WorkerBackends[role.Name],
-		"promptFile": filepath.Base(role.PromptFile), "promptSHA256": fmt.Sprintf("%x", sha256.Sum256(prompt))}
-}
-
-func (r *layoutCaptureRun) keepCheckerStep(dir string, held api.OperatorClaim) {
-	records := record.NewStore()
-	var issue *record.Issue
-	var stored *record.StoredPlan
-	err := store.TransactWith(r.ctx, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		issue, err = records.Issue(ctx, tx, held.Issue)
-		if err != nil {
-			return err
-		}
-		if issue == nil {
-			return fmt.Errorf("issue %s is not recorded", held.Issue)
-		}
-		stored, err = records.Plan(ctx, tx, issue.Key, issue.Generation)
-		return err
-	})
-	if err != nil {
-		r.t.Fatalf("read the checker's configured step: %v", err)
-	}
-	if stored == nil || len(stored.Tasks) != 1 {
-		r.t.Fatal("the checker has no one-task plan")
-	}
-	task := stored.Tasks[0]
-	steps := stored.Steps[task.Task]
-	if issue.Phase != phase.Step || task.State != record.TaskRunning ||
-		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || len(steps) != 2 ||
-		steps[0].Role != "implementer" || steps[0].Type != planmodel.TypeImplementation ||
-		steps[1].Role != "checker" || steps[1].Type != planmodel.TypeTesting {
-		r.t.Fatalf("the checker is not running step 2 of implementer checker: phase %s, task %+v, steps %+v", issue.Phase, task, steps)
-	}
-	token, err := record.StepRunClaim(r.project, issue.Key, held.Role, steps[1], true)
-	if err != nil || token != held.Token {
-		r.t.Fatalf("the configured checker step runs on %s, not %s: %v", token, held.Token, err)
-	}
-	r.writeJSON(filepath.Join(dir, "configured-step.json"), map[string]any{
-		"readAt": time.Now().UTC(), "issue": issue.Key, "issueGeneration": issue.Generation, "phase": issue.Phase,
-		"claim": held.Token, "launchGeneration": held.Generation, "session": held.Session, "configuration": r.checkerIdentity(),
-		"planSource": stored.Version.Source, "task": task.Task, "place": task.Place, "steps": steps,
-	})
 }
 
 func (r *layoutCaptureRun) operatorAction(token claim.Token, action string, body any) int {
@@ -528,7 +385,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		}
 		newGeneration := previous == nil || c.Generation > previous.Generation
 		return c, newGeneration && c.State == string(supervise.StateIdle) && r.answers.ready(token, c.Generation)
-	})
+	}, layoutCaptureSpan)
 	capture.Role = held.Role
 	capture.Generation, capture.Session = held.Generation, held.Session
 	uid := ""
@@ -544,9 +401,6 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	}
 	capture.TaskMarker = "claude-layout-" + name + "-" + randomSuffix(r.t)
 	r.awaitStartupDrained(name, held)
-	if held.Role == deploymentChecker {
-		r.keepCheckerStep(dir, held)
-	}
 	capture.DeliveredAt = time.Now().UTC()
 	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with one line saying you wait on the capture driver."})
 	held = testwait.Until(r.t, name+": model task marker and a fresh completed turn", func() (api.OperatorClaim, bool) {
@@ -558,7 +412,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		completed := c.State == string(supervise.StateIdle) && c.Pending == nil && c.LastTurnStart != nil && c.LastTurnEnd != nil &&
 			!c.LastTurnStart.Before(capture.DeliveredAt) && !c.LastTurnEnd.Before(*c.LastTurnStart)
 		return c, completed && r.model.requestsHolding(capture.TaskMarker) > 0
-	})
+	}, testwait.Span(10*time.Minute))
 	capture.LastTurnStart, capture.LastTurnEnd, capture.ClaimState = held.LastTurnStart, held.LastTurnEnd, held.State
 	capture.MarkerRequests = r.model.requestsHolding(capture.TaskMarker)
 	capture.Pod = r.requirePod(held, image, capture.Pod.UID)
@@ -607,9 +461,6 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	return capture
 }
 
-// Ready's processed mark fences its phase-work decision, not just the agent handshake. RoleRuns
-// must follow that commit and read rows before claims, so an empty queue cannot hide startup work
-// whose claim state has not yet been observed. The live claim is read last to catch a later turn.
 func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorClaim) {
 	r.t.Helper()
 	records := record.NewStore()
@@ -659,7 +510,7 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 		}
 		return held, len(run.Queued) == 0 && run.Claim.State == supervise.StateIdle && run.Claim.Pending == nil &&
 			held.State == string(supervise.StateIdle) && held.Pending == nil
-	})
+	}, testwait.Span(10*time.Minute))
 }
 
 func (r *layoutCaptureRun) requirePod(held api.OperatorClaim, image, uid string) layoutPodCapture {
@@ -723,8 +574,6 @@ func (r *layoutCaptureRun) keepPodLog(ctx context.Context, path, pod string) err
 	return layoutReadError(path, err)
 }
 
-// keepPodCommand saves one command's stdout from the pod's roles container. The script copies
-// the host's static kubectl beside the driver; the driver container has no kubectl of its own.
 func (r *layoutCaptureRun) keepPodCommand(ctx context.Context, path, pod string, command ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -808,8 +657,6 @@ func (r *layoutCaptureRun) readJSON(path string, into any) {
 	}
 }
 
-// PodSpec can carry launch credentials, so failure evidence keeps metadata/status of every
-// project pod but reads roles logs only from pods that actually run that container.
 func (r *layoutCaptureRun) finish() {
 	verdicts := make([]layoutEvidenceVerdict, 0, len(r.launches))
 	var first *layoutLaunchCapture

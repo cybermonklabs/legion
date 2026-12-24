@@ -5,17 +5,11 @@ import (
 	"go/ast"
 )
 
-// noAccountType is the error a caller identity provider answers for a token that verifies and
-// names no account, and noAccountField its field that carries the refusal an API route writes
-// (api's identityAccount: errors.As(err, &none), then none.Reason).
 const (
 	noAccountType  = "identity.NoAccountError"
 	noAccountField = "Reason"
 )
 
-// providerPackages is the package of each caller identity provider the tree at root registers,
-// in registry file order, each read through parse. Every rule that reads what the providers
-// declare walks them through here.
 func providerPackages(root string, parse func(dir string) (*source, error)) ([]*source, error) {
 	kinds, err := registryIDs(root, identityRegistryDir, "boot.go")
 	if err != nil {
@@ -32,13 +26,6 @@ func providerPackages(root string, parse func(dir string) (*source, error)) ([]*
 	return out, nil
 }
 
-// providerReasons is every sentence the registered providers give a token that verifies and names
-// no account, for a refusal whose message is that error's own field: a selector X.Reason whose X
-// the handler declared a *identity.NoAccountError. Which sentence the API writes is the caller's
-// kind, so the page lists every one: the Reason of each NoAccountError literal the providers'
-// packages build, in registry file order and then source order. It answers nil for any other
-// message, which leaves it varies, and refuses, naming where, a NoAccountError literal it cannot
-// read: one whose fields are not named, and one whose Reason is no string it can spell out.
 func (g *graph) providerReasons(info funcInfo, message ast.Expr) ([]string, error) {
 	sel, ok := message.(*ast.SelectorExpr)
 	if !ok || sel.Sel.Name != noAccountField {
@@ -77,9 +64,6 @@ func (g *graph) providerReasons(info funcInfo, message ast.Expr) ([]string, erro
 	return reasons, nil
 }
 
-// fieldString is the string the composite literal lit sets its field named field to. It refuses a
-// literal whose fields are not named, since which value is which field is then the declaration's
-// order, and a value it cannot spell out; a literal that leaves the field unset is refused too.
 func fieldString(src *source, file *ast.File, lit *ast.CompositeLit, field string) (string, error) {
 	for _, elt := range lit.Elts {
 		kv, ok := elt.(*ast.KeyValueExpr)

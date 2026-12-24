@@ -1,0 +1,12 @@
+# destination-keeps-stale-epoch: a destination that commits an effect without raising its stored epoch violates noFormerHolderAfterTheNewHoldersFirstCommit.
+--- a/tests/models/role-epoch/role_epoch.qnt
++++ b/tests/models/role-epoch/role_epoch.qnt
+@@ -344,7 +344,7 @@ module role_epoch {
+       inflight.get(d).get(r).contains(q),
+       inflight' = inflight.setBy(d, m => m.setBy(r, requests => requests.exclude(Set(q)))),
+       if (accepted) all {
+-        stored' = stored.setBy(d, m => m.set(r, q.holder.epoch)),
++        stored' = stored,
+         committed' = committed.setBy(d, m => m.setBy(r, commits => commits.union(Set({ holder: q.holder, prior: prior })))),
+         lastCommit' = { dest: d, role: r, request: q, result: "committed", prior: prior },
+       } else all {

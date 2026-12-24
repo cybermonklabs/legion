@@ -9,14 +9,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// refusals is every line of the rule of who approved (intake.NotAPersonsApprovalLine) that names
-// a review of artifact on issue.
 func (r *busRig) refusals(issue, artifact string) []map[string]any {
 	return r.lines(intake.NotAPersonsApprovalLine, map[string]any{"issue": issue, "artifact": artifact})
 }
 
-// assertRefused fails the test unless lines is one line naming the review of version by actor
-// (`<kind>:<id>`, "" for nobody), of kind, carrying carries (nil for no carry).
 func assertRefused(t *testing.T, lines []map[string]any, version int, actor, kind string, carries any) {
 	t.Helper()
 	if len(lines) != 1 {
@@ -29,13 +25,10 @@ func assertRefused(t *testing.T, lines []map[string]any, version int, actor, kin
 	}
 }
 
-// parkedRoot puts key on the board as a parked root handed to Legion in backlog, its primary
-// document primary: a root the daemon does not record.
 func (r *busRig) parkedRoot(key, primary string) {
 	r.board.placeParked(key, "backlog", primary)
 }
 
-// todoWrites is how many times the daemon set key to todo on the board.
 func (r *busRig) todoWrites(key string) int {
 	n := 0
 	for _, write := range r.board.writes() {
@@ -46,8 +39,6 @@ func (r *busRig) todoWrites(key string) int {
 	return n
 }
 
-// waitDelivered waits until the outbox holds no Dispatch status write of any of keys: every
-// handover it queued for them has reached the board.
 func (r *busRig) waitDelivered(keys ...string) {
 	r.t.Helper()
 	for _, key := range keys {
@@ -57,42 +48,19 @@ func (r *busRig) waitDelivered(keys ...string) {
 	}
 }
 
-// An approval opens a gate only where Dispatch's record shows a person's approval (actor `user`
-// naming an id, also with a session acting, and kind `person` or no kind), and the daemon reads
-// that record from the event Dispatch stores, not from the envelope.
-// On the test bus, each on a fresh gated root: a stored approval by a session, by an App
-// (`github_app`), of kind `plan_review`, and Dispatch's carry of a `plan_review` leaves the step
-// closed and logs the rule's line naming that review. A person's approval with a session acting
-// opens it, and so does one with no `kind` key. An envelope of a person's approval whose stored
-// event is a session's leaves the step closed and the line names the stored session; and where the
-// two copies differ in `kind` alone, a stored `plan_review` delivered as `person` leaves it closed,
-// naming `plan_review`, and a stored `person` delivered as `plan_review` opens it with no line.
-//
-// Seven parked labelled roots, each in the fake's parked listing with its primary document, take
-// a stored approval of that document, published under its id, while the fake holds every status
-// write: by a session, by an App, of kind `plan_review` and by nobody (`{}`), each logged; the
-// person's, the control; and two whose copies differ in `carries_version` alone, stored as a carry
-// and delivered as none, and stored as none and delivered as a carry. Only the person's root and
-// the root whose stored copy is no carry have a handover queued, and once the writes are released
-// the fake receives one `todo` write for each of those two and none for the other five.
 func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
 	type gateRow struct {
-		name string
-		// stored is the payload's keys and the actor Dispatch stores; delivered the envelope's,
-		// each over the approval of version 1 by the stored actor (reviewPayload).
-		actor     map[string]any
-		stored    map[string]any
-		delivered map[string]any
-		// deliveredActor is the envelope's actor, the stored one's where nil.
+		name           string
+		actor          map[string]any
+		stored         map[string]any
+		delivered      map[string]any
 		deliveredActor map[string]any
 		version        int
 		opens          bool
-		// refusedKind and refusedCarry are the kind and the carry the rule's line names; no line
-		// for a row that opens.
-		refusedKind  string
-		refusedCarry any
+		refusedKind    string
+		refusedCarry   any
 	}
 	rows := []gateRow{
 		{name: "a session's approval", actor: busSession, version: 1, refusedKind: "person"},
@@ -110,7 +78,6 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 	roots := make([]string, len(rows))
 	for i := range rows {
 		roots[i] = r.key(i + 1)
-		// Each step stands at version 1; the carry onto version 2 is above it.
 		r.gatedRoot(roots[i], "spec-"+roots[i], 1)
 	}
 	type parkedRow struct {
@@ -206,19 +173,6 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 	})
 }
 
-// A person's approval is told apart from Dispatch's carry of one by Dispatch's record of the
-// review (`carries_version`), never by its reason. A carry opens a gate
-// as the approval it carries did: on a gated root, after its gate seed ran while the document
-// showed no review and with every read of the document held from then on, the person's approval
-// of version 1 opens the step, version 2 closes it, and the carry of the approval to version 2
-// (`carries_version` 1) opens it again, with no gate seed between. Across a restored version, the
-// carry delivered before its version: the approval of version 1 opens, version 2 closes, and the
-// carry to version 3 (`carries_version` 1), published before version 3, opens the step at 3, which
-// version 3 then leaves open. A carry queues no parked root, whatever its reason. A person's own
-// approval of a parked labelled root's primary document queues it once whatever its reason says:
-// with the key `carries_version` present and null, the reason Dispatch's carry once wrote and the
-// reason `Approved`; and the same two with no `carries_version` key, a review stored before
-// Dispatch recorded carries.
 func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
@@ -250,14 +204,12 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 	for _, key := range []string{carried, restored} {
 		r.board.holdDocument("spec-" + key)
 	}
-	// stepAt fails the test unless key's step is open (or closed) at latest version latest.
 	stepAt := func(t *testing.T, key string, open bool, latest int) {
 		t.Helper()
 		if gate := r.gate(key); record.GateOpen(gate) != open || gate.LatestVersion != latest {
 			t.Fatalf("the spec step of %s = %s, want open=%t at version %d", key, gateShown(gate), open, latest)
 		}
 	}
-	// storedAndHandled stores event, publishes it and waits for its floor.
 	storedAndHandled := func(event busEvent) {
 		r.store(event)
 		r.handled(r.publish(event))

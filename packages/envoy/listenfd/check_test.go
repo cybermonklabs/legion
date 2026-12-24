@@ -16,13 +16,10 @@ func TestCheckAgainst(t *testing.T) {
 	}
 	loopback4, any4 := socket("127.0.0.1", false), socket("0.0.0.0", false)
 	loopback6, any6 := socket("::1", true), socket("::", true)
-	// An AF_INET6 socket bound to an IPv4-mapped address, which net.IP.Equal alone takes for the
-	// IPv4 address.
 	mapped6 := socket("::ffff:127.0.0.1", true)
 
 	host := func(value string) Setting { return Setting{Name: "TEST_HOST", Value: value, Set: true} }
 	port := func(value string) Setting { return Setting{Name: "TEST_PORT", Value: value, Set: true} }
-	// Unset settings carry values that would be refused if compared.
 	noHost := Setting{Name: "TEST_HOST", Value: "10.9.9.9"}
 	noPort := Setting{Name: "TEST_PORT", Value: "1"}
 
@@ -30,8 +27,7 @@ func TestCheckAgainst(t *testing.T) {
 		name       string
 		socket     Socket
 		host, port Setting
-		// refused lists the settings a refusal must name; none means the check passes.
-		refused []string
+		refused    []string
 	}{
 		{"unset", loopback4, noHost, noPort, nil},
 		{"port only", loopback4, noHost, port("40123"), nil},
@@ -77,7 +73,6 @@ func TestCheckAgainst(t *testing.T) {
 			if err == nil {
 				t.Fatalf("CheckAgainst(%+v, %+v) on %s accepted; want refused naming %q", tc.host, tc.port, tc.socket, tc.refused)
 			}
-			// Every refusal names the setting, the socket's variable and the socket's address.
 			for _, want := range append(tc.refused, "TEST_LISTEN_FD=3", tc.socket.addr.String()) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("refusal %q does not name %q", err, want)

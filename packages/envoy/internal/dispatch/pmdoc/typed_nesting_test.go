@@ -10,16 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 )
 
-// TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly checks two bodies: unclosed
-// directive openers followed by a long line, and directive openers followed by closers.
-// The parser must refuse the bare directive at both sizes. Counted work must grow linearly
-// with the number of openers and stay bounded per character. The API checks both full bodies.
-// The growth leaves count the refusal, not the work of building the body.
 func TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly(t *testing.T) {
 	runLinearRow(t)
 }
 
-// nestedDirectiveShapes measures the refusal at two opener counts an eighth-to-whole step apart.
 func nestedDirectiveShapes() []countedShape {
 	var leaves []countedShape
 	for _, directive := range heavybodies.NestedDirectives() {
@@ -44,15 +38,11 @@ func nestedDirectiveShapes() []countedShape {
 	return leaves
 }
 
-// Refusal growth readings and full-body ceilings (Go 1.27.3).
 var nestedDirectiveReadings = map[string]countedReading{
 	"directive-openers-then-long-line": {past: 917.5890410958904, most: 60.07148387096774, scanMost: 1, pastMost: 2877.8527397260277, bytesPastMost: 1683.579908675799, targetC: 7.751141552511416, bytesTargetC: 7.751141552511416},
 	"directive-openers-then-closers":   {past: 1644, most: 182.9711111111111, scanMost: 1, pastMost: 6200.25, bytesPastMost: 5806.022857142857, targetC: 4.5, bytesTargetC: 4.5},
 }
 
-// A document write reads 32 typed blocks nested inside one another. The blocks are closed with
-// fences that shorten inwards (nestedCallouts), since a closing fence closes the outermost block
-// it satisfies.
 func TestParseForWriteReads32NestedTypedBlocks(t *testing.T) {
 	t.Parallel()
 	doc, err := ParseForWrite(nestedCallouts(expectedMaxTypedNesting), nil)
@@ -64,8 +54,6 @@ func TestParseForWriteReads32NestedTypedBlocks(t *testing.T) {
 	}
 }
 
-// A document write refuses a 33rd typed block nested inside 32, at its opening line, as the
-// browser's default mode does; the read-only engine draws that opener as text.
 func TestParseForWriteRefusesA33rdNestedTypedBlock(t *testing.T) {
 	t.Parallel()
 	_, err := ParseForWrite(nestedCallouts(expectedMaxTypedNesting+1), nil)
@@ -76,8 +64,6 @@ func TestParseForWriteRefusesA33rdNestedTypedBlock(t *testing.T) {
 	}
 }
 
-// The corpus's 33 nested typed blocks are refused by every reader of caller markdown at the 33rd
-// opener's line.
 func TestCorpusOf33NestedTypedBlocksIsRefused(t *testing.T) {
 	t.Parallel()
 	markdown, err := os.ReadFile("testdata/corpus-errors/typed-blocks-nested-33-deep.md")
@@ -93,9 +79,6 @@ func TestCorpusOf33NestedTypedBlocksIsRefused(t *testing.T) {
 	}
 }
 
-// A tree whose typed blocks nest one past the bound, as a write can leave one by landing a typed
-// block inside 32 others, is refused on read-back for how deeply its typed blocks nest, not for a
-// line of a rendering nobody wrote.
 func TestReadBackRefusalNamesTheTypedBlockNesting(t *testing.T) {
 	t.Parallel()
 	doc, err := ParseForWrite(nestedCallouts(expectedMaxTypedNesting), nil)
@@ -113,7 +96,6 @@ func TestReadBackRefusalNamesTheTypedBlockNesting(t *testing.T) {
 	}
 }
 
-// typedDepth is how many callouts stand inside one another on node's deepest path.
 func typedDepth(node *Node) int {
 	deepest := 0
 	for _, child := range node.Children {

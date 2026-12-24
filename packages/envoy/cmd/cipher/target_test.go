@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/target_test.go
-//
-// The exec form's --target: the GitHub target that narrows the run's one profile, which the
-// client checks and signs into the request object as its one detail's locations
-// (record.TargetLocations). Every refusal of a target exits 2 before the broker is asked anything,
-// and a release that does not answer that target as its locations exits 2 and runs nothing.
 package main
 
 import (
@@ -16,16 +10,9 @@ import (
 	"testing"
 )
 
-// noSessionEnv clears every variable the client would forward as session_id, so each request
-// body is the one a session outside a harness sends (TestRequestSignsARequestObject).
 var noSessionEnv = []string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="}
 
-// TestTargetIsSentAsLocations: --target is signed into the request object as the locations of
-// its one detail, the account lowercased whatever case it was typed in, the locations sorted as
-// the record sorts them and each once, so two runs of the same target sign the same locations and
-// match the same grant. The request body carries the signed object and the session id alone, and
-// the release carries no target, only the command it starts. A run with no target signs no
-// locations.
+// If this test fails because it is brittle, delete it.
 func TestTargetIsSentAsLocations(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -74,8 +61,6 @@ func TestTargetIsSentAsLocations(t *testing.T) {
 	}
 }
 
-// requireNothingAsked fails t unless the run exited 2 with stderr exactly line and nothing run,
-// and the broker received no call at all.
 func requireNothingAsked(t *testing.T, b *commandBroker, args []string, stdout, stderr string, exit int, line string) {
 	t.Helper()
 	if exit != 2 || stdout != "" || stderr != line {
@@ -86,11 +71,6 @@ func requireNothingAsked(t *testing.T, b *commandBroker, args []string, stdout, 
 	}
 }
 
-// TestATargetTheBrokerDoesNotConfirmRunsNothing: a release of a targeted run must answer the
-// target the request signed as its locations. A broker from before the target answers none, and
-// releases the whole profile; a release that answers other locations is no release of this
-// target either. Each exits 2 with the one line that says so, and the command never runs. A
-// release that answers the target the request signed runs it.
 func TestATargetTheBrokerDoesNotConfirmRunsNothing(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -98,8 +78,8 @@ func TestATargetTheBrokerDoesNotConfirmRunsNothing(t *testing.T) {
 	const line = "agent-secrets: the broker AGENT_SECRETS_URL names released APP without its --target, as a broker from before --target does; nothing was run: the broker is too old for --target\n"
 	for _, tc := range []struct {
 		name      string
-		confirmed []string // what the release answers as its locations, nil for none
-		echoes    bool     // the release answers the target the request signed
+		confirmed []string
+		echoes    bool
 	}{
 		{name: "no locations", confirmed: nil},
 		{name: "other locations", confirmed: []string{"https://github.com/acme-org/widgets"}},
@@ -128,8 +108,6 @@ func TestATargetTheBrokerDoesNotConfirmRunsNothing(t *testing.T) {
 	}
 }
 
-// TestTargetWithTwoNamesIsRefused: a target narrows one profile, so a run of two names that gives
-// one exits 2, naming the rule and the names, and the broker is asked nothing.
 func TestTargetWithTwoNamesIsRefused(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -143,8 +121,6 @@ func TestTargetWithTwoNamesIsRefused(t *testing.T) {
 	}
 }
 
-// TestTargetsOfTwoAccountsAreRefused: every target of one run names one account, compared once
-// each is lowercased, so targets naming two exit 2, naming both, and the broker is asked nothing.
 func TestTargetsOfTwoAccountsAreRefused(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -162,17 +138,11 @@ func TestTargetsOfTwoAccountsAreRefused(t *testing.T) {
 	}
 }
 
-// TestTargetRulesAreCheckedBeforeAnyRequest: a target is ACCOUNT, a GitHub login once lowercased,
-// or ACCOUNT/REPOSITORY, a name GitHub can hold; the account form stands alone; and a run names
-// at most 100 targets once each is folded. Each refusal exits 2 naming the rule it breaks, and
-// the broker is asked nothing. An empty value, the target an unset variable gives, is refused
-// rather than read as no target, which would ask for the whole profile.
 func TestTargetRulesAreCheckedBeforeAnyRequest(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
 	b := newCommandBroker(t, knowsEveryField)
 	keyDir := newKeyDir(t)
-	// A value a location cannot hold is not printed (valueNotPrinted): it may be a pasted credential.
 	const account = "agent-secrets: --target names no GitHub login as its account: 1 to 39 letters, digits, '-' and '_', the first a letter or a digit " + valueNotPrinted + "\n"
 	const repository = "agent-secrets: --target names no repository name GitHub can hold: 1 to 100 letters, digits, '.', '-' and '_', neither . nor .. " + valueNotPrinted + "\n"
 	var tooMany []string

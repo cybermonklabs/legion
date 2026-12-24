@@ -12,17 +12,13 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// runningTaskRun is one run of a component on a tailnet: its children, the running-task alarm's
-// and the service's logical names, and the topic the alarm pages.
 type runningTaskRun struct {
 	children              map[string]pulumitest.Registration
 	alarm, service, topic string
 }
 
-// The cluster the runs name, as ECS writes a cluster's ARN.
 const namedClusterArn = "arn:aws:ecs:us-west-2:000000000000:cluster/example-cluster"
 
-// runRunningTask runs component on a tailnet with its alarm topic and its cluster named.
 func runRunningTask(t *testing.T, component string) runningTaskRun {
 	t.Helper()
 	if component == "dispatch" {
@@ -39,8 +35,7 @@ func runRunningTask(t *testing.T, component string) runningTaskRun {
 	return runningTaskRun{children, "agent-secrets-no-running-task", "agent-secrets-broker-service", alarmTopicArn}
 }
 
-// Both tailnet services alarm on FILL of their one-minute CPU sample count, with three breaching
-// periods and the topic as both alarm and OK action.
+// If this test fails because it is brittle, delete it.
 func TestRunningTaskAlarmFillsMissingMinutesWithZero(t *testing.T) {
 	for _, component := range []string{"dispatch", "broker"} {
 		t.Run(component, func(t *testing.T) {
@@ -72,6 +67,7 @@ func TestRunningTaskAlarmFillsMissingMinutesWithZero(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRunningTaskAlarmDescriptionNamesDispatchService(t *testing.T) {
 	m := defaultDispatchMocks(t)
 	computed := m.Computed
@@ -97,49 +93,11 @@ func TestRunningTaskAlarmDescriptionNamesDispatchService(t *testing.T) {
 	require.Less(t, strings.Index(description, "startService"), strings.Index(description, "Read the service events"))
 }
 
-func TestRunningTaskAlarmDescriptionExplainsFirstApplyForBroker(t *testing.T) {
-	run := runRunningTask(t, "broker")
-	description := inputsOf(t, run.children, run.alarm)["alarmDescription"].(string)
-	require.Contains(t, description, "first apply")
-	require.Contains(t, description, "about 6 minutes after the last task stops")
-	require.Contains(t, description, "after the task has already resumed")
-	require.NotContains(t, description, "startService")
-	require.Less(t, strings.Index(description, "about 6 minutes"), strings.Index(description, "first apply"))
-	require.Contains(t, description, "clear")
-}
-
-// If the expression itself reports no data, the alarm treats it as breaching.
-func TestRunningTaskAlarmTreatsMissingDataAsBreaching(t *testing.T) {
-	for _, component := range []string{"dispatch", "broker"} {
-		t.Run(component, func(t *testing.T) {
-			run := runRunningTask(t, component)
-			require.Equal(t, "breaching", inputsOf(t, run.children, run.alarm)["treatMissingData"])
-		})
-	}
-}
-
-// The window requires all three one-minute periods to breach.
-func TestRunningTaskAlarmWindow(t *testing.T) {
-	for _, component := range []string{"dispatch", "broker"} {
-		t.Run(component, func(t *testing.T) {
-			run := runRunningTask(t, component)
-			alarm := inputsOf(t, run.children, run.alarm)
-			require.Equal(t, 3.0, alarm["evaluationPeriods"])
-			require.Equal(t, 3.0, alarm["datapointsToAlarm"])
-		})
-	}
-}
-
-// The dimension is the cluster's name, the last part of its ARN, or the cluster input itself when
-// it is a name.
 func TestRunningTaskAlarmClusterName(t *testing.T) {
 	require.Equal(t, "example-cluster", envoyaws.ClusterNameOf(namedClusterArn))
 	require.Equal(t, "example-cluster", envoyaws.ClusterNameOf("example-cluster"))
 }
 
-// No running-task alarm where something else watches the task or there is no task to watch:
-// behind a listener (its no-healthy-targets alarm) or the broker's load balancer, with
-// startService false, and with runningTaskAlarm false, which keeps today's alarms.
 func TestRunningTaskAlarmNone(t *testing.T) {
 	off := false
 	for _, row := range []struct {

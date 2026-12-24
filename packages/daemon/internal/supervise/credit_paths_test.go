@@ -7,17 +7,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The write of a delivery made before a second rendering of its news goes out stores the shim's
-// record as unknown (Machine.shimRecord compares the copy's news with the rendering the write
-// carries). The first prompt's wait ran out, the record of the approved design moved, and the
-// task's rewrite writes the moved news before the send of it; the daemon then restarts with that
-// send in flight, before its acknowledgement, and the restarted daemon finds the agent in a turn.
-// The shim had dropped the first prompt (an answer the daemon never read), so that turn is the
-// moved send's, whose news the agent read: the stored record says the prompts differed, so the
-// restart's question confirms the task crediting no news. A record stored as the first rendering,
-// known, would credit news the agent never read.
 func TestTheWriteBeforeASecondRenderingStoresTheShimRecordUnknown(t *testing.T) {
 	t.Parallel()
 	tc := newsCarryingStarts()[0]
@@ -44,7 +36,6 @@ func TestTheWriteBeforeASecondRenderingStoresTheShimRecordUnknown(t *testing.T) 
 		t.Fatalf("the write before the moved rendering went out stored the shim record as %+v, want it unknown", stored.ShimRecord)
 	}
 
-	// The daemon restarts with the send in flight.
 	h.clock.dropAll()
 	h.start(h.store.load(h.token))
 	restarted := fake.NewConn()
@@ -60,32 +51,15 @@ func TestTheWriteBeforeASecondRenderingStoresTheShimRecordUnknown(t *testing.T) 
 	}
 
 	gated.release <- struct{}{}
-	old.Wait()
+	testwait.Returns(t, "the old machine's decisions in flight to end", old.Wait)
 }
 
-// One function decides the news a turn's confirmation credits (Machine.creditNews): the news every
-// prompt of the task's id written to the claim's process carried, and none where two of them
-// differed. Every path that credits a turn asks it, and none reads a copy kept from an earlier
-// prompt. This test drives each such path with two prompts of one id: in each row the second
-// carries moved news, so no news may be credited; in the row's control both carry the same news,
-// which is credited. A path that credits from a cache of the first prompt's news fails its row.
-//
-// The paths: a turn that starts with a prompt outstanding (turnAnswers, turnNews); a result that
-// confirms a task no turn was matched to (promptResulted, promptNews); a turn that starts while
-// the second send is in flight (turnAnswers' send branch); and a restart whose question finds the
-// agent in a turn (turnAnswers' fallback over the unconfirmed copy, Delivery.Carried, which
-// copyTurnNews wrote at each acknowledgement and the restart read back from the row).
 func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 	t.Parallel()
 	type twoPrompts struct {
 		h    *harness
 		task string
 	}
-	// acknowledgedTwice sends the task's first prompt, which Oh My Pi acknowledges and whose turn
-	// does not start within the wait, then, with the record of the approved design moved or not,
-	// the sweep's second prompt of the same id. The shim dropped its record of the first in
-	// between (a refusal this daemon never read, as a reconnect's bounded backlog can lose), so
-	// the second reached Oh My Pi as a real prompt.
 	acknowledgedTwice := func(t *testing.T, moved bool) twoPrompts {
 		t.Helper()
 		tc := newsCarryingStarts()[0]
@@ -96,7 +70,7 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 		h.conns.Register(testToken, c)
 		h.must(tc.start)
 		h.advance(testRPC)
-		c.agent(shimwire.Response{ID: "request-1", Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
+		c.agent(shimwire.Response{ID: c.sendID(1), Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
 		if moved {
 			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 		}
@@ -162,7 +136,7 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 					t.Fatal(err)
 				}
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				return h
 			},
 		},
@@ -175,7 +149,6 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				h := path.drive(t, moved)
 				first := newsCarryingStarts()[0].start.News
-				// The confirmation's own write, which a result that confirms the task retires after.
 				stored, confirmed := h.store.lastConfirmed(testToken)
 				switch {
 				case !moved && !confirmed:
@@ -185,9 +158,6 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 				case moved && confirmed && len(stored.Carried) != 0:
 					t.Fatalf("the confirmation credited %s; two prompts of the id carried different news, so it must credit none", stored.Carried)
 				case moved && !confirmed && h.claim().Pending == nil:
-					// A task whose credit is unknown reads to a restart as news no acknowledged prompt
-					// carried (unsentNews), so the restart's question takes no turn for it: it must
-					// still be owed, to go again, never dropped.
 					t.Fatal("the task was neither confirmed nor kept pending")
 				}
 			})

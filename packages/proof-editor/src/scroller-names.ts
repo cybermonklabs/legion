@@ -1,29 +1,18 @@
-/**
- * Names overflowing scroll boxes inside the editor using ProseMirror's own decoration mechanism.
- * Writing attributes directly into ProseMirror-managed DOM from outside makes ProseMirror read
- * the mutation as a document edit, so tables take `aria-label` via `Decoration.node` while they
- * scroll and overflow, keeping their native `table` role and writing no `tabindex`.
- */
-
 import type { EditorState } from "@milkdown/kit/prose/state";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 
-/** Accessible names a host gives boxes in the editor that scroll sideways while their content
- *  runs past their box. Without a name for a kind, the editor leaves boxes of that kind unnamed. */
 export interface ScrollerLabels {
   readonly code?: string;
   readonly diagram?: string;
   readonly table?: string;
 }
 
-/** Whether `element`'s content runs past its box on either axis, so it has somewhere to scroll. */
 export function overflows(element: Element): boolean {
   return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
 }
 
-/** Whether `element`'s computed overflow lets it scroll on either axis. */
 function scrolls(element: Element): boolean {
   const win = element.ownerDocument.defaultView;
   const style = win?.getComputedStyle(element);
@@ -71,8 +60,6 @@ function tableDecorations(
   return DecorationSet.create(doc, decorations);
 }
 
-/** The `ResizeObserver` of the window `view` is drawn in, else the global one, else undefined
- *  where neither exists. */
 export function resizeObserverOf(view: EditorView): typeof ResizeObserver | undefined {
   const win = view.dom.ownerDocument.defaultView as
     | (Window & { ResizeObserver?: typeof ResizeObserver })
@@ -81,11 +68,6 @@ export function resizeObserverOf(view: EditorView): typeof ResizeObserver | unde
   return typeof ResizeObserver === "undefined" ? undefined : ResizeObserver;
 }
 
-/**
- * Gives every overflowing `table` node in the editor `aria-label={labels.table}` through
- * `Decoration.node`, and drops the decoration once the table fits its box again. Re-measures on
- * document changes and on size changes of the editor, each table, and its `tbody`.
- */
 export function scrollerNamesPlugin(labels: ScrollerLabels | undefined) {
   const tableLabel = labels?.table;
   if (tableLabel === undefined || tableLabel === "") return [];
@@ -135,7 +117,6 @@ export function scrollerNamesPlugin(labels: ScrollerLabels | undefined) {
               return !node.isTextblock;
             });
 
-            // Read styles and layout before dispatching any decoration update.
             const nextPositions: number[] = [];
             const wanted = new Set<Element>();
             if (tables.length > 0) wanted.add(editorView.dom);

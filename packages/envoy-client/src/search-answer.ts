@@ -2,6 +2,7 @@ import {
   type AskAnswer,
   type AskResolution,
   actorActText,
+  SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -19,19 +20,10 @@ import { leftOutWords } from "./dispatch-commands/as-of";
 import { linkFor } from "./dispatch-commands/links";
 import { dispatchDocumentRef } from "./dispatch-owner";
 
-/** The "showing a-b of N" phrasing a paged tool result builds from its offset, row count, and
- *  total; a search's total whose word count stopped at its cap is that total and a `+`, as `1034+`. */
 export function pageSummaryText(offset: number, count: number, total: number | string): string {
   return `showing ${offset + 1}-${offset + count} of ${total}`;
 }
 
-/** One hit's line. A delete takes the post's windows with its body, so a deleted post is no hit
- *  once the delete commits. The mark is the backstop for a hit of one all the same, whose
- *  snippet is empty: the deleted line every read prints for one (`deletedMark`) stands where
- *  the snippet would. A hit of a post its author edited carries the mark every line prints for
- *  one (`editedMark`) after its snippet. A search at a cut (`asOf`) leaves out the link of an ask
- *  hit whose block's document changed after the cut, and the snippet of an ask hit whose wording a
- *  restore changed with no event, and the line says so in their place (`leftOutWords`). */
 function searchHitLine(
   result: SearchResult,
   linkBase: string | undefined,
@@ -56,13 +48,10 @@ function searchHitLine(
   return `${label}: ${text} -> ${href}`;
 }
 
-/** Free text on a line under a hit, every later line of it indented four spaces so it stays
- *  under the hit rather than starting at column 0, where hit lines start. */
 function indentedText(text: string): string {
   return text.split(/\r?\n/u).join("\n    ");
 }
 
-/** An answer's two lines under its hit: who gave it, when and the options chosen, then its text. */
 function answerLines(lead: string, answer: AskAnswer): string[] {
   const chosen = answer.selected ?? [];
   const selected = chosen.length === 0 ? "none" : chosen.join(", ");
@@ -73,11 +62,6 @@ function answerLines(lead: string, answer: AskAnswer): string[] {
   ];
 }
 
-/** Who closed an ask, when and why: the person's own reason where the record holds one, and
- *  where it holds them (a decline), the words Dispatch wrote for the asking agent, under the
- *  label (`dispatchWordsText`) that keeps nobody reading them as the person's. Both are free
- *  text and can hold line breaks. A decline the person wrote no note with holds no reason, and
- *  leaves no separator behind. */
 function resolutionText(resolution: AskResolution): string {
   const closed = `${resolution.kind} by ${actorText(resolution.actor)} at ${resolution.at}`;
   const parts = [
@@ -88,8 +72,6 @@ function resolutionText(resolution: AskResolution): string {
   return parts.join(" · ");
 }
 
-/** Where an ask hit stands, as the lines under its hit; `undefined` is a Dispatch that predates
- *  reporting it. */
 export function askStateLines(ask: SearchAsk | undefined): string[] {
   if (ask === undefined) {
     return ["  Answer state not reported by this Dispatch; open the link to read the ask."];
@@ -111,10 +93,6 @@ export function askStateLines(ask: SearchAsk | undefined): string[] {
         ? [`  Closed with no answer: ${closed}`]
         : [`  Closed after an answer: ${closed}`, ...answerLines("Last answer", ask.answer)];
     default: {
-      // A Dispatch newer than this client can answer with a state this union does not hold. The
-      // state goes on the line as it came, so one unknown word costs its own line rather than
-      // the whole search answer; `never` keeps the switch exhaustive, so a state added to the
-      // union stops the type checker here.
       const unreportedState: never = ask.state;
       return [
         `  Answer state "${String(unreportedState)}" is newer than this client; open the link to read the ask.`,
@@ -123,7 +101,6 @@ export function askStateLines(ask: SearchAsk | undefined): string[] {
   }
 }
 
-/** One hit as text: its line, then, for an ask, where the ask stands. */
 function searchResultLine(
   result: SearchResult,
   linkBase: string | undefined,
@@ -133,10 +110,6 @@ function searchResultLine(
   return result.kind === "ask" ? [line, ...askStateLines(result.ask)].join("\n") : line;
 }
 
-/** What this client reads from `GET /api/v1/search`: the route table's answer, which always
- *  carries the four paging fields, the reading of the words and the filters the search applied,
- *  or a Dispatch older than search paging, which carries none of them — paging, `query` and
- *  `filters` all arrived after it, so the legacy arm omits all three. */
 export type SearchAnswerRead =
   | SearchResponse
   | (Omit<SearchResponse, keyof SearchResultsPage | "query" | "filters"> &
@@ -154,14 +127,6 @@ const searchDegradationNotice = new Map<string, string>([
   ],
 ]);
 
-/**
- * The `dispatch_search` tool's text and details for one answer: refuses a later page from a
- * legacy Dispatch that predates paging and always answers its first page regardless of offset,
- * names a kind's cap when it keeps some matches unreachable, and names the next offset when more
- * remain. `offset` is the offset the caller requested (possibly undefined), used only for the
- * legacy-Dispatch refusal message; `search.offset` is the server's own answer. `asOf` is the cut
- * of a search at a past time.
- */
 export function searchAnswer(
   search: SearchAnswerRead,
   query: string,
@@ -175,8 +140,6 @@ export function searchAnswer(
   const noun = count === 1 ? "result" : "results";
   const noResults = `No results for "${query}".`;
   const degraded = searchDegradationNotice.get(search.degraded ?? "");
-  // A Dispatch from before search paging answers no total and serves its first page whatever
-  // the offset, so a later page from it would silently repeat the first.
   if (typeof search.total !== "number") {
     if (offset !== undefined && offset > 0) {
       throw new Error(
@@ -196,13 +159,17 @@ export function searchAnswer(
     };
   }
   const { total, reachable, offset: pageOffset } = search;
-  // A count whose word count stopped at its cap reads as that count and more (`1034+`).
   const counted = search.total_capped === true ? `${total}+` : `${total}`;
   const end = pageOffset + count;
   const cut =
     reachable < total || search.total_capped === true
       ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${counted} can be paged to; narrow the query or name a project to reach the rest.`
       : undefined;
+  const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
+  const notes = [
+    ...(degraded === undefined ? [] : [degraded]),
+    ...(broadened === undefined ? [] : [broadened]),
+  ];
   const details = {
     query,
     results,
@@ -212,15 +179,16 @@ export function searchAnswer(
     offset: pageOffset,
     limit: search.limit,
     ...(degraded === undefined ? {} : { degraded: search.degraded }),
+    ...(broadened === undefined ? {} : { broadened: true }),
   };
   if (count === 0) {
     return {
       text:
         total === 0
-          ? [noResults, ...(degraded === undefined ? [] : [degraded])].join("\n")
+          ? [noResults, ...notes].join("\n")
           : [
               `No results for "${query}" at offset ${pageOffset}: it matches ${counted}, and the pages reach the first ${reachable}.`,
-              ...(degraded === undefined ? [] : [degraded]),
+              ...notes,
               ...(cut === undefined ? [] : [cut]),
             ].join("\n"),
       details,
@@ -233,7 +201,7 @@ export function searchAnswer(
   return {
     text: [
       `${count} ${noun} for "${query}" (${showing}${search.took_ms} ms)`,
-      ...(degraded === undefined ? [] : [degraded]),
+      ...notes,
       ...(cut === undefined ? [] : [cut]),
       ...lines,
       ...(end < reachable ? [`Next page: offset ${end}.`] : []),

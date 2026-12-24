@@ -14,10 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// finite is false for NaN and the infinities.
 func finite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 
-// envOr is the environment variable name's value, or def when it is unset or empty.
 func envOr(name, def string) string {
 	if v := os.Getenv(name); v != "" {
 		return v
@@ -25,11 +23,8 @@ func envOr(name, def string) string {
 	return def
 }
 
-// sleepUntil waits for t on the wall clock; false when ctx ended first.
 func sleepUntil(ctx context.Context, t time.Time) bool { return sleepUntilOn(ctx, clock.Real(), t) }
 
-// sleepUntilOn waits until c reaches t; false when ctx ended first. A t that c has reached already
-// waits for nothing, and is false only when ctx has ended.
 func sleepUntilOn(ctx context.Context, c clock.Clock, t time.Time) bool {
 	d := t.Sub(c.Now())
 	if d <= 0 {
@@ -38,7 +33,6 @@ func sleepUntilOn(ctx context.Context, c clock.Clock, t time.Time) bool {
 	return c.Sleep(ctx, d) == nil
 }
 
-// fetchTo saves the body of a GET of url to path; a failure is logged, not returned.
 func fetchTo(url, path string, timeout time.Duration, lg *log.Logger) {
 	resp, err := (&http.Client{Timeout: timeout}).Get(url)
 	if err != nil {
@@ -62,9 +56,6 @@ func fetchTo(url, path string, timeout time.Duration, lg *log.Logger) {
 	}
 }
 
-// writeJSONFile writes v to path as indented JSON with the given mode, which it also sets on a
-// file that already exists; a failure is logged, not returned. The file is data, never a program,
-// so the mode carries no execute bit.
 func writeJSONFile(path string, v any, mode os.FileMode, lg *log.Logger) {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err == nil {
@@ -78,11 +69,8 @@ func writeJSONFile(path string, v any, mode os.FileMode, lg *log.Logger) {
 	}
 }
 
-// metaMode is meta.json's mode: owner only, since it records the step's command line and the
-// stack it ran against. Its tokens and URL passwords are redacted all the same (recordedArgs).
 const metaMode os.FileMode = 0o600
 
-// collector gathers the items that many goroutines record during a step.
 type collector[T any] struct {
 	mu    sync.Mutex
 	items []T
@@ -98,7 +86,6 @@ func (c *collector[T]) add(x T) {
 	c.mu.Unlock()
 }
 
-// snapshot is a copy of the items recorded so far.
 func (c *collector[T]) snapshot() []T {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// recordedInput is the input UUID of the recorded lines below (stop-310/stdout.jsonl), which
-// identityLine replaces with the UUID the bridge wrote.
 const recordedInput = "0547e889-7355-4a40-ac5b-51e618223ee9"
 
 const backgroundFailure = `{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":529,"errors":["background-provider-failure"],"user_message_uuids":["background-input"]}`
@@ -86,7 +84,6 @@ func identityPending(t *testing.T, ch <-chan InboxAnswer) {
 	}
 }
 
-// identityReports points b's turn reports at a stub daemon and returns what it receives.
 func identityReports(t *testing.T, b *bridge) <-chan claim.TurnOutcomeRequest {
 	t.Helper()
 	reports := make(chan claim.TurnOutcomeRequest, 4)
@@ -109,13 +106,12 @@ func identityReport(t *testing.T, reports <-chan claim.TurnOutcomeRequest) claim
 	select {
 	case report := <-reports:
 		return report
-	case <-time.After(deadlineWait(t)):
+	case <-time.After(waitBound(t)):
 		t.Fatal("no turn reported")
 		return claim.TurnOutcomeRequest{}
 	}
 }
 
-// identityFrames is every frame b wrote for the shim.
 func identityFrames(t *testing.T, b *bridge) []map[string]any {
 	t.Helper()
 	var frames []map[string]any
@@ -158,7 +154,6 @@ func TestNativeInputsHaveDistinctIdentities(t *testing.T) {
 	}
 }
 
-// The two results are stop-310/stdout.jsonl:14 and :392, cut to the fields the bridge reads.
 func TestNativeNamingResultsDistinguishPromptCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name, result string
@@ -182,7 +177,6 @@ func TestNativeNamingResultsDistinguishPromptCheck(t *testing.T) {
 	}
 }
 
-// A kept fold's echo precedes its final lifecycle row, but its consuming result follows it.
 func TestNativeFinalLifecycleSettlesOnlyItsDroppedInput(t *testing.T) {
 	for _, kept := range []bool{false, true} {
 		t.Run(map[bool]string{false: "hook dropped", true: "kept fold control"}[kept], func(t *testing.T) {
@@ -316,6 +310,7 @@ func TestNativeBackgroundResultBeforeQueuedLifecycle(t *testing.T) {
 }
 
 func TestNativeInboxDeliveryIsWrittenWithANativeUUID(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	c := r.dialInbox()
 	c.writeLine(map[string]string{"id": "provided", "content": "say native identity"})
@@ -379,9 +374,6 @@ func TestNativeResultTakesOnlyItsSoleNamedInput(t *testing.T) {
 	}
 }
 
-// A result of another turn is held while the input has not ended: before the input starts, after
-// it starts, or before it starts with the start coming after it. The input's own final row ends
-// the step there with errNotTaken and writes the next Send, whatever its final state.
 func TestNativeOwnFinalRowEndsStepWithHeldResult(t *testing.T) {
 	for _, order := range []string{"never_started", "started_after_held", "held_after_started"} {
 		for _, state := range finalStates {
@@ -410,8 +402,6 @@ func TestNativeOwnFinalRowEndsStepWithHeldResult(t *testing.T) {
 	}
 }
 
-// An echoed input's consuming result follows its final row, so the final row must not release
-// the next Send even when another turn's result is already held.
 func TestNativeEchoedInputWaitsPastItsFinalRowForItsResult(t *testing.T) {
 	for _, order := range []string{"held_before_start", "held_after_echo"} {
 		for _, state := range finalStates {
@@ -443,9 +433,6 @@ func TestNativeEchoedInputWaitsPastItsFinalRowForItsResult(t *testing.T) {
 	}
 }
 
-// A turn of Claude Code's own that started after the held result, and took the input in, is still
-// running when the input's own final row ends the step: it goes on as a turn, and its result is
-// reported rather than ignored.
 func TestNativeTurnRunningAtOwnFinalRowGoesOn(t *testing.T) {
 	b := identityBridge()
 	reports := identityReports(t, b)
@@ -471,8 +458,6 @@ func TestNativeTurnRunningAtOwnFinalRowGoesOn(t *testing.T) {
 	}
 }
 
-// A background provider failure is shown once and reported once, unprompted; ending the step
-// with it at the input's final row repeats neither.
 func TestNativeHeldFailureIsShownAndReportedOnce(t *testing.T) {
 	b := identityBridge()
 	var logText strings.Builder
@@ -499,9 +484,6 @@ func TestNativeHeldFailureIsShownAndReportedOnce(t *testing.T) {
 	}
 }
 
-// The daemon's prompt whose step ends at its own final row, with no echo, on another turn's
-// failure ran no turn: it is refused busy, so the daemon sends it again, and the failure is judged
-// once, by its unprompted report.
 func TestNativePromptEndedAtItsFinalRowIsRefusedBusy(t *testing.T) {
 	for _, started := range []bool{false, true} {
 		for _, state := range finalStates {
@@ -535,9 +517,6 @@ func TestNativePromptEndedAtItsFinalRowIsRefusedBusy(t *testing.T) {
 	}
 }
 
-// A result of another turn an interrupt ended is classified at capture: with a Stop pending it
-// shows once as aborted and is never relabelled error after Stop expiry; with no Stop pending it
-// keeps its error display.
 func TestNativeHeldInterruptedResultIsShownOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name, stop     string
@@ -683,11 +662,11 @@ func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
 	}
 }
 
-// Through Run, on Config.Clock: a result of another turn ends no step, the Stop is answered
-// not_taken at its 3 s bound, the Send stays pending past 5 minutes, and its own echo takes it.
 func TestNativeForeignResultsAndStopBoundThroughRun(t *testing.T) {
+	t.Parallel()
 	for _, body := range []string{"foreign-result-queued-named", "foreign-result-queued-unnamed", "foreign-result-started-named"} {
 		t.Run(body, func(t *testing.T) {
+			t.Parallel()
 			clock := &stopClock{}
 			r := newRigOn(t, clock, "-p", "--resume", sessionID)
 			watch := r.idleWatch()
@@ -717,14 +696,12 @@ func TestNativeForeignResultsAndStopBoundThroughRun(t *testing.T) {
 	}
 }
 
-// Through Run, on Config.Clock that never moves: a background result before the Send starts, then
-// the Send's own start and final row with no result of its own. The final row ends the step with
-// errNotTaken and writes the next Send; a Stop pending meanwhile is answered there, not at its
-// bound.
 func TestNativeOwnFinalRowEndsStepThroughRun(t *testing.T) {
+	t.Parallel()
 	for _, final := range []string{"completed", "cancelled"} {
 		for _, stop := range []bool{false, true} {
 			t.Run(final+map[bool]string{false: "", true: "_with_stop"}[stop], func(t *testing.T) {
+				t.Parallel()
 				clock := &stopClock{}
 				r := newRigOn(t, clock, "-p", "--resume", sessionID)
 				watch := r.idleWatch()
@@ -758,12 +735,11 @@ func TestNativeOwnFinalRowEndsStepThroughRun(t *testing.T) {
 	}
 }
 
-// Through Run: the daemon's prompt waits behind a background provider failure (one unprompted
-// refused report). When its own final row comes with no turn of its own, it is refused busy and
-// gets no prompt_result; when it runs its own clean turn, it gets a clean completed result.
 func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
+	t.Parallel()
 	for _, own := range append(append([]string(nil), finalStates...), "runs") {
 		t.Run(own, func(t *testing.T) {
+			t.Parallel()
 			r := newReportingRig(t, "-p", "--resume", sessionID)
 			body := "background-first failure queued " + own
 			if own == "runs" {
@@ -806,14 +782,8 @@ func TestNativePromptAfterBackgroundFailureThroughRun(t *testing.T) {
 	}
 }
 
-// Through Run: the daemon's prompt ends its own step (clean, or failed by the provider), a queued
-// person's Send continues the same turn, and another turn's result comes before the Send's own
-// final row. The prompt is never refused busy: the turn's end answers it and reports the turn
-// from the prompt's own result, while the other turn's result stays reported once as unprompted.
-// The prompt's own result ended first, so the turn's report is numbered before the other turn's
-// (sequence 1, then 2), and the prompt_result names that number. A Stop that ends the turn on a
-// held interrupted result keeps the turn aborted, with no error.
 func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, prompt, foreign string
 		stop                  bool
@@ -827,6 +797,7 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 		{"own_clean_stop_foreign_interrupted", "wait p-own", "aborted", true, "aborted", claim.TurnClean, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			clock := &stopClock{}
 			r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 			watch := r.idleWatch()
@@ -896,15 +867,10 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 	}
 }
 
-// Through Run: a turn whose last step ends on another turn's result is answered and reported from
-// its newest own result, not its first. The daemon's prompt runs clean, a queued Send fails on the
-// provider, and a second queued Send's step ends on another turn's clean result: the prompt's
-// result and the turn's report carry the Send's 529. A turn no prompt started (a person's Send
-// runs clean, then a queued Send's step ends on another turn's 529) still reports its own clean
-// outcome once. Each turn's report is numbered before the other turn's, whose result came after
-// the turn's newest own result.
 func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
+	t.Parallel()
 	t.Run("prompt_own_clean_send_own_529_foreign_clean", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		r.prompt("p1", "wait p-own")
 		r.expect("agent_start", nil)
@@ -939,6 +905,7 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("send_own_clean_foreign_529", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		d := r.dialInbox()
 		d.person("s1", "dispatch-s1", "wait s1-own")
@@ -966,13 +933,10 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 	})
 }
 
-// Through Run: a turn's report is numbered by its newest own result. The prompt runs clean and
-// another turn's clean result reaches the queued Send's step, which reserves sequence 1 for the
-// prompt's turn and reports the other turn at 2; the Send's own result then ends after it, so the
-// reservation goes unused and the turn reports at 3, and the next turn at 4. A turn Claude Code
-// exits in reports nothing after the other turn's report.
 func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) {
+	t.Parallel()
 	t.Run("a_newer_own_result_leaves_the_reservation_unused", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		r.prompt("p1", "wait p-own")
 		r.expect("agent_start", nil)
@@ -1003,6 +967,7 @@ func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) 
 		r.quiet()
 	})
 	t.Run("an_exit_with_a_reservation_reports_nothing_more", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		r.prompt("p1", "wait p-own")
 		r.expect("agent_start", nil)
@@ -1044,10 +1009,8 @@ func expectNoExtraReport(t *testing.T, r *reportingRig) {
 	}
 }
 
-// Through Run: a Stop pending when an interrupted background result arrives displays aborted once
-// at capture; the Send's own final row finishes the deferred step without a second aborted or error
-// frame, reports no second turn, and withdraws both person deliveries.
 func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
+	t.Parallel()
 	clock := &stopClock{}
 	r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 	watch := r.idleWatch()
@@ -1076,11 +1039,10 @@ func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
 	r.quiet()
 }
 
-// Through Run: an interrupted foreign result captured while Stop is pending is displayed once as
-// aborted across own-result (Stop pending or expired) and exit paths, never lost or relabelled
-// error. No-Stop keeps error display; clean background and own 529 provider failure stay controls.
 func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
+	t.Parallel()
 	t.Run("pending_stop_own_clean", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
@@ -1111,6 +1073,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("expired_stop_own_clean", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
@@ -1138,6 +1101,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("pending_stop_exit", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
@@ -1164,6 +1128,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("no_stop_keeps_error", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		d := r.dialInbox()
 		d.deliver("waiting", "background-first aborted runs completed")
@@ -1188,6 +1153,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("clean_background_control", func(t *testing.T) {
+		t.Parallel()
 		r := newReportingRig(t, "-p", "--resume", sessionID)
 		d := r.dialInbox()
 		d.deliver("waiting", "background-first success runs completed")
@@ -1206,6 +1172,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("own_provider_failure_control", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
@@ -1238,16 +1205,15 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 	})
 }
 
-// Through Run: daemon-prompt counterparts of captured background interruption under Stop (pending
-// or expired). The displayed background abort never becomes a false prompt_result for an unrun
-// prompt; a prompt that runs cleanly gets its own clean prompt_result.
 func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
+	t.Parallel()
 	for _, expire := range []bool{false, true} {
 		name := "pending_stop_own_clean"
 		if expire {
 			name = "expired_stop_own_clean"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			clock := &stopClock{}
 			r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 			watch := r.idleWatch()
@@ -1282,6 +1248,7 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 		})
 	}
 	t.Run("pending_stop_own_final", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()
@@ -1307,6 +1274,7 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("pending_stop_exit", func(t *testing.T) {
+		t.Parallel()
 		clock := &stopClock{}
 		r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
 		watch := r.idleWatch()

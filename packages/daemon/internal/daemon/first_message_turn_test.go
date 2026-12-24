@@ -17,14 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// firstMessageRow is the first-message start of the rig issue's reviewer as the workflow queues it
-// (workflow's firstMessageWake): taskless, of the role message's wake, marked FirstMessage, for the
-// reviewer's step of the rig's two-step plan (putTwoStepPlan).
 func firstMessageRow(t *testing.T, rig *agentStartRig, token claim.Token, at time.Time) record.OutboxRow {
 	t.Helper()
 	return mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{
@@ -42,8 +40,7 @@ func TestAFirstMessageStartWaitsUntilItsMessageStartsATurn(t *testing.T) {
 	row := firstMessageRow(t, rig, token, time.Now())
 	row.ID = 903
 	row.CreatedAt = time.Now().UTC()
-	var waiting routineWaiting
-	if err := rig.runner.execute(context.Background(), row); !errors.As(err, &waiting) || !errors.Is(err, wait.ErrWaiting) {
+	if err := rig.runner.execute(context.Background(), row); !wait.OnlyRoutine(err) || !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("start before the message's turn = %v, want a routine wait (wait.ErrWaiting)", err)
 	}
 	machine, found := rig.runner.supervisor.Machine(token)
@@ -65,25 +62,10 @@ func TestAFirstMessageStartWaitsUntilItsMessageStartsATurn(t *testing.T) {
 	}
 }
 
-// TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive holds the bound of a
-// first-message start's wait (awaitFirstMessageTurn, firstMessageKeepBound). A row whose message
-// started no turn waits inside the bound, an hour past its making and past its launch included,
-// since a keep can be three hours long, and the reviewer's phase start waits behind it (store's
-// outboxInOrder). Past the bound the message can no longer arrive: the row finishes, logged at
-// INFO with the claim and its state, and the phase start comes due. The two ways a first message
-// ends unread:
-//   - the keep ends before the reviewer's pull request is recorded: its launch still waits for
-//     that pull request, with no process;
-//   - the launch waits longer than an hour, as a pause or the wake pacing holds it: the role comes
-//     up after its message's keep, ready, and takes no turn.
-//
-// Without the bound the row waits for good, and the phase start with it.
 func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// pullRequestWait wires the reviewer's launch to wait for the issue's first recorded pull
-		// request (reviewerWaitRig); firstRun is how long after its making the row first runs.
+		name            string
 		pullRequestWait bool
 		firstRun        time.Duration
 	}{
@@ -147,7 +129,7 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 				t.Fatal("the first-message start did not create the reviewer's claim")
 			}
 			if tc.pullRequestWait {
-				machine.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				if c := machine.Claim(); c.State != supervise.StateLaunching || c.Locator != nil ||
 					!strings.Contains(c.LastStartFailure, "no pull request is recorded") {
 					t.Fatalf("the reviewer's claim = %s, process %v, last start failure %q; want it launching with no process, waiting for its pull request",
@@ -184,7 +166,6 @@ func TestAFirstMessageStartStopsWaitingOnceItsMessageCanNoLongerArrive(t *testin
 			if released != 1 {
 				t.Fatalf("logged %d INFO releases of %s's first-message start naming its state, want one: %s", released, token, logs.String())
 			}
-			// The outbox deletes a row whose run finished; the phase start behind it is then due.
 			if _, err := rig.runner.pool.Exec(ctx, `delete from outbox where id = $1`, first.ID); err != nil {
 				t.Fatalf("finish the first-message start: %v", err)
 			}

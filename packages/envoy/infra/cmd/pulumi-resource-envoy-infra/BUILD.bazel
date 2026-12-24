@@ -4,7 +4,6 @@ go_library(
     name = "pulumi-resource-envoy-infra_lib",
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/infra/cmd/pulumi-resource-envoy-infra",
-    # //packages/envoy/infra:pulumi-resource-envoy-infra_stamped links it as the release stamps it.
     visibility = ["//packages/envoy/infra:__pkg__"],  # keep
     deps = [
         "//packages/envoy/infra/internal/natschart",
@@ -16,4 +15,14 @@ go_binary(
     name = "pulumi-resource-envoy-infra",
     embed = [":pulumi-resource-envoy-infra_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "pulumi-resource-envoy-infra-live",
+    testonly = True,
+    out = "live/pulumi-resource-envoy-infra",
+    embed = [":pulumi-resource-envoy-infra_lib"],
+    visibility = ["//packages/envoy/infra/host:__pkg__"],
+    x_defs = {"main.version": "0.0.1"},
 )

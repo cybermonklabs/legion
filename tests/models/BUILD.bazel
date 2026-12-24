@@ -1,81 +1,157 @@
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# The files the manifest names beside this package's own, which the models command reads to
-# validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script and the tool installer. The stall-notice-envoy model's code paths are held
-# by their packages' all_files.
-_MANIFEST_READS = [
-    ":tree",
-    "//.github/actions/install-model-tools:all_files",
-    "//:go_work",
-    "//packages/envoy/cmd/dispatch:all_files",
-    "//packages/envoy/cmd/listener:all_files",
-    "//packages/envoy/internal/cipher/proxyrules:tree",
-    "//packages/envoy/internal/dispatch/githubapp:all_files",
-    "//packages/envoy/internal/fold:all_files",
-    "//packages/envoy/internal/mergestate:all_files",
-    "//packages/envoy/internal/webhook:all_files",
-    "//packages/envoy/modelreplay/fixturelock:tree",
+ci_tools_excerpt(
+    name = "quint_pin_row",
+    ci_tools = "//:.github/ci-tools.yaml",
+    rows = ["quint"],
+)
+
+_CATALOG_READS = [
+    ":manifest_paths",
+    "//:bazel_pins",
+    "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
+    "//packages/envoy/internal/ciphertoken:all_files",
+    "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
+    "//tools/models/internal/runner:manifest_source_paths",
 ]
 
-# Job test-arm64: the model manifest's validation, run from the root: `models validate`. `env` runs
-# the command by its runfiles path, which checkout.sh expands.
-step_test(
-    name = "formal_models_validate",
-    command = [
-        "env",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "validate",
-    ],
-    data = _MANIFEST_READS,
-    tags = ["no-sandbox"],
+_CATALOG_VALIDATION_READS = _CATALOG_READS + [
+    "//:go_work",
+    "//packages/envoy/internal/mergestate:go_files",
+    "//packages/envoy/internal/store:go_files",
+    "//packages/envoy/listenerwire/native:go_files",
+    "//packages/envoy/modelreplay/deliverypromise:manifest_directory",
+    "//packages/envoy/modelreplay/roleepoch:go_import_files",
+]
+
+# keep
+filegroup(
+    name = "delivery_promise_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
 )
 
-# Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
-# run), whose ids this list names. This target fails, naming each, unless `models select --depth
-# ci` gives exactly these ids, so a model added to the manifest without its target fails here.
-step_test(
-    name = "formal_models_listed",
-    command = [
+_MANIFEST_READS = _CATALOG_READS + [
+    "//:go_work",
+    "//packages/envoy/internal/mergestate:all_files",
+    "//packages/envoy/internal/store:all_files",
+    "//packages/envoy/listenerwire/native:all_files",
+    "//packages/envoy/modelreplay/deliverypromise:all_files",
+    "//packages/envoy/modelreplay/roleepoch:tree",
+]
+
+# keep
+filegroup(
+    name = "model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/mergestate:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "role_epoch_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "revocation_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        "//packages/envoy/internal/ciphertoken:formal_model_go_srcs",
+    ],
+    visibility = ["//packages/envoy/internal/ciphertoken:__pkg__"],
+)
+
+with_tools_test(
+    name = "formal_models_validate",
+    size = "small",
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
-        "listed",
+        "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
-        "airlock",
-        # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
-        "fixture",
-        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
-        "stall-notice-envoy/go-tests",
-        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
-        "stall-notice-envoy/quint",
+        "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
     ],
-    data = _MANIFEST_READS + ["matrix-leg.sh"],
-    tags = ["no-sandbox"],
+    data = _CATALOG_VALIDATION_READS + [
+        "matrix-leg.sh",
+        ":quint_pin_row",
+    ],
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "source_tree",
+    ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + model.replace("-", "_") + "_typecheck",
+        size = "small",
+        args = [
+            "--",
+            "quint",
+            "typecheck",
+            "tests/models/%s/%s_checks.qnt" % (model, model.replace("-", "_")),
+        ],
+        data = ["//:bazel_pins"] + glob([model + "/*.qnt"]),
+        deadline = 60,
+        tags = ["block-network"],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["quint"],
+    )
+    for model in [
+        "dispatch-intake",
+        "notice-delivery",
+    ]
+]
+
 # keep
 exports_files(
     [
-        "fixture/fixture.qnt",
+        "delivery-promise/delivery_promise.qnt",
     ],
     visibility = [
-        "//packages/envoy/modelreplay/fixturelock:__pkg__",
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
     ],
 )
 
-# The stall-notice-envoy files internal/mergestate's tests read: the model and its instances,
-# which the replays run, the namespace trace module the canonical-discovery replay runs, and the
-# README and the manifest, which the README check compares.
+# keep
+exports_files(
+    [
+        "manifest.json",
+        "role-epoch/README.md",
+        "role-epoch/faults/destination-keeps-stale-epoch.patch",
+        "role-epoch/faults/destination-skips-check.patch",
+        "role-epoch/faults/restore-without-raise.patch",
+        "role-epoch/role_epoch.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+    ],
+)
+
 # keep
 filegroup(
     name = "stall_notice_envoy",
     srcs = [
-        "manifest.json",
-        "stall-notice-envoy/README.md",
         "stall-notice-envoy/namespace_replay.qnt",
         "stall-notice-envoy/stall_notice_envoy.qnt",
         "stall-notice-envoy/stall_notice_envoy_checks.qnt",
@@ -83,31 +159,44 @@ filegroup(
     visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
 )
 
-# The script each formal-model leg's target runs (matrix-leg.sh run).
 exports_files(
     ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/ciphertoken:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
-        "//packages/envoy/modelreplay/fixturelock:__pkg__",
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+all_files()
 
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
+workspace_sources(name = "tree")
+
 # keep
 filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
+    name = "nested_manifest_paths",
+    srcs = ["manifest.json"] + glob([
+        "delivery-promise/**",
+        "dispatch-intake/**",
+        "notice-delivery/**",
+        "role-epoch/**",
+        "stall-notice-envoy/**",
+    ]),
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "manifest_paths",
+    srcs = ["manifest.json"] + glob([
+        "**/*.patch",
+        "**/*.qnt",
+        "*/README.md",
+    ]),
+    visibility = [
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
     ],
-    visibility = ["//visibility:public"],
 )
