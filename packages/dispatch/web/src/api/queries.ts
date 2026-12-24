@@ -43,6 +43,44 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
+const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
+const inboxRowTimes = new WeakMap<InboxRow, number>();
+
+export function inboxRowSnapshotAt(row: InboxRow): number | undefined {
+  return inboxRowTimes.get(row);
+}
+
+function shareInboxRows(previous: InboxRow[] | undefined, incoming: InboxRow[]): InboxRow[] {
+  const answeredAt = inboxAnswerTimes.get(incoming);
+  if (previous === undefined) {
+    if (answeredAt !== undefined) {
+      for (const row of incoming) {
+        if (!inboxRowTimes.has(row)) inboxRowTimes.set(row, answeredAt);
+      }
+    }
+    return incoming;
+  }
+  if (previous === incoming) return incoming;
+  let byId: Map<string, InboxRow> | undefined;
+  let unchanged = previous.length === incoming.length;
+  const rows = incoming.map((row, index) => {
+    const atIndex = previous[index];
+    let before: InboxRow | undefined = atIndex;
+    if (atIndex?.id !== row.id) {
+      byId ??= new Map(previous.map((item) => [item.id, item]));
+      before = byId.get(row.id);
+    }
+    const shared = replaceEqualDeep(before, row);
+    if (shared !== before) {
+      const time = answeredAt ?? (before === undefined ? undefined : inboxRowTimes.get(before));
+      if (time !== undefined) inboxRowTimes.set(shared, time);
+    }
+    unchanged &&= shared === atIndex;
+    return shared;
+  });
+  return unchanged ? previous : rows;
+}
+
 export const inboxQuery = () =>
   queryOptions({
     queryKey: ["inbox"],
@@ -51,11 +89,16 @@ export const inboxQuery = () =>
       let asks: InboxRow[] | undefined;
       try {
         asks = await api.getInbox();
+        inboxAnswerTimes.set(asks, Date.now());
         return asks;
       } finally {
         finishInboxFetch(client, fetch, asks);
       }
     },
+    refetchOnWindowFocus: false,
+    meta: { refreshAfterSettle: true },
+    structuralSharing: (previous, incoming) =>
+      shareInboxRows(previous as InboxRow[] | undefined, incoming as InboxRow[]),
   });
 
 export const userStateQuery = () =>
@@ -130,6 +173,11 @@ export const issueAsksQuery = (key: string) =>
     queryKey: ["asks", key],
     queryFn: () => api.listIssueAsks(key, "all"),
   });
+
+export const issueDocumentAsksQuery = (key: string, document: string) => ({
+  queryKey: ["asks", key, "document", document, "include-open"],
+  queryFn: () => api.listIssueAsks(key, "all", document, true),
+});
 
 export const handoffsQuery = (key: string) =>
   queryOptions({
@@ -346,6 +394,12 @@ export const projectDefaultAssigneesQuery = () =>
     queryFn: () => api.listProjectDefaultAssignees(),
   });
 
+export const projectLabelsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-labels", project] as const,
+    queryFn: async () => (await api.getProjectLabels(project)).labels,
+  });
+
 export const boardMoveMutationKey = (project: string): readonly unknown[] => [
   "board-move",
   project,
@@ -373,7 +427,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
     },
   });
 
-function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
+export function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
   const { client } = context;
   const filters = { mutationKey: boardMoveMutationKey(project) };
   if (!anyPendingMutation(client, filters)) {
