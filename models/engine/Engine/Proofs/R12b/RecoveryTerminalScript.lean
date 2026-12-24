@@ -135,9 +135,9 @@ private theorem terminalTailLabels (merge : OpaqueMerge.State) (faulty : Bool) (
     refine ⟨(p.joinOwnerAtTail t rfl start mail n).trans ?_, (p.joinEventAtTail t rfl start mail n).trans ?_,
       p.joinSenderEventAtTail t rfl start mail n⟩
     · change (if n % 2 = 0 then Part.dispatch else .daemon) = _
-      rfl
+      simp [terminalPulseAt]
     · change (if n % 2 = 0 then RuleRunner.Event.fleet RootShutdown.answer else .fleet .tick) = _
-      rfl
+      simp [terminalPulseAt]
 
 set_option maxHeartbeats 1400000 in
 private theorem labels (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :

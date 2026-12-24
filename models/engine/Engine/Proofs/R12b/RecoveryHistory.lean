@@ -1838,7 +1838,7 @@ private theorem workRecoveryTailMail (merge : OpaqueMerge.State) (arm : WorkArm)
       (recoverySplitPrefixEnds merge).1.symm (recoverySplitPrefixEnds merge).2.symm n
 
 private theorem workRecoveryReleaseReady (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) :
-    ((workRecoveryRun merge arm).state n).fleet.release = .ready 0 := by
+    (fleet ((workRecoveryRun merge arm).state n)).release = .ready 0 := by
   by_cases before : n < 30
   · rw [((workRecoveryBefore merge arm).1 n (by omega)).1]
     cases arm <;> rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
@@ -1861,7 +1861,7 @@ theorem workRecoveryTemporal (merge : OpaqueMerge.State) (arm : WorkArm) :
     exact workRecoveryPulseScheduled merge
   · exact workRecoveryClockRuns merge arm
   · intro n episode active
-    change ((workRecoveryRun merge arm).state n).fleet.release = .active episode at active
+    change (fleet ((workRecoveryRun merge arm).state n)).release = .active episode at active
     cases (workRecoveryReleaseReady merge arm n).symm.trans active
   · cases arm <;> rfl
 
