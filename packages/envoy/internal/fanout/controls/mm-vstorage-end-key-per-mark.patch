@@ -6,11 +6,11 @@ It must fail TestTheMarkStoresNeedCoversTheirTerms:
 
 --- a/packages/envoy/topology/fixed_infra-9512.go
 +++ b/packages/envoy/topology/fixed_infra-9512.go
-@@ -216,6 +216,4 @@
+@@ -229,6 +229,4 @@
  func SessionEndsNeedBytes(live, starts, owners uint64) uint64 {
 -	each := owners * markEndedSessions(live, starts)
--	return each*sessionEndsOwnerKeyBytes() +
--		each*sessionEndsOperatorKeyBytes() +
-+	return MarkStandingMax*sessionEndsOperatorKeyBytes() +
+-	return each*SessionEndsOwnerKeyBytes() +
+-		each*SessionEndsOperatorKeyBytes() +
++	return MarkStandingMax*SessionEndsOperatorKeyBytes() +
  		uint64(StoredRecordBytes(len("$KV."+SessionEndsBucket+".hold.barrier"), MarkCompareAndSetHeaderBytes, native.MarkEndMaxBytes))
  }

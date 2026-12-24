@@ -1,0 +1,16 @@
+Control pending-stops-wakes: the pending view holds back its session's writes as a session hold does, so the copies decided while the session is pending, and the copy wakes they owe, are never stored. This arm stores a session's copies and markers and no wake of its own (owedOf), so a pending view that stopped its wakes stops what the arm stores for them.
+It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 180s -run '^TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1573,7 +1573,8 @@
+ 		if w.Kind != protocol.WriteCopy && w.Kind != protocol.WriteMarker {
+ 			continue
+ 		}
+-		if p.heldFor(w.Session) {
++		// Control pending-stops-wakes: a pending session's writes are held back as a held session's.
++		if _, pending := p.pending[w.Session]; pending || p.heldFor(w.Session) {
+ 			o.backfill = nil
+ 			continue
+ 		}

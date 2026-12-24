@@ -7,8 +7,8 @@ It must fail the "a selected source" part of the seam's test in both arms:
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
 @@ -1467,10 +1467,7 @@
- // it owes, but those of a held session. A source Config.Omit selects skips the core and the
- // decision hook and is queued with nothing owed.
+ // with the copies and markers it owes, but those of a held session. A source Config.Omit selects
+ // skips the core and the decision hook and is queued with nothing owed.
  func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 -	if p.cfg.Omit != nil && p.cfg.Omit(src.Subject, src.Seq) {
 -		p.enqueue(&owed{src: src})
