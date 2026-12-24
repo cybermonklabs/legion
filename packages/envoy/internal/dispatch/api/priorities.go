@@ -487,7 +487,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	s.publish(r.Context(), event)
-	s.publish(ctx, feed.written...)
+	s.publishControllerFeed(ctx, feed.written)
 	answer := priorityAnswer(priorityFrom(node), wantsDisplayTrees(r))
 	if input.Description != nil {
 		s.storeDisplayTrees(r.Context(), id, *input.Description)
@@ -619,7 +619,7 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	s.publish(r.Context(), event)
-	s.publish(ctx, feed.written...)
+	s.publishControllerFeed(ctx, feed.written)
 	w.WriteHeader(http.StatusNoContent)
 }
 

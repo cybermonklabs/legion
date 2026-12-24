@@ -1065,7 +1065,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		movedAbove[index].issue.LastSeq = appendedIssueLastSeq(moved.issue.Key, appended)
 	}
 	s.publish(ctx, appendedEvents(appended...)...)
-	s.publish(ctx, feed.written...)
+	s.publishControllerFeed(ctx, feed.written)
 	if input.ExternalLinks != nil {
 		s.leaveRelinkedHeadsUnread(call.outliving, changedLinks)
 	}

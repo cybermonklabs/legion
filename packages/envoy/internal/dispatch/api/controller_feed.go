@@ -143,6 +143,14 @@ func (s *server) queueControllerFeed(batch *store.WriteBatch, write model.Contro
 	return nil
 }
 
+func (s *server) publishControllerFeed(ctx context.Context, feed []model.Event) {
+	if len(feed) == 0 {
+		return
+	}
+	markControllerFeedWrite(ctx)
+	s.publish(ctx, feed...)
+}
+
 func (s *server) queueControllerFeedAfter(ledger *docs.Ledger, source *model.Event, sourceProject string, feed *controllerFeed) error {
 	if len(feed.changes) == 0 {
 		return nil

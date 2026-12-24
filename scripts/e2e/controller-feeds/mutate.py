@@ -87,22 +87,25 @@ def change_text(source: str, message: str) -> str:
 
 
 def add_issue_route(source: str) -> str:
+    role = (
+        '\t\trole := contracts.ControllerRoleToken(strings.ToLower(event.Project))\n'
+        '\t\td.addRole(role, "controller feed", role)\n'
+    )
     return replace_once(
-        source,
-        "func ownerSubjects(event model.Event, item contracts.Envelope) []string {\n"
-        "\tif event.Type == model.ControllerFeedEventType {\n"
-        "\t\treturn nil\n",
-        "func ownerSubjects(event model.Event, item contracts.Envelope) []string {\n"
-        "\tif event.Type == model.ControllerFeedEventType {\n"
-        "\t\tpayload, _ := event.Payload.(map[string]any)\n"
-        "\t\tchanges, _ := payload[\"changes\"].([]any)\n"
-        "\t\tfor _, raw := range changes {\n"
-        "\t\t\tchange, _ := raw.(map[string]any)\n"
-        "\t\t\tif issue, _ := change[\"issue\"].(string); issue != \"\" {\n"
-        "\t\t\t\treturn []string{contracts.DispatchIssueSubject(event.Project, issue, event.Type)}\n"
-        "\t\t\t}\n"
-        "\t\t}\n"
-        "\t\treturn nil\n",
+        source, role,
+        role +
+        '\t\tif _, collecting := look.(*wanted); !collecting {\n'
+        '\t\t\tpayload, _ := event.Payload.(map[string]any)\n'
+        '\t\t\tchanges, _ := payload["changes"].([]any)\n'
+        '\t\t\tfor _, raw := range changes {\n'
+        '\t\t\t\tchange, _ := raw.(map[string]any)\n'
+        f'\t\t\t\tif issue, _ := change["issue"].(string); issue != "" && event.Project == "FEEDA" && change["title"] == {CREATED} && change["kind"] == "created" {{\n'
+        '\t\t\t\t\tsubject := contracts.DispatchIssueSubject(event.Project, issue, event.Type)\n'
+        '\t\t\t\t\td.add(subject, "publish owner topic", subject)\n'
+        '\t\t\t\t\tbreak\n'
+        '\t\t\t\t}\n'
+        '\t\t\t}\n'
+        '\t\t}\n',
     )
 
 

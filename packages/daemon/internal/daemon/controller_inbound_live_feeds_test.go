@@ -158,7 +158,7 @@ func TestControllerFeedsLive(t *testing.T) {
 	baseline = controllerFeedHorizon(t, db)
 	const keptTitle = "Record work while the role is empty"
 	kept := createControllerFeedIssue(t, a, "FEEDA", keptTitle, nil)
-	awaitControllerFeedRow(t, db, baseline, "FEEDA", "unclaimed-role", true)
+	awaitPendingControllerFeed(t, db, baseline, "FEEDA", "unclaimed-role")
 	through = controllerFeedHorizon(t, db)
 	controllerFeedOperator(t, a, "forget-session", map[string]string{"session": previous})
 	if held, found := a.heldClaim(a.controller); !found || held.State != string(supervise.StateSuspended) || held.Session != "" {
@@ -215,7 +215,7 @@ func TestControllerFeedsLive(t *testing.T) {
 	baseline = controllerFeedHorizon(t, db)
 	const waitingTitle = "Record work while the holder cannot answer"
 	waiting := createControllerFeedIssue(t, a, "FEEDA", waitingTitle, nil)
-	awaitControllerFeedRow(t, db, baseline, "FEEDA", "unresponsive-holder", false)
+	awaitPendingControllerFeed(t, db, baseline, "FEEDA", "unresponsive-holder")
 	through = controllerFeedHorizon(t, db)
 	if current, _, err := startTicks(pid); err != nil || current != started {
 		t.Fatalf("restart: stopped process %d changed identity: %v", pid, err)
@@ -312,7 +312,7 @@ func awaitControllerFeedPublicationThrough(t *testing.T, db *pgxpool.Pool, after
 	}
 }
 
-func awaitControllerFeedRow(t *testing.T, db *pgxpool.Pool, after int64, project, step string, settled bool) {
+func awaitPendingControllerFeed(t *testing.T, db *pgxpool.Pool, after int64, project, step string) {
 	t.Helper()
 	var id int64
 	err := db.QueryRow(t.Context(), `
@@ -324,14 +324,14 @@ func awaitControllerFeedRow(t *testing.T, db *pgxpool.Pool, after int64, project
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		var found bool
 		err := db.QueryRow(t.Context(), `
-			select case when $2 then published_at is not null else published_at is null and next_attempt_at is not null end
-			from events where id = $1`, id, settled).Scan(&found)
+			select published_at is null and next_attempt_at is not null
+			from events where id = $1`, id).Scan(&found)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return found
 	}) {
-		t.Fatalf("feed delivery: %s %s copy did not reach the expected outbox state (settled=%t)", project, step, settled)
+		t.Fatalf("feed delivery: %s %s copy was not pending retry", project, step)
 	}
 }
 

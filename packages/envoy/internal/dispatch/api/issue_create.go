@@ -760,7 +760,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
 	}
-	s.publish(r.Context(), feed.written...)
+	s.publishControllerFeed(r.Context(), feed.written)
 	if outage != nil {
 		WriteJSON(w, http.StatusOK, legionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
