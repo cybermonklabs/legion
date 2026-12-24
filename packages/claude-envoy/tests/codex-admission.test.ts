@@ -54,7 +54,6 @@ import {
 import { processStarted } from "../src/codex/codex-process-reads"
 import * as codexSession from "../src/codex/codex-session-record"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
-import * as sessionIdentity from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
 import { codexHostExecutable } from "./codex-server-process"
@@ -1941,7 +1940,7 @@ test("readiness and the admission hook use the same supported ps host identity",
   spyOn(codexSession, "codexProcessId").mockReturnValue(nativeHost.pid)
   const psHost = {
     pid: nativeHost.pid,
-    started: sessionIdentity.processStarted(nativeHost.pid) ?? "",
+    started: processStarted(nativeHost.pid) ?? "",
   }
   expect(psHost.started.startsWith("ps:")).toBe(true)
   expect(hookHost()).toEqual(psHost)
