@@ -1,6 +1,6 @@
 package oauthstore_test
 
-//ci:reads packages/envoy/internal/cipher/store/migrations/0069_oauth_issuer_keys.up.sql TestIssuerKeysMigrationKeepsExistingCredentials reads it through os.ReadFile and applies it to a database put back to the schema before it
+//ci:reads packages/envoy/internal/cipher/store/migrations/0071_oauth_issuer_keys.up.sql TestIssuerKeysMigrationKeepsExistingCredentials reads it through os.ReadFile and applies it to a database put back to the schema before it
 
 import (
 	"bytes"
@@ -19,18 +19,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	brokerstore "github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stagedIssuer adds a key to s's ring and answers its id, once it has checked that the key is
-// staged with 32 bytes, eligible no sooner than 2 minutes after it was added, and refused by
-// activation until then. It then makes the key eligible at once, which stands in for those 2
-// minutes.
 func stagedIssuer(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool) string {
 	t.Helper()
 	id, err := s.AddIssuerKey(t.Context())
@@ -51,8 +47,6 @@ func stagedIssuer(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool) string 
 	return id
 }
 
-// deviceRequest is a pending device code of the machine-login client stored under signature,
-// its user code under signature+"-user", expiring at until.
 func deviceRequest(t *testing.T, s *oauthstore.Store, signature string, until time.Time) *oauth2.DeviceAuthorizeRequest {
 	t.Helper()
 	client, err := s.GetClient(t.Context(), oauthwire.ClientID)
@@ -70,15 +64,12 @@ func deviceRequest(t *testing.T, s *oauthstore.Store, signature string, until ti
 	return request
 }
 
-// credentialWriter is one of the store's credential writers and the table it writes.
 type credentialWriter struct {
 	name  string
 	table string
 	write func(ctx context.Context, signature string) error
 }
 
-// issuerWriters are the store's four credential writers: a device code, an ordinary access token,
-// a narrowed access token and a refresh token, each written under the signature it is handed.
 func issuerWriters(t *testing.T, s *oauthstore.Store) []credentialWriter {
 	t.Helper()
 	return []credentialWriter{
@@ -102,7 +93,6 @@ func issuerWriters(t *testing.T, s *oauthstore.Store) []credentialWriter {
 	}
 }
 
-// issuerWriter is the writer of issuerWriters named name.
 func issuerWriter(t *testing.T, s *oauthstore.Store, name string) credentialWriter {
 	t.Helper()
 	for _, writer := range issuerWriters(t, s) {
@@ -114,7 +104,6 @@ func issuerWriter(t *testing.T, s *oauthstore.Store, name string) credentialWrit
 	return credentialWriter{}
 }
 
-// countRows is how many rows table holds.
 func countRows(t *testing.T, pool *pgxpool.Pool, table string) int {
 	t.Helper()
 	var n int
@@ -124,7 +113,6 @@ func countRows(t *testing.T, pool *pgxpool.Pool, table string) int {
 	return n
 }
 
-// storedExpiry is the expiry the device code row under signature holds.
 func storedExpiry(t *testing.T, pool *pgxpool.Pool, signature string) time.Time {
 	t.Helper()
 	var at time.Time
@@ -134,7 +122,6 @@ func storedExpiry(t *testing.T, pool *pgxpool.Pool, signature string) time.Time 
 	return at
 }
 
-// initialKey is the state and verify_until of the ring's key "initial".
 func initialKey(t *testing.T, pool *pgxpool.Pool) (string, pgtype.Timestamptz) {
 	t.Helper()
 	var state string
@@ -145,16 +132,6 @@ func initialKey(t *testing.T, pool *pgxpool.Pool) (string, pgtype.Timestamptz) {
 	return state, until
 }
 
-// TestEveryIssuerCredentialStoreHonorsTheGenerationFence: each of the store's four credential
-// writers, and an extension of a device code's expiry, checks the signer its context pinned
-// against the committed generation, inside its own transaction. A write whose context pinned no
-// ring is refused ErrIssuerNotPinned: it is not labelled with whatever signer is committed when it
-// inserts. A write pinned before an activation is refused a stale *IssuerGenerationError and
-// leaves no row. A write pinned after it stores its row under the new key's id. An extension of a
-// code the replaced key signed is refused under either pin, and a decision that keeps the code's
-// expiry is not fenced at all. Control: without fenceIssuer's comparison, each stale write below
-// commits its row. The provider's entries, the direct mint of a grant's token among them, are
-// inventoried by oauth.TestEveryIssuerCredentialStoreHonorsTheGenerationFence.
 func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 	for _, name := range []string{"device", "ordinary", "narrowed", "refresh"} {
 		t.Run(name, func(t *testing.T) {
@@ -218,14 +195,6 @@ func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 	})
 }
 
-// TestActivationWaitsForTheLastOldIssuance: an issuance under the old signer holds the fence, its
-// shared lock, in a transaction it has not committed. Activation waits behind it, and only once
-// that issuance commits does activation read the old key's usage, in a statement of its own, so
-// the old key keeps verifying until that last credential's expiry, seven hours away. Activation
-// runs on a pool whose transactions default to REPEATABLE READ: it names READ COMMITTED, and
-// without the name its usage statement would read the snapshot its first statement took before
-// the wait. Control: a usage read taken before the lock, or in the lock's own statement, finds no
-// seven-hour token, and verify_until is then not that token's expiry.
 func TestActivationWaitsForTheLastOldIssuance(t *testing.T) {
 	s, pool := newStore(t)
 	old := pinIssuer(t, s, t.Context())
@@ -257,14 +226,6 @@ func TestActivationWaitsForTheLastOldIssuance(t *testing.T) {
 	}
 }
 
-// TestADelayedOldSignerCommitsNothing: activation commits first, and a writer whose transaction
-// read the generation before it, at REPEATABLE READ, then writes under the old pin. Its fence's
-// read fails to serialize (SQLSTATE 40001), which each of the four store writers answers as a
-// retryable *IssuerGenerationError, distinct from a stale pin, and no credential is committed. The
-// store joined the caller's transaction rather than ending it, so the caller still owns it and
-// rolls it back. A refresh's own earlier write in its transaction, the launcher credential's
-// extension that machine.Service.Refreshed makes, is rolled back with the refused rotation. That
-// no request retries its spent DPoP proof is the provider's (oauth.TestEveryIssuerCredentialStoreHonorsTheGenerationFence).
 func TestADelayedOldSignerCommitsNothing(t *testing.T) {
 	for _, name := range []string{"device", "ordinary", "narrowed", "refresh"} {
 		t.Run(name, func(t *testing.T) {
@@ -341,20 +302,6 @@ func TestADelayedOldSignerCommitsNothing(t *testing.T) {
 	})
 }
 
-// TestRetirementUsesActualOutstandingExpiries: a replaced key keeps verifying until the latest
-// end among the credentials it signed that can still be presented, read from each credential's
-// own row: an ordinary or narrowed access token, a refresh token, a pending device code and an
-// approved one not yet redeemed, each issued for nine hours, which is longer than any lifetime the
-// broker is configured with now, as a credential issued before a configuration decrease is. A
-// narrowed or refresh token whose launcher credential has expired, but is not revoked, still
-// counts until its own expiry, since a renewal can move the credential's expiry later. A rotated
-// refresh token counts until its grace ends and not after, though its family lives on under the
-// new key. A failed read of the usage authorizes neither the activation nor a retirement. A
-// revoke of the launcher credential ends its refresh, access and narrowed tokens' counts at once,
-// even a refresh token that never expires, and the key retires, its secret and the singleton it
-// was copied from deleted. Control: counting refresh rows alone retires the key under each access
-// token and device code here; ending a count at the credential's expiry retires it under each
-// lapsed credential's token; and counting a refresh row's whole family keeps it past the grace.
 func TestRetirementUsesActualOutstandingExpiries(t *testing.T) {
 	for _, c := range []struct {
 		kind   string
@@ -517,7 +464,6 @@ func TestRetirementUsesActualOutstandingExpiries(t *testing.T) {
 		if state, until := initialKey(t, pool); state != "verifying" || until.InfinityModifier != pgtype.Infinity {
 			t.Fatalf("with a refresh token that never expires the key is %s until %v, want verifying with no end", state, until)
 		}
-		// The credential's revoke: its revoked_at and EndCredential, in one transaction.
 		tx, err := pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -548,10 +494,6 @@ func TestRetirementUsesActualOutstandingExpiries(t *testing.T) {
 	})
 }
 
-// TestANonexpiringRefreshKeepsItsKey: a refresh row the library stores with no expiry is stored
-// as PostgreSQL infinity, and its key keeps verifying with an unbounded verify_until rather than a
-// lifetime the broker would make up; the sweep reads that row without failing. Once that
-// credential ends, the next retirement pass retires the key.
 func TestANonexpiringRefreshKeepsItsKey(t *testing.T) {
 	s, pool := newStore(t)
 	ctx := pinIssuer(t, s, t.Context())
@@ -584,9 +526,6 @@ func TestANonexpiringRefreshKeepsItsKey(t *testing.T) {
 	}
 }
 
-// heldReads is a read hook that tells the test each ring read that starts and, while paused,
-// holds each one until release, as a primary that has stopped answering does. A failing one fails
-// each read it lets through.
 type heldReads struct {
 	mu      sync.Mutex
 	gate    chan struct{}
@@ -630,7 +569,6 @@ func (h *heldReads) failing(err error) {
 	h.fail = err
 }
 
-// pinnedRing is what one PinIssuer call answered.
 type pinnedRing struct {
 	ctx        context.Context
 	generation int64
@@ -639,8 +577,6 @@ type pinnedRing struct {
 	err        error
 }
 
-// pinRing calls s.PinIssuer(ctx) in a goroutine of its own and answers on the channel what it
-// answered, so a call that waits is a wait the test names.
 func pinRing(s *oauthstore.Store, ctx context.Context) <-chan pinnedRing {
 	out := make(chan pinnedRing, 1)
 	go func() {
@@ -654,25 +590,12 @@ func pinRing(s *oauthstore.Store, ctx context.Context) <-chan pinnedRing {
 	return out
 }
 
-// TestRingSnapshotsAgeFromReadStart: a store's ring snapshot ages from the start of the primary
-// read that made it, on the store's clock (here a hand-moved one), and the store never holds a
-// caller up while its snapshot is younger than 60 s. From 30 s a pin starts one background reload,
-// shared by every later pin, and goes on with the snapshot it has. At and past 60 s a pin waits for
-// that shared read for as long as its own context lasts, and is answered *IssuerUnavailableError
-// when the context ends first. A read held for 60 s is refused when it finishes, and one held for
-// just under is kept with its start as its age, so a paused primary cannot make an old ring look
-// new. A failing primary costs one read in each 5 s while the snapshot is usable. A broker paused
-// across a staging and an activation resumes with its old snapshot until that is 60 s old, every
-// write under it refused by the fence, and then signs with the new key. Control: counting the age
-// from the end of the read keeps the 30 s read's snapshot usable at 90 s, and the 60 s read's
-// snapshot at 179 s; each fails its step below.
 func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	s, pool := newStore(t)
 	if _, err := s.Secret(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	t0 := time.Unix(1_000_000_000, 0)
-	// The store's clock, which the test moves by hand and the store's background reads read too.
 	clock := clocktest.New(t0)
 	reads := &heldReads{started: make(chan struct{}, 16)}
 	oauthstore.SetIssuerClock(s, clock.Now)
@@ -710,30 +633,23 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 		}
 	}
 
-	// The first pin waits for the first read, which starts at 0; below 30 s nothing reads again.
 	usable(t, pin(t, 0, t.Context()), 0, 0)
 	started(t, "the first pin")
 	usable(t, pin(t, 29*time.Second, t.Context()), 29*time.Second, 0)
 	settled(t)
 
-	// The primary stops answering. The pin at 30 s starts the reload and does not wait for it,
-	// nor does any pin while the snapshot is younger than 60 s, and no second read starts.
 	reads.pause()
 	usable(t, pin(t, 30*time.Second, t.Context()), 30*time.Second, 0)
 	started(t, "the reload at 30 s")
 	usable(t, pin(t, 31*time.Second, t.Context()), 31*time.Second, 0)
 	usable(t, pin(t, 60*time.Second-time.Nanosecond, t.Context()), 60*time.Second-time.Nanosecond, 0)
-	// At 60 s the snapshot is past use: the pin waits for the held read, and its context ends.
 	unavailable(t, pin(t, 60*time.Second, canceled), 60*time.Second)
-	// A pin at 60 s whose context lasts gets the held read's snapshot once the primary answers:
-	// its age counts from 30 s, when the read started.
 	clock.Set(t0.Add(60 * time.Second))
 	waiting := pinRing(s, t.Context())
 	reads.release()
 	usable(t, testwait.Receive(t, "the pin at 60 s that waited for the held read", waiting), 60*time.Second, 30*time.Second)
 	settled(t)
 
-	// That snapshot is 60 s old at 90 s, however recently its read finished.
 	reads.pause()
 	usable(t, pin(t, 89*time.Second, t.Context()), 89*time.Second, 30*time.Second)
 	started(t, "the reload at 89 s")
@@ -741,8 +657,6 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	reads.release()
 	settled(t)
 
-	// A read held from 119 s to 179 s, its whole 60 s, is refused when it finishes: the pin at
-	// 179 s finds no usable snapshot, starts a read of its own and, its context ended, is refused.
 	reads.pause()
 	usable(t, pin(t, 119*time.Second, t.Context()), 119*time.Second, 89*time.Second)
 	started(t, "the reload at 119 s")
@@ -752,7 +666,6 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	reads.pause()
 	unavailable(t, pin(t, 179*time.Second, canceled), 179*time.Second)
 	started(t, "the read at 179 s, since the held read made no usable snapshot")
-	// That read is held for just under 60 s and kept: its snapshot ages from 179 s.
 	clock.Set(t0.Add(239*time.Second - time.Millisecond))
 	reads.release()
 	settled(t)
@@ -760,8 +673,6 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	started(t, "the reload just under 60 s")
 	settled(t)
 
-	// The primary fails each read. The reload at 269 s, when the snapshot read at 239 s is 30 s old,
-	// fails, and no pin reads again until 5 s after it started.
 	reads.failing(errors.New("the primary refused the read"))
 	usable(t, pin(t, 269*time.Second, t.Context()), 269*time.Second, 239*time.Second-time.Millisecond)
 	started(t, "the reload at 269 s")
@@ -774,9 +685,6 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	settled(t)
 	reads.failing(nil)
 
-	// While this broker reads nothing, another stages a key and activates it. The paused broker's
-	// snapshot, 59 s old at 298 s, is still its signer, and a write under it is refused and stores
-	// nothing. Past 60 s it waits for its reload and signs with the new key.
 	admin := oauthstore.New(pool)
 	id := stagedIssuer(t, admin, pool)
 	if err := admin.ActivateIssuerKey(t.Context(), id); err != nil {
@@ -812,14 +720,6 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	settled(t)
 }
 
-// TestIssuerKeysMigrationKeepsExistingCredentials: migration 0069 applied to a database that holds
-// the original singleton secret and a credential of each kind, written before it, keeps the
-// secret's bytes as the ring's key "initial", the stored request of every row byte for byte, and
-// each token's text valid under that key, and names "initial" as every row's signer. A broker
-// build before the ring still inserts a credential naming no signer, which is stored as the
-// initial key's. On a new database, the singleton insert such a build makes on its first start
-// makes the ring's first key and generation 1 with the same bytes, and Secret then answers those
-// bytes and makes no second key.
 func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 	s, pool := newStore(t)
 	ctx := pinIssuer(t, s, t.Context())
@@ -845,7 +745,6 @@ func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 		}
 		before[writer.table] = raw
 	}
-	// Put back the schema before 0069, leaving the singleton and every credential's bytes.
 	if _, err := pool.Exec(t.Context(), `alter table oauth_device_codes drop column signer_key_id;
 		alter table oauth_access_tokens drop column signer_key_id;
 		alter table oauth_narrowed_access_tokens drop column signer_key_id;
@@ -856,27 +755,27 @@ func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 		drop table oauth_issuer_keys;`); err != nil {
 		t.Fatal(err)
 	}
-	migration, err := os.ReadFile("../store/migrations/0069_oauth_issuer_keys.up.sql")
+	migration, err := os.ReadFile("../store/migrations/0071_oauth_issuer_keys.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), string(migration)); err != nil {
-		t.Fatalf("apply 0069: %v", err)
+		t.Fatalf("apply 0071: %v", err)
 	}
 	afterSecret, err := oauthstore.New(pool).Secret(t.Context())
 	if err != nil || !bytes.Equal(secret, afterSecret) {
-		t.Fatalf("after 0069 the signer's secret is the singleton's bytes = %t, %v; want true", bytes.Equal(secret, afterSecret), err)
+		t.Fatalf("after 0071 the signer's secret is the singleton's bytes = %t, %v; want true", bytes.Equal(secret, afterSecret), err)
 	}
 	for table, raw := range before {
 		var after []byte
 		var signer string
 		if err := pool.QueryRow(t.Context(), "select request::text, signer_key_id from "+table).Scan(&after, &signer); err != nil || signer != "initial" || !bytes.Equal(raw, after) {
-			t.Fatalf("after 0069 %s's row is signed by %q with its request unchanged = %t, %v; want initial and true", table, signer, bytes.Equal(raw, after), err)
+			t.Fatalf("after 0071 %s's row is signed by %q with its request unchanged = %t, %v; want initial and true", table, signer, bytes.Equal(raw, after), err)
 		}
 	}
 	for _, token := range tokens {
 		if err := strategy.Enigma.Validate(t.Context(), token); err != nil {
-			t.Fatalf("a token written before 0069 no longer checks under the singleton's bytes: %v", err)
+			t.Fatalf("a token written before 0071 no longer checks under the singleton's bytes: %v", err)
 		}
 	}
 	if _, err := pool.Exec(t.Context(), `insert into oauth_access_tokens (signature, request_id, request, expires_at)
@@ -894,7 +793,6 @@ func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 		if _, err := rand.Read(first); err != nil {
 			t.Fatal(err)
 		}
-		// An earlier build's Secret: the singleton insert, then its read.
 		if _, err := pool.Exec(t.Context(), `insert into oauth_provider_secret (secret) values ($1) on conflict do nothing`, first); err != nil {
 			t.Fatal(err)
 		}
@@ -910,8 +808,6 @@ func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 	})
 }
 
-// TestSweepDoesNotRetireIssuerKeys verifies that Store.Sweep deletes spent OAuth state without
-// retiring verifying issuer keys; issuer-key retirement runs exclusively through RetireIssuerKeys.
 func TestSweepDoesNotRetireIssuerKeys(t *testing.T) {
 	s, pool := newStore(t)
 	if _, err := s.Secret(t.Context()); err != nil {

@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// inboxCountsCase is shared with the browser's count-rule tests in
-// packages/dispatch/web/src/features/inbox/inbox-counts.test.ts. Only the browser evaluates the
-// credential-request and unread-thread fields when checking the combined sidebar count.
 type inboxCountsCase struct {
 	Name         string                `json:"name"`
 	Viewer       string                `json:"viewer"`
@@ -40,10 +37,6 @@ type inboxCountsTableAsk struct {
 	Document *inboxDocument `json:"document"`
 }
 
-// project is the ask's project, as the project clause of inboxListedAsks reads it: its issue's,
-// else its document's. A project key holds no hyphen, so an issue's project is the part of its key
-// before the first one, the rule the web application reads a key's project by (issueProject,
-// packages/dispatch/web/src/lib/issue-key.ts).
 func (ask inboxCountsTableAsk) project() string {
 	if ask.IssueKey != nil {
 		project, _, _ := strings.Cut(*ask.IssueKey, "-")
@@ -94,8 +87,6 @@ func TestTheInboxCountRulesMatchTheSharedTable(t *testing.T) {
 	}
 }
 
-// The two projects of TestTheCountReadsAgreeWithTheInbox. alice creates both, so each defaults to
-// her; countsPrivateProject turns private, owned by alice, once its asks are seeded.
 const (
 	countsPublicProject  = "TALLY"
 	countsPrivateProject = "HUSH"
@@ -130,7 +121,6 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	createTestProject(t, handler, countsPublicProject, countsPrivateProject)
-	// bob files his own issue first, which signs him in, so an ask can be handed to him.
 	bobsIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": countsPrivateProject, "title": "Bob's key rotation", "assignee": "bob"}, "bob")).Key
 	nobodysIssue := requireCreatedIssue(t, agentRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -379,7 +369,6 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 	privateAsk := openAskAs(t, handler, issue, session, "Which release is ready?")
 	makeInboxFixtureProjectPrivate(t, database, deps)
 
-	// The write route no longer opens asks on conversation files, but the read must handle stored ones.
 	var askID string
 	if err := database.Pool.QueryRow(t.Context(), `
 		with file as (
@@ -531,9 +520,6 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	checkUnread(public, true)
 	checkUnread(private, true)
 	seedMember(t, database, deps, "bob", "restricted", "")
-	// The sight gate holds GET /api/v1/me/replies by no statement yet (sightUntilPrivate), so it
-	// refuses a restricted member before the read holds the rows to the projects that member sees;
-	// INFRA-7414's Wave E, which moves the route to its class, restores the empty page here.
 	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies?limit=1", nil, "bob"); response.Code != http.StatusForbidden ||
 		!strings.Contains(response.Body.String(), apicode.RestrictedMember.Name()) {
 		t.Errorf("a restricted member's read of its replies answered %d %s, want the gate's 403 %s",
@@ -623,9 +609,6 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 
 			var askID string
 			commits.Arm(func() {
-				// The session's shared agent token sees the public projects alone (access.Resolve), and
-				// the sight gate holds the ask create to that, so the ask is opened while the project
-				// is still public. Both writes commit after the read of Bob's access, as the test needs.
 				askID = openAskAs(t, writer, issue.Key, "session-snapshot-ask", "Is the checklist ready?")
 				makeInboxFixtureProjectPrivate(t, database, deps)
 			})

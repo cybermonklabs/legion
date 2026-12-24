@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The nodes the reads under test are taken on. probe is one node among thousands, whose own
@@ -190,7 +192,7 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	// The planner reads row counts and column statistics off the catalog, and a table just
 	// filled has neither until it is analysed; without this every plan below is built for a
 	// table Postgres still believes is empty.
-	if _, err := pool.Exec(ctx, `analyze graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_tuples`); err != nil {
 		t.Fatalf("analyze the tuple log: %v", err)
 	}
 	rows := requirePlanSeedSize(t, ctx, pool)
@@ -1631,7 +1633,8 @@ func (index declaredIndex) called() string {
 // It is a read of the files rather than of the catalog because the catalog cannot tell an index
 // the first migration built on an empty table from one a later migration builds on a full one,
 // and the second is a build that locks graph_tuples against every writer of a running
-// deployment.
+// deployment. A baseline is no such file: it declares again, as pg_dump writes them, the indexes
+// and the graph_nodes table of the files it covers, and runs only on an empty database.
 func requireIndexSetOfTheFirstMigration(t *testing.T) {
 	t.Helper()
 	files := migrationFilesInOrder(t)
@@ -1639,6 +1642,9 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 	graphNodesTable := ""
 	for _, file := range files {
 		raw := readMigration(t, file)
+		if pgmigrate.IsBaselineText(raw) {
+			continue
+		}
 		firstLine, _, _ := strings.Cut(raw, "\n")
 		body := withoutLineComments(raw)
 		for _, index := range indexesOf(file, body, firstLine) {

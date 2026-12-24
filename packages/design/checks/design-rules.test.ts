@@ -4,10 +4,6 @@ import { join } from "node:path";
 
 import { type DesignViolation, designViolations, themeTokens } from "./index";
 
-// The design rules over small files written here, compiled against a stylesheet that imports
-// Tailwind and the package's theme beside three colour tokens of its own, as an app's does. Each
-// row names a file, its text and the rules its findings break.
-
 const STYLESHEET = join(import.meta.dir, "fixtures/app.css");
 const theme = themeTokens(
   readFileSync(join(import.meta.dir, "../src/theme.css"), "utf8"),
@@ -222,6 +218,11 @@ export const Card = ({ badge }: { badge: ReactNode }) => <div>{badge}</div>;`,
     ["style"],
   ],
   ["textarea.tsx", '<textarea className="h-8" />;', ["nativeControl"]],
+  [
+    "hand-header.tsx",
+    'import { Button } from "@legion/design/ui";\n<header><h3>Card title</h3><span><Button>Open</Button></span></header>;',
+    ["handHeader"],
+  ],
   [
     "path-like-class.tsx",
     '<div className="m-5 h-10 z-50" />;\nconst classes = "m-5 -mt-3";',

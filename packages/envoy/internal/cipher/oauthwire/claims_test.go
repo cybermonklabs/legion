@@ -11,19 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// storedClaims is every claim a token session's Extra map holds, by the key it is stored
-// under: the inventory TestEveryClaimFieldHasARoundTripRow holds Claims' serialized fields and its
-// own rows to.
 var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
-	"introspectors", "person_pod",
+	"introspectors", "person_pod", "sandbox_uid",
 }
 
-// claimRow is one round trip of the claims boundary: typed claims as a writer holds them, and
-// stored, the JSON object a row of the store holds for them, as the broker has always stored it.
-// claims are the keys the row is there to show.
 type claimRow struct {
 	name   string
 	claims []string
@@ -31,15 +25,12 @@ type claimRow struct {
 	stored string
 }
 
-// exampleRun is a result entry's run, every field in the form ParseCIRun reads.
 var exampleRun = oauthwire.CIRun{
 	Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/main",
 	JobWorkflowSHA: "89abcdef0123456789abcdef0123456789abcdef", Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567",
 	EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 }
 
-// claimRows are the round trips: each kind of session the broker writes, with every claim held
-// set and empty where a writer stores it empty, and each claim a session does not hold missing.
 func claimRows() []claimRow {
 	personScopes, noScopes := []string{oauthwire.ScopePerson}, []string{}
 	return []claimRow{{
@@ -137,23 +128,17 @@ func claimRows() []claimRow {
 		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true},
 		stored: `{"person":"ada@example.com","person_pod":true}`,
 	}, {
+		name:   "a person's pod token attested to its controller Sandbox",
+		claims: []string{"person_pod", "sandbox_uid"},
+		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1"},
+		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1"}`,
+	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},
 		stored: `{}`,
 	}}
 }
 
-// TestEveryClaimFieldHasARoundTripRow: each of Claims' serialized fields has a row below.
-// Each row's claims are written through the one writer
-// (Claims.Extra), encoded as a row of the store encodes them, decoded as JSON decodes numbers by
-// default, and read through the one reader (ReadClaims): the stored object is the one the broker
-// has always stored, projects a joined string and times a number, and the claims read back equal
-// the claims written, projects a []string and times an int64, with every missing claim missing and
-// every empty one empty. The writer's own map reads back the same before any JSON, and Claims'
-// JSON encoding is that same stored object. Then each claim stored as a type the broker never
-// writes is refused by name, the projects claim as a list among them.
-//
-// Control: drop one claim from WriteExtra or from ReadClaims; its rows fail.
 func TestEveryClaimFieldHasARoundTripRow(t *testing.T) {
 	var tags []string
 	fields := reflect.TypeFor[oauthwire.Claims]()
@@ -232,13 +217,11 @@ func TestEveryClaimFieldHasARoundTripRow(t *testing.T) {
 	}
 }
 
-// malformedClaim is a claim stored as a value the broker never writes for it.
 type malformedClaim struct {
 	claim, why string
 	value      any
 }
 
-// malformedClaims are stored values of types their writers never store.
 func malformedClaims() []malformedClaim {
 	return []malformedClaim{
 		{"session", "a number", 7.0},
@@ -271,7 +254,6 @@ func malformedClaims() []malformedClaim {
 	}
 }
 
-// decodeObject is raw decoded as a row's stored claims are: a JSON object, numbers as float64.
 func decodeObject(t *testing.T, raw []byte) map[string]any {
 	t.Helper()
 	var object map[string]any

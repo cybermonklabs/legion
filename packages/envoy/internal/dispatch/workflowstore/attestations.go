@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,34 +19,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// attestations.go holds the attestation record: the verdict one testing or review step gave on the
-// work of one task, as the Legion daemon recorded it (the daemon's task_attestations row). Dispatch's
-// check of a Legion pull request reads it to know that each task the pull request carries was
-// attested at a commit the pull request's head holds.
-//
-// An attestation is one node of kind KindAttestation, part of its issue, under one id per key: the
-// issue, the plan's generation, the attested task, the attesting task and the place of the
-// attesting step in that task (AttestationID). The key is the node's identity, set once by the
-// write that makes it. The rest is one fact (attestationFact): the attesting run's step record, the
-// entry and the attempt of that run, the attested task's head the step read (source_head), the head
-// it read it at (read_head), its verdict and the handoff its completion named. A write whose
-// attempt and entry are not below the ones the node holds replaces the fact, as the daemon's own
-// row is replaced; a write below them changes nothing; a write that states the fact the node holds
-// appends nothing. Nothing deletes a tuple, so every verdict a later attempt replaced stays in the
-// log.
-
-// The attributes of an attestation beside its issue, project, generation, task and report:
-// the attesting task, the place of the attesting step in it, the attesting run's step record id,
-// the run's entry and attempt, the two heads and the verdict.
+// The newest fact per source has a node of its own. Keeping a node per run lets a
+// correction withdraw a failure without forgetting other runs that still revoke a pass.
 const (
-	AttributeAttester   = "attester"
-	AttributePlace      = "place"
-	AttributeRun        = "run"
-	AttributeEntry      = "entry"
-	AttributeAttempt    = "attempt"
-	AttributeSourceHead = "source_head"
-	AttributeReadHead   = "read_head"
-	AttributeVerdict    = "verdict"
+	AttributeAttester        = "attester"
+	AttributeTaskBlockID     = "task_block_id"
+	AttributeAttesterBlockID = "attester_block_id"
+	AttributePlace           = "place"
+	AttributeRun             = "run"
+	AttributeEntry           = "entry"
+	AttributeAttempt         = "attempt"
+	AttributeSourceHead      = "source_head"
+	AttributeReadHead        = "read_head"
+	AttributeVerdict         = "verdict"
 )
 
 // The three verdicts of an attestation, the daemon's words. VerdictRead is a reviewer's completed
@@ -63,16 +49,18 @@ var attestationFact = []string{
 	AttributeRun, AttributeEntry, AttributeAttempt, AttributeSourceHead, AttributeReadHead, AttributeVerdict, AttributeReport,
 }
 
-// AttestationWrite is one write of an attestation: its key (Issue, Generation, Task, Attester and
-// Place) and its fact, every field of which each write states. Step is the attesting run's step
-// record id, a uuid; Entry and Attempt are that run's entry and join attempt, 0 or more; SourceHead
-// and ReadHead are commits; Report is the id of the handoff the attesting completion named, a uuid,
-// or "" for none. Project is the issue's project, which the route fills from the issue's row.
+// AttestationWrite states the whole fact for one key (AttestationID). Step is the attesting run's
+// step record id, a UUID. Entry and Attempt are its entry and join attempt, zero or more.
+// SourceHead and ReadHead are commits. Report is the handoff UUID or "" where none was named.
+// The route takes Project from the issue's row, not the request.
 type AttestationWrite struct {
 	Issue, Project                        string
 	Generation                            int64
 	Task, Attester                        string
+	TaskBlockID                           string `json:"task_block_id,omitempty"`
+	AttesterBlockID                       string `json:"attester_block_id,omitempty"`
 	Place                                 int
+	PullRequest                           *StepPullRequest
 	Step                                  string
 	Entry, Attempt                        int64
 	SourceHead, ReadHead, Verdict, Report string
@@ -81,11 +69,17 @@ type AttestationWrite struct {
 // Attestation is one attestation as its node holds it, with Writer and WrittenAt, the actor and
 // the moment of the write that last set its fact (the newest of its value tuples). Report is ""
 // where the attesting completion named no handoff.
+//
+// Attestation nodes keep evidence even after a task leaves the plan. With both block IDs in
+// the key, a late report can update its own fact without replacing evidence for a recreated task.
 type Attestation struct {
 	ID, Issue, Project                    string
 	Generation                            int64
 	Task, Attester                        string
+	TaskBlockID                           string `json:"task_block_id,omitempty"`
+	AttesterBlockID                       string `json:"attester_block_id,omitempty"`
 	Place                                 int
+	PullRequest                           *StepPullRequest
 	Step                                  string
 	Entry, Attempt                        int64
 	SourceHead, ReadHead, Verdict, Report string
@@ -96,65 +90,73 @@ type Attestation struct {
 // Record is the attestation as the routes give it: a Report of "" is none, which the record
 // carries as null.
 func (attestation Attestation) Record() model.AttestationRecord {
-	return model.AttestationRecord{
+	record := model.AttestationRecord{
 		Issue: attestation.Issue, Generation: attestation.Generation, Task: attestation.Task,
-		Attester: attestation.Attester, Place: attestation.Place, Step: attestation.Step,
+		Attester: attestation.Attester, TaskBlockID: attestation.TaskBlockID, AttesterBlockID: attestation.AttesterBlockID,
+		Place: attestation.Place, Step: attestation.Step,
 		Entry: attestation.Entry, Attempt: attestation.Attempt, SourceHead: attestation.SourceHead,
 		ReadHead: attestation.ReadHead, Verdict: attestation.Verdict, Report: textOrNull(attestation.Report),
 		Writer: attestation.Writer, WrittenAt: attestation.WrittenAt,
 	}
+	if pull := attestation.PullRequest; pull != nil {
+		record.Repo, record.PullRequest = &pull.Repo, &pull.Number
+	}
+	return record
 }
 
-// AttestationID is the id of the attestation of task by place of attester in generation of issue:
-// its key in one text, which each part's form keeps unambiguous (a task id holds no `/`).
-func AttestationID(issue string, generation int64, task, attester string, place int) string {
-	return fmt.Sprintf("%s/%d/%s/%s/%d", issue, generation, task, attester, place)
+// AttestationID keeps the escaped block identities before the optional pull request.
+func AttestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
+	return attestationID(issue, generation, task, attester, place, taskBlockID, attesterBlockID, attestationPull(pull))
 }
 
-// PutAttestation writes one attestation inside the caller's transaction and answers it as it
-// stands after the write. The write that finds no node makes it and states its key and its
-// `part_of` relation to the issue. A write whose attempt and entry, in that order, are not below
-// the ones the node holds sets each attribute of the fact whose value differs from the node's, so
-// the node holds the write's fact whole; a write below them sets nothing. A value outside its form
-// is refused ErrAttestationInput and writes nothing.
+func attestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
+	id := fmt.Sprintf("%s/%d/%s/%s/%d", issue, generation, task, attester, place)
+	if taskBlockID != "" || attesterBlockID != "" {
+		id += "/task:" + url.PathEscape(taskBlockID) + "/attester:" + url.PathEscape(attesterBlockID)
+	}
+	if pull != nil {
+		id += "/" + pull.Repo + "/" + strconv.Itoa(pull.Number)
+	}
+	return id
+}
+
+// PutAttestation keeps a source's newest fact and its per-run fact in the caller's transaction.
+// A correction to an older run must still update its node so the verification writer wakes.
 func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time) (Attestation, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
 		return Attestation{}, err
 	}
+	runID := fmt.Sprintf("%s/%d/%d", id, write.Attempt, write.Entry)
 	if _, _, err := putNode(ctx, tx, nodeWrite{
-		kind: KindAttestation, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
+		kind: KindAttestationRun, id: runID, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
-			heldAttempt, attempted, err := heldNumber(held, AttributeAttempt)
-			if err != nil {
-				return nil, fmt.Errorf("decode the attempt of attestation %s: %w", id, err)
-			}
-			heldEntry, _, err := heldNumber(held, AttributeEntry)
-			if err != nil {
-				return nil, fmt.Errorf("decode the entry of attestation %s: %w", id, err)
-			}
-			if !attempted || cmp.Or(cmp.Compare(write.Attempt, heldAttempt), cmp.Compare(write.Entry, heldEntry)) < 0 {
-				return nil, nil
-			}
-			var differing []string
-			for _, attribute := range stated {
-				if !slices.Contains(attestationFact, attribute.name) {
-					continue
-				}
-				text, err := heldValueText(held, attribute.name)
-				if err != nil {
-					return nil, fmt.Errorf("decode the %s of attestation %s: %w", attribute.name, id, err)
-				}
-				if text != attribute.text {
-					differing = append(differing, attribute.name)
-				}
-			}
-			return differing, nil
+			return differingAttestationFact(stated, held)
 		},
 	}); err != nil {
 		return Attestation{}, err
 	}
-	read, err := readAttestations(ctx, tx, write.Issue, &id)
+	if _, _, err := putNode(ctx, tx, nodeWrite{
+		kind: write.kind(), id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
+		replaces: func(held map[string]json.RawMessage) ([]string, error) {
+			attempt, found, err := heldNumber(held, AttributeAttempt)
+			if err != nil {
+				return nil, fmt.Errorf("decode the attempt of attestation %s: %w", id, err)
+			}
+			entry, _, err := heldNumber(held, AttributeEntry)
+			if err != nil {
+				return nil, fmt.Errorf("decode the entry of attestation %s: %w", id, err)
+			}
+			if !found || compareAttestationRun(write.Attempt, write.Entry, attempt, entry) < 0 {
+				return nil, nil
+			}
+			return differingAttestationFact(stated, held)
+		},
+	}); err != nil {
+		return Attestation{}, err
+	}
+	key := AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, nil)
+	read, err := readAttestations(ctx, tx, write.Issue, &id, &key)
 	if err != nil {
 		return Attestation{}, err
 	}
@@ -164,57 +166,196 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 	return read[0], nil
 }
 
-// IssueAttestations answers every attestation of one issue, of every generation, in the order of
-// their generation, attested task, attesting task and place. An issue no daemon attested answers
-// none. It reads the `part_of` tuples into the issue through workflow_tuples_inbound, as the reads
-// of runs do, and the newest value tuple of each attestation for its writer and its moment.
-func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([]Attestation, error) {
-	return readAttestations(ctx, q, issueKey, nil)
+func (write AttestationWrite) kind() string {
+	if write.PullRequest != nil {
+		return KindPullRequestAttestation
+	}
+	return KindAttestation
 }
 
-// readAttestations reads the attestations of issue as IssueAttestations answers them, only the one
-// of the id only names where it names one.
-func readAttestations(ctx context.Context, q store.Queryer, issue string, only *string) ([]Attestation, error) {
+func differingAttestationFact(stated []attribute, held map[string]json.RawMessage) ([]string, error) {
+	var differing []string
+	for _, attr := range stated {
+		if !slices.Contains(attestationFact, attr.name) {
+			continue
+		}
+		text, err := heldValueText(held, attr.name)
+		if err != nil {
+			return nil, fmt.Errorf("decode the attestation's %s: %w", attr.name, err)
+		}
+		if text != attr.text {
+			differing = append(differing, attr.name)
+		}
+	}
+	return differing, nil
+}
+
+// IssueAttestations reads the plan and evidence in one snapshot. The latest plan of each
+// generation selects the current block IDs, so stale task incarnations cannot revoke evidence.
+func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([]Attestation, error) {
+	return readAttestations(ctx, q, issueKey, nil, nil)
+}
+
+func readAttestations(ctx context.Context, q store.Queryer, issue string, only, key *string) ([]Attestation, error) {
 	rows, err := q.Query(ctx, `
-		select n.id, n.attributes, written.who, written.at
+		with latest_plans as (
+			select distinct on (p.attributes->>'`+AttributeGeneration+`')
+				p.attributes->>'`+AttributeGeneration+`' as generation, p.attributes->'`+AttributeTasks+`' as tasks
+			from workflow_tuples t
+			join workflow_nodes p on p.kind = t.from_kind and p.id = t.from_id
+			where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
+				and t.from_kind = '`+KindPlan+`' and t.asserted and $2::text is null
+			order by p.attributes->>'`+AttributeGeneration+`', p.made_at desc, p.id desc
+		), task_blocks as (
+			select p.generation, jsonb_object_agg(task.id, coalesce(task.block_id, '')) as ids,
+				bool_or(task.block_id <> '') as scoped
+			from latest_plans p
+			cross join lateral jsonb_to_recordset(p.tasks) as task(id text, block_id text)
+			group by p.generation
+		)
+		select n.kind, n.id, n.attributes, written.who, written.at, written.seq
 		from workflow_tuples t
 		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		left join task_blocks p on p.generation = n.attributes->>'`+AttributeGeneration+`'
 		cross join lateral (
-			select v.who, v.at from workflow_tuples v
+			select v.who, v.at, v.seq from workflow_tuples v
 			where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = '`+KindValue+`' and v.asserted
 			order by v.seq desc
 			limit 1
 		) written
-		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
-			and t.from_kind = '`+KindAttestation+`' and t.asserted
-			and ($2::text is null or n.id = $2)
-	`, issue, only)
+		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`' and t.asserted
+			and t.from_kind in ('`+KindAttestation+`', '`+KindPullRequestAttestation+`', '`+KindAttestationRun+`')
+			and ($2::text is null or n.id = $2 or starts_with(n.id, $2 || '/'))
+			and (
+				$2::text is not null
+				or (not coalesce(p.scoped, false)
+					and coalesce(n.attributes->>'`+AttributeTaskBlockID+`', '') = ''
+					and coalesce(n.attributes->>'`+AttributeAttesterBlockID+`', '') = '')
+				or (n.attributes->>'`+AttributeTaskBlockID+`' <> '' and n.attributes->>'`+AttributeAttesterBlockID+`' <> ''
+					and p.ids->>(n.attributes->>'`+AttributeTask+`') = n.attributes->>'`+AttributeTaskBlockID+`'
+					and p.ids->>(n.attributes->>'`+AttributeAttester+`') = n.attributes->>'`+AttributeAttesterBlockID+`')
+			)
+	`, issue, key)
 	if err != nil {
 		return nil, fmt.Errorf("read the attestations of %s: %w", issue, err)
 	}
 	defer rows.Close()
 	var attestations []Attestation
+	runs := make(map[attestationRunKey]attestationRun)
 	for rows.Next() {
-		var id string
+		var kind, id string
 		var attributes, writer []byte
 		var at time.Time
-		if err := rows.Scan(&id, &attributes, &writer, &at); err != nil {
+		var seq int64
+		if err := rows.Scan(&kind, &id, &attributes, &writer, &at, &seq); err != nil {
 			return nil, fmt.Errorf("read the attestations of %s: %w", issue, err)
 		}
 		attestation, err := attestationFrom(id, attributes, writer, at)
 		if err != nil {
 			return nil, err
 		}
-		attestations = append(attestations, attestation)
+		if kind != KindAttestationRun && (only == nil || id == *only) {
+			attestations = append(attestations, attestation)
+		}
+		run := attestationRunKey{attestation.key(), attestation.source(), attestation.Attempt, attestation.Entry}
+		if runs[run].seq < seq {
+			runs[run] = attestationRun{attestation, seq}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the attestations of %s: %w", issue, err)
 	}
+	revocations := attestationRevocations(runs)
+	for i := range attestations {
+		attestation := &attestations[i]
+		if revoked, ok := revokedBy(*attestation, revocations[attestation.key()]); ok {
+			revoked.ID, revoked.PullRequest = attestation.ID, attestation.PullRequest
+			*attestation = revoked
+		}
+	}
 	slices.SortFunc(attestations, func(left, right Attestation) int {
 		return cmp.Or(cmp.Compare(left.Generation, right.Generation), strings.Compare(left.Task, right.Task),
-			strings.Compare(left.Attester, right.Attester), cmp.Compare(left.Place, right.Place))
+			strings.Compare(left.Attester, right.Attester), cmp.Compare(left.Place, right.Place),
+			compareAttestationSource(left.source(), right.source()))
 	})
 	return attestations, nil
+}
+
+type attestationKey struct {
+	generation                   int64
+	task, attester               string
+	taskBlockID, attesterBlockID string
+	place                        int
+}
+
+func (a Attestation) key() attestationKey {
+	return attestationKey{a.Generation, a.Task, a.Attester, a.TaskBlockID, a.AttesterBlockID, a.Place}
+}
+
+func (a Attestation) source() StepPullRequest {
+	if a.PullRequest != nil {
+		return *a.PullRequest
+	}
+	return StepPullRequest{}
+}
+
+type attestationRunKey struct {
+	key            attestationKey
+	source         StepPullRequest
+	attempt, entry int64
+}
+
+type attestationRun struct {
+	fact Attestation
+	seq  int64
+}
+
+func compareAttestationRun(leftAttempt, leftEntry, rightAttempt, rightEntry int64) int {
+	return cmp.Or(cmp.Compare(leftAttempt, rightAttempt), cmp.Compare(leftEntry, rightEntry))
+}
+
+func compareAttestationSource(left, right StepPullRequest) int {
+	return cmp.Or(strings.Compare(left.Repo, right.Repo), cmp.Compare(left.Number, right.Number))
+}
+
+func compareAttestationRevocation(left, right Attestation) int {
+	return cmp.Or(compareAttestationRun(left.Attempt, left.Entry, right.Attempt, right.Entry),
+		compareAttestationSource(left.source(), right.source()))
+}
+
+func attestationRevocations(runs map[attestationRunKey]attestationRun) map[attestationKey][2]Attestation {
+	byKey := make(map[attestationKey][2]Attestation)
+	for run, stored := range runs {
+		fact := stored.fact
+		if fact.Verdict == VerdictPass {
+			continue
+		}
+		best := byKey[run.key]
+		switch {
+		case best[0].ID == "":
+			best[0] = fact
+		case best[0].source() == run.source:
+			if compareAttestationRevocation(fact, best[0]) > 0 {
+				best[0] = fact
+			}
+		case compareAttestationRevocation(fact, best[0]) > 0:
+			best[1], best[0] = best[0], fact
+		case best[1].ID == "" || compareAttestationRevocation(fact, best[1]) > 0:
+			best[1] = fact
+		}
+		byKey[run.key] = best
+	}
+	return byKey
+}
+
+func revokedBy(own Attestation, best [2]Attestation) (Attestation, bool) {
+	for _, other := range best {
+		if other.ID != "" && other.source() != own.source() &&
+			compareAttestationRun(other.Attempt, other.Entry, own.Attempt, own.Entry) >= 0 {
+			return other, true
+		}
+	}
+	return Attestation{}, false
 }
 
 // attributes checks every field the attestation write states against its form and answers its id
@@ -262,6 +403,10 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 		}
 		report = parsed.String()
 	}
+	if err := write.PullRequest.validate(ErrAttestationInput); err != nil {
+		return "", nil, err
+	}
+	pull := attestationPull(write.PullRequest)
 
 	var stated []attribute
 	text := func(name, value string) { stated = append(stated, attribute{name, value, value}) }
@@ -275,6 +420,13 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	number(AttributeGeneration, write.Generation)
 	text(AttributeTask, write.Task)
 	text(AttributeAttester, write.Attester)
+	if write.TaskBlockID != "" {
+		text(AttributeTaskBlockID, write.TaskBlockID)
+	}
+	if write.AttesterBlockID != "" {
+		text(AttributeAttesterBlockID, write.AttesterBlockID)
+	}
+	stated = append(stated, pull.attributes()...)
 	number(AttributePlace, int64(write.Place))
 	text(AttributeRun, run.String())
 	number(AttributeEntry, write.Entry)
@@ -283,24 +435,35 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	text(AttributeReadHead, write.ReadHead)
 	text(AttributeVerdict, write.Verdict)
 	text(AttributeReport, report)
-	return AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place), stated, nil
+	return attestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, pull), stated, nil
+}
+
+func attestationPull(pull *StepPullRequest) *StepPullRequest {
+	if pull == nil {
+		return nil
+	}
+	return &StepPullRequest{Repo: strings.ToLower(pull.Repo), Number: pull.Number}
 }
 
 // attestationAttributes is the node row's attributes as an attestation reads them.
 type attestationAttributes struct {
-	Issue      string `json:"issue"`
-	Project    string `json:"project"`
-	Generation int64  `json:"generation"`
-	Task       string `json:"task"`
-	Attester   string `json:"attester"`
-	Place      int    `json:"place"`
-	Run        string `json:"run"`
-	Entry      int64  `json:"entry"`
-	Attempt    int64  `json:"attempt"`
-	SourceHead string `json:"source_head"`
-	ReadHead   string `json:"read_head"`
-	Verdict    string `json:"verdict"`
-	Report     string `json:"report"`
+	Issue           string `json:"issue"`
+	Project         string `json:"project"`
+	Generation      int64  `json:"generation"`
+	Task            string `json:"task"`
+	Attester        string `json:"attester"`
+	TaskBlockID     string `json:"task_block_id"`
+	AttesterBlockID string `json:"attester_block_id"`
+	Place           int    `json:"place"`
+	Repo            string `json:"repo"`
+	PullRequest     int    `json:"pull_request"`
+	Run             string `json:"run"`
+	Entry           int64  `json:"entry"`
+	Attempt         int64  `json:"attempt"`
+	SourceHead      string `json:"source_head"`
+	ReadHead        string `json:"read_head"`
+	Verdict         string `json:"verdict"`
+	Report          string `json:"report"`
 }
 
 // attestationFrom reads one node row's attributes as the attestation they hold, writer and at being
@@ -314,12 +477,17 @@ func attestationFrom(id string, attributes, writer []byte, at time.Time) (Attest
 	if err := json.Unmarshal(writer, &who); err != nil {
 		return Attestation{}, fmt.Errorf("decode the writer of attestation %s: %w", id, err)
 	}
-	return Attestation{
+	read := Attestation{
 		ID: id, Issue: held.Issue, Project: held.Project, Generation: held.Generation, Task: held.Task,
-		Attester: held.Attester, Place: held.Place, Step: held.Run, Entry: held.Entry, Attempt: held.Attempt,
+		Attester: held.Attester, TaskBlockID: held.TaskBlockID, AttesterBlockID: held.AttesterBlockID,
+		Place: held.Place, Step: held.Run, Entry: held.Entry, Attempt: held.Attempt,
 		SourceHead: held.SourceHead, ReadHead: held.ReadHead, Verdict: held.Verdict, Report: held.Report,
 		Writer: who, WrittenAt: at.UTC(),
-	}, nil
+	}
+	if held.PullRequest != 0 {
+		read.PullRequest = &StepPullRequest{Repo: held.Repo, Number: held.PullRequest}
+	}
+	return read, nil
 }
 
 // heldNumber is the whole-number attribute name of a node's held attributes, and whether the node

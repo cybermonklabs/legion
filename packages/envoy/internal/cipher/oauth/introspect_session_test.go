@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/envoy/testpool"
 )
 
-// sessionTestReader is the reader this file's test reads a token back as. The library's check
-// below answers a session that records no binding, so any reader reads it.
 var sessionTestReader = identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-reader"}
 
-// checkedIntrospection supplies the library's successful token check with a session shape the
-// database hydrator normally repairs. The provider's HMAC check still verifies a real token.
-// This exercises the early active return without changing production storage or its validation.
 type checkedIntrospection struct {
 	oauth2.Provider
 	request oauth2.AccessRequester
@@ -31,9 +26,6 @@ func (c checkedIntrospection) IntrospectToken(context.Context, string, oauth2.To
 	return oauth2.AccessToken, c.request, nil
 }
 
-// TestAnActiveAnswerWithoutAReadableSessionHasZeroValidity runs on a store with a real ring, since
-// Introspect pins the ring before the library checks the token, and the strategy that minted the
-// token reads the same ring through the same context-backed getters.
 func TestAnActiveAnswerWithoutAReadableSessionHasZeroValidity(t *testing.T) {
 	t.Parallel()
 	pool, err := testpool.NewPool(t.Context(), storetest.URL(t))

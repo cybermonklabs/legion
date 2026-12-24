@@ -76,8 +76,6 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		policytest.TypeSecret("FEDERATION_KEY", fixtureOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)),
 		policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"),
 	)
-	// The fixture's metadata reader of the federation type stays: a session's release reads its
-	// metadata and mints nothing, and only the proxy's read mints it.
 	fixture := m.Minters
 	m.Minters = map[string]TypeMinter{
 		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
@@ -96,7 +94,6 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		}, Metadata: fixture[policy.TypeAnthropicFederation].Metadata},
 	}
 
-	// Stored values alone: no line.
 	_, stored := grantOf(t, m, enr, key, "read the stored token", "SECOND_TOKEN")
 	if _, err := m.Values(t.Context(), stored, enr, ReleaseCall{}); err != nil {
 		t.Fatalf("Values(SECOND_TOKEN): %v", err)
@@ -127,7 +124,6 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	if lines := mintLines(t, capture); len(lines) != 1 || lines[0]["sha256"] != sha256Hex(bareToken) {
 		t.Fatalf("the sessions' releases wrote the mint lines %v; want the bare token's alone: a name behind the proxy is minted by the proxy", lines)
 	}
-	// The proxy's reads of the three grants, which mint each name behind it.
 	for _, grantID := range []string{apps, jwt, decided.GrantID} {
 		if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
 			t.Fatalf("AirlockValues(%s): %v", grantID, err)
@@ -171,7 +167,6 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 			t.Errorf("the log holds a minted token whole: %q", token)
 		}
 	}
-	// The control: the same search, over the same capture, finds a token once one is logged.
 	m.Log.Info("a line that holds a token, written on purpose", "token", acmeToken)
 	if !strings.Contains(loggedText(capture), acmeToken) {
 		t.Fatal("the search finds no token in a log that holds one, so its finding none above says nothing")

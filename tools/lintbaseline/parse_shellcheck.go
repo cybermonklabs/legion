@@ -8,8 +8,6 @@ import (
 	"strconv"
 )
 
-// ShellCheck writes one json1 document per process. Decode each document on
-// its own so a missing or truncated per-file report cannot become an empty result.
 func shellcheckParse(r report) ([]finding, error) {
 	d := json.NewDecoder(bytes.NewReader(r.body))
 	var findings []finding

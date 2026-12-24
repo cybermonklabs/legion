@@ -41,7 +41,6 @@ func TestHeldClaimReadsAnEvictedRetiredClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The machine's registered-pod set is in memory, not in the stored claim.
 	if !want.RegisteredPods.Unknown || got.RegisteredPods.Unknown {
 		t.Fatalf("registered pods: machine=%+v stored=%+v", want.RegisteredPods, got.RegisteredPods)
 	}

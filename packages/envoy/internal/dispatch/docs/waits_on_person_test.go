@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// inquiryBlock is a block of `inquiry`, the type useInquiryAsTheWaitingType makes wait on a
-// person, and nonwaitingAskBlock an ask block, which that manifest no longer treats as one.
 const (
 	inquiryBlock = `:::inquiry{#q1 urgency="med"}
 Which transport?
@@ -32,10 +30,6 @@ Which region?
 `
 )
 
-// useInquiryAsTheWaitingType installs, through the server's path for the store's manifest, a block
-// schema that adds the type `inquiry`, a copy of `ask`, waiting on a person and a parent of
-// `reading`, and clears that property on `ask`. The caller restores the process-wide schema
-// (pmdoctest.UseBlockSchema).
 func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -106,3 +100,13 @@ func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
 		t.Errorf("upload's asks: %s; want one open ask on q1 and none on a1", askRowSummaries(rows))
 	}
 }
+
+
+
+
+
+
+
+
+
+

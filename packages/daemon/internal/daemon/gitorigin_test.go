@@ -13,20 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// Boot takes `git_ca_file` only as what git reads it as, a bundle of certificates: one or more PEM
-// CERTIFICATE blocks that parse, kept as written, up to the transport's bound, the
-// shimwire.MaxFrameBytes a launcher reads in one frame. A bundle of many certificates past 64 KiB
-// is taken whole, and so is one of exactly that bound. A file of anything else, one a byte past the
-// bound, and one that is not there each refuse the boot, naming the key and the file.
 func TestTheGitOriginsBundleIsABundleOfCertificates(t *testing.T) {
 	t.Parallel()
 	one := originCertificate(t)
-	// many is a bundle of distinct certificates, one more each time, until it passes 64 KiB.
 	var many []byte
 	for len(many) <= 64<<10 {
 		many = append(many, originCertificate(t)...)
 	}
-	// padded is one certificate with newlines after it to size bytes, text outside its block.
 	padded := func(size int) []byte {
 		return slices.Concat(one, bytes.Repeat([]byte("\n"), size-len(one)))
 	}

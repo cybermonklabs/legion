@@ -9,19 +9,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// linePartIssue is one record of this test's line, with the fields the line reads and nothing
-// else. It is internal/admit's lineIssue (line_order_test.go) and internal/projection's written
-// for this package, so the three fixtures are read side by side.
 func linePartIssue(key, tree, status string, stands phase.Phase, rank string) Issue {
 	return Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: stands, Generation: 1,
 		Status: status, DispatchStatus: status, Rank: rank, HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// Waiting classifies each issue by part and kind and records whether it holds a slot.
-// Returned entries keep the moment their work came back. Starting entries are in key order
-// even when the board ranks differ. Only RankLine assigns bands and places.
 func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	opened, owedAt, answeredAt := base.Add(-3*time.Hour), base.Add(-2*time.Hour), base.Add(-time.Hour)
 	approved := 1
@@ -29,16 +24,9 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	answered.Awaiting = &Awaiting{Ask: "ask-1", Since: EventMark{Seq: 9},
 		AnsweredAt: &answeredAt, AnsweredBy: AnsweredByReply}
 	issues := []Issue{
-		// A live tree whose gate is open: its root's own first phase is still to come, one
-		// released child waits for its first, and a third member owes its tester a start. That
-		// member stands at testing and not in accepting, retro or merging: those phases need
-		// none of the cap's slots and so stand in no line at all (SlotRule.PhaseKeepsSlot, NeedsSlot), and
-		// the kind this entry is here for — an issue whose work came back — is a kind of the
-		// line and would leave the fixture with it.
 		linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
 		linePartIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
 		linePartIssue("LEGION-12", "LEGION-10", "in_progress", phase.Testing, "O"),
-		// A root that never ran, ranked above that tree's root.
 		linePartIssue("LEGION-20", "LEGION-20", "todo", phase.Admitted, "A"),
 		answered,
 	}
@@ -49,8 +37,6 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 			ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}},
 		Owed: map[string]OwedStart{"LEGION-12": {Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
 	}
-	// The root whose gate opened and the answered root each kept the row they hold, as neither
-	// waits on another issue (KeepsSlot); the other three hold none.
 	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened}, {Issue: "LEGION-40", Index: 1, AdmittedAt: answeredAt}}
 
 	want := []LineEntry{
@@ -100,6 +86,7 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 }
 
 func TestWaitingBreaksReturnedAgeTiesByOwedRowThenKey(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
 	live := map[string]treelifecycle.Lifecycle{}
 	owed := map[string]OwedStart{}

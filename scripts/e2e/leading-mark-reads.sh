@@ -1,69 +1,7 @@
 #!/usr/bin/env bash
-# The live proof that a running Dispatch reads a stored text that starts with a byte order mark,
-# U+FEFF, as the browser's Markdown parser does: one leading U+FEFF is dropped before the first line
-# and a second one is text, every position the server answers points into the text as stored, and
-# no read changes the stored bytes. It builds ./cmd/dispatch from this checkout, starts it with the
-# browser suite's harness (packages/dispatch/e2e/harness-up.ts, as packages/dispatch/e2e/README.md
-# says), and drives it over HTTP as people signed in through dev sign-in. A stored version under
-# test is seeded by a direct write to the run's database, as a write made before the drop could
-# leave it.
-#
-#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/leading-mark-reads.sh
-#
-# It builds and drives the checkout it is in. A checkout of another commit, or one a throwaway
-# change was applied to, is how the run tests that commit or that change with the same assertions:
-# a commit that does not hold this script gets a copy of it in its own scripts/e2e, and the run
-# prints the git blob id of the file it runs, so a record can name the bytes that ran.
-#
-# Inputs, each refused when missing, naming it:
-#   LEGION_TEST_PG_DSN      a loopback PostgreSQL with pgvector, as child-adoption.sh takes it; each
-#                           part creates a database of its own there, and every one is dropped on
-#                           any exit
-#   LEADING_MARK_READS_EVIDENCE_DIR   default a fresh directory under TMPDIR; kept and printed: each
-#                           part's assertions, each harness's log and the build logs
-#
-# It needs go, bun, python3, psql, git, od and openssl on PATH (the harness's run-server.sh runs
-# openssl), and runs `bun install --frozen-lockfile` in the checkout. It starts no database, and
-# needs no docker, tmux or root.
-#
-# Its three parts each start a stack of their own on a database of their own, print PASS or FAIL for
-# every assertion and end with a RESULT line; the run fails when any part fails:
-#
-#   reads           a document whose stored version starts with U+FEFF, with a heading as its first
-#                   line, a typed block and a checked task, and CR LF line endings after the mark,
-#                   each beside a twin version without the mark. Its document, version, text and
-#                   display reads answer 200; the heading and the task read as a heading and a
-#                   checked task; each range a read answers beside a rendering slices that rendering
-#                   at the block it names; each search snippet is a cut of the stored bytes, at the
-#                   twin's place past the mark; and the stored bytes and the version count are the
-#                   same after the reads as before them. A comment's block index keeps the mark in
-#                   its first block, and a later block or a message's block that starts with a
-#                   U+FEFF of its body keeps it as text in its reference target. A comment, and an
-#                   edit of one, holding an ask block behind one mark is refused as it is without
-#                   the mark, and behind two marks it is taken. `&#65279;x` is stored as `&#xFEFF;x`
-#                   and read back as a paragraph that starts with U+FEFF, and a piece inserted at a
-#                   document's start keeps its U+FEFF as content.
-#   snippets        a search whose snippet starts at a U+FEFF that is content of a later paragraph
-#                   keeps that U+FEFF in its text and its tree, and reads `_under_` as literal text.
-#   first-lines     the Inbox (GET /api/v1/me/replies) reads a root comment's and a reply's first
-#                   line: `\ufeff\nShip it` gives `Ship it`, and `\ufeff\ufeff\nShip it` gives a
-#                   string that keeps both marks and a subject tree whose text is one U+FEFF.
-#
-# The negative controls are throwaway changes to the checkout, each run with the same command:
-# the version read storing its rendering when that rendering differs from the stored bytes fails
-# `reads` at the unchanged-bytes assertion; dropping the mark without moving the offsets past it
-# (pmdoc's markdownOffsets.inMarkdown and offsetsBack in display_places.go) fails `reads` at a
-# range or snippet assertion; and reading a snippet's cut without pmdoc's pieceSpelled fails
-# `snippets`. A checkout of a commit that does not drop the mark fails `first-lines` at its
-# one-mark case.
-#
-# The work directory, under TMPDIR, holds the binaries, each part's exports and the Python modules,
-# and is removed on any exit. No DISPATCH_*, ENVOY_*, NATS_*, DATABASE_URL, PGHOSTADDR, PGSERVICE or
-# PGSERVICEFILE variable of the caller's shell reaches any process of the run.
+
+
 set -euo pipefail
-# require_loopback_dsn in scripts/e2e/lib/loopback-dsn.sh says why a caller of the loopback guard
-# clears PGHOSTADDR, PGSERVICE and PGSERVICEFILE.
 for variable in $(compgen -e); do
   case $variable in
     DISPATCH_* | ENVOY_* | NATS_* | DATABASE_URL | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$variable" ;;
@@ -74,12 +12,9 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 started=$SECONDS
 evidence=${LEADING_MARK_READS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-leading-mark-reads-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs"
-# The work directory, made once the EXIT trap below can remove it.
 work=
 check=setup
-# The harness of the part that runs, empty between parts.
 lmr_harness=
-# Each database the run created, so the cleanup drops these and names no other.
 lmr_created=()
 lmr_failed=()
 
@@ -93,8 +28,6 @@ lmr_fail() {
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-# lmr_stop_harness stops the harness of the part that runs, which stops its stack on SIGTERM
-# (packages/dispatch/e2e/harness-up.ts), and waits for it.
 lmr_stop_harness() {
   [ -n "$lmr_harness" ] || return 0
   kill -TERM "$lmr_harness" 2>/dev/null || true
@@ -102,10 +35,6 @@ lmr_stop_harness() {
   lmr_harness=
 }
 
-# lmr_cleanup stops the harness that runs, drops every database the run created, removes the work
-# directory, and prints the run's last line through lib/run-verdict.sh: PASS only for a run that
-# reached run_end, the script's last statement. It ignores SIGHUP first, so a hangup does not cut
-# it short.
 lmr_cleanup() {
   local status=$? database
   trap '' HUP
@@ -124,14 +53,8 @@ trap lmr_cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-leading-mark-reads.$$.XXXXXXXX")
-# The connection string of the part that runs, which run_database_url_env writes with xtrace off.
-# No line passes its value: lmr_start_harness reads it here after it turns xtrace off.
 lmr_database_url=
 
-# lmr_start_harness NAME starts the browser suite's harness for part NAME, in the background, with
-# the run's server binary and lmr_database_url as its database. The exports it
-# prints hold the stack's DATABASE_URL with any password it carries, so their file is the run's
-# alone (umask 077), and xtrace is off while the start line expands the URL.
 lmr_start_harness() {
   local -
   local mask
@@ -144,9 +67,6 @@ lmr_start_harness() {
   umask "$mask"
 }
 
-# lmr_part NAME MODULE runs one part: a database of its own, a stack on it, and the module MODULE
-# of the work directory against that stack, through run_part.py, which reads the stack's exports.
-# It prints the part's lines, and adds NAME to lmr_failed when the module exits non-zero.
 lmr_part() {
   local name=$1 module=$2 database status=0 ended=''
   check=$name
@@ -181,7 +101,6 @@ lmr_part() {
   fi
 }
 
-# ---- inputs -------------------------------------------------------------------------------------
 echo "== setup"
 [ $# -eq 0 ] || lmr_fail "the script takes no arguments; its inputs are the variables its header names"
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
@@ -195,8 +114,6 @@ lmr_note "checkout $root at $(git -C "$root" rev-parse HEAD 2>/dev/null || echo 
 lmr_note "the git blob id of the script that runs: $(git hash-object "$0")"
 lmr_note "the database server's host: $db_host (the DSN is not printed)"
 
-# The parts' Python modules. reads.py also holds the helpers the other two import, and
-# run_part.py starts one of them against a stack.
 mkdir -p "$work/py"
 cat >"$work/py/run_part.py" <<'PY'
 """Runs one part's module against the stack whose exports harness-up.ts printed.
@@ -567,9 +484,9 @@ def main():
         check("the fenced snippet starts with the fence line the source opens behind the mark",
               fsnip.startswith("```\r\n"), repr(fsnip[:12]))
 
-    # Force the headline window into a later paragraph whose initial U+FEFF is
-    # content. Dense matches make that paragraph, rather than its introduction,
-    # the window PostgreSQL selects.
+
+
+
     for name, opening in (("plain", ""), ("literal", "_under_ ")):
         needle = "aardwolf" if name == "plain" else "bushbuck"
         piece = MARK + opening + " ".join([needle] * 30)
@@ -611,9 +528,9 @@ def main():
               status == 200 and answer.get("indexed") is True, f"{status} {str(answer)[:200]}")
         return shown, answer.get("blocks") or []
 
-    # The block index of a comment keeps the cut it had before the drop: the body's own mark is the
-    # first character of block 0, which starts at unit 0, and each block cuts the stored body at its
-    # own range. The whole body's display read still drops the mark.
+
+
+
     for body in (MARK + "# Note heading\r\n\r\nSome plain words.\r\n\r\n- [x] Done note\r\n",
                  MARK + "# Tight heading\nTight words.\n- [x] Tight task\n> quoted\n"):
         shown, items = blocks_of(body)
@@ -634,8 +551,8 @@ def main():
             check(f"comment {body[:14]!r} {block.get('type')} [{block['from']}, {block['to']}) cuts its own text from the stored body",
                   cut.rstrip("\r\n") == block["text"].rstrip("\r\n"), f"{cut!r} vs {block['text']!r}")
 
-    # Pieces: a later block of a body that starts with a U+FEFF of the body keeps it in every read
-    # of that block alone.
+
+
     piece_heading, piece_flank = MARK + "# Not a heading quokka", MARK + "_under_ words quokka"
     body = "Intro words.\r\n\r\n" + piece_heading + "\r\n\r\n" + piece_flank + "\r\n"
     shown, items = blocks_of(body)
@@ -683,7 +600,7 @@ def main():
         check("piece message: the reference target of b2 draws one paragraph of its piece",
               status == 200 and one_paragraph(mtree, piece_heading), f"{status} {json.dumps(mtree)[:300]}")
 
-    # A document's later block and a typed block's content that start with a U+FEFF of the document.
+
     pdoc = upload(key, "pieces.md", "Doc intro words.\n\n&#65279;# Not a heading in the doc\n\n"
                   ':::callout{#c9 kind="note" title="T"}\n&#65279;Callout marked words.\n:::\n')
     status, version = call("GET", f"/api/v1/artifacts/{pdoc['id']}/versions/1")
@@ -713,7 +630,7 @@ def main():
             check(f"piece document: the reference target of block {block_id} keeps the U+FEFF it starts with",
                   ok, f"{status} {json.dumps(dtree)[:300]}")
 
-    # An ask's question is a whole text: its leading mark is dropped in every read of it.
+
     status, ask = call("POST", f"/api/v1/issues/{key}/asks", {"question": MARK + "Which one ships?",
                                                               "options": [{"label": "Yes"}, {"label": "No"}]})
     observe("ask whose question starts with U+FEFF", f"{status} {str(ask)[:200]}")
@@ -801,9 +718,9 @@ for name, piece in (
     ("plain", "\ufeff" + " ".join(["quokka"] * 30)),
     ("literal", "\ufeff_under_ " + " ".join(["quokka"] * 30)),
 ):
-    # More than SearchSnippetWords whitespace-delimited words, but no PostgreSQL
-    # word token before the marked paragraph. Its first selected token is later
-    # in the source, so the snippet must retain a content mark, not drop a BOM.
+
+
+
     source = "!!! " * 40 + "\n\n" + piece + "\n\n"
     artifact = r.upload(key, f"{name}.md", source)["id"]
     time.sleep(1)
@@ -848,7 +765,7 @@ import time
 import reads as r
 MARK = "\ufeff"
 CASES = [
-    # (name, root body, reply body, the subject and reply first-line strings, the subject tree's text)
+
     ("one mark", MARK + "\nShip it", MARK + "\nShip it now", ("Ship it", "Ship it now"), "Ship it"),
     ("two marks", MARK + MARK + "\nShip it", MARK + MARK + "\nShip it now", (MARK + MARK, MARK + MARK), MARK),
     ("no mark", "\nShip it", "\nShip it now", ("Ship it", "Ship it now"), "Ship it"),
@@ -905,7 +822,25 @@ if __name__ == "__main__":
     sys.exit(main())
 PY
 
-# ---- builds -------------------------------------------------------------------------------------
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 check=builds
 echo "== builds"
 (cd "$root" && bun install --frozen-lockfile >"$evidence/logs/bun-install.log" 2>&1) ||
@@ -913,8 +848,6 @@ echo "== builds"
 (cd "$root/packages/envoy" && go build -tags testhooks -o "$work/dispatch" ./cmd/dispatch >"$evidence/logs/build-go.log" 2>&1) ||
   lmr_fail "Dispatch did not build; see $evidence/logs/build-go.log"
 
-# ---- parts --------------------------------------------------------------------------------------
-# The harness runs from packages/dispatch, as packages/dispatch/e2e/README.md starts it.
 cd "$root/packages/dispatch"
 lmr_part reads reads.py
 lmr_part snippets snippets.py

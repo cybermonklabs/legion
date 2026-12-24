@@ -14,22 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestTheDocsReconciliationsReadServedAndFormerLinks: the document service's own readers of a
-// Dispatch link read one at the canonical address, at a served address (DISPATCH_SERVED_ORIGINS)
-// and at a former address (DISPATCH_FORMER_ORIGINS) as a reference to the issue its page names, and
-// one at any other address as none, given the server's list of origins as main builds it
-// (text.ServerOrigins). Each reader is a row, driven with one link at each of the four addresses:
-//   - the move of an approval request to a document's new version (approval_ask.go), which indexes
-//     the request's reworded question: the request cites the issues its summary's links name;
-//   - the excerpt reconciliation (reference_excerpts.go), which reads a document's text again to
-//     cut each mention's excerpt: a mention it reads gets the block holding it, and an edge it reads
-//     no mention for gets none.
 func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	// The issues each link names, CORE-1 to CORE-4, by the address it is written at, and whether it
-	// is a reference; CORE-5 holds the documents.
 	links := []struct {
 		address, origin, issue string
 		reference              bool
@@ -59,8 +47,7 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 	service := New(Deps{
 		Store: database, Events: events.NewBroker(), Identity: headerIdentity(database),
 		Origins: text.ServerOrigins(links[0].origin, []string{links[1].origin}, []string{links[2].origin}),
-		// No timer settles a document while a row reads what its reader wrote.
-		Settle: time.Hour,
+		Settle:  time.Hour,
 	})
 	testcleanup.Add(t, func() {
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -70,14 +57,11 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 
 	for _, reader := range []struct {
 		name string
-		// read is, for each link's address, whether the reader read the link as a reference.
 		read func(t *testing.T) map[string]bool
 	}{
 		{"the move of an approval request to a document's new version (approval_ask.go)", func(t *testing.T) map[string]bool {
 			plan := createOwedDocument(t, database, service, "CORE-5", "", "plan", "# Plan\n\nShip it.\n", "")
 			settle(t, database, plan)
-			// An open approval request over version 1 whose summary holds the links, as the approval
-			// route stores one.
 			documents := []model.AskApprovalDocument{{ArtifactID: plan, Name: "plan.md", Version: 1, RequestedVersion: 1}}
 			approval, err := EncodeApproval(&model.AskApproval{Documents: documents})
 			if err != nil {
@@ -117,9 +101,6 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 		{"the excerpt reconciliation's reading of a document's version (reference_excerpts.go)", func(t *testing.T) map[string]bool {
 			notes := createOwedDocument(t, database, service, "CORE-5", "", "notes", linked+"\n", "")
 			settle(t, database, notes)
-			// The index holds an edge from the document to each link's issue, each owed an excerpt,
-			// as rebuild-refs leaves the edges it inserts: what the reconciliation's own reading of
-			// the text finds a mention of is what gets one.
 			for _, link := range links {
 				if _, err := database.Pool.Exec(ctx, `
 					insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'issue', $2)

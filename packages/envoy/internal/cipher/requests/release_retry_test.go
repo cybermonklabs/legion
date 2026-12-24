@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/release_retry_test.go
-// A retried release is a new release: a session whose answer was lost releases its live grant
-// again, and the broker reads or mints each value again and writes a grant.used row for that
-// release too, answering nothing it kept from the first. A retry whose grant is no longer live at
-// its last live check (auditGrantUsed) answers nothing, writes no row, and gives back what it
-// minted.
 package requests
 
 import (
@@ -75,8 +69,6 @@ func TestARetriedReleaseIsANewRelease(t *testing.T) {
 					m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 						return secrets.Minted{Value: fmt.Sprintf("minted-access-token-%d", mints.Add(1))}, nil
 					}}}
-					// release answers the value this release handed over for name: the session's
-					// value, or the real value behind the proxy's one slot of it.
 					release := func() (string, error) {
 						if proxy {
 							values, _, err := m.AirlockValues(t.Context(), grantID)
@@ -86,7 +78,6 @@ func TestARetriedReleaseIsANewRelease(t *testing.T) {
 						return released.Values[name], err
 					}
 					for n := int64(1); n <= 2; n++ {
-						// The first answer is dropped, as a session whose connection broke drops it.
 						value, err := release()
 						if err != nil {
 							t.Fatalf("release %d: %v", n, err)
@@ -95,8 +86,6 @@ func TestARetriedReleaseIsANewRelease(t *testing.T) {
 						if minted {
 							want, wantMints = fmt.Sprintf("minted-access-token-%d", n), n
 						}
-						// Each count is reported, so a release that kept a value shows every fact
-						// it skipped.
 						if value != want {
 							t.Errorf("release %d answered %q; want %q, what this release read or minted", n, value, want)
 						}
@@ -197,8 +186,6 @@ func TestARetryWhoseGrantEndedBeforeItsCheckGivesBackWhatItMinted(t *testing.T) 
 						requestTypeSecret("SECOND_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 					_, grantID := grantOf(t, m, enr, key, "open a pull request", names...)
 					minter := &revocableMinter{}
-					// The retry's last mint ends the grant, after checkRelease found it live and
-					// before auditGrantUsed reads it again.
 					minter.during = func(ctx context.Context, mint int) error {
 						if mint != 2*len(names) {
 							return nil
@@ -211,7 +198,6 @@ func TestARetryWhoseGrantEndedBeforeItsCheckGivesBackWhatItMinted(t *testing.T) 
 					}
 					m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: minter.mint}}
 					m.GiveBacks = map[string]GiveBack{policy.TypeGitHubApp: minter.giveBack}
-					// release answers how many values the release handed over, and its error.
 					release := func() (int, error) {
 						if proxy {
 							values, _, err := m.AirlockValues(t.Context(), grantID)

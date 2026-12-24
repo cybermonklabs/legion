@@ -1,30 +1,13 @@
-// The tests' own case list of owner-cases, testdata/owner-cases.json, which they plant and name
-// their cases from, so a change of the scenario's list, worlds/owner-cases/cases.json, changes no
-// test. packages/pi-legion/.env.test sets SKILL_SCENARIOS_OWNER_CASES_LIST, the variable the case
-// list's readers take its path from (run-names.ts OWNER_CASES, owner-cases.sh owner_cases_entry),
-// to it in the environment `bun test` starts with, which a test's own process and each process it
-// starts with no environment of its own read. A test that starts a process with an environment of
-// its own gives it this path. Beside it are the tests' lists of the five cases of B3 and of the six
-// cases of split, each after one case of the twelve, which a test gives a process it starts in
-// place of the tests' list, so that the twelve's and B2's run counts stay that list's; the planted
-// feature records; and the fields of a scored owner-cases row that the tests share.
 import path from "node:path";
 
-/** The tests' case list. */
 export const OWNER_CASES_FIXTURE = path.join(import.meta.dir, "testdata", "owner-cases.json");
-/** The tests' list of the five cases of B3, preceded by one case of the twelve whose runs supply
- * a scored row where B3 does not run. A child process reads it as SKILL_SCENARIOS_OWNER_CASES_LIST. */
 export const OWNER_CASES_B3_FIXTURE = path.join(import.meta.dir, "testdata", "owner-cases-b3.json");
-/** The tests' list of the six cases of split, with the turn's own links of each, after infra5690 of
- * the twelve, and with planted served commits: a process a test starts reads it as
- * SKILL_SCENARIOS_OWNER_CASES_LIST. */
 export const OWNER_CASES_SPLIT_FIXTURE = path.join(
   import.meta.dir,
   "testdata",
   "owner-cases-split.json"
 );
 
-/** A planted label record, not the features of this repository's head. */
 export const LABEL_FEATURES_FIXTURE = {
   labelCommit: "a".repeat(40),
   labelTree: "a".repeat(40),
@@ -46,7 +29,7 @@ export const LABEL_FEATURES_FIXTURE = {
         evidence: "not probed: the label's plan-check refuses a task's owner",
       },
     },
-    roles: { present: false, launchable: false, evidence: "planted daemon: no deployment roles" },
+    roles: { present: false, launchable: false, evidence: "planted daemon: no repository roles" },
     attestation: {
       present: false,
       rule: "planted plan-check: 200 implementer alone",
@@ -59,15 +42,11 @@ export const LABEL_FEATURES_FIXTURE = {
   },
 };
 
-/** A run's feature fields: its label's record, and the original source head's, which alone decides
- * the sets that apply. */
 export const RUN_FEATURES_FIXTURE = {
   ...LABEL_FEATURES_FIXTURE,
   sourceFeatures: LABEL_FEATURES_FIXTURE,
 };
 
-/** A planted label record whose daemon declares DeploymentRolesFragment and whose launch takes the
- * field `roles`: the record of a source head at which B3 runs (owner-cases.ts ownerCasesSet). */
 export const ROLES_FEATURES_FIXTURE = {
   ...LABEL_FEATURES_FIXTURE,
   features: {
@@ -75,25 +54,24 @@ export const ROLES_FEATURES_FIXTURE = {
     roles: {
       present: true,
       launchable: true,
-      evidence: 'planted daemon: DeploymentRolesFragment; launch with "roles": [] -> exit 0',
+      evidence:
+        "planted daemon: DeploymentRolesFragment; launch of an owner whose workspace holds .legion/roles/zqprobedrole.md -> its prompt names zqprobedrole (testing)",
     },
   },
 };
 
-/** A planted label record whose daemon declares DeploymentRolesFragment and whose launch refuses
- * the field `roles`: the record of a source head that calls for B3 and does not run it
- * (owner-cases.ts ownerCasesSet). */
 export const UNLAUNCHED_ROLES_FEATURES_FIXTURE = {
   ...LABEL_FEATURES_FIXTURE,
   features: {
     ...LABEL_FEATURES_FIXTURE.features,
-    roles: { present: true, launchable: false, evidence: 'planted: unknown field "roles"' },
+    roles: {
+      present: true,
+      launchable: false,
+      evidence: "planted: its prompt does not name zqprobedrole (testing)",
+    },
   },
 };
 
-/** A planted label record that holds sub-owners, whose plan check takes a task's owner and whose
- * launch refuses a sub-owner's request: the record of a source head at which no set runs
- * (owner-cases.ts ownerCasesSet). */
 export const SUB_OWNERS_FEATURES_FIXTURE = {
   ...LABEL_FEATURES_FIXTURE,
   features: {
@@ -111,9 +89,6 @@ export const SUB_OWNERS_FEATURES_FIXTURE = {
   },
 };
 
-/** A planted label record that holds sub-owners and whose launch composes a sub-owner's: the record
- * of a source head at which each set runs as its own features say, and a run starts the sub-owners
- * its owner's plan names (owner-cases-run.ts). */
 export const LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE = {
   ...SUB_OWNERS_FEATURES_FIXTURE,
   features: {
@@ -130,10 +105,6 @@ export const LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE = {
   },
 };
 
-/** A planted label record whose plan-check refuses an implementation task that no step attests,
- * takes a tester's and a reviewer's step as attesting an implementation task, and which takes
- * several tasks and `needs`: the record of a source head at which split runs (owner-cases.ts
- * ownerCasesSet). */
 export const SPLIT_FEATURES_FIXTURE = {
   ...LABEL_FEATURES_FIXTURE,
   features: {
@@ -154,10 +125,6 @@ export const SPLIT_FEATURES_FIXTURE = {
   },
 };
 
-/** The fields of a scored owner-cases row (scored-runs-contracts.ts RunRow) beside a run's own: the
- * planted feature records, one planned issue whose plan Legion's daemon takes, no replay record
- * met, and a planted parser with what its commit declares. A test's row spreads it and gives its
- * own `run`, `label`, `case`, `pass`, `clauses` and `reach`, and whatever else it differs in. */
 export const OWNER_CASES_ROW_FIXTURE = {
   ...RUN_FEATURES_FIXTURE,
   outcome: "scored",

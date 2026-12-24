@@ -7,11 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,10 +39,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// The same question handed off twice, and again after a restart, is one question, answered once,
-// and the second and third hand-offs are counted on it.
 func TestAQuestionHandedOffTwiceAndAcrossARestartIsAnsweredOnce(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -57,10 +60,6 @@ func TestAQuestionHandedOffTwiceAndAcrossARestartIsAnsweredOnce(t *testing.T) {
 	}
 }
 
-// One envelope to a role, handed off again after a newer conversation of that role is recorded,
-// is one question: its identity is the envelope's dedupe key with the role's token (QuestionID),
-// stable across retries and restarts, whichever conversation of the role answers it. The sender
-// gets one answer, the model is called once, and the store holds one question.
 func TestOneRoleEnvelopeHandedOffAgainAfterANewerSessionIsAnsweredOnce(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_old", testerToken, 0)
@@ -68,9 +67,7 @@ func TestOneRoleEnvelopeHandedOffAgainAfterANewerSessionIsAnsweredOnce(t *testin
 	h := envoyHandoff(roleTopic, "ses_old", "evt-1", "publish.k1", "Which fruit did you test?")
 	r.receive(h)
 	r.drain()
-	// The role ran again and stopped again; its newer conversation is recorded.
 	r.conversation("ses_new", testerToken, 10)
-	// JetStream delivers the same envelope again after the daemon comes back.
 	r.restart()
 	r.receive(h)
 	r.drain()
@@ -85,12 +82,6 @@ func TestOneRoleEnvelopeHandedOffAgainAfterANewerSessionIsAnsweredOnce(t *testin
 	}
 }
 
-// Receive answers dropped for each hand-off it logs and lets go with nothing recorded, which a
-// replay of a given-up hand-off closes as no fact (intake's replayHandoff): one for a session the
-// daemon's history does not hold, one that asks nothing and carries no decision, and the loop's
-// own answer to an asker the listener refuses to keep it for, since it knows no such session. A
-// question it records, and a person's decision it passes on that asks nothing besides, are kept,
-// and answer not dropped.
 func TestReceiveAnswersDroppedForAHandoffItRecordsNothingOf(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -122,8 +113,6 @@ func TestReceiveAnswersDroppedForAHandoffItRecordsNothingOf(t *testing.T) {
 	}
 }
 
-// A message to a session answers from that session's conversation, an older one a newer session
-// of the role replaced included; a message to the role answers from the role's newest.
 func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_old", testerToken, 0)
@@ -139,9 +128,6 @@ func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T
 	}
 }
 
-// Two questions to one conversation are answered one after the other, in the order they were
-// received, each on the agent's own session in its files store's session directory, and each is
-// posted once.
 func TestTwoQuestionsToOneConversationAreAnsweredInOrder(t *testing.T) {
 	r := newRig(t)
 	path := r.conversation("ses_tester", testerToken, 0)
@@ -167,19 +153,12 @@ func TestTwoQuestionsToOneConversationAreAnsweredInOrder(t *testing.T) {
 	}
 }
 
-// The questions to one conversation never overlap, and no more conversations are answered at once
-// than bounds.concurrent. Bound+1 conversations each hold a question, the first a second one too,
-// and every answer is held until the test lets them all go. The test waits for the loop to hold
-// bound answers in flight and to leave a conversation waiting for a free worker, which it does
-// before any held answer can end: a loop that runs more than the bound starts an answer over it,
-// and one that runs fewer never reaches the bound, so either fails rather than passes.
 func TestNoMoreConversationsAreAnsweredAtOnceThanTheBound(t *testing.T) {
 	for _, bound := range []int{1, 2} {
 		answersAtTheBound(t, bound)
 	}
 }
 
-// answersAtTheBound is that test at one bound.
 func answersAtTheBound(t *testing.T, bound int) {
 	r := newRig(t)
 	questions := 0
@@ -224,7 +203,6 @@ func answersAtTheBound(t *testing.T, bound int) {
 	done := make(chan struct{})
 	go func() { r.loop.Run(ctx); close(done) }()
 	defer func() { cancel(); testwait.Receive(t, "the loop's Run to end", done) }()
-	// Past the bound has failed already, at the answer's start; the wait ends there too.
 	atTheBound := testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), testwait.Poll, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -243,15 +221,6 @@ func answersAtTheBound(t *testing.T, bound int) {
 	testwait.Eventually(t, "every question answered", func() bool { return r.answerCount() == questions })
 }
 
-// Two conversations answered at once each reach the store on a hold mark of their own. The store's
-// pool refuses a second connection to a caller whose mark says it holds one
-// (poolguard.ErrNestedAcquire), so workers sharing the mark of Run's context would refuse each
-// other. Run's context is marked as the daemon marks it (pg.Worker), and each stand-in answer
-// reaches the store, on the context the loop gives it, inside a transaction of its own while the
-// other answer reads the
-// store: once both answers run, ses_a's holds its transaction until ses_b's has read, and then
-// ses_b's holds its own until ses_a's has read. Every transaction and read succeeds, and both
-// questions are posted.
 func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 	r := newRig(t)
 	first, second := "ses_a", "ses_b"
@@ -259,8 +228,6 @@ func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 		r.conversation(session, testerToken, 0)
 		r.receive(messageHandoff(session, "m-"+session, 1, "Q?"))
 	}
-	// Each session's steps, each closed once: entered as its answer starts, holding once its
-	// transaction is open or has failed to open, read once its read of the store has returned.
 	type steps struct{ entered, holding, read chan struct{} }
 	step := map[string]steps{}
 	for _, session := range []string{first, second} {
@@ -343,13 +310,6 @@ func TestAnswersAtOnceEachReachTheStoreOnAHoldMarkOfTheirOwn(t *testing.T) {
 	}
 }
 
-// Each kind of question is answered where it was asked, in the agent's name: a message and a
-// conversation-page message through their delivery attempt, a mention through its own, an ask
-// reply on the ask's thread with the question's marker, a reply in a comment thread in that
-// thread, in reply to it, with the question's marker, an Envoy message back to its sender in
-// reply to its envelope, carrying no `handoff` field, so an answer to a sender that is stopped
-// too is handed to its daemon rather than refused; the loop's own marker, which the body ends
-// with, is what keeps that hand-off from being answered.
 func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -404,8 +364,165 @@ func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 	}
 }
 
-// An ask's thread is read before the loop posts there: a reply of the agent's carrying the
-// question's marker, one a post the daemon stopped after left, is not posted again.
+func directFrame(eventID int64, actor intake.DispatchActor, payload, delivery map[string]any) string {
+	encoded, _ := json.Marshal(map[string]any{
+		"event": map[string]any{"id": eventID, "seq": eventID, "type": "comment.created", "actor": actor, "issue_key": nil,
+			"artifact_id": nil, "project": "", "notify": false, "payload": payload},
+		"delivery": delivery,
+	})
+	return string(encoded)
+}
+
+func directPost(session, owner, id string, eventID int64, attempt int, body string, extra map[string]any) (intake.Handoff, string) {
+	target, mentioned := "session:"+owner, any(owner)
+	if owner == "" {
+		target, mentioned = "role:"+string(testerToken), nil
+	}
+	payload := map[string]any{"id": id, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": mentioned,
+		"broadcast_id": nil, "author": person, "body": body, "body_truncated": false, "reply_to": nil, "answers": nil, "ask_id": nil,
+		"thread_root_id": id, "mentions": []any{map[string]any{"target": target, "delivery": "btw", "session_id": mentioned}},
+		"deliveries": []any{map[string]any{"comment_id": id, "target": target, "attempt": attempt, "delivery": "btw", "session_id": mentioned,
+			"envelope_id": nil, "state": "queued", "error": nil, "resolve_error": nil, "reply_id": nil, "created_at": "2026-10-26T12:00:00Z"}}}
+	for member, value := range extra {
+		payload[member] = value
+	}
+	h := dispatchHandoff(session, directFrame(eventID, person, payload,
+		map[string]any{"attempt": attempt, "mode": "btw", "comment_id": id, "target": target}))
+	if owner == "" {
+		h.OriginalTopic = notify.RoleTopicPrefix + string(testerToken)
+		h.Envelope.Topic = h.OriginalTopic
+	}
+	return h, "/api/v2/comments/" + id + "/direct-replies"
+}
+
+func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRoute(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_tester", testerToken, 0)
+	directRoute := regexp.MustCompile(`^/api/v2/comments/([^/]+)/direct-replies$`)
+	replyRoute := regexp.MustCompile(`^/api/v1/(comments|messages)/[^/]+/reply$`)
+	var mu sync.Mutex
+	stored := map[string]string{}
+	r.dispatch = newStandIn(t, func(w http.ResponseWriter, req request) {
+		w.Header().Set("Content-Type", "application/json")
+		direct := directRoute.FindStringSubmatch(req.Path)
+		switch {
+		case req.Method == http.MethodPost && direct != nil:
+			key := fmt.Sprintf("%s attempt %v", direct[1], req.Body["attempt"])
+			mu.Lock()
+			first, repeat := stored[key]
+			if !repeat {
+				first = fmt.Sprint(req.Body["body"])
+				stored[key] = first
+			}
+			mu.Unlock()
+			status := http.StatusCreated
+			if repeat {
+				status = http.StatusOK
+			}
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "reply-" + direct[1], "body": first, "duplicate": repeat})
+		case req.Method == http.MethodPost && replyRoute.MatchString(req.Path):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"reply"}`))
+		default:
+			code := "NOT_FOUND"
+			if strings.HasPrefix(req.Path, "/api/v2/") {
+				code = "NO_ROUTE"
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": code, "error": "no route for " + req.Method + " " + req.Path})
+		}
+	})
+	r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+	r.restart()
+	personal, personalRoute := directPost("ses_tester", "ses_tester", "d-1", 501, 1, "Why plum?", nil)
+	copied, copiedRoute := directPost("ses_tester", "ses_tester", "d-2", 502, 2, "Which fruit did you test?", map[string]any{"broadcast_id": "b-1"})
+	side, sideRoute := directPost("ses_tester", "ses_tester", "d-3", 503, 1, "Rewrite the ask: which run failed?",
+		map[string]any{"reply_to": "d-0", "thread_root_id": "d-0"})
+	carried, carriedRoute := directPost("ses_tester", "ses_tester", "d-4", 0, 1, "Still plum?", nil)
+	toRole, toRoleRoute := directPost("ses_tester", "", "d-5", 0, 1, "Who tests the plums?", nil)
+	docMention := dispatchHandoff("ses_tester", frame("comment.created", person, nil,
+		map[string]any{"id": "c-doc", "issue_key": nil, "artifact_id": "doc-1", "body": "@tester why this section?", "ask_id": nil,
+			"deliveries": []any{map[string]any{"comment_id": "c-doc", "target": "role:" + string(testerToken), "attempt": 1, "delivery": "btw"}}},
+		map[string]any{"attempt": 1, "mode": "btw", "comment_id": "c-doc", "target": "role:" + string(testerToken)}))
+	reviewer := intake.DispatchActor{Kind: "system", ID: "dispatch-reviewer"}
+	define := dispatchHandoff("ses_tester", directFrame(0, reviewer, map[string]any{"id": "def-1", "issue_key": nil, "artifact_id": nil,
+		"artifact_name": "", "direct_session_id": "ses_tester", "broadcast_id": nil, "author": reviewer, "body": "What does tested mean here?",
+		"ask_id": nil, "mentions": []any{map[string]any{"target": "session:ses_tester", "delivery": "btw", "session_id": "ses_tester"}},
+		"deliveries": []any{}}, map[string]any{"attempt": 1, "mode": "btw", "comment_id": "def-1", "target": "session:ses_tester"}))
+	for _, h := range []intake.Handoff{personal, copied, side, carried, toRole, docMention, messageHandoff("ses_tester", "m-1", 1, "Why?"), define} {
+		r.receive(h)
+	}
+	r.drain()
+	again := personal
+	again.Envelope.EventID, again.Envelope.DedupeKey, again.Envelope.SourceEventID = "dispatch-2", "dispatch-2", "2"
+	retried, _ := directPost("ses_tester", "ses_tester", "d-1", 501, 2, "Why plum?", nil)
+	retried.Envelope.EventID, retried.Envelope.DedupeKey, retried.Envelope.SourceEventID = "dispatch-3", "dispatch-3", "3"
+	r.receive(again)
+	r.receive(retried)
+	r.drain()
+	questions := r.questions()
+	agent := map[string]any{"kind": "session", "id": "ses_tester"}
+	for _, row := range []struct {
+		name, route, target string
+		attempt             int
+	}{
+		{"a person's direct post", personalRoute, "session:ses_tester", 1},
+		{"a person's direct post at its Retry's attempt 2", personalRoute, "session:ses_tester", 2},
+		{"a broadcast copy", copiedRoute, "session:ses_tester", 2},
+		{"an Ask Rewrite side question", sideRoute, "session:ses_tester", 1},
+		{"a carried direct post", carriedRoute, "session:ses_tester", 1},
+		{"a carried post to the agent's role", toRoleRoute, "role:" + string(testerToken), 1},
+	} {
+		var at []request
+		for _, post := range r.dispatch.posts() {
+			if post.Path == row.route && post.Body["attempt"] == float64(row.attempt) {
+				at = append(at, post)
+			}
+		}
+		if len(at) != 1 {
+			t.Errorf("%s: posts = %s; want its answer posted once at %s at attempt %d", row.name, describe(r.dispatch.posts()), row.route, row.attempt)
+			continue
+		}
+		body := at[0].Body
+		text, _ := body["body"].(string)
+		marked := strings.LastIndex(text, intake.AnswerMarker)
+		if len(body) != 4 || !reflect.DeepEqual(body["actor"], agent) || body["target"] != row.target || marked < 0 {
+			t.Errorf("%s: the direct reply is %v; want only the actor %v, the attempt, the target %s and the marked body", row.name, body, agent, row.target)
+			continue
+		}
+		q, ok := questions[strings.TrimSuffix(text[marked+len(intake.AnswerMarker):], " -->")]
+		mu.Lock()
+		kept := stored[fmt.Sprintf("%s attempt %v", directRoute.FindStringSubmatch(row.route)[1], float64(row.attempt))]
+		mu.Unlock()
+		if !ok || q.State != store.QuestionPosted || kept != text {
+			t.Errorf("%s: its question = %+v (found %t), the reply stored for its attempt %q; want the question posted and its answer stored", row.name, q, ok, kept)
+		}
+	}
+	if comment, direct := postsTo(r, "/api/v1/comments/c-doc/reply"), postsTo(r, "/api/v2/comments/c-doc/direct-replies"); comment != 1 || direct != 0 {
+		t.Errorf("the document mention's answer went %d times to the comment reply route and %d times to the direct-reply route; want once to the comment reply route", comment, direct)
+	}
+	if posts := postsTo(r, "/api/v1/messages/m-1/reply"); posts != 1 {
+		t.Errorf("the message's answer went %d times to the message reply route; want once", posts)
+	}
+	r.dispatch.mu.Lock()
+	requests := len(r.dispatch.requests)
+	r.dispatch.mu.Unlock()
+	switch {
+	case requests != 8:
+		t.Errorf("Dispatch took %d requests: %s; want the eight answers alone, none to the repeated hand-off or the Define side question", requests, describe(r.dispatch.posts()))
+	case len(questions) != 8 || r.answerCount() != 8:
+		t.Errorf("%d questions, %d answers; want one of each but the repeated hand-off and the Define side question", len(questions), r.answerCount())
+	case len(r.rec.passed) != 0 || len(r.rec.wakes) != 0:
+		t.Errorf("passed on %+v, wakes %+v; want nothing passed on", r.rec.passed, r.rec.wakes)
+	}
+	for _, q := range questions {
+		if q.State != store.QuestionPosted {
+			t.Errorf("question %s is %s; want posted", q.Identity, q.State)
+		}
+	}
+}
+
 func TestAnAskThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -428,8 +545,6 @@ func TestAnAskThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	}
 }
 
-// A comment thread is read before the loop posts a reply there: a reply of the agent's carrying
-// the question's marker, one a post the daemon stopped after left, is not posted again.
 func TestACommentThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -453,9 +568,6 @@ func TestACommentThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	}
 }
 
-// A reply in a comment thread may ask the agent nothing: the model is told it may say so, and a
-// reply of kind none posts nothing in the thread (its exchange is in the session, where the
-// engine's Oh My Pi wrote it).
 func TestAThreadReplyThatAsksNothingPostsNothing(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -479,10 +591,6 @@ func TestAThreadReplyThatAsksNothingPostsNothing(t *testing.T) {
 	}
 }
 
-// A person's answer to the agent's ask that also asks a question is passed on as a decision with
-// the same id at every hand-off (Decisions passes it once by that id), and its question is
-// answered once, the model told it may reply the message asks nothing, on the ask's thread in the
-// agent's name. An agent's reply on the ask, and the loop's own answer there, are no decision.
 func TestAnAnswerThatAlsoAsksIsADecisionAndItsQuestionIsAnswered(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -523,12 +631,6 @@ func TestAnAnswerThatAlsoAsksIsADecisionAndItsQuestionIsAnswered(t *testing.T) {
 	}
 }
 
-// A claim started while the answer runs takes the conversation: the daemon ends the answer before
-// it starts the agent (answer.Engine.End), so the engine returns it ended, nothing is posted or
-// passed on, and the question goes to the running agent on its role topic, with the gh calls the
-// loop already made and their results. A claim that started after the loop read it stopped and
-// before the answer could start is refused by the gate (Gate.Write): no answer runs, and the
-// question is forwarded the same way.
 func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 	assertForwarded := func(t *testing.T, r *rig, calls int) {
 		t.Helper()
@@ -579,7 +681,6 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 	t.Run("before the answer starts", func(t *testing.T) {
 		r := newRig(t)
 		r.conversation("ses_tester", testerToken, 0)
-		// The claim starts as the loop prepares the answer, after it read the claim stopped.
 		r.cfg.Issues = issuesFunc(func(string) IssueFacts {
 			r.gate.set(r.gate.started, "ses_tester", true)
 			return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets")}
@@ -594,11 +695,6 @@ func TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing(t *testing.T) {
 	})
 }
 
-// An answer that posts nothing and is still the question's to answer leaves the question for a
-// later pass (keep): one the daemon ended (answer.Ended) and one whose Oh My Pi stopped because
-// another process writes the session (answer.Lease). Nothing is recorded, posted or passed to the
-// controller, and the pass ends there; the next pass answers it again, asked as one asked again
-// (answer.Request.Again), and posts that answer.
 func TestAnEndedOrLeasedAnswerPostsNothingAndKeepsTheQuestion(t *testing.T) {
 	for _, fault := range []answer.Fault{answer.Ended, answer.Lease} {
 		t.Run(string(fault), func(t *testing.T) {
@@ -633,11 +729,6 @@ func TestAnEndedOrLeasedAnswerPostsNothingAndKeepsTheQuestion(t *testing.T) {
 	}
 }
 
-// A question the daemon stopped while generating is answered again on restart, the model handed the
-// gh calls the first run made: a finished one with its result, a comment call of unknown outcome
-// with what GitHub shows of it (recorded as its result), and a read of unknown outcome as unknown.
-// The engine is asked it as a question asked again (answer.Request.Again), so it reads first what
-// the session holds of it.
 func TestARestartAnswersAGeneratingQuestionAgainWithItsRecordedCalls(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -675,9 +766,6 @@ func TestARestartAnswersAGeneratingQuestionAgainWithItsRecordedCalls(t *testing.
 	}
 }
 
-// The gh tool an answer opens runs as the agent with the head its recorded round read: the
-// commit the asking conversation's role's phases row records (IssueFacts.HandoffCommits), which a
-// review the tool submits names in its footer (ghtool.Agent.Head), and never another role's.
 func TestTheGhToolRunsAsTheAgentWithItsRolesRecordedHead(t *testing.T) {
 	const tested, reviewed = "8848896da05779c592221b1199ee55ddb11cc3f3", "4c1d0b9a7e52f38610d4c2b7a9e5f0318d6b2c47"
 	r := newRig(t)
@@ -695,9 +783,6 @@ func TestTheGhToolRunsAsTheAgentWithItsRolesRecordedHead(t *testing.T) {
 	}
 }
 
-// The answer and the gh tool it opens name the issue's repository and its pull request as the
-// daemon's record holds them (IssueFacts), the number 0 where the record holds no pull request:
-// what the tool's description and its refusals name (ghtool.Usage), from one read of the record.
 func TestTheAnswerAndItsGhToolNameTheRecordsRepositoryAndPullRequest(t *testing.T) {
 	repository := ghrepo.MustParse("acme/widgets")
 	for _, c := range []struct {
@@ -730,8 +815,6 @@ func TestTheAnswerAndItsGhToolNameTheRecordsRepositoryAndPullRequest(t *testing.
 	}
 }
 
-// A question whose reply was decided before the daemon stopped is posted on restart, as decided,
-// and never answered again.
 func TestARestartPostsAnAppendedAnswerWithoutAnsweringAgain(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -752,11 +835,6 @@ func TestARestartPostsAnAppendedAnswerWithoutAnsweringAgain(t *testing.T) {
 	}
 }
 
-// The engine's Oh My Pi writes the exchange into the agent's session as it answers, and generate
-// records the reply before it marks the question appended. A kill or a store error between the
-// two leaves the question `generating` with its reply recorded, and the next pass posts that reply
-// rather than asking the engine again: one model run, one post and one answer's spend for one
-// question.
 func TestAFailedAppendedMarkDoesNotAnswerTheQuestionTwice(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -776,23 +854,47 @@ func TestAFailedAppendedMarkDoesNotAnswerTheQuestionTwice(t *testing.T) {
 	}
 }
 
-// A question to a running agent goes to it alone. While no session holds its role the forward is
-// held and offered again; once the role is held it is delivered. A forward whose claim stops first
-// goes back to the loop, which answers it.
 func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.T) {
 	r := newRig(t)
+	var lane struct {
+		sync.Mutex
+		events []workerevent.Event
+	}
+	r.st.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
+		lane.Lock()
+		defer lane.Unlock()
+		lane.events = append(lane.events, event)
+		return nil
+	})
+	notices := func() []workerevent.Event {
+		lane.Lock()
+		defer lane.Unlock()
+		return append([]workerevent.Event(nil), lane.events...)
+	}
 	r.conversation("ses_tester", testerToken, 0)
 	r.gate.set(r.gate.running, "ses_tester", true)
 	r.held = true
+	r.holder = "ses_tester"
 	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	r.drain()
 	if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || r.answerCount() != 0 {
 		t.Fatalf("question = %s, delivered %t; want a held forward, nothing answered", q.State, q.ForwardDelivered)
 	}
+	if got := notices(); len(got) != 0 {
+		t.Fatalf("worker lane = %+v while the forward is held; want no notice for a message the listener did not take", got)
+	}
 	r.held = false
 	r.drain()
-	if q := r.only(); !q.ForwardDelivered || len(r.dispatch.posts()) != 0 {
+	q := r.only()
+	if !q.ForwardDelivered || len(r.dispatch.posts()) != 0 {
 		t.Fatalf("question = %s, delivered %t; want delivered to the agent alone", q.State, q.ForwardDelivered)
+	}
+	publishes := r.listener.posts()
+	delivered := publishes[len(publishes)-1]
+	want := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(claim.RoleTester), Session: "ses_tester",
+		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(forwardedText(t, delivered))}
+	if got := notices(); len(got) != 1 || got[0] != want {
+		t.Fatalf("worker lane = %+v; want the one notice %+v of the delivered forward", got, want)
 	}
 
 	r.held = true
@@ -805,10 +907,70 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 			t.Fatalf("the held forward of a claim that stopped is %s; want answered by the loop and posted", q.State)
 		}
 	}
+	if got := notices(); len(got) != 1 {
+		t.Fatalf("worker lane = %+v; want only the first forward's notice, none for the one the loop answered", got)
+	}
 }
 
-// Over the day's limit no answer is generated: the daemon replies in the agent's name that it is
-// over its limit, and the question is passed on.
+func forwardedText(t *testing.T, publish request) string {
+	t.Helper()
+	encoded, ok := publish.Body["payload"].(string)
+	if !ok {
+		t.Fatalf("the forward's publish %v carries no payload document", publish.Body)
+	}
+	var payload struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(encoded), &payload); err != nil || payload.Text == "" {
+		t.Fatalf("the forward's payload %s holds no text: %v", encoded, err)
+	}
+	return payload.Text
+}
+
+func TestTwoForwardedQuestionsThatDifferOnlyInWhatTheyAskHaveDifferentDigests(t *testing.T) {
+	r := newRig(t)
+	var lane struct {
+		sync.Mutex
+		events []workerevent.Event
+	}
+	r.st.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
+		lane.Lock()
+		defer lane.Unlock()
+		lane.events = append(lane.events, event)
+		return nil
+	})
+	r.conversation("ses_tester", testerToken, 0)
+	r.gate.set(r.gate.running, "ses_tester", true)
+	r.holder = "ses_tester"
+	for _, m := range []struct{ id, text string }{{"m-1", "Why plum?"}, {"m-2", "Why pear?"}} {
+		r.receive(messageHandoff("ses_tester", m.id, 1, m.text))
+		r.drain()
+	}
+	var forwards []request
+	for _, post := range r.listener.posts() {
+		if post.Path == "/v1/messages/publish" {
+			forwards = append(forwards, post)
+		}
+	}
+	if len(forwards) != 2 || forwards[0].Body["message"] != forwards[1].Body["message"] {
+		t.Fatalf("UNKNOWN: the forwards %v are not two publishes of one summary, so the digests could differ by the summary", forwards)
+	}
+	lane.Lock()
+	got := append([]workerevent.Event(nil), lane.events...)
+	lane.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("worker lane = %+v; want one notice of each delivered forward", got)
+	}
+	if got[0].TextSHA256 == got[1].TextSHA256 {
+		t.Fatalf("the notices of two different questions carry one digest %s; want each the digest of its own question", got[0].TextSHA256)
+	}
+	for i, notice := range got {
+		if want := workerevent.TextDigest(forwardedText(t, forwards[i])); notice.TextSHA256 != want {
+			t.Fatalf("notice %d digest = %s, want %s, the digest of the text the agent was given", i, notice.TextSHA256, want)
+		}
+	}
+}
+
 func TestOverTheDailyLimitTheDaemonRepliesAndPassesTheQuestionOn(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -828,19 +990,12 @@ func TestOverTheDailyLimitTheDaemonRepliesAndPassesTheQuestionOn(t *testing.T) {
 	}
 }
 
-// unreachableURL is a session database URL no server listens at: a connect to it fails at once.
 const unreachableURL = "postgres://legion@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
 
-// cloudSQLDatabase is the database a cloudsql-iam conversation store names
-// (Answers.ConversationStore.Database), whose instance no test reaches: the loop reads only that
-// the store names one.
 var cloudSQLDatabase = ompsessions.Database{
 	Instance: "example-project:us-central1:example-instance", Name: "legion_sessions", User: "legion-daemon@example-project.iam",
 }
 
-// sessionTable is a session database of the test's own whose session table holds a row at each of
-// rows' paths, last written at its time (ompsessions.Import): dsn is its URL, and dsnFile a file
-// holding that URL, as the providers Secret's key holds the session database's.
 func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, dsnFile string) {
 	t.Helper()
 	dsn, dsnFile = testdb.DSNFile(t, prefix)
@@ -862,9 +1017,6 @@ func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, 
 	return dsn, dsnFile
 }
 
-// postgresRig is a rig whose loop runs on postgres's conversation store: dsnFile and no database,
-// and so no URL of the loop's own (New), each lookup of a session's row connecting with what
-// dsnFile holds then (sessionStore).
 func postgresRig(t *testing.T, dsnFile string) *rig {
 	t.Helper()
 	r := newRig(t)
@@ -873,8 +1025,6 @@ func postgresRig(t *testing.T, dsnFile string) *rig {
 	return r
 }
 
-// rowConversation records session's Oh My Pi conversation for the tester's token at location, a
-// session table row's path, as the daemon's history records a conversation a database store keeps.
 func (r *rig) rowConversation(session, location string) {
 	r.t.Helper()
 	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
@@ -885,16 +1035,6 @@ func (r *rig) rowConversation(session, location string) {
 	}
 }
 
-// Under a database store (answers.conversation_store.dsn_file) the engine is handed the newest row
-// the session table holds under the conversation's session id, as the role launcher resumes a
-// session named by its id alone (ompsessions.FindByID): a Store naming that row's path beside the
-// DSN file (answer.Store.SessionFile), and not the older row the conversation's location records,
-// and the answer is posted. A conversation whose session the table holds no row of is no longer
-// kept: the engine is never asked, and its question goes to the controller as no_conversation with
-// the daemon's reply naming it posted in the agent's name. A session table that cannot be asked
-// ends the pass with the engine never asked and nothing posted or passed on, and the question stays
-// received for the next sweep. Each runs on postgres's store, a DSN file and no database, whose
-// lookup connects with what the DSN file holds (sessionStore).
 func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 	const kept, gone = "01a1f5de-4835-7667-b005-e99e3e17edd3", "01a1f5de-4835-7667-b005-e99e3e17edd4"
 	const sessions = "/home/legion/.omp/profiles/legion/agent/sessions"
@@ -958,19 +1098,10 @@ func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 	})
 }
 
-// Under cloudsql-iam, a conversation store that names its database
-// (Answers.ConversationStore.Database), the question runner's session lookup connects with the pgx
-// URL its configuration gives (SessionTableURL), not with the DSN file's text, which names the
-// session proxy's socket only in Bun's spelling (ompsessions.Endpoint.AgentURL), where pgx reads
-// TCP to localhost: with a DSN file holding that spelling for a socket that does not exist and the
-// lookup URL naming the test database, the lookup finds the agent's row and the engine is handed
-// the DSN file unchanged (answer.Store.DSNFile) beside that row's path.
 func TestUnderCloudSQLIAMTheSessionLookupOpensSessionTableURLAndHandsTheEngineTheDSNFileUnchanged(t *testing.T) {
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd5"
 	row := "/home/legion/.omp/profiles/legion/agent/sessions/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + session + ".jsonl"
 	dsn, _ := sessionTable(t, "legion_answerloop_lookup_test", map[string]time.Time{row: testNow})
-	// The DSN file as the daemon writes it under cloudsql-iam, for a proxy socket that was never
-	// bound: a lookup that reads it reaches no database.
 	bunSpelled := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
 	agentURL := ompsessions.Endpoint{SocketDir: t.TempDir(), Database: "sessions", User: "legion@example.iam"}.AgentURL()
 	if err := os.WriteFile(bunSpelled, []byte(agentURL), 0o600); err != nil {
@@ -997,13 +1128,6 @@ func TestUnderCloudSQLIAMTheSessionLookupOpensSessionTableURLAndHandsTheEngineTh
 	}
 }
 
-// Under postgres, a conversation store that names a DSN file and no database, the loop keeps no URL
-// of its own: each lookup of a session's row connects with what the DSN file holds then
-// (ompsessions.Connect), since that file is a projection something else may replace. A loop built
-// while the file names a server that is not there cannot ask the session table, and the question
-// stays received; once the file holds the test database's URL in its place, the next lookup finds
-// the agent's row there, and the engine is handed the DSN file unchanged beside that row's path. A
-// loop that read the file once, at New, would still ask the server that is not there.
 func TestUnderPostgresEachSessionLookupReadsTheDSNFileAfresh(t *testing.T) {
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd6"
 	row := "/home/legion/.omp/profiles/legion/agent/sessions/--state-workspaces-cybermonklabs-legion-legion-9--/2026-10-26T01-00-00-000Z_" + session + ".jsonl"
@@ -1040,18 +1164,8 @@ func TestUnderPostgresEachSessionLookupReadsTheDSNFileAfresh(t *testing.T) {
 	}
 }
 
-// New takes the settings of each of the three stores and refuses every other combination: the
-// files store names no DSN file, no database and no lookup URL; postgres names a DSN file alone,
-// whose lookup connects with what that file holds; and cloudsql-iam names a DSN file, its database
-// (Answers.ConversationStore.Database) and the loop's own lookup URL (SessionTableURL). A store
-// that names its database and no lookup URL is refused, and so are a postgres store that gives
-// one and a lookup URL or a database with no DSN file (Answers.ConversationStore.DSNFile), each
-// refusal naming the settings and never a value: not the URL, whose password it would carry, nor
-// the DSN file's path, nor the database.
 func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T) {
 	const dsnFile = "/run/legion/answers/OMP_SESSION_SQL_DSN"
-	// lookupURL is built at run time, so the source holds no credential-shaped URL for a push's
-	// leak check.
 	lookupURL := (&url.URL{Scheme: "postgres", User: url.UserPassword("legion", "hunter2"), Host: "127.0.0.1:5432", Path: "/sessions", RawQuery: "sslmode=disable"}).String()
 	const dsnFileSetting, databaseSetting, urlSetting = "Answers.ConversationStore.DSNFile", "Answers.ConversationStore.Database", "SessionTableURL"
 	for _, tc := range []struct {
@@ -1059,8 +1173,7 @@ func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T)
 		dsnFile  string
 		database ompsessions.Database
 		url      string
-		// refusal is the settings New's refusal names; nil is a config New takes.
-		refusal []string
+		refusal  []string
 	}{
 		{name: "the files store: none of the three"},
 		{name: "postgres: a DSN file alone", dsnFile: dsnFile},
@@ -1099,10 +1212,6 @@ func TestNewTakesEachStoresSettingsAndRefusesEveryOtherCombination(t *testing.T)
 	}
 }
 
-// An answer the provider metered nothing for is no answer (answer.Unmetered): it is unpriced, so
-// it would move the day's spend by nothing however many calls it made and `daily_usd` would bound
-// no answer. The daemon replies in the agent's name, the day's spend stands where it stood, and the
-// question goes to the controller under that reason, as an unpriced model's question does.
 func TestAnAnswerNothingMeteredIsPassedOnAndTheSpendStands(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1129,13 +1238,6 @@ func TestAnAnswerNothingMeteredIsPassedOnAndTheSpendStands(t *testing.T) {
 	}
 }
 
-// What the engine gives decides what is posted and whether the question is passed on: a fault is
-// the daemon's reply naming it, and the question goes to the controller under it (a bound passed,
-// the provider's error while the project runs, a reply not in form, no reply, Oh My Pi failed, no
-// provider or no price for the session's model); the tool list refused posts nothing, neither on
-// Dispatch nor through the listener, and the question goes to the controller under it all the
-// same; an answer the agent could not give, or a request for work, is its own text, and passed
-// on; a message that asks nothing gets no reply.
 func TestTheReplyKindDecidesWhatIsPostedAndPassedOn(t *testing.T) {
 	fault := func(f answer.Fault) func(answer.Request) answer.Reply {
 		return func(answer.Request) answer.Reply {
@@ -1209,10 +1311,6 @@ func TestTheReplyKindDecidesWhatIsPostedAndPassedOn(t *testing.T) {
 	}
 }
 
-// A question the tool list refused whose pass stops after PassOn and before the question is
-// marked passed on, the store refusing that write, is passed on by the next pass, after a
-// restart, with no model call and nothing posted: the reason the pass recorded before PassOn is
-// the question's reply (decided), and PassOn passes a question once by its id.
 func TestAToolListPassThatStopsBeforeItsMarkIsPassedOnWithNothingPosted(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1245,13 +1343,6 @@ func TestAToolListPassThatStopsBeforeItsMarkIsPassedOnWithNothingPosted(t *testi
 	}
 }
 
-// A question whose agent's issue the daemon's record names no repository of, here an issue it
-// holds no record of (IssueFacts.Recorded false), gets the daemon's reply in the agent's name and
-// is passed on as no_repository, with no model call: the answer's gh tool opens on no repository
-// (ghtool.Open, which the rig's gh tool refuses as), so an answer would meet that refusal at every
-// pass. The question ends there rather than staying generating, so the conversation's next
-// question is not left waiting behind it: it gets the same reply while the record names no
-// repository, and once the record names one, the question after it is answered.
 func TestAQuestionWhoseIssueNamesNoRepositoryIsPassedOnAndTheNextIsAnswered(t *testing.T) {
 	r := newRig(t)
 	var recorded atomic.Bool
@@ -1298,11 +1389,6 @@ func TestAQuestionWhoseIssueNamesNoRepositoryIsPassedOnAndTheNextIsAnswered(t *t
 	}
 }
 
-// An answer that ran gh and then passed model_calls is the daemon's reply naming each write the
-// question's recorded calls ran, by its command, repository and exit, and no read and no refused
-// call; and the question is passed on under the fault. The reply is recorded before the question
-// is marked appended, so a pass whose mark of the question appended fails finds the reply on its
-// next try and posts it, with the engine asked once.
 func TestAFaultedAnswerNamesItsWritesAndIsRecordedBeforeItIsPosted(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1345,10 +1431,6 @@ func TestAFaultedAnswerNamesItsWritesAndIsRecordedBeforeItIsPosted(t *testing.T)
 	}
 }
 
-// A reply Dispatch refuses for good is passed on as post_refused and the question dropped, and
-// the question's row holds that reason before the pass marks it passed: `legion state` lists a
-// passed question with its row's pass_reason, so a read between the two, or a stop before the
-// question is dropped, would list it with none.
 func TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1374,12 +1456,6 @@ func TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst(t *testing.T) {
 	}
 }
 
-// A reply Dispatch refuses as it refuses no write for good (dispatch.PermanentRefusal, the
-// outbox's rule) is kept, appended, for a later pass to post, and nothing is passed on: a 401 of an
-// expired token, which an operator restores, a 409 ISSUE_CHANGED, and a 400 with no code, which
-// only something in front of Dispatch sends. Once Dispatch takes the post, the question is
-// posted. A refusal the rule reads as permanent, a 404 of an issue Dispatch does not know, drops
-// the question as post_refused.
 func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1432,12 +1508,274 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 	}
 }
 
-// A reply posted on Dispatch is cut, where it must be, so that its body with the question's
-// marker fits whole in the Dispatch event of it (dispatchtool.EventBodyMax units), where the
-// decoder and the loop read the marker: a reply that fits to the unit is posted whole, and one a
-// unit longer, whose last character is outside the Basic Multilingual Plane and so two units, is
-// cut before that character, its surrogate pair kept whole, and ends in "…". The row keeps the
-// reply whole.
+func issueMention(id string) (intake.Handoff, string) {
+	return dispatchHandoff("ses_tester", frame("comment.created", person, new("LEGION-9"),
+		map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why " + id + "?"},
+		map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": "role:" + string(testerToken)})), "/api/v1/comments/" + id + "/reply"
+}
+
+func noRouteAsked(id string) (intake.Handoff, string) {
+	return directPost("ses_tester", "ses_tester", id, 7, 1, "Why "+id+"?", nil)
+}
+
+var jitterEnds = []struct {
+	name   string
+	factor float64
+	wait   func(delay time.Duration) time.Duration
+}{
+	{"the factor at 0", 0, func(delay time.Duration) time.Duration { return delay * 3 / 4 }},
+	{"the factor just under 1", math.Nextafter(1, 0), func(delay time.Duration) time.Duration { return delay * 5 / 4 }},
+}
+
+func postsTo(r *rig, path string) int {
+	n := 0
+	for _, post := range r.dispatch.posts() {
+		if post.Path == path {
+			n++
+		}
+	}
+	return n
+}
+
+func waited(r *rig) []time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.waits)
+}
+
+func TestAnAnswerThatMeetsNoRouteOnceIsStoredOnce(t *testing.T) {
+	for _, end := range jitterEnds {
+		t.Run(end.name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_tester", testerToken, 0)
+			r.factor = end.factor
+			asked, route := noRouteAsked("c-1")
+			r.noRoute = map[string]int{route: 1}
+			r.receive(asked)
+			r.drain()
+			q := r.only()
+			switch waits := waited(r); {
+			case postsTo(r, route) != 2:
+				t.Errorf("posts = %s; want the send that met no route and the one stored", describe(r.dispatch.posts()))
+			case q.State != store.QuestionPosted || q.PassReason != "" || len(r.rec.passed) != 0:
+				t.Errorf("question = %s, pass_reason %q, passed on %+v; want it posted and nothing passed on", q.State, q.PassReason, r.rec.passed)
+			case len(waits) != 1 || waits[0] < 750*time.Millisecond || waits[0] > 1250*time.Millisecond || waits[0] != end.wait(time.Second):
+				t.Errorf("waits = %v; want one from 0.75 to 1.25 seconds, %v at this factor", waits, end.wait(time.Second))
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatMeetsNoRouteThroughTheScheduleIsPassedOn(t *testing.T) {
+	schedule := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+	direct, directRoute := noRouteAsked("c-1")
+	mention, mentionRoute := issueMention("c-1")
+	for _, kind := range []struct {
+		name, route, text string
+		asked             intake.Handoff
+	}{
+		{"a direct post", directRoute, "Why c-1?", direct},
+		{"a comment mentioning the agent", mentionRoute, "@tester why c-1?", mention},
+		{"a message", "/api/v1/messages/m-1/reply", "Why m-1?", messageHandoff("ses_tester", "m-1", 1, "Why m-1?")},
+		{"a reply on the agent's ask", "/api/v1/issues/LEGION-9/comments", "Why on the ask?", dispatchHandoff("ses_tester",
+			bare("comment.created", person, new("LEGION-9"), map[string]any{"id": "c-1", "issue_key": "LEGION-9", "body": "Why on the ask?", "ask_id": askID}))},
+		{"a reply in the agent's thread", "/api/v1/issues/LEGION-9/comments", "Why B?", threadReplyHandoff("ses_tester", "c-3", "Why B?")},
+	} {
+		for _, released := range []bool{false, true} {
+			for _, end := range jitterEnds {
+				t.Run(fmt.Sprintf("%s, released %t, %s", kind.name, released, end.name), func(t *testing.T) {
+					r := newRig(t)
+					var logs bytes.Buffer
+					r.cfg.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+					r.restart()
+					r.conversation("ses_tester", testerToken, 0)
+					r.gate.set(r.gate.released, "ses_tester", released)
+					r.factor = end.factor
+					later, laterRoute := issueMention("c-2")
+					r.noRoute = map[string]int{kind.route: -1}
+					r.receive(kind.asked)
+					r.receive(later)
+					r.drain()
+					if sends, laterSends := postsTo(r, kind.route), postsTo(r, laterRoute); sends != 4 || laterSends != 1 {
+						t.Fatalf("posts = %s; want 4 sends of the first answer and the later one stored", describe(r.dispatch.posts()))
+					}
+					waits := waited(r)
+					if len(waits) != len(schedule) {
+						t.Fatalf("waits = %v; want one before each of the 3 sends again", waits)
+					}
+					for i, delay := range schedule {
+						if waits[i] < delay*3/4 || waits[i] > delay*5/4 || waits[i] != end.wait(delay) {
+							t.Errorf("wait %d = %v; want from %v to %v, %v at this factor", i+1, waits[i], delay*3/4, delay*5/4, end.wait(delay))
+						}
+					}
+					var first, next store.AnswerQuestion
+					for _, q := range r.questions() {
+						if q.Identity == "dispatch:c-2" {
+							next = q
+						} else {
+							first = q
+						}
+					}
+					if next.State != store.QuestionPosted {
+						t.Errorf("the later question = %s; want it answered and stored", next.State)
+					}
+					if first.PassReason != string(ReasonPostNoRoute) {
+						t.Errorf("the first question's pass_reason = %q; want post_no_route", first.PassReason)
+					}
+					var logged []time.Duration
+					passedOn := 0
+					for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+						var entry map[string]any
+						if err := json.Unmarshal([]byte(line), &entry); err != nil || entry["question"] != first.ID {
+							continue
+						}
+						if wait, ok := entry["wait"].(float64); ok && entry["send"] == float64(len(logged)+1) {
+							logged = append(logged, time.Duration(wait))
+						}
+						if entry["sends"] == float64(len(schedule)+1) && entry["level"] == "WARN" {
+							passedOn++
+						}
+					}
+					if !slices.Equal(logged, waits) || passedOn != 1 {
+						t.Errorf("logged the waits %v and %d pass-ons of the first question; want the waits %v and one pass-on after 4 sends:\n%s", logged, passedOn, waits, logs.String())
+					}
+					if released {
+						if first.State != store.QuestionWoken || len(r.rec.passed) != 0 || len(r.rec.wakes) != 1 || r.rec.wakes[0].Key != first.ID ||
+							!strings.Contains(r.rec.wakes[0].Text, kind.text) {
+							t.Errorf("the first question = %s, passed on %+v, wakes %+v; want it given to the agent through one wake and nothing passed on", first.State, r.rec.passed, r.rec.wakes)
+						}
+						return
+					}
+					if first.State != store.QuestionDropped || len(r.rec.wakes) != 0 || len(r.rec.passed) != 1 || r.rec.passed[0].ID != first.ID ||
+						r.rec.passed[0].Reason != string(ReasonPostNoRoute) {
+						t.Errorf("the first question = %s, passed on %+v, wakes %+v; want it ended and passed on to the controller once as post_no_route", first.State, r.rec.passed, r.rec.wakes)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestTheDirectReplyRoutesRefusalsAreReadAsTheSpecSays(t *testing.T) {
+	type asked struct {
+		handoff                intake.Handoff
+		route, session, target string
+	}
+	askedOf := func(session, owner, target string) func() asked {
+		return func() asked {
+			h, route := directPost(session, owner, "d-1", 7, 1, "Why plum?", nil)
+			return asked{handoff: h, route: route, session: session, target: target}
+		}
+	}
+	own := askedOf("ses_tester", "ses_tester", "session:ses_tester")
+	toRole := askedOf("ses_tester", "", "role:"+string(testerToken))
+	successor := askedOf("ses_b", "ses_a", "session:ses_a")
+	refusal := func(code, message string) string {
+		encoded, _ := json.Marshal(map[string]string{"code": code, "error": message})
+		return string(encoded)
+	}
+	forbidden := refusal("REPLY_FORBIDDEN", "the session may not answer this attempt")
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		asked  func() asked
+		final  bool
+	}{
+		{"404 COMMENT_NOT_FOUND", http.StatusNotFound, refusal("COMMENT_NOT_FOUND", "no comment d-1 with attempt 1"), own, true},
+		{"400 COMMENT_NOT_DIRECT", http.StatusBadRequest, refusal("COMMENT_NOT_DIRECT", "an issue owns comment d-1"), own, true},
+		{"403 ACTOR_SESSION_MISMATCH", http.StatusForbidden, refusal("ACTOR_SESSION_MISMATCH", "the credential proves another session"), own, true},
+		{"403 DELEGATION_ONLY_TOKEN", http.StatusForbidden, refusal("DELEGATION_ONLY_TOKEN", "the delegated operation takes no such member"), own, true},
+		{"403 REPLY_FORBIDDEN to an attempt to the agent's own session", http.StatusForbidden, forbidden, own, true},
+		{"403 REPLY_FORBIDDEN to an attempt to the agent's role", http.StatusForbidden, forbidden, toRole, true},
+		{"403 REPLY_FORBIDDEN to a copy from a session the agent replaced", http.StatusForbidden, forbidden, successor, true},
+		{"400 MENTION_INPUT", http.StatusBadRequest, refusal("MENTION_INPUT", "the body names a party with no route"), own, true},
+		{"409 DEFINITION_ANSWER_LATE", http.StatusConflict, refusal("DEFINITION_ANSWER_LATE", "the side question's wait ended"), own, true},
+		{"401", http.StatusUnauthorized, refusal("UNAUTHORIZED", "the token expired"), own, false},
+		{"408", http.StatusRequestTimeout, refusal("REQUEST_TIMEOUT", "the request took too long"), own, false},
+		{"429", http.StatusTooManyRequests, refusal("RATE_LIMITED", "too many requests"), own, false},
+		{"409 KEY_IN_FLIGHT", http.StatusConflict, refusal(dispatch.IdempotencyKeyInFlight, "the key's first request runs"), own, false},
+		{"409 KEY_COMMITTED", http.StatusConflict, refusal(dispatch.IdempotencyKeyCommitted, "the key's first request committed"), own, false},
+		{"a 400 with no code", http.StatusBadRequest, `<html>Bad Request</html>`, own, false},
+		{"a 403 with no code", http.StatusForbidden, `<html>Forbidden</html>`, own, false},
+		{"503 ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, refusal("ENVOY_UNAVAILABLE", "the listener did not answer"), own, false},
+		{"a 500 with a code", http.StatusInternalServerError, refusal("INTERNAL", "the handler failed"), own, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			a := tc.asked()
+			if a.session != "ses_tester" {
+				r.conversation("ses_a", testerToken, 0)
+			}
+			r.conversation(a.session, testerToken, 10)
+			var refusing atomic.Bool
+			refusing.Store(true)
+			r.dispatch = newStandIn(t, func(w http.ResponseWriter, req request) {
+				w.Header().Set("Content-Type", "application/json")
+				if req.Path == a.route && refusing.Load() {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"reply"}`))
+			})
+			r.cfg.Dispatch = dispatch.New(r.dispatch.URL, dispatchtest.Contract, dispatch.BearerTransport("dispatch-token", nil))
+			r.restart()
+			r.receive(a.handoff)
+			r.drain()
+			q := r.only()
+			posts := r.dispatch.posts()
+			if len(posts) == 0 || posts[0].Path != a.route ||
+				!reflect.DeepEqual(posts[0].Body["actor"], map[string]any{"kind": "session", "id": a.session}) || posts[0].Body["target"] != a.target {
+				t.Fatalf("posts = %s; want the answer posted at %s as %s to the attempt's target %s", describe(posts), a.route, a.session, a.target)
+			}
+			if waits := waited(r); len(waits) != 0 {
+				t.Fatalf("waits = %v; want none: no refusal of the route is the router's 404", waits)
+			}
+			if tc.final {
+				if len(posts) != 1 || q.State != store.QuestionDropped || q.PassReason != string(ReasonPostRefused) || len(r.rec.wakes) != 0 ||
+					len(r.rec.passed) != 1 || r.rec.passed[0].Reason != string(ReasonPostRefused) {
+					t.Fatalf("after Dispatch answered %d: %d sends, question = %s, pass_reason %q, passed on %+v; want one send and the question passed on once as post_refused",
+						tc.status, len(posts), q.State, q.PassReason, r.rec.passed)
+				}
+				return
+			}
+			if q.State != store.QuestionAppended || q.PassReason != "" || q.ReplyText == "" || len(r.rec.passed) != 0 || len(r.rec.wakes) != 0 {
+				t.Fatalf("after Dispatch answered %d: question = %s, pass_reason %q, reply %q, passed on %+v; want it appended with its reply for a later pass, nothing passed on",
+					tc.status, q.State, q.PassReason, q.ReplyText, r.rec.passed)
+			}
+			refusing.Store(false)
+			r.drain()
+			if q := r.only(); q.State != store.QuestionPosted || len(r.rec.passed) != 0 || r.answerCount() != 1 {
+				t.Fatalf("once Dispatch takes the post: question = %s, passed on %+v, %d answers; want it posted from the one answer", q.State, r.rec.passed, r.answerCount())
+			}
+		})
+	}
+}
+
+func TestTheNoRouteScheduleIsTheClientsSchedule(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "src", "dispatch-api-constants.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := regexp.MustCompile(`export const NO_ROUTE_RETRY_DELAYS_MS\b[^=]*=\s*\[([^\]]*)\]`).FindSubmatch(source)
+	if declared == nil {
+		t.Fatal("packages/contracts/src/dispatch-api-constants.ts declares no NO_ROUTE_RETRY_DELAYS_MS array")
+	}
+	var schedule []time.Duration
+	for _, ms := range strings.Split(string(declared[1]), ",") {
+		n, err := strconv.Atoi(strings.ReplaceAll(strings.TrimSpace(ms), "_", ""))
+		if err != nil {
+			t.Fatalf("NO_ROUTE_RETRY_DELAYS_MS holds %q, no whole number of milliseconds: %v", ms, err)
+		}
+		schedule = append(schedule, time.Duration(n)*time.Millisecond)
+	}
+	if !slices.Equal(noRouteRetryDelays, schedule) {
+		t.Fatalf("noRouteRetryDelays = %v; want NO_ROUTE_RETRY_DELAYS_MS, %v", noRouteRetryDelays, schedule)
+	}
+}
+
 func TestAReplyIsCutSoItsMarkerFitsInTheDispatchEvent(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -1473,10 +1811,6 @@ func TestAReplyIsCutSoItsMarkerFitsInTheDispatchEvent(t *testing.T) {
 	}
 }
 
-// A reply to an Envoy asker that the listener's send route answers with an outage, a 408 or a 429
-// that only something in front of the listener sends (listenerwire.Outage), is no refusal a retry
-// would meet again: the question keeps its reply, appended, for a later pass to post, and nothing
-// is passed on. The route's 404 is such a refusal, and the question is dropped as post_refused.
 func TestAnEnvoyReplyAnsweredWithAnOutageIsKeptForARetry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -16,30 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The store census's owed tests (graphcensus' typedNodeOwed, typedRowOwed and storeOnlyRead), the
-// readers of a document's debt marks on document_block_versions (a null version, store_owed_at
-// and store_owed_rule) that excuse a document's owed work, leave a retired document out
-// (artifact_retirements, RetireDocument): it takes no new version (retiredWriteRefusal), the graph
-// backfill, rebuild-refs and its settlement write none of its rows, and the block index's owed
-// pass is to leave it too, so what its marks say it owes is no work a pass is to do. The test
-// below sets a live document with the same marks and the same shapes beside the retired one, so
-// what the live twin reads says the reader ran over the shape, and what the retired document reads
-// is the retirement's.
 
-// The store census (`census --store`) excuses no difference of a retired document by its debt
-// marks: each of its owed tests excuses a difference of a document whose block index is owed,
-// whose rows the index will write or delete, and leaves a retired document out, whose index the
-// block index's owed pass is to leave undone, so its difference stays as it stands.
-//
-// Two documents of CORE-1 each hold every debt mark - a null version, store_owed_at and
-// store_owed_rule - and the same shapes (writeOwedShapes): a decision node with no row, which
-// typedNodeOwed excuses; a row naming a decision the store holds gone, which typedRowOwed
-// excuses; and a moved_to whose chain ends at a block address of the document no row holds, which
-// storeOnlyRead's owing arm counts left out rather than unresolved. One of them is then retired
-// with RetireDocument. The census excuses each shape of the live twin, and reports each of the
-// retired document's: its node and its row as differences of the block kind, and its moved_to
-// unresolved. With the retirement test taken out of any one owed test, that test excuses the
-// retired document's shape too.
 func TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
@@ -81,10 +58,6 @@ func TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks(t *tes
 	}
 }
 
-// setDebtMarks gives document's row of document_block_versions the marks of a debt of this build:
-// store_owed_at, of this build's marking rule (store_owed_rule), and, where versionNull, a null
-// version beside it, as oweDocumentIndex marks a document owed an index; where not, the row keeps
-// its version, as the backfill's stale mark leaves it.
 func setDebtMarks(t *testing.T, database *store.Store, document string, versionNull bool) {
 	t.Helper()
 	marked, err := database.Pool.Exec(context.Background(), `
@@ -97,11 +70,6 @@ func setDebtMarks(t *testing.T, database *store.Store, document string, versionN
 	}
 }
 
-// writeOwedShapes writes, in document, each shape a census owed test excuses in a document that
-// owes its block index, at the document's address: the decision node #decided, live, with no row
-// (typedNodeOwed); the row of block removed, naming the decision node #removed, which the store
-// holds gone (typedRowOwed); and a moved_to from #moved to #later, a block no row holds, whose far
-// end storeOnlyRead follows.
 func writeOwedShapes(t *testing.T, database *store.Store, document string) {
 	t.Helper()
 	ctx := context.Background()

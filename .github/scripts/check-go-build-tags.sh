@@ -26,8 +26,6 @@ import sys
 # Tags no BUILD.bazel declares, so that Gazelle keeps their files out of every target, each with
 # the directories whose files may need it.
 UNDECLARED = {
-    # The program that writes the bus tests' fixtures by hand (bazel/test-inventory.sh says why).
-    "capture": ("packages/envoy/internal/bus",),
     # Builds of agent-secrets that tests run beside :cipher; their own go_binary targets set the
     # tags (packages/envoy/cmd/cipher/BUILD.bazel). cipher_test_backoff's binary also reaches the
     # tagged testhooks.go of googleidentity and cipherclient through its dependencies, whose
@@ -40,9 +38,6 @@ UNDECLARED = {
     "cipher_test_time_unit": ("packages/envoy/cmd",),
     # Files `go run` executes by their paths, which no package compiles.
     "ignore": ("scripts/e2e/lib", "tools/moves/gosplit"),
-    # The program that writes the proof serialization fixtures of internal/cipher/jws by hand
-    # (bazel/test-inventory.sh says why).
-    "recordproofs": ("packages/envoy/internal/cipher/jws",),
 }
 # Go's ports (go tool dist list), the names Go matches beside them, and the tags Gazelle ignores.
 NOT_GENERIC = {

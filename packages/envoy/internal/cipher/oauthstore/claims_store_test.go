@@ -17,22 +17,17 @@ import (
 	brokerstore "github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// claimsRun is a result entry's run, every field in the form ParseCIRun reads.
 var claimsRun = oauthwire.CIRun{
 	Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/main",
 	JobWorkflowSHA: "89abcdef0123456789abcdef0123456789abcdef", Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567",
 	EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 }
 
-// claimsCase is one set of claims each store is asked to keep.
 type claimsCase struct {
 	name   string
 	claims oauthwire.Claims
 }
 
-// claimsCases are every claim held at once, the claims a writer holds empty, and the claims a
-// session that holds them does not: each names the live launcher credential, which a machine
-// login's rows require.
 func claimsCases(credential string) []claimsCase {
 	scopes, none := []string{oauthwire.ScopePerson}, []string{}
 	return []claimsCase{{
@@ -47,6 +42,7 @@ func claimsCases(credential string) []claimsCase {
 			Host: "example-host", DispatchScopes: &scopes,
 			Act:           &oauthwire.Actor{Subject: "109000000000000000002", ClientID: "example-client", Act: &oauthwire.Actor{Subject: "prior-actor"}},
 			PersonPod:     true,
+			SandboxUID:    "sandbox-uid-1",
 			Introspectors: []string{"kubernetes:system:serviceaccount:example-ns:example-dispatch", "kubernetes:system:serviceaccount:example-ns:example-listener"},
 		},
 	}, {
@@ -59,17 +55,11 @@ func claimsCases(credential string) []claimsCase {
 	}}
 }
 
-// claimsStore is one of the stores a token session's claims are kept in: write keeps claims
-// under id, and the claims read back through that store's own read and the stored object its row
-// holds are answered.
 type claimsStore struct {
 	name  string
 	write func(t *testing.T, ctx context.Context, id string, claims oauthwire.Claims) (oauthwire.Claims, map[string]any)
 }
 
-// claimsStores are the default (a machine login's *oauth2.DefaultSession) and exchange sessions,
-// an ordinary and a narrowed access token, a refresh token, a device code, and the approve and
-// result minted grants.
 func claimsStores(s *oauthstore.Store, pool *pgxpool.Pool, credential string) []claimsStore {
 	stored := func(t *testing.T, ctx context.Context, query, id string) map[string]any {
 		t.Helper()
@@ -211,16 +201,6 @@ func claimsStores(s *oauthstore.Store, pool *pgxpool.Pool, credential string) []
 	}}
 }
 
-// TestEveryClaimRoundTripsThroughTheStore: each store a token session's claims are kept in keeps
-// them whole. Each case's claims are written through the one writer, stored by the store's own
-// write, read back by its own read out of Postgres, where JSON decodes every number as a float64,
-// and read through the one reader: every claim reads back as it was written, projects a []string
-// and the credential's creation time an int64, each missing claim missing and each empty one
-// empty. The row holds them in their stored form: the object the writer writes, projects as their
-// joined string and the time as a number.
-//
-// Control: drop one claim from oauthwire.Claims.WriteExtra or ReadClaims; every store fails the
-// case that holds it.
 func TestEveryClaimRoundTripsThroughTheStore(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -259,16 +239,6 @@ func TestEveryClaimRoundTripsThroughTheStore(t *testing.T) {
 	}
 }
 
-// existingShape is the stored claims form written by oauth.Provider.decide and writeProjectScope
-// (session, person and service always, the machine only beside an actor, project_scope, projects
-// as their joined string and a named token's one project under project), personSignIn and
-// approverAccount (the account, and the credential's creation time as Unix seconds),
-// machineCredential and its neighbours (credential_id), machine.Service.decideDevice (record_id,
-// operator, host, and a Dispatch sign-in's dispatch_scopes as a list), the library's
-// SetClaimActor (act), a result entry's run (ci), a person's pod's mark (person_pod as true), a
-// bound entry's listed callers (introspectors as their space-joined names) and the enrolled-key
-// rule's holder (held_for). The values are neutral examples with the stored JSON types. typed is
-// what each reads as.
 type existingShape struct {
 	name, stored string
 	typed        oauthwire.Claims
@@ -325,6 +295,12 @@ func existingShapes() []existingShape {
 		typed: oauthwire.Claims{Session: "agent-1", Person: "ada@example.com", PersonPod: true, ProjectScope: oauthwire.ProjectScopePerson,
 			Projects: []string{}},
 	}, {
+		name: "a person's pod's token attested to its controller Sandbox",
+		stored: `{"session":"agent-2","person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1","service":"",` +
+			`"project_scope":"person","projects":""}`,
+		typed: oauthwire.Claims{Session: "agent-2", Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1",
+			ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{}},
+	}, {
 		name: "a read entry's token bound to two listed callers",
 		stored: `{"session":"reader-1","person":"","service":"example-reader","project_scope":"none","projects":"",` +
 			`"introspectors":"kubernetes:system:serviceaccount:example-ns:example-dispatch kubernetes:system:serviceaccount:example-ns:example-listener"}`,
@@ -339,31 +315,12 @@ func existingShapes() []existingShape {
 	}}
 }
 
-// TestANewClaimsWriterIsReadByTheExistingStoredShape: the typed boundary changes no stored form,
-// in either direction, through Postgres.
-//
-//   - A row the earlier broker stored reads through the one reader as the claims it meant: each
-//     existing shape, stored as it was, reads back typed, a named token's legacy project and a
-//     token with no projects claim among them.
-//   - A row the one writer stores is the existing shape itself, compared as jsonb, with projects a
-//     JSON string: a broker already deployed reads its projects only as their string
-//     (introspectionAnswer refuses any other type as ErrStoredClaimMalformed), so this is
-//     what keeps a rolling update readable on both sides.
-//   - The SQL that reads a stored claim by its path reads the writer's rows: KeyHoldsReadToken
-//     finds a read entry's token by its project_scope, the sign-in revoke (endSignInTokensSQL,
-//     through store.RevokePersonSignInTx) ends a sign-in's token by its person, and migration
-//     0048's trigger refuses a change to a token's recorded account or creation time and lets an
-//     update that keeps them pass.
-//
-// Control: make Claims.WriteExtra store projects as a list (extra[ClaimProjects] =
-// slices.Clone(c.Projects)); the jsonb comparison and the string check fail.
 func TestANewClaimsWriterIsReadByTheExistingStoredShape(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
 	ctx = pinIssuer(t, s, ctx)
 	write := func(t *testing.T, signature, thumbprint string, extra map[string]any) {
 		t.Helper()
-		// The shapes name this launcher credential, and a token row's credential_id must be one.
 		if _, err := pool.Exec(ctx, `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
 			values ('11111111-2222-4333-8444-555555555555', 'ada@example.com', 'example-host', 'thumbprint-of-the-shapes-credential', '{}'::jsonb, now() + interval '30 days')
 			on conflict (id) do nothing`); err != nil {
@@ -427,8 +384,6 @@ func TestANewClaimsWriterIsReadByTheExistingStoredShape(t *testing.T) {
 	})
 	t.Run("a sign-in's revoke ends the writer's token by its person", func(t *testing.T) {
 		signIn := existingShapes()[2].typed
-		// person_signins holds a key's RFC 7638 thumbprint: 43 base64url characters
-		// (0025_person_signins's check).
 		const boxKey = "signInBoxKeyThumbprint00000000000000000000A"
 		write(t, "written-sign-in", boxKey, signIn.Extra())
 		ended := revokeSignIn(t, ctx, pool, signIn.Person, boxKey)
@@ -458,9 +413,6 @@ func TestANewClaimsWriterIsReadByTheExistingStoredShape(t *testing.T) {
 	})
 }
 
-// revokeSignIn records a sign-in of person on box key thumbprint and revokes it, as a person's
-// revoke does (store.RevokePersonSignInTx, which ends the sign-in's tokens through
-// endSignInTokensSQL), answering how many tokens the revoke ended.
 func revokeSignIn(t *testing.T, ctx context.Context, pool *pgxpool.Pool, person, thumbprint string) int {
 	t.Helper()
 	var id string

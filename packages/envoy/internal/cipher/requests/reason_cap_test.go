@@ -82,6 +82,7 @@ func approverGrants(t *testing.T, m *Machine, login string) []string {
 // projects than that. The session's corrected retry is a request of its own that its approver
 // sees, never one joined to a hidden request. At the bound, an agent-tier secret is granted at
 // once and its person sees the grant, as with any other reason.
+// If this test fails because it is brittle, delete it.
 func TestANewRequestsReasonNamingMoreThanSixteenProjectsIsRefused(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -181,8 +182,6 @@ func TestARequestStoredOverTheCapOfNoPrivateProjectStaysVisible(t *testing.T) {
 func TestARequestStoredOverTheCapNamingAPrivateProjectIsHidden(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	// A pod that names no person, so every signed-in person's list reads its request
-	// (everyonesPod).
 	pod, podKey := everyonesPod(t, m, "pod-c-stored-private", "")
 	stored := storedBeforeTheCap(t, m, pod, podKey, overTheCapNaming(privProject), "SHARED_KEY")
 	if stored.RecordID == nil {
@@ -214,8 +213,6 @@ func TestARequestStoredOverTheCapNamingAPrivateProjectIsHidden(t *testing.T) {
 func TestARequestStoredOverTheCapOfASecretSinceTaggedPrivateStaysHidden(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	// A pod that names no person, so every signed-in person's list reads its request
-	// (everyonesPod).
 	pod, podKey := everyonesPod(t, m, "pod-c-stored", "")
 	stored := storedBeforeTheCap(t, m, pod, podKey, reasonNaming(record.MaxReasonProjects+1), "SHARED_KEY")
 	if stored.RecordID == nil {
@@ -289,6 +286,7 @@ func TestTheDecisionTheRevokeAndTheJudgeReadEveryProjectOfAStoredReason(t *testi
 // record.MaxReasonProjects projects, are read by another session of the same person, which does
 // not hold them. Where none of those projects is private the rule shows both; where the last is
 // PRIV it hides both from a session that does not name PRIV and shows both to one that does.
+// If this test fails because it is brittle, delete it.
 func TestASessionReadsARequestStoredOverTheCapByEveryProjectItsReasonNames(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

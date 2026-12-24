@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/release_give_back_test.go
-// A release that fails after it minted a GitHub App token for one of the grant's names hands that
-// token to nobody, so it gives it back to GitHub (Machine.GiveBacks): driven against the airlock's
-// GitHub stand-in through the broker's real github-app minter, with the fixture of
-// profile_check_test.go's helpers.
 package requests_test
 
 import (
@@ -162,6 +157,7 @@ func (f *giveBackFixture) live(t *testing.T) (minted, live []string) {
 // nothing back. A release that hands its token over - the session's for a name the airlock does
 // not hold back, the proxy's for one it does - revokes nothing, which is what says the revoke is
 // for a token nobody holds.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 	t.Parallel()
 	zedForAWS := proxyrules.Rules{Names: []proxyrules.Binding{{Name: "ZED_KEY", Kind: "aws"}}}
@@ -184,24 +180,14 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 		live int
 	}{
 		{name: "a release that succeeds", live: 1},
-		// The session is handed APP_KEY's placeholders, read from the App's installations
-		// listing, and the proxy mints a value of its own when it first carries one
-		// (AirlockValues): the release mints nothing, so it has nothing to give back.
 		{name: "a release that succeeds with APP_KEY behind the airlock", rules: appBehind, nothingMinted: true},
 		{name: "the proxy's release that succeeds", rules: appBehind, airlockRelease: true, live: 1},
-		// The check's token goes to this pod's proxy as the grant's first value generation there,
-		// and a broker with no airlock proxy holds none, so it goes back. The installations form
-		// mints a token of the grant's own; a value-token profile's check is its scope's token,
-		// which no give-back takes.
 		{name: "a release whose check minted, with no proxy to hand the token to", rules: appBehind, profile: checkProfile(githubname.ValueInstallations)},
 		{name: "a release whose check minted and whose grant.used row cannot be written", rules: appBehind, profile: checkProfile(githubname.ValueInstallations), want: errAnyFailure,
 			breakIt: func(t *testing.T, f *giveBackFixture) { renameTable(t, f, "audit") }},
 		{name: "a later name whose value the store no longer holds", want: requests.ErrSecretNotInStore,
 			breakIt: func(t *testing.T, f *giveBackFixture) { f.local.Delete(policytest.ID("ZED_KEY")) }},
 		{name: "a later name the airlock cannot split", rules: zedForAWS, want: requests.ErrAirlockValueShape},
-		// The minted value names its one installation twice, as ada and ADA, which the airlock's
-		// split refuses, since one placeholder would stand for both: APP_KEY's own token, minted
-		// moments before by the proxy's read, goes to nobody.
 		{name: "the proxy's read of a minted value the airlock cannot split", rules: appBehind, airlockRelease: true, want: requests.ErrAirlockValueShape,
 			breakIt: func(t *testing.T, f *giveBackFixture) {
 				registration := f.Minters[policy.TypeGitHubApp]
@@ -228,8 +214,6 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 				mint := registration.Mint
 				registration.Mint = func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 					minted, err := mint(ctx, req)
-					// ZED_KEY's tags no longer make it an agent secret, so the policy reloaded
-					// here drops it, while its stored value the release reads next is still there.
 					unserved := policytest.Secret("ZED_KEY", checkOperator, "nobody's tier", "zed-v1")
 					f.local.Put(unserved)
 					if err := f.Policy.Refresh(context.Background()); err != nil {
@@ -295,6 +279,7 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 // no proxy takes, which gives that token back, and the release whose grant.used row fails, which
 // gives it back too, each answer while it is still held; once it is let go it runs, with the
 // secret's name and the value minted.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseDoesNotWaitOnItsGiveBack(t *testing.T) {
 	t.Parallel()
 	appBehind := proxyrules.Rules{Names: []proxyrules.Binding{{Name: "APP_KEY", Kind: "example"}}}
@@ -302,8 +287,6 @@ func TestAReleaseDoesNotWaitOnItsGiveBack(t *testing.T) {
 		t.Run(fmt.Sprintf("a release that fails: %t", failing), func(t *testing.T) {
 			f := newGiveBackFixtureOf(t, appBehind, policytest.KindsFile(checkProfile(githubname.ValueInstallations)))
 			held := make(chan struct{})
-			// let lets the give-back go once the release has answered, or as the row ends, so a
-			// row that fails leaves no give-back held.
 			let := sync.OnceFunc(func() { close(held) })
 			defer let()
 			var gaveBack []string

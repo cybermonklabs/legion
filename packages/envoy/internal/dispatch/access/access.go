@@ -303,6 +303,58 @@ func SessionClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
+// RosterSessionsSQL applies SessionClause to a batch of IDs. The scalar rule
+// stays in place for indexed callers; a roster can group its project pairs
+// and unpack the listener's single JSON record once instead.
+const RosterSessionsSQL = Marker + "SessionClause */ " + `
+	with listed as materialized (
+		select id from unnest($1::text[]) as roster(id)
+	), viewer as materialized (
+		select session, sees, open_viewer, all_sessions, has_private,
+			not all_sessions and case when has_private then
+				exists (select 1 from session_projects_filled)
+			else not open_viewer end as check_projects
+		from (
+			select $2::jsonb->>'session' as session, $2::jsonb->'sees' as sees,
+				coalesce(($2::jsonb->>'open')::boolean, false) as open_viewer,
+				coalesce(($2::jsonb->>'all')::boolean, false) as all_sessions,
+				coalesce(($2::jsonb->>'private')::boolean, false) as has_private
+		) flags
+	), written as materialized (
+		select pair.session_id,
+			bool_or(viewer.sees ? pair.project_key) as seen,
+			bool_or(not (viewer.sees ? pair.project_key)) as unseen,
+			bool_or(project.visibility = 'private' and not (viewer.sees ? pair.project_key)) as hidden
+		from public.session_projects pair cross join viewer
+		left join public.projects project on project.key = pair.project_key
+		where (select check_projects from viewer) and pair.session_id = any($1::text[])
+		group by pair.session_id
+	), listener as materialized (
+		select entry.key, entry.value
+		from viewer
+		cross join lateral jsonb_each((
+			select case when jsonb_typeof(projects) = 'object' then projects else '{}'::jsonb end
+			from public.route_roster_session_projects where id = true
+		)) entry
+		where viewer.has_private and viewer.check_projects and exists (
+			select 1 from listed left join written on written.session_id = listed.id
+			where written.session_id is null and listed.id is distinct from viewer.session
+		)
+	)
+	select listed.id from listed cross join viewer
+	left join written on written.session_id = listed.id
+	left join listener on listener.key = listed.id
+	where viewer.all_sessions or listed.id = viewer.session
+		or (viewer.open_viewer and not viewer.has_private)
+		or (viewer.check_projects and case
+			when viewer.open_viewer then case
+				when written.session_id is not null then not written.unseen
+				else listener.value <@ viewer.sees end
+			when written.seen then not viewer.has_private or not coalesce(written.hidden, false)
+			when viewer.has_private and written.session_id is null then
+				listener.value <> '[]'::jsonb and listener.value <@ viewer.sees
+			else false end)`
+
 // SessionContentClause passes a session whose whole conversation the viewer bound at viewerParam
 // may read: the transcript the live agent view relays, whose tool results hold whatever the
 // session read. A read records nothing (session_projects counts only what a session wrote), so no
@@ -523,6 +575,9 @@ func RoleClause(roleExpr, viewerParam string) string {
 // hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
 // project is private, as every conversation did before one could be (R9), and no viewer but the
 // server's once one is, as a node naming neither a project nor parties does (refs' unscoped rule).
+// A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
+// census --store` before its first project turns private, and backfills the graph store where the
+// census finds one.
 func PartyClause(partiesExpr, viewerParam string) string {
 	return clause("PartyClause", fmt.Sprintf(`(%[2]s
 		or ((('person:' || (%[4]s::jsonb->>'person')) = any(%[1]s)

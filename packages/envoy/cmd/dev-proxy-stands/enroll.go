@@ -1,24 +1,3 @@
-// packages/envoy/cmd/dev-proxy-stands/enroll.go
-// The `enroll-pod` subcommand: enrol one pod session at a local broker exactly as the Legion
-// daemon enrols a worker pod, so the airlock's local stack has a session to ask for secrets
-// with.
-//
-// Two calls. A service login, POST /v1/launcher-credentials/token, carrying the registrar
-// account's projected ServiceAccount token (the stack's dev-oidc-issuer writes one) and a
-// request object signed by a key this process makes, which wins a launcher credential no person
-// approves. Then POST /v1/enrollments of kind "pod", authenticated with a launcher proof signed
-// by that same key, carrying the pod's own UID, its projected token and the thumbprint of the
-// key the session will sign with.
-//
-// Why here rather than in a command of its own: both calls are three lines each over
-// internal/cipher/record and internal/cipher/proof, which this module already holds, and this
-// command is already the local stack's one Go helper - the stands, the front and the enrolment
-// are one binary the stack builds once. packages/daemon makes the same two calls in its
-// cipher client, but that is another Go module and this one cannot import it.
-//
-// It makes no key for the session: `agent-secrets keygen` does that, and this takes the
-// thumbprint it printed, so the private key stays in the key directory agent-secrets reads and
-// never passes through this process.
 package main
 
 import (
@@ -40,21 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
-// enrollTimeout bounds each of the two calls: a local broker answers in milliseconds, and a
-// stack whose broker is wedged must fail rather than hang the script that started it.
 const enrollTimeout = 30 * time.Second
 
-// enrollReport is the JSON the enrolment writes to standard output.
 type enrollReport struct {
-	// CredentialID is the launcher credential the service login won.
-	CredentialID string `json:"credential_id"`
-	// EnrollmentID is what AGENT_SECRETS_KEY_DIR/enrollment holds and every session proof names.
-	EnrollmentID string `json:"enrollment_id"`
-	// LeaseExpiresAt is when the enrolment lapses unless the session renews it.
+	CredentialID   string    `json:"credential_id"`
+	EnrollmentID   string    `json:"enrollment_id"`
 	LeaseExpiresAt time.Time `json:"lease_expires_at"`
 }
 
-// runEnrollPod is `dev-airlock-stands enroll-pod`.
 func runEnrollPod(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dev-airlock-stands enroll-pod", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -85,8 +57,6 @@ func runEnrollPod(ctx context.Context, args []string, stdout, stderr io.Writer) 
 			return exitUsageError
 		}
 	}
-	// The one rule both halves of this client read an address by, so --url takes an address
-	// typed with however many trailing slashes exactly as agent-secrets does.
 	base := cipherclient.WithoutTrailingSlashes(*url)
 	registrarToken, err := readToken(*tokenFile)
 	if err != nil {
@@ -104,8 +74,6 @@ func runEnrollPod(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		fmt.Fprintf(stderr, "dev-airlock-stands enroll-pod: generate the launcher key: %v\n", err)
 		return 1
 	}
-	// The request object names one launcher_credential detail whose service is the one the
-	// broker holds the registrar account for; it refuses a login that names another.
 	request, err := record.Sign(key, base, []record.AuthorizationDetail{
 		{Type: record.KindLauncherCredential, Identifier: *service, Service: *service},
 	}, "", "", nil, time.Now())
@@ -163,7 +131,6 @@ func runEnrollPod(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	return 0
 }
 
-// readToken is one projected token file, less the newline a writer leaves on it.
 func readToken(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -176,8 +143,6 @@ func readToken(path string) (string, error) {
 	return token, nil
 }
 
-// call makes one JSON call and reads its answer into out. A refusal is an error naming the
-// status and the broker's own body, which carries the contract's code and no credential.
 func call(ctx context.Context, method, url string, headers map[string]string, body, out any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -193,7 +158,6 @@ func call(ctx context.Context, method, url string, headers map[string]string, bo
 	for name, value := range headers {
 		request.Header.Set(name, value)
 	}
-	// The request carries a Proof header, so a redirect answered for the broker is refused.
 	answer, err := redirects.Refused(http.DefaultClient).Do(request)
 	if err != nil {
 		return err

@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/secrets/githubapp_metadata_test.go
-// GitHubApp.Metadata, the read a session's release of a github-app name behind the airlock makes in
-// place of a mint, driven with the installation objects of testdata/github-installation-metadata.json:
-// two real organization-scoped Installation objects of one GitHub App, with their ids and logins
-// replaced before they were saved (the file's provenance says where they came from). The pages the
-// stand-in below serves them in are a synthetic arrangement of this test, not a capture of the page
-// boundaries of GET /app/installations: a full first page of 100 records made from the first object,
-// and a second page made from the second, which a parser that stops after the first page never
-// reads.
 package secrets_test
 
 import (
@@ -30,17 +21,11 @@ import (
 )
 
 const (
-	// installationMetadataFixture is the file of captured Installation objects, and
-	// installationMetadataPin the SHA-256 of json.Marshal of its installations array, excluding
-	// provenance and formatting.
 	installationMetadataFixture = "testdata/github-installation-metadata.json"
 	installationMetadataPin     = "3eddb7aa468b12f0ef466c0ff5224664c04fc5650249332fa8831bef664d3654"
-	// installationMetadataSource is the content SHA-256 of version 1 of the original sanitized
-	// source document, from which the file's installations were taken.
-	installationMetadataSource = "df6625107eefa777d85a8986278c55df986dd6c05180e123380d305eacab0bb5"
+	installationMetadataSource  = "df6625107eefa777d85a8986278c55df986dd6c05180e123380d305eacab0bb5"
 )
 
-// capturedInstallations is the source-document identity and its two Installation objects.
 type capturedInstallations struct {
 	Provenance struct {
 		Version       int    `json:"version"`
@@ -49,7 +34,6 @@ type capturedInstallations struct {
 	Installations []map[string]any `json:"installations"`
 }
 
-// readCapturedInstallations holds the captured payload to its pin and source-document identity.
 func readCapturedInstallations(t *testing.T) capturedInstallations {
 	t.Helper()
 	raw, err := os.ReadFile(installationMetadataFixture)
@@ -74,8 +58,6 @@ func readCapturedInstallations(t *testing.T) capturedInstallations {
 	return captured
 }
 
-// derivedRecord is record, one captured Installation object, with an id and a login of its own: a
-// record of the synthetic pages, holding every other field as it was captured.
 func derivedRecord(t *testing.T, record map[string]any, id int64, login string) map[string]any {
 	t.Helper()
 	encoded, err := json.Marshal(record)
@@ -94,11 +76,6 @@ func derivedRecord(t *testing.T, record map[string]any, id int64, login string) 
 	return copied
 }
 
-// listingStand is GitHub for the fixture's App: GET /app/installations a page at a time, as
-// GitHub serves it under per_page and page, and the access_tokens route, which answers a token of
-// contents at read (readToken). It records the query of each listing it served and counts the
-// tokens it minted. A stand set to answer malformed lists every page as an object, the shape of
-// GitHub's organization endpoint, which the App's listing parser does not read.
 type listingStand struct {
 	server *httptest.Server
 
@@ -148,47 +125,32 @@ func (s *listingStand) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// listed is the query of every listing the stand served, in order.
 func (s *listingStand) listed() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.listings)
 }
 
-// tokens is how many tokens the stand minted.
 func (s *listingStand) tokens() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.minted
 }
 
-// serves replaces the pages the stand lists from here on.
 func (s *listingStand) serves(pages ...[]map[string]any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pages = pages
 }
 
-// answersMalformed sets whether the stand lists each page in a form the parser does not read.
 func (s *listingStand) answersMalformed(malformed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.malformed = malformed
 }
 
-// bothPages is the query of a listing of both pages, in order: what one read of the whole listing
-// sends.
 var bothPages = []string{"per_page=100&page=1", "per_page=100&page=2"}
 
-// TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss: GitHubApp.Metadata answers the
-// installations a release would mint for from the App's whole listing, every page of it, and asks
-// GitHub for no token. It holds that listing for InstallationListingLife, ten minutes: a read one
-// second before that answers from it and lists nothing, and a read at ten minutes lists every page
-// again. A scope naming an account the held listing has no usable installation on lists again at
-// once, whatever the listing's age. Each refusal Mint makes before a token request is made the same
-// way, a listing the parser cannot read is refused as the upstream's failure, and none of them
-// mints. The installation identity Metadata answers is the one Mint carries beside the token it
-// mints, for both value forms.
 func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 	t.Parallel()
 	key, err := testAppKey()
@@ -197,8 +159,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 	}
 	captured := readCapturedInstallations(t)
 	first, second := captured.Installations[0], captured.Installations[1]
-	// The synthetic pages: 100 records made from the first captured object, which is a full page
-	// and so asks for the next one, and the second captured object as it was saved.
 	firstPage := make([]map[string]any, 100)
 	for i := range firstPage {
 		firstPage[i] = derivedRecord(t, first, int64(1000+i), fmt.Sprintf("example-org-1-%03d", i))
@@ -215,7 +175,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 		t.Helper()
 		return app.Metadata(t.Context(), secrets.MintRequest{Value: value, GitHub: scope})
 	}
-	// requireListings fails t unless the stand served want since the mark taken before.
 	requireListings := func(t *testing.T, mark int, want []string, when string) {
 		t.Helper()
 		if got := stand.listed()[mark:]; !slices.Equal(got, want) {
@@ -248,8 +207,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 	})
 
 	t.Run("a missing target lists again at once", func(t *testing.T) {
-		// The App is installed on example-org-3 after the listing was read, one minute into its
-		// ten: the held listing has no installation there.
 		stand.serves(firstPage, append(slices.Clone(secondPage), derivedRecord(t, second, 3, "example-org-3")))
 		now = now.Add(time.Minute)
 		mark := len(stand.listed())
@@ -262,8 +219,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 			t.Fatalf("Metadata of the account the new listing holds: %v", err)
 		}
 		requireListings(t, mark, bothPages, "a scope the new listing holds")
-		// An account the App is not installed on misses every listing, so each release of it
-		// lists again, and is refused as Mint refuses it.
 		for range 2 {
 			if _, err := metadataOf(t, readScope("example-org-9")); !errors.Is(err, secrets.ErrMintNoInstallation) {
 				t.Fatalf("Metadata of an account with no installation = %v; want ErrMintNoInstallation", err)
@@ -309,7 +264,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 		if !errors.Is(err, secrets.ErrMintUpstream) || metadata.Installations != nil {
 			t.Fatalf("Metadata of a listing in the organization endpoint's shape = %+v, %v; want ErrMintUpstream and no installation", metadata, err)
 		}
-		// Nothing was held, so the next read lists again and answers once GitHub does.
 		malformed.answersMalformed(false)
 		if metadata, err := fresh.Metadata(t.Context(), secrets.MintRequest{Value: value, GitHub: readScope("example-org-2")}); err != nil || len(metadata.Installations) != 1 {
 			t.Fatalf("Metadata after the listing reads again = %+v, %v; want example-org-2's installation", metadata, err)
@@ -343,14 +297,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 	})
 }
 
-// TestAMintHandedItsReleasesListingListsNothing: a release whose check must mint lists the App's
-// installations once. Metadata that lists them from GitHub, every page, answers that listing
-// (Metadata.Listed), and a Mint handed it (MintRequest.Listed) mints from it and lists nothing. A
-// Metadata that answers from its held listing answers none, and a Mint handed none, or one of
-// another App, lists every page for itself.
-//
-// The negative control: have Mint list for itself whatever it is handed, as it did before, and the
-// first Mint lists both pages again.
 func TestAMintHandedItsReleasesListingListsNothing(t *testing.T) {
 	t.Parallel()
 	key, err := testAppKey()

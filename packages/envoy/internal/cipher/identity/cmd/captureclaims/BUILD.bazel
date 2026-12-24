@@ -21,6 +21,7 @@ go_binary(
 
 go_test(
     name = "captureclaims_test",
+    size = "small",
     srcs = [
         "boundary_test.go",
         "main_test.go",
@@ -28,8 +29,8 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":captureclaims_lib"],
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",

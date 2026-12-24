@@ -107,8 +107,6 @@ func TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass(t *testing
 			t.Fatalf("the token login's audit row names actor %q, service %q and account %q; want %q, %s and %s",
 				actor, service, subject, record.LauncherActor(launch.CredentialID), approvalLauncherService, approvalLauncherAccount)
 		}
-		// Once the token verified, a refusal is the service's: a request object that does not
-		// verify is refused after the login's caller is noted.
 		status, code, id := refusedAs(t, live, jsonCall(t, "/v1/launcher-credentials/token",
 			map[string]any{"token": pods.Token(approvalLauncherAccount, ""), "request": "not a request object"}, ""))
 		if status != http.StatusBadRequest || code != "REQUEST_INVALID" {

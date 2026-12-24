@@ -41,9 +41,6 @@ import (
 
 const introspectionBatchPath = "/v1/oauth/introspect/batch"
 
-// batchStatementTracer traces the real primary connection. Arming excludes fixture writes.
-// No background service on this fixture reads token state. Gate standing reads are counted
-// separately, so they cannot disguise a per-token lookup loop as one statement.
 type batchStatementTracer struct {
 	armed atomic.Bool
 	mu    sync.Mutex
@@ -90,8 +87,6 @@ type batchBroker struct {
 	trace  *batchStatementTracer
 }
 
-// newBatchBroker uses the production gate and its primary-backed keeper, not a bulk hold fake.
-// Its provider has the same secret and library strategy that the scalar route uses.
 func newBatchBroker(t *testing.T, requireDeadline bool) *batchBroker {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
@@ -165,9 +160,6 @@ func (b *batchBroker) rewrite(t *testing.T, token, set string) {
 	}
 }
 
-// insertMalformed inserts a genuine library-signed token row copied from seed with one stored
-// claim written malformed on insert, rather than updating a row whose recorded account or
-// creation time is immutable after creation.
 func (b *batchBroker) insertMalformed(t *testing.T, seed, session string, path []string, valueJSON string) string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -192,8 +184,6 @@ func (b *batchBroker) insertMalformed(t *testing.T, seed, session string, path [
 	return token
 }
 
-// narrow moves a genuine library-minted token to the narrowed namespace with the same stored
-// request. Only storage placement and its backing links change, which isolates NarrowedLive.
 func (b *batchBroker) narrow(t *testing.T, token, credential, subject string) {
 	t.Helper()
 	tag, err := b.Store.Pool.Exec(testwait.Context(t), `with moved as (
@@ -234,9 +224,6 @@ func batchResults(t *testing.T, got answered, count int) []oauthwire.Introspecti
 	return out.Results
 }
 
-// The library generates all token bytes. One array insert copies a normally minted session and
-// gives each position a distinct session name. No per-token HTTP calls or database round trips
-// make this population test expensive.
 func (b *batchBroker) population(t *testing.T, count, revoked int) []string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -271,7 +258,6 @@ func TestOneCallRenewsFiftyThousandTokensOneRevoked(t *testing.T) {
 	b := newBatchBroker(t, false)
 	const revoked = 24_999
 	tokens := b.population(t, oauthwire.MaxIntrospectionBatchTokens, revoked)
-	// Escape every character, including the dot, to exercise the full-size escaped input.
 	var body strings.Builder
 	body.Grow(len(tokens)*(6*len(tokens[0])+3) + 12)
 	body.WriteString(`{"tokens":[`)
@@ -334,7 +320,6 @@ func TestFiftyThousandAndOneTokensGet400(t *testing.T) {
 		}
 	}
 	batchResults(t, batchCall(t, ts, []string{}), 0)
-	// The exact byte boundary is admitted. Only the next byte is an invalid request.
 	for _, extra := range []int64{0, 1} {
 		const empty = `{"tokens":[]}`
 		body := io.MultiReader(strings.NewReader(empty), io.LimitReader(batchSpaces{}, int64(oauthwire.MaxIntrospectionBatchBytes-len(empty))+extra))
@@ -436,8 +421,6 @@ func TestABatchReadsTokensInOnePrimaryStatement(t *testing.T) {
 	canonical := b.mint(t, "one-query-canonical", "BOB@EXAMPLE.COM", nil)
 	narrowed := b.mint(t, "one-query-narrowed", servedBob, nil)
 	b.narrow(t, narrowed, "", "")
-	// With Dispatch down and its cache aged out, each Decide reads person_standing once.
-	// Unlike counting Dispatch HTTP calls, this detects repeated Decide calls hidden by caches.
 	b.dispatch.SetDown(true)
 	b.clock.pastCache()
 	b.trace.armed.Store(true)
@@ -485,8 +468,6 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	held := b.mint(t, "mixed-held", heldAda, nil)
 	passed := b.mint(t, "mixed-deadline", "carol@example.com", nil)
 	uncheckable := b.mint(t, "mixed-uncheckable", "dave@example.com", nil)
-	// The typed writer stores no such claim, so a sound token's stored row is rewritten to hold
-	// projects as a list, and as a string that is no list of projects.
 	malformed := b.mint(t, "mixed-malformed", servedBob, nil)
 	b.rewrite(t, malformed, `request = jsonb_set(request, '{session,extra,projects}', '["ACME"]')`)
 	badProjects := b.mint(t, "mixed-invalid-projects", servedBob, nil)
@@ -573,8 +554,6 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	answeredAt := time.Now()
 	for i, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			// Scalar rejects an absent form token before provider validation. The batch accepts
-			// empty strings as tokens the broker never issued, as the provider itself does.
 			if row.token == "" {
 				if results[i].Answer == nil || !reflect.DeepEqual(*results[i].Answer, oauthwire.Introspection{}) {
 					t.Fatal("empty token did not produce the inactive answer")
@@ -608,7 +587,6 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	if *results[11].Answer.ValidFor != 0 {
 		t.Fatal("unknown expiry granted positive validity")
 	}
-	// Caller refusals are whole-request and happen before body parsing.
 	for _, row := range []struct {
 		bearer string
 		status int
@@ -629,8 +607,6 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	batchResults(t, listenerAnswer, 1)
 }
 
-// excessBatchBody fails if the reader consumes anything after the opening quote of token 50,001.
-// Its prefix is not EOF. A decoder that reads the array whole must ask for the missing remainder.
 type excessBatchBody struct {
 	prefix        *strings.Reader
 	readRemainder bool

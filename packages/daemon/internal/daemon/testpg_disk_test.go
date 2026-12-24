@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
-// runtime.kubernetes.test_postgres_disk reaches sandbox.Options as its size, which is what gives
-// each issue pod that runs the test database a disk of its own, while leaving the key out hands
-// the runtime no disk and keeps the cluster in the pod's emptyDir.
 func TestPGDiskTheSettingReachesTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}

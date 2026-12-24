@@ -3,13 +3,19 @@ package mergebot
 import (
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// CIOKCheck is the name of the check run that reports the whole of a head's CI
-// (.github/workflows/ci.yaml), which main's ruleset requires today; the bot requires it at a head
-// while the ruleset does, and reads it as the verdict of its own push runs.
-const CIOKCheck = "ci-ok"
+const (
+	CIOKCheck = contracts.CIOKJob
+	CICheck   = contracts.CIJob
+)
+
+// VerdictJobName chooses between the split and one-job workflow layouts.
+func VerdictJobName(hasCIOK, onlyCI bool) string {
+	return contracts.CIVerdictJob(hasCIOK, onlyCI)
+}
 
 const PrivateNamesCheck = "private-names"
 
@@ -28,12 +34,9 @@ const PrivateNamesCheck = "private-names"
 // out for them (Ready). The gate's answer still fails them, as the results route does.
 // A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
-// CIHeads is the number of heads the read selected for the issue's checks CI proves, 0 where it
-// has none: a read that listed GitHub's check runs listed each of them once, and the gate's read
-// at a head lists none, so the bot's log line counts the listing the snapshot spared. A read that
-// fails after its read at the head answers them alone with its error. No readiness rule reads it.
-// DesignGateNotOpen means a required design gate did not read open. A failed read returns an
-// error instead (Bot.readIssue).
+// DesignGateNotOpen is the stage- and land-mode design gate read before those results
+// (Bot.readIssue): set, it leaves the results unread. A gate read that fails does not set it:
+// readIssue answers the read's error instead.
 // StaleHead and UnreadableCIRepo say why the gate fails a check no result could pass, so the bot's
 // log names what an operator fixes (Bot.readIssue); no readiness rule reads them, and the interim
 // waives none of the checks they fail. StaleHead is set where the bot asked at a head that is not
@@ -46,7 +49,6 @@ type IssueResults struct {
 	AcceptancePassed   bool
 	Failing            []string
 	NoBranchNoResult   []string
-	CIHeads            int
 	DesignGateNotOpen  bool
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
@@ -112,8 +114,10 @@ type Readiness struct {
 //   - Its checks were read at this head (LeftOutFactChecks), and a success stands there for each
 //     check main's ruleset requires (mergewindow.RequiredHeadChecks): ci-ok first where the ruleset
 //     requires it (LeftOutCIOKNotPassed), and any other (LeftOutCheckNotPassed, the check in Check),
-//     excluding the window's check by either name (merge-window or Legion merge order) and
-//     merge-bot. Counting any of them as a required check would make readiness circular. A check
+//     excluding the window's check by either name (merge-window or Legion merge order) and the
+//     bot's own merge-bot, from mergewindow.MergeBotApp or from any App where the rules name none.
+//     Counting any of them as a required check would make readiness circular. Merge-bot that the
+//     rules take from another App is a check the bot does not post, and it counts. A check
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults). A check that apps
 //     pins to an App succeeds only by a run of that App: a commit status of its name, and a run
@@ -132,6 +136,14 @@ type Readiness struct {
 //     and has no result at the head keeps no pull request out, until any check of its issue names
 //     branches (the owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
+	return readiness(pr, &admission, results, required, apps, defaultBranch, approval)
+}
+
+func readyAtSnapshot(pr mergewindow.PullRequest, admission *mergewindow.Admission, results IssueResults, s mergewindow.Snapshot) Readiness {
+	return readiness(pr, admission, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
+}
+
+func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
@@ -143,16 +155,18 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	if pr.ClaimIssueMissing {
 		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue}
 	}
-	switch admission.Kind {
-	case mergewindow.Free:
-	case mergewindow.Held:
-		return Readiness{Reason: LeftOutHeld}
-	case mergewindow.WaitsForCap:
-		return Readiness{Reason: LeftOutWaitsForCap}
-	case mergewindow.WaitsForLayer:
-		return Readiness{Reason: LeftOutWaitsForLayer}
-	default:
-		return Readiness{Reason: LeftOutNotJudged}
+	if admission != nil {
+		switch admission.Kind {
+		case mergewindow.Free:
+		case mergewindow.Held:
+			return Readiness{Reason: LeftOutHeld}
+		case mergewindow.WaitsForCap:
+			return Readiness{Reason: LeftOutWaitsForCap}
+		case mergewindow.WaitsForLayer:
+			return Readiness{Reason: LeftOutWaitsForLayer}
+		default:
+			return Readiness{Reason: LeftOutNotJudged}
+		}
 	}
 	switch {
 	case !pr.Rank.Known:

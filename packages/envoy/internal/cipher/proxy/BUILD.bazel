@@ -25,6 +25,7 @@ go_library(
         "github_route.go",
         "intermediate.go",
         "leftover.go",
+        "legion_full_suite_status.go",
         "proxy.go",
         "proxy_caller.go",
         "record.go",
@@ -37,6 +38,8 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
+        "//packages/envoy/hopheader",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
@@ -50,7 +53,6 @@ go_library(
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/metrics",
@@ -65,7 +67,7 @@ go_library(
 
 go_test(
     name = "proxy_test",
-    timeout = "long",  # keep
+    size = "small",  # keep
     srcs = [
         "anthropic_kind_test.go",
         "aws_test.go",
@@ -117,14 +119,15 @@ go_test(
         "value_cache_test.go",
         "zone_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = glob(["testdata/**"]),
+    data = [],  # keep
     embed = [":proxy"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/ciphertest",
@@ -152,8 +155,6 @@ go_test(
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/logging",

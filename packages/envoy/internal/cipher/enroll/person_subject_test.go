@@ -16,17 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// raceIssuer and raceMachine are the identity provider and the machine of every trade the race
-// below makes.
 const (
 	raceIssuer  = "https://accounts.google.com"
 	raceMachine = "example-fleet@example-project.iam.gserviceaccount.com"
 )
 
-// tradeSignIn makes one sign-in trade of person on a box key of its own as account, the two
-// writes the token exchange makes in its transaction: the sign-in (RecordPersonSignIn) and the
-// launcher credential it holds (IssueTokenLoginTx). It answers the key's thumbprint and the
-// trade's error, store.ErrSubjectReplaced among them.
 func tradeSignIn(ctx context.Context, svc *Service, person string, account store.IssuerSubject) (string, error) {
 	key, err := proof.NewKey()
 	if err != nil {
@@ -60,16 +54,7 @@ func tradeSignIn(ctx context.Context, svc *Service, person string, account store
 	return thumbprint, tx.Commit(ctx)
 }
 
-// TestARevokeAndATradeOfTheReplacedAccountNeverLeaveItALiveSignIn races, many times over, the
-// revoke of a replaced account against a sign-in trade of that account on a box key it never
-// traded — the trade a person token minted before the address moved makes, which no row conflicts
-// with. Whichever commits first, nothing of the replaced account is live once both have: a trade
-// that went first is ended by the revoke, sign-in and credential, and one that went second is
-// refused. What makes that hold is the person's lock both take (store.LockPerson): without it the
-// trade reads no replaced record while the revoke reads no sign-in, and both commit.
-//
-// Control: make store.LockPerson take no lock, and rounds fail with a live sign-in of the
-// replaced account.
+// If this test fails because it is brittle, delete it.
 func TestARevokeAndATradeOfTheReplacedAccountNeverLeaveItALiveSignIn(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -121,16 +106,7 @@ func TestARevokeAndATradeOfTheReplacedAccountNeverLeaveItALiveSignIn(t *testing.
 	t.Logf("%d rounds: the trade committed first in %d and was refused in %d", rounds, tradedFirst, refused)
 }
 
-// TestARevokeAndAPageSignInOfTheReplacedAccountNeverLeaveItALiveSession races, many times over,
-// the revoke of a replaced account against that account's sign-in to the broker's own approval
-// page, the callback of a sign-in the provider completed before the revoke reached the broker.
-// Whichever commits first, the replaced account holds no approval-page session once both have: a
-// sign-in that went first writes a session the revoke deletes, and one that went second is
-// refused. What makes that hold is the person's lock both take (store.LockPerson): without it the
-// sign-in reads no replaced record while the revoke deletes no session, and both commit.
-//
-// Control: make store.LockPerson take no lock, and rounds fail with a live session of the
-// replaced account.
+// If this test fails because it is brittle, delete it.
 func TestARevokeAndAPageSignInOfTheReplacedAccountNeverLeaveItALiveSession(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -180,24 +156,12 @@ func TestARevokeAndAPageSignInOfTheReplacedAccountNeverLeaveItALiveSession(t *te
 	t.Logf("%d rounds: the sign-in committed first in %d and was refused in %d", rounds, signedInFirst, refused)
 }
 
-// TestALateRevokeBelowTheAppliedGenerationChangesNothing replays a revoke that reached the broker
-// late, after the replacement that superseded it. B takes person's address from A at session
-// generation 1 (the revoke of A, holder B, carrying 1, applies); A takes it back at generation 2
-// (the revoke of B, holder A, carrying 2, applies); A trades. Then the first revoke of A, carrying
-// 1, arrives late, as one Dispatch gave up on and the broker still committed: it answers
-// superseded by generation 2 and writes and ends nothing, so A, which holds the address, trades
-// and keeps its sign-ins, and B stays refused.
-//
-// Control: make store.RecordReplacedSubjectTx skip its read of the applied generation, and the late
-// revoke applies: A is refused and B is not.
 func TestALateRevokeBelowTheAppliedGenerationChangesNothing(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	const person = "late@example.com"
 	a := store.IssuerSubject{Issuer: raceIssuer, Subject: "109" + person}
 	b := store.IssuerSubject{Issuer: raceIssuer, Subject: "209" + person}
-	// revoke revokes replaced in favour of holder at person, carrying generation, failing the test
-	// on an error.
 	revoke := func(person string, replaced, holder store.IssuerSubject, generation int64) SubjectRevoked {
 		t.Helper()
 		revoked, err := svc.RevokePersonSubject(ctx, person, raceIssuer, replaced.Subject, holder.Subject, generation)

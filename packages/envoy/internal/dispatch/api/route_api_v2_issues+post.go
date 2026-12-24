@@ -40,7 +40,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"most like the new issue with each ask item's answer state, words to search with by hand (search_query), and "+
 			"under force the near copies forced past (title_matches). A dependency in needs or blocked_by that would make the new issue wait on "+
 			"itself through its parent is 409 ISSUE_CYCLE. A priority of 0 needs the p0 scope or the project's "+
-			"registered controller on its own broker credential. "+
+			"registered controller on its own broker credential; Dispatch binds a controller for P0 only when its "+
+			"project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. "+
 			"A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under "+
 			"a WWW-Authenticate challenge for p0, and writes nothing. A person at a browser holds p0, a personal token "+
 			"holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a "+
@@ -63,15 +64,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"a null under either name is taken as absent. A non-null needs takes precedence unless both names "+
 			"carry identical JSON bytes, which are read and refused as blocked_by. Equal decoded lists with "+
 			"different whitespace or escape bytes select needs. Invalid selected needs is 400 NEEDS_INPUT.", contracts.IssueTitleMax),
-		// A new child is checked against its parent's status under the same lock as /api/v1.
 		Handler:  s.createIssueV2,
 		Resource: "issues", Kind: kindCollection, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: createIssueInput{}},
 		Shape: routeShape{
 			Status: http.StatusCreated, Response: model.Issue{}, Advice: writeAdvice{},
 			OtherAdvice: []any{suggestionsOnlyAdvice{}},
-			// An import whose reference already has an issue answers that issue with the advice
-			// and suggestions a create writes (issue_create.go, the existing-issue arm).
 			Also: []routeAnswer{{
 				Status: http.StatusOK, Body: model.Issue{},
 				Advice: writeAdvice{}, OtherAdvice: []any{suggestionsOnlyAdvice{}},
@@ -82,7 +80,6 @@ var _ = declareRow(func(s *server) routeRow {
 			},
 		},
 		Scope: scopeProjectInBody,
-		// The spec is seeded straight into the store (docs.SeedText), which opens no room.
 		Refusals: issueFieldRefusals(markdownWriteRefusals(
 			dependencyLoopRefusal, issueRefInvalidRefusal,
 			parentStatusConflictRefusal,

@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestSetClaimActorRefusesUnsupportedExtraMember verifies that SetClaimActor does not silently
-// discard a delegation act chain containing extra members (as rfc8693's buildActClaim can copy
-// from a subject token's nested act map). Instead it records ErrUnsupportedActorClaim, preserves
-// the error through Clone, leaves existing claims intact, and fails sessionJSON before storage.
 func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 	t.Parallel()
 
@@ -25,8 +21,6 @@ func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 		Act:          &oauthwire.Actor{Subject: "existing-actor"},
 	})
 
-	// Shape built by rfc8693's buildActClaim when a subject token carries a nested act map with
-	// an additional member beyond sub, client_id and act.
 	act := map[string]any{
 		"sub": "outer-actor",
 		"act": map[string]any{
@@ -40,7 +34,6 @@ func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 		t.Fatalf("actorErr = %v, want ErrUnsupportedActorClaim", err)
 	}
 
-	// Existing claims (including prior Act) must not have been wiped to nil.
 	claims, err := session.Claims()
 	if err != nil {
 		t.Fatalf("Claims() after rejected SetClaimActor: %v", err)
@@ -49,7 +42,6 @@ func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 		t.Fatalf("prior Act = %#v, want existing-actor preserved rather than silently cleared", claims.Act)
 	}
 
-	// Clone must carry actorErr across the library's request sanitization.
 	cloned, ok := session.Clone().(*ExchangeSession)
 	if !ok {
 		t.Fatalf("Clone() = %T, want *ExchangeSession", session.Clone())
@@ -65,7 +57,6 @@ func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 		t.Fatalf("sessionJSON with unsupported actor claim = %v, want ErrUnsupportedActorClaim", err)
 	}
 
-	// Control: a supported nested act map succeeds and clears any prior actorErr.
 	session.SetClaimActor(map[string]any{
 		"sub":       "outer-actor",
 		"client_id": "client-1",
@@ -80,13 +71,6 @@ func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 	}
 }
 
-// TestSetClaimActorRecordsAClaimsReadFailureAsItself: a session whose own claims do not read (a
-// person claim held as a number) is refused issuance for that claim, never as an act claim that
-// cannot be stored, though the act SetClaimActor is handed is one the typed schema holds. The
-// recorded failure names the malformed claim, wraps the reader's error, and is what sessionJSON
-// refuses with.
-//
-// Control: record the claims read failure as ErrUnsupportedActorClaim; the first check fails.
 func TestSetClaimActorRecordsAClaimsReadFailureAsItself(t *testing.T) {
 	t.Parallel()
 

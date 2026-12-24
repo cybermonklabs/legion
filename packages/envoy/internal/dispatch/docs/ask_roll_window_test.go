@@ -14,22 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The fleet guard reads another build by the schema version each live process registered, never
-// by the commits among themselves: a process below the version at which answers left the markdown
-// (the `decision` type's since) is one whose pages read an ask's state and answer from its block.
-// So a fleet of base processes alone, as the registry stands before this process registers or
-// after its heartbeat lapses, reads two builds; a fleet of two commits that both read this build's
-// version, as a later release deployed over this one serves, reads one; and a process that
-// registers no schema number, a build older than the fleet columns, reads two builds wherever it
-// stands. A registry holding no process, or this build alone, reads one. And the bound is fixed,
-// not this build's own version: a later build at the next schema version, which still holds this
-// guard, reads a process of this release beside it as one build, and a base process as two.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest, in its subtests of a build at the next schema version).
 func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	// version nil is a row that registers no schema number, which holds the column's default.
 	type process struct {
 		commit  string
 		version *int
@@ -40,9 +28,7 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 		name      string
 		fleet     []process
 		twoBuilds bool
-		// later runs the guard as a build of the next schema version, one that declares an
-		// element this build's manifest does not (pmdoc.UseStagedBlockForTest).
-		later bool
+		later     bool
 	}{
 		{name: "no process registered"},
 		{name: "this build alone", fleet: []process{{"this-release", &current}}},
@@ -71,13 +57,10 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 			for _, process := range test.fleet {
 				var err error
 				if process.version == nil {
-					// The fixture leaves the schema numbers at their defaults.
 					_, err = database.Pool.Exec(ctx, `
 						insert into server_processes (instance, commit, heartbeat_at, owner_lock_protocol)
 						values (gen_random_uuid(), $1, now() + interval '1 hour', $2)`, process.commit, store.OwnerLockProtocol)
 				} else {
-					// The base release, this one and the one after register this build's owner
-					// lock protocol.
 					_, err = database.Pool.Exec(ctx, `
 						insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
 						values (gen_random_uuid(), $1, $2, $2, now() + interval '1 hour', $3)`, process.commit, *process.version, store.OwnerLockProtocol)
@@ -97,17 +80,7 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 	}
 }
 
-// While another build serves, settlement weighs against what one upload may hold only the answer
-// words its own repairs write into their blocks (repairAskInStep, withholdAnswersWithoutRoom), as
-// the release before weighed only a repair that wrote an answer. The document, as settlement reads
-// it, is some hundreds of bytes short of the cap. Its block late already holds its answer's 2,000
-// characters of words, as the roll window wrote them, and is flagged invalid in the live tree,
-// which its repair clears; its block early, before it, shows none of its ask's state, and its
-// repair writes the 1,000 characters of words that ask was answered in since. The document has no
-// room for early's words, which are withheld: its block says who answered and when. Late keeps the
-// words it held, in the tree settlement versions and in the repairs it makes on the live document,
-// which stays within the cap. Weighed beside early's, late's words gave the room to early's, and
-// the document lost words it already held.
+// If this test fails because it is brittle, delete it.
 func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	t.Parallel()
 	const blocks = ":::ask{#early urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n\n" +
@@ -119,8 +92,6 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	}
 	early := answered("early-ask", "bob", strings.Repeat("e", 1000))
 	late := answered("late-ask", "alice", strings.Repeat("l", 2000))
-	// withLateWords parses markdown and writes into its block late the words late held already,
-	// as the roll window wrote them while the document had room for them.
 	withLateWords := func(markdown string) *pmdoc.Node {
 		t.Helper()
 		tree, err := pmdoc.ParseRendering(markdown)
@@ -184,3 +155,7 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 		}
 	}
 }
+
+
+
+

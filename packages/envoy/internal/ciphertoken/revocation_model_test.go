@@ -25,33 +25,17 @@ import (
 )
 
 const (
-	// revocationModel is the model's file, which RunOptions.Main names from the repository root.
-	revocationModel = "packages/envoy/internal/ciphertoken/revocation.qnt"
-	// modelBound is BOUND in revocation.qnt: the most seconds after the revocation's commit at
-	// which a holder may admit the revoked token.
-	modelBound = 10
-	// revocationModelToken is the one token every replayed verifier is presented.
+	revocationModel      = "packages/envoy/internal/ciphertoken/revocation.qnt"
+	modelBound           = 10
 	revocationModelToken = "a-token-the-model-revokes"
-	// The values of revocation.qnt's rule: count from the send (FROM_SEND) or from the answer's
-	// arrival (FROM_ANSWER).
-	countFromSend   = "send"
-	countFromAnswer = "answer"
+	countFromSend        = "send"
+	countFromAnswer      = "answer"
 )
 
-// modelVerifiers are the model's holders that are a ciphertoken.Verifier, Dispatch's and the Envoy
-// listener's, by their names in revocation.qnt, in the order each second replays them. Its batch
-// renewer is cmd/cipherd's test's renewer, and the airlock's request is the broker's proxy; the
-// replay holds both to the bound and replays neither.
 var modelVerifiers = []string{"dispatch", "listener"}
 
-// The fixed bounds of the two runs. Samples equals Traces, and revocation.qnt's step is enabled in
-// every state, so every sample runs the whole Steps and the exported traces are every execution
-// the run sampled (requireEveryExecution).
 var (
-	// holdsBound runs the model of the holders as built.
-	holdsBound = modelreplay.RunOptions{Main: revocationModel, Module: "revocation", Seed: "0x7125", Traces: 24, Samples: 24, Steps: 40}
-	// breaksBound runs the mutant that counts from the answer, with twice the traces: about one
-	// trace in five reaches a late admission.
+	holdsBound  = modelreplay.RunOptions{Main: revocationModel, Module: "revocation", Seed: "0x7125", Traces: 24, Samples: 24, Steps: 40}
 	breaksBound = modelreplay.RunOptions{Main: revocationModel, Module: "countFromAnswer", Seed: "0x7125", Traces: 48, Samples: 48, Steps: 40}
 )
 
@@ -126,9 +110,6 @@ func TestAModelCountingFromTheAnswerBreaksTheBound(t *testing.T) {
 	checkWitness(t, w)
 }
 
-// requireEveryExecution holds a run to what makes its traces every execution it sampled: as many
-// traces as samples, each running the whole Steps. revocation.qnt's step is enabled in every
-// state, so no sample ends early and Quint's choice of traces has no shorter one to leave out.
 func requireEveryExecution(t *testing.T, traces []modelreplay.Trace, opts modelreplay.RunOptions) {
 	t.Helper()
 	if opts.Samples != opts.Traces {
@@ -144,14 +125,12 @@ func requireEveryExecution(t *testing.T, traces []modelreplay.Trace, opts modelr
 	}
 }
 
-// modelFlight is a Flight of revocation.qnt.
 type modelFlight struct {
 	sentClock, sentAt   int64
 	active              bool
 	validFor, arrivesAt int64
 }
 
-// modelHolder is a Holder of revocation.qnt.
 type modelHolder struct {
 	clock                          int64
 	flying                         bool
@@ -161,7 +140,6 @@ type modelHolder struct {
 	sent, arrived, accepted, swept bool
 }
 
-// modelState is one state of revocation.qnt.
 type modelState struct {
 	index                                         int
 	initial                                       bool
@@ -171,15 +149,8 @@ type modelState struct {
 	holders                                       map[string]modelHolder
 }
 
-// brokerLive is whether the model's broker answers an introspection sent in this second live: the
-// holders send before the second's commit, so until the second after the commit.
 func (s modelState) brokerLive() bool { return s.revokedAt < 0 || s.revokedAt >= s.now }
 
-// withinBound is revocation.qnt's invariant, checked here on the state itself: no holder admits the
-// revoked token more than modelBound seconds after the commit, and the airlock admits no request
-// of the revoked grant after it. That airlock half holds by construction of the model's step, as
-// revocation.qnt's grantLate says, so no trace can fail it; cmd/cipherd's live
-// TestARevocationStopsEveryHolderWithinTenSeconds is the evidence for the airlock.
 func (s modelState) withinBound() error {
 	afterCommit := s.revokedAt >= 0 && s.now > s.revokedAt
 	for name, h := range s.holders {
@@ -193,8 +164,6 @@ func (s modelState) withinBound() error {
 	return nil
 }
 
-// itf reads the decoded values of one state, keeping the first that is not of the shape
-// revocation.qnt writes.
 type itf struct{ err error }
 
 func (r *itf) fail(name string, value modelreplay.Value) {
@@ -236,7 +205,6 @@ func (r *itf) record(name string, value modelreplay.Value) modelreplay.Record {
 	return record
 }
 
-// readModelState decodes state.
 func readModelState(state modelreplay.State) (modelState, error) {
 	var r itf
 	s := modelState{
@@ -290,15 +258,10 @@ func readModelState(state modelreplay.State) (modelState, error) {
 	return s, nil
 }
 
-// replayCoverage is what the traces of the model as built reached. The test requires the cases
-// the bound is about: an answer on its way across the commit, kept and admitting a request after
-// it, and a commit after the reconciler stopped.
 type replayCoverage struct {
 	retained, stoppedFirst bool
-	// latest is the most seconds after its commit at which a holder admitted the revoked token.
-	latest int64
-	// sweeps is how many kept answers the reconciler evicted.
-	sweeps int
+	latest                 int64
+	sweeps                 int
 }
 
 func (c *replayCoverage) note(s modelState) {
@@ -330,8 +293,6 @@ func (c replayCoverage) require(t *testing.T) {
 	}
 }
 
-// modelReplay is one trace's replay: an actual verifier for each replayed model holder, on one stub
-// broker, and the state before the one being replayed.
 type modelReplay struct {
 	rule      string
 	verifiers map[string]*verifierReplay
@@ -352,9 +313,6 @@ func newModelReplay(t *testing.T, rule string, names ...string) *modelReplay {
 	return r
 }
 
-// next replays state s: the initial state, which revokes nothing, or one second, which each
-// replayed holder's verifier must decide as the model does. It answers a *modelDisagreement where
-// a verifier decided otherwise.
 func (r *modelReplay) next(s modelState) error {
 	if s.rule != r.rule {
 		return fmt.Errorf("the state's holders count from the %s; want the %s", s.rule, r.rule)
@@ -383,10 +341,6 @@ func (r *modelReplay) next(s modelState) error {
 	return nil
 }
 
-// verifierReplay drives one actual ciphertoken.Verifier through the seconds of one model verifier:
-// its elapsed clock is the holder's clock (ciphertoken.SetElapsed), the stub broker answers as the
-// model's broker does in each second, and its transport holds each answer until the second the
-// model's answer arrives.
 type verifierReplay struct {
 	t         *testing.T
 	ctx       context.Context
@@ -397,9 +351,7 @@ type verifierReplay struct {
 	clock     *monotonic
 	transport *modelFlights
 	verifier  *ciphertoken.Verifier
-	// waiting is the result of the request waiting on its introspection's answer, nil while none
-	// waits.
-	waiting <-chan error
+	waiting   <-chan error
 }
 
 func newVerifierReplay(t *testing.T, ctx context.Context, name string, broker *ciphertokentest.StubBroker, jkt string) *verifierReplay {
@@ -414,10 +366,6 @@ func newVerifierReplay(t *testing.T, ctx context.Context, name string, broker *c
 	return v
 }
 
-// newVerifier builds the holder's verifier on its clock and its transport. A reconciler's sweep
-// has no production counterpart, so the replay stands in for one by building the verifier again,
-// which drops the one answer it keeps: the holder presents one token, and the model sweeps only
-// while no request of the holder waits on an answer.
 func (v *verifierReplay) newVerifier() *ciphertoken.Verifier {
 	v.t.Helper()
 	verifier, err := ciphertoken.New(ciphertoken.Options{
@@ -435,13 +383,8 @@ func (v *verifierReplay) newVerifier() *ciphertoken.Verifier {
 	return verifier
 }
 
-// noProofs is the replay store of a verifier that checks no proof: LiveUntil, which the replay
-// calls, records none.
 type noProofs struct{ rfc9449.DPoPReplayStorage }
 
-// modelFlights is a replayed verifier's transport to the stub broker. It holds each answer the
-// broker wrote, telling the replay through answered, until the replay lets it go on through
-// release, at the second the model's answer arrives.
 type modelFlights struct {
 	inner    *http.Transport
 	answered chan struct{}
@@ -468,8 +411,6 @@ func (m *modelFlights) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 }
 
-// answerIn is the broker's answer to an introspection sent in second s: live for validFor seconds
-// until the second after the commit, and not live after it.
 func (v *verifierReplay) answerIn(s modelState, validFor int64) ciphertoken.Introspection {
 	if !s.brokerLive() {
 		return ciphertoken.Introspection{}
@@ -477,8 +418,6 @@ func (v *verifierReplay) answerIn(s modelState, validFor int64) ciphertoken.Intr
 	return answerFor(v.jkt, validFor)
 }
 
-// ask has the verifier decide one request presenting the token, on a goroutine of its own, with the
-// broker answering answer, and answers the channel its error comes back on.
 func (v *verifierReplay) ask(answer ciphertoken.Introspection) <-chan error {
 	v.broker.Says(revocationModelToken, answer)
 	result := make(chan error, 1)
@@ -490,8 +429,6 @@ func (v *verifierReplay) ask(answer ciphertoken.Introspection) <-chan error {
 	return result
 }
 
-// await waits for the request on result to come back or for an introspection of the verifier to
-// reach the broker, whichever comes first, and gives up where every testwait wait does.
 func (v *verifierReplay) await(result <-chan error) (introspected bool, err error) {
 	v.t.Helper()
 	var expired <-chan time.Time
@@ -511,9 +448,6 @@ func (v *verifierReplay) await(result <-chan error) (introspected bool, err erro
 	}
 }
 
-// modelDisagreement is a second in which the actual verifier decided otherwise than the model.
-// pastSend says the model admitted from its cache an answer whose send plus validity had passed,
-// where the actual verifier sent an introspection.
 type modelDisagreement struct {
 	second   int64
 	pastSend bool
@@ -526,10 +460,6 @@ func (v *verifierReplay) disagree(s modelState, pastSend bool, format string, ar
 	return &modelDisagreement{second: s.now, pastSend: pastSend, text: fmt.Sprintf("the %s verifier at second %d: ", v.name, s.now) + fmt.Sprintf(format, args...)}
 }
 
-// second replays one second of the holder, whose state was prev before it and is want after it,
-// in model state s. In order: the holder's clock moves, its answer on its way may arrive and decide
-// the request waiting on it, the reconciler may sweep its kept answer, and it makes this second's
-// request unless one waits.
 func (v *verifierReplay) second(prev, want modelHolder, s modelState) error {
 	v.t.Helper()
 	if want.clock < prev.clock {
@@ -588,8 +518,6 @@ func (v *verifierReplay) second(prev, want modelHolder, s modelState) error {
 	return nil
 }
 
-// lateAdmission is a witness of the mutant: a state in which a model verifier admits the revoked
-// token more than modelBound seconds after the commit.
 type lateAdmission struct {
 	trace  modelreplay.Trace
 	index  int
@@ -597,7 +525,6 @@ type lateAdmission struct {
 	state  modelState
 }
 
-// firstLateAdmission is the first witness in traces' order, if any.
 func firstLateAdmission(t *testing.T, traces []modelreplay.Trace) (lateAdmission, bool) {
 	t.Helper()
 	for _, trace := range traces {
@@ -622,10 +549,6 @@ func firstLateAdmission(t *testing.T, traces []modelreplay.Trace) (lateAdmission
 	return lateAdmission{}, false
 }
 
-// checkWitness replays the witness's trace for its holder against the actual verifier, up to the
-// late admission. They must first disagree where the mutant admits from its cache an answer past
-// its send plus its validity, and the actual verifier must refuse the request the mutant admitted
-// late, the broker answering the revoked token not live.
 func checkWitness(t *testing.T, w lateAdmission) {
 	t.Helper()
 	r := newModelReplay(t, countFromAnswer, w.holder)

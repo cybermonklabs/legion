@@ -19,11 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-//nolint:paralleltest // it starts a second process of the earlier build while its first runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T) {
+	t.Parallel()
 	b := unmigratedPair(t, openPreviousBuild(t))
 	binary := candidateWithLaneMigration(t, "blocked", `alter table projects add column twobuild_pending int;`)
 	var old [2]*dispatchProcess
+	dispatchSlots.reserve(t, len(old))
 	var pids [len(old)]int
 	var instances [len(old)]string
 	for i := range old {
@@ -41,10 +42,6 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		}
 	}
 	ctx := testwait.Context(t)
-	// Apply the candidate's own migrations first, beside the earlier processes, as a migrate step
-	// does while they serve. A real migration of the candidate that also takes projects would
-	// otherwise fail on the lock below before migrate reached the planted one, so only
-	// twobuild_blocked is left pending when the lock is taken.
 	if err := b.database.Migrate(ctx); err != nil {
 		t.Fatalf("apply the candidate's migrations before the planted one: %v", err)
 	}
@@ -63,7 +60,8 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		stream.waitForAnswer(t)
 		reads = append(reads, stream)
 	}
-	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t))
+	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t),
+		"DISPATCH_TEST_HOOKS=1", migrateTestRetryBudgetSetting+"=6s")
 	testwait.Eventually(t, "the planted migration waiting for ACCESS EXCLUSIVE on projects", func() bool {
 		select {
 		case <-step.Exited:
@@ -112,7 +110,6 @@ func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
 	if hasLaneMigrate(t, build.path("envoy-dispatch")) {
-		// CI also pairs the candidate with itself; use the pinned historical binary if present.
 		build = openRollbackFloorBuild(t)
 	}
 	for _, mode := range []string{"unset", "on"} {
@@ -134,8 +131,6 @@ func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
 	}
 }
 
-// laneRead gives requests a deadline above the runner's per-attempt lock wait. The caller can
-// still judge a tighter latency bound against the measured request time.
 func laneRead(ctx context.Context, p *dispatchProcess, path string) (time.Duration, error) {
 	begin := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 2*pgmigrate.LockTimeout+5*time.Second)
@@ -173,8 +168,6 @@ type laneReadStream struct {
 	done           <-chan struct{}
 }
 
-// startLaneReadStream stops submitting, but does not cancel, requests when stop is called.
-// Joining observes every answer, including any request blocked when the stream stopped.
 func startLaneReadStream(t *testing.T, p *dispatchProcess, path string, pace time.Duration) *laneReadStream {
 	t.Helper()
 	stream := &laneReadStream{p: p, path: path}

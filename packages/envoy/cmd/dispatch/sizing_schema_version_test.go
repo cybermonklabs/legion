@@ -14,12 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// movedParentsShareLine is the share line `census --store --sizing` prints for the moved parents,
-// whose replay counts the versions it read and the ones that did not parse.
 var movedParentsShareLine = regexp.MustCompile(`(?m)^census: sizing share kind=block_parent_moved moved_by=\S+ writes_in_window=\d+ share_of_tuples=\S+ versions_read=(\d+) versions_unreadable=(\d+)`)
 
-// subcommandOf runs the subcommand args of binary over databaseURL, in a home of its own and with
-// nothing of the test's environment, and answers its exit code and its whole output.
 func subcommandOf(t *testing.T, binary, databaseURL string, args ...string) (int, string) {
 	t.Helper()
 	home := t.TempDir()
@@ -37,18 +33,6 @@ func subcommandOf(t *testing.T, binary, databaseURL string, args ...string) (int
 	return 0, string(out)
 }
 
-// The sizing census replays the versions the block index indexed in its window, parsing each one:
-// a version that declares a schema version this build does not read is admitted by that
-// declaration before its parse (pmdoc.AdmitDeclared), and counted unreadable, as a version holding
-// an element this build does not know is. Each row is a database holding one document of two
-// indexed versions, the second of which holds known elements alone or beside an element this build
-// does not know, and declares nothing, this build's schema version or the one after it, written by
-// SQL in its form row; the database gains the table of the versions' forms where it lacks it. The
-// real binary runs `census --store --sizing` over it, and its growth pass ends `census: sizing ok`:
-// the replay reads both versions, and counts the second unreadable where it declares a newer
-// version or holds the unknown element. The store census beside it refuses a store that holds no
-// row of most kinds, which is this database's, and says nothing of the replay, so the command's
-// exit is held only to having taken the census (not 2).
 func TestTheSizingCensusCountsADeclaredNewerVersionUnreadable(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)

@@ -13,19 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The tester's session holds its role when the conflict of its pull request is confirmed, and the
-// conflict notice's row reaches it. While the row's end holds the fact lock, the start of the
-// implementer comes: supervisor.Create takes the supervisor's lock and waits in Store.AdmitClaim
-// for the fact lock. The end reads the tester's claim under the fact lock without the
-// supervisor's lock (supervisedClaim), so it commits within rowEndBound with no SQLSTATE 25P03,
-// the Create then admits the implementer's claim (createDuringEnd), and the tester is told the
-// conflict once. An end that read the claim through the supervisor's lock would leave the row
-// queued to tell the tester a second time.
 func TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
-	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
+	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	tester := launchedClaim(t, sup, key, key, claim.RoleTester)
 	machine, ok := sup.Machine(tester)
@@ -35,7 +27,7 @@ func TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing
 	publisher.holdBy(func() string { return machine.Claim().Session })
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
+		ReadAt: time.Now().Add(-2 * time.Minute)}
 	applyFact(t, pool, "github", "conflict-first", read, engine)
 	read.ReadAt = read.ReadAt.Add(time.Minute)
 	applyFact(t, pool, "github", "conflict-second", read, engine)
