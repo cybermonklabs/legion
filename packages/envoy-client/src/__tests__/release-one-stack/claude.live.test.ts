@@ -1,16 +1,23 @@
 import { afterAll, beforeAll, describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { until } from "@legion/test-fixtures/wait";
+import type { Cleanup } from "../../../../pi-shared/test/omp-harness";
 import {
   listenerGet,
+  type PausedConsumer,
+  pauseSessionConsumer,
+  recordedReceived,
   sessionStartList,
   startClaudeSession,
+  startRecordingProxy,
   timesIn,
 } from "../../../test/release-one-stack";
 import {
+  ANSWERS_ROUTE,
   answerOf,
   createStackHarness,
   LEGION_TEST_CLAUDE,
+  longBody,
   type Post,
   running,
   stackEnabled,
@@ -20,6 +27,9 @@ const harness = createStackHarness("claude");
 describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () => {
   const {
     answerOfAttempt,
+    answersOf,
+    baseBinary,
+    bodyReads,
     expectTaken,
     attemptsOf,
     claude,
@@ -28,8 +38,11 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
     expectNoMessageRoute,
     live,
     mentionOf,
+    phase,
     recordedSince,
     row,
+    sessionStackAt,
+    signedInAt,
     stand,
     turnsOf,
     wrote,
@@ -138,6 +151,113 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
         `the issue post S2 showed as a card, in its session-start list:\n${list}`
       ).toBe(1);
       expectNoMessageRoute(mark, "S2's takes");
+    }
+  );
+
+  row(
+    "c-rollout: S2's session-start list, read on a base process, holds a post whose delivery S2 received and shows one S2 has not received as a mention",
+    async () => {
+      const s2 = running(claude.get("S2"), "Claude Code session S2");
+      const dispatch = running(harness.stack, "the Dispatch stack");
+      const listening = running(sessionStack, "the session stack");
+      const local: Cleanup = [];
+      let paused: PausedConsumer | undefined;
+      try {
+        const serving = await phase("a base Dispatch process beside release 1", () =>
+          dispatch.startProcess({ binary: baseBinary() })
+        );
+        local.push(() => serving.stop());
+        const atBase = signedInAt(serving.url);
+
+        // S2's read of a long post's whole body waits at the proxy, so a short post that S2
+        // receives after it waits behind it unshown. S2 ends before its plugin gives that read up
+        // (`WHOLE_BODY_TIMEOUT_MS`), so it never shows the short post. With S2's consumer paused,
+        // a third post is published to S2 and the base lists it, and S2 has not received it.
+        const receivedBody = `The canary alert cleared ${randomUUID()}`;
+        const unreceivedBody = `The canary alert fired again ${randomUUID()}`;
+        bodyReads.arm();
+        try {
+          const held = await mentionOf(
+            `session:${s2.sid}`,
+            longBody(`A long note on the canary ${randomUUID()}`)
+          );
+          await until("S2's read of the long post's whole body", () =>
+            bodyReads.held.some((read) => read.endsWith(held.id))
+          );
+          const received = await mentionOf(`session:${s2.sid}`, receivedBody);
+          await until("S2's own record of the short post's delivery", () =>
+            recordedReceived(s2, received.id)
+          );
+          paused = await pauseSessionConsumer(listening.natsUrl, s2.sid);
+          const unreceived = await mentionOf(`session:${s2.sid}`, unreceivedBody);
+          await until(
+            "the base's listing of the post S2 received and of the post S2 has not",
+            async () => {
+              const listed = (
+                await answersOf(atBase, s2.sid, "command_outcomes=true&targeted_comments=true")
+              ).map((item) => item.id);
+              return listed.includes(received.id) && listed.includes(unreceived.id);
+            }
+          );
+          await s2.end();
+        } finally {
+          bodyReads.release();
+        }
+        await until("S2 to leave the listener", async () => {
+          const answer = await listenerGet(listening, `/v1/registry/${encodeURIComponent(s2.sid)}`);
+          return answer.status === 404;
+        });
+
+        const reads = await phase("S2's recording proxy, its answers reads to the base", () =>
+          startRecordingProxy(({ method, path: route }) =>
+            method === "GET" && ANSWERS_ROUTE.test(route)
+              ? serving.url
+              : running(harness.proxy, "the recording proxy").url
+          )
+        );
+        local.push(() => reads.stop());
+        const startMark = stand().turns.length;
+        claude.set(
+          "S2",
+          await startClaudeSession(
+            running(LEGION_TEST_CLAUDE, "LEGION_TEST_CLAUDE"),
+            plugin,
+            "S2",
+            s2.sid,
+            sessionStackAt(reads.url, dispatch.token),
+            cleanup,
+            s2
+          )
+        );
+        const list = await until(
+          "S2's session-start list in its first request after the start",
+          () =>
+            turnsOf("S2", startMark)
+              .map(sessionStartList)
+              .find((found) => found !== undefined)
+        );
+        expect(
+          reads.requests.filter(
+            (request) =>
+              request.method === "GET" && ANSWERS_ROUTE.test(request.path) && request.status === 200
+          ).length,
+          "S2's answers reads the base process answered"
+        ).toBeGreaterThan(0);
+        expect(
+          timesIn(list, receivedBody),
+          `the post whose delivery S2 received and has not taken, in its session-start list:\n${list}`
+        ).toBe(0);
+        expect(
+          list
+            .split("\n\n")
+            .filter((block) => block.includes(unreceivedBody))
+            .map((block) => block.includes("mentioned you")),
+          `the post whose delivery S2 has not received, shown as a mention in its session-start list:\n${list}`
+        ).toEqual([true]);
+      } finally {
+        await paused?.resume();
+        for (const step of local.splice(0).reverse()) await step();
+      }
     }
   );
 });

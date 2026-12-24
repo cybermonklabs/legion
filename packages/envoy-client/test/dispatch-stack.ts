@@ -32,6 +32,9 @@ export interface DispatchStack {
   readonly log: string;
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
   startProcess(process: DispatchProcessOptions): Promise<DispatchProcess>;
+  /** Stops the first server, the one `url` and `log` name; the database and each server
+   *  `startProcess` started go on. */
+  stopFirst(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -254,6 +257,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         );
         return { url: started.url, log: started.log, stop: () => stopChild(started.child) };
       },
+      stopFirst: () => stopChild(first.child),
       stop,
     };
   } catch (error) {

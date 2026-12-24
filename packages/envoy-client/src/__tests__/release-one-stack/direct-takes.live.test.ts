@@ -199,7 +199,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
         heldSends.delete(marker);
       }
       const taken = running(post, "the post the forged frame names").id;
-      expect(wrote(mark, `/api/v1/comments/${taken}/deliveries/1/state`, "PUT")).toHaveLength(1);
+      expect(wrote(mark, `/api/v2/comments/${taken}/deliveries/1/state`, "PUT")).toHaveLength(1);
       expectNoMessageRoute(mark, "the forged frame");
     }
   );

@@ -213,7 +213,10 @@ export interface ProxyHolds {
 /** A read of one post by id, at either version: a comment, a message, or a message of an issue. */
 const POST_READ = /^\/api\/v[12]\/(?:comments|messages|issues\/[^/]+\/messages)\/[0-9a-f-]{36}$/;
 
-/** The reads pi-envoy makes of a post's whole body, held at a recording proxy. */
+/** The user agents of the sessions' plugins, each followed by its version. */
+const PLUGIN_AGENTS = ["pi-envoy/", "claude-envoy/"] as const;
+
+/** The reads a session's plugin makes of a post's whole body, held at a recording proxy. */
 export interface BodyReadHold {
   readonly holds: ProxyHolds;
   /** The paths of the reads held so far, oldest first. */
@@ -225,10 +228,11 @@ export interface BodyReadHold {
 }
 
 /**
- * A hold on the reads of one post by id that a pi-envoy session sends, which it sends for a post
- * whose frame carried only the head of its body before it shows the post (`renderWithWholeBody`,
- * envoy-client/src/delivery.ts). While such a read waits, the session has received the post and
- * shown it in no request: every card it receives after waits behind that one.
+ * A hold on the reads of one post by id that a session's plugin (pi-envoy or claude-envoy) sends,
+ * which it sends for a post whose frame carried only the head of its body before it shows the post
+ * (`renderWithWholeBody`, envoy-client/src/delivery.ts). While such a read waits, the session has
+ * received the post and shown it in no request: every card it receives after waits behind that
+ * one. A plugin gives such a read up after `WHOLE_BODY_TIMEOUT_MS` (10 s) and shows the head.
  */
 export function bodyReadHold(): BodyReadHold {
   const held: string[] = [];
@@ -239,7 +243,7 @@ export function bodyReadHold(): BodyReadHold {
         if (
           gate === undefined ||
           request.method !== "GET" ||
-          !request.userAgent.startsWith("pi-envoy/") ||
+          !PLUGIN_AGENTS.some((agent) => request.userAgent.startsWith(agent)) ||
           !POST_READ.test(request.path)
         ) {
           return undefined;
@@ -904,6 +908,20 @@ export async function startClaudeSession(
       await child.exited;
     },
   };
+}
+
+/**
+ * Whether Claude Code session `session`'s claude-envoy recorded that it received the delivery of
+ * post `post`: its marker under the plugin's data (`recordReceivedDelivery`, claude-envoy
+ * src/taken-messages.ts), the record its session-start list reads to hold back an item that a list
+ * of a build before `targeted_comments` leaves unmarked.
+ */
+export async function recordedReceived(session: ClaudeSession, post: string): Promise<boolean> {
+  const marker = `claude/plugins/data/*/turns/${encodeURIComponent(session.sid)}.received/${encodeURIComponent(post)}.received`;
+  const found = await Array.fromAsync(
+    new Bun.Glob(marker).scan({ cwd: session.root, onlyFiles: true })
+  );
+  return found.length > 0;
 }
 
 /** One frame stored on a session's own subject. */

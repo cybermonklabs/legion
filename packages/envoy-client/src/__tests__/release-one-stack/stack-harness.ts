@@ -16,6 +16,7 @@ import {
   useDispatchCliDirectories,
 } from "../../../test/dispatch-cli-live";
 import {
+  type DispatchProcess,
   type DispatchStack,
   dispatchStackEnabled,
   startDispatchStack,
@@ -29,7 +30,6 @@ import {
   useEnvoyStackDirectory,
 } from "../../../test/envoy-stack";
 import {
-  answersListsIn,
   bodyReadHold,
   bringsAsOwnTurn,
   builtPiEnvoy,
@@ -49,6 +49,7 @@ import {
   ownPluginCopy,
   type RecordedRequest,
   type RecordingProxy,
+  readsOutsideLists,
   type SessionStack,
   type StubModel,
   shellStep,
@@ -79,8 +80,6 @@ export const ASK_QUESTION = "Should the canary roll back before the merge freeze
 export const ASK_OPTIONS = [{ label: "Roll back" }, { label: "Keep it" }];
 export const DEFINED_WORD = "canary";
 export const BASE_ANSWER_LIMIT_MS = 30_000;
-export const STEP_18_ROW =
-  "c-rollout: a release-1 plugin reading a base process holds and drops the base's unmarked posts it received";
 export const ANSWERS_ROUTE = /^\/api\/v[12]\/agents\/[^/]+\/answers$/;
 export const STOPPED: readonly Block[] = [{ type: "text", text: "Stopped." }];
 export const CreatedPost = z.object({ id: z.string() });
@@ -160,6 +159,9 @@ interface LaneSetup {
   readonly claimant?: string;
   /** The session that holds the issue's reviewer role, by label. */
   readonly reviewer?: string;
+  /** Whether its rows start a base process beside the lane's Dispatch: every server process of a
+   *  database must sign cookies with the keys the others hold, so the lane's share one. */
+  readonly baseProcess?: boolean;
 }
 
 /** Each lane, by the name its file carries: `<lane>.live.test.ts`. */
@@ -179,16 +181,33 @@ const LANES = {
   "direct-holds": { omp: ["S"], frames: true, issue: true },
   "direct-acts": { omp: ["S", "T"], frames: true },
   "message-acts": { omp: ["T"], frames: true, issue: true },
-  claude: { claude: ["S2"], issue: true },
+  claude: { claude: ["S2"], issue: true, baseProcess: true },
   browser: { omp: ["S"] },
   "base-first": { baseFirst: true, claudeRows: true },
   "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },
+  "base-first-rollout-moved": { baseFirst: true, ompRows: true, frames: true },
 } satisfies Record<string, LaneSetup>;
 
 type Lane = keyof typeof LANES;
 type PersonRequest = <T>(method: string, route: string, body?: unknown) => Promise<T>;
 const AnswerItem = z.object({ id: z.string(), kind: z.string(), targeted: z.boolean().optional() });
 type AnswerItem = z.infer<typeof AnswerItem>;
+
+/** The rollout's stack that `startRollout` started. */
+interface Rollout {
+  /** The base's stack: its first process is the base's, and every process shares its database. */
+  readonly base: DispatchStack;
+  readonly release1Process: DispatchProcess;
+  /** The person's requests at release 1's process. */
+  readonly release1: PersonRequest;
+  /** The person's requests at the base's first process. */
+  readonly atBase: PersonRequest;
+  /** The issue the rollout's posts are on. */
+  readonly issue: string;
+  /** S5's recording proxy. */
+  readonly proxy: RecordingProxy;
+  readonly s5: OmpSession;
+}
 
 /** The longest attempt a lane may take on its 4-CPU build Job. */
 const LANE_ATTEMPT_MS = 45_000;
@@ -357,11 +376,17 @@ export function createStackHarness(lane: Lane) {
   /**
    * Asserts that session `label` took attempt `attempt` of `post` as its own turn: Dispatch
    * recorded the take (the post's `comment_acceptances` row, which holds a post to one take, and a
-   * `comment.accepted` event of that attempt), and a request of the session brings the body the
-   * take returned as the person's own message, not a card of the post.
+   * `comment.accepted` event of that attempt), in `at`'s database (the lane's stack, or a stack the
+   * row started), and a request of the session brings the body the take returned as the person's
+   * own message, not a card of the post.
    */
-  async function expectTaken(post: string, label: string, attempt = 1): Promise<void> {
-    const [taken] = await database(
+  async function expectTaken(
+    post: string,
+    label: string,
+    attempt = 1,
+    at: Pick<DispatchStack, "readDatabase"> = running(stack, "the Dispatch stack")
+  ): Promise<void> {
+    const [taken] = await at.readDatabase(
       (db) => db<{ acceptances: number; events: number; body: string | null }[]>`
         select
           (select count(*)::int from comment_acceptances where comment_id = ${post}) as acceptances,
@@ -409,6 +434,42 @@ export function createStackHarness(lane: Lane) {
       { withdrawn: withdrawn?.withdrawn, events: withdrawn?.events },
       `the withdrawal of attempt ${attempt} of ${post}: its withdrawn_at and its comment.withdrawn event`
     ).toEqual({ withdrawn: true, events: 1 });
+  }
+  /**
+   * Asserts that no Stop withdrew `post` from session `sid`: the post has an attempt to the session,
+   * none of its attempts there holds a `withdrawn_at`, and no `comment.withdrawn` event names it, in
+   * `at`'s database.
+   */
+  async function expectNotWithdrawn(
+    post: string,
+    sid: string,
+    what: string,
+    at: Pick<DispatchStack, "readDatabase"> = running(stack, "the Dispatch stack")
+  ): Promise<void> {
+    const [read] = await at.readDatabase(
+      (db) => db<{ attempts: number; withdrawn: number; events: number }[]>`
+        select
+          (select count(*)::int from comment_deliveries
+           where comment_id = ${post} and session_id = ${sid}) as attempts,
+          (select count(*)::int from comment_deliveries
+           where comment_id = ${post} and session_id = ${sid} and withdrawn_at is not null) as withdrawn,
+          (select count(*)::int from events
+           where type = 'comment.withdrawn' and payload->>'comment_id' = ${post}) as events`
+    );
+    expect(read?.attempts, `${what}: its attempts to ${sid}`).toBeGreaterThan(0);
+    expect(
+      { withdrawn: read?.withdrawn, events: read?.events },
+      `${what}: its attempts that hold a withdrawn_at, and its comment.withdrawn events`
+    ).toEqual({ withdrawn: 0, events: 0 });
+  }
+  /** Asserts that no request of session `label` since request `mark` brings `body` outside its
+   *  lists of people's answers: the session never injected it. */
+  function expectNotInjected(label: string, mark: number, body: string, what: string): void {
+    const turns = turnsOf(label, mark);
+    expect(
+      turns.flatMap((turn, at) => (readsOutsideLists(turn, body) ? [at] : [])),
+      `${what}: the places, among ${turns.length} requests of ${label}, that bring its body`
+    ).toEqual([]);
   }
   async function answerOfAttempt(post: string, target: string, attempt = 1): Promise<Post> {
     const answer = await until(
@@ -483,24 +544,26 @@ export function createStackHarness(lane: Lane) {
       delivery: "steer",
       ...input,
     });
-  let signedIn: Promise<string> | undefined;
-  /** The person's own session cookie, from the stack's dev sign-in, as `live.asPerson` signs in. */
-  const personsCookie = (): Promise<string> => {
-    signedIn ??= (async () => {
-      const dispatch = running(stack, "the Dispatch stack");
-      const answer = await fetch(
-        `${dispatch.url}/auth/_dev/signin?login=${encodeURIComponent(PERSON)}`,
-        { redirect: "manual" }
+  /** The person's own session cookie at the Dispatch server at `url`, from its dev sign-in, as
+   *  `live.asPerson` signs in. */
+  async function cookieAt(url: string): Promise<string> {
+    const answer = await fetch(`${url}/auth/_dev/signin?login=${encodeURIComponent(PERSON)}`, {
+      redirect: "manual",
+    });
+    const cookie = answer.headers
+      .getSetCookie()
+      .find((header) => header.startsWith("dsession="))
+      ?.split(";")[0];
+    if (answer.status !== 302 || cookie === undefined) {
+      throw new Error(
+        `dev sign-in as ${PERSON} at ${url}: ${answer.status} ${await answer.text()}`
       );
-      const cookie = answer.headers
-        .getSetCookie()
-        .find((header) => header.startsWith("dsession="))
-        ?.split(";")[0];
-      if (answer.status !== 302 || cookie === undefined) {
-        throw new Error(`dev sign-in as ${PERSON}: ${answer.status} ${await answer.text()}`);
-      }
-      return cookie;
-    })();
+    }
+    return cookie;
+  }
+  let signedIn: Promise<string> | undefined;
+  const personsCookie = (): Promise<string> => {
+    signedIn ??= cookieAt(running(stack, "the Dispatch stack").url);
     return signedIn;
   };
   /** A write of the person's own, signed in, sent through the recording proxy, so a row records it
@@ -609,33 +672,6 @@ export function createStackHarness(lane: Lane) {
     ).catch((error: unknown) => {
       throw withTrail(error, label, mark);
     });
-  /** Each of `turns`, in order: whether its newest message is a tool's result, which of `posts`
-   *  (by name) it brings as new input, and which its lists of people's answers hold. */
-  function requestsTrail(
-    turns: readonly ModelTurn[],
-    posts: Readonly<Record<string, string>>
-  ): string {
-    return turns
-      .map((turn, at) => {
-        const named = (holds: (body: string) => boolean): string =>
-          Object.entries(posts)
-            .filter(([, body]) => holds(body))
-            .map(([name]) => name)
-            .join(", ") || "none";
-        const lists = answersListsIn(turn);
-        return `#${at} ${turn.afterTool ? "a tool's result" : "no tool's result"}: new input ${named((body) => newInputText(turn).includes(body))}; listed ${named((body) => lists.some((list) => list.includes(body)))}`;
-      })
-      .join("\n");
-  }
-  function expectNotListed(turns: readonly ModelTurn[], body: string, what: string): void {
-    const listing = turns.flatMap((turn, at) =>
-      answersListsIn(turn).some((list) => list.includes(body)) ? [at] : []
-    );
-    expect(
-      listing,
-      `${what}: the places, among ${turns.length} requests, whose lists hold it`
-    ).toEqual([]);
-  }
   async function promptedTurn(s: OmpSession, prompt: string): Promise<ModelTurn> {
     await s.settled();
     const said = `${prompt} ${randomUUID()}`;
@@ -681,18 +717,31 @@ export function createStackHarness(lane: Lane) {
       mentions: [{ target }],
       delivery: "steer",
     });
-  const personAt =
-    (url: string): PersonRequest =>
+  const requestAt =
+    (url: string, headers: () => Promise<Record<string, string>>): PersonRequest =>
     async <T>(method: string, route: string, body?: unknown): Promise<T> => {
       const answer = await fetch(`${url}${route}`, {
         method,
-        headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON },
+        headers: { "Content-Type": "application/json", ...(await headers()) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const text = await answer.text();
       if (!answer.ok) throw new Error(`${method} ${url}${route}: ${answer.status} ${text}`);
       return (text === "" ? undefined : JSON.parse(text)) as T;
     };
+  /** The person's requests at the Dispatch server at `url` of a stack that trusts its identity
+   *  header. */
+  const personAt = (url: string): PersonRequest =>
+    requestAt(url, async () => ({ "X-Dispatch-User": PERSON }));
+  /** The person's requests at the Dispatch server at `url` of a cookie stack, signed in there: a
+   *  process under the dev sign-in signs its cookies with a key of its own. */
+  const signedInAt = (url: string): PersonRequest => {
+    let cookie: Promise<string> | undefined;
+    return requestAt(url, async () => {
+      cookie ??= cookieAt(url);
+      return { Cookie: await cookie, Origin: url };
+    });
+  };
   async function issueAt(person: PersonRequest, project: string, title: string): Promise<string> {
     await person("POST", "/api/v1/projects", { key: project, name: `${project} project` });
     const { key } = z.object({ key: z.string() }).parse(
@@ -740,14 +789,60 @@ export function createStackHarness(lane: Lane) {
       },
     });
     try {
-      await until("the base to take the outbox's publisher hold", () =>
-        readFileSync(base.log, "utf8").includes("dispatch outbox: took the publisher hold")
-      );
+      await holdsPublisher(base.log, "the base");
     } catch (error) {
       await base.stop();
       throw error;
     }
     return base;
+  }
+  /** Waits until the Dispatch process whose log is `log` has taken the outbox's publisher hold. */
+  const holdsPublisher = (log: string, who: string): Promise<true> =>
+    until(`${who} to take the outbox's publisher hold`, () =>
+      readFileSync(log, "utf8").includes("dispatch outbox: took the publisher hold")
+    );
+
+  /**
+   * Starts the rollout beside a base process: the base's Dispatch first, which takes the outbox's
+   * publisher hold, release 1's process on its database, a project with an issue, and Oh My Pi
+   * session S5, which reaches release 1 through its own recording proxy (a pi-envoy of this head
+   * reads no answers list). Each stop goes on `local`.
+   */
+  async function startRollout(local: Cleanup): Promise<Rollout> {
+    const listener = running(envoy, "the Envoy stack");
+    const head = await phase("S5 declared Dispatch binary", dispatchServer);
+    const base = await phase("S5 base Dispatch stack and publisher hold", () =>
+      startBaseFirst(rolloutDirectory, baseBinary(), listener.envoyUrl)
+    );
+    local.push(() => base.stop());
+    const release1Process = await phase("S5 head Dispatch process", () =>
+      base.startProcess({ binary: head, env: { ENVOY_URL: listener.envoyUrl } })
+    );
+    const release1 = personAt(release1Process.url);
+    const issue = await phase("S5 rollout project and issue", () =>
+      issueAt(release1, "ROLL", "Roll release 1 out beside the base")
+    );
+    const proxy = await phase("S5 Dispatch recording proxy", () =>
+      startRecordingProxy(() => release1Process.url)
+    );
+    local.push(() => proxy.stop());
+    const s5 = await phase("Oh My Pi S5", () =>
+      startOmpSession(
+        running(LEGION_TEST_OMP, "LEGION_TEST_OMP"),
+        "S5",
+        sessionStackAt(proxy.url, base.token),
+        local
+      )
+    );
+    return {
+      base,
+      release1Process,
+      release1,
+      atBase: personAt(base.url),
+      issue,
+      proxy,
+      s5,
+    };
   }
 
   const sessionStackAt = (dispatchUrl: string, token = fixtureSecret("dsp")): SessionStack => ({
@@ -857,6 +952,7 @@ export function createStackHarness(lane: Lane) {
         env: {
           ENVOY_URL: envoyProxy?.url ?? listenerUrl,
           ENVOY_ACCOUNT_TOKEN_FILE: running(identity, "the listener identity").tokenFile,
+          ...(setup.baseProcess ? { DISPATCH_DEV_SIGNIN_SHARED_KEY: fixtureSecret("signin") } : {}),
           ...(setup.rewriteDefine
             ? {
                 DISPATCH_TEST_HOOKS: "1",
@@ -963,6 +1059,8 @@ export function createStackHarness(lane: Lane) {
     answerOfAttempt,
     expectTaken,
     expectWithdrawn,
+    expectNotWithdrawn,
+    expectNotInjected,
     recordedSince,
     expectNoMessageRoute,
     wrote,
@@ -973,20 +1071,19 @@ export function createStackHarness(lane: Lane) {
     stand,
     turnsOf,
     takingTurn,
-    expectNotListed,
-    requestsTrail,
     promptedTurn,
     withHeldTurn,
     deliveredTo,
     mentionOf,
     personAt,
+    signedInAt,
     issueAt,
     answersOf,
     baseBinary,
-    startBaseFirst,
+    startRollout,
+    holdsPublisher,
     sessionStackAt,
     baseDirectory,
-    rolloutDirectory,
     dispatchServer,
     scratch,
     cleanup,
