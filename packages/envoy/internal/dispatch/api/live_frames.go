@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -27,86 +28,65 @@ const (
 	liveAgentView  = "agent"
 )
 
-type DeliveryLiveWindow struct {
-	Preset *int    `json:"preset,omitempty"`
-	From   *string `json:"from,omitempty"`
-	To     *string `json:"to,omitempty"`
-}
+// DeliveryLiveWindow is live.DeliveryLiveWindow: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveWindow = live.DeliveryLiveWindow
 
-type DeliveryLiveView struct {
-	Kind    string              `json:"kind"`
-	Window  *DeliveryLiveWindow `json:"window,omitempty"`
-	Query   *string             `json:"query,omitempty"`
-	At      *string             `json:"at,omitempty"`
-	Project *string             `json:"project,omitempty"`
-	Issue   json.RawMessage     `json:"issue,omitempty"`
-}
+// DeliveryLiveView is live.DeliveryLiveView: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveView = live.DeliveryLiveView
 
-type DeliveryLiveRevs struct {
-	Items  map[string]map[string]string            `json:"items"`
-	Maps   map[string]map[string]string            `json:"maps"`
-	Counts map[string]map[string]map[string]string `json:"counts"`
-	Fields map[string]string                       `json:"fields"`
-}
+// DeliveryLiveRevs is live.DeliveryLiveRevs: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveRevs = live.DeliveryLiveRevs
 
-type DeliveryLiveRevChanges struct {
-	Items  map[string]map[string]*string            `json:"items,omitempty"`
-	Maps   map[string]map[string]*string            `json:"maps,omitempty"`
-	Counts map[string]map[string]map[string]*string `json:"counts,omitempty"`
-	Fields map[string]string                        `json:"fields,omitempty"`
-}
+// DeliveryLiveRevChanges is live.DeliveryLiveRevChanges: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveRevChanges = live.DeliveryLiveRevChanges
 
-type LiveView struct {
-	DeliveryLiveView
-	SessionID *string `json:"session_id,omitempty"`
-}
+// LiveView is live.LiveView: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveView = live.LiveView
 
-type LiveSubscribe struct {
-	Type   string          `json:"type"`
-	Sub    string          `json:"sub"`
-	View   LiveView        `json:"view"`
-	Resume json.RawMessage `json:"resume,omitempty"`
-}
+// LiveSubscribe is live.LiveSubscribe: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveSubscribe = live.LiveSubscribe
 
-type DeliveryLiveResume struct {
-	Seq  string           `json:"seq"`
-	Revs DeliveryLiveRevs `json:"revs"`
-}
+// DeliveryLiveResume is live.DeliveryLiveResume: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveResume = live.DeliveryLiveResume
 
-type EventsLiveResume struct {
-	Since string `json:"since"`
-}
+// EventsLiveResume is live.EventsLiveResume: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type EventsLiveResume = live.EventsLiveResume
 
-type LiveUnsubscribe struct {
-	Type string `json:"type"`
-	Sub  string `json:"sub"`
-}
+// LiveUnsubscribe is live.LiveUnsubscribe: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveUnsubscribe = live.LiveUnsubscribe
 
-type DeliveryLiveSnapshot struct {
-	Type      string           `json:"type"`
-	Sub       string           `json:"sub"`
-	Seq       string           `json:"seq"`
-	ChangedAt *time.Time       `json:"changed_at"`
-	Body      json.RawMessage  `json:"body"`
-	Revs      DeliveryLiveRevs `json:"revs"`
-}
+// DeliveryLiveSnapshot is live.DeliveryLiveSnapshot: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveSnapshot = live.DeliveryLiveSnapshot
 
-type DeliveryLiveItemChanges struct {
-	Upsert []json.RawMessage `json:"upsert"`
-	Remove []string          `json:"remove"`
-}
+// DeliveryLiveItemChanges is live.DeliveryLiveItemChanges: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveItemChanges = live.DeliveryLiveItemChanges
 
-type DeliveryLiveDelta struct {
-	Type      string                                `json:"type"`
-	Sub       string                                `json:"sub"`
-	Seq       string                                `json:"seq"`
-	ChangedAt *time.Time                            `json:"changed_at"`
-	Set       map[string]json.RawMessage            `json:"set"`
-	Items     map[string]DeliveryLiveItemChanges    `json:"items"`
-	Maps      map[string]map[string]json.RawMessage `json:"maps"`
-	Counts    map[string]map[string]map[string]*int `json:"counts"`
-	Revs      DeliveryLiveRevChanges                `json:"revs"`
-}
+// DeliveryLiveDelta is live.DeliveryLiveDelta: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type DeliveryLiveDelta = live.DeliveryLiveDelta
 
 type DeliveryLiveFreshness struct {
 	Type      string                         `json:"type"`
@@ -114,23 +94,15 @@ type DeliveryLiveFreshness struct {
 	Stale     []string                       `json:"stale"`
 }
 
-type LiveEventsStart struct {
-	Type           string `json:"type"`
-	Sub            string `json:"sub"`
-	Since          string `json:"since"`
-	ReplayComplete bool   `json:"replay_complete"`
-}
+// LiveEventsStart is live.LiveEventsStart: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveEventsStart = live.LiveEventsStart
 
-type LiveEventFrame struct {
-	Type  string          `json:"type"`
-	Sub   string          `json:"sub"`
-	ID    string          `json:"id"`
-	Event json.RawMessage `json:"event"`
-
-	epoch     <-chan struct{}
-	position  int64
-	createdAt time.Time
-}
+// LiveEventFrame is live.LiveEventFrame: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveEventFrame = live.LiveEventFrame
 
 type LiveAgentFrame struct {
 	Type   string          `json:"type"`
@@ -140,11 +112,10 @@ type LiveAgentFrame struct {
 	timing agentFrameTiming
 }
 
-type LiveEnded struct {
-	Type   string `json:"type"`
-	Sub    string `json:"sub"`
-	Reason string `json:"reason"`
-}
+// LiveEnded is live.LiveEnded: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveEnded = live.LiveEnded
 
 const liveEndedBehind = "behind"
 
@@ -154,17 +125,15 @@ func liveEnded(sub, reason string) LiveEnded {
 	return LiveEnded{Type: "ended", Sub: sub, Reason: reason}
 }
 
-type LiveError struct {
-	Type    string `json:"type"`
-	Sub     string `json:"sub,omitempty"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
+// LiveError is live.LiveError: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveError = live.LiveError
 
-type LiveHeartbeat struct {
-	Type        string  `json:"type"`
-	RoundTripMS float64 `json:"round_trip_ms,omitempty"`
-}
+// LiveHeartbeat is live.LiveHeartbeat: move 20261207223504-dispatch-live-frames put the declaration there.
+//
+//go:fix inline
+type LiveHeartbeat = live.LiveHeartbeat
 
 var liveHeartbeat = LiveHeartbeat{Type: "heartbeat"}
 

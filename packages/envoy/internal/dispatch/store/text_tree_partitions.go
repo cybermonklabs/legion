@@ -24,12 +24,58 @@ import (
 const TextTreePartitionLockKey int64 = 0x5454524550415254
 
 const (
-	textTreeEnsureLockTimeout         = 500 * time.Millisecond
-	textTreeDetachStatementTimeout    = 55 * time.Second
-	textTreeDetachLockTimeout         = 14 * time.Second
-	textTreeDropLockTimeout           = time.Second
+	// textTreeEnsureLockTimeout bounds each lock an ensure waits for: the advisory lock another
+	// ensure holds, and SHARE UPDATE EXCLUSIVE on text_trees for its ATTACH, which a retention's
+	// detach or FINALIZE in another process holds for at most textTreeDetachStatementTimeout. A
+	// step-off boot and envoy-dispatch migrate try again after it (cmd/dispatch).
+	textTreeEnsureLockTimeout = 500 * time.Millisecond
+	// textTreeDetachStatementTimeout and textTreeDetachLockTimeout are the statement_timeout and the
+	// lock_timeout of the retention's and the repairs' DETACH ... CONCURRENTLY and FINALIZE
+	// (withDetachTimeouts); the repair's ATTACH of the table again takes the statement_timeout alone
+	// and keeps textTreeEnsureLockTimeout (attachPendingTextTreePartitionAgain). Each holds SHARE
+	// UPDATE EXCLUSIVE on text_trees while it waits - the first step behind an anti-wraparound
+	// autovacuum of the partition, the last behind a transaction
+	// that read the partition by name, FINALIZE behind every older snapshot in the database, and
+	// FINALIZE ACCESS EXCLUSIVE on the pending partition too - which holds back an ensure's ATTACH
+	// and its make under the partition key; those time out at textTreeEnsureLockTimeout and are tried
+	// again, by a step-off boot or envoy-dispatch migrate for a minute. No read or store waits on
+	// them: the read of the partitions opens no partition (TextTreePartitions). So they wait long,
+	// and the lock timeout is set explicitly so a pool's own lock_timeout cannot cut a wait shorter:
+	// a 2 s one made a detach beside a reader of a few seconds fail and leave the partition pending.
+	//
+	// Every wait of theirs is a lock wait, which the lock timeout bounds, each wait on its own: on a
+	// lock of text_trees or of the partition, and the wait for older transactions, a ShareLock on
+	// each one's virtualxid (pg_locks shows FINALIZE behind an old snapshot so on PostgreSQL 18.6,
+	// wait event Lock/virtualxid, and lock_timeout ends it with 55P03). So each single wait ends at
+	// the 14 s lock timeout with 55P03, which a step-off boot or envoy-dispatch migrate tries again
+	// within its window and the fill and retention on their next pass. Besides their waits the two
+	// statements do catalog work only, so the statement timeout is long, 55 s, under the 60 s window
+	// in which a step-off boot or envoy-dispatch migrate tries its ensure again: it ends a statement
+	// stuck in its own catalog work, or a rare chain of four or more lock waits, each ending just
+	// under 14 s, that together pass 55 s, with 57014, which no caller tries again, since a statement
+	// timeout can be a genuinely slow statement; the next fill pass repairs a partition left pending
+	// that way. At 15 s it ended a FINALIZE that had waited 2 s for text_trees during its wait for an
+	// old transaction, with 57014, and the boot gave up with most of its window left. A detach or
+	// FINALIZE that times out leaves the partition pending, which the next fill or retention pass, or
+	// the next try of a step-off boot or envoy-dispatch migrate, finishes.
+	textTreeDetachStatementTimeout = 55 * time.Second
+	textTreeDetachLockTimeout      = 14 * time.Second
+	// textTreeDropLockTimeout bounds the guarded drop's wait for ACCESS EXCLUSIVE on the table it
+	// drops. A table attached again meanwhile is read by this release's generic plans, which queue
+	// behind that wait for at most this long. A guard that reaches it skips the table, and the next
+	// pass tries again.
+	textTreeDropLockTimeout = time.Second
+	// textTreeDropStandaloneLockTimeout bounds the DROP's wait for the locks it takes beside the
+	// table's, once the guard holds the table and has found it standalone: its TOAST relation and its
+	// indexes, which no reader reaches any more, so only maintenance can hold them. An autovacuum of
+	// the TOAST holds SHARE UPDATE EXCLUSIVE, and Postgres cancels a routine one for a waiter only
+	// after deadlock_timeout (1 s), so this outlasts that. An anti-wraparound autovacuum is never
+	// cancelled: a DROP that waits this long behind one is a skip, and the next pass tries again.
 	textTreeDropStandaloneLockTimeout = 10 * time.Second
-	textTreeDropStatementTimeout      = 10 * time.Minute
+	// textTreeDropStatementTimeout bounds the guarded drop, whose time is the unlink of the table's
+	// files at commit: 20.9 s for a 136 GB partition on a copy of production, whose legacy partition
+	// holds 229.6 GB.
+	textTreeDropStatementTimeout = 10 * time.Minute
 )
 
 var ErrTextTreePartitionRepairBusy = errors.New("another session holds the display tree partition key, repairing a pending partition or changing the partitions; try again")
@@ -387,6 +433,9 @@ func attachPendingTextTreePartitionAgain(ctx context.Context, pool *Pool, p Text
 			if !standalone {
 				return nil
 			}
+			if _, err := tx.Exec(ctx, StatementTimeoutSetting(textTreeDetachStatementTimeout)); err != nil {
+				return fmt.Errorf("bound the attach of %s: %w", p.Name, err)
+			}
 			return attachTextTreePartition(ctx, tx, p.Name, p.From, p.To)
 		})
 		if err != nil {
@@ -455,6 +504,15 @@ func detachTextTreePartitionOn(ctx context.Context, conn *pgxpool.Conn, name, ho
 	return nil
 }
 
+// withDetachTimeouts runs statement, a DETACH ... CONCURRENTLY or FINALIZE, on conn under a
+// statement_timeout of textTreeDetachStatementTimeout and a lock_timeout of
+// textTreeDetachLockTimeout (their comment says why). Both refuse to run in a transaction block, so
+// the bounds are session SETs: it runs the two SETs, the statement and the two RESETs as separate
+// statements, never one multi-statement string, which is an implicit transaction block. RESET gives
+// back the connection's own bounds: on the display tree pool its startup parameters
+// (TextTreeStatementTimeout; no lock_timeout), and on the shared pool, where the boot repairs, the
+// session's default, the role's (RoleStatementTimeout) on a session opened after the role-default
+// migration; a connection whose RESET fails is closed rather than given back with a SET on it.
 func withDetachTimeouts(ctx context.Context, conn *pgxpool.Conn, statement string) error {
 	for _, set := range []string{
 		fmt.Sprintf(`set statement_timeout = %d`, textTreeDetachStatementTimeout.Milliseconds()),
