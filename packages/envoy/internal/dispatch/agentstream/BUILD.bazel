@@ -19,13 +19,14 @@ go_library(
 go_test(
     name = "agentstream_test",
     srcs = ["agentstream_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/agentstream/agentstream_test.tsv",
     data = [
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
     ],
     deps = [
         ":agentstream",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/testnats",
