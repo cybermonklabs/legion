@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,17 @@ import (
 )
 
 const Prefix = "/api/github/rest/"
+
+// SourceHeader names, on each answer the proxy relays or makes, where it came from: SourceStored
+// for an answer from Facts, SourceGitHub for GitHub's. The dashboard reads a head's check runs and
+// workflow runs in several requests; where the answers' sources differ it reads both lists again
+// with SourceHeader set to SourceGitHub on each request, which the proxy answers from GitHub alone,
+// so it never joins a stored list to GitHub's.
+const (
+	SourceHeader = "X-Dispatch-Source"
+	SourceStored = "stored"
+	SourceGitHub = "github"
+)
 
 var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>[0-9A-Fa-f]{7,64})/check-runs|(?<runs>actions/runs))$`)
 
@@ -49,28 +61,41 @@ const (
 	trimmedResponseLimit = 16 << 20
 )
 
+// workflowRuns is a commit's workflow runs as the proxy answers them, from GitHub's answer or from
+// Facts.
 type workflowRuns struct {
-	TotalCount   int `json:"total_count"`
-	WorkflowRuns []struct {
-		CheckSuiteID int64  `json:"check_suite_id"`
-		Event        string `json:"event"`
-		Name         string `json:"name"`
-	} `json:"workflow_runs"`
+	TotalCount   int           `json:"total_count"`
+	WorkflowRuns []WorkflowRun `json:"workflow_runs"`
 }
 
+// WorkflowRun is one workflow run as the proxy answers it: its check suite, its event and its
+// workflow file, which the dashboard joins check runs to (GitHubLink's newestCheckRuns). The CI
+// record stores a workflow run's file and not its display name, so the file is the workflow's key.
+type WorkflowRun struct {
+	CheckSuiteID int64  `json:"check_suite_id"`
+	Event        string `json:"event"`
+	Path         string `json:"path"`
+}
+
+// checkRuns is a commit's check runs as the proxy answers them, from GitHub's answer or from Facts.
 type checkRuns struct {
-	CheckRuns []struct {
-		ID         int64   `json:"id"`
-		Name       string  `json:"name"`
-		Status     string  `json:"status"`
-		Conclusion *string `json:"conclusion"`
-		App        *struct {
-			ID int64 `json:"id"`
-		} `json:"app"`
-		CheckSuite *struct {
-			ID int64 `json:"id"`
-		} `json:"check_suite"`
-	} `json:"check_runs"`
+	CheckRuns []CheckRun `json:"check_runs"`
+}
+
+// CheckRun is one check run as the proxy answers it: the fields the dashboard reads, as GitHub
+// writes them, null where GitHub writes null.
+type CheckRun struct {
+	ID         int64     `json:"id"`
+	Name       string    `json:"name"`
+	Status     string    `json:"status"`
+	Conclusion *string   `json:"conclusion"`
+	App        *GitHubID `json:"app"`
+	CheckSuite *GitHubID `json:"check_suite"`
+}
+
+// GitHubID is an object GitHub names by its id alone here: a check run's App or check suite.
+type GitHubID struct {
+	ID int64 `json:"id"`
 }
 
 type kind struct {
@@ -78,17 +103,32 @@ type kind struct {
 	query  func(rawQuery string) bool
 	trim   func(body []byte) ([]byte, error)
 	stales func(owner, repo, group string) func(path string) bool
+	stored storedAnswer
+	// permissions are the installation token's permissions, by GitHub's name, that a stored answer
+	// of the kind needs: the one GitHub's read of it needs, and for a head's check runs and workflow
+	// runs both lists', which the dashboard joins, so neither is stored while the other cannot be.
+	permissions []string
 }
 
+var headPermissions = []string{"checks", "actions"}
+
 var kinds = []kind{
-	{group: referenceGroup, query: func(rawQuery string) bool { return rawQuery == "" }},
+	{group: referenceGroup, query: func(rawQuery string) bool { return rawQuery == "" }, stored: storedPullRequest, permissions: []string{"pull_requests"}},
 	{
-		group:  checksGroup,
-		query:  func(rawQuery string) bool { return queryHolds(rawQuery, pageQuery, "") },
-		trim:   trimmedTo[checkRuns]("check runs"),
-		stales: workflowRunsOfCommit,
+		group:       checksGroup,
+		query:       func(rawQuery string) bool { return queryHolds(rawQuery, pageQuery, "") },
+		trim:        trimmedTo[checkRuns]("check runs"),
+		stales:      workflowRunsOfCommit,
+		stored:      storedCheckRuns,
+		permissions: headPermissions,
 	},
-	{group: runsGroup, query: workflowRunsOfOneCommit, trim: trimmedTo[workflowRuns]("workflow runs")},
+	{
+		group:       runsGroup,
+		query:       workflowRunsOfOneCommit,
+		trim:        trimmedTo[workflowRuns]("workflow runs"),
+		stored:      storedWorkflowRuns,
+		permissions: headPermissions,
+	},
 }
 
 func kindOf(match []string) (kind, string) {
@@ -159,11 +199,13 @@ func (u *undecodable) answer() string {
 func (u *undecodable) Error() string { return u.answer() + ": " + u.err.Error() }
 func (u *undecodable) Unwrap() error { return u.err }
 
-func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client) {
-	proxyREST(w, r, client, proxyResponses)
+// ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
+// holds none), else from GitHub as the App's installation.
+func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
+	proxyREST(w, r, client, facts, proxyResponses)
 }
 
-func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, cache *responseCache) {
+func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, cache *responseCache) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		api.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "the GitHub proxy reads only: use GET", "code": codeMethodNotAllowed})
@@ -191,7 +233,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		appNotInstalled(w, name, suspended)
 		return
 	}
-	token, err := client.RepositoryToken(r.Context(), owner, repo)
+	token, grants, err := client.RepositoryTokenGrants(r.Context(), owner, repo)
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, target, limited)
 		return
@@ -212,6 +254,22 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		}
 		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub installation token: " + err.Error(), "code": codeUpstream})
 		return
+	}
+	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub &&
+		!slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
+		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
+		switch {
+		case err != nil:
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub", "path", target, "error", err)
+			}
+		case ok:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set(SourceHeader, SourceStored)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+			return
+		}
 	}
 	limit := int64(proxyResponseLimit)
 	if read.trim != nil {
@@ -284,6 +342,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if answer.contentType != "" {
 		w.Header().Set("Content-Type", answer.contentType)
 	}
+	w.Header().Set(SourceHeader, SourceGitHub)
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(answer.body)
 }
