@@ -397,8 +397,14 @@ test("an ask draft keeps its picked mention when its box closes and opens again 
     const replyBox = await openAskReply(page, decided.id);
     await pickPlanner(replyBox.getByLabel("Reply"), "Over to ");
 
-    await replyBox.getByRole("button", { name: "Cancel reply" }).click();
+    const toggle = recordEntry(page, decided.id).getByRole("button", {
+      exact: true,
+      name: "Reply",
+    });
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.click();
     await expect(replyBox.getByLabel("Reply")).toHaveCount(0);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await openAskReply(page, decided.id);
     await expect(replyBox.getByLabel("Reply")).toHaveValue(`Over to ${plannerMention}`);
     await expect(replyBox.getByRole("list", { name: "Mention targets" })).toContainText(

@@ -52,6 +52,7 @@ export function RecordEntry({
   onEdit,
   onQuote,
   onReply,
+  replyOpen,
   post,
 }: {
   readonly author: string;
@@ -65,6 +66,7 @@ export function RecordEntry({
   readonly onEdit?: () => void;
   readonly onQuote?: (blocks: readonly string[]) => void;
   readonly onReply: () => void;
+  readonly replyOpen: boolean;
   readonly post: CommentWithTrees | MessageWithTrees;
 }): ReactNode {
   const deleted = postDeletion(post);
@@ -119,6 +121,7 @@ export function RecordEntry({
       {deleted !== null || edit !== undefined ? null : (
         <p className="flex gap-2 text-xs">
           <button
+            aria-expanded={replyOpen}
             className={ENTRY_CONTROL}
             data-entry-reply={post.id}
             onClick={onReply}
