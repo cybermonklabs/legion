@@ -6,7 +6,6 @@ import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { userTextMessage } from "@legion/pi-shared/context-request";
 import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import { claimEnvoyRole } from "@legion/pi-shared/role-claim-bridge";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { until } from "@legion/test-fixtures/wait";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";

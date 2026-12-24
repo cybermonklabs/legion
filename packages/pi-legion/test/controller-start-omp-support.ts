@@ -739,6 +739,6 @@ export {
   startDaemonController,
   submit,
   ToolListSchema,
-  waitIdle,
   WAKE_ONE,
+  waitIdle,
 };

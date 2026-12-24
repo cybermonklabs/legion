@@ -4874,7 +4874,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
       notify(activeSessionContext, lines.pane(outage.why, retrying), "warning");
-      if (!controllerHost(hostSessionID())) sendNotice(inboundUnavailableNoticeText(outage, retrying));
+      if (!controllerHost(hostSessionID()))
+        sendNotice(inboundUnavailableNoticeText(outage, retrying));
     },
     {
       restored: ({ kind }) => {

@@ -6313,12 +6313,18 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     const refused = `the controller claim failed: Envoy has no active session for Legion role claim: ${before}`;
     expect(notices).toEqual([
-      { message: `legion: ${refused}. Run /legion-claim-controller to claim again.`, level: "warning" },
+      {
+        message: `legion: ${refused}. Run /legion-claim-controller to claim again.`,
+        level: "warning",
+      },
     ]);
     expect(errors).toEqual([`[legion] ${refused}`]);
     expect(switchNotices).toEqual([
       { message: expect.stringContaining("notice: session id changed"), level: "warning" },
-      { message: "legion: waiting for the controller claim already running to finish.", level: "info" },
+      {
+        message: "legion: waiting for the controller claim already running to finish.",
+        level: "info",
+      },
     ]);
     expect(widgetCalls).toEqual([]);
     expect(scheduledTimeouts).toEqual([]);
