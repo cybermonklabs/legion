@@ -22,7 +22,7 @@ const mergedHeadsSQL = `with held as materialized (
 		union all
 		select p.head_sha from pull_requests p where p.issue = i.key and p.state = 'merged'
 	) heads (head)
-	where i.key = $2 and lower(i.project) = $1 and heads.head ~ '^[0-9a-f]{40}$'
+	where i.key = $2 and lower(i.project) = $1 and heads.head ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
 	group by heads.head
 	order by heads.head collate "C"`
 

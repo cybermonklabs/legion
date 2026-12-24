@@ -859,7 +859,7 @@ func (f WorkspaceWorkResult) Validate() error {
 	return nil
 }
 
-var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var commitIDShape = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func cutForError(value string) string {
 	if len(value) <= 64 {
