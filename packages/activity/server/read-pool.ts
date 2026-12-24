@@ -2,6 +2,7 @@ import {
   abortedResult,
   errorResult,
   type Health,
+  laneFailingResult,
   type OverdueReason,
   type Route,
   type RouteOperation,
@@ -64,9 +65,10 @@ export interface ReadPool extends RouteRunner {
   /** A worker serves the request's route and it reads the read model, not the transcript store. */
   readsModel(request: Request): boolean;
   /**
-   * Why the request passed its deadline, if it waited in the queue the whole time: `unavailable`
-   * while its lane was failing, `warming` while a worker of its lane was loading, else `busy`.
-   * Undefined when a worker ran it, so the caller decides (the read itself was slow).
+   * Why the request passed its deadline, if it waited in the queue the whole time: `warming`
+   * while a worker of its lane was loading, else `busy`. Undefined when a worker ran it, so the
+   * caller decides (the read itself was slow). A request of a failing lane answers 503
+   * `unavailable` at once instead of waiting.
    */
   overdue(request: Request): OverdueReason | undefined;
   close(): Promise<void>;
@@ -150,9 +152,9 @@ export async function startReadPool({
     return loadedIn(lane) === 0 && failures[lane] > 0;
   }
 
-  // Why a request of `lane` that is still in the queue at its deadline did not run.
+  // Why a request of `lane` that is still in the queue at its deadline did not run. A failing
+  // lane answers its queued requests at once (see `exited`), so none of them waits this long.
   function queueReason(lane: ReadLane): OverdueReason {
-    if (failing(lane)) return "unavailable";
     return loadedIn(lane) < lanes[lane] ? "warming" : "busy";
   }
 
@@ -270,6 +272,12 @@ export async function startReadPool({
           launch(reader.lane);
         }, restartInMs);
         respawns.add(respawn);
+        // The lane now fails: the requests waiting for it answer now, not at their deadline.
+        if (failing(reader.lane))
+          for (const job of queue.filter(({ lane }) => lane === reader.lane)) {
+            queue.splice(queue.indexOf(job), 1);
+            job.finish(laneFailingResult());
+          }
       }
     }
     dispatch();
@@ -368,6 +376,10 @@ export async function startReadPool({
           ? await Promise.race([request.bytes(), outcome.promise.then(() => null)])
           : null;
         if (signal.aborted) return await outcome.promise;
+        const lane: ReadLane = storeRoutes.has(requestKey(request)) ? "store" : "model";
+        // A lane whose last start failed and that has no loaded worker will not serve this
+        // request before its deadline, so it answers now instead of after a full wait.
+        if (failing(lane)) return laneFailingResult();
         job = {
           message: {
             type: "request",
@@ -380,7 +392,7 @@ export async function startReadPool({
             deadline,
           },
           finish: outcome.resolve,
-          lane: storeRoutes.has(requestKey(request)) ? "store" : "model",
+          lane,
         };
         queue.push(job);
         dispatch();

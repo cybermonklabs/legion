@@ -117,6 +117,18 @@ export function workerStoppedResult(): RouteResult {
   };
 }
 
+/** The answer to a request whose lane has no loaded read worker and whose last start failed. */
+export function laneFailingResult(): RouteResult {
+  return {
+    ...errorResult(
+      503,
+      "unavailable",
+      "No read worker for this request could load its data. Try again in a few seconds."
+    ),
+    headers: { "Retry-After": "1" },
+  };
+}
+
 function respond(
   { status, body, headers: own }: RouteResult,
   headers: Record<string, string> = {}

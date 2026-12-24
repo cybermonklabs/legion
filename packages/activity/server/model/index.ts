@@ -124,12 +124,16 @@ function readModel(db: Database, preload = false): ReadModel {
     loadPoints({ yieldTurn = nextTurn, limits = pointsSlice } = {}) {
       const current = read.get()?.id;
       if (!preload || current === undefined || loaded?.id === current) return Promise.resolve();
-      // Each slice stops at its time budget, then the worker's event loop turns, so a request
-      // that arrives during the load runs before the next slice.
+      // Each slice stops at its time budget, and the worker's event loop turns before each slice,
+      // so a request that arrives during a slice runs before the next one. The 1 s check starts a
+      // load from a timer, and Bun runs an immediate queued from a timer before it reads IPC, but
+      // one queued from an immediate after it; the turn before the first slice makes every turn
+      // after a slice one that reads IPC.
       loading ??= (async () => {
         const cache: ActivityPointCache = new Map();
         let after: [string, string] | null = null;
         do {
+          await yieldTurn();
           const step: { current: boolean; next: [string, string] | null } = slice(
             current,
             cache,
@@ -138,7 +142,6 @@ function readModel(db: Database, preload = false): ReadModel {
           );
           if (!step.current) return;
           after = step.next;
-          if (after !== null) await yieldTurn();
         } while (after !== null);
         loaded = { id: current, points: cache };
       })().finally(() => {

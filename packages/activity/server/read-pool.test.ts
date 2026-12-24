@@ -679,15 +679,19 @@ processRow(
 );
 
 processRow(
-  "when the store lane cannot load, health and its reads past their deadline say unavailable, while reads of the read model are served",
+  "when the store lane cannot load, health and its reads say unavailable at once, while reads of the read model are served",
   async () => {
     const fixture = fixtureReader({ directory: temp() });
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
     const model: Bun.Subprocess[] = [];
+    let storeStarts = 0;
     const pool = await startReadPool({
       size: 1,
       spawn(receive, lane) {
-        if (lane === "store") return exitAtStart();
+        if (lane === "store") {
+          storeStarts++;
+          return exitAtStart();
+        }
         const reader = fixture(receive, lane);
         model.push(reader);
         return reader;
@@ -717,10 +721,19 @@ processRow(
             "No store-lane read worker has loaded the read model, and the last start failed. The service is starting them again.",
         },
       ]);
-      const store = await handle(
+      // The store read answers at once, before the lane's next start: a read that waited in the
+      // queue would answer only when that start failed too, or at its deadline, which is past the
+      // row's guard.
+      const starts = storeStarts;
+      const store = await createHandler(pool, { deadlineMs: 60_000 })(
         new Request("http://localhost/api/fixture/store?id=a&ms=10", { headers })
       );
-      expect([store.status, (await store.json()).error.code]).toEqual([503, "unavailable"]);
+      expect(storeStarts).toBe(starts);
+      expect([
+        store.status,
+        store.headers.get("Retry-After"),
+        (await store.json()).error.code,
+      ]).toEqual([503, "1", "unavailable"]);
       const read = await handle(new Request("http://localhost/api/fixture/fast", { headers }));
       expect(read.status).toBe(200);
       // A model-lane worker that loads again does not clear the store lane's failed starts.
@@ -730,6 +743,49 @@ processRow(
         return model.length === 3 && "readWorkers" in health && health.readWorkers.loaded === 2;
       });
       expect(pool.health().state).toBe("unavailable");
+    } finally {
+      errors.mockRestore();
+      await pool.close();
+    }
+  }
+);
+
+processRow(
+  "a store read waiting for a store-lane worker answers unavailable when that worker's start fails, not at its deadline",
+  async () => {
+    const directory = temp();
+    const fail = join(directory, "fail");
+    const fixture = fixtureReader({ directory });
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    // The store-lane worker stops before it loads, once the test writes `fail`.
+    const pool = await startReadPool({
+      size: 1,
+      spawn: (receive, lane) =>
+        lane === "model"
+          ? fixture(receive, lane)
+          : Bun.spawn({
+              cmd: [
+                process.execPath,
+                "-e",
+                `const { existsSync } = require("node:fs");
+setInterval(() => existsSync(${JSON.stringify(fail)}) && process.exit(3), 10);`,
+              ],
+              stdio: ["ignore", "ignore", "ignore"],
+              ipc: () => undefined,
+            }),
+    });
+    try {
+      // Its deadline is past the row's guard, so a read that waited for it would fail the row.
+      const read = createHandler(pool, { deadlineMs: 60_000 })(
+        new Request("http://localhost/api/fixture/store?id=a&ms=10", { headers })
+      );
+      await Bun.write(fail, "");
+      const answer = await read;
+      expect([
+        answer.status,
+        answer.headers.get("Retry-After"),
+        (await answer.json()).error.code,
+      ]).toEqual([503, "1", "unavailable"]);
     } finally {
       errors.mockRestore();
       await pool.close();

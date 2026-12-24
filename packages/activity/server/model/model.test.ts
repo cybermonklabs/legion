@@ -630,7 +630,7 @@ test("a points slice stops at its time budget, however many sessions it may stil
   }
 });
 
-test("a points load yields between every two slices, so a read that arrives meanwhile runs before the next slice", async () => {
+test("a points load yields before every slice, so a read that arrives meanwhile runs before the next slice", async () => {
   const path = join(await walDirectory(), "yields.sqlite");
   const model = openModel(path);
   try {
@@ -659,15 +659,9 @@ test("a points load yields between every two slices, so a read that arrives mean
       // A second call while the load runs gets the same load, not a second one.
       expect(reader.loadPoints({ yieldTurn })).toBe(load);
       await load;
-      // Four slices of at most three sessions; a turn, and so a read, between each two.
-      expect(events).toEqual([
-        "turn",
-        "read answered",
-        "turn",
-        "read answered",
-        "turn",
-        "read answered",
-      ]);
+      // Four slices of at most three sessions, with a turn, and so a read, before each one. The
+      // turn before the first slice lets a read through when the load starts from a timer.
+      expect(events).toEqual(Array.from({ length: 4 }, () => ["turn", "read answered"]).flat());
       expect(reader.activityPointsFor(loaded.id)?.get("good")?.size).toBe(10);
     } finally {
       reader.close();
