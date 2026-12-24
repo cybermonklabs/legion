@@ -144,6 +144,16 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+func runEngineAfterReplay(ctx context.Context, replayed <-chan struct{}, run func(context.Context)) {
+	select {
+	case <-replayed:
+		if ctx.Err() == nil {
+			run(ctx)
+		}
+	case <-ctx.Done():
+	}
+}
+
 func (w *workflowRuntime) run(ctx context.Context) error {
 	group, running := errgroup.WithContext(ctx)
 	group.Go(func() error {
@@ -158,16 +168,11 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 			return w.runEngineFeed(pg.Worker(running, pg.ClassFacts), replayed)
 		})
 		group.Go(func() error {
-			w.runEngineWaits(pg.Worker(running, pg.ClassFacts))
+			runEngineAfterReplay(pg.Worker(running, pg.ClassFacts), replayed, w.runEngineWaits)
 			return nil
 		})
 		group.Go(func() error {
-			select {
-			case <-replayed:
-			case <-running.Done():
-				return nil
-			}
-			w.runEngineRequestedStarts(pg.Worker(running, pg.ClassSupervise))
+			runEngineAfterReplay(pg.Worker(running, pg.ClassSupervise), replayed, w.runEngineRequestedStarts)
 			return nil
 		})
 	}

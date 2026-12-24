@@ -191,6 +191,24 @@ func TestEngineJournalBootResumesInterruptedReplayBeforeReadingNotifications(t *
 	requireEngineJournalOnlyWanted(t, ctx, restarted, after[engineJournalWantedRequest].AttemptID)
 }
 
+func TestEngineWorkersRunOnlyAfterTheStartupReplay(t *testing.T) {
+	t.Parallel()
+	replayed := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var runs int
+	run := func(context.Context) { runs++ }
+	runEngineAfterReplay(ctx, replayed, run)
+	if runs != 0 {
+		t.Fatalf("started %d engine workers while replay was still pending, want zero", runs)
+	}
+	close(replayed)
+	runEngineAfterReplay(t.Context(), replayed, run)
+	if runs != 1 {
+		t.Fatalf("started %d engine workers after replay, want one", runs)
+	}
+}
+
 type engineJournalNoNotifications struct {
 	jetstream.Consumer
 	err      error
