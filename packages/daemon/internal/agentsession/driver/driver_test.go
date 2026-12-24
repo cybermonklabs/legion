@@ -2707,7 +2707,9 @@ func (l fencedSessionClose) ToolExecutors(context.Context, uuid.UUID) ([]string,
 }
 
 func TestARefusedSessionEndDoesNotSendAStop(t *testing.T) {
-	r := newRig(t, rigOptions{})
+	// Keep renewal from cancelling the context before the old-epoch write
+	// reaches Postgres; this test must exercise the write's own fence.
+	r := newRig(t, rigOptions{lease: time.Minute})
 	r.agent("coder", "You code.")
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Workspace: r.ws})
 	taken := make(chan int64, 1)
@@ -2715,7 +2717,7 @@ func TestARefusedSessionEndDoesNotSendAStop(t *testing.T) {
 	r.start("driver", func(c *Config) {
 		c.Log = fencedSessionClose{
 			fenceDriverWrite: fenceDriverWrite{Log: r.log, t: t, kind: event.KindSessionEnded, taken: taken},
-			executorID: r.ws.ExecutorID,
+			executorID:       r.ws.ExecutorID,
 		}
 		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return calls, nil }
 	})

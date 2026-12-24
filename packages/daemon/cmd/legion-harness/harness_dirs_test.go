@@ -306,7 +306,7 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 			t.Fatalf("registration after graceful shutdown: incarnation %v, error %v; want %v", stopped.Incarnation, err, old.Incarnation)
 		}
 		_, expiry := lease(t, id)
-		start(t, work, id)
+		restarted := start(t, work, id)
 		current, err := r.log.ResolveExecutor(ctx, id)
 		if err != nil || current.Incarnation == old.Incarnation {
 			t.Fatalf("registration after restart: incarnation %v, error %v; want a new incarnation", current.Incarnation, err)
@@ -330,8 +330,16 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 				result, err := event.Decode[event.ToolResult](ev.Body)
 				content := result.Result.Content
 				if err != nil || ev.Author != event.AuthorExecutor || result.CallID != call || result.Status != event.StatusOK ||
-					len(content) != 1 || content[0].Text != "recovered" {
+					len(content) == 0 || content[0].Type != "text" || content[0].Text != "recovered" {
 					t.Fatalf("wrong recovered result: %+v, %v (author %s)", result, err, ev.Author)
+				}
+				const groupOnly = "Only process-group cleanup is available on this executor:"
+				if strings.Contains(restarted.stderr(), groupOnly) {
+					if len(content) != 2 || content[1].Type != "text" || !strings.HasPrefix(content[1].Text, groupOnly) {
+						t.Fatalf("group-only executor did not attach its startup warning to the recovered result: %+v", content)
+					}
+				} else if len(content) != 1 {
+					t.Fatalf("recovered result has unexpected additional content: %+v", content)
 				}
 				return true
 			}
