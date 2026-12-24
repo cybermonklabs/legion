@@ -161,8 +161,8 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 	}
 }
 
-// The plan keeps the daemon's STREAM.INFO read behind one function, so a later server-derived
-// read replaces one call.
+// The daemon's STREAM.INFO read stays behind one function, so a later server-derived read
+// replaces one call.
 func TestTheIntakeReadsTheStreamOnlyThroughReadNotificationStream(t *testing.T) {
 	t.Parallel()
 	dir := testcheckout.Dir(t)
@@ -187,11 +187,16 @@ func plantedStreamRead(ctx context.Context, js jetstream.JetStream) {
 		_, _ = stream.Info(ctx)
 	}
 }
+
+var plantedStreamLiteral = func(ctx context.Context, js jetstream.JetStream) {
+	_, _ = js.Stream(ctx, notificationStream)
+}
 `)
 	got := streamReadSites(t, dir, map[string][]byte{planted: source}).outside
 	want := []string{
 		"planted_stream_read.go:10 (github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
 		"planted_stream_read.go:11 (github.com/nats-io/nats.go/jetstream.Stream).Info",
+		"planted_stream_read.go:16 (github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the walk over planted stream reads found %v, want %v", got, want)
@@ -217,11 +222,9 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 	var sites streamReads
 	for _, file := range pkg.Syntax {
 		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
+			fn, isFunc := decl.(*ast.FuncDecl)
+			inside := isFunc && fn.Recv == nil && fn.Name.Name == "readNotificationStream"
+			ast.Inspect(decl, func(node ast.Node) bool {
 				call, ok := node.(*ast.CallExpr)
 				if !ok {
 					return true
@@ -236,7 +239,7 @@ func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) stream
 				}
 				at := pkg.Fset.Position(call.Pos())
 				site := fmt.Sprintf("%s:%d %s", filepath.Base(at.Filename), at.Line, method.FullName())
-				if fn.Recv == nil && fn.Name.Name == "readNotificationStream" {
+				if inside {
 					sites.inside = append(sites.inside, site)
 				} else {
 					sites.outside = append(sites.outside, site)

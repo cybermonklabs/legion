@@ -149,9 +149,8 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 // stores none. It creates a probe at deliver policy last on the stream leader: nats-server starts
 // that consumer at the filter's last stored sequence L, so before it delivers its info counts L and
 // every later message pending and names L-1 as delivered, and on a filter with nothing stored it
-// counts nothing pending. It reads no stream state and no stored message, as Legion #6234's
-// probes do. The probe shares the -probe slot with firstStoredAfter, whose empty check uses the
-// same leader name.
+// counts nothing pending. It reads no stream state and no stored message. The probe shares the
+// -probe slot with firstStoredAfter, whose empty check uses the same leader name.
 func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
 	if info == nil || info.Name == "" || info.Stream == "" || info.Config.FilterSubject == "" || len(info.Config.FilterSubjects) != 0 {
 		return 0, errors.New("a scoped last-message read needs a named consumer with one FilterSubject")
