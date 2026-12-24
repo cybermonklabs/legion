@@ -3805,10 +3805,14 @@ func (s *server) pollClock() clock.Clock {
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
+	return s.beginWith(ctx, pgx.TxOptions{})
+}
+
+func (s *server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return nil, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	tx, err := s.deps.Store.Pool.Begin(ctx)
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}

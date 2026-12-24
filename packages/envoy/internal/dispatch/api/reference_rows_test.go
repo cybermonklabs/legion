@@ -530,20 +530,34 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 // block, written one after the other, a comment of another issue that cites the issue after each,
 // and a child issue after every third. The whole read lists them newest first, so the 16 are the
 // last 16 documents written, whose excerpts' trees hold the call as a footnote_reference, and the
-// first 4 written keep the tree of their stored text alone, which reads the call as text.
+// first 4 written keep the tree of their stored text alone, which reads the call as text. A page
+// read while a version of the newest document that drops its note's definition is written, once
+// the route has read its reader's viewer and before it reads a row, answers that document's row
+// byte for byte as the page before that version does, the call drawn as a footnote, since the
+// version its rows are read at defines the note; the page read after that version draws the call
+// as text, the control that the version changes the row.
 func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	var armed atomic.Bool
+	var act func()
+	hooks := &referenceReadHooks{afterViewer: func() {
+		if armed.CompareAndSwap(true, false) {
+			act()
+		}
+	}}
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, referenceReadHooks: hooks})
 	createReferenceAPIProject(t, handler, "ACME")
 	issue := createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue the notes cite"}, "alice").Key
 	reference := "dispatch://" + issue
 	other := createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "Work beside it"}, "alice").Key
 	const documents = 20
 	var refs []string
+	var newest model.Artifact
 	for index := range documents {
 		name := fmt.Sprintf("Footnoted %d", index)
 		markdown := fmt.Sprintf("# %s\n\nThe plan of %s rests on a note.[^n%d]\n\n[^n%d]: The note of document %d.\n", name, reference, index, index, index)
-		refs = append(refs, "dispatch://ACME/artifact/"+createProjectDocument(t, handler, "ACME", name, markdown).Slug)
+		newest = createProjectDocument(t, handler, "ACME", name, markdown)
+		refs = append(refs, "dispatch://ACME/artifact/"+newest.Slug)
 		createReferenceAPIComment(t, handler, other, fmt.Sprintf("Comment %d waits on %s.", index, reference))
 		if index%3 == 2 {
 			createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Child %d", index), "parent": issue}, "alice")
@@ -575,6 +589,55 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 			})
 		}
 	}
+
+	t.Run("a version written between the page's rows and its footnotes", func(t *testing.T) {
+		document := refs[documents-1]
+		query := referenceRowsQuery(reference, "header")
+		query.Set("limit", "200")
+		target := "/api/v2/reference-rows?" + query.Encode()
+		rowOf := func(when string) referenceRowsEdge {
+			t.Helper()
+			response := reader.get(t, target)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s %s: status=%d body=%s", target, when, response.Code, response.Body.String())
+			}
+			rows := decodeReferenceRowsEdges(t, decodeBody[referenceRowsPage](t, response).Items)
+			at := slices.IndexFunc(rows, func(edge referenceRowsEdge) bool { return edge.Node.Document == document })
+			if at < 0 || rows[at].Excerpt == nil {
+				t.Fatalf("GET %s %s holds no row of %s with an excerpt: %s", target, when, document, response.Body.String())
+			}
+			return rows[at]
+		}
+		noted := func(edge referenceRowsEdge) bool {
+			return bytes.Contains(edge.Excerpt.TextTree, []byte(`"footnote_reference"`))
+		}
+		before := rowOf("before the version that drops the note's definition")
+		if !noted(before) {
+			t.Fatalf("control: the row of %s draws its call as text before the version that drops the note's definition: %s", document, before.raw)
+		}
+		act = func() {
+			dropped := fmt.Sprintf("# Footnoted %d\n\nThe plan of %s rests on a note.[^n%d]\n", documents-1, reference, documents-1)
+			if _, err := replaceDocumentText(database, deps.Docs, newest.ID, dropped, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("drop the note's definition from %s: %v", document, err)
+			}
+			if named := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+newest.ID+"/versions",
+				map[string]string{"summary": "The note dropped"}, "alice"); named.Code != http.StatusCreated {
+				t.Fatalf("store the version that drops the note's definition: status=%d body=%s", named.Code, named.Body.String())
+			}
+		}
+		armed.Store(true)
+		during := rowOf("as a version that drops the note's definition is written once the route has read its viewer")
+		if armed.Load() {
+			t.Fatalf("GET %s ran nothing once it had read its viewer, so no version was written", target)
+		}
+		if after := rowOf("after the version that drops the note's definition"); noted(after) {
+			t.Fatalf("control: the row of %s draws its call as a footnote after the version that drops the note's definition: %s", document, after.raw)
+		}
+		if !bytes.Equal(during.raw, before.raw) {
+			t.Errorf("the row of %s read as a version that drops its note's definition is written is\n  %s\nthe row before that version, the version its rows are read at, is\n  %s",
+				document, during.raw, before.raw)
+		}
+	})
 }
 
 // A person, a session and a role that each mention the issue in their own text are rows of the
@@ -584,9 +647,12 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 // ACME's access list names (access.PersonClause); a session that acted in the private project PRIV
 // for alice, who reads PRIV, and for neither bob nor carol (access.SessionClause); and a role of
 // PRIV that no session holds for alice alone, since bob does not read PRIV and carol, who is not
-// open, reads a role only through a session that holds it (access.RoleClause). The whole read
-// answers no restricted member, and it lists each of these sources for every reader it answers, so
-// carol's rows are the rows it answers alice, less those carol may not read.
+// open, reads a role only through a session that holds it (access.RoleClause). A command-bar run
+// of alice's, an interaction of going_runs that mentions the issue, is a row of her pages and her
+// count, as the whole read lists it to her alone: it is read by its author's credential when that
+// credential holds the person scope (refs' comparesCredential), and by no other reader. The whole
+// read answers no restricted member, and it lists each of these sources but the run for every
+// reader it answers, so carol's rows are the rows it answers alice, less those carol may not read.
 func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -607,18 +673,22 @@ func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *test
 	seedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
 	seedExec(t, database, "a session that acted in PRIV", `insert into session_projects (session_id, project_key) values ('session-in-priv', 'PRIV')`)
 
+	run := startCommandBarRun(t, handler, "alice")
 	sources := []struct {
-		kind, id string
-		readers  map[string]bool
+		kind, id, author string
+		readers          map[string]bool
 	}{
-		{graphstore.KindPerson, dave, map[string]bool{"alice": true, "bob": true}},
-		{graphstore.KindSession, "session-in-priv", map[string]bool{"alice": true}},
-		{graphstore.KindRole, "legion-priv-planner", map[string]bool{"alice": true}},
+		{graphstore.KindPerson, dave, "", map[string]bool{"alice": true, "bob": true}},
+		{graphstore.KindSession, "session-in-priv", "", map[string]bool{"alice": true}},
+		{graphstore.KindRole, "legion-priv-planner", "", map[string]bool{"alice": true}},
+		{graphstore.KindInteraction, run, "alice", map[string]bool{"alice": true}},
 	}
 	for index, source := range sources {
-		seedExec(t, database, "the "+source.kind+" "+source.id, `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ($1, $2, $1, 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, source.kind, source.id)
+		if source.kind != graphstore.KindInteraction {
+			seedExec(t, database, "the "+source.kind+" "+source.id, `
+				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				values ($1, $2, $1, 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, source.kind, source.id)
+		}
 		seedExec(t, database, "the "+source.kind+" "+source.id+"'s mention of the issue", `
 			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at)
 			values ($1, $2, 'issue', $3, 'mentions', now() + make_interval(secs => $4))`, source.kind, source.id, issue, index)
@@ -627,9 +697,10 @@ func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *test
 	aliceNode, aliceWhole := referenceRowsWhole(t, alice, reference)
 	for _, reader := range []referenceRowsReader{alice, referenceRowsPerson(handler, "bob", false), referenceRowsPerson(handler, carol, false)} {
 		t.Run(reader.name, func(t *testing.T) {
-			node, whole := aliceNode, aliceWhole
+			node, whole, wholeAs := aliceNode, aliceWhole, "alice"
 			if reader.name != carol {
 				node, whole = referenceRowsWhole(t, reader, reference)
+				wholeAs = reader.name
 			}
 			cites := func(kind, id string) func(referenceRowsEdge) bool {
 				return func(edge referenceRowsEdge) bool { return edge.Node.Kind == kind && edge.Node.ID == id }
@@ -643,8 +714,8 @@ func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *test
 				return false
 			}
 			for _, source := range sources {
-				if !slices.ContainsFunc(whole, cites(source.kind, source.id)) {
-					t.Fatalf("the whole read as %s lists no row of the %s %s", reader.name, source.kind, source.id)
+				if listed, want := slices.ContainsFunc(whole, cites(source.kind, source.id)), source.author == "" || source.author == wholeAs; listed != want {
+					t.Fatalf("the whole read as %s lists a row of the %s %s: %v, want %v", wholeAs, source.kind, source.id, listed, want)
 				}
 			}
 			for _, surface := range []string{"header", "details"} {

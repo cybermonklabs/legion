@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -58,13 +60,13 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	var page refs.ReferencedByPage
 	list := graphEdgeList{}
 	footnoted := []refs.Edge(nil)
+	var pinned footnoteVersions
 	ctx, err := s.inReferenceSnapshot(ctx, &listing, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if page, err = refs.ReferencedByRows(ctx, tx, who, listing, query.Offset, query.Limit); err != nil || page.Node.Kind == "" {
 			return err
 		}
-		edges := refs.Query{Origins: listing.Origins, Direction: "in", Kind: "issue", ID: listing.Issue}
-		if err = refs.SetDocumentMentionExcerpts(ctx, tx, who, edges, page.Edges); err != nil {
+		if err = refs.SetPageMentionExcerpts(ctx, tx, who, listing, page.Edges); err != nil {
 			return err
 		}
 		list.edges, footnoted = page.Edges, page.Edges
@@ -77,6 +79,9 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		if footnoted, err = footnotedEdges(ctx, tx, who, listing, page.Edges); err != nil {
+			return err
+		}
+		if pinned, err = footnoteVersionsOf(ctx, tx, footnoted); err != nil {
 			return err
 		}
 		list.texts, err = graphExcerptBlockTexts(ctx, tx, who, page.Edges)
@@ -92,7 +97,7 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	s.projectStatusReferences(ctx, &page.Node, page.Edges, list.statusCommentTexts)
 	var prefixes graphPrefixes
-	footnotes := s.readGraphFootnotes(ctx, page.Node, footnoted, trees, &prefixes)
+	footnotes := s.readGraphFootnotes(ctx, page.Node, footnoted, trees, &prefixes, pinned)
 	reader := s.readDisplayTrees(ctx, trees)
 	items := graphEdgeReads(page.Edges, trees, footnotes.excerpts, s.graphExcerptsHidden(list, trees))
 	if items == nil {
@@ -116,32 +121,22 @@ type referenceReadHooks struct {
 	afterViewer func()
 }
 
+var referenceSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
 func (s *server) inReferenceSnapshot(ctx context.Context, listing *refs.ReferencedByQuery, read func(context.Context, pgx.Tx) error) (context.Context, error) {
-	pool, err := s.readyPool()
-	if err != nil {
-		return ctx, err
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return ctx, err
-	}
-	defer func() {
-		rollback, cancelRollback := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
-		defer cancelRollback()
-		_ = tx.Rollback(rollback)
-	}()
-	if _, err := tx.Exec(ctx, "set local jit = off"); err != nil {
-		return ctx, err
-	}
-	held, viewer, err := snapshotViewerOf(ctx, tx)
-	if err != nil {
-		return ctx, err
-	}
-	listing.Viewer = viewer
-	if hooks := s.referenceReadHooks; hooks != nil && hooks.afterViewer != nil {
-		hooks.afterViewer()
-	}
-	return held, read(held, tx)
+	held := ctx
+	err := s.inSettingsRead(ctx, referenceSnapshot, jitOff, func(tx pgx.Tx) error {
+		viewing, viewer, err := snapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		held, listing.Viewer = viewing, viewer
+		if hooks := s.referenceReadHooks; hooks != nil && hooks.afterViewer != nil {
+			hooks.afterViewer()
+		}
+		return read(held, tx)
+	})
+	return held, err
 }
 
 func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +176,7 @@ func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, fil
 		s.writeHandlerError(w, r, err)
 		return nil, refs.ReferencedByQuery{}, model.Actor{}, false
 	}
-	return requestWithViewer(r, actor).Context(), listing, actor.Recorded(), true
+	return requestWithViewer(r, actor).Context(), listing, actor, true
 }
 
 func referencedByIssueMissing(to string) error {
@@ -243,4 +238,52 @@ func footnotedEdges(ctx context.Context, q refs.BatchQueryer, who model.Actor, l
 		}
 	}
 	return held, nil
+}
+
+type footnoteVersions map[string]int
+
+func footnoteVersionsOf(ctx context.Context, q store.Queryer, edges []refs.Edge) (footnoteVersions, error) {
+	var documents []string
+	for _, edge := range edges {
+		if block, calls := refs.FootnotedDocumentBlock(edge.GraphEdge); calls && !slices.Contains(documents, block.ArtifactID) {
+			documents = append(documents, block.ArtifactID)
+		}
+	}
+	pinned := footnoteVersions{}
+	if len(documents) == 0 {
+		return pinned, nil
+	}
+	rows, err := q.Query(ctx, `select artifact_id::text, max(number) from artifact_versions where artifact_id = any($1::uuid[]) group by artifact_id`, documents)
+	if err != nil {
+		return nil, err
+	}
+	var document string
+	var number int
+	_, err = pgx.ForEachRow(rows, []any{&document, &number}, func() error {
+		pinned[document] = number
+		return nil
+	})
+	return pinned, err
+}
+
+func (s *server) footnotesCalledAt(ctx context.Context, pinned footnoteVersions, keys []int, texts map[int]drawnText, documents *footnoteDocuments) (map[int]blockTreeSource, map[int]string) {
+	if pinned == nil {
+		return calledFootnotes(ctx, s, keys, texts, 0, documents)
+	}
+	var order []string
+	keysOf := map[string][]int{}
+	for _, key := range keys {
+		document := texts[key].block.ArtifactID
+		if _, held := keysOf[document]; !held {
+			order = append(order, document)
+		}
+		keysOf[document] = append(keysOf[document], key)
+	}
+	called, placed := map[int]blockTreeSource{}, map[int]string{}
+	for _, document := range order {
+		calledIn, placedIn := calledFootnotes(ctx, s, keysOf[document], texts, pinned[document], documents)
+		maps.Copy(called, calledIn)
+		maps.Copy(placed, placedIn)
+	}
+	return called, placed
 }

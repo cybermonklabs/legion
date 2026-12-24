@@ -121,7 +121,7 @@ func (s *server) readReferences(
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
-			footnotes := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			footnotes := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes, nil)
 			reader := s.readDisplayTrees(r.Context(), trees)
 			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.shape(reader, footnotes, prefixes)
@@ -188,7 +188,7 @@ func (s *server) readReferences(
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
 	}
-	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes, nil)
 	reader := s.readDisplayTrees(r.Context(), trees)
 	answer := graphReferencesRead{
 		Node:         graphNodeRead{GraphNode: node},
@@ -268,7 +268,7 @@ type graphFootnotes struct {
 	excerpts  map[int]blockTreeSource
 }
 
-func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {
+func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes, pinned footnoteVersions) graphFootnotes {
 	var footnotes graphFootnotes
 	if !trees {
 		return footnotes
@@ -300,7 +300,7 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 	}
 	if texts != nil {
 		var placed map[int]string
-		footnotes.excerpts, placed = calledFootnotes(ctx, s, keys, texts, 0, &documents)
+		footnotes.excerpts, placed = s.footnotesCalledAt(ctx, pinned, keys, texts, &documents)
 		footnotes.node = footnotes.excerpts[graphNodeText]
 		delete(footnotes.excerpts, graphNodeText)
 		if prefix, found := placed[graphNodeText]; found {
