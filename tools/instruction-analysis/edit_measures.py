@@ -177,14 +177,17 @@ def touched(turn, patterns):
 
 
 _READ_VERBS = re.compile(
-    r'^\s*(?:[A-Z_]+=\S*\s+)*(?:cd\b|cat|grep|rg|ls|head|tail|wc|find|stat|file|less|echo|printf|jq|date|seq|sleep|'
+    r'^\s*(?:[A-Z_]+=\S*\s+)*(?:cd\b|cat|grep|rg|ls|head|tail|wc|find|stat|file|less|echo|printf|jq|date|seq|sleep|mktemp|'
     r'sed\s+-n|awk|diff|sort|uniq|cut|tr|readlink|realpath|test|\[|true|false|'
     r'git\s+(?:-C\s+\S+\s+)?(?:log|show|diff|status|grep|blame|rev-parse|ls-files|ls-remote|merge-base|fetch)|'
     r'jj\s+(?:log|status|show|diff|st)|gh\s+(?:pr|run|issue)\s+(?:view|list|checks|diff|status)|'
     r'gh\s+api\b(?!.*(?:\s-X\s*(?!GET\b)\w|--method[= ]+(?!GET\b)\w|\s-[fF]\s|--(?:raw-)?field|--input))|'
-    r'dispatch\s+(?:read|search|doc-read|issues|whoami|answers))\b')
-# Shell syntax around a command: loop and branch keywords, a lowercase variable assignment, `$(`.
-_SHELL_LEAD = re.compile(r'^\s*(?:(?:do|then|else|elif|if|while|until|!|\{|\()\s+|\w+=\$?\(?|\$\()+')
+    r'dispatch\s+(?:read|search|doc-read|issues|whoami|answers|open-asks)|knives\s+status|'
+    r'[\w./-]+(?:\s+[\w-]+)*\s+(?:--help|-h)(?=\s|$))\b')
+# Shell syntax around a command: loop and branch keywords, a lowercase variable assignment, `$(`, and a
+# `timeout` or `nice` wrapper.
+_SHELL_LEAD = re.compile(r'^\s*(?:(?:do|then|else|elif|if|while|until|!|\{|\()\s+|\w+=\$?\(?|\$\(|'
+                         r'timeout\s+\d+[smh]?\s+|nice(?:\s+-n\s*\d+)?\s+)+')
 _SHELL_ONLY = re.compile(r'^\s*(?:for\s+\w+\s+in\b.*|done|fi|esac|\}|\)+|:)?\s*$')
 _DELEGATE_PATH = re.compile(r'^(?:agent://|xd://(?:envoy_send|envoy_publish|slack_post))')
 

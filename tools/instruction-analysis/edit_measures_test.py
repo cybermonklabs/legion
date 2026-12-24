@@ -116,6 +116,12 @@ class TouchTest(unittest.TestCase):
         for command in ('gh api -X POST repos/x/collector/issues -f title=t', 'gh api --method PATCH repos/x/collector',
                         'for r in collector; do gh pr merge $r; done'):
             self.assertTrue(m.acts_on([call('bash', command=command)], patterns), command)
+        for command in ('timeout 60 dispatch doc-read --issue X-1 --artifact spec | grep collector',
+                        "dispatch ask --help 2>&1 | sed -n '1,40p'; echo collector", 'knives status collector',
+                        'f=$(mktemp); echo collector'):
+            self.assertFalse(m.acts_on([call('bash', command=command)], patterns), command)
+        for command in ('timeout 60 dispatch ask --issue X-1 --question collector', 'nice -n 5 rm -rf collector'):
+            self.assertTrue(m.acts_on([call('bash', command=command)], patterns), command)
 
     def test_acts_on_counts_writes_and_hand_offs_not_reads(self):
         patterns = [r'collector']
