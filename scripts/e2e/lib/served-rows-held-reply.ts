@@ -23,6 +23,7 @@ import {
   type SendSurface,
   type ShownSend,
 } from "./served-rows-held-kit";
+import { postedEachOutcomeOnceBy } from "./served-rows-receipts";
 import { RECORD_LINE, storeDownAtStart } from "./served-rows-refusals";
 import type { RowContext } from "./served-rows-run";
 import { NOT_YET_KNOWN } from "./served-rows-seams";
@@ -101,18 +102,11 @@ async function restartDroppingReceipts(
   }
 }
 
-/** Whether exactly one of `posts` reached Dispatch, which took it, sent by the process `by`. */
-function postedOnceBy(posts: DispatchExchange[], by: OwnedProcess | undefined): boolean {
-  const reached = posts.filter((post) => post.outcome === "forwarded");
-  const [post] = reached;
-  return (
-    reached.length === 1 &&
-    post !== undefined &&
-    (post.status ?? 0) >= 200 &&
-    (post.status ?? 0) < 300 &&
-    post.caller.role === "plugin" &&
-    post.caller.pid === by?.pid
-  );
+/** Whether the bridge proved the take of the Send `message` by its echo or a result, not by its
+ *  row: its stderr, since a rewrite of its journal drops a settled delivery's take record. */
+function takenOffRow(session: Session, message: string): boolean {
+  const proof = new RegExp(`Envoy delivery ${message} is taken: its (?:echo|result)$`);
+  return session.lines(proof).length > 0;
 }
 
 /** The newest attempt of each of `sends`, as Dispatch holds it now. */
@@ -700,8 +694,9 @@ function savedWatches(session: Session): string[] | undefined {
  * readable, Claude Code continues, and claude-envoy is killed at once and restarted, the receipts
  * the old server posted dropped, so every outcome comes after the restart: the restarted
  * claude-envoy posts each Send's written receipt once, the oldest's included, and no card keeps
- * the cannot-be-told text
- * after its outcome.
+ * the cannot-be-told text after its outcome. A Send whose take Claude Code's echo or a result
+ * proves before a read finds its row gets the taken receipt of the bridge's taken line first,
+ * once, which its written receipt replaces.
  */
 export async function watch65(ctx: RowContext): Promise<void> {
   const { session, view } = await ctx.anchored();
@@ -826,15 +821,21 @@ export async function watch65(ctx: RowContext): Promise<void> {
       (await view.page.getByRole("button", { name: "Load earlier turns" }).count()) > 0,
     kept: liveKept,
   };
+  const offRow = sends
+    .filter(({ sent }) => takenOffRow(session, sent.id))
+    .map(({ label }) => label);
   const notOnce = sends
     .map(({ label, sent }) => ({ label, posts: posts.get(sent.id) ?? [] }))
-    .filter((sent) => !postedOnceBy(sent.posts, restart?.fresh));
+    .filter(
+      (sent) => !postedEachOutcomeOnceBy(sent.posts, restart?.fresh, offRow.includes(sent.label))
+    );
   ctx.facts.restart = restart;
   ctx.facts.written = final.map((attempt, i) => ({
     label: sends[i]?.label,
     writeReceipt: attempt?.write_receipt,
     writtenAt: attempt?.written_at,
   }));
+  ctx.facts.takenOffRow = offRow;
   ctx.facts.notOnce = notOnce;
   ctx.facts.keptText = keptText;
   check(
@@ -849,8 +850,8 @@ export async function watch65(ctx: RowContext): Promise<void> {
   );
   check(
     notOnce.length === 0,
-    "Watch-65: the restarted claude-envoy posts every outcome once: one write receipt for each Send, the oldest's included",
-    { notOnce, fresh: restart?.fresh }
+    "Watch-65: the restarted claude-envoy posts every outcome once: one written receipt for each Send, the oldest's included, after at most one taken receipt where its echo or a result proved its take",
+    { notOnce, fresh: restart?.fresh, takenOffRow: offRow }
   );
   check(
     undrawnAreOldest && undrawn.length < sends.length,
@@ -1024,7 +1025,9 @@ export async function mergedRow(ctx: RowContext): Promise<void> {
     await Promise.all(ids.map((id) => ctx.dispatch.latest(id)))
   );
   check(
-    ids.every((id) => postedOnceBy(posts[id] ?? [], restart?.fresh)),
+    ids.every((id) =>
+      postedEachOutcomeOnceBy(posts[id] ?? [], restart?.fresh, takenOffRow(session, id))
+    ),
     "Merged-row: the restarted claude-envoy posts each folded Send's written receipt once",
     { posts, fresh: restart?.fresh }
   );
