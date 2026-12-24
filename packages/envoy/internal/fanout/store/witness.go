@@ -237,6 +237,11 @@ func (o *Owner) WitnessCheckpoint(ctx context.Context) (*listenerwire.FanoutChec
 // ends with a 404 on a failed load (filestore.go MultiLastMsgs), so a chunk that returns the
 // checkpoint message stored at witness proves that its own store reached witness: each chunk names
 // the checkpoint's key beside its keys, and a chunk without that exact message proves nothing.
+// A chunk that a replica short of witness answered, or whose request did not end, is read again
+// with a warning (chunkReadAgain): any replica answers a direct get. Every other chunk that
+// decides nothing, a failed load (bus.ErrDirectLoadFailed), an invalid message or an answer over
+// its byte bound among them, reads its keys as unavailable (ErrKeyUnavailable), with an alert, as
+// a listed key that does not read is, and is read again too.
 func ReadState(ctx context.Context, client *bus.Client, log *slog.Logger, witness uint64, prefixes ...string) (map[string][]byte, error) {
 	checkpoint, err := client.MessageAt(ctx, stateStream, witness)
 	if err != nil || !strings.HasPrefix(checkpoint.Subject, stateSubject("checkpoint.")) || nats.Header(checkpoint.Header).Get(witnessedIdentityHeader) == "" {
@@ -312,7 +317,7 @@ func readStateAt(ctx context.Context, client *bus.Client, log *slog.Logger, chec
 				if actual.Sequence != checkpoint.Sequence || !bytes.Equal(actual.Data, checkpoint.Data) ||
 					nats.Header(actual.Header).Get(witnessedSeqHeader) != nats.Header(checkpoint.Header).Get(witnessedSeqHeader) ||
 					nats.Header(actual.Header).Get(witnessedIdentityHeader) != identity {
-					err = errors.New("chunk lacks its actual checkpoint witness")
+					err = errChunkLacksWitness
 				}
 			}
 			if err != nil {
@@ -320,15 +325,21 @@ func readStateAt(ctx context.Context, client *bus.Client, log *slog.Logger, chec
 				for _, subject := range chunk[1:] {
 					keys = append(keys, strings.TrimPrefix(subject, stateSubject("")))
 				}
-				log.Error("a witnessed state chunk is unavailable; the takeover lists and reads it again",
-					"stream", stateStream, "keys", keys, "error", fmt.Errorf("%w: %w", ErrKeyUnavailable, err))
+				if chunkReadAgain(err) {
+					log.Warn("a witnessed state chunk's answer decides nothing: a replica short of the witness answered, or the request did not end; the takeover lists and reads it again",
+						"stream", stateStream, "keys", keys, "error", err)
+				} else {
+					err = fmt.Errorf("%w: %w", ErrKeyUnavailable, err)
+					log.Error("a witnessed state chunk is unavailable; the takeover lists and reads it again",
+						"stream", stateStream, "keys", keys, "error", err)
+				}
 			}
 			results[i], errs[i] = values, err
 		})
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
-		return nil, fmt.Errorf("%w: %w: witnessed state chunk: %w", ErrUndecided, ErrKeyUnavailable, err)
+		return nil, fmt.Errorf("%w: witnessed state chunk: %w", ErrUndecided, err)
 	}
 	out := map[string][]byte{}
 	for _, values := range results {
@@ -339,4 +350,22 @@ func readStateAt(ctx context.Context, client *bus.Client, log *slog.Logger, chec
 		}
 	}
 	return out, nil
+}
+
+// errChunkLacksWitness is a chunk answered whole without the checkpoint message stored at the
+// witness: the replica that answered has not stored up to it.
+var errChunkLacksWitness = errors.New("chunk lacks its actual checkpoint witness")
+
+// chunkReadAgain reports whether err, a witnessed state chunk's read that decided nothing, is one
+// that a read again ends with no alert: a replica short of the witness answered
+// (bus.ErrDirectShortAnswer, errChunkLacksWitness), or the request did not end (its deadline, a
+// cancel, nats.go's timeout, a send refused while the connection reconnects). A short answer that
+// lasts still alerts, once the takeover's state read has decided nothing for StateReadAlertAfter.
+func chunkReadAgain(err error) bool {
+	for _, again := range []error{bus.ErrDirectShortAnswer, errChunkLacksWitness, context.DeadlineExceeded, context.Canceled, nats.ErrTimeout, bus.ErrReconnecting} {
+		if errors.Is(err, again) {
+			return true
+		}
+	}
+	return false
 }

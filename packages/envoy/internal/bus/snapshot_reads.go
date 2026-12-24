@@ -85,6 +85,26 @@ func (c *Client) StreamSubjectsAt(ctx context.Context, stream, filter, identity 
 	return out, nil
 }
 
+// ErrDirectLoadFailed is a direct multi-last answer that ends with "404 Message Not Found": the
+// store that answered resolved a message of the subjects asked and could not load it
+// (nats-server v2.15.4 stream.go, getDirectMulti).
+var ErrDirectLoadFailed = errors.New("bus: a direct multi-last's store could not load a message it resolved")
+
+// ErrDirectShortAnswer is a direct multi-last answer of a store that holds less than was asked up
+// to up_to_seq: one that holds no message of the subjects ends with "404 No Results", and one that
+// lacks some of them ends with its end of batch and nothing pending (nats-server v2.15.4
+// stream.go, getDirectMulti). Any replica of a stream that allows direct gets answers, one that
+// has not yet stored up to up_to_seq among them. An end of batch with messages pending is the
+// answer cut at its byte bound, which is not short.
+var ErrDirectShortAnswer = errors.New("bus: a direct multi-last's store holds less than was asked up to up_to_seq")
+
+// The descriptions of the statuses nats-server ends a direct multi-last with where a message it
+// resolved failed to load, and where it holds no message of the subjects asked.
+const (
+	directLoadFailed = "Message Not Found"
+	directNoResults  = "No Results"
+)
+
 // DirectMultiLast reads exact subjects in one isolated multi_last request. It
 // returns no partial result: every subject and the successful terminator are
 // required. Currency must be proved by an actual witness among these messages.
@@ -145,7 +165,14 @@ func (c *Client) DirectMultiLast(ctx context.Context, stream string, subjects []
 		}
 		if status := msg.Header.Get("Status"); status != "" {
 			if status != "204" || msg.Header.Get("Nats-Num-Pending") != "0" || len(out) != len(asked) {
-				return nil, fmt.Errorf("bus: incomplete direct multi-last: status %s, pending %q, received %d of %d", status, msg.Header.Get("Nats-Num-Pending"), len(out), len(asked))
+				err := fmt.Errorf("bus: incomplete direct multi-last: status %s %q, pending %q, received %d of %d", status, msg.Header.Get("Description"), msg.Header.Get("Nats-Num-Pending"), len(out), len(asked))
+				switch description := msg.Header.Get("Description"); {
+				case status == "404" && description == directLoadFailed:
+					return nil, fmt.Errorf("%w: %w", ErrDirectLoadFailed, err)
+				case status == "404" && description == directNoResults, status == "204" && msg.Header.Get("Nats-Num-Pending") == "0":
+					return nil, fmt.Errorf("%w: %w", ErrDirectShortAnswer, err)
+				}
+				return nil, err
 			}
 			return out, nil
 		}

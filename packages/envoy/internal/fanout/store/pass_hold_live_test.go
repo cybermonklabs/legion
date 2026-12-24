@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -360,5 +361,107 @@ func TestACopyRefusedWhileTheConnectionReconnectsDiscardsThePassWithTheOwnerRunn
 	lead = fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
 	if lead.Ahead != 0 || len(lead.Control.Passes()) != 2 || owner.Err() != nil {
 		t.Fatalf("after the next pass %s holds the copies %+v, leading by %d, and the owner's stop is %v; want it stored in both and the owner running", topology.ControlStream, lead.Control.Passes(), lead.Ahead, owner.Err())
+	}
+}
+
+// A pass that waits to be stored in ENVOY_NOTIFICATIONS waits across a reconnect of its storage
+// connection, and stops its owner once Close has ended that connection. Partition 0's owner runs on
+// a storage connection that reconnects with no reconnect buffer, as a deployment's does, and on a
+// fake clock that holds its retry interval. Pass 2's ENVOY_NOTIFICATIONS write is let go into a
+// full stream, so it is refused for room and waits, its copy stored in ENVOY_CONTROL.
+//   - Where the proxy cuts the connection, pass 2's next try, while the connection is down, stores
+//     nothing and waits again rather than end; once there is room and the connection is back, it
+//     is stored, with the owner running.
+//   - Where Close ends the connection, pass 2's next try arms no other wait: no try on that
+//     connection can store it, and its copy is stored already, so the owner stops as at a write
+//     whose outcome is unknown (store.ErrUnanswered), and the writer counts no discard.
+func TestAPassWaitingToBeStoredWaitsAcrossAReconnectAndStopsItsOwnerOnAClosedConnection(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		closed bool
+	}{
+		{"the connection reconnects", false},
+		{"Close ends the connection", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := startWorldOf(t, fanouttest.Options{NotificationsMaxBytes: roomLimit})
+			cipher := startCipher(t, "P01")
+			cipher.dispatch.answer("P01", "acme/pub")
+			fake := clocktest.New(time.Now())
+			cfg := config(0, holderA)
+			cfg.Clock = fake
+			conn, proxy := w.rig.ConnectFanout(t, 0, append(reconnecting(), natsgo.ReconnectBufSize(-1))...)
+			owner, err := store.Acquire(testnats.Context(t), conn, cfg)
+			if err != nil {
+				t.Fatalf("acquire partition 0 as %s: %v", holderA, err)
+			}
+			registry := metrics.New()
+			discarded := registry.NewCounter(passesDiscarded, "partition 0's passes discarded before their copy")
+			a := authorityWriter(t, owner, cipher, store.AuthorityConfig{Discarded: discarded}, "P01")
+			pass(t, a)
+			reconnects := conn.Stats().Reconnects
+			// A pass record's body holds "projects"; a validation record's, empty, does not.
+			withheld := proxy.Withhold(native.AuthorityPassSubject, `"projects"`)
+			ran := make(chan error, 1)
+			go func() { ran <- passUndeadlined(a) }()
+			requireHeldBefore(t, "pass 2's ENVOY_NOTIFICATIONS write to leave the writer", withheld.Held(), ran)
+			w.fillNotifications(t)
+			withheld.Release()
+			wait := fake.AwaitArmed(t, "pass 2's wait for room in "+bus.Stream, 1)[0]
+			// nextTry lets pass 2's wait end and answers the wait its next try arms, or, where the
+			// pass ends instead, true and its error.
+			nextTry := func() (time.Time, bool, error) {
+				fake.Set(wait)
+				var ended error
+				armed := testwait.Until(t, "pass 2 to end, or to wait to store again", func() ([]time.Time, bool) {
+					select {
+					case ended = <-ran:
+						return nil, true
+					default:
+					}
+					armed := fake.Armed()
+					return armed, len(armed) > 0
+				})
+				if len(armed) == 0 {
+					return time.Time{}, true, ended
+				}
+				return armed[0], false, nil
+			}
+			if row.closed {
+				conn.Close()
+				again, done, ended := nextTry()
+				if !done {
+					t.Fatalf("pass 2 armed a wait at %v to store again on a connection Close ended", again)
+				}
+				requireStop(t, "pass 2 on a connection Close ended", ended, store.ErrUnanswered)
+				if n := discardedCount(t, registry); n != 0 {
+					t.Fatalf("the writer counted %d discards for a pass whose copy was stored, want none", n)
+				}
+				return
+			}
+			proxy.Cut()
+			testwait.Until(t, "the storage connection to drop", func() (natsgo.Status, bool) {
+				status := conn.Status()
+				return status, status != natsgo.CONNECTED
+			})
+			again, done, ended := nextTry()
+			if done {
+				t.Fatalf("pass 2 = %v at its try while the connection reconnects, want it to wait and store again once the connection is back", ended)
+			}
+			wait = again
+			w.makeRoom(t)
+			proxy.Restore()
+			testwait.Until(t, "the storage connection to come back", func() (uint64, bool) {
+				return conn.Stats().Reconnects, conn.Stats().Reconnects > reconnects && conn.IsConnected()
+			})
+			fake.Set(wait)
+			if err := testwait.Receive(t, "pass 2 to end", ran); err != nil || owner.Err() != nil {
+				t.Fatalf("pass 2 = %v, owner's stop %v; want it stored across the reconnect, with the owner running", err, owner.Err())
+			}
+			lead := fanouttest.CheckLead(t, w.ops, fanouttest.LeadOptions{})
+			if lead.Ahead != 0 || len(lead.Notifications.Passes()) != 2 {
+				t.Fatalf("after pass 2 %s leads by %d and %s holds %d passes; want both passes stored in both streams", topology.ControlStream, lead.Ahead, bus.Stream, len(lead.Notifications.Passes()))
+			}
+		})
 	}
 }

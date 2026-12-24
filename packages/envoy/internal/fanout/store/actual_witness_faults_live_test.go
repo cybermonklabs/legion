@@ -20,11 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// A follower that has not stored up to W ends its chunk with an end of batch that echoes W and
+// holds none of the subjects asked: the read decides nothing, logs a warning and no Error
+// (requireReadAgain), and the read again takes the current state.
 func TestAnEndOfBatchEchoWithoutWProvesNoState(t *testing.T) {
 	w := startWorld(t)
 	a, js, proxy := w.acquire(t, 0, config(0, holderA))
@@ -41,10 +45,12 @@ func TestAnEndOfBatchEchoWithoutWProvesNoState(t *testing.T) {
 	// A direct-serving follower can echo W even though its local store lacks W.
 	lie := testnats.Answer{Header: []byte(fmt.Sprintf("NATS/1.0 204 EOB\r\nNats-Num-Pending: 0\r\nNats-UpTo-Sequence: %d\r\n\r\n", witness))}
 	bad := proxy.StaleAnswers("$JS.API.DIRECT.GET."+fanouttest.StateStream, key, 1, lie)
-	if values, err := store.ReadState(ctx, client, slog.Default(), witness, "context.0."); !errors.Is(err, store.ErrUndecided) || values != nil {
+	var logs logtest.Recorder
+	if values, err := store.ReadState(ctx, client, slog.New(&logs), witness, "context.0."); !errors.Is(err, store.ErrUndecided) || values != nil {
 		t.Fatalf("EOB echo = %+v, %v; want no state", values, err)
 	}
 	fanouttest.RequireReplaced(t, "a stale follower's EOB echo", bad)
+	requireReadAgain(t, &logs)
 	values, err := store.ReadState(ctx, client, slog.Default(), witness, "context.0.")
 	if err != nil || string(values["context.0.s.c"]) != "current" {
 		t.Fatalf("healthy retry = %+v, %v", values, err)

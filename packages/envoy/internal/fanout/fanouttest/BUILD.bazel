@@ -198,6 +198,7 @@ go_library(
 go_test(
     name = "fanouttest_test",
     srcs = [
+        "damage_alert_live_test.go",
         "loss_live_test.go",
         "permissions_live_test.go",
         "readers_live_test.go",

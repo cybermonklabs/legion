@@ -6,7 +6,7 @@ It must fail TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness i
 
 --- a/packages/envoy/internal/fanout/store/witness.go
 +++ b/packages/envoy/internal/fanout/store/witness.go
-@@ -199,6 +199,8 @@
+@@ -191,6 +191,8 @@
  		witnessedSeqHeader:      {strconv.FormatUint(read.stored, 10)},
  		witnessedIdentityHeader: {status.ID},
  	}
@@ -15,13 +15,13 @@ It must fail TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness i
  	// The first entry checks checkpoint currency; the second checks ownership.
  	// Both write identical bytes, and neither can commit without the other.
  	seq, err := commitBatchSequence(ctx, h.js, stateSubject(OwnerKey(partition)), ownerRevision, []batchEntry{
-@@ -335,7 +337,8 @@
+@@ -337,7 +339,8 @@
  		})
  	}
  	wg.Wait()
 -	if err := errors.Join(errs...); err != nil {
 +	// Control takeover-reads-alone: a chunk that failed takes nothing and refuses nothing.
 +	if err := errors.Join(errs...); err != nil && false {
- 		return nil, fmt.Errorf("%w: %w: witnessed state chunk: %w", ErrUndecided, ErrKeyUnavailable, err)
+ 		return nil, fmt.Errorf("%w: witnessed state chunk: %w", ErrUndecided, err)
  	}
  	out := map[string][]byte{}

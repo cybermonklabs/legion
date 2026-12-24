@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A fan-out takeover no longer raises an unreadable-key alert when a replica of
+  `envoy_fanout` that has not yet stored up to the takeover's witness answers its state
+  read. Any replica answers a direct get, so such a short answer
+  (`bus.ErrDirectShortAnswer`), like a request that did not end, is now read again with a
+  warning. Every other answer that decides nothing, among them a failed load, an invalid
+  message and an answer over its byte bound, still reads the chunk's keys as unavailable,
+  with its alert, and is read again. A takeover whose state read still decides nothing after
+  15 seconds alerts once and goes on reading.
+time: 2026-12-24T04:30:00Z
+custom:
+  Issue: INFRA-8633

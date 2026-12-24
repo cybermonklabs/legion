@@ -6,19 +6,19 @@ It must fail TestAnEndOfBatchEchoWithoutWProvesNoState and TestOldAAndUnloadable
 
 --- a/packages/envoy/internal/bus/snapshot_reads.go
 +++ b/packages/envoy/internal/bus/snapshot_reads.go
-@@ -146,7 +146,8 @@
+@@ -164,7 +164,8 @@
  			return nil, c.readConnectionError(err)
  		}
  		if status := msg.Header.Get("Status"); status != "" {
 -			if status != "204" || msg.Header.Get("Nats-Num-Pending") != "0" || len(out) != len(asked) {
 +			// Control trust-eob-upto: the terminator's echo of up_to_seq stands for the chunk.
 +			if status != "204" || msg.Header.Get("Nats-UpTo-Sequence") != strconv.FormatUint(through, 10) {
- 				return nil, fmt.Errorf("bus: incomplete direct multi-last: status %s, pending %q, received %d of %d", status, msg.Header.Get("Nats-Num-Pending"), len(out), len(asked))
- 			}
- 			return out, nil
+ 				err := fmt.Errorf("bus: incomplete direct multi-last: status %s %q, pending %q, received %d of %d", status, msg.Header.Get("Description"), msg.Header.Get("Nats-Num-Pending"), len(out), len(asked))
+ 				switch description := msg.Header.Get("Description"); {
+ 				case status == "404" && description == directLoadFailed:
 --- a/packages/envoy/internal/fanout/store/witness.go
 +++ b/packages/envoy/internal/fanout/store/witness.go
-@@ -293,7 +293,8 @@
+@@ -312,7 +312,8 @@
  	for i, chunk := range chunks {
  		wg.Go(func() {
  			values, err := client.DirectMultiLast(ctx, stateStream, chunk, checkpoint.Sequence, 64<<20)
