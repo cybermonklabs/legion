@@ -2,6 +2,7 @@ package natsgrant_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
