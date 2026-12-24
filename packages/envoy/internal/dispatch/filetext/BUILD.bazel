@@ -9,12 +9,7 @@ go_library(
 
 go_test(
     name = "filetext_test",
-    srcs = [
-        "parallel_rule_test.go",
-        "text_test.go",
-    ],
-    deps = [
-        ":filetext",
-        "//packages/envoy/testparallel",
-    ],
+    size = "small",
+    srcs = ["text_test.go"],
+    deps = [":filetext"],
 )

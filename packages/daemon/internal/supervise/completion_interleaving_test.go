@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// owedCompletedAssignment leaves a successful phase task's retirement owed after its write fails.
 func owedCompletedAssignment(t *testing.T) (*harness, PhaseCompletion) {
 	t.Helper()
 	h := newHarness(t)
@@ -32,7 +31,6 @@ func owedCompletedAssignment(t *testing.T) (*harness, PhaseCompletion) {
 	return h, h.m.owedWrite.completion
 }
 
-// commitOwedRetirement represents the earlier transaction committing after its answer was lost.
 func commitOwedRetirement(t *testing.T, h *harness, completion PhaseCompletion) {
 	t.Helper()
 	h.store.mu.Lock()
@@ -43,7 +41,6 @@ func commitOwedRetirement(t *testing.T, h *harness, completion PhaseCompletion) 
 	delete(h.store.deliveries, h.token)
 }
 
-// seedCompletedWork installs a valid stored certificate before the event ordering under test.
 func seedCompletedWork(h *harness, completion PhaseCompletion) {
 	h.t.Helper()
 	h.m.mu.Lock()
@@ -105,7 +102,7 @@ func TestRepairKeepsALaterUnwrittenBackgroundInvalidation(t *testing.T) {
 				h.store.fail("PutClaim", nil)
 			}
 			h.store.fail("RetireDelivery", nil)
-			h.must(IssueTurnEnded{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
 			got := h.store.load(h.token).CompletedPhase
 			if tc.invalidate && got.Session != "" {
 				t.Fatalf("repair restored %+v over later background loss", got)
@@ -144,7 +141,7 @@ func TestAnOwedRetirementKeepsTheNewRegisteredSession(t *testing.T) {
 	h.m.claim.Session = "fresh-session"
 	h.m.mu.Unlock()
 	h.store.fail("RetireDelivery", nil)
-	h.must(IssueTurnEnded{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	got := h.store.load(h.token)
 	if got.Session != "fresh-session" || got.Pending != nil || got.CompletedPhase.Session != "" {
 		t.Fatalf("the retirement left session %q, pending %+v and completion %+v from %q; want the fresh session and no stale completion",

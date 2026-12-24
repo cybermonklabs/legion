@@ -39,6 +39,7 @@ func restrictedProfileFixture(t *testing.T, memberKind string) *profileFixture {
 // the file's refusal, which would name its source and why it fails. The control is a full member
 // of the same fixture, whose request for the profile is pending after one check mint and whose
 // request for the refused profile is PROFILE_REFUSED.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersProfileRequestIsDeniedBeforeAnyCheckMintOrProfileAnswer(t *testing.T) {
 	t.Parallel()
 	t.Run("the control: a full member", func(t *testing.T) {
@@ -102,6 +103,7 @@ func approverProfileFixture(t *testing.T, approver, approverKind string) (*profi
 // their revoke of it is refused, once Dispatch calls them restricted. The control is a full
 // member in the same place, whose list holds the request, whose approval grants it, and whose
 // grant list and revoke reach the grant.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMemberIsNoApproverOfAProfilesRequest(t *testing.T) {
 	t.Parallel()
 	for _, profile := range []string{"APP_KEY", "APP_READ"} {

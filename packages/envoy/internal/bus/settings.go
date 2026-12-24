@@ -70,6 +70,44 @@ func ParseListenerRole(value string) (bool, error) {
 	}
 }
 
+// NotificationsRetentionEnvVar is envoy-listener's setting for WithInterestRetention, and
+// NotificationsRetentionLimits and NotificationsRetentionInterest the two values it takes. The
+// listener's parse (internal/config) and envoy-infra's listener settings
+// (github.com/sjawhar/envoy/infra/core), which may not compile internal/config, both name them.
+const (
+	NotificationsRetentionEnvVar   = "ENVOY_NOTIFICATIONS_RETENTION"
+	NotificationsRetentionLimits   = "limits"
+	NotificationsRetentionInterest = "interest"
+)
+
+// ParseNotificationsRetention reads NotificationsRetentionEnvVar: unset, blank or limits leaves
+// the deployed retention (false), interest asks for interest retention (true), and anything else
+// is refused naming the variable and the value.
+func ParseNotificationsRetention(raw string) (bool, error) {
+	switch value := strings.TrimSpace(raw); value {
+	case "", NotificationsRetentionLimits:
+		return false, nil
+	case NotificationsRetentionInterest:
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be %s or %s, got %q", NotificationsRetentionEnvVar,
+			NotificationsRetentionLimits, NotificationsRetentionInterest, value)
+	}
+}
+
+const NotificationsAllowMsgTTLEnvVar = "ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL"
+
+func ParseNotificationsAllowMsgTTL(value string) (bool, error) {
+	switch value {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got %q", NotificationsAllowMsgTTLEnvVar, value)
+	}
+}
+
 // ParseNATSReplicas reads ReplicasEnvVar, the deployment's replica count: unset or blank is 1,
 // and otherwise a whole number from 1 to MaxReplicas. Anything else (0, a negative number, more
 // than NATS keeps, a word) is refused naming the variable and the value, at load rather than as a

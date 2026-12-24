@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "hubprocess_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/hubprocess",
+    visibility = ["//visibility:private"],
+    deps = select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/testnats",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_binary(
+    name = "hubprocess",
+    embed = [":hubprocess_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# keep
+go_binary(
+    name = "hubprocess_test_plain",
+    basename = "hubprocess",
+    embed = [":hubprocess_lib"],
+    race = "off",
+    visibility = ["//packages/envoy/internal/cipher/natscallout:__pkg__"],
+)

@@ -1,8 +1,3 @@
-// Applies a delivery view's `delta` frame from GET /ws/live (LEGION-690) to the body the page
-// holds, and its revision changes to the revisions the page holds. Pure: no React, no cache.
-// Dispatch sends only what moved, so every field, list item, map entry and count the delta does
-// not name stays the very object it was, and a delta that names nothing returns the body itself,
-// which re-renders nothing.
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -16,10 +11,6 @@ import { compareTimestamps } from "../../../lib/timestamps";
 
 type Item = { readonly id: string | number };
 
-/** The order Dispatch lists each live list in, ties broken by id so a merge of upserts always
- *  lands in one order: pull requests by merge time (`ListPullRequestsInWindow`), runs by their head
- *  commit's time, then id (`deliveryTimelineCompute`'s sort of `runs`), session groups by name,
- *  case aside (`ListSessionGroups`, `order by lower(g.name), g.id`). */
 const ORDERS = {
   prs: (a: DeliveryPR, b: DeliveryPR) =>
     compareNullableTimestamps(a.merged_at, b.merged_at) || compareText(a.id, b.id),
@@ -32,13 +23,11 @@ function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** A window pull request always has a merge time; null sorts last, should one ever arrive. */
 function compareNullableTimestamps(a: string | null, b: string | null): number {
   if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
   return compareTimestamps(a, b);
 }
 
-/** `items` with `upsert` merged in by id and `remove` dropped, re-sorted by `order`. */
 function mergeList<T extends Item>(
   items: readonly T[],
   upsert: readonly T[],
@@ -51,7 +40,6 @@ function mergeList<T extends Item>(
   return [...byId.values()].sort(order);
 }
 
-/** `entries` with each key set to its change's value, or deleted when the change is null. */
 function mergeEntries<V>(
   entries: Readonly<Record<string, V>>,
   changes: Readonly<Record<string, V | null>>
@@ -64,7 +52,6 @@ function mergeEntries<V>(
   return next;
 }
 
-/** A two-level map with each first-level entry merged by `mergeEntries`. */
 function mergeNestedEntries<V>(
   entries: Readonly<Record<string, Readonly<Record<string, V>>>>,
   changes: Readonly<Record<string, Readonly<Record<string, V | null>>>>
@@ -76,9 +63,6 @@ function mergeNestedEntries<V>(
   return next;
 }
 
-/** `body` with `delta` applied: its lists' upserts merged in by id and removes dropped, each list
- *  in Dispatch's order; its maps' and counts' entries set, or deleted where null; and its `set`
- *  fields replaced whole. An empty delta returns `body` itself. */
 export function applyDelta<B extends DeliveryLiveBody>(body: B, delta: DeliveryLiveDelta): B {
   const lists = Object.entries(delta.items);
   const maps = Object.entries(delta.maps);
@@ -86,8 +70,6 @@ export function applyDelta<B extends DeliveryLiveBody>(body: B, delta: DeliveryL
   const set = Object.entries(delta.set);
   if (lists.length + maps.length + counts.length + set.length === 0) return body;
 
-  // DeliveryLiveBody is a union of response bodies with no shared field shape. The delta names
-  // fields by the server's field classes, so this generic merge reads and writes the body by name.
   const held = body as unknown as Record<string, unknown>;
   const next: Record<string, unknown> = { ...held };
   for (const [list, changes] of lists) {
@@ -115,12 +97,9 @@ export function applyDelta<B extends DeliveryLiveBody>(body: B, delta: DeliveryL
     );
   }
   for (const [field, value] of set) next[field] = value;
-  // Every field the delta could name has been replaced with the same JSON shape the server sent.
   return next as unknown as B;
 }
 
-/** `revs` with a delta's revision changes applied, section by section: each key set to its new
- *  revision, or deleted where it is null. */
 export function applyRevs(
   revs: DeliveryLiveRevs,
   changes: DeliveryLiveRevChanges

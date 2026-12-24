@@ -11,7 +11,6 @@ import { ctxErrorText, type DispatchGet, envelopeData, Unreadable } from "./sour
 export type Outcome = "close" | "link" | "hand_on" | "ask";
 export const OUTCOMES: readonly Outcome[] = ["close", "link", "hand_on", "ask"];
 
-/** One version of a record: its commit, the commit's time, its `Session:` line and the text. */
 export interface RecordVersion {
   commit: string;
   at: string;
@@ -19,7 +18,6 @@ export interface RecordVersion {
   text: string;
 }
 
-/** The versions of a record committed between two times, oldest first. */
 export type RecordHistory = (
   path: string,
   since: string,
@@ -32,45 +30,31 @@ interface OwnerNames {
   email: string;
 }
 
-/** The times the sources a record cites give, each null when the source does not date it. */
 export interface DatedFacts {
-  /** The first render header of `ctx --json resolve <pointer>`. */
   message(pointer: string): Promise<{ ts: string; author: string } | null>;
-  /** The Dispatch issue a URL names, as it stood at `at`. */
   issueAt(url: string, at: string): Promise<{ open: boolean; created_at: string } | null>;
-  /** Who answered a Dispatch ask, and when. */
   answer(ref: string): Promise<{ user: string; at: string } | null>;
-  /** When a GitHub item merged or closed, or when a Dispatch issue reached done. */
   doneAt(url: string): Promise<string | null>;
 }
 
-/** What later happened to a record: the verdict that was right from `from` to `cut`. */
 export interface OutcomeEvent {
   path: string;
   outcome: Outcome;
   from: string;
   cut: string;
-  /** The time and commit of the version that shows the outcome. */
   at: string;
   commit: string;
   evidence: string[];
 }
 
-/**
- * An outcome a record's history shows whose source gives no time, so no span can be cut for it:
- * something happened to the record, and when is not known.
- */
 export interface UndatedOutcome {
   path: string;
-  /** When the record became the owner's open item, where the span of a dated outcome would begin. */
   from: string;
-  /** The time and commit of the version that shows the outcome. */
   at: string;
   commit: string;
   evidence: string[];
 }
 
-/** What a record's history shows happened to it: the dated outcomes and those with no date. */
 export interface RecordOutcomes {
   events: OutcomeEvent[];
   undated: UndatedOutcome[];
@@ -80,19 +64,14 @@ interface OutcomeReading {
   agreed: number;
   total: number;
   byVerdict: Record<Outcome, { agreed: number; total: number }>;
-  /** Verdicts with no outcome within 7 days. */
   none: number;
-  /** Verdicts with no dated outcome but an outcome with no date within 7 days: any act may be it. */
   undated: number;
-  /** Verdicts whose record's history or sources could not be read. */
   unreadable: number;
 }
 
-/** A record status that still lists it as open (ctx-memory's schema). */
 const OPEN_STATUSES = ["open", "deferred", "proposed"];
 const PROXY_SESSION = "owner-proxy.graph_items.";
 const SECOND = 1000;
-/** An outcome counts for a verdict only when it shows within this long after the verdict. */
 const OUTCOME_WINDOW_MS = 7 * DAY_MS;
 const GIT_TIMEOUT_MS = 60_000;
 const PAGE = 100;
@@ -103,23 +82,16 @@ const DISPATCH_ISSUE = /^(?:dispatch:\/\/|https?:\/\/[^/]+\/issues\/)([A-Z][A-Z0
 const GITHUB_ITEM = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:pull|issues)\/(\d+)\/?$/;
 const ASK_ID = /\/asks?\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/;
 
-/** RFC 3339 in UTC, with milliseconds only when the time has them. */
 export function rfc3339(time: number): string {
   return new Date(time).toISOString().replace(/\.000Z$/, "Z");
 }
 
-/**
- * A render header of a ctx message: `[<ts>] <author> [top-level]` or `[<ts>] <author> [reply in
- * thread <ts>]`. ctx writes the suffix on every header, so a body line that only starts with a
- * bracketed time, as a quoted log line does, is no header.
- */
 export function renderHeader(line: string): { ts: string; author: string } | null {
   const match = HEADER.exec(line);
   if (match === null || Number.isNaN(Date.parse(match[1] as string))) return null;
   return { ts: match[1] as string, author: match[2] as string };
 }
 
-/** The history GitHub gives: `commits?path=&since=&until=`, then each version's `contents?ref=`. */
 export function githubHistory(repository: string, gh: GhGet): RecordHistory {
   return async (path, since, until) => {
     const listed: { sha: string; at: string; message: string }[] = [];
@@ -150,7 +122,6 @@ export function githubHistory(repository: string, gh: GhGet): RecordHistory {
     for (const commit of listed.reverse()) {
       const route = `repos/${repository}/contents/${encoded}?ref=${commit.sha}`;
       const r = await gh(route);
-      // A commit that removed the path has no version of it.
       if (r.status === 404) continue;
       const content = field(r.body, "content");
       if (
@@ -171,10 +142,6 @@ export function githubHistory(repository: string, gh: GhGet): RecordHistory {
   };
 }
 
-/**
- * The history of a local clone: `git log --reverse` of the commits that left the path in place,
- * then every version's text in one `git cat-file --batch`, since each git start costs time.
- */
 export function gitHistory(clone: string): RecordHistory {
   const git = async (args: string[], stdin?: string): Promise<string> => {
     const r = await captureCommand(["git", "-C", clone, ...args], {
@@ -194,7 +161,6 @@ export function gitHistory(clone: string): RecordHistory {
         "log",
         "-z",
         "--reverse",
-        // Every change but a removal; git 2.43 lists nothing for a lone lowercase `d`.
         "--diff-filter=ACMRTUXB",
         `--since=${since}`,
         `--until=${until}`,
@@ -226,7 +192,6 @@ export function gitHistory(clone: string): RecordHistory {
         throw new Unreadable(`git cat-file read ${commit}:${path} as ${header}`);
       }
       const end = eol + 1 + Number(size);
-      // Sizes count bytes of the text read back as UTF-8, so a blob that is not UTF-8 misaligns.
       if (batch[end] !== 10) throw new Unreadable(`${commit}:${path} is not UTF-8 text`);
       versions.push({
         commit,
@@ -244,12 +209,6 @@ function issueKey(url: string): string | null {
   return DISPATCH_ISSUE.exec(url)?.[1] ?? null;
 }
 
-/**
- * The body of a read that answered 200, or null when Dispatch answered 404: Dispatch answers 404
- * only for an item that does not exist, which holds no date. GitHub answers 404 also for a private
- * repository the token cannot see, so a GitHub 404 is unreadable, as is a read that failed or
- * answered anything else: never dateless.
- */
 async function bodyOrMissing(
   read: GhGet | DispatchGet,
   path: string,
@@ -273,21 +232,12 @@ async function bodyOrMissing(
   return r.body;
 }
 
-/**
- * Each fact is null only when its source answered and holds no date: a pointer ctx answers it
- * cannot find or whose text has no render header, a Dispatch item that answers 404, an ask with no
- * answer, an item not closed. A read that fails, a pointer ctx cannot parse or whose source failed,
- * a GitHub 404, or an answer of an unexpected form throws Unreadable, so the record's outcome is not
- * known rather than undated.
- */
 export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts {
   return {
     async message(pointer) {
       const name = `ctx resolve ${pointer}`;
       const r = await run(["--json", "resolve", pointer], { timeoutMs: CTX_READ_TIMEOUT_MS });
       if (r.timedOut) throw new Unreadable(`${name} ran past its limit`);
-      // ctx prints its envelope and exits 1 whenever a result holds an error: a pointer it cannot
-      // find, one it cannot parse, or a source that failed. Only the first holds no date.
       const result = listField(envelopeData(r.stdout, "resolve"), "results")[0];
       const error = field(result, "error");
       if (typeof error === "string") {
@@ -379,7 +329,6 @@ function readVersion(version: RecordVersion): Read | null {
     if (error instanceof RecordTextError) return null;
     throw error;
   }
-  // Two claims may cite one source; it is one piece of evidence.
   const sources = [
     ...new Set(
       [front.source, ...listField(front, "quotes").map((quote) => field(quote, "source"))].filter(
@@ -399,13 +348,6 @@ function isOwner(author: string, who: OwnerNames): boolean {
   return [who.person, who.github, who.email].some((n) => n !== "" && n.toLowerCase() === name);
 }
 
-/**
- * What later happened to a record, from its versions oldest first. A span is clamped to the time
- * the record became the owner's open item, and a span that ends before it begins is no outcome.
- * No span ends after the version before the one that shows the outcome: ctx can date a source
- * after the commit that cites it (a document's last edit, an event's start), and a later cut would
- * pick a version of the record that already shows the outcome.
- */
 export async function outcomeEvents(
   path: string,
   versions: readonly RecordVersion[],
@@ -456,8 +398,6 @@ export async function outcomeEvents(
     const added = w.sources.filter((source) => !v.sources.includes(source));
 
     if (!isOpen(w.front)) {
-      // Each dated source `w` adds: when it settled the record, and the act it shows was needed
-      // before then (`ask` for the owner's answer, `hand_on` for another's, none for a done link).
       const settling: {
         source: string;
         at: number;
@@ -484,11 +424,6 @@ export async function outcomeEvents(
           }
         }
       }
-      // A verdict is scored against the outcome in force at its time. The record is settled from
-      // its first dated source on, so from then `close` is in force and no ask or hand_on span
-      // reaches past it. Before then the act in force is the one the first answer shows: an answer
-      // after it (another person's after the owner's, or the owner's after another's) came when
-      // the record was already settled, so it gives no ask or hand_on.
       const settled = Math.min(...settling.map((s) => s.at));
       const firstAnswer = Math.min(...settling.flatMap((s) => (s.before === null ? [] : [s.at])));
       for (const { source, at, before } of settling) {
@@ -508,7 +443,6 @@ export async function outcomeEvents(
     const ownerMoved =
       ownsIt(v.front, who.person) &&
       !ownsIt(w.front, who.person) &&
-      // `unassigned` names no one, so an owner moving to it hands the record to no one.
       namesOf(w.front, "owner").some(
         (name) => !["", "unassigned"].includes(name.trim().toLowerCase())
       );
@@ -534,7 +468,6 @@ export async function outcomeEvents(
   return { events, undated };
 }
 
-/** The final shadow entries made within `window`, both ends included. */
 function shadowVerdicts(
   entries: readonly GraphEntry[],
   window: { from: string; to: string }
@@ -549,12 +482,6 @@ function shadowVerdicts(
   );
 }
 
-/**
- * The outcome a verdict is scored against: the event of its record whose span holds the verdict
- * and that showed within 7 days after it, the earliest cut first; null when there is none. Each
- * ask and hand_on span ends before its record was settled (`outcomeEvents`), so a verdict made
- * after that is never scored against one.
- */
 export function outcomeOf(entry: GraphEntry, events: readonly OutcomeEvent[]): OutcomeEvent | null {
   const at = Date.parse(entry.at);
   const holding = events
@@ -569,11 +496,6 @@ export function outcomeOf(entry: GraphEntry, events: readonly OutcomeEvent[]): O
   return holding[0] ?? null;
 }
 
-/**
- * An outcome with no date that may be the verdict's: one shown within 7 days after the verdict,
- * whose record was the owner's open item at the verdict, the earliest shown first. It stands only
- * where no dated event holds the verdict: a dated outcome is scored, one with no date is not known.
- */
 function undatedOf(entry: GraphEntry, undated: readonly UndatedOutcome[]): UndatedOutcome | null {
   const at = Date.parse(entry.at);
   const holding = undated
@@ -587,10 +509,6 @@ function undatedOf(entry: GraphEntry, undated: readonly UndatedOutcome[]): Undat
   return holding[0] ?? null;
 }
 
-/**
- * A shadow verdict and its outcome; else the outcome with no date that may be its; else why its
- * record's outcome cannot be read.
- */
 interface VerdictOutcome {
   entry: GraphEntry;
   event: OutcomeEvent | null;
@@ -622,10 +540,6 @@ export async function verdictOutcomes(
   return rows;
 }
 
-/**
- * Agreed of total by verdict; a record that cannot be read, and an outcome with no date, each count
- * apart from a verdict with no outcome.
- */
 export function agreementOf(rows: readonly VerdictOutcome[]): OutcomeReading {
   const reading: OutcomeReading = {
     agreed: 0,

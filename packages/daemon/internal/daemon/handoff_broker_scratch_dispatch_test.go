@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// The whole daemon on dispatch_token_broker, booted over the real Dispatch of this checkout
-// (newStepRecordsRig), trades its machine identity at the package's broker for its own token, and
-// Dispatch takes the planner's report-backed handoff record from it: written 201 as the daemon's
-// own session, legion-daemon:<P>, naming the planner's session as its step_session, as the plan
-// phase's newest record reads back. In the same run Dispatch refuses the same write 403
-// HANDOFF_FORBIDDEN from a token the broker minted for the daemon's session without legion-status,
-// and from one of the issue's project that proves another daemon's session.
-//
-// Catches: a daemon whose own calls present the shared bearer (the 400 ACTOR_KIND, then the
-// completion's 502 DISPATCH_WRITE_FAILED), and a Dispatch that takes a step_session from a token
-// that is not the issue's project's proven daemon.
 func TestADaemonOnTheBrokerWritesItsStepsHandoffRecordAsItself(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
