@@ -620,7 +620,6 @@ test("agent references keep the dispatch://KEY/log grammar for the conversation"
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("the activity tab owns its path, its reference and its short form", () => {
   const route = { key: "CORE-1", kind: "activity" as const };
 
@@ -635,7 +634,6 @@ test("the activity tab owns its path, its reference and its short form", () => {
   ).toEqual(route);
 });
 
-// If this test fails because it is brittle, delete it.
 test("the collaborators tab owns its path, its reference and its short form", () => {
   const route = { key: "CORE-1", kind: "collaborators" as const };
 
@@ -650,7 +648,6 @@ test("the collaborators tab owns its path, its reference and its short form", ()
   ).toEqual(route);
 });
 
-// If this test fails because it is brittle, delete it.
 test("the steps tab owns its path, its reference and its short form", () => {
   const route = { key: "CORE-1", kind: "steps" as const };
 
@@ -663,7 +660,6 @@ test("the steps tab owns its path, its reference and its short form", () => {
   ).toEqual(route);
 });
 
-// If this test fails because it is brittle, delete it.
 test("the verification tab owns its path, its reference and its short form", () => {
   const route = { key: "CORE-1", kind: "verification" as const };
 
@@ -678,7 +674,6 @@ test("the verification tab owns its path, its reference and its short form", () 
   ).toEqual(route);
 });
 
-// If this test fails because it is brittle, delete it.
 test("the plan tab owns its path, its reference and its short form", () => {
   const route = { key: "CORE-1", kind: "plan" as const };
 
