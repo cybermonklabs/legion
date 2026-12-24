@@ -58,6 +58,7 @@ func TestTimelineCheckAttempts(t *testing.T) {
 		storeCase{"TestAResultRecordedOnAPrivateIssueReachesNoPublicView", resultRecordedOnAPrivateIssueReachesNoPublicView},
 		storeCase{"TestAPrivateChecksResultReachesNoPublicVisit", privateChecksResultReachesNoPublicVisit},
 		storeCase{"TestAVisitLinksTheNextComparableCheck", visitLinksTheNextComparableCheck},
+		storeCase{"TestACheckAttemptCarriesItsRequestAttemptAndRan", checkAttemptCarriesItsRequestAttemptAndRan},
 		// This case creates an additional materialized view and table.
 		storeCase{"TestCheckResultsKeepTheRowIssueFactsKeeps", checkResultsKeepTheRowIssueFactsKeeps},
 	)
@@ -620,6 +621,73 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store) 
 	restore := changedView(t, store, "stage_visits_public", "has(public_keys, splitByChar('-', c.check_issue)[1])", "1")
 	if got := store.Query(t, telemetrytest.Reader, publicQuery); !strings.Contains(got, private) {
 		t.Errorf("control: the public twin computing the next check from every project's results gives G no private successor:\n%s", got)
+	}
+	restore()
+}
+
+// A result that names the request its attempt answered, the attempt and whether it ran carries the
+// three into its stage record (INFRA-979 plan row 73): TL-61's tester step holds a not-ran fail
+// under step/step-61t and, as the control, a pass that names none of them, which reads them empty
+// and NULL as every result recorded before Dispatch took them; the merger's later result under
+// delivery/outbox:7 is a check run of its own, and the tester's visit links it as its next
+// comparable check by its attempt id. The stored public visits read the same. The controls: the
+// view that reads none of the three gives them empty, and the one that links by result id alone
+// links the merger's result id.
+func checkAttemptCarriesItsRequestAttemptAndRan(t *testing.T, store *telemetrytest.Store) {
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "TL", EventID: 1, Visibility: model.ProjectPublic}}); err != nil {
+		t.Fatal(err)
+	}
+	f := newTimelineFixture(t)
+	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
+	f.issue("TL-61", "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
+	f.record("TL-61", d("10:30"), map[string]any{"id": "step-61t", "kind": "step", "role": "tester", "started_at": d("10:00"),
+		"ended_at": d("10:30"), "result": "passed", "session": "ses_t61", "attempt": 1})
+	result := func(when, worker, role, verdict string, fields map[string]any) string {
+		t.Helper()
+		id := uuid.NewString()
+		payload := f.payload(model.CheckResultEventPayload{ResultID: id, Issue: "TL-61", CheckIssue: "TL-61",
+			CheckArtifactID: uuid.NewString(), CheckBlockID: "unit", CheckVersion: 1, When: "before_merge",
+			Verdict: verdict, Role: role, CommitSHA: "h1"})
+		for key, value := range fields {
+			payload[key] = value
+		}
+		f.dispatch("TL-61", "result.recorded", d(when), session(worker), payload)
+		return id
+	}
+	result("10:10", "ses_t61", "tester", "fail",
+		map[string]any{"request_id": "step/step-61t", "attempt_id": "step/step-61t/TL-61/unit/1", "ran": false})
+	result("10:20", "ses_t61", "tester", "pass", nil)
+	merger := result("11:00", "ses_m61", "merger", "pass",
+		map[string]any{"request_id": "delivery/outbox:7", "attempt_id": "delivery/outbox:7/TL-61/unit/1", "ran": true})
+	f.send(store)
+	refreshTimeline(t, store)
+
+	const query = "SELECT stage, vid LIKE 'check/%', next_check.state, next_check.id, " +
+		"arrayMap(c -> (formatDateTime(c.at, '%H:%i'), c.verdict, c.request_id, c.attempt_id, c.ran), checks) " +
+		"FROM events.%s WHERE project = 'TL' AND issue_key = 'TL-61' ORDER BY stage"
+	trusted := strings.Replace(query, "events.%s", "events.stage_visits", 1)
+	publicQuery := strings.Replace(query, "events.%s", "events.stage_visits_public", 1)
+	want := strings.Join([]string{
+		"merger\t1\tnone\t\t[('11:00','pass','delivery/outbox:7','delivery/outbox:7/TL-61/unit/1',true)]",
+		"tester\t0\tlinked\tdelivery/outbox:7/TL-61/unit/1\t" +
+			"[('10:10','fail','step/step-61t','step/step-61t/TL-61/unit/1',false),('10:20','pass','','',NULL)]",
+	}, "\n")
+	if got := timelineRows(t, store, trusted); got != want {
+		t.Errorf("TL-61's visits as Dispatch's login reads them:\n got %s\nwant %s", got, want)
+	}
+	if got := store.Query(t, telemetrytest.Reader, publicQuery); got != want {
+		t.Errorf("TL-61's stored public visits as legion_reader reads them:\n got %s\nwant %s", got, want)
+	}
+	restore := changedView(t, store, "stage_visits", "toString(verdict), request_id, attempt_id, ran)",
+		"toString(verdict), '', '', CAST(NULL, 'Nullable(Bool)'))")
+	if got := timelineRows(t, store, trusted); strings.Contains(got, "step/step-61t") || !strings.Contains(got, "('10:10','fail','','',NULL)") {
+		t.Errorf("control: events.stage_visits that reads none of the three still gives TL-61's request, attempt or ran:\n%s", got)
+	}
+	restore()
+	restore = changedView(t, store, "stage_visits", "if(cs[1].attempt_id != '', cs[1].attempt_id, cs[1].id)", "cs[1].id")
+	if got := timelineRows(t, store, trusted); !strings.Contains(got, "linked\t"+merger) {
+		t.Errorf("control: events.stage_visits that links by result id alone does not link the merger's result %s:\n%s", merger, got)
 	}
 	restore()
 }
