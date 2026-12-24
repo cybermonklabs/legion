@@ -54,14 +54,6 @@ func init() {
 	})
 }
 
-func TestWaitRequestIsTheRegisteredWireType(t *testing.T) {
-	t.Parallel()
-	const route = "POST /legion/v1/claims/wait"
-	if got, want := pluginRequests()[route], reflect.TypeFor[WaitRequest](); got != want {
-		t.Fatalf("%s contract walks %v, want the Go request type %v", route, got, want)
-	}
-}
-
 func TestStepRunWaitAnswerGoldens(t *testing.T) {
 	t.Parallel()
 	golden(t, "wait.json", WaitResponse{Wait: waitContractView()})

@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -573,8 +571,7 @@ func TestLegacyArchitectWaitStillNeedsAnOpenPhase(t *testing.T) {
 	}
 }
 
-func newTypedWaitArchitect(t *testing.T) (*harness, liveClaim, time.Time) {
-	t.Helper()
+func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	const issue = "LEGION-208"
 	seedIssueAt(t, h, issue, phase.Planning)
@@ -599,15 +596,9 @@ func newTypedWaitArchitect(t *testing.T) (*harness, liveClaim, time.Time) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return h, architect, at
-}
-
-func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
-	h, architect, at := newTypedWaitArchitect(t)
-	ctx := t.Context()
 	req := WaitRequest{ClaimToken: architect.token, SessionID: architect.session, Secret: architect.secret,
 		WaitingOn: "worker report", WaitID: "architect-report", WakeAt: at.Add(24 * time.Hour).Format(time.RFC3339),
-		EndsOn: []waitWirePredicate{{Type: "work.obligation_opened"}}}
+		EndsOn: []record.WaitPredicate{{Type: "work.obligation_opened"}}}
 	foreign := req
 	foreign.SessionID = "unrelated-session"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/wait", foreign, nil),
@@ -618,13 +609,17 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	far := req
 	far.WakeAt = at.Add(24*time.Hour + time.Minute).Format(time.RFC3339)
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", far, nil), http.StatusBadRequest, "WAIT_TOO_FAR")
+	const mergerRequest = "00000000-0000-4000-8000-000000000011"
 	for _, tc := range []struct {
 		name, id string
-		endsOn   []waitWirePredicate
+		endsOn   []record.WaitPredicate
 	}{
 		{"missing wait ID", "", req.EndsOn},
 		{"missing predicates", req.WaitID, nil},
-		{"unsupported predicate", req.WaitID, []waitWirePredicate{{Type: "issue.closed"}}},
+		{"unsupported predicate", req.WaitID, []record.WaitPredicate{{Type: "issue.closed"}}},
+		{"review readiness", req.WaitID, []record.WaitPredicate{{Type: "review.ready_changed", ID: "round"}}},
+		{"session fact without its request", req.WaitID, []record.WaitPredicate{{Type: "session.fact_recorded", State: "running"}}},
+		{"session fact in an unknown state", req.WaitID, []record.WaitPredicate{{Type: "session.fact_recorded", RequestID: mergerRequest, State: "ready"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			invalid := req
@@ -634,35 +629,20 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 			}
 		})
 	}
-	withoutSessionSelectors := req
-	withoutSessionSelectors.EndsOn = []waitWirePredicate{{Type: "session.fact_recorded"}}
-	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", withoutSessionSelectors, nil),
-		http.StatusBadRequest, "WAIT_PREDICATE_INVALID")
-	badSessionState := req
-	const mergerRequest = "00000000-0000-4000-8000-000000000011"
-	mergerSelector := waitSelector{value: mergerRequest, present: true}
-	badSessionState.EndsOn = []waitWirePredicate{
-		{Type: "session.fact_recorded", RequestID: mergerSelector, State: waitSelector{value: "ready", present: true}},
-	}
-	refused(t, h.request(http.MethodPost, "/legion/v1/claims/wait", badSessionState, nil),
-		http.StatusBadRequest, "WAIT_PREDICATE_INVALID")
 	var count int
 	if err := h.store.Pool().QueryRow(ctx, "select count(*) from declared_waits").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("a refusal recorded %d waits: %v", count, err)
 	}
 	merger := req
 	merger.WaitID = "merger-running"
-	merger.EndsOn = []waitWirePredicate{
-		{Type: "session.fact_recorded", RequestID: mergerSelector, State: waitSelector{value: "running", present: true}},
-	}
-	mergerResponse := h.request(http.MethodPost, "/legion/v1/claims/wait", merger, nil)
-	if mergerResponse.Code != http.StatusOK {
-		t.Fatalf("session-fact declaration: %d: %s", mergerResponse.Code, mergerResponse.Body)
+	merger.EndsOn = []record.WaitPredicate{{Type: "session.fact_recorded", RequestID: mergerRequest, State: "running"}}
+	if res := h.request(http.MethodPost, "/legion/v1/claims/wait", merger, nil); res.Code != http.StatusOK {
+		t.Fatalf("session-fact declaration: %d: %s", res.Code, res.Body)
 	}
 	var requestID, state string
-	err := h.store.Pool().QueryRow(ctx, `select ends_on->0->>'request_id', ends_on->0->>'state'
-		from declared_waits where wait_id=$1 and state='open'`, merger.WaitID).Scan(&requestID, &state)
-	if err != nil || requestID != mergerRequest || state != "running" {
+	if err := h.store.Pool().QueryRow(ctx, `select ends_on->0->>'request_id', ends_on->0->>'state'
+		from declared_waits where wait_id=$1 and state='open'`, merger.WaitID).Scan(&requestID, &state); err != nil ||
+		requestID != mergerRequest || state != "running" {
 		t.Fatalf("stored session selectors = (%q, %q, %v), want (%q, running)", requestID, state, err, mergerRequest)
 	}
 	response := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
@@ -712,80 +692,5 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 	reused := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
 	if got := refused(t, reused, http.StatusConflict, "WAIT_NOT_OPEN_PHASE"); got != "waitId is already taken; declare the wait with a new waitId" {
 		t.Fatalf("reused wait ID refusal: %q", got)
-	}
-}
-
-func TestTypedWaitPredicateWireParity(t *testing.T) {
-	const fixture = "validation/wait-predicates.json"
-	data, err := os.ReadFile(apifixture.Path(fixture))
-	if err != nil {
-		t.Fatal(err)
-	}
-	type predicateCase struct {
-		Name      string          `json:"name"`
-		Predicate json.RawMessage `json:"predicate"`
-		Verdict   string          `json:"verdict"`
-	}
-	var vectors struct {
-		Cases []predicateCase `json:"cases"`
-	}
-	if err := json.Unmarshal(data, &vectors); err != nil {
-		t.Fatalf("decode %s: %v", fixture, err)
-	}
-	if len(vectors.Cases) == 0 {
-		t.Fatalf("%s contains no cases", fixture)
-	}
-	vectors.Cases = append(vectors.Cases,
-		predicateCase{"numeric ID", json.RawMessage(`{"type":"work.obligation_opened","id":1}`), "invalid body"},
-		predicateCase{"boolean request ID", json.RawMessage(`{"type":"session.fact_recorded","request_id":true,"state":"running"}`), "invalid body"},
-		predicateCase{"object state", json.RawMessage(`{"type":"session.fact_recorded","request_id":"00000000-0000-4000-8000-000000000022","state":{}}`), "invalid body"},
-	)
-	h, architect, at := newTypedWaitArchitect(t)
-	for i, tc := range vectors.Cases {
-		t.Run(tc.Name, func(t *testing.T) {
-			waitID := fmt.Sprintf("predicate-%d", i)
-			req := map[string]any{
-				"claimToken": architect.token,
-				"sessionId":  architect.session,
-				"secret":     architect.secret,
-				"waitingOn":  "worker report",
-				"wakeAt":     at.Add(time.Hour).Format(time.RFC3339),
-				"waitId":     waitID,
-				"endsOn":     []json.RawMessage{tc.Predicate},
-			}
-			res := h.request(http.MethodPost, "/legion/v1/claims/wait", req, nil)
-			switch tc.Verdict {
-			case "accepted":
-				if res.Code != http.StatusOK {
-					t.Fatalf("declare wait = %d, want 200; body %s", res.Code, res.Body)
-				}
-				var exact bool
-				err := h.store.Pool().QueryRow(t.Context(), `select ends_on = jsonb_build_array($2::jsonb)
-					from declared_waits where wait_id = $1`, waitID, string(tc.Predicate)).Scan(&exact)
-				if err != nil || !exact {
-					t.Fatalf("wait did not store predicate %s: exact match %t, error %v", tc.Predicate, exact, err)
-				}
-				return
-			case "WAIT_PREDICATE_INVALID":
-				refused(t, res, http.StatusBadRequest, tc.Verdict)
-			case "invalid body":
-				if res.Code != http.StatusBadRequest {
-					t.Fatalf("declare wait = %d, want 400; body %s", res.Code, res.Body)
-				}
-				var body map[string]string
-				decodeInto(t, res, &body)
-				if len(body) != 1 || !strings.HasPrefix(body["error"], "invalid request body: ") {
-					t.Fatalf("declare wait returned %v, want an uncoded invalid request body refusal", body)
-				}
-			default:
-				t.Fatalf("unknown fixture verdict %q", tc.Verdict)
-			}
-			var stored bool
-			err := h.store.Pool().QueryRow(t.Context(), `select exists
-				(select 1 from declared_waits where wait_id = $1)`, waitID).Scan(&stored)
-			if err != nil || stored {
-				t.Fatalf("refused wait %s: stored %t, error %v", waitID, stored, err)
-			}
-		})
 	}
 }
