@@ -9,7 +9,6 @@ const AdmissionStatusSchema = z.object({
   mailbox_attached: z.boolean(),
 });
 
-// PID 1's side of the socket: one connection per command, and the whole answer it reads.
 export async function admissionAnswer(path: string, command: string): Promise<string> {
   const socket = createConnection(path, () => socket.write(`${command}\n`));
   socket.setEncoding("utf8");

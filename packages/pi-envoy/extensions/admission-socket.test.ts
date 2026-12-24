@@ -6,7 +6,6 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { UNAVAILABLE } from "../src/admission-socket";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
 import {
   admissionAnswer as answer,
@@ -560,39 +559,57 @@ test(
   })
 );
 
-// A host without the pending-work method or the agent list cannot say whether the actor is busy,
-// so every command gets the unavailable answer and admission stays open: the card still reaches
-// the host with its turn.
-for (const [missing, options] of [
-  ["pending-work method", {}],
-  ["agent list", { pendingWork: idleWork, listAgents: false as const }],
+const unavailable = '{"error":"status_unavailable"}\n';
+
+for (const [cause, options] of [
+  ["the host has no pending-work method", {}],
+  ["the host has no agent list", { pendingWork: idleWork, listAgents: false as const }],
+  [
+    "the host's next timer deadline is not a time",
+    { pendingWork: () => ({ ...idleWork(), earliestWakeup: "not a timestamp" }) },
+  ],
+  [
+    "reading the host's pending work throws",
+    {
+      pendingWork: () => {
+        throw new Error("the host cannot count its work");
+      },
+    },
+  ],
 ] as const) {
   test(
-    `admission refuses to report idle without the host's ${missing}`,
+    `admission answers status_unavailable and stays open when ${cause}`,
     withAdmissionSocket(async (socket) => {
       const session = await bootConsumer("admission-unavailable", options);
-      expect(await answer(socket, "status")).toBe(UNAVAILABLE);
-      expect(await answer(socket, "close")).toBe(UNAVAILABLE);
+      expect(await answer(socket, "status")).toBe(unavailable);
+      expect(await answer(socket, "close")).toBe(unavailable);
       const inbox = session.relay(9, peer("still-admitted"));
       await until("the host to write the card", () => session.replies(inbox).includes("done"));
       const cards = session.cards("peer message still-admitted");
       expect(cards).toHaveLength(1);
       expect(cards[0]?.options).toMatchObject({ triggerTurn: true });
-      expect(await answer(socket, "open")).toBe(UNAVAILABLE);
+      expect(await answer(socket, "open")).toBe(unavailable);
     })
   );
 }
 
 test(
-  "admission does not turn an unreadable timer into no wake deadline",
+  "an unavailable close leaves a closed admission closed until open",
   withAdmissionSocket(async (socket) => {
     let earliestWakeup: string | null = null;
-    await bootConsumer("admission-unreadable-timer", {
+    const session = await bootConsumer("admission-closed-then-unavailable", {
       pendingWork: () => ({ ...idleWork(), earliestWakeup }),
     });
-    expect((await request(socket, "status")).earliest_wakeup).toBeNull();
+    expect((await request(socket, "close")).turn_running).toBe(false);
     earliestWakeup = "not a timestamp";
-    expect(await answer(socket, "status")).toBe(UNAVAILABLE);
-    expect(await answer(socket, "close")).toBe(UNAVAILABLE);
+    expect(await answer(socket, "close")).toBe(unavailable);
+    const inbox = session.relay(9, peer("held-while-unavailable"));
+    await settle();
+    expect(session.cards("peer message held-while-unavailable")).toHaveLength(0);
+    expect(session.replies(inbox)).not.toContain("done");
+
+    expect(await answer(socket, "open")).toBe(unavailable);
+    await until("the host to write the card", () => session.replies(inbox).includes("done"));
+    expect(session.cards("peer message held-while-unavailable")).toHaveLength(1);
   })
 );

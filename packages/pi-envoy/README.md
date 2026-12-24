@@ -284,8 +284,9 @@ Mailbox registration heartbeats and retries do not schedule an actor wake.
 `mailbox_attached` is true after the listener confirms the current relay registration, not merely when the local subscription opens.
 A disconnect clears it until the listener confirms a new registration.
 An absent or empty response is not evidence that the actor is idle.
-Every command answers `{"error":"status_unavailable"}`, and `close` leaves admission open, when the extension cannot read a status.
+Every command answers `{"error":"status_unavailable"}` when the extension cannot read a status.
 That happens when the host has no `ctx.pendingWork()` (an older Oh My Pi), when it has no agent list, when its next timer deadline is not a readable time, or when reading the status throws.
+Such a `close` does not close: it leaves admission as it was, and `open` still opens it.
 That answer has none of the status fields, so the supervisor must treat it as busy.
 
 ## A person's message from Dispatch
