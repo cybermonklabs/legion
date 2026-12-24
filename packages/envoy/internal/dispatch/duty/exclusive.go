@@ -112,8 +112,9 @@ const LeasePoolName = "loop leases"
 // on a connection of this pool. Two can be in flight per intake at once: the hold's renewal
 // goroutine (Hold's renew, every 5 s, each bounded by the renew interval), and the intake's own
 // goroutine (HoldToken, TryHold, SetToken, Release, one at a time), whose SetToken runs inside the
-// take-over beside its lease's connection. That is six more callers, and the CI intake's hold two
-// more: its renewal and its goroutine, with no take-over (delivery.ReserveCIIntakeLeases).
+// take-over beside its lease's connection. That is six more callers. The CI copy, receipt, and
+// repair holds each have two callers: renewal and the intake goroutine, with no take-over
+// (delivery.ReserveCIIntakeLeases).
 //
 // The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
@@ -135,16 +136,15 @@ const LeasePoolName = "loop leases"
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more, the HNSW freeze one more, the four sequential boot repairs one more, the CI intake's
-// hold and renewal two more, and the push sender's hold and renewal two more
+// one more, the HNSW freeze one more, the four sequential boot repairs one more, the three CI
+// intake holds and renewals six more, and the push sender's hold and renewal two more
 // (push.ReserveLeases). The parent status repair before a process serves uses issue owner locks
 // instead of a lease. The HNSW freeze also opens one direct work connection
-// (hnswfreeze.Connections), so a serving process opens at most 132 connections
+// (hnswfreeze.Connections), so a serving process opens at most 136 connections
 // (testlimits.ConnectionsPerProcess, including the health probe's retirement allowance, which
-// store.SharedPoolSize gives up). With three reserved slots, a tier with max_connections=500 admits
-// three processes, not four (528 of 497); a tier with 800 admits six (792 of 797), not seven. Count
-// serving, surge and terminating pods and other clients together, and read SHOW max_connections
-// before changing a deployment's replica or roll limits, as store.SharedPoolSize's note says.
+// store.SharedPoolSize gives up). Count serving, surge and terminating pods and other clients
+// together, and read SHOW max_connections before changing a deployment's replica or roll limits,
+// as store.SharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -158,7 +158,7 @@ const LeasePoolName = "loop leases"
 // pool, so a goroutine added inside a caller that has reserved already, and one reservation passed
 // to a second consumer, take a connection nothing counted, and the count still matches: each
 // caller that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 40
+const LeasePoolSize = 44
 
 // LeasePoolMinSize is the fewest connections the lease pool serves its callers with, the floor a
 // test process's connection budget scales it to (store.Purpose.MinSize): an intake's take-over
