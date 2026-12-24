@@ -474,10 +474,11 @@ private def decisionDuty : NativeDuties.Duty := .work 4
 private def droppedReads (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := recoveryWaiting merge .dropsDecision
   let read := { s.native.duties with reads := put s.native.duties.reads (decisionDuty, 3) (some key) }
-  { s with fleet := NativeDuties.deliver s.fleet decisionDuty 3,
+  { s with
+    fleet := NativeDuties.deliver s.fleet decisionDuty 3
     native := s.native.captureDutyInput read s.native.finalization decisionDuty 3 s.fleet.now }
 
-set_option maxHeartbeats 1000000 in
+set_option maxHeartbeats 2500000 in
 theorem waitingDropTakesWorkDuty (merge : OpaqueMerge.State) :
     RuleRunner.Step WorkArm.dropsDecision.rules (recoveryWaiting merge .dropsDecision) .daemon
       (.dutyInput decisionDuty 3) (droppedReads merge) := by
@@ -489,7 +490,8 @@ theorem waitingDropTakesWorkDuty (merge : OpaqueMerge.State) :
       ⟨row, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩
   have reader : s.nativeDutyReader key decisionDuty 3 :=
     Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
-  exact .dutyInput _ (.deliver delivery) (by intro _ h; cases h) (s.intakeOfReader _ _ _ reader)
+  exact RuleRunner.Step.dutyInput (rules := WorkArm.dropsDecision.rules) s
+    (.deliver delivery) (by intro _ h; cases h) (s.intakeOfReader _ _ _ reader)
 
 private theorem droppedReadsNoWorker (merge : OpaqueMerge.State) (id : Nat) (k : EscalationKey) :
     (world (droppedReads merge)).daemon.attempts id ≠ some ⟨k, .worker, .running⟩ := by
@@ -522,7 +524,10 @@ theorem waitingDropTakesNudge (merge : OpaqueMerge.State) :
     · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
     · rintro _ ⟨kind, _⟩ committed; cases kind <;> cases committed
   exact ⟨settledClockStep (droppedReads merge) 0 rfl rfl rfl rfl (droppedReadsNoWorker merge),
-    .fleet _ (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain⟩
+    .fleet _ (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
+      ⟨trivial, ⟨probe.clock, 3, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩,
+        ⟨rfl, rfl⟩, ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩,
+        rfl, (by rintro ⟨_, _, _, found, _⟩; cases found), trivial⟩ drain⟩
 
 #print axioms waitingDropTakesWorkDuty
 #print axioms waitingDropNudged
@@ -571,8 +576,6 @@ private theorem droppedChoiceFrame (merge : OpaqueMerge.State) (n : Nat) :
     candidate := (choice.capture s.fleet s.fleet).candidate
     superseded := (choice.capture s.fleet s.fleet).superseded } = choice
   rw [candidates, superseded]
-  cases choice
-  rfl
 
 set_option maxHeartbeats 2000000 in
 theorem recoveryDecisionStuttersWhileWaiting (merge : OpaqueMerge.State) (n : Nat) :
@@ -593,7 +596,9 @@ theorem recoveryDecisionStuttersWhileWaiting (merge : OpaqueMerge.State) (n : Na
       NativeDrain.captureCommit s.fleet s.fleet answerLabel i address = false := by
     obtain ⟨kind, id⟩ := address
     cases kind <;> try rfl
-    simp [NativeDrain.captureCommit, answerLabel, show s.fleet.fleet.workReplies 5 = none from rfl]
+    change decide (4 = id ∧ 0 = i ∧ (world s).agents.decisions id = some probe.decision ∧
+      (none : Option V3.WorkRequest) = none ∧ (none : Option V3.WorkRequest) = some probe.decision.work) = false
+    simp
   have drain : WorkArm.dropsDecision.rules.permitsDrainFleet s answerLabel s.fleet := by
     refine ⟨fun _ item found => ⟨item, found, rfl, rfl⟩, ?_, ?_⟩
     · intro i addr _ found; rw [queue] at found; cases found
