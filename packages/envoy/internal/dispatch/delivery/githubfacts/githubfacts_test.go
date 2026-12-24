@@ -203,6 +203,25 @@ func TestAPollOfAHeadWholeInTheCIRecordMakesNoGitHubCall(t *testing.T) {
 	wantGitHubReads(t, fake, 0, "the CI record holds the head whole")
 }
 
+func TestAPollOfASHA256HeadWholeInTheCIRecordMakesNoGitHubCall(t *testing.T) {
+	const sha256Head = headSHA + "89abcdef0123456789abcdef"
+	database := storetest.Open(t)
+	cieventstest.New(t, database.Pool).Head(cieventstest.Run{Repo: "acme/web", SHA: sha256Head, Name: "build", ID: 3, SuiteID: 6, Conclusion: "success"})
+	cieventstest.ServeForTest(t, database.Pool)
+	client, fake := newGitHub(t)
+	wantAnswer(t, "the check runs", poll(t, client, database.Pool, "repos/acme/web/commits/"+sha256Head+"/check-runs?per_page=100&page=1"), `{"check_runs":[`+buildRun+`]}`)
+	wantGitHubReads(t, fake, 0, "the CI record holds the SHA-256 head whole")
+}
+
+func TestAPollOfAnUpperCaseHeadIsTheCIRecordsAnswer(t *testing.T) {
+	database := storetest.Open(t)
+	cieventstest.New(t, database.Pool).Head(ciRecordRuns()...)
+	cieventstest.ServeForTest(t, database.Pool)
+	client, fake := newGitHub(t)
+	wantAnswer(t, "the check runs", poll(t, client, database.Pool, "repos/acme/web/commits/"+strings.ToUpper(headSHA)+"/check-runs?per_page=100&page=1"), `{"check_runs":[`+buildRun+`,`+lintRun+`,`+scanRun+`]}`)
+	wantGitHubReads(t, fake, 0, "the record holds the head under its lower-case SHA")
+}
+
 func TestACIEventChangesTheNextPollsAnswer(t *testing.T) {
 	database := storetest.Open(t)
 	writer := cieventstest.New(t, database.Pool)
