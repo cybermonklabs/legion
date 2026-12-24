@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `legion` tool's `handoff_complete` takes a handoff report whose `head` is a commit of a
+  SHA-256 repository, its whole lowercase id of 64 hex characters, beside a SHA-1 repository's 40,
+  as it takes a 40-digit one; any other length and upper case still name no head. The change is in
+  pi-shared, which has no changelog of its own.
+time: 2026-12-24T16:02:24Z
+custom:
+  Issue: INFRA-9191
