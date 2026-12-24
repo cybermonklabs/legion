@@ -1028,7 +1028,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 			}
 		}
 		if viewerHidesRows(ctx) {
-			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, s.deps.Store.Pool, list.edges); err != nil {
+			if list.statusCommentTexts, err = statusReferenceBlockTexts(context.WithoutCancel(context.Background()), s.deps.Store.Pool, list.edges); err != nil {
 				return err
 			}
 		}
