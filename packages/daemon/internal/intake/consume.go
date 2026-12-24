@@ -384,6 +384,7 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 		return err
 	}
 	fresh, err := js.Stream(ctx, notificationStream)
+	eventline.APIError("recoverExistingGitHubGap", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
 	}

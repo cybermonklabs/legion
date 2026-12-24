@@ -144,6 +144,7 @@ func (c *Client) NotificationSequenceMissing(ctx context.Context, seq uint64) (b
 		return false, fmt.Errorf("bus: unexpected response type %q for notification sequence %d", response.Type, seq)
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("Client.NotificationSequenceMissing", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		if response.Message == nil && response.Error.Code == 404 && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound {
 			return true, nil
 		}

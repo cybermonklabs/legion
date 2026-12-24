@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -60,6 +61,7 @@ func NewWindowEventFeed(client *bus.Client) WindowEventFeed {
 
 func (f natsWindowFeed) Stream(ctx context.Context) (WindowStream, error) {
 	info, err := f.client.JS().StreamInfo(bus.Stream, natsgo.Context(ctx))
+	eventline.APIError("natsWindowFeed.Stream", "STREAM.INFO", err)
 	if err != nil {
 		return WindowStream{}, fmt.Errorf("read the stream: %w", err)
 	}
@@ -68,6 +70,7 @@ func (f natsWindowFeed) Stream(ctx context.Context) (WindowStream, error) {
 
 func (f natsWindowFeed) Consumer(ctx context.Context) (WindowConsumer, error) {
 	info, err := f.client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable, natsgo.Context(ctx))
+	eventline.APIError("natsWindowFeed.Consumer", "CONSUMER.INFO", err)
 	if err != nil {
 		return WindowConsumer{}, fmt.Errorf("read the delivery durable: %w", err)
 	}

@@ -105,7 +105,9 @@ func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) 
 
 // UpdateCIDurable updates an existing notification consumer without recreating it.
 func (c *Client) UpdateCIDurable(ctx context.Context, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
-	return c.JS().UpdateConsumer(Stream, &config, nats.Context(ctx))
+	info, err := c.JS().UpdateConsumer(Stream, &config, nats.Context(ctx))
+	eventline.APIError("Client.UpdateCIDurable", "CONSUMER.CREATE", err)
+	return info, err
 }
 
 // CIDurableDifferences names, by its JSON key, each setting of deployed, the durable as the server
