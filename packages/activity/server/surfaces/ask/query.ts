@@ -193,9 +193,10 @@ function fixedPlan(
     return { read: "pulls", mergedOnly: pull[1] !== undefined, number };
   }
   if (shape !== null && focus.length === 1 && focus[0] === shape) return { read: "investigate" };
-  // A verified follow-up shows the sources of an answer about one issue (an investigation, or a
-  // count under it), or the transcript of one about one issue or one session. Any other evidence
-  // or transcript request runs as exploratory SQL over the carried issues, which shows what it read.
+  // A verified follow-up follows only an answer that can be followed (`canBeFollowed`: a one-issue
+  // question, a named-session question, or such a follow-up). It shows the evidence of an answer
+  // about one issue, or the transcript of one about one issue or one session; any other evidence or
+  // transcript request runs as exploratory SQL, which shows what it read.
   if (isFollowUp(text, prior) && prior !== undefined) {
     const one = prior.focus.length === 1;
     if (evidenceRequest.test(text)) return one ? { read: "evidence" } : undefined;

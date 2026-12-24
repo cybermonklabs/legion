@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Selection } from "../../../shared/contract";
-import { checkQuestion, parseQuestion, type Snapshot } from "./question";
+import { checkQuestion, configuredScopeNames, parseQuestion, type Snapshot } from "./question";
 
 const projects = new Set(["DEMO", "LAB", "NEXT", "OPS", "ROADMAP"]);
 const now = Date.parse("2026-12-23T21:00:15.895Z");
@@ -722,7 +722,6 @@ test("a host name that contains a scope word does not refuse a session question"
 test("refuses the wordings the af5d1edf recheck found", () => {
   for (const question of [
     "Count DEMO-wide issues.",
-    "How many issues does Theorem have?",
     "How many issues exist?",
     "Count issues unless under DEMO-11.",
     "How many issues had sessions, excluding the issue numbered 16?",
@@ -868,4 +867,20 @@ test("refuses negated issue links, unit abbreviations, and plural or joined proj
     "Show the labels of the issues in scope.",
   ])
     expect(check(question)).not.toThrow();
+});
+
+// Fails if the default scope words name a company, or if a name the deployment configures is not
+// refused: a deployment's own name belongs in its configuration, not in this public code.
+test("a deployment-configured name is a scope word, and the default list names no company", () => {
+  expect(configuredScopeNames({ ACTIVITY_ASK_SCOPE_NAMES: " Acme , Acme Labs ,, " })).toEqual([
+    "Acme",
+    "Acme Labs",
+  ]);
+  expect(configuredScopeNames({})).toEqual([]);
+  const question = "How many issues does Acme have?";
+  const run = (names: string[]) => () =>
+    checkQuestion(parseQuestion(question, projects, now, undefined, names), roots, snapshot);
+  expect(run([])).not.toThrow();
+  expect(run(["Acme"])).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  expect(run(["acme labs"])).not.toThrow();
 });

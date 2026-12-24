@@ -37,6 +37,7 @@ Ask needs a model for questions that no server-owned read answers and for explor
 Set `ACTIVITY_MODEL_GATEWAY_URL` to the HTTPS gateway URL and `ACTIVITY_ASK_MODEL` to an available model.
 Set one identity: `ACTIVITY_MODEL_GATEWAY_AUDIENCE` for a Google metadata identity, or `ACTIVITY_MODEL_TOKEN_FILE` for a token file.
 Ask uses the same store configuration as other Activity reads. Configure a store identity with no broader grants than the team reader.
+Set `ACTIVITY_ASK_SCOPE_NAMES` to comma-separated names that Ask refuses as wider scopes, such as the deployment's own company name; the built-in list holds only common words.
 
 Set `ACTIVITY_DISPATCH_URL` in a browser deployment so issue links open Dispatch on the web.
 

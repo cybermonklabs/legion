@@ -164,7 +164,7 @@ const pullNumber = /(?:pull\s+requests?|prs?)\s*(?:number\s*|#)\s*\d+/gi;
 // "each project", "the team", "in Dispatch"). A match inside an all-projects phrase is left to
 // that phrase and its negation. "Dispatch" alone names a data source, so only "in Dispatch" counts.
 const scopeWord =
-  /\b(?:[a-z]+-?wide|unlinked|unattached|untied|orphan\w*|issueless|free-?floating|(?:no|not|never|without|zero|none|lack\w*|missing)(?:\W+\w+){0,3}?\W+(?:issues?|tied|attached|assigned|connected|linked(?!\W+(?:pull|prs?)\b))|overall|totals?|altogether|exist(?:s|ing|ed|ence)?|theorem|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project|teams?|tracker|(?:in|across|throughout|from)\s+(?:all\s+of\s+)?dispatch|beyond|outside|not\s+in\s+(?:the\s+)?scope|out\s+of\s+scope|neighbou?r\w*|adjacent|unrelated|(?:parent|related|nearby|upstream|downstream)\s+trees?)\b/gi;
+  /\b(?:[a-z]+-?wide|unlinked|unattached|untied|orphan\w*|issueless|free-?floating|(?:no|not|never|without|zero|none|lack\w*|missing)(?:\W+\w+){0,3}?\W+(?:issues?|tied|attached|assigned|connected|linked(?!\W+(?:pull|prs?)\b))|overall|totals?|altogether|exist(?:s|ing|ed|ence)?|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project|teams?|tracker|(?:in|across|throughout|from)\s+(?:all\s+of\s+)?dispatch|beyond|outside|not\s+in\s+(?:the\s+)?scope|out\s+of\s+scope|neighbou?r\w*|adjacent|unrelated|(?:parent|related|nearby|upstream|downstream)\s+trees?)\b/gi;
 // One-issue questions that Ask answers with the verified investigation, each only as the whole
 // question: "Why is X stuck?", "What is X waiting on?", "What happened on X?", "Is X done?",
 // "Where is X?", "Investigate X.".
@@ -340,7 +340,8 @@ export function parseQuestion(
   question: string,
   projects: ReadonlySet<string>,
   now: number,
-  exists: (keys: string[]) => string[] = (keys) => keys
+  exists: (keys: string[]) => string[] = (keys) => keys,
+  scopeNames: readonly string[] = configuredScopeNames(process.env)
 ): ParsedQuestion {
   // Other hyphens and "DEMO 16" or "DEMO16" are normalized so a key written that way is still
   // checked, and an abbreviation's dot ("excl. X") must not end the sentence that holds the key.
@@ -404,15 +405,19 @@ export function parseQuestion(
 
   const scope: ParsedQuestion["scope"] = [];
   const phrases: [number, number][] = [];
-  for (const pattern of [allProjects, otherProjects, scopeWord])
+  const names = scopeNames.length
+    ? new RegExp(`\\b(?:${scopeNames.map(escapeRegExp).join("|")})\\b`, "gi")
+    : undefined;
+  const words: RegExp[] = names ? [scopeWord, names] : [scopeWord];
+  for (const pattern of [allProjects, otherProjects, ...words])
     for (const match of scopeText.matchAll(pattern)) {
       const end = match.index + match[0].length;
-      if (pattern === scopeWord && phrases.some(([from, to]) => match.index < to && end > from))
+      if (words.includes(pattern) && phrases.some(([from, to]) => match.index < to && end > from))
         continue;
-      if (pattern !== scopeWord) phrases.push([match.index, end]);
+      if (!words.includes(pattern)) phrases.push([match.index, end]);
       scope.push({
         phrase: match[0],
-        negated: pattern !== scopeWord && negation.test(before(scopeText, match.index)),
+        negated: !words.includes(pattern) && negation.test(before(scopeText, match.index)),
         target: { kind: "all" },
       });
     }
@@ -479,6 +484,16 @@ export function parseQuestion(
     sessions: [...new Set([...text.matchAll(sessionToken)].map(([id]) => id.toLowerCase()))],
     sessionHost,
   };
+}
+
+/** Names the deployment refuses as scope words, such as its own company name, from
+ * `ACTIVITY_ASK_SCOPE_NAMES` (comma-separated). The defaults above hold only common words; a
+ * deployment's names are configuration, kept out of this public code. */
+export function configuredScopeNames(env: Record<string, string | undefined>): string[] {
+  return (env.ACTIVITY_ASK_SCOPE_NAMES ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
 }
 
 function escapeRegExp(text: string) {
