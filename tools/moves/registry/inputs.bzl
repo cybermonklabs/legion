@@ -279,6 +279,39 @@ registry_head_bazel = repository_rule(
           "to the digest of its .github/ci-tools.yaml row.",
 )
 
+def _gazelle_cache_resources(_os, _inputs):
+    return {"cpu": 4, "memory": 1478}
+
+def _registry_gazelle_cache_impl(ctx):
+    out = ctx.actions.declare_directory(ctx.label.name)
+    args = ctx.actions.args()
+    args.add_all([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing])
+    args.add_all([ctx.file.modules], expand_directories = False)
+    args.add_all([out], expand_directories = False)
+    ctx.actions.run(
+        executable = ctx.executable._fill,
+        arguments = [args],
+        inputs = depset([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing, ctx.file.modules], transitive = [ctx.attr.repository_cache.files]),
+        outputs = [out],
+        mnemonic = "RegistryGazelleCache",
+        progress_message = "Filling the disk cache of the head's //:gazelle build for %{label}",
+        resource_set = _gazelle_cache_resources,
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+registry_gazelle_cache = rule(
+    implementation = _registry_gazelle_cache_impl,
+    attrs = {
+        "bazel": attr.label(mandatory = True, allow_single_file = True, cfg = "exec", doc = "@registry_head_bazel//:bazel."),
+        "modules": attr.label(mandatory = True, allow_single_file = True, doc = "The tree's Go module tree (go_module_proxy, mode sums)."),
+        "repository_cache": attr.label(mandatory = True, doc = "@registry_head_bazel//:repository_cache."),
+        "repository_cache_listing": attr.label(mandatory = True, allow_single_file = True, doc = "@registry_head_bazel//:repository-cache.txt."),
+        "tree": attr.label(mandatory = True, allow_single_file = True, doc = "@registry_head_bazel//:tree.tar."),
+        "_fill": attr.label(default = "//tools/moves/internal/gazellefill", executable = True, cfg = "exec"),
+    },
+    doc = "The disk cache of one build of //:gazelle by the sealed nested Bazel of @registry_head_bazel, on the tree of the head's files, so that registry_format_test's nested Bazel builds no Gazelle. Its inputs are that Bazel, the tree, the repository cache and the module tree alone.",
+)
+
 def _registry_test_files_impl(ctx):
     return [DefaultInfo(files = depset(ctx.files.srcs))]
 

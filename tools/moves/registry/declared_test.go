@@ -70,12 +70,18 @@ func readDeclared(t *testing.T, path string) declaredComparison {
 const (
 	registryTargetEnv    = "LEGION_REGISTRY_TARGET"
 	registryTestTarget   = "//tools/moves/registry:registry_test"
-	registryNativeTarget = "//tools/moves/registry:registry_native_test"
+	registryFoldTarget   = "//tools/moves/registry:registry_fold_test"
+	registryFormatTarget = "//tools/moves/registry:registry_format_test"
 )
 
+var registryTargets = []string{registryTestTarget, registryFoldTarget, registryFormatTarget}
+
 func registryTargetOf(m manifest.Manifest) string {
-	if m.BazelFormat || m.Kind == manifest.ModuleMerge {
-		return registryNativeTarget
+	switch {
+	case m.BazelFormat:
+		return registryFormatTarget
+	case m.Kind == manifest.ModuleMerge:
+		return registryFoldTarget
 	}
 	return registryTestTarget
 }
@@ -97,8 +103,8 @@ func checkDeclared(t *testing.T) {
 		t.Fatalf("unknown registry comparison state %q", data.State)
 	}
 	target := os.Getenv(registryTargetEnv)
-	if target != registryTestTarget && target != registryNativeTarget {
-		t.Fatalf("%s is %q, not the target that runs: %s or %s", registryTargetEnv, target, registryTestTarget, registryNativeTarget)
+	if !slices.Contains(registryTargets, target) {
+		t.Fatalf("%s is %q, not the target that runs: one of %s", registryTargetEnv, target, strings.Join(registryTargets, ", "))
 	}
 	if running := strings.TrimLeft(os.Getenv("TEST_TARGET"), "@"); running != "" && running != target {
 		t.Fatalf("%s names %s, and Bazel runs %s", registryTargetEnv, target, running)
@@ -108,11 +114,11 @@ func checkDeclared(t *testing.T) {
 	var r *gitx.Repo
 	if data.ObjectFormat != "" {
 		modules := ""
-		if target == registryNativeTarget {
+		if target != registryTestTarget {
 			modules = runfile(t, "LEGION_REGISTRY_MODULES")
 		}
 		setupMoveTools(t, modules)
-		if target == registryNativeTarget {
+		if target == registryFormatTarget {
 			sealedBazel(t)
 		}
 		var stopBridge func() error
@@ -154,8 +160,8 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, ta
 				return report, err
 			}
 			for _, move := range moves {
-				if tested := registryTargetOf(move.Manifest); tested != registryTestTarget && tested != registryNativeTarget {
-					report.Problems = append(report.Problems, fmt.Errorf("map %s is tested by neither %s nor %s", move.ID, registryTestTarget, registryNativeTarget))
+				if tested := registryTargetOf(move.Manifest); !slices.Contains(registryTargets, tested) {
+					report.Problems = append(report.Problems, fmt.Errorf("map %s is tested by none of %s", move.ID, strings.Join(registryTargets, ", ")))
 					continue
 				}
 				if target != "" && registryTargetOf(move.Manifest) != target {
@@ -167,7 +173,7 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, ta
 				}
 			}
 		}
-		if target == registryNativeTarget {
+		if target != "" && target != registryTestTarget {
 			continue
 		}
 		if err := check.CheckUneditedPaths(entry.Head, entry.Main, splitPaths(entry.MainIDs), kept, splitPaths(entry.Changed)); err != nil {
@@ -214,6 +220,7 @@ func sealedBazel(t *testing.T) string {
 	return sealedbazel.Setup(t, t.TempDir(), sealedbazel.Inputs{
 		Bazel: declared("LEGION_REGISTRY_BAZEL"), Buildozer: declared("LEGION_REGISTRY_BUILDOZER"), Buildifier: declared("LEGION_REGISTRY_BUILDIFIER"),
 		RepositoryCache: runfile(t, "LEGION_REGISTRY_REPOSITORY_CACHE"), Modules: runfile(t, "LEGION_REGISTRY_BAZEL_MODULES"), CPUs: registryCPUs,
+		DiskCache: declared("LEGION_REGISTRY_GAZELLE_CACHE"),
 	})
 }
 
@@ -304,25 +311,26 @@ func loadTrees(t *testing.T, path, format string) *gitx.Repo {
 	return r
 }
 
-// Each map is tested by one of the package's two targets: a map whose regeneration runs a nested
-// Bazel or a module fold by registry_native_test, the one that declares their tools, and every
-// other map by registry_test, which a pull request's own run executes. Every kind, with and
-// without bazel_format.
+// Each map is tested by one of the package's three targets: a map whose regeneration runs a nested
+// Bazel by registry_format_test, the one that declares it; a module fold with no nested Bazel by
+// registry_fold_test, the one that declares the module tree it reads; and every other map by
+// registry_test. Every kind, with and without bazel_format.
 func TestRegistryTargetsTestEveryMap(t *testing.T) {
 	for _, kind := range []manifest.Kind{manifest.FileRename, manifest.FileSplit, manifest.GoDeclExtract, manifest.ModuleMerge} {
 		for _, bazelFormat := range []bool{false, true} {
 			m := manifest.Manifest{ID: fmt.Sprintf("20261223000000-%s-bazel-format-%t", kind, bazelFormat), Kind: kind, BazelFormat: bazelFormat}
 			got := registryTargetOf(m)
-			if got != registryTestTarget && got != registryNativeTarget {
-				t.Errorf("map %s is tested by neither %s nor %s: registryTargetOf names %q", m.ID, registryTestTarget, registryNativeTarget, got)
+			if !slices.Contains(registryTargets, got) {
+				t.Errorf("map %s is tested by none of %s: registryTargetOf names %q", m.ID, strings.Join(registryTargets, ", "), got)
 				continue
 			}
-			native := bazelFormat || kind == manifest.ModuleMerge
-			if native && got != registryNativeTarget {
-				t.Errorf("map %s runs native tools, and %s, which declares none, tests it", m.ID, got)
-			}
-			if !native && got != registryTestTarget {
-				t.Errorf("map %s runs no native tools, and %s tests it in place of %s", m.ID, got, registryTestTarget)
+			switch {
+			case bazelFormat && got != registryFormatTarget:
+				t.Errorf("map %s runs a nested Bazel, and %s, which declares none, tests it", m.ID, got)
+			case !bazelFormat && kind == manifest.ModuleMerge && got != registryFoldTarget:
+				t.Errorf("map %s folds modules, and %s tests it in place of %s, which declares their module tree", m.ID, got, registryFoldTarget)
+			case !bazelFormat && kind != manifest.ModuleMerge && got != registryTestTarget:
+				t.Errorf("map %s runs no native tool, and %s tests it in place of %s", m.ID, got, registryTestTarget)
 			}
 		}
 	}
