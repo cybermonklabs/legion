@@ -64,6 +64,8 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the pin, the release and the remedy" \
   "$(contains "$out" ".claude-code-pin pins Claude Code 2.1.312, which $list does not list (2.1.310, 2.1.311): recovery stays closed on it. Add it to the list in this change")"
+check "gives the build Job command for the native coverage check" \
+  "$(contains "$out" "BASE=<base commit> bash .github/scripts/capture-coverage-run.sh")"
 
 echo "case: the worker image's lock moved to a release the list lacks"
 root=$(fixture lock-moved)

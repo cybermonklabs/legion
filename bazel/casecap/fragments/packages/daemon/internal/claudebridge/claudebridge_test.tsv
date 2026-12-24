@@ -30,7 +30,6 @@
 ["TestAStopLineInEachBridgeState"]	300
 ["TestAStopLineIsAnsweredOnItsOwnConnection"]	300
 ["TestAStopOrTurnsLineIsRefusedNamingWhatItLacks"]	300
-["TestAStopThatNoResultAnswersInThreeSecondsDidNotTake"]	300
 ["TestAStopWhenClaudeCodeHasExitedIsAnError"]	300
 ["TestAStopWithdrawsThePersonsDeliveriesItHeld"]	300
 ["TestAStoppedTurnEndsOnceWithNoProviderFailure"]	300

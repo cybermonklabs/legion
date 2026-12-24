@@ -1,13 +1,12 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { askSideQuestion, listNativeHooks, readNativeConfigLayers } from "../src/codex/codex-cli"
 import { waitFor } from "./channel-session-harness"
 
 const scratch = temporaryDirectories("codex-rpc")
-setDefaultTimeout(HANG_GUARD_MS)
+setDefaultTimeout(60_000)
 
 function server(mode = "answer") {
   const root = scratch()

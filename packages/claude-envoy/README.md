@@ -1701,35 +1701,25 @@ cd packages/claude-envoy && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules
 ### The attempt orders
 
 The attempt-order transition covers and seeded orders run outside every package's `bun run test`, in Bazel targets of their own.
-A CI run that changes their inputs runs the model rows of each host whole (`//packages/pi-shared:bun_test_models_<host>`, for `claude`, `codex` and `pi`) and, for each host whose order targets' inputs changed, those order targets: `//packages/claude-envoy:bun_test_orders_claude_<index>` (6 shards), `//packages/claude-envoy:bun_test_orders_codex_0` (1 shard) and `//packages/pi-envoy:bun_test_orders_pi_<index>` (4 shards).
+A CI run that changes their inputs runs the model targets `//packages/pi-shared:bun_test_models_*` and the affected hosts' order targets: `//packages/claude-envoy:bun_test_orders_claude_<index>` (96 targets), `//packages/claude-envoy:bun_test_orders_codex_<index>` (16 targets) and `//packages/pi-envoy:bun_test_orders_pi_<index>` (64 targets).
 Together a host's order targets run one eighth of the host's transition cover and the seeded orders of two seeds: 2471, which each target's `env` sets, and a second seed.
 The eighth and the second seed come from the SHA-256 digest of the targets' own Bazel inputs, which a genrule beside them writes over their srcs and data and the Bun macro's pins, install inputs and runner (`attempt_orders_digest`, which Claude Code's and Codex's targets share, since they name the same inputs, and `attempt_orders_pi_digest`), so a test result is a pure function of its inputs and Bazel's cache holds.
 The eighth is the digest's first 8 hex digits as an integer modulo 8, and the second seed its next 8 hex digits as an unsigned 32-bit integer (`packages/pi-shared/test/attempt-order-shards.ts`).
 So one change runs one eighth of each cover, and the next change to the same inputs most likely another.
 
 Each target prints, for each variant, the eighth and where it came from (the digest's first 12 hex digits, or the variable that overrode it), both seeds, what its shard holds of each selection, and the line that runs its shard's orders again, in the host's package directory.
-With `index`, `eighth` and `second` set to the shard's index, its eighth and its second seed as the target printed them, the line for each host is:
+Set `index` and `count` to the shard's index and count, and `eighth` and `second` to the cover's eighth and second seed the target printed:
 
 ```bash
-(cd packages/claude-envoy && ATTEMPT_ORDERS_SHARD=$index/6 ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=$eighth ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:claude)
-(cd packages/claude-envoy && ATTEMPT_ORDERS_SHARD=0/1 ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=$eighth ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:codex)
-(cd packages/pi-envoy && ATTEMPT_ORDERS_SHARD=$index/4 ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=$eighth ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:pi)
+(cd packages/claude-envoy && ATTEMPT_ORDERS_SHARD=$index/$count ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=$eighth ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:claude)
+(cd packages/claude-envoy && ATTEMPT_ORDERS_SHARD=$index/$count ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=$eighth ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:codex)
+(cd packages/pi-envoy && ATTEMPT_ORDERS_SHARD=$index/$count ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=$eighth ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:pi)
 ```
 
 `ATTEMPT_ORDERS_EIGHTH` takes `0` to `7`, or `all` for the whole cover.
 Each of it and `ATTEMPT_ORDERS_SECOND_SEED` overrides what the digest gives, and the targets name the digest's file in `ATTEMPT_ORDERS_DIGEST_FILE`.
 A run that needs the digest and has neither its override nor a readable digest file is refused at once, with a message naming the variables, and so is a malformed value of any of them.
 A failure names its selection, its index in the whole selection with the call that rebuilds it, and for a cover order its eighth.
-Claude Code's and Codex's scripts guard their one named test at 480 s (`--timeout=480000`), and Oh My Pi's launcher ends its run 480 s after its start, stopping the batch that runs.
+Each Bazel target has a 60-second timeout. A direct Bun run applies its 60-second timeout to each test case: one case per shard for Claude Code and Codex, and one per order for Oh My Pi.
 
-To run the whole cover and both seeds for every host, use a machine of at least 4 CPUs, such as a build Job of the deployment, and shard counts that keep each shard under 480 s: Claude Code 44, Codex 8 and Oh My Pi 36.
-On 4 CPUs, whole-cover Claude Code shards of 1/44 took 213 to 341 s, and Oh My Pi shards of 1/9 took 1,130 to 1,269 s, which 36 shards cut to about a quarter.
-The loops below run one shard at a time, and shards run beside each other share the CPUs and need more of them.
-In a build Job of 8 CPUs that ran 6 shards at a time, each of the first six Oh My Pi shards of 1/36 reached the 480 s bound, while shards of 1/144 for Oh My Pi and 1/88 for Claude Code took at most 221 s and 213 s.
-With `second` set to the second seed a target printed, or to any unsigned 32-bit integer for orders no run has tried:
-
-```bash
-for i in $(seq 0 43); do (cd packages/claude-envoy && ATTEMPT_ORDERS_SHARD=$i/44 ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=all ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:claude) || echo "claude shard $i/44 failed"; done
-for i in $(seq 0 7); do (cd packages/claude-envoy && ATTEMPT_ORDERS_SHARD=$i/8 ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=all ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:codex) || echo "codex shard $i/8 failed"; done
-for i in $(seq 0 35); do (cd packages/pi-envoy && ATTEMPT_ORDERS_SHARD=$i/36 ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=all ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:pi) || echo "pi shard $i/36 failed"; done
-```
+To run the whole cover and both seeds for a host, set `eighth=all` and run its command for every index from `0` to `count - 1`. Increase `count` before starting so that each run still fits its timeout; a whole cover has about eight times as many transition-cover orders as one eighth.

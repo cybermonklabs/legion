@@ -17,7 +17,7 @@ import { waitFor } from "./channel-session-harness"
 import { codexHomes, codexHostExecutable, startCodexServer } from "./codex-server-process"
 import { FakeNatsServer } from "./fake-nats-server"
 
-setDefaultTimeout(HANG_GUARD_MS)
+setDefaultTimeout(60_000)
 beforeEach(() => useRowGuard(HANG_GUARD_MS))
 const scratch = temporaryDirectories("codex-server-ingress")
 const MESSAGE = "33333333-3333-4333-8333-333333333333"

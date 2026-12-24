@@ -241,7 +241,6 @@
 ["TestAnIntervalReadingAtTheLowMarkIsARecoveryAndOneATenthAboveItIsNot"]	300
 ["TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard"]	300
 ["TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt"]	300
-["TestAnOhMyPiWriterStartMustNameItsAgentsExecutableAsAnAbsolutePath"]	300
 ["TestAnOwnConfigHomeWithoutItsMarkerIsMadeAgain"]	300
 ["TestAnUnreadableVolumesLineThatPanicsIsWrittenAtTheNextInterval"]	300
 ["TestCheckTestPostgresRunsEveryStepAndStopsTheServer"]	300
@@ -510,7 +509,6 @@
 ["TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper"]	300
 ["TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone"]	300
 ["TestTheSessionPeerCheckKnowsAWrappedAgentOnlyOnceTheWrapperHasExeced"]	300
-["TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher"]	300
 ["TestTheSessionPeerCheckRefusesAProcessThatTookTheAgentsPid"]	300
 ["TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent"]	300
 ["TestTheShippedDeletersRemovalFollowsNoLinkIntoTheVolume"]	300

@@ -5,12 +5,16 @@ The deployed image is the one `.github/workflows/worker-image.yaml` built at `f0
 The head image's bridge keeps one.
 The pod runs its image's bridge and its image's claude-envoy, and the resumed session's transcript is the one the new pod's launcher restores from the session store.
 
+Run from the checkout on an amd64 Linux host with Docker and the tools listed below.
+The checkout commit needs a published worker image. If the image tag is missing,
+run `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>`
+on a branch at that commit and wait for the build to finish.
+
 ```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=upgrade-row-kind
-bash scripts/e2e/upgrade-row-kind.sh   # on an amd64 Linux host with docker
+bash scripts/e2e/upgrade-row-kind.sh
 ```
 
-The hosted row is `dispatch_only: true` and `head_worker_image: true`, so e2e.yaml builds or reuses the checkout commit's worker image before the script starts, and the script reads it by digest through `kind_sandbox_worker_image`.
+The script resolves the checkout commit's worker image by digest through `kind_sandbox_worker_image`.
 The deployed image is pinned by digest: `ghcr.io/cybermonklabs/legion-worker@sha256:65228db123a485da3cb12e49aa0be82a8e05ce81a63d540a6f591657568b0ba0` (tag `sha-f050e034025b`).
 The script refuses a deployed image whose `org.opencontainers.image.revision` label is not that commit, and a head image whose `legion version` does not name the checkout.
 
@@ -99,7 +103,7 @@ Once the old pod is gone the driver lets every hold go, so a redelivered Send is
 
 ## Evidence
 
-`UPGRADE_ROW_KIND_EVIDENCE_DIR` names the evidence directory, or the script makes one under `TMPDIR`; e2e.yaml uploads it whether the run passes or fails.
+`UPGRADE_ROW_KIND_EVIDENCE_DIR` names the evidence directory. If unset, the script prints the temporary directory it creates and leaves the evidence there on success or failure.
 
 |path|what it holds|
 |:---|:---|
@@ -122,6 +126,6 @@ Once the old pod is gone the driver lets every hold go, so a redelivered Send is
 The host needs amd64 Linux, `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `timeout`.
 `bun` bundles the fake broker, which the cluster serves over https under a CA `openssl` makes; the script's `broker-registrations` check fails a run in which the daemon registered no role's session there.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
-The driver's deadline is 100 minutes; the outer guard sends TERM at 135 minutes and allows five more, and the hosted row allows 150.
+The driver's deadline is 100 minutes. The outer guard sends TERM at 135 minutes and allows five more.
 These are hang guards, not measured latency.
 The cluster, the containers and the work directory are deleted on exit.

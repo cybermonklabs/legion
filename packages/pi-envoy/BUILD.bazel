@@ -264,12 +264,12 @@ genrule(
     cmd = _ORDER_INPUTS_DIGEST,
 )
 
-_ORDER_SHARDS = 4
+_ORDER_SHARDS = 64
 
 [
     bun_test(
         name = "bun_test_orders_pi_%d" % shard,
-        timeout = "long",
+        size = "small",
         srcs = ["test/attempt-orders-pi-transitions.ts"],
         data = _TEST_DATA + [":attempt_orders_pi_digest"],
         env = {

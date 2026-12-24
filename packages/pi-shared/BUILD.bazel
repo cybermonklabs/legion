@@ -34,9 +34,10 @@ bun_test(
 
 [
     bun_test(
-        name = "bun_test_models_%s" % host,
-        timeout = "moderate",
+        name = "bun_test_models_" + lane,
+        size = "small",
         srcs = ["test/attempt-orders-models.ts"],
+        bun_args = ["-t", pattern] if pattern else [],
         data = [
             "test/attempt-orders-reference.ts",
             ":test_support",
@@ -44,10 +45,14 @@ bun_test(
         env = {"ATTEMPT_ORDERS_MODEL_HOST": host},
         script = "test:models",
     )
-    for host in [
-        "claude",
-        "codex",
-        "pi",
+    for lane, host, pattern in [
+        ("claude", "claude", "^claude:"),
+        ("claude_plain_bridge", "claude", "^claude/plain/bridge:"),
+        ("claude_plain_mod_prompt", "claude", "^claude/plain/mod-prompt:"),
+        ("claude_command_bridge", "claude", "^claude/command/bridge:"),
+        ("claude_command_mod_prompt", "claude", "^claude/command/mod-prompt:"),
+        ("codex", "codex", ""),
+        ("pi", "pi", ""),
     ]
 ]
 

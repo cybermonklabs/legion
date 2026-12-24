@@ -73,7 +73,7 @@ else
 fi
 head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
 image=$(kind_sandbox_worker_image "$head") ||
-  fail "no worker image of $head (ghcr.io/cybermonklabs/legion-worker:sha-${head:0:12}); e2e.yaml's head-worker-image job builds it before this script"
+  fail "no worker image of $head (ghcr.io/cybermonklabs/legion-worker:sha-${head:0:12}); run gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch> on a branch at that commit"
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "the head's image is not named by digest: $image"
 [ "$image" != "$old_image" ] || fail "the head's image is the deployed image, $image"
 jq -n --arg head "$head" --arg deployed "$old_image" --arg deployedCommit "$old_commit" --arg current "$image" \

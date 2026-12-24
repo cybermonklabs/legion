@@ -2793,7 +2793,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopLineInEachBridgeState"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopLineIsAnsweredOnItsOwnConnection"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopOrTurnsLineIsRefusedNamingWhatItLacks"]	300	-
-//packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopThatNoResultAnswersInThreeSecondsDidNotTake"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopWhenClaudeCodeHasExitedIsAnError"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStopWithdrawsThePersonsDeliveriesItHeld"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestAStoppedTurnEndsOnceWithNoProviderFailure"]	300	-
@@ -5821,7 +5820,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestAnIntervalReadingAtTheLowMarkIsARecoveryAndOneATenthAboveItIsNot"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestAnIntervalReadingAtTheLowMarkIsARecoveryAndOneATenthAboveItIsNot"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_3","go",["TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestAnOhMyPiWriterStartMustNameItsAgentsExecutableAsAnAbsolutePath"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestAnOwnConfigHomeWithoutItsMarkerIsMadeAgain"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestAnOwnConfigHomeWithoutItsMarkerIsMadeAgain"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestAnUnreadableVolumesLineThatPanicsIsWrittenAtTheNextInterval"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_2","go",["TestAnUnreadableVolumesLineThatPanicsIsWrittenAtTheNextInterval"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestCheckTestPostgresRunsEveryStepAndStopsTheServer"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestCheckTestPostgresRunsEveryStepAndStopsTheServer"]]
@@ -6090,7 +6088,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_3","go",["TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_8","go",["TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheSessionPeerCheckKnowsAWrappedAgentOnlyOnceTheWrapperHasExeced"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_2","go",["TestTheSessionPeerCheckKnowsAWrappedAgentOnlyOnceTheWrapperHasExeced"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheSessionPeerCheckRefusesAProcessThatTookTheAgentsPid"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestTheShippedDeletersRemovalFollowsNoLinkIntoTheVolume"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestTheShippedDeletersRemovalFollowsNoLinkIntoTheVolume"]]

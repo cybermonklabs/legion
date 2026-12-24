@@ -82,7 +82,7 @@ for name in LOCKED:
 problems = [
     f"{where} pins Claude Code {version}, which {LIST} does not list ({', '.join(sorted(listed))}): "
     f"recovery stays closed on it. Add it to the list in this change, with its direct client-factory "
-    f"call count, so CI's capture-coverage run reads it"
+    f"call count. In a build Job, run BASE=<base commit> bash .github/scripts/capture-coverage-run.sh"
     for where, version in pins
     if version not in listed
 ]
