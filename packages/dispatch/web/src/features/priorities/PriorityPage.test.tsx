@@ -410,7 +410,11 @@ test("a press on a task's box before the editor arrives ticks that task once it 
     return found;
   });
   const drawn = (task: HTMLElement) =>
-    [task.className, task.getAttribute("aria-label"), task.parentElement?.tagName].join(" | ");
+    [
+      [...task.classList].filter((name) => name !== "ProseMirror-widget").join(" "),
+      task.getAttribute("aria-label"),
+      task.parentElement?.tagName,
+    ].join(" | ");
   const pressed = boxes[1];
   if (pressed === undefined) throw new Error("no second task box");
   const standIn = boxes.map(drawn);
@@ -455,12 +459,16 @@ test("a press made before the editor arrives is not replayed on a text someone e
   expect(handle.getMarkdown()).not.toContain("[x]");
 });
 
+test("a writer's description is not announced as read-only while its editor loads", async () => {
+  page();
+  const box = await descriptionBox();
+  expect(box.getAttribute("aria-readonly")).toBe(null);
+  expect(box.getAttribute("contenteditable")).toBe(null);
+});
+
 test("keys typed before the editor arrives are written into it once it has", async () => {
   const { description } = page();
   const box = await descriptionBox();
-  expect(box.getAttribute("aria-readonly"), "a writer's field takes keys before the editor").toBe(
-    null
-  );
   const { handle } = await description(() => {
     fireEvent.keyDown(box, { key: "H" });
     fireEvent.keyDown(box, { key: "i" });
