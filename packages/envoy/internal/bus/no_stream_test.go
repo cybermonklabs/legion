@@ -451,9 +451,9 @@ func (p *countedPublisher) messages() []uint64 {
 	return slices.Clone(p.sent)
 }
 
-func countedClient(t *testing.T) (*Client, *countedPublisher) {
+func countedClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, append([]ConnectOption{WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

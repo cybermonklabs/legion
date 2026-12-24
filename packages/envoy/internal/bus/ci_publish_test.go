@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -20,9 +23,9 @@ var ciTestEnvelope = contracts.Envelope{
 	IssuedAt: 1, PayloadSummary: "workflow_job completed", TraceID: "trace-ci",
 }
 
-func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
+func ciCountedClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
 	t.Helper()
-	client, counted := countedClient(t)
+	client, counted := countedClient(t, options...)
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
 			config := store.Config()
@@ -54,18 +57,56 @@ func TestACIPublishNoStreamTookDuringALeaderChangeIsSentAgainAndStored(t *testin
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// endedBounds is an acknowledgement clock whose bounds end only when the test ends them, so the
+// test, not the machine's load, places a bound's end between two sends.
+type endedBounds struct {
+	mu    sync.Mutex
+	asked []time.Duration
+	ends  []context.CancelCauseFunc
+}
+
+func (b *endedBounds) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	bounded, end := context.WithCancelCause(ctx)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.asked = append(b.asked, d)
+	b.ends = append(b.ends, end)
+	return bounded, func() { end(nil) }
+}
+
+func (b *endedBounds) end() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, end := range b.ends {
+		end(context.DeadlineExceeded)
+	}
+}
+
+func (b *endedBounds) timeouts() []time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.asked)
+}
+
 func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
-	client, counted := ciCountedClient(t)
-	began := time.Now()
-	_, err := client.PublishCI(context.Background(), ciTestEnvelope)
-	took, sent := time.Since(began), counted.messages()
+	bounds := &endedBounds{}
+	client, counted := ciCountedClient(t, WithPublishAcknowledgementClock(bounds))
+	counted.read = func(sent int) {
+		if sent == 2 {
+			bounds.end()
+		}
+	}
+	// The stream read after each send waits for its answer: a read cut at its limit would let the
+	// next send start before the test ends the bound in that read.
+	ctx := context.WithValue(testwait.Context(t), firstReadLimitKey{}, time.Hour)
+	_, err := client.PublishCI(ctx, ciTestEnvelope)
+	sent := counted.messages()
 	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
 		t.Fatalf("a CI publish no stream takes = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
 	}
-	if took > ciPublishBound+500*time.Millisecond || len(sent) < 2 || len(sent) > 5 {
-		t.Fatalf("the publish took %s and %d sends, want at most %s and two to five sends", took, len(sent), ciPublishBound)
+	if asked := bounds.timeouts(); !slices.Contains(asked, ciPublishBound) || len(sent) < 2 || len(sent) > 5 {
+		t.Fatalf("the publish asked its acknowledgement clock for %v and made %d sends, want ciPublishBound (%s) among them and two to five sends", asked, len(sent), ciPublishBound)
 	}
 }
 
