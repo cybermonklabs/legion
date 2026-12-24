@@ -40,7 +40,6 @@ func ReconcileBlockerPolicyAtBoot(ctx context.Context, pool *store.Pool, project
 		return nil
 	}
 
-	// Event writers can hold these cursors before their deferred eligibility writes run.
 	if _, err := tx.Exec(ctx, `
 		insert into project_event_seq (project,last)
 		select project,0 from unnest($1::text[]) as changed(project) order by project

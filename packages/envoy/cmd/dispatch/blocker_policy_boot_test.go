@@ -26,7 +26,6 @@ func TestE7BlockerPolicyRunsBeforeServing(t *testing.T) {
 				t.Fatal("fixture is already eligible with the close-only policy")
 			}
 			if mode == "step-on" {
-				// A receipt for this build must not stand in for the current project list.
 				releaseResult(t, env, 0, "", "migrate")
 			}
 			env["DISPATCH_BLOCKER_MERGE_ENDS_WAIT_PROJECTS"] = "REL"

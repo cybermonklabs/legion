@@ -71,8 +71,8 @@ func (writer issueWriter) provesProjectDaemon(project string) bool {
 func (writer issueWriter) provesProjectRedistributor(project string) bool {
 	return writer.callerProject == project && writer.actor.Project != nil && *writer.actor.Project == project &&
 		writer.actor.Proven && credentialProvesSession(writer.actor) &&
-		writer.credential.Session == writer.actor.ID && !writer.credential.Delegated &&
-		writer.credential.Holds(model.ScopeIssueCreate)
+		writer.credential.Holds(model.ScopeIssueCreate) &&
+		writer.credential.Session == writer.actor.ID && !writer.credential.Delegated
 }
 
 const (
