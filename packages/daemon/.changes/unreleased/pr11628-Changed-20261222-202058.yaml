@@ -1,0 +1,16 @@
+kind: Changed
+body: >-
+  When an admitted root has no design-gate step registered after 90 minutes, the daemon
+  queues a `design-gate-overdue` reminder for its own architect. In a project with no
+  gated steps, it tells the architect to register the current spec without asking for
+  approval. The daemon drops the reminder if the root starts a new run, leaves admitted,
+  or registers a design-gate step before delivery. If the root leaves admitted and
+  returns in the same run, a dropped reminder does not prevent a new one after the
+  next 90-minute wait. A delivered reminder is not sent again in that run.
+  The daemon queues no new controller notices for architect stalls. `legion state`
+  still shows all three stall conditions.
+  Before rolling back, stop the project's daemon and delete its queued reminders as
+  described in `docs/rollbacks/sections/rolling-back-the-release-that-reminds-architects-of-an-overdue-design-gate.md`.
+time: 2026-12-22T20:20:58.301911486Z
+custom:
+    Issue: pr11628

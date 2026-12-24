@@ -283,8 +283,8 @@ func GitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, ins
 	return gitHubDirs(served, renames, installed, left, roles, repo, false)
 }
 
-func AddressingDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, roles []AppRole, repo ghrepo.Repository) []string {
-	return gitHubDirs(served, renames, installed, left, roles, repo, true)
+func AddressingDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, app AppRole, repo ghrepo.Repository) []string {
+	return gitHubDirs(served, renames, installed, left, []AppRole{app}, repo, true)
 }
 
 func gitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, roles []AppRole, repo ghrepo.Repository, proofs bool) []string {
@@ -354,6 +354,9 @@ func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.
 		}
 		if entry, held := minted[key]; held {
 			bundle.Dirs[dir.name] = entry
+			if dir.name == dir.owner {
+				bundle.InstallationOwners = append(bundle.InstallationOwners, dir.owner)
+			}
 		}
 	}
 	dflt, err := bundleDefault(bundle, appRole, role, dflt, layout, failures)

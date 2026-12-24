@@ -26,7 +26,7 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 	})
 }
 
-func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *record.MergeForward) *Engine {
+func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
 	seedTasks(t, pool, root.Key, root.Generation,
@@ -51,17 +51,10 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 	}{{42, claim.IssueBranch(root.Key), ownTaskHeadA}, {45, "legion/LEGION-208.b", ownTaskHeadB}} {
 		pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: row.number, Branch: row.branch,
 			Base: "main", HeadSHA: row.head, ConflictingHead: row.head, Failing: []string{}}
-		if ask != nil {
-			asked := *ask
-			asked.Head = row.head
-			pr.MergeForward = &asked
-		}
 		seedPR(t, pool, pr)
-		if ask == nil {
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutConflictNotice(t.Context(), tx, root.Key, pr.Repo, row.number, otherRoleNotice(t, at, row.head))
-			})
-		}
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutConflictNotice(t.Context(), tx, root.Key, pr.Repo, row.number, otherRoleNotice(t, at, row.head))
+		})
 	}
 	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester}[:step] {
 		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: i + 1}
@@ -76,19 +69,6 @@ func otherRoleNotice(t *testing.T, at phase.Phase, head string) record.ConflictN
 	t.Helper()
 	return record.ConflictNoticeState{Head: head, Generation: 1, Phase: at, Owner: agentClaim(t, "LEGION-208", claim.Agent(recordtest.LineRole(at))),
 		Delivered: true, SentLaunch: 1}
-}
-
-func otherRoleMessage(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
-	return record.MergeForwardMessage{Role: role, Step: step, Head: ownTaskHeadB, Base: "main", Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 45,
-		Why: record.ConflictCheckNotGreen}
-}
-
-func effectiveRepos(messages []record.MergeForwardMessage, issueRepo string) []record.MergeForwardMessage {
-	read := slices.Clone(messages)
-	for i := range read {
-		read[i].Repo = read[i].RepoOf(issueRepo)
-	}
-	return read
 }
 
 func b45Notice(launch uint64) record.ConflictDelivery {
@@ -122,90 +102,39 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 	return deliveries
 }
 
-func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) {
+func TestAConflictNoticeOfATaskOfAnotherRoleUsesItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
-	askedInImplementing, askedInTesting := ownTaskAsk(phase.Implementing), ownTaskAsk(phase.Testing)
 
 	t.Run("b's step enters testing", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Implementing, &askedInImplementing)
-
+		engine := otherRoleIssue(t, pool, phase.Implementing)
+		before := ownTaskPullRequest(t, pool, "a")
 		taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
-
-		want := []record.MergeForwardMessage{otherRoleMessage(claim.RoleImplementer, record.MergeForwardWithdrawn)}
-		if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
-			t.Fatalf("after b's move into testing the merge-forward messages are %+v, want %+v", got, want)
+		assertTask(t, tasksOf(t, pool, engine, "LEGION-208"), "b", record.TaskRunning, stepPlace(2))
+		if got := ownTaskPullRequest(t, pool, "a"); !reflect.DeepEqual(got, before) {
+			t.Fatalf("task a's pull request changed from %+v to %+v", before, got)
 		}
-		if mf := ownTaskPullRequest(t, pool, "b").MergeForward; mf == nil || mf.Head != ownTaskHeadB || mf.Asked() != claim.RoleImplementer ||
-			mf.Phase != phase.Implementing || !mf.Withdrawn || mf.Landed != "" {
-			t.Fatalf("b's #45 holds the ask %+v, want the implementer's ask of %s made in implementing, withdrawn", mf, ownTaskHeadB)
-		}
-		assertMergingTaskAsSeeded(t, pool, askedInImplementing)
-	})
-
-	t.Run("the hold of b's sent worker", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Testing, &askedInTesting)
-
-		applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleTester, Launch: 1})
-
-		want := []record.MergeForwardMessage{otherRoleMessage(claim.RoleTester, record.MergeForwardHold)}
-		if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
-			t.Fatalf("after the tester's ready the merge-forward messages are %+v, want %+v", got, want)
-		}
-		assertMergingTaskAsSeeded(t, pool, askedInTesting)
-	})
-
-	t.Run("the ask again at b's agent's launch", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Testing, &askedInTesting)
-
-		applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleImplementer, Launch: 2})
-
-		want := []record.MergeForwardMessage{sentAgain(otherRoleMessage(claim.RoleImplementer, record.MergeForwardAsk), 2)}
-		if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
-			t.Fatalf("after the implementer's ready of launch 2 the merge-forward messages are %+v, want %+v", got, want)
-		}
-		assertMergingTaskAsSeeded(t, pool, askedInTesting)
-	})
-
-	t.Run("the owed-ask clause of b's agent's failed claim", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Testing, &askedInTesting)
-
-		applyRefusingNothing(t, pool, engine, failedClaim("LEGION-208", claim.RoleImplementer))
-
-		owed := ". The merge of main forward onto head " + ownTaskHeadB + " is owed to the implementer, and its ask is sent again " +
-			"when the implementer starts again; the tester is held for it"
-		died := noticesOfKind(t, pool, "LEGION-208", "worker-died")
-		if len(died) != 1 || !strings.HasSuffix(died[0].Reason, owed) {
-			t.Fatalf("the worker-died notices of LEGION-208 are %+v, want one ending %q", died, owed)
-		}
-		assertMergingTaskAsSeeded(t, pool, askedInTesting)
 	})
 
 	t.Run("b's move back into implementing", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Testing, &askedInTesting)
+		engine := otherRoleIssue(t, pool, phase.Testing)
+		before := ownTaskPullRequest(t, pool, "a")
 
 		taskMoves(t, pool, engine, "LEGION-208", "b", TriggerTesterFailed, "the widget breaks")
 
 		assertTask(t, tasksOf(t, pool, engine, "LEGION-208"), "b", record.TaskRunning, stepPlace(1))
-		if mf := ownTaskPullRequest(t, pool, "b").MergeForward; mf != nil {
-			t.Fatalf("b's #45 after b's move into implementing holds the ask %+v, want none", mf)
+		if got := ownTaskPullRequest(t, pool, "a"); !reflect.DeepEqual(got, before) {
+			t.Fatalf("task a's pull request changed from %+v to %+v", before, got)
 		}
-		assertMergingTaskAsSeeded(t, pool, askedInTesting)
 	})
 
 	t.Run("the conflict notice at b's agent's launch", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Implementing, nil)
+		engine := otherRoleIssue(t, pool, phase.Implementing)
 
 		applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleImplementer, Launch: 2})
 
@@ -217,7 +146,7 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 	t.Run("the fence of b's queued notice", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Implementing, nil)
+		engine := otherRoleIssue(t, pool, phase.Implementing)
 
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			_, pr, err := ConflictNoticeAt(ctx, engine.store, tx, "LEGION-208", b45Notice(2), agentClaim(t, "LEGION-208", "implementer"))
@@ -231,7 +160,7 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 	t.Run("the end of b's notice's delivery", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Implementing, nil)
+		engine := otherRoleIssue(t, pool, phase.Implementing)
 
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			return ConflictNoticeEnded(ctx, engine.store, tx, "LEGION-208", b45Notice(2), agentClaim(t, "LEGION-208", "implementer"), true, 2, 0,
