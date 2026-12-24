@@ -140,8 +140,10 @@ private theorem noDaemonTimed {s mail e t} (q : CutQuiet s mail)
     {rules : Rules} (release : ReleaseQuiet rules s) (permitted : rules.permitsNativeFleet s e t) : False := by
   cases move
   case base =>
-    exact noDaemonBase q (by assumption) (by assumption) selected
-      (fun res held equal => release res held _ (by cases equal; exact permitted))
+    refine noDaemonBase q (by assumption) (by assumption) selected ?_
+    intro res held equal
+    rw [equal] at permitted
+    exact release res held _ permitted
   case start =>
     obtain ⟨key, _, _, intent⟩ : ∃ key id t,
       Fleet.Step (fleet s) .daemon (.engine (.retryArchitect key id)) t := ⟨_, _, _, by assumption⟩
