@@ -1,3 +1,5 @@
+//go:build natslive
+
 package realhub_test
 
 import (
@@ -8,7 +10,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -472,9 +473,9 @@ func (h *hub) awaitCluster(t *testing.T) {
 		return ""
 	}
 	testwait.Until(t, "settled routes, on which the meta leader places a three-copy stream", func() (string, bool) {
-		before, settled, err := h.routeSet()
-		if err != nil || !settled {
-			return fmt.Sprint(before, err), false
+		before, err := h.settledRoutes()
+		if err != nil {
+			return err.Error(), false
 		}
 		if refused := request(jsAPI+"STREAM.CREATE."+placement, config); refused != "" {
 			return refused, false
@@ -482,37 +483,28 @@ func (h *hub) awaitCluster(t *testing.T) {
 		if refused := request(jsAPI+"STREAM.DELETE."+placement, nil); refused != "" {
 			return "delete the placement probe's stream: " + refused, false
 		}
-		after, settled, err := h.routeSet()
-		if err != nil || !settled || after != before {
+		after, err := h.settledRoutes()
+		if err != nil || after != before {
 			return fmt.Sprintf("routes changed during the probe: %s, then %s (%v)", before, after, err), false
 		}
 		return "", true
 	})
 }
 
-const routeSettle = 2 * time.Second
-
-func (h *hub) routeSet() (string, bool, error) {
-	var set []string
+func (h *hub) settledRoutes() (string, error) {
+	members := make([]string, len(h.monitors))
+	conns := map[string][]testnats.RouteConn{}
 	for i := range h.monitors {
+		members[i] = fmt.Sprintf("n%d", i+1)
 		routes, err := h.routes(i, "")
 		if err != nil {
-			return "", false, err
+			return "", fmt.Errorf("read member %s's routes: %w", members[i], err)
 		}
-		peers := map[string]bool{}
 		for _, route := range routes {
-			if age := time.Since(route.Start); age < routeSettle {
-				return fmt.Sprintf("member %d's route %d to %s started %s ago", i+1, route.Rid, route.RemoteName, age.Round(time.Millisecond)), false, nil
-			}
-			peers[route.RemoteName] = true
-			set = append(set, fmt.Sprintf("n%d/%d/%s", i+1, route.Rid, route.RemoteName))
-		}
-		if len(peers) != len(h.monitors)-1 {
-			return fmt.Sprintf("member %d routes to %v", i+1, slices.Sorted(maps.Keys(peers))), false, nil
+			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account, Start: route.Start})
 		}
 	}
-	slices.Sort(set)
-	return strings.Join(set, " "), true, nil
+	return testnats.SettledRoutes(members, conns)
 }
 
 func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {

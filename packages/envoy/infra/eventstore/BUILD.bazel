@@ -30,6 +30,7 @@ go_test(
         "ensemble_test.go",
         "eventstore_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
     package_test_files = False,  # keep
     deps = [
@@ -50,6 +51,7 @@ go_tagged_test(
     size = "medium",
     timeout = "moderate",
     of = "eventstore_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_clickhouselive_test.tsv",
     data = [
         "//bazel/clickhouse",
         "//bazel/clickhouse:wget",
