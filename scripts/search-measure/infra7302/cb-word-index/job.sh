@@ -16,7 +16,7 @@ composite_definition="using gin (project_key, kind, search) with (fastupdate = o
 partial_definition="using gin (project_key, kind, search) with (fastupdate = off) where kind = 'issue'"
 
 fetch_base() {
-	mkdir -p /work/base && cd /work/base && git init -q && git remote add origin "$(git -C "$head_root" remote get-url origin)" &&
+	mkdir -p /work/tmp/base && cd /work/tmp/base && git init -q && git remote add origin "$(git -C "$head_root" remote get-url origin)" &&
 		git fetch -q --depth 1 origin "$BASE_REF" && git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD &&
 		[[ $(git rev-parse HEAD) == "$BASE_REF" ]] && git log -1 --format='%H %s'
 }
@@ -41,10 +41,10 @@ swap_to() {
 # definition holds $3.
 present() {
 	local tree=$head_root
-	[[ $1 == base ]] && tree=/work/base
+	[[ $1 == base ]] && tree=/work/tmp/base
 	(cd "$tree/packages/envoy/internal/dispatch/api" &&
 		DISPATCH_PRESENT_BUILD=$1 DISPATCH_PRESENT_PHASE=$2 DISPATCH_PRESENT_DEFINITION=$3 \
-			"/work/bin/api-$1.test" -test.run '^TestSearchPresentIndexOnTheSeededDatabase$' -test.v -test.count=1 -test.timeout=4h)
+			"/work/tmp/bin/api-$1.test" -test.run '^TestSearchPresentIndexOnTheSeededDatabase$' -test.v -test.count=1 -test.timeout=4h)
 }
 
 compare() {
@@ -66,14 +66,14 @@ cd "$head_root" || exit 2
 step identity identity || exit "$first"
 step base-fetch fetch_base || exit "$first"
 step place-head place_measurement "$head_root" || exit "$first"
-step place-base place_measurement /work/base || exit "$first"
-step build-head build_test "$head_root" api /work/bin/api-head.test || exit "$first"
-step build-base build_test /work/base api /work/bin/api-base.test || exit "$first"
+step place-base place_measurement /work/tmp/base || exit "$first"
+step build-head build_test "$head_root" api /work/tmp/bin/api-head.test || exit "$first"
+step build-base build_test /work/tmp/base api /work/tmp/bin/api-base.test || exit "$first"
 step restore restore_seed || exit "$first"
 
 DISPATCH_BENCH_DATABASE_URL=$(admin_url "$seed_database")
 export DISPATCH_BENCH_DATABASE_URL DISPATCH_BENCH_TIMING=1 DISPATCH_PRESENT_OUT=$out DISPATCH_PRESENT_SUBJECTS=$out/subjects.json
-step ready bash -c 'cd "$1/packages/envoy/internal/dispatch/api" && /work/bin/api-head.test -test.run "^TestSearchPresentIndexReadiesTheSeededDatabase\$" -test.v -test.count=1 -test.timeout=3h' bash "$head_root" || exit "$first"
+step ready bash -c 'cd "$1/packages/envoy/internal/dispatch/api" && /work/tmp/bin/api-head.test -test.run "^TestSearchPresentIndexReadiesTheSeededDatabase\$" -test.v -test.count=1 -test.timeout=3h' bash "$head_root" || exit "$first"
 step subjects bash -c 'psql "$DISPATCH_BENCH_DATABASE_URL" -X -q -At -f "$1" >"$2" && cat "$2"' bash "$here/subjects.sql" "$out/subjects.json" || exit "$first"
 
 for phase in gin1 composite gin2; do

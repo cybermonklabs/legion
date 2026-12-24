@@ -13,13 +13,13 @@ source "$here/../seed/common.sh"
 
 measure() {
 	(cd "$head_root/packages/envoy/internal/dispatch/store" &&
-		/work/bin/store-head.test -test.run '^TestMeaningGraphBuildsKeepTheirBudgetsOnTheSeededDatabase$' -test.v -test.count=1 -test.timeout=11h)
+		/work/tmp/bin/store-head.test -test.run '^TestMeaningGraphBuildsKeepTheirBudgetsOnTheSeededDatabase$' -test.v -test.count=1 -test.timeout=11h)
 }
 
 cd "$head_root" || exit 2
 step identity identity || exit "$first"
 step place-head place_measurement "$head_root" || exit "$first"
-step build-head build_test "$head_root" store /work/bin/store-head.test || exit "$first"
+step build-head build_test "$head_root" store /work/tmp/bin/store-head.test || exit "$first"
 step restore restore_seed || exit "$first"
 DISPATCH_BENCH_DATABASE_URL=$(admin_url "$seed_database")
 export DISPATCH_BENCH_DATABASE_URL DISPATCH_BENCH_TIMING=1 \

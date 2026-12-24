@@ -10,7 +10,8 @@ measure_root=${RT_ROOT:?the runner names the harness checkout}
 head_root=${RT_SECOND_ROOT:?the Job takes the head as --second-ref}
 seed_dir=$measure_root/scripts/search-measure/infra7302/seed
 : "${out:?job.sh sets out}"
-mkdir -p "$out" /work/tmp /work/bin || exit 2
+# The runner owns /work/bin; the command may write only under /work/tmp and /work/out.
+mkdir -p "$out" /work/tmp/bin || exit 2
 first=0
 
 # The seed: dispatch-seed's expert-press scale 1, kept in rt-store under the Job's --store-key.

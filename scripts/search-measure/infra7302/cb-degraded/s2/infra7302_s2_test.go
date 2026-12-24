@@ -53,9 +53,8 @@ type infra7302S2Shape struct {
 // infra7302S2Scale is a size of the reading: the shapes, the exact-read bound the server keeps (0:
 // production's) and the R each kind takes (0: production's).
 type infra7302S2Scale struct {
-	shapes                    []infra7302S2Shape
-	exactWindows              int
-	documentRows, commentRows int64
+	shapes                                  []infra7302S2Shape
+	exactWindows, documentRows, commentRows int64
 }
 
 var infra7302S2Scales = map[string]infra7302S2Scale{
