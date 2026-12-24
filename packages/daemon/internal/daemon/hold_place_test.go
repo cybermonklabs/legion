@@ -58,6 +58,9 @@ func TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime(t *testing.T) {
 		if _, err := seedIssueAt(ctx, tx, records, held, phase.AwaitingPerson); err != nil {
 			return err
 		}
+		if err := openTreeTx(ctx, tx, "CAPTURE", "CAPTURE-1"); err != nil {
+			return err
+		}
 		return recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: "CAPTURE-2", Tree: "CAPTURE-2", Project: "CAPTURE", Title: "root that never ran",
 			Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
