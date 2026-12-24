@@ -78,10 +78,8 @@ var ErrNotCached = errors.New("projectaccess: no young answer is cached")
 // answer a cached answer while it is young, as without it, and ErrNotCached where they would ask
 // Dispatch, which they neither ask nor wait on. It is for a caller with no time left to ask, as
 // the hold gate is for a check whose caller's deadline leaves it none (hold.Gate.Decide).
-// A ctx marked Fresh as well asks Dispatch even so, since personAnswer reads Fresh first. No
-// caller marks both: the hold gate is the one caller that marks CachedOnly, and the request
-// machine's project reads, the ones that mark Fresh (requests' atDecision and decisionFacts),
-// never check a hold.
+// A fresh hold check with no time left may use a known failure, but neither
+// serves a young not-held answer nor starts a new read.
 func CachedOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cachedOnlyKey{}, true)
 }
@@ -192,8 +190,8 @@ type personFlightBudget struct {
 	startOnCacheMiss bool
 }
 
-// PendingPersonAsk says the reader stopped waiting before the shared question's
-// original deadline. The question may still supply a timely held answer.
+// PendingPersonAsk says the reader's wait ended before the question's full
+// budget. A shared question can still supply a timely held answer.
 type PendingPersonAsk struct {
 	Until time.Time
 	cause error
@@ -267,7 +265,22 @@ func (c *Client) person(ctx context.Context, person string, budget *personFlight
 // PersonWaitingForAsk can instead wait out the original question's budget.
 func (c *Client) personAnswer(ctx context.Context, person string, keep func(cachedPerson) time.Duration, budget *personFlightBudget) (cachedPerson, error) {
 	if isAskedNow(ctx) {
-		return c.personAnswerNow(ctx, person, keep)
+		if budget != nil && cachedOnly(ctx) {
+			c.mu.Lock()
+			failed, ok := c.failures[person]
+			known := ok && c.now().Sub(failed.at) < c.failureTTL()
+			c.mu.Unlock()
+			if known {
+				return cachedPerson{}, failed.err
+			}
+			return cachedPerson{}, fmt.Errorf("%w: fresh read of %s", ErrNotCached, person)
+		}
+		until := budget.deadline(0)
+		answer, err := c.personAnswerNow(ctx, person, keep)
+		if !until.IsZero() && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) && until.After(budget.clock.Now()) {
+			err = pendingPersonAsk(until, err)
+		}
+		return answer, err
 	}
 	c.mu.Lock()
 	if cached, ok := c.people[person]; ok && c.now().Sub(cached.at) < keep(cached) {
@@ -352,17 +365,11 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 	}
 }
 
-// personAnswerNow is personAnswer with no failure an earlier read kept and no call already in
-// flight: an answer from the cache younger than keep says unless ctx is one Fresh made, else a
-// call of its own on ctx, settled as any other. A read under Fresh asks it, whatever CachedOnly
-// says (no caller marks both: the hold gate is the one caller that marks CachedOnly, and the
-// request machine's project reads, the ones that mark Fresh, never check a hold), and so does a
-// read whose failure lets something through (ListAllowed, and an approver's revoke,
-// requests.Machine.RevokeByApprover), so that what it lets through lasts no longer than Dispatch
-// does not answer. The call runs on the caller's own context, so a call that failed because that
-// context ended, its deadline passed or its caller cancelled, keeps no failure for the person's
-// next reads: that ending says nothing of Dispatch. An answer is kept (keepPerson) before it is
-// settled.
+// personAnswerNow returns a young answer unless ctx requires a fresh one,
+// then asks on ctx without joining an in-flight question or reusing a failure.
+// The hold check's budget handles Fresh combined with CachedOnly before this method.
+// A caller whose context ends keeps no failure: its deadline or cancellation
+// says nothing of Dispatch. Answers are kept before being settled.
 func (c *Client) personAnswerNow(ctx context.Context, person string, keep func(cachedPerson) time.Duration) (cachedPerson, error) {
 	c.mu.Lock()
 	if cached, ok := c.people[person]; ok && !fresh(ctx) && c.now().Sub(cached.at) < keep(cached) {
