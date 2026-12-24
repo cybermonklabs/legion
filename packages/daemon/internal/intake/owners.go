@@ -20,7 +20,7 @@ func Vocabulary() []Fact {
 		ControllerTick{}, CutoverMergerRepair{}, DaemonBooted{}, DefectReport{}, DefectWithdrawal{},
 		DispatchApprovalMoved{}, DispatchArtifact{}, DispatchAskClosed{}, DispatchAskOpened{}, DispatchAskReply{},
 		DispatchAskRestored{}, DispatchCheckState{}, DispatchClaim{}, DispatchConsumerPosition{}, DispatchIssue{},
-		DispatchResultChanged{}, EntrySweep{}, ForeignIssue{}, ForwardMergeComputed{}, GateAboveDispatch{},
+		DispatchResultChanged{}, EntrySweep{}, FlowDeadline{}, FlowHoldsChanged{}, ForeignIssue{}, ForwardMergeComputed{}, GateAboveDispatch{},
 		GateRegistered{}, GateRequestFound{}, HandoffComplete{}, Handover{}, LingerDeadline{}, LingerExpired{},
 		ListenerWake{}, MemoryGuardKill{}, MergeQueueReadDone{}, MergeRead{}, MergeSnapshotRead{}, MergeUnread{},
 		OlderPluginTask{}, OwedPass{}, OwnersAcceptanceRepair{}, P0BoundChanged{}, PendingBasisRead{}, PlanGiven{}, PodBackstopDue{},
@@ -53,6 +53,8 @@ var owned = []engine.Owned{
 
 	engine.Own[ChildAdoption](OwnerAdmission, engine.Final),
 	engine.Own[DispatchConsumerPosition](OwnerAdmission, engine.Final),
+	engine.Own[FlowDeadline](OwnerAdmission, engine.Final),
+	engine.Own[FlowHoldsChanged](OwnerAdmission, engine.Final),
 	engine.Own[ForeignIssue](OwnerAdmission, engine.Final),
 	engine.Own[Handover](OwnerAdmission, engine.Final),
 	engine.Own[LingerDeadline](OwnerAdmission, engine.Final),
