@@ -31,7 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const SourceDir = ".dispatch/architecture"
+const (
+	dispatchDir    = ".dispatch"
+	archSubdirName = "architecture"
+	SourceDir      = dispatchDir + "/" + archSubdirName
+)
 
 var ErrNoSource = errors.New("no architecture source configured")
 
@@ -63,6 +67,11 @@ type Importer struct {
 	Clock clock.Clock
 
 	PushIntakeHold string
+
+	refusedMaps sync.Map
+
+	defaultBranchesMu sync.Mutex
+	defaultBranches   map[string]*defaultBranchState
 
 	owner   context.Context
 	abandon context.CancelFunc
@@ -221,8 +230,9 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	}
 }
 
-func (i *Importer) touch(ctx context.Context, source loadedSource, commit string) (model.ArchitectureSource, error) {
+func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
+	var mapMoved, mapAdded bool
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 		var err error
 		updated, err = ScanSource(tx.QueryRow(ctx, `
@@ -231,9 +241,14 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
 			  and xmin::text = $6
 			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, source.version))
+		if err != nil {
+			return err
+		}
+		mapMoved, mapAdded, err = writeCIChecksMap(ctx, tx, mapWrite)
 		return err
 	})
 	if err == nil {
+		logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 		return updated, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -417,6 +432,7 @@ func (i *Importer) project(
 	files map[string][]byte,
 	parsed notes.Model,
 	flight *syncFlight,
+	mapWrite *ciChecksMapWrite,
 ) (model.ArchitectureSource, error) {
 	parsed.Components = proseLineFeeds(parsed.Components)
 	encoded, err := json.Marshal(snapshotFiles(files))
@@ -513,6 +529,10 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync: %w", err)
 	}
+	mapMoved, mapAdded, err := writeCIChecksMap(ctx, tx, mapWrite)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 
 	changed := locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
 	var event model.Event
@@ -532,6 +552,7 @@ func (i *Importer) project(
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
 	}
+	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
 		i.events.Publish(event)
 		flight.eventID = event.ID
@@ -632,7 +653,7 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 	return results.Close()
 }
 
-func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight) (model.ArchitectureSource, error) {
+func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
 	tx, err := i.store.Pool.Begin(ctx)
 	if err != nil {
@@ -661,6 +682,10 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync failure: %w", err)
 	}
+	mapMoved, mapAdded, err := writeCIChecksMap(ctx, tx, mapWrite)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	changed := locked.lastError == nil || *locked.lastError != message
 	var event model.Event
 	if changed {
@@ -677,6 +702,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
 	}
+	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
 		i.events.Publish(event)
 		flight.eventID = event.ID

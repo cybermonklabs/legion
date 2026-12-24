@@ -7,8 +7,6 @@ body: |-
   Dispatch now marks a keyed write committed from its transaction record without reading
   `pg_locks`. The `/metrics` counters `envoy_dispatch_write_attempts_retried_total` and
   `envoy_dispatch_write_conflicts_total` count retries and conflict responses by route.
-  Define records its model call as durable before inserting its definition, so a conflicting
-  insert keeps the handler's failure under its key without calling the model a second time.
   Dispatch's write-guard tests use declared, cacheable package metadata and compiler exports
   instead of compiling dependencies during each test run. The tests retain their whole-program
   source analysis and planted controls.

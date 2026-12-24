@@ -52,6 +52,8 @@ var attemptReworkReasons = map[guardSite]string{
 	{"agentstream", "NATS.requestControl"}:            "Sends a session's stop request only after waitForAgentStop recorded it as a launch on the attempt, so no later attempt sends it again.",
 	{"architecture", "Importer.syncOnce"}:             "Reads the configured GitHub ref, tree and file bytes; it starts only in the recorded sync flight.",
 	{"architecture", "Importer.resolve"}:              "Reads the repository installation and gets its short-lived read token for the recorded sync flight.",
+	{"architecture", "Importer.mapAuthority"}:         "Reads the map repository's default branch from GitHub and keeps the answer per repository; it runs only in the recorded sync flight.",
+	{"architecture", "Importer.readCIChecksMap"}:      "Reads the CI checks map's file bytes at the synced commit; it runs only in the recorded sync flight.",
 	{"delivery", "repositoryRead"}:                    "Gets a read token for the repository whose commit will be checked; it does not mutate the repository.",
 	{"delivery", "RepositoryHoldsCommit"}:             "Checks that a commit exists on GitHub before storing the Dispatch record that refers to it.",
 	{"delivery", "readGitHubPage"}:                    "Reads a page of repository data; it neither changes the repository nor starts delivery.",
@@ -83,7 +85,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"specresults", "Reads.workflowAt"}:               "Reads a workflow file at the recorded commit; it neither starts nor changes a workflow.",
 	{"store", "AnnounceAccessChange"}:                 "The notification is part of the transaction that changes what someone sees. Postgres delivers it only when that transaction commits, which makes the attempt durable; a rollback sends none.",
 	{"store", "Store.InsertWritingCheckEvent"}:        "The audit insert is not the request's own write and must not make its attempt durable. rewriteAsk skips this attempt's own conflicts; every attempt that records a Rewrite request ends the request, so whether the row's COMMIT answered or not, no other attempt repeats its audit row.",
-	{guardModule + "agentloop", "run.ask"}:            "Define records the attempt durable through keepKeyedFailure before calling the model, so no new attempt repeats the call. A Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
+	{guardModule + "agentloop", "run.ask"}:            "A Define's or a Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
 	{guardModule + "going", "runLoop"}:                "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
 }
 

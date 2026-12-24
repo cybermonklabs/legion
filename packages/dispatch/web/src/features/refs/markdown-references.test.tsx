@@ -121,7 +121,7 @@ function cacheOf(row: (typeof DISPATCH_TEXT_REFERENCES)[number], server: string)
   for (const reference of reading.needs.prefixes) {
     const answer = prefixAnswer(reference, row.items ?? {});
     if (answer !== undefined) {
-      queryClient.setQueryData(["references", "to", reference], answer);
+      queryClient.setQueryData(["references", "to", reference, "node"], answer);
     }
   }
   return queryClient;

@@ -320,7 +320,7 @@ A status has no id, so `created_at` orders two statuses of one context, never `g
 a settlement that names a context a consumer keeps no status of for that commit, or one with a later `created_at` than the status it keeps of that context, changes those statuses alone where its attempt set is older than the one the consumer keeps, or the same at a `generation` no higher than the kept one, and is newer, and applied whole, only where its attempt set is newer or mixed, or the same at a higher `generation`.
 A consumer merges the `statuses` of each settlement it applies into the statuses it keeps, one context at a time:
 the entry with the later `created_at` stands, on an equal one the settlement's where it is applied whole and the kept one where it changes those statuses alone, and a context the settlement leaves out stays as kept (the Legion daemon's `ClassifySettlement` and `mergedStatuses`, `packages/daemon/internal/classify/settlement.go`).
-Dispatch's CI reconcile records the statuses from GitHub's read of each open head, since GitHub's `status` webhook event names no pull request.
+GitHub's `status` webhook event names no pull request, so the listener records a status that the webhook of its own App (`ENVOY_MERGE_WINDOW_APP_ID`) delivers on every record it holds of the status's commit.
 `fixtures/checks-settlement/listener-rules.json` holds a settlement with statuses.
 
 ## Slack Topic Hierarchy

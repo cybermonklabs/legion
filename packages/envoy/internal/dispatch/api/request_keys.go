@@ -171,7 +171,6 @@ func keepKeyedFailure(ctx context.Context) {
 	if keep, ok := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool); ok {
 		keep.Store(true)
 	}
-	store.AttemptFrom(ctx).RecordDurable("model call a repeat must not make again")
 }
 
 type resolvedCallerKey struct{}
