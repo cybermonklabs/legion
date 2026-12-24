@@ -115,7 +115,7 @@ func (r *recordReader) roleChainRow(i int, value []byte) RoleChainRow {
 			row.fail("effective_end is not a Nats-Time-Stamp")
 		}
 	}
-	out.State = row.matching("state", func(state string) bool { return slices.Contains(roleChainStates, state) }, "a state")
+	out.State = row.word("state", roleChainStates)
 	return out
 }
 

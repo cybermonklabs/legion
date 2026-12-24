@@ -130,6 +130,10 @@ function expectBytes(vector: { encoded: string; bytes?: number }): void {
   if (vector.bytes !== undefined) expect(utf8Bytes(vector.encoded)).toBe(vector.bytes);
 }
 
+function expectWritableRequest(request: RoleChainRequest | null): void {
+  if (request !== null) expect(() => encodeRoleChainRequest(request)).not.toThrow();
+}
+
 test("the shared chain fixture holds its rows", () => {
   expect(vectors.requests.length).toBeGreaterThanOrEqual(10);
   expect(vectors.request_refusals.length).toBeGreaterThanOrEqual(48);
@@ -188,6 +192,7 @@ describe("TestRoleChainAnswerVectors", () => {
   for (const vector of vectors.answer_refusals) {
     test(`${vector.name} is refused`, () => {
       expectBytes(vector);
+      expectWritableRequest(vector.request);
       const body = vectorBody(vector.encoded, vector.splice);
       expect(() => decodeRoleChainAnswer(body, vector.request)).toThrow();
     });
@@ -196,6 +201,7 @@ describe("TestRoleChainAnswerVectors", () => {
     const value = vector.answer;
     if (value === undefined) continue;
     test(`${vector.name} is not written`, () => {
+      expectWritableRequest(vector.request);
       const answer = answerOf(value);
       expect(() => encodeRoleChainAnswer(answer, vector.request)).toThrow();
     });
@@ -274,9 +280,20 @@ describe("TestRoleChainPageTakeVectors", () => {
 const GO_JSON_MAX_DEPTH = 10000;
 
 function protocolOfItsForm(encoded: string): bigint | undefined {
-  const token = /"protocol":(-?[0-9][0-9.eE+-]*)/u.exec(encoded)?.[1] ?? "";
+  const tokens = [...encoded.matchAll(/"protocol":(-?[0-9][0-9.eE+-]*)/gu)].map(
+    (match) => match[1]
+  );
+  const token = tokens.length === 1 ? (tokens[0] ?? "") : "";
   if (!/^(0|[1-9][0-9]*)$/u.test(token)) return undefined;
   return BigInt(token) <= BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(token) : undefined;
+}
+
+function isJsonArray(text: string): boolean {
+  try {
+    return Array.isArray(JSON.parse(text));
+  } catch {
+    return false;
+  }
 }
 
 function nesting(text: string): { depth: number; trailing: boolean } {
@@ -340,7 +357,7 @@ describe("TestRoleChainVectorClasses", () => {
       "bytes after the object": (vector) => nesting(vector.encoded).trailing,
       "bytes that are not UTF-8": (vector) => !isUtf8(vectorBody(vector.encoded, vector.splice)),
       "a lone surrogate": (vector) => holdsLoneSurrogate(vector.encoded),
-      "a JSON list": (vector) => vector.encoded.trimStart().startsWith("["),
+      "a JSON list": (vector) => isJsonArray(vector.encoded),
       "a body opening 10,001 levels": (vector) => nesting(vector.encoded).depth > GO_JSON_MAX_DEPTH,
       "a body past the request bound": (vector) =>
         utf8Bytes(vector.encoded) > ROLE_CHAIN_REQUEST_MAX_BYTES,

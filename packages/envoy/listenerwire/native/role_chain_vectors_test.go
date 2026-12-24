@@ -126,6 +126,23 @@ func (v *roleChainRequestValue) request() native.RoleChainRequest {
 	return request
 }
 
+func (v *roleChainRequestValue) writableRequest(t *testing.T) native.RoleChainRequest {
+	t.Helper()
+	request := v.request()
+	switch {
+	case v == nil:
+	case v.Continuation != nil && *v.Continuation == "":
+		t.Fatalf("the row's request has an empty-string continuation, which no Go request carries")
+	case request == (native.RoleChainRequest{}):
+		t.Fatalf("the row's request %+v reads as no request in Go", *v)
+	default:
+		if _, err := native.EncodeRoleChainRequest(request); err != nil {
+			t.Fatalf("the row's request is one the request encoder refuses: %v", err)
+		}
+	}
+	return request
+}
+
 func (v roleChainAnswerValue) answer(t *testing.T) native.RoleChainAnswer {
 	t.Helper()
 	answer := native.RoleChainAnswer{Outcome: v.Outcome, RetryAfterMs: v.RetryAfterMs, Reason: v.Reason}
@@ -263,7 +280,8 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 	for _, vector := range v.AnswerRefusals {
 		t.Run(vector.Name, func(t *testing.T) {
 			checkRoleChainBytes(t, vector.Encoded, vector.Bytes)
-			if answer, err := native.DecodeRoleChainAnswer(spliced(vector.Encoded, vector.Splice), vector.Request.request()); err == nil {
+			request := vector.Request.writableRequest(t)
+			if answer, err := native.DecodeRoleChainAnswer(spliced(vector.Encoded, vector.Splice), request); err == nil {
 				t.Fatalf("taken as %+v, want refused", answer)
 			}
 		})
@@ -273,7 +291,8 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 			continue
 		}
 		t.Run(vector.Name, func(t *testing.T) {
-			if encoded, err := native.EncodeRoleChainAnswer(vector.Answer.answer(t), vector.Request.request()); err == nil {
+			request := vector.Request.writableRequest(t)
+			if encoded, err := native.EncodeRoleChainAnswer(vector.Answer.answer(t), request); err == nil {
 				t.Fatalf("wrote %s", encoded)
 			}
 		})
@@ -400,11 +419,11 @@ var (
 )
 
 func protocolOfItsForm(encoded string) (uint64, bool) {
-	match := roleChainProtocolField.FindStringSubmatch(encoded)
-	if match == nil || !wholeNumberToken.MatchString(match[1]) {
+	matches := roleChainProtocolField.FindAllStringSubmatch(encoded, -1)
+	if len(matches) != 1 || !wholeNumberToken.MatchString(matches[0][1]) {
 		return 0, false
 	}
-	value, err := strconv.ParseUint(match[1], 10, 64)
+	value, err := strconv.ParseUint(matches[0][1], 10, 64)
 	return value, err == nil && value <= native.JSONSequenceMax
 }
 
@@ -477,7 +496,10 @@ func TestRoleChainVectorClasses(t *testing.T) {
 			{"bytes after the object", func(encoded string, _ []byte) bool { _, trailing := jsonNesting(encoded); return trailing }},
 			{"bytes that are not UTF-8", func(_ string, body []byte) bool { return !utf8.Valid(body) }},
 			{"a lone surrogate", func(encoded string, _ []byte) bool { return holdsLoneSurrogate(encoded) }},
-			{"a JSON list", func(encoded string, _ []byte) bool { return strings.HasPrefix(strings.TrimSpace(encoded), "[") }},
+			{"a JSON list", func(encoded string, _ []byte) bool {
+				trimmed := strings.TrimSpace(encoded)
+				return json.Valid([]byte(trimmed)) && strings.HasPrefix(trimmed, "[")
+			}},
 			{"a body opening 10,001 levels", func(encoded string, _ []byte) bool { depth, _ := jsonNesting(encoded); return depth > goJSONMaxDepth }},
 			{"a body past the request bound", func(encoded string, _ []byte) bool { return len(encoded) > native.RoleChainRequestMaxBytes }},
 		}
