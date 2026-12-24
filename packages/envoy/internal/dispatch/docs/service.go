@@ -103,6 +103,7 @@ type Deps struct {
 	CloseMargin            time.Duration
 	Logger                 *slog.Logger
 	SettlementResumePeriod time.Duration
+	NoCompactionQueue      bool
 }
 
 // a settlement reads (storeParkedEntry). AppendRoomUpdatesTx appends such a run inside a durable
@@ -652,6 +653,9 @@ func New(deps Deps) *Service {
 		service.hooks = newTestHooks()
 	}
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
+	if deps.NoCompactionQueue {
+		service.compactions.shutDown()
+	}
 	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}

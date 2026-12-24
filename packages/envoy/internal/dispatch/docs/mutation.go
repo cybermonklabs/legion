@@ -80,7 +80,7 @@ type liveOperation struct {
 	recorded   bool
 	panicked   bool
 	capRebuild capRebuildKind
-	logger        *slog.Logger
+	logger     *slog.Logger
 }
 
 func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liveOperation, error) {
@@ -175,7 +175,7 @@ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.
 type liveWriteOptions struct {
 	rendered   *renderedTree
 	capRebuild capRebuildKind
-	refuse        *batchWrite
+	refuse     *batchWrite
 }
 
 func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {

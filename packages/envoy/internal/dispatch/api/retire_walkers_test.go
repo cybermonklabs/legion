@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-
 func TestAnIssueWhoseDecisionsDocumentIsRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()

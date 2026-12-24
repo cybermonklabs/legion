@@ -1,6 +1,5 @@
 //go:build basebuild
 
-
 package main
 
 import (

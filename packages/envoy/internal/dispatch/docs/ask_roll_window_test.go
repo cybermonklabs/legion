@@ -155,7 +155,3 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 		}
 	}
 }
-
-
-
-

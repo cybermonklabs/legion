@@ -40,32 +40,32 @@ type Ledger struct {
 	announced       []ledgerAnnouncement
 	flushes         []*RoomFlush
 	removals        map[string]map[string]heldRemoval
-	queue        []WriteStep
-	sealed       bool
-	batch        *store.WriteBatch
-	afterWrites  []WriteStep
-	artifacts    map[string]refs.DocumentAddress
-	issues       map[string]struct{}
-	rooms        map[string]*pendingRoom
-	lockedRooms  map[string]*appendGateRead
-	numbers      map[string]int
-	latest       map[string]latestVersionRow
-	now          *time.Time
-	anchors      map[string][]*PendingAnchor
-	approvals    map[string]*model.Ask
-	reviews      map[string]model.ArtifactReview
-	referenced   map[refs.Target][]refs.Target
-	blockIndexes map[string]refs.BlockIndex
-	askParts     map[string]refs.ItemIndex
-	askBlocks    map[string]map[string]model.Ask
-	owedAuthors  map[string]map[string]model.Actor
-	askAuthors   map[string]map[string]model.Actor
-	restored     []string
-	settledAsks  map[string]asks.Settled
-	settleReads  map[string]*asks.HeldAnswerRead
-	partReads    map[string]*refs.ItemIndexRead
-	owners       map[string]artifactOwner
-	lockedOwners map[string]lockedOwner
+	queue           []WriteStep
+	sealed          bool
+	batch           *store.WriteBatch
+	afterWrites     []WriteStep
+	artifacts       map[string]refs.DocumentAddress
+	issues          map[string]struct{}
+	rooms           map[string]*pendingRoom
+	lockedRooms     map[string]*appendGateRead
+	numbers         map[string]int
+	latest          map[string]latestVersionRow
+	now             *time.Time
+	anchors         map[string][]*PendingAnchor
+	approvals       map[string]*model.Ask
+	reviews         map[string]model.ArtifactReview
+	referenced      map[refs.Target][]refs.Target
+	blockIndexes    map[string]refs.BlockIndex
+	askParts        map[string]refs.ItemIndex
+	askBlocks       map[string]map[string]model.Ask
+	owedAuthors     map[string]map[string]model.Actor
+	askAuthors      map[string]map[string]model.Actor
+	restored        []string
+	settledAsks     map[string]asks.Settled
+	settleReads     map[string]*asks.HeldAnswerRead
+	partReads       map[string]*refs.ItemIndexRead
+	owners          map[string]artifactOwner
+	lockedOwners    map[string]lockedOwner
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	liveAhead    *[]processes.Process

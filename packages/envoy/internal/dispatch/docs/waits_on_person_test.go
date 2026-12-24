@@ -100,13 +100,3 @@ func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
 		t.Errorf("upload's asks: %s; want one open ask on q1 and none on a1", askRowSummaries(rows))
 	}
 }
-
-
-
-
-
-
-
-
-
-

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {

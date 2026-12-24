@@ -46,13 +46,13 @@ func holdsLoneCR(text string) bool {
 }
 
 type loneCRReading struct {
-	err    error
-	tree   *Node
-	starts []int
-	kinds  []ast.NodeKind
-	card   DecisionCard
-	isCard bool
-	found  bool
+	err     error
+	tree    *Node
+	starts  []int
+	kinds   []ast.NodeKind
+	card    DecisionCard
+	isCard  bool
+	found   bool
 	noKinds bool
 }
 

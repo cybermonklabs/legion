@@ -113,10 +113,6 @@ func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 	return doc, starts, nil
 }
 
-
-
-
-
 func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*Node, error) {
 	return parseStampedAt(markdown, fromStart, leading, budget, mintBlockID)
 }
