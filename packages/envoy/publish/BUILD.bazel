@@ -36,9 +36,14 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":publish"],
+    # Each test starts its own NATS cluster, and a test's waits end 30 s before the binary's 60 s
+    # deadline (testwait), so every test of a shard must end within the first half: four shards of
+    # about six tests each do on four CPUs, which cpu:4 keeps from the leg's other tests.
+    shards = 4,  # keep
     # Every test file of the package is //go:build natslive, so the target is the natslive build of
     # them (go_test's tagged): without the tag it holds no test.
     tagged = "natslive",  # keep
+    tags = ["cpu:4"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
