@@ -1,17 +1,21 @@
 diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
---- a/go/private/actions/compilepkg.bzl	2026-12-14 09:47:32.232226984 +0000
-+++ b/go/private/actions/compilepkg.bzl	2026-12-14 18:46:03.539156457 +0000
-@@ -19,6 +19,69 @@
+--- a/go/private/actions/compilepkg.bzl
++++ b/go/private/actions/compilepkg.bzl
+@@ -19,6 +19,115 @@
  )
  load("//go/private/actions:utils.bzl", "path_mapping_action_settings", "quote_opts")
  
 +# The memory a package's compile reserves from Bazel's local resources, by its number of source
 +# files. Bazel reserves 250 MB for an action that names none, and the compiler's peak resident
-+# memory grows about 5 MB a file (measured: 110 files 0.2 GB, 220 1.1 GB, 419 1.9 GB, 913 5.1 GB,
-+# 1,730 7.4 GB, and 8.1 GB in CI), so four compiles of the largest packages could run at once and
-+# run a 16 GB runner out of memory. Each step reserves 5.6 MB a file for the largest package it
-+# holds; the last, its measured peak. A resource_set callback must be a top-level function, so
-+# each step has its own.
++# memory grows about 5 MB a file (measured: 110 files 0.2 GB, 220 1.1 GB, 419 1.9 GB, 913 5.1 GB),
++# so four compiles of the largest packages could run at once and run a 16 GB runner out of memory.
++# Each step reserves 5.6 MB a file for the largest package it holds; the last, the dispatch API
++# package's measured peak with margin: at 24995b3d its test compiles of 1,876 and 1,904 files
++# peaked at 5.4 and 6.3 GB with 4 CPUs (6.7 GB with 30 CPUs), and at 6.0 GB in a test-arm64
++# leg's machine line (INFRA-6469); the 7.4 and 8.1 GB of an older tree were not reproduced.
++# 7,000 MB fits Bazel's 9,600 (.bazelrc, build:ci) beside 2,600 MB of others; an action over the
++# budget runs only when nothing else does: at 8,500 of 8,000 it waited 20 min in run 50601219288.
++# A resource_set callback must be a top-level function, so each step has its own.
 +def _compile_memory_1300(_os, _inputs_size):
 +    return {"cpu": 1, "memory": 1300}
 +
@@ -27,11 +31,14 @@ diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
 +def _compile_memory_6400(_os, _inputs_size):
 +    return {"cpu": 1, "memory": 6400}
 +
++def _compile_memory_7000(_os, _inputs_size):
++    return {"cpu": 1, "memory": 7000}
++
 +def _compile_memory_8500(_os, _inputs_size):
 +    return {"cpu": 1, "memory": 8500}
 +
 +_COMPILE_MEMORY = [
-+    (1140, _compile_memory_8500),
++    (1140, _compile_memory_7000),
 +    (760, _compile_memory_6400),
 +    (510, _compile_memory_4300),
 +    (340, _compile_memory_2900),
@@ -68,10 +75,49 @@ diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
 +            return resource_set
 +    return None
 +
++# The memory a package's nogo reserves. nogo type-checks the package from its sources beside the
++# compile, so its peak grows with the files too (measured: dispatch/api with its own tests, 1,823
++# files, 2.00 GiB, and its library alone, 801 files, 0.36 GiB; the daemon package 1,044 files 1.59
++# GiB; workflow 506 0.67 GiB; docs 423 0.54 GiB; listener 433 0.49 GiB; cmd/dispatch 282 0.32 GiB;
++# runtime/sandbox 166 0.28 GiB; Pulumi SDKs, gcp compute 287 0.82 GiB and aws ec2 183 0.32 GiB).
++# Each step reserves about 1.2 times the largest peak it holds. No external test package's nogo
++# was among the processes above 0.16 GiB, so, as for its compile, it keeps Bazel's reservation.
++def _nogo_memory_400(_os, _inputs_size):
++    return {"cpu": 1, "memory": 400}
++
++def _nogo_memory_850(_os, _inputs_size):
++    return {"cpu": 1, "memory": 850}
++
++def _nogo_memory_1000(_os, _inputs_size):
++    return {"cpu": 1, "memory": 1000}
++
++def _nogo_memory_2400(_os, _inputs_size):
++    return {"cpu": 1, "memory": 2400}
++
++_NOGO_MEMORY = [
++    (1000, _nogo_memory_2400),
++    (400, _nogo_memory_850),
++    (150, _nogo_memory_400),
++]
++
++_PULUMI_SDK_NOGO_MEMORY = [
++    (250, _nogo_memory_1000),
++    (150, _nogo_memory_400),
++]
++
++def _nogo_resource_set(sources, is_external_pkg, importpath):
++    if is_external_pkg:
++        return None
++    steps = _PULUMI_SDK_NOGO_MEMORY if _is_pulumi_sdk(importpath) else _NOGO_MEMORY
++    for least, resource_set in steps:
++        if len(sources) >= least:
++            return resource_set
++    return None
++
  def _archive(v):
      importpaths = [v.data.importpath]
      importpaths.extend(v.data.importpath_aliases)
-@@ -207,6 +270,7 @@
+@@ -207,6 +316,7 @@
          env = env,
          toolchain = GO_TOOLCHAIN_LABEL,
          execution_requirements = execution_requirements,
@@ -79,9 +125,35 @@ diff -r a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
      )
  
      if have_nogo:
+@@ -221,6 +331,7 @@
+             out_facts = out_facts,
+             out_validation = out_nogo_validation,
+             nogo = nogo,
++            resource_set = _nogo_resource_set(sources, is_external_pkg, importpath),
+         )
+ 
+ def _run_nogo(
+@@ -234,7 +338,8 @@
+         out_diagnostics,
+         out_facts,
+         out_validation,
+-        nogo):
++        nogo,
++        resource_set):
+     """Runs nogo on Go source files, including those generated by cgo."""
+     sdk = go.sdk
+ 
+@@ -280,6 +385,7 @@
+         toolchain = GO_TOOLCHAIN_LABEL,
+         execution_requirements = SUPPORTS_PATH_MAPPING_REQUIREMENT,
+         progress_message = "Running nogo on %{label}",
++        resource_set = resource_set,
+     )
+ 
+     if out_validation:
 diff -r a/go/private/actions/link.bzl b/go/private/actions/link.bzl
---- a/go/private/actions/link.bzl	2026-12-14 09:47:32.234629774 +0000
-+++ b/go/private/actions/link.bzl	2026-12-14 09:48:56.737493861 +0000
+--- a/go/private/actions/link.bzl
++++ b/go/private/actions/link.bzl
 @@ -48,6 +48,20 @@
          return None
      return "{}={}".format(d.importmap, d._imports.path)

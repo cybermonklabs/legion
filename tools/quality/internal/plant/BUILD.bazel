@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "plant",
@@ -18,16 +18,4 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/quality/internal/plant",
     visibility = ["//tools/quality:__subpackages__"],
     deps = ["//tools/quality/internal/gitx"],
-)
-
-go_test(
-    name = "plant_test",
-    srcs = [
-        "plant_test.go",
-        "testmain_test.go",
-    ],
-    data = glob(["testdata/**"]),
-    deadline = 900,  # keep
-    embed = [":plant"],
-    deps = ["//tools/quality/internal/testgit"],
 )

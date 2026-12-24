@@ -1,9 +1,5 @@
 package delivery
 
-// The order the attribution step takes pull requests in (deploy_attribution.go): a pair GitHub
-// cannot answer in a readable repository ends its pull request's turn alone, and the listing ranks
-// pull requests within their repository.
-
 import (
 	"net/http"
 	"slices"
@@ -13,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// turnsEnded is when each pull request of acme/widgets last ended its turn of the attribution step
-// with no holder (attribution_tried_at), by number, for those that did.
 func turnsEnded(t *testing.T, rig *attributionRig) map[int]time.Time {
 	t.Helper()
 	rows, err := rig.pool.Query(rig.ctx, `select number, attribution_tried_at from delivery_pull_requests
@@ -38,8 +32,6 @@ func turnsEnded(t *testing.T, rig *attributionRig) map[int]time.Time {
 	return ended
 }
 
-// requireTurnsInOrder holds that each of numbers has an attribution_tried_at, each after the one
-// before it, and the first after since. Only a turn that ends passTried sets it.
 func requireTurnsInOrder(t *testing.T, ended map[int]time.Time, numbers []int, since time.Time, what string) {
 	t.Helper()
 	previous := since
@@ -55,18 +47,6 @@ func requireTurnsInOrder(t *testing.T, ended map[int]time.Time, numbers []int, s
 	}
 }
 
-// TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn: a deploy whose compare GitHub answers 404
-// on every pass, in a repository that holds the deploy's commit, is the first candidate of 60 pull
-// requests merged before it. GitHub answers 404 on the compare for a pair it cannot compute in a
-// readable repository, so the failure is each pair's, not the repository's, even where the pass
-// takes the commit's read from an earlier pull request's turn; a 502 there would be the
-// repository's, since pairFailure does not take it for the pair's. The first pass attributes a pull
-// request of the same repository merged after that deploy, reads the deploy's commit once, takes
-// the later deploy that holds the 60 merges for none of them, stores no answer for a blocked pair,
-// and records the end of each blocked pull request's turn (attribution_tried_at) in the order it
-// took them, oldest merge first. A pull request merged after the 60 that no turn has tried is
-// listed before all of them in the next pass, whose turns then follow the order of the earlier
-// ones; those records log no change of a row for the views.
 func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
@@ -156,12 +136,6 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	requireTurnsInOrder(t, turnsEnded(t, rig), turns, first[blocked], "the second pass")
 }
 
-// TestOneRepositoryWithManyPullRequestsHoldsBackNoOtherRepository: 250 listed pull requests of one
-// repository, more than a pass lists, are merged before the one pull request of a second
-// repository. The listing ranks pull requests within their repository, so the first pass lists
-// that pull request second, among the first of each repository, and attributes it: where GitHub
-// cannot read the first repository (its installation answers 404), and where it reads it and no
-// pair of it holds.
 func TestOneRepositoryWithManyPullRequestsHoldsBackNoOtherRepository(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

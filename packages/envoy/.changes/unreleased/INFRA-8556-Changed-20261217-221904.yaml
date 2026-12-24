@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   A search whose question writes a condition (a quoted phrase or an OR) reads its keyword
   candidates faster. The read first counts, through the GIN index, the rows that hold the
-  condition's words, up to 20,000. Where there are at most 20,000,
+  condition's words, up to 20,000. Where there are at most 20,000 and the condition negates nothing,
   each kind reads its rows that meet the condition from them, with every test the kind's ordered
   scan makes, the reader's access among them; where a kind has at most 100 such rows, they are its
   candidates, each scored from its text, and the ordered scan of the kind's own index does not run.
@@ -15,7 +15,7 @@ body: |-
   rows held, counting to 20,000 made six of them 0.12 to 6.73 s faster, one that had timed out
   among them (12.19 s, now 5.46 s), and none more than 0.41 s slower. A row the reader may not
   read is never answered and does not count toward the 100.
-  A search with no condition, and a search at a past time, read as before.
+  A search with no condition, one with an exclusion, and a search at a past time read as before.
 time: 2026-12-17T22:19:04Z
 custom:
   Issue: INFRA-8556
