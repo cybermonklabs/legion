@@ -201,9 +201,6 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 				}
 				r.h.store.fail("CheckLaunch", unanswered("launch"))
 				r.h.advance(until.Sub(r.h.clock.Now()))
-				// The admission at the window's end landed and wrote the claim queued with the
-				// relaunch owed; the check after it went unanswered, so the boot's retry is armed
-				// again, over the row that still owes it.
 				if stored := r.h.store.load(testToken); !stored.OwedBootRelaunch() || !r.h.armed(TimerBootRelaunch) {
 					t.Fatalf("after the admission at the window's end the store holds %s (relaunch owed %t), retry armed %t; want it owed with its retry armed",
 						stored.State, stored.OwedBootRelaunch(), r.h.armed(TimerBootRelaunch))
@@ -273,9 +270,6 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 
 			answer := tc.relaunch(t, r)
 
-			// The relaunch waits for its retry as the boot's, queued with the relaunch owed and its
-			// timer armed, or, past an admission that landed, as its launch's own, launching with no
-			// process.
 			waitsForRetry := func() bool {
 				got := r.h.claim()
 				return got.Locator == nil && ((got.OwedBootRelaunch() && r.h.armed(TimerBootRelaunch)) || got.State == StateLaunching)

@@ -251,7 +251,6 @@ func TestARefusedBootReleaseDoesNotSpendALaterWakesTurn(t *testing.T) {
 	}
 	r.wantSpawned(2)
 
-	// Queue another machine's wake after the boot pass but before the refused claim's probe.
 	r.clock.advance(bootRigProbe / 2)
 	const issue = "LEGION-4"
 	project := r.claims[0].Project
@@ -274,8 +273,6 @@ func TestARefusedBootReleaseDoesNotSpendALaterWakesTurn(t *testing.T) {
 	r.clock.advanceTo(r.start.Add(bootRigProbe))
 	r.clock.advanceTo(r.start.Add(testWakeInterval))
 	r.wantSpawned(2, 1)
-	// No orphan sweep has retried the release yet. Both successful boot releases have run,
-	// so the next turn is the later wake's, not an empty place of the boot.
 	r.passTurns(1)
 	if got := len(launchesOf(r.rt, token)); got != 1 {
 		t.Fatalf("the later wake made %d starts at its turn before the orphan sweep, want 1", got)

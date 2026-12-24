@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// creepingClock is the harness's clock as a machine reads it: while creep is on, its time moves on
-// a microsecond at each read, as a real clock moves between two reads of one decision; off, it is
-// the harness's clock.
 type creepingClock struct {
 	*fakeClock
 	creep atomic.Bool
@@ -26,16 +23,10 @@ func (c *creepingClock) Now() time.Time {
 	return c.fakeClock.Now()
 }
 
-// unansweredCall is a store call that ran out its deadline, which the claim-write policy owes
-// rather than refuses (fault.ClaimWrite).
 func unansweredCall(what string) error {
 	return fmt.Errorf("%s claim %s: %w", what, testToken, context.DeadlineExceeded)
 }
 
-// bootSweeps is the boot's hold of a claim it found to relaunch (internal/daemon's
-// launchUnfinished): at each orphan sweep it releases the claim's launch, keeps the claim for the
-// next sweep where the release answers an error, relaunches it where the release answers released,
-// and drops it where the release answers nothing to release. Each sweep is a probe interval apart.
 func bootSweeps(t *testing.T, h *harness, sweeps int) {
 	t.Helper()
 	for range sweeps {
@@ -52,9 +43,6 @@ func bootSweeps(t *testing.T, h *harness, sweeps int) {
 	}
 }
 
-// admissionAnswerLost is a store whose admission commits and then answers as a write whose answer
-// the claim-write deadline cut off, as a commit whose answer a dropped connection lost, while lose
-// holds.
 type admissionAnswerLost struct {
 	Store
 	lose atomic.Bool

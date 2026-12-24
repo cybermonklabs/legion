@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// ownedWaitStore is the daemon tests' claim store with an admission the test can leave
-// unanswered, as a store whose server ran out the claim-write deadline (fault.ClaimWrite owes such
-// a write rather than refusing it), and every claim write refused while refusing holds.
 type ownedWaitStore struct {
 	*outboxClaimStore
 	admitUnanswered atomic.Bool
@@ -38,18 +35,11 @@ func (s *ownedWaitStore) AdmitClaim(ctx context.Context, c supervise.Claim) (sup
 	return s.outboxClaimStore.AdmitClaim(ctx, c)
 }
 
-// claimCheckRefusal is a claim write the store's server refuses for a CHECK the row breaks, which
-// the claim-write policy refuses rather than owes.
 func claimCheckRefusal() error {
 	return &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
 		Severity: "ERROR", ConstraintName: "claims_state_check"}
 }
 
-// ownedWaitRig is one queued implementer claim of an issue in implementing, its start row in the
-// outbox, the claim's machine on a clock the test moves, and the outbox that runs the row. given
-// is the last entry refuseAnotherWrite recorded as given. While stepUnread holds, the machine's own
-// read of whether a start's step stands fails, as a read the store did not answer, which changes
-// nothing of the claim and leaves the row to the outbox's retry.
 type ownedWaitRig struct {
 	t          *testing.T
 	ctx        context.Context
@@ -67,16 +57,11 @@ type ownedWaitRig struct {
 	stepUnread atomic.Bool
 }
 
-// newOwnedWaitRig is the rig with a start row of task, "" for a start that carries none of its own,
-// such as a resume of a claim that holds its phase's task already: no delivery of the row's own then
-// follows the spawn.
 func newOwnedWaitRig(t *testing.T, task string) *ownedWaitRig {
 	t.Helper()
 	return newOwnedWaitRigOn(t, task, nil)
 }
 
-// newOwnedWaitRigOn is newOwnedWaitRig whose machines ask wrap of the rig's fake runtime for every
-// process, the fake itself where wrap is nil.
 func newOwnedWaitRigOn(t *testing.T, task string, wrap func(*fake.Runtime) runtime.Runtime) *ownedWaitRig {
 	t.Helper()
 	r := &ownedWaitRig{t: t, ctx: context.Background(), pool: isolatedOutboxPool(t), records: record.NewStore(),
@@ -102,8 +87,6 @@ func newOwnedWaitRigOn(t *testing.T, task string, wrap func(*fake.Runtime) runti
 	return r
 }
 
-// boot is a daemon's supervisor over the rig's store and clock, with a runtime of its own, and the
-// outbox that hands it the rig's start row.
 func (r *ownedWaitRig) boot() (*supervisor, *fake.Runtime) {
 	sup, rt := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
 	sup.deps.Store, sup.deps.Clock = r.store, r.clock
@@ -125,9 +108,6 @@ func (r *ownedWaitRig) boot() (*supervisor, *fake.Runtime) {
 	return sup, rt
 }
 
-// refuseAnotherWrite has the outbox's record of an entry given to the claim (EntryGiven), a
-// decision other than any start's, write the claim while the store refuses every claim write: the
-// machine reads its row again and opens the window after a refused write (supervise's withheld).
 func (r *ownedWaitRig) refuseAnotherWrite() {
 	r.t.Helper()
 	r.given++
@@ -140,7 +120,6 @@ func (r *ownedWaitRig) refuseAnotherWrite() {
 	}
 }
 
-// runOutbox runs every due outbox row once and waits for the claim's decisions to end.
 func (r *ownedWaitRig) runOutbox() {
 	r.t.Helper()
 	if err := r.runner.RunOnce(r.ctx); err != nil {
@@ -149,8 +128,6 @@ func (r *ownedWaitRig) runOutbox() {
 	r.machine.Wait()
 }
 
-// startRow is the rig's start row as the outbox holds it: its attempts and when it is due, held
-// false once the row has left the outbox, finished.
 func (r *ownedWaitRig) startRow() (attempts int, due time.Time, held bool) {
 	r.t.Helper()
 	err := r.pool.QueryRow(r.ctx, `select attempts, next_at from outbox where issue = $1 and kind = $2
@@ -164,12 +141,6 @@ func (r *ownedWaitRig) startRow() (attempts int, due time.Time, held bool) {
 	return attempts, due, true
 }
 
-// startRetriedInTheWindow is the start row run once with the machine's read of its step failing,
-// so the outbox keeps it for its retry with nothing of the claim changed, and that retry run, when
-// it falls due, inside the window a refused write of another decision opens: the row's first run
-// recorded it on the claim (StartedBy), and no claim write is owed, so the retry writes nothing
-// before the machine's spawn meets the window. The retry must have run: the row has left the
-// outbox, finished, or it holds a second attempt.
 func (r *ownedWaitRig) startRetriedInTheWindow() {
 	r.t.Helper()
 	r.stepUnread.Store(true)
@@ -192,11 +163,6 @@ func (r *ownedWaitRig) startRetriedInTheWindow() {
 	}
 }
 
-// pass moves the clock on by d and fires the timers of the claim's machine that make or wait for
-// its launch — a relaunch left waiting, a read again after a refused write, the window's end and
-// a paced wake's turn — as their time coming would, then waits for the decisions they raised. The
-// timers that watch a process it started are not fired: the agent of a launch here never comes up,
-// and a fired boot interval would relaunch it as a launch that failed.
 func (r *ownedWaitRig) pass(d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
@@ -210,8 +176,6 @@ func (r *ownedWaitRig) pass(d time.Duration) {
 	r.machine.Wait()
 }
 
-// recover moves the clock on an hour at a time, past every backoff of the start row and every wait
-// of the claim's machine, running the outbox after each step.
 func (r *ownedWaitRig) recover() {
 	r.t.Helper()
 	for range 3 {
@@ -220,7 +184,6 @@ func (r *ownedWaitRig) recover() {
 	}
 }
 
-// launches is how many processes rt was asked to start for the rig's claim, and their calls.
 func (r *ownedWaitRig) launches(rt *fake.Runtime) (int, []string) {
 	calls := launchesOf(rt, r.token)
 	methods := make([]string, 0, len(calls))
@@ -251,7 +214,6 @@ func TestAStartInTheWindowWhoseAdmissionTheStoreDidNotAnswerLaunchesOnce(t *test
 	}
 }
 
-// implementTask is the task of the rig's start row where the start carries one.
 const implementTask = "Implement LEGION-208."
 
 // A workflow start that the outbox runs again inside the window after a refused claim write waits
@@ -268,7 +230,6 @@ func TestAStartInTheWindowLaunchesOnceAfterARestart(t *testing.T) {
 	if err != nil || !held {
 		t.Fatalf("read the claim back for the restart: held %t, %v", held, err)
 	}
-	// The stopped daemon's timers die with it: the restarted one runs on a clock of its own.
 	r.clock = &heldClock{at: r.clock.Now()}
 	sup, rt := r.boot()
 	if _, err := sup.restore(r.ctx, []supervise.Claim{row}); err != nil {

@@ -125,7 +125,7 @@ func TestOutboxKeepsTheCurrentTasksStartBehindAParkedLaunchOfAnEndedTask(t *test
 	}
 
 	b, rowB := start("b", 2)
-	runOutbox() // The clock has not moved: B reaches the outbox while A is still parked.
+	runOutbox()
 	var retryAt time.Time
 	var attempts int
 	err = pool.QueryRow(ctx, `select next_at, attempts from outbox where id = $1`, rowB).Scan(&retryAt, &attempts)
@@ -161,7 +161,7 @@ func TestOutboxKeepsTheCurrentTasksStartBehindAParkedLaunchOfAnEndedTask(t *test
 	machine.Wait()
 	if len(launchesOf(rt, token)) == 0 {
 		clock.advanceTo(retryAt)
-		runOutbox() // Only the already-queued B row may bring the worker back.
+		runOutbox()
 		if wake := machine.View().WakeWaiting; wake != nil && wake.Kind == supervise.WakeLaunch {
 			clock.advanceTo(wake.At)
 			machine.Wait()

@@ -255,8 +255,6 @@ func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
 				t.Fatalf("the first start made %d spawns and %d resumes, want its task given to the running process", nowSpawns-spawns, nowResumes-resumes)
 			}
 
-			// The second start is of entry 4, which the workflow raises on the role's run before it
-			// queues the start (seedEntryRun): the outbox holds a start to its run's exact entry.
 			seedEntryRun(t, r.runner.pool, r.issue.Key, claim.RoleImplementer, record.RunEntry{Entry: 4}, time.Time{})
 			second := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
 				Phase: phase.Implementing, Entry: 4, Task: tc.task, Generation: 1, Agent: tc.agent}, time.Now())

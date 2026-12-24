@@ -20,7 +20,6 @@ func TestTheClaimStartFenceSurvivesBootAndItsWayBackKeepsTheLaunch(t *testing.T)
 	const columns = `select column_name::text from information_schema.columns where table_name = 'claims' order by column_name`
 	before := rowsAsText(t, st, columns)
 	const token = "legion-legion-legion-209-tester"
-	// A preceding binary writes its launch pair and phase work, but names no start_fence.
 	const oldWrite = `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, deaths, prompt_failures, prompt_retires, uncertain_streak, last_start_row,
 		launch_origin, launch_start_row, start_phase, start_generation, start_plan_task)
@@ -65,7 +64,6 @@ func TestTheClaimStartFenceSurvivesBootAndItsWayBackKeepsTheLaunch(t *testing.T)
 	}
 	assertStart(token, 7, c.Start)
 
-	// An older update leaves the new column intact, but its new launch must not inherit row 7's look.
 	writeOld(token, 11)
 	assertStart(token, 11, old)
 	if got := rowsAsText(t, st, `select start_fence->>'lookId' from claims where launch_start_row = 11`); !slices.Equal(got, []string{"second-look"}) {

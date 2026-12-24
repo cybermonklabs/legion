@@ -17,13 +17,10 @@ func TestLegacyBootRecoveryRequiresAnEligibleIssue(t *testing.T) {
 		name, origin, status string
 		starts               int
 		wantErr              error
-		// launched is the origin the launch's line names (launchOrigin.String), where it starts.
 		launched string
 	}{
 		{name: "active issue", origin: "legacy", status: "in_progress", starts: 1, launched: "legacy"},
 		{name: "issue left workflow", origin: "legacy", status: "backlog", wantErr: ErrStartLeft},
-		// A recovery whose row names no origin launches, as a launch did before the stored origin
-		// existed (base A2 9996fab0): the gate refuses no try for its missing origin.
 		{name: "an unset origin launches", status: "in_progress", starts: 1, launched: "unset"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,9 +143,6 @@ func TestAStopWhileAStartWaitsAtThePodsGateLeavesTheStartUnlaunched(t *testing.T
 	}
 }
 
-// leavesAfterTheLaunchCheck is the store whose tree lifecycle check of a launch (CheckLaunch)
-// answers as memStore's, and then has the claim's issue move to backlog, as a person's move that
-// commits after that check and before the launch's try.
 type leavesAfterTheLaunchCheck struct {
 	*memStore
 	leave bool
@@ -257,9 +251,6 @@ func TestAPersonsRetryOfAStoppedClaimThatHoldsAStartLaunchesIt(t *testing.T) {
 	h.wantStarts(second.token, 1)
 }
 
-// leavesWhileTheSpecIsBuilt builds every launch as testSpecs does, and has the claim's issue move
-// to backlog while it builds the first one, as a person's move that commits while a launch's spec
-// is built.
 type leavesWhileTheSpecIsBuilt struct {
 	*testSpecs
 	store *memStore
@@ -309,8 +300,6 @@ type earlierStartInLaunchRow struct {
 }
 
 func (s *earlierStartInLaunchRow) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
-	// Leave the in-flight try at row 19. Only the late read sees that the row now holds the
-	// older launch at the same generation.
 	stored := s.store.load(c.Token)
 	stored.LaunchFrom = WorkflowLaunch(7)
 	if _, err := s.store.PutClaim(ctx, stored); err != nil {
@@ -366,8 +355,6 @@ func TestABootRelaunchAfterAStopThatLandedBeforeItLaunchesNothing(t *testing.T) 
 	}
 }
 
-// writtenStart parks workflow row 7 after the first try is written, not at the earlier pacing
-// gate. Recovery tests start from the row that this launch wrote, not a fabricated launching row.
 func writtenStart(t *testing.T) (*harness, *pauseFlag, *refusingStore) {
 	t.Helper()
 	flag := &pauseFlag{}
@@ -571,8 +558,6 @@ func TestReviewerWaitKeepsTheLaunchOwnerAfterARearmedWake(t *testing.T) {
 		{"control: workflow start keeps the wait", false, LaunchFrom{Origin: "started", StartRow: 7}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// One turn per minute: the initial try uses the free turn, and the retry 30
-			// seconds later can only park if its head read cannot answer.
 			h := pacedHarness(t, 1)
 			keep := h.clock.Now().Add(10 * time.Minute)
 			h.deps.FirstMessageKeepEnds = func(_ context.Context, c Claim) (time.Time, error) {
@@ -619,7 +604,7 @@ func TestReviewerWaitKeepsTheLaunchOwnerAfterARearmedWake(t *testing.T) {
 			}
 
 			reads.failing = false
-			headErr = nil // No pull request yet, so its pre-wake check must rearm the wait.
+			headErr = nil
 			h.clock.Advance(delay)
 			h.settle(reviewer)
 			rearmed := h.store.load(c.Token)
@@ -884,9 +869,6 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			h.mustPostTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 			return h, secondToken
 		}, "asked", 0},
-		// The same takeover in the window after a refused claim write: the retry is the operator's,
-		// so it takes the launch over at once, and the launch is made at the window's end, once, as
-		// an asked start's is (revive); no process starts inside the window.
 		{"the paced launch an operator's retry takes over in the window", func(t *testing.T) (*harness, claim.Token) {
 			holds := true
 			h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
@@ -933,8 +915,6 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 			return h, h.token
 		}, "started", 7},
 		{"admission at the tree's reopened epoch", func(t *testing.T) (*harness, claim.Token) {
-			// An asked launch owns no work, so its stale epoch is traded for the open run's task
-			// (relaunchRefused); a workflow launch that owns its work is refused instead.
 			c := unfinished(AskedLaunch())
 			c.TreeEpoch = 1
 			store := &epochStore{epoch: 2}
@@ -1042,11 +1022,6 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 	}
 }
 
-// holdWritesOver opens on m the window after a refused claim write until until, as the read of the
-// row after a refusal opens it (reread), and answers until. It sets the window alone, without the
-// rebuild that read makes, since the rebuild gives back a wake the pacing parked, and the window
-// these cases ask about is one such a wake waits through: a launch the daemon raises inside the
-// window, which the pacing parks with its writes owed.
 func holdWritesOver(m *Machine, until time.Time) time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()

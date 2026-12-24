@@ -212,8 +212,6 @@ func TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval(t *te
 			}
 
 			unanswered.Store(false)
-			// The retry waits on the boot's relaunch's own timer where the admission met the
-			// database, and on the launch's where the lifecycle check after a landed admission did.
 			if fired := clock.fireKind(supervise.TimerBootRelaunch) + clock.fireKind(supervise.TimerRelaunch); fired != 1 {
 				t.Fatalf("fired %d retries of the relaunch, want the one the failure armed", fired)
 			}

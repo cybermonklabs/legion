@@ -418,8 +418,6 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
 			"claims", len(deaths))
 	}
-	// A boot whose reconciliation failed starts the pass with no unfinished launch to hold as much
-	// as with some: the pass tries the reconciliation again until it succeeds (relaunchUnfinished).
 	if len(unfinished) > 0 || len(deaths) > 0 || !reconciled {
 		s.relaunchUnfinished(unfinished, deaths, reconciled)
 	}

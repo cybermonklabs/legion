@@ -445,8 +445,6 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	from := AskedLaunch()
 	m.claim.State, m.claim.Start, m.claim.LaunchFrom = StateLaunching, StartWork{}, from
 	if err := m.persist(ctx); err != nil {
-		// A refusal rebuilds over the stored pair. A lost answer retries from the top; it needs
-		// a fresh launching write before it can start, so it cannot use the old written try.
 		if writeFailureOf(err) != WriteRefused && ctx.Err() == nil {
 			again := m.retryHolding(dropped.pluginMark, dropped.again.bind(from))
 			m.relaunchLater(m.deps.Timeouts.Probe, dropped.kind, from, again)

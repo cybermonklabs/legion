@@ -27,7 +27,6 @@ func TryFactsOf(c Claim) TryFacts {
 		LaunchFrom: c.LaunchFrom, Start: c.Start.kept(), StartStands: true}
 }
 
-// The stored strings are part of the claim schema. The zero value names no launch.
 type launchOrigin string
 
 const (
@@ -57,34 +56,6 @@ func WorkflowLaunch(row int64) LaunchFrom {
 // AskedLaunch names a launch explicitly requested outside the workflow.
 func AskedLaunch() LaunchFrom { return LaunchFrom{Origin: launchAsked} }
 
-// admitTry is the launch gate: every try of every launch passes it right before the runtime is
-// asked to start the try's process (gateTry, from spawn and resume), after the try's write, its
-// backoff, the project's pause, its issue pod's gate or that gate's grant, the stop of the process
-// it replaces, the build of its spec, and the hold of the names its session runs under. It reads
-// the claim's row once (Store.AdmitTry, on the claim-write bound) and lets the try start only where:
-//
-//   - the row is still launching at the try's generation: an end the store holds since the try was
-//     written, a stop during a pod-grant wait among them, leaves the row queued. Every origin is
-//     held to this;
-//   - a workflow launch's own work still holds. A phase start is judged in the claim read at its
-//     own task, role and entry; a special launch uses the exact check, retro or wake read. A
-//     different pending task cannot keep that launch alive.
-//   - otherwise, for every origin but an asked one, the claim's issue is in the workflow
-//     (Deps.LeftWorkflow over the recorded status), or its pending task still holds
-//     (pendingWorkHolds). An asked launch skips the issue check.
-//
-// A try it refuses starts nothing and ends the claim's session (ended), queued: an issue that left
-// the workflow answers ErrStartLeft, as every start whose work its issue left does
-// (startLeft). A read that fails starts nothing either and is tried again at the probe interval,
-// unless the try's own context ended (relaunchAtProbe, as tryUnwritten does), and answers the
-// store's failure as one it did not answer (storeUnanswered).
-//
-// The latch of a launch the previous daemon left unfinished (Deps.BootReconciled) is not asked
-// here: the boot relaunches such a claim only once its reconciliation has set the latch, the
-// rebuild arms such a relaunch only with the latch set (rebuild), and the latch is never cleared.
-//
-// The store must still hold this try's provenance along with its generation: a stored pair that is
-// not the try's own starts nothing.
 func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) {
 	reading, cancel := m.bounded(starting)
 	facts, err := m.deps.Store.AdmitTry(reading, m.claim.Token)
@@ -115,7 +86,6 @@ func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) 
 		return false, m.startLeft(starting, fmt.Errorf("launch of %s for task %q at entry %d of %s: %w",
 			m.claim.Token, facts.Start.PlanTask, facts.Start.Fence.Entry, facts.Start.Phase, ErrStartLeft))
 	case facts.RetainedPhaseRetro:
-		// The already-started retro whose entry the close kept still owns its claim.
 		return true, nil
 	case from.Origin != launchAsked && facts.IssueStatus != "" && m.deps.LeftWorkflow != nil && m.deps.LeftWorkflow(facts.IssueStatus):
 		holds, err := m.pendingWorkHolds(starting)
@@ -130,10 +100,6 @@ func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) 
 	return true, nil
 }
 
-// tryUnread ends a try whose gate could not read what it weighs (admitTry): nothing starts, the
-// claim stays launching with no process, and the launch is tried again at the probe interval
-// unless the try's own context ended, as a try whose write the store did not take is
-// (tryUnwritten). It answers err as one the store did not answer (storeUnanswered).
 func (m *Machine) tryUnread(starting context.Context, l launchTry, line string, err error) error {
 	if starting.Err() == nil {
 		m.log.Warn(line+"; trying the launch again at the probe interval", "generation", m.claim.Generation, "error", err)
@@ -142,8 +108,6 @@ func (m *Machine) tryUnread(starting context.Context, l launchTry, line string, 
 	return storeUnanswered{err}
 }
 
-// tryRefused is a try the launch gate refused where the runtime was to be asked for its process
-// (gateTry): it started nothing, and err is the gate's answer, which launchTries answers.
 type tryRefused struct{ err error }
 
 func (r tryRefused) Error() string {
@@ -155,11 +119,6 @@ func (r tryRefused) Error() string {
 
 func (r tryRefused) Unwrap() error { return r.err }
 
-// gateTry is the launch gate's read right before the runtime is asked to start the try's process
-// (spawn, resume): nil where the try may start, and tryRefused where it may not (admitTry). A
-// write that lands after this read, a move of the issue out of the workflow among them, is not
-// seen by it: the try starts its process, and the end that move writes (end_session) reaches the
-// claim behind it and stops that process (endSession).
 func (m *Machine) gateTry(ctx context.Context, l launchTry) error {
 	if ok, err := m.admitTry(ctx, l); !ok {
 		return tryRefused{err}

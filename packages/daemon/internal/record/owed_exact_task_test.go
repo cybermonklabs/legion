@@ -93,7 +93,6 @@ func TestOwedStartsFencesTheQueuedPlanTask(t *testing.T) {
 				}
 				check(true)
 
-				// The phase, generation, role and plan task still match. Only the claim changed.
 				endRun(runs[live])
 				startRun(live, tester+"-2", planGivenAt.Add(2*time.Second))
 				check(false)

@@ -666,7 +666,6 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 				must(t, store.PutPlan(t.Context(), tx, v, []PlanTask{task}, steps))
 			}
 			inTx(t, st, func(tx pgx.Tx) {
-				// The run fence reads the issue's generation (StandingRun), so the issue is recorded.
 				if _, err := tx.Exec(t.Context(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 					values ('LEGION-1', 'LEGION-1', 'LEGION', 'a plan', 'testing', 1, 'in_progress', 'A', 1)`); err != nil {
 					t.Fatalf("record LEGION-1: %v", err)

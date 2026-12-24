@@ -200,10 +200,6 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 	}()
 }
 
-// relaunchStranded hands each machine but those of held, the claims the boot's pass holds to
-// relaunch itself, the relaunch of a launch no process carries that waited for the boot
-// reconciliation's proof (supervise.Machine.RelaunchUnfinished): a launch of this run whose record
-// of its process the store refused while the proof was missing.
 func (s *supervision) relaunchStranded(held []claim.Token) {
 	heldByTheBoot := make(map[claim.Token]struct{}, len(held))
 	for _, token := range held {

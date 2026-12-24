@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// refusedStartRig is the core-owed implementer start of newOneStartRig, run by the outbox the daemon
-// builds over the workflow core's runtime (coreRuntime, newOutbox), on a supervisor over the real
-// claim store, so the launch gate reads the stored claim, the plan task and the issue (admitTry).
-// boundary, where set, runs once, when the start's spawn spec is built: after the outbox's own fence
-// and StartedBy, and before the launch gate's read.
 type refusedStartRig struct {
 	oneStartRig
 	st       *store.Store
@@ -37,7 +32,6 @@ type refusedStartRig struct {
 	owed     core.EffectID
 	task     string
 	boundary func(ctx context.Context) error
-	// stopped is the answer of an operator's stop the boundary sent, nil where it sent none.
 	stopped chan error
 }
 
@@ -95,7 +89,6 @@ func newRefusedStartRig(t *testing.T) *refusedStartRig {
 	return r
 }
 
-// stillOwed is whether the workflow core still holds effect as an owe of the rig's issue.
 func (r *refusedStartRig) stillOwed(t *testing.T, effect core.EffectID) bool {
 	t.Helper()
 	var found bool
@@ -106,8 +99,6 @@ func (r *refusedStartRig) stillOwed(t *testing.T, effect core.EffectID) bool {
 	return found
 }
 
-// told is how many times the outbox told the core that effect's start is done with (core_events
-// under workflowcore.DeliveredKey).
 func (r *refusedStartRig) told(t *testing.T, effect core.EffectID) int {
 	t.Helper()
 	var n int
@@ -118,12 +109,10 @@ func (r *refusedStartRig) told(t *testing.T, effect core.EffectID) int {
 	return n
 }
 
-// launches is how many processes the runtime was asked to start.
 func (r *refusedStartRig) launches() int {
 	return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume"))
 }
 
-// run executes row as the outbox's lane does and waits for the claim's machine to settle.
 func (r *refusedStartRig) run(t *testing.T, row record.OutboxRow) {
 	t.Helper()
 	if err := r.out.execute(t.Context(), row); err != nil {
@@ -134,8 +123,6 @@ func (r *refusedStartRig) run(t *testing.T, row record.OutboxRow) {
 	}
 }
 
-// setTaskState writes the plan task's state, as the workflow's stop of the task and its start again
-// leave it (plan_tasks.state, which the launch gate's eligibility reads).
 func (r *refusedStartRig) setTaskState(ctx context.Context, state record.TaskState) error {
 	tag, err := r.pool.Exec(ctx, `update plan_tasks set state = $4 where issue = $1 and generation = $2 and task = $3`,
 		r.issue.Key, int64(r.issue.Generation), r.task, string(state))
@@ -145,12 +132,6 @@ func (r *refusedStartRig) setTaskState(ctx context.Context, state record.TaskSta
 	return err
 }
 
-// startAgain has the engine start the same task's step at the same place again, in a fact of its
-// own, as a move's start does (workflow.Engine.StartStep, with no owed obligation): the engine holds
-// the start for the fact's settle, which hands it to the workflow core with the start whole on its
-// carrier (giveStarts, CoreEvents.Start), and the start's carrier queues its row. The step passes
-// with the refused returns put back to nil too (the red run of that plant): it shows that the task
-// can start again after the refusal, and the owe assertion after the row is the control.
 func (r *refusedStartRig) startAgain(t *testing.T) {
 	t.Helper()
 	records := record.NewStore()
@@ -174,8 +155,6 @@ func (r *refusedStartRig) startAgain(t *testing.T) {
 	}
 }
 
-// newerStart is the start row the core's second owe queued, found false where it queued none: a
-// start of the issue that carries an owed effect other than the first one's.
 func (r *refusedStartRig) newerStart(t *testing.T) (record.OutboxRow, core.EffectID, bool) {
 	t.Helper()
 	var row record.OutboxRow
@@ -210,9 +189,7 @@ func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// boundary runs where the start's spawn spec is built, after StartedBy and before the gate.
 		boundary func(t *testing.T, r *refusedStartRig) func(ctx context.Context) error
-		// restart puts the task back to work before its start is handed to the core again.
 		restart bool
 		refused bool
 	}{

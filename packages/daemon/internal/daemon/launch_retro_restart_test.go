@@ -46,7 +46,6 @@ func TestARestartBetweenTheBootsReleaseAndItsRelaunchRelaunchesTheContinuedRetro
 		t.Fatalf("write the control's tester, queued with its session kept: %v", err)
 	}
 
-	// The issue closes while the daemon is down; its retro runs on, on the claim and entry of its run.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, changed, err := records.EndRun(ctx, tx, f.original.Ref, ""); err != nil || !changed {
 			return fmt.Errorf("end the phase retro's run: changed %t, %v", changed, err)
@@ -79,7 +78,6 @@ func TestARestartBetweenTheBootsReleaseAndItsRelaunchRelaunchesTheContinuedRetro
 		return sup, rt
 	}
 
-	// The first boot releases the unfinished launch and stops before it relaunches it.
 	first, _ := boot()
 	parked, found, err := st.ReadClaim(ctx, token)
 	if err != nil || !found || !parked.UnfinishedLaunch() {
@@ -106,7 +104,6 @@ func TestARestartBetweenTheBootsReleaseAndItsRelaunchRelaunchesTheContinuedRetro
 			control.State, control.Over, control.RelaunchOwedAt, found, err)
 	}
 
-	// The second boot reads, restores and relaunches as the daemon's boot does.
 	second, rt := boot()
 	claims, err := bootClaims(ctx, st, "legion")
 	if err != nil {

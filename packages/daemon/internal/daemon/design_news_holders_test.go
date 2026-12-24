@@ -563,7 +563,6 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 					}
 					return nil
 				})
-				// The entry a step's start reads is its claim's run's (record.Store.RunOfClaim).
 				claimEntry := func(issue record.Issue, token claim.Token) int64 {
 					t.Helper()
 					var entry int64

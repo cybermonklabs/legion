@@ -10,31 +10,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// parkedWork is the work of the workflow start whose launch these tests leave unfinished: the
-// implementer's step of plan task a, at entry 1 of implementing in run 1.
 var parkedWork = StartWork{Phase: phase.Implementing, Generation: 1, PlanTask: "a",
 	Fence: StartFence{Role: claim.RoleImplementer, Entry: 1}}
 
-// parkedTask is the task the start of parkedWork, outbox row 7, gave its claim.
 var parkedTask = RequestDeliver{Claim: secondToken, ID: "outbox:7", Row: 7, Task: "Implement task a.",
 	Phase: phase.Implementing, Generation: 1, Entry: 1, Role: claim.RoleImplementer, PlanTask: "a"}
 
-// laterTask is the task of the start of plan task b at entry 2, outbox row 8, which supersedes
-// parkedTask on any claim that records the start (Delivery.SupersededByPlanTask).
 var laterTask = RequestDeliver{Claim: secondToken, ID: "outbox:8", Row: 8, Task: "Implement task b.",
 	Phase: phase.Implementing, Generation: 1, Entry: 2, Role: claim.RoleImplementer, PlanTask: "b"}
 
-// workWith is parkedWork changed by edit.
 func workWith(edit func(*StartWork)) StartWork {
 	w := parkedWork
 	edit(&w)
 	return w
 }
 
-// wantBehind fails unless StartedBy answered err for a start that waits behind the launch of
-// row 7 (ErrStartBehindLaunch, a wait) and changed nothing of the claim m holds or the store holds:
-// the start row recorded is 7, the task held is parkedTask, and the launch keeps its own origin and
-// work.
 func wantBehind(t *testing.T, h *harness, m *Machine, err error) {
 	t.Helper()
 	if !errors.Is(err, ErrStartBehindLaunch) || !errors.Is(err, wait.ErrWaiting) {
@@ -121,8 +111,6 @@ func TestAStartOfOtherWorkWaitsBehindAnotherStartsUnfinishedLaunch(t *testing.T)
 			}
 			h.wantStarts(secondToken, 0)
 
-			// The start that waits gives its own task, which must not be installed; a start that does
-			// not wait is asked to record its row alone.
 			start := tc.start
 			if tc.waits {
 				later := laterTask

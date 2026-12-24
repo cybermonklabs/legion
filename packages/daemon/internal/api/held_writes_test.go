@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// refusedOnceStore is the supervise store whose next claim write, once armed, the server refuses
-// for a CHECK the row breaks, which the claim-write policy refuses rather than owes: the machine
-// reads its row again and holds its claim's writes for a probe interval (supervise's withheld).
 type refusedOnceStore struct {
 	supervise.Store
 	armed atomic.Bool
@@ -39,19 +36,12 @@ func (s *refusedOnceStore) PutClaim(ctx context.Context, c supervise.Claim) (boo
 	return s.Store.PutClaim(ctx, c)
 }
 
-// windowClock is the route harness's clock for the window after a refused claim write: the
-// daemon's fake clock (clocktest.Fake), which stands still until the test moves it (Advance) and
-// fires each timer due by then, told the kind of each timer a machine arms (supervise.KindClock)
-// so that it holds the relaunch and window-end timers alone. Every other timer is never armed and
-// never fires, and a sleep returns at once, as on stillClock, so the test sees what the window's
-// end did and nothing else.
 type windowClock struct {
 	*clocktest.Fake
 }
 
 func newWindowClock() windowClock { return windowClock{clocktest.New(stillClock{}.Now())} }
 
-// heldByWindowClock is whether windowClock arms a timer of kind: the relaunch and the window's end.
 func heldByWindowClock(kind supervise.TimerKind) bool {
 	return kind == supervise.TimerRelaunch || kind == supervise.TimerWindowEnd
 }
@@ -73,9 +63,6 @@ func (c windowClock) AtKind(kind supervise.TimerKind, at time.Time, f func()) su
 	return c.AfterFuncKind(kind, at.Sub(c.Now()), f)
 }
 
-// heldWindow is the route harness over a store that refuses the next claim write once armed, and
-// a windowClock, both set before any claim is created, since a machine takes its dependencies
-// when it is built.
 func heldWindow(t *testing.T, h *harness) (*refusedOnceStore, windowClock) {
 	t.Helper()
 	refusing := &refusedOnceStore{Store: h.supervisor.deps.Store}
@@ -85,8 +72,6 @@ func heldWindow(t *testing.T, h *harness) (*refusedOnceStore, windowClock) {
 	return refusing, clock
 }
 
-// holdWrites opens the window after a refused claim write on m: the store refuses the claim write
-// of an entry the claim is given, and the machine holds the claim's writes for a probe interval.
 func holdWrites(t *testing.T, refusing *refusedOnceStore, m *supervise.Machine) {
 	t.Helper()
 	refusing.armed.Store(true)
@@ -96,10 +81,6 @@ func holdWrites(t *testing.T, refusing *refusedOnceStore, m *supervise.Machine) 
 	}
 }
 
-// heldFailedArchitect is the operator's architect failed with its launch budget spent: the runtime
-// refused each of the harness's three launches, so no refused answer is left scripted for a later
-// launch. Its claim's writes are then held after a claim write the store refused. The window, a
-// probe interval long, stays open until the test moves the clock.
 func heldFailedArchitect(t *testing.T) (*harness, windowClock) {
 	t.Helper()
 	h := newHarness(t)
@@ -118,9 +99,6 @@ func heldFailedArchitect(t *testing.T) (*harness, windowClock) {
 	return h, clock
 }
 
-// wantAdmittedForTheWindowsEnd is a request in the window after a refused claim write that the
-// daemon took: it answered status with no Retry-After, started no process, and wrote the claim
-// launching with no process, so a restart would relaunch it.
 func wantAdmittedForTheWindowsEnd(t *testing.T, h *harness, recorder *httptest.ResponseRecorder, status int, token claim.Token,
 	launches int) {
 	t.Helper()
@@ -138,9 +116,6 @@ func wantAdmittedForTheWindowsEnd(t *testing.T, h *harness, recorder *httptest.R
 	}
 }
 
-// wantLaunchedAtTheWindowsEnd moves the clock through the window's end and a probe interval past
-// it: no process starts before the end, the claim's launch starts one there, and nothing starts
-// after it.
 func wantLaunchedAtTheWindowsEnd(t *testing.T, h *harness, clock windowClock, token claim.Token, launches int) {
 	t.Helper()
 	probe := h.supervisor.deps.Timeouts.Probe
@@ -326,9 +301,6 @@ func TestAPhaseWorkersRetryWhileItsWritesAreHeldRestartsItsPhase(t *testing.T) {
 			got.State, got.LaunchFailureTimes, stored.State, stored.LaunchFailureTimes)
 	}
 
-	// The start the restart wrote, as the outbox delivers it to a failed claim (internal/daemon's
-	// startRetry): inside the window it is answered the window's wait, and the outbox runs its row
-	// again then.
 	start := supervise.RequestRetry{Claim: token, From: supervise.WorkflowLaunch(1)}
 	if at, waits := wait.UntilAt(m.Handle(h.ctx, start)); !waits || !at.Equal(until) {
 		t.Fatalf("the workflow's start inside the window answered no wait until %s", until)

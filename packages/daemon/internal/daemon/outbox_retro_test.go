@@ -926,9 +926,6 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			}},
 		{name: "queued behind a turn of the agent's own", free: supervise.StateIdle,
 			before: func(r *retroOutboxRig, machine *supervise.Machine, token claim.Token, conn *fake.Conn) {
-				// An operator's spawn brings the agent's process up (the api's spawn, an asked
-				// launch): the child is done, so no launch the daemon raises on its own is the
-				// issue's work (the launch gate's issue rule), and a person's is judged at none.
 				if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch()}); err != nil {
 					r.t.Fatalf("resume %s: %v", token, err)
 				}
@@ -1308,10 +1305,6 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			r.sup.deps.Clock = clock
 			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			machine, token := r.claimOf(inRetro, claim.RoleImplementer, supervise.StateQueued)
-			// The start of the retro phase raised the implementer's entry on the retro's run, as
-			// the entry into a phase does (workflow's enter, record.RunStart.Entry), and its task
-			// names that entry: the claim's task is held to its own run, entry included, until the
-			// close keeps the retro on that entry (record.RunRetro.Entry).
 			task := retroTaskLine(inRetro)
 			seedEntryRun(t, r.pool, inRetro.Key, claim.RoleImplementer, record.RunEntry{Entry: retroPhaseEntry, Task: task, Given: task}, time.Time{})
 			conn, _ := r.sup.deps.Conns.Conn(token)

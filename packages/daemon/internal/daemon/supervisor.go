@@ -359,8 +359,6 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		// A claim the boot before released and never relaunched (supervise.Claim.OwedBootRelaunch)
-		// is the boot's to relaunch too: its release answers released with nothing written.
 		if unfinishedLaunch || c.OwedBootRelaunch() {
 			unfinished = append(unfinished, c.Token)
 		}

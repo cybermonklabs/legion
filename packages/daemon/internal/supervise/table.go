@@ -1841,9 +1841,6 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn := ev.(RequestSpawn)
 	start, from := spawn.Start, spawn.From
-	// The boot's relaunch reads its owed mark again under the claim's lock: an end that landed
-	// between the boot's release and this relaunch, an operator's stop among them, ended it
-	// (letGo), and the relaunch then launches nothing.
 	if spawn.Unfinished && !m.claim.OwedBootRelaunch() {
 		m.log.Info("supervise: the boot's relaunch of a launch the previous daemon left is no longer owed; it launches nothing",
 			"state", m.claim.State, "generation", m.claim.Generation)

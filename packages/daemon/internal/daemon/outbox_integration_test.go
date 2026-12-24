@@ -191,8 +191,6 @@ func mustOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, now
 	return row
 }
 
-// nextOutboxID numbers a fixture that runs a row directly, without leaving a row for the outbox
-// to pick up later. Rows the fixture really enqueues still sort before or after it.
 func nextOutboxID(t *testing.T, pool *store.Pool) int64 {
 	t.Helper()
 	var id int64

@@ -766,9 +766,6 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 				}
 			}
 			if tc.inside {
-				// The store refuses the retirement of the task the launch waits for, on a clock that
-				// moves between the machine's reads, so the relaunch the rebuild arms falls due a
-				// moment before the end of the window the read after it opens.
 				creeping := &creepingClock{fakeClock: h.clock}
 				h.m.deps.Clock = creeping
 				creeping.creep.Store(true)
@@ -803,7 +800,6 @@ func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *t
 				h.advance(testProbe)
 			}
 			if tc.inside {
-				// The admission that waited for the window's end is made again past it.
 				h.advance(testProbe)
 			}
 

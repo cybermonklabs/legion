@@ -1589,8 +1589,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		}
 		c.Locator = &loc
 	}
-	// The SQL default marks even non-recoverable old rows as legacy. Do not turn that marker
-	// into a launch, or write back every such row during boot normalization.
 	if c.LaunchFrom != (supervise.LaunchFrom{}) && !c.UnfinishedLaunch() && !c.OwedBootRelaunch() {
 		c.LaunchFrom = supervise.LaunchFrom{}
 	}

@@ -2290,8 +2290,6 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: token, Generation: 1, Session: "ses-plan"}); err != nil {
 		t.Fatalf("ready planner: %v", err)
 	}
-	// The rows after the first carry the rising ids the outbox gives them (outbox.id, a bigserial):
-	// the end below ends the start row 57 ran, so a start row no newer than 57 would launch nothing.
 	end := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())
 	end.ID = 58
 	if err := runner.execute(context.Background(), end); err != nil {

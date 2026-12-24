@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// relaunchOwedVersion is 20261224011712_claims_relaunch_owed.
 const relaunchOwedVersion = 20261224011712
 
 // The upgrade adds the mark of a boot relaunch owed with every row the table holds reading none,
@@ -24,7 +23,6 @@ func TestTheUpgradeRecordsTheBootRelaunchOwedOfAClaim(t *testing.T) {
 	ctx := context.Background()
 	st := emptyStore(t)
 	migrateThrough(t, st, relaunchOwedVersion)
-	// Apply the later columns the current claim reader and writer name.
 	applyVersion(t, st, launchFromVersion)
 	applyVersion(t, st, startFenceVersion)
 	block := wayBackOf(t, relaunchOwedVersion, "the boot relaunch owed")
@@ -107,18 +105,14 @@ func TestARollBackWithoutTheWayBackRelaunchesAStoppedClaimAtTheRollForward(t *te
 				t.Fatal(err)
 			}
 
-			// The rollback: the release before starts, with or without the way back run first.
 			if tc.wayBack {
 				if err := runWayBack(t, st, wayBackOf(t, relaunchOwedVersion, "the boot relaunch owed")); err != nil {
 					t.Fatalf("run the way back: %v", err)
 				}
 			}
-			// The release before's stop of the claim: queued, its session ended, written by an
-			// upsert that names no relaunch_owed_at.
 			execAll(t, st, `update claims set state = 'queued', locator = null, session = '', session_file = '',
 				updated_at = now() where token = 'legion-LEGION-209-implementer'`)
 
-			// The roll forward.
 			migrateThrough(t, st, relaunchOwedVersion)
 			got, found, err := st.ReadClaim(ctx, token)
 			if err != nil || !found {

@@ -1117,10 +1117,6 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			replacing := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 				Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-mechanism.", Phase: phase.Implementing,
 				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
-			// The version that gave t-mechanism in t-pr-b's place started t-mechanism's step: the
-			// entry into implementing raised the implementer's entry 2 on that step's run, on this
-			// claim, and the start names that task and that entry (workflow's enter, then its
-			// startRequest). The outbox holds a start to that exact run (outboxStartStands).
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now()}

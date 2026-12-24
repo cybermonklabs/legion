@@ -43,7 +43,6 @@ func TestAnAutomaticLaunchKeepsTheRoleAndEntryOfItsWork(t *testing.T) {
 	}
 	reads("as written", c.Start)
 
-	// An older binary's next try writes the launch's next generation and leaves the column alone.
 	if _, err := st.Pool().Exec(ctx, `update claims set generation = generation + 1 where token = $1`, string(c.Token)); err != nil {
 		t.Fatalf("write the next try as an older binary does: %v", err)
 	}

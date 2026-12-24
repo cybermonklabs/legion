@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// standsStore is the harness's store whose launch-gate read answers whether the stored phase start
-// still stands by stands, as the daemon's store reads it from the start's own run (store.AdmitTry).
-// The plain harness store answers that every start stands (TryFactsOf).
 type standsStore struct {
 	*memStore
 	stands func(StartWork) bool
@@ -57,11 +54,8 @@ func TestAStartOfOtherWorkDoesNotRideOnAnOwedBootRelaunch(t *testing.T) {
 					return d.PlanTask != "a" || !aLeft.Load(), nil
 				}
 			})
-			// The harness's own claim takes the pacing's burst, so the next launch parks.
 			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
-			// The claim as a restarted daemon restores it: row 7's launch of task a, written and
-			// carried by no process.
 			c := wakeClaim(secondToken, StateQueued)
 			c.State, c.Generation, c.LastStartRow = StateLaunching, 1, 7
 			c.LaunchFrom, c.Start = WorkflowLaunch(7), parkedWork
@@ -74,7 +68,6 @@ func TestAStartOfOtherWorkDoesNotRideOnAnOwedBootRelaunch(t *testing.T) {
 			if err != nil {
 				t.Fatalf("new machine for %s: %v", c.Token, err)
 			}
-			// The boot's release: queued, its relaunch owed.
 			if released, err := second.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
 				t.Fatalf("setup: the boot's release = %t, %v; want released", released, err)
 			}
@@ -83,24 +76,20 @@ func TestAStartOfOtherWorkDoesNotRideOnAnOwedBootRelaunch(t *testing.T) {
 					got.State, got.OwedBootRelaunch(), got.LaunchFrom, got.Start)
 			}
 
-			// Row 8, the start of task b, reaches the claim in the boot's window.
 			later := laterTask
 			err = second.StartedBy(h.ctx, StartRow{ID: 8, Work: taskB, Task: &later})
 			waited := errors.Is(err, ErrStartBehindLaunch)
 			if err != nil && !waited {
 				t.Fatalf("row 8 answered %v, want it recorded or waiting", err)
 			}
-			// The boot's relaunch of row 7, parked by the pacing.
 			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Unfinished: true})
 			if !waited {
-				// The outbox reads the claim launching and delivers row 8's task to it.
 				h.mustPostTo(second, later)
 			}
 			aLeft.Store(tc.aLeaves)
 			h.clock.Advance(wakeInterval + wakePart)
 			h.settle(second)
 			if waited {
-				// Row 8 runs again once the boot's relaunch has settled.
 				if err := second.StartedBy(h.ctx, StartRow{ID: 8, Work: taskB, Task: &later}); err != nil {
 					t.Fatalf("row 8 run again answered %v, want it recorded", err)
 				}

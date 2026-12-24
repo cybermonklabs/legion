@@ -19,7 +19,7 @@ type SQLScope struct {
 	PlanTask     string
 	Role         string
 	Entry        string
-	ReportedJoin string // Optional boolean expression; only work-free starts may set it.
+	ReportedJoin string
 }
 
 // StepRoleCasesSQL is the tail of a SQL CASE over a stored or planned step role. Like
@@ -63,8 +63,6 @@ func BoundTaskSQL(s SQLScope) string {
 // RunSQL selects the sole matching open run and its join metadata, provided the run still stands.
 func RunSQL(scope SQLScope) string { return standingRunSQL(scope, `r.*`) }
 
-// Count matches before testing the hold or report, so an ineligible run cannot make an
-// ambiguous request stand for another. Only RunSQL needs the whole stored row.
 func standingRunSQL(scope SQLScope, columns string) string {
 	return `with matching_run as (` + matchingRunsSQL(scope, columns) + ` limit 2)
 		select candidate.* from matching_run candidate
@@ -110,16 +108,6 @@ func entrySelectorSQL(expr string) string {
 
 const eligibilityColumns = `r.issue, r.generation, r.task, r.place, r.role`
 
-// runEntrySQL is the entry the open run r serves, by the rule a reader of a phase worker's entry
-// reads it by (record.EntryRunAt), which every start of the role there names (workflow's
-// entryRunOn), the boot's resume of a queued owner among them. It is the entry r's own start
-// raised. A run whose start raised none — admission's start of a member's step whose worker it does
-// not launch (workflow's startNamedStep), and the boot's run of a step no start of this release
-// counted (workflow's OpenUncountedRuns) — carries on an entry raised before it: where its role
-// raised an entry in its generation, the latest entry a run of its role raised at its place of its
-// task in that generation, 0 where none there did; and where its role raised none in its
-// generation, as before a new generation's first raise of the role, the highest entry the role
-// raised on the issue, the number that raise rises above (record.RoleEntryRun).
 const runEntrySQL = `case when r.entry > 0 then r.entry
 		when exists (select 1 from step_starts raised where raised.issue = r.issue and raised.generation = r.generation
 			and raised.role = r.role and raised.entry > 0)

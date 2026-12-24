@@ -15,8 +15,6 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, relaunchOwedVersion)
-	// The previous daemon names every column it writes. It neither sets the new columns on insert
-	// nor replaces their values when it updates a claim already on the upgraded database.
 	const oldWrite = `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, deaths, prompt_failures, prompt_retires, uncertain_streak, last_start_row)
 		values ('legion-legion-legion-209-' || $1, 'legion', 'LEGION-209', 'LEGION-209', $1, 2, '', '', $2, 0, 0, 0, 0, 0, 19)
@@ -98,7 +96,6 @@ func TestLaunchOriginAndStartRowRoundTripThroughTheClaimAndTheLateGate(t *testin
 		if err != nil || !found || got.LaunchFrom != tc.pair || got.LastStartRow != 19 {
 			t.Fatalf("claim in %s: pair %+v, last start %d, found %t, error %v; want pair %+v and last start 19", tc.state, got.LaunchFrom, got.LastStartRow, found, err, tc.pair)
 		}
-		// Pass a token alone: the gate's query must return the stored pair, not its caller's fields.
 		facts, err := st.AdmitTry(t.Context(), c.Token)
 		if err != nil || facts.LaunchFrom != tc.pair {
 			t.Fatalf("late read in %s: pair %+v, error %v; want %+v", tc.state, facts.LaunchFrom, err, tc.pair)

@@ -30,8 +30,6 @@ import (
 func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	t.Parallel()
 	holds := true
-	// reads counts the reads of the look. failAt, once set, is the first read that fails: the read
-	// after the window-end decision's own settle, which holds.
 	reads, failAt := 0, 0
 	c := queuedClaim()
 	c.State, c.Generation, c.Start = StateLaunching, 1, startOfPhase
@@ -171,8 +169,6 @@ func TestARetirementWhileTheBootsRelaunchWaitsKeepsItOwed(t *testing.T) {
 			if stored.State != StateQueued || stored.Pending != nil {
 				t.Fatalf("stored claim after retirement = %s, task %+v; want queued and no task", stored.State, stored.Pending)
 			}
-			// The boot's relaunch waits as its mark in the store (Claim.OwedBootRelaunch), the claim
-			// queued in memory as in the store and its retry armed.
 			if got := h.claim(); !got.OwedBootRelaunch() || got.Locator != nil || !stored.OwedBootRelaunch() || !h.armed(TimerBootRelaunch) {
 				t.Fatalf("live claim after retirement = %s (relaunch owed %t, stored %t), process %+v, retry armed %t; want the boot's relaunch owed in both and its retry armed",
 					got.State, got.OwedBootRelaunch(), stored.OwedBootRelaunch(), got.Locator, h.armed(TimerBootRelaunch))

@@ -269,8 +269,6 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, from Launc
 		}
 		return err
 	}
-	// A workflow launch that owns its work cannot be traded for a different pending task; only an
-	// unbound, automatic or legacy launch is re-admitted for the open run's task.
 	if errors.Is(err, treelifecycle.ErrEpochStale) && (from.Origin != launchStarted || !m.claim.Start.ownsWork()) {
 		start, open, read := m.openRunTask(ctx)
 		if read != nil {

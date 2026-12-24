@@ -463,8 +463,6 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.LiveClaimsTx(ctx, tx, "legion")
 			return err
 		})),
-		// The fixture holds no claim owing the boot's relaunch, so the read's one scan reads at most
-		// the one entry a claim of the project would hold.
 		one("internal/store Store.OverClaimsOwingRelaunch 1",
 			scans(pgplan.Scan{Index: "claims_relaunch_owed", Key: []string{"project"}, Rows: 1}),
 			func(ctx context.Context, f *planFixture) error {

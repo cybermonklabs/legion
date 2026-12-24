@@ -396,8 +396,6 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 				}
 				row := mustOutboxRow(t, issue, payload, clock)
 				if op == "start" {
-					// A start runs as an outbox row the store numbered, and its launch carries that
-					// row as its identity (supervise.WorkflowLaunch), which a launch of row 0 has none of.
 					row.ID = nextOutboxID(t, pool)
 				}
 				return row

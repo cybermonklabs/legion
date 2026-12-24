@@ -46,7 +46,7 @@ func TestTheFinalLaunchFenceRejectsSupersededTaskStarts(t *testing.T) {
 				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 			if tc.currentOnly {
-				issue.Phase = phase.Testing // The displayed phase is not the sibling's run phase.
+				issue.Phase = phase.Testing
 			}
 			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 			place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
@@ -121,9 +121,6 @@ func TestTheFinalLaunchFenceRejectsSupersededTaskStarts(t *testing.T) {
 			if tc.replaceEntry {
 				liveEntry++
 			}
-			// End only the old workflow run. Do not stop the machine, change its generation or
-			// start-row fence, or move the issue to backlog. Entry 4 on the sibling can stand in
-			// for entry 4 on the old task only if the final read loses the start's task name.
 			supersede := func(ctx context.Context) error {
 				return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					ended, changed, err := records.EndRun(ctx, tx, oldRun.Ref, "")

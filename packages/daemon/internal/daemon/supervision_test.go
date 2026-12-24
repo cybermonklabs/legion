@@ -731,8 +731,6 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	return refuseClaimWrites(t, cfg, token, "new.state = 'queued'")
 }
 
-// refuseClaimWrites has the store refuse every write of token's claim whose new row meets when, a
-// condition of a trigger's WHEN clause over new, until the returned function lets it through.
 func refuseClaimWrites(t *testing.T, cfg config.Config, token claim.Token, when string) func() {
 	t.Helper()
 	ctx := context.Background()

@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// newOwedRelaunchRig is ownedWaitRig's implementer claim as a daemon's boot restores a launch the
-// previous daemon left unfinished (supervise.Claim.UnfinishedLaunch): launching at generation 1
-// with no process, raised by an operator's spawn, so no workflow start's work judges its relaunch
-// (supervise.Claim.Start is empty). The outbox holds no row of it.
 func newOwedRelaunchRig(t *testing.T) *ownedWaitRig {
 	t.Helper()
 	r := &ownedWaitRig{t: t, ctx: context.Background(), pool: isolatedOutboxPool(t), records: record.NewStore(),
@@ -101,9 +97,6 @@ func TestABacklogMoveWhileTheBootsRelaunchWaitsLaunchesNothingAndEndsTheMark(t *
 	}
 }
 
-// refuseProcessRecord has the store refuse every write of token's claim that records a process,
-// as a store that does not answer refuses a launch's record of the process it started, until the
-// returned function lets it through.
 func refuseProcessRecord(t *testing.T, cfg config.Config, token claim.Token) func() {
 	t.Helper()
 	return refuseClaimWrites(t, cfg, token, "new.locator is not null")
@@ -152,8 +145,6 @@ func TestALaunchWhoseRecordTheStoreRefusedBeforeTheBootReconciledLaunchesOnceItR
 	}
 }
 
-// spawnHeldRuntime is the fake runtime whose first Spawn waits, once it has been asked, until the
-// test lets it through: entered closes when it is asked, and release lets it on.
 type spawnHeldRuntime struct {
 	*fake.Runtime
 	entered, release chan struct{}

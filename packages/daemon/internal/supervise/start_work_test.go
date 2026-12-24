@@ -212,15 +212,9 @@ func TestAParkedStartDoesNotGoOnForAnotherTaskItsClaimHolds(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name string
-		// newer is the task of other work the claim is given while its launch waits.
 		newer RequestDeliver
-		// newerHolds is what the phase judge answers of the newer task's work, and fenceHolds what
-		// the fence of a task of no phase answers of it.
 		newerHolds, fenceHolds bool
-		// startHolds is whether the parked start's own work still holds at the turn.
 		startHolds bool
-		// pending is what becomes of the newer task on the suspended claim: kept, retired, or ""
-		// where its own send's drop decides it.
 		pending string
 	}{
 		{name: "the newer task's work still holds at the turn", newer: newerPhase, newerHolds: true, fenceHolds: true, pending: retired},
@@ -578,8 +572,6 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 		name    string
 		task    *Delivery
 		failing phase.Phase
-		// left is whether the start's work has left: the launch then ends at once, and the task the
-		// claim holds, whose read fails, is never read.
 		left bool
 	}{
 		{"the read of the start's work fails once", nil, phase.Testing, false},

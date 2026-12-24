@@ -56,8 +56,6 @@ func TestBootRecoveryFencesTheContinuedPhaseRetro(t *testing.T) {
 						return err
 					}
 					if tc.opened != 0 && (tc.opened != entry || retroAgent != token) {
-						// The other retro really ran. Its own ended phase entry can back the
-						// continuation, but cannot authorize the parked launch we restored.
 						replacement, err := openPhase(ctx, tx, retroAgent, tc.opened, at.Add(-time.Second))
 						if err != nil {
 							return err
@@ -154,34 +152,20 @@ func TestBootRecoveryFencesTheContinuedPhaseRetro(t *testing.T) {
 	}
 }
 
-// startedRetroEntry is the phase entry of the run a startedPhaseRetro's retro started on.
 const startedRetroEntry = int64(7)
 
-// startedPhaseRetro is a phase retro of retroClosedChild, still in the workflow, that already
-// started on its implementer's claim, on a run of its own at startedRetroEntry, and the previous
-// daemon's unfinished launch of that claim for the retro's start row: what the boot's recovery of a
-// continued phase retro reads (TestBootRecoveryFencesTheContinuedPhaseRetro,
-// TestARestartBetweenTheBootsReleaseAndItsRelaunchRelaunchesTheContinuedRetro).
 type startedPhaseRetro struct {
 	pool    *store.Pool
 	records *record.Postgres
 	st      *store.Store
-	// issue is the retro's issue as recorded, in retro and in_progress; token is its implementer's
-	// claim, which the launch names.
 	issue record.Issue
 	token claim.Token
-	// at is when the start row was written, started a minute before it, when the run started.
 	at, started time.Time
-	// original is the retro's run on token at startedRetroEntry; work is the start the unfinished
-	// launch is of.
 	original record.Run
 	work     supervise.StartWork
 	taskID   record.TaskID
 }
 
-// newStartedPhaseRetro records the started phase retro and a start row of it naming startEntry,
-// where 0 is a legacy row that names no entry, and writes the claim launching at generation 3 on
-// the retro's session, launched from that row, with no process recorded.
 func newStartedPhaseRetro(t *testing.T, startEntry int64) *startedPhaseRetro {
 	t.Helper()
 	ctx := t.Context()
@@ -244,13 +228,10 @@ func newStartedPhaseRetro(t *testing.T, startEntry int64) *startedPhaseRetro {
 	return f
 }
 
-// startedRetroTask and startedRetroPlace are the plan task and the place of a startedPhaseRetro's
-// runs.
 const startedRetroTask = "default"
 
 var startedRetroPlace = record.TaskPlace{Kind: record.PlaceRetro}
 
-// openPhase opens a run of the retro's task on who's claim at entry n, started at when.
 func (f *startedPhaseRetro) openPhase(ctx context.Context, tx pgx.Tx, who claim.Token, n int64, when time.Time) (record.Run, error) {
 	return f.records.StartRun(ctx, tx, f.taskID, startedRetroPlace, record.RunStart{
 		Claim: who, StartedAt: when, Entry: record.RunEntry{Entry: n},

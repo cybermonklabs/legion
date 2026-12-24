@@ -95,8 +95,6 @@ func TestOutboxFinishesAnEndedPlanTasksStartBeforeRecordingIt(t *testing.T) {
 					}
 					var run record.Run
 					if task == stale && i == 0 {
-						// A retry of a recovered run without a numbered entry still carries its task
-						// and text (workflow.restart). It does not take the later entry-only guard.
 						opened, err := records.OpenUncountedStep(ctx, tx, id, place, start)
 						if err != nil || !opened {
 							return fmt.Errorf("recover task A's uncounted run: opened=%t, error=%v", opened, err)
@@ -123,7 +121,6 @@ func TestOutboxFinishesAnEndedPlanTasksStartBeforeRecordingIt(t *testing.T) {
 					startA := request(runA, stale, workA)
 					startA.ResendEntry = runA.Entry.Entry == 0
 					if tc.legacyStale {
-						// The release before wrote the start as it stood; no plan read names it.
 						startA.PlanTask, startA.Entry, startA.ResendEntry, startA.NeedsSlot = "", 0, false, true
 						row, err := record.NewOutboxRow(key, startA, now)
 						if err != nil {
@@ -142,7 +139,6 @@ func TestOutboxFinishesAnEndedPlanTasksStartBeforeRecordingIt(t *testing.T) {
 				if err := records.MoveTask(ctx, tx, runA.Ref.Task(), place, record.TaskDone); err != nil {
 					return err
 				}
-				// Even in reverse start order, the claim's sole open run identifies B.
 				got, found, err := records.RunOfClaim(ctx, tx, key, generation, token)
 				if err != nil || !found || got.Mark != record.RunOpen || got.Ref != runB.Ref {
 					return fmt.Errorf("the shared claim must resolve to task B's open run: found=%t, task=%q, mark=%q, error=%v",
@@ -205,7 +201,7 @@ func TestOutboxFinishesAnEndedPlanTasksStartBeforeRecordingIt(t *testing.T) {
 
 			startB := request(runB, live, workB)
 			if tc.legacyCurrent {
-				startB.PlanTask = "" // Only the name is missing; the surviving run and entry are B's.
+				startB.PlanTask = ""
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return workflow.StartOrOwe(ctx, tx, records, key, startB, now)

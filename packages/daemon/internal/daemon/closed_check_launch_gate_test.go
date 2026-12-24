@@ -86,12 +86,9 @@ type closedCheckLaunchRig struct {
 	rt      *fake.Runtime
 }
 
-// Keep the process and spec fakes, but use the same claim store and status predicate as the daemon.
-// The ordinary outbox harness's claim store cannot read issues.status at the launch boundary.
 func newClosedCheckLaunchRig(t *testing.T, issue record.Issue, closeDuringSpec bool) closedCheckLaunchRig {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
-	// The board has not echoed the daemon's close yet. The gate must read the issue's own status.
 	issue.DispatchStatus = "in_progress"
 	putOutboxIssue(t, pool, records, issue)
 	st := outboxTreeStore(t, pool, issue.Tree)

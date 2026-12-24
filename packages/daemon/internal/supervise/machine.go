@@ -318,8 +318,6 @@ type Event interface{ isEvent() }
 type Store interface {
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	CheckLaunch(ctx context.Context, c Claim) error
-	// AdmitTry reads the stored claim and its exact work right before the runtime starts a
-	// process (admitTry). It writes nothing.
 	AdmitTry(ctx context.Context, token claim.Token) (TryFacts, error)
 	PutClaim(ctx context.Context, c Claim) (bool, error)
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
@@ -1214,25 +1212,6 @@ func (m *Machine) StartedBy(ctx context.Context, start StartRow) error {
 	return m.releaseHeld(ctx, row, start.Task)
 }
 
-// startWaitsBehindLaunch is whether start waits behind the claim's unfinished launch (StartedBy,
-// ErrStartBehindLaunch). That launch is one the claim records no process for while it is live
-// (UnfinishedLaunch): a launch the wake pacing, the pause's gate, the issue pod's start gate or a
-// retry holds, or one held for the claim's failed launches; or one the boot released with its
-// relaunch owed (OwedBootRelaunch), which the boot's relaunch takes up with the stored start's work
-// (RequestSpawn.Unfinished), in its own goroutine beside the outbox. It must be judged at work its
-// stored start owns (Claim.Start, StartWork.ownsWork), not asked by a person or the controller
-// (AskedLaunch, which the launch gate judges at no work), not raised by this start's own row (a
-// run again of the start that raised it), and its work must not be start's own (sameStartWork).
-//
-// Four starts wait behind nothing. A start that owns no work hands the claim no work a refusal of
-// that launch could take. A work-free start that brings a reported join worker back
-// (StartFence.ReportedJoin) hands it none either. A launch whose stored start owns no work — a
-// root architect's start, which names an entry and no phase, among them — is judged at no work of
-// its own (admitTry): it goes on, and where its issue has left the workflow it goes on only for the
-// task the claim holds (pendingWorkHolds), so this start's own task goes with it. And the start of
-// a re-admission the claim has not taken (readmissionNew) that meets a launch held for its failed
-// launches (waitsOutLaunchFailures) takes that held launch over with its own row and work, as a
-// person's retry does (retryHeldLaunch).
 func (m *Machine) startWaitsBehindLaunch(start StartRow) bool {
 	from, waiting := m.claim.LaunchFrom, m.claim.Start
 	switch {
@@ -1246,14 +1225,6 @@ func (m *Machine) startWaitsBehindLaunch(start StartRow) bool {
 	return !m.sameStartWork(waiting, start.Work)
 }
 
-// sameStartWork is whether a and b are one start's work on this claim: the same phase, run
-// generation and plan task; the same role as the claim reads it (otherRole), so a fence that names
-// no role is the claim's own role and one phase entry of two roles is two works; the same phase
-// entry, which is the entry the start's row names or, for a phase start whose row names none, the
-// role's recorded entry (the outbox's StartWork), so a level resume, whose delivery carries entry
-// 0, is weighed at its recorded entry; and the same special work: the retro's run, the look and
-// its opening, and the wake between looks. The agent belongs to the admission and the permission
-// of a work-free join to the start, and neither is work.
 func (m *Machine) sameStartWork(a, b StartWork) bool {
 	af, bf := a.Fence, b.Fence
 	return a.Phase == b.Phase && a.Generation == b.Generation && a.PlanTask == b.PlanTask &&
@@ -2199,8 +2170,6 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 }
 
 func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
-	// The launch's first write ends the boot's relaunch owed, if this launch is that relaunch
-	// (Claim.RelaunchOwedAt): a restart from here reads a launch of this daemon's run.
 	m.claim.State, m.claim.RelaunchOwedAt, m.claim.LaunchFrom = StateLaunching, time.Time{}, l.from
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
@@ -2252,8 +2221,6 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	return err
 }
 
-// relaunchAtProbe retries at the claim's probe interval, including recovery of a launch that
-// has no recorded process.
 func (m *Machine) relaunchAtProbe(l launchTry) {
 	m.relaunchAfter(l, m.deps.Timeouts.Probe)
 }
@@ -2613,8 +2580,6 @@ func (m *Machine) buildSpawnSpec(ctx context.Context, token string, building *Cl
 }
 
 func (m *Machine) rememberSpawnSpec(spec *runtime.SpawnSpec) {
-	// A final frame can name the profile before the write that records the process. The claim
-	// itself keeps the last actual profile until a start succeeds (startedProfile).
 	m.tryOn(spec.RoleProfile(), runtime.Of(spec.Backend))
 	if plan.ReviewWorker(m.claim.Role, spec.PhaseCommits.Commits) {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
@@ -3064,8 +3029,6 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
 	m.claim.ProcessEnded = EndedProcess{}
-	// A stop, an end of the claim's session or a failure leaves no boot relaunch owed
-	// (Claim.RelaunchOwedAt).
 	m.claim.RelaunchOwedAt, m.claim.LaunchFrom = time.Time{}, LaunchFrom{}
 	m.claim.PodReplacement = PodReplacementHold{}
 	after := afterRecord{forgetProcess: true}

@@ -75,9 +75,6 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	}
 	t.Cleanup(st.Close)
 	r := &claimBuildRig{t: t, ctx: testwait.Context(t), cfg: cfg, measured: measured}
-	// The clone goes back to the base, with neither index the daemon builds while it serves: the
-	// boot then reads the over claims owing its relaunch (store.OverClaimsOwingRelaunch) as the
-	// first boot after the upgrade does, before claims_relaunch_owed is built (bootRead).
 	if _, err := st.Pool().Exec(r.ctx, `drop index claims_architect;
 		drop index claims_relaunch_owed;
 		alter index claims_live reset (deduplicate_items);

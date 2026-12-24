@@ -52,8 +52,6 @@ func TestAWorkFreeStartKeepsTheTaskOfTheRunItsFenceJudged(t *testing.T) {
 		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task, Position: 1, Role: string(role),
 			Type: "implementation", AgentKey: "worker", Agent: "implementer"})
 	}
-	// openRun opens the claim's run of task at place, one whose start raised no entry, as
-	// admission's start of a member's step and the boot's run of a step no start counted open one.
 	openRun := func(ctx context.Context, tx pgx.Tx, task string, at time.Time) (record.Run, error) {
 		id := storedTaskID(t, tx, records, key, generation, task)
 		if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
@@ -101,9 +99,6 @@ func TestAWorkFreeStartKeepsTheTaskOfTheRunItsFenceJudged(t *testing.T) {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = claims
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	// The boundary runs once, at the first spawn spec: it reads the stored start, then ends a's run and
-	// opens b's. moved is set only once that write committed, and boundaryErr keeps any failure, since
-	// the outbox's lane does not return a row's error (RunOnce).
 	var stored string
 	var called, moved bool
 	var boundaryErr error
