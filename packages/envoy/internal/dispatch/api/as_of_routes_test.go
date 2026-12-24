@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// declaredReads is the read class of every GET route of declared, test hooks included, by
-// "<method> <pattern>": each route's own declaration (routeDecl.Read), read off the declarations
-// and not off a mounted row, and each /api/v2 row of kind answers as its row file builds it
-// (v2AnswersRows), named at its /api/v2 pattern.
 func declaredReads(declared []routeDecl) map[string]readEntry {
 	reads := map[string]readEntry{}
 	for _, route := range declared {

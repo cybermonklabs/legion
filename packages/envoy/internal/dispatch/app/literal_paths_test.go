@@ -78,9 +78,6 @@ func TestEveryRoutePatternIsALiteral(t *testing.T) {
 	}
 }
 
-// nonLiteralPaths names each path that paths finds in file and that is not a string literal, and
-// each node of file that paths cannot read a path of (the words paths gives), and counts the paths
-// it checked.
 func nonLiteralPaths(t *testing.T, file string, paths func(ast.Node) ([]ast.Expr, string)) ([]string, int) {
 	t.Helper()
 	fileSet := token.NewFileSet()
@@ -109,7 +106,6 @@ func nonLiteralPaths(t *testing.T, file string, paths func(ast.Node) ([]ast.Expr
 	return faults, checked
 }
 
-// expressionText is how expression reads in its source, near enough to find it there.
 func expressionText(expression ast.Expr) string {
 	switch expression := expression.(type) {
 	case *ast.Ident:

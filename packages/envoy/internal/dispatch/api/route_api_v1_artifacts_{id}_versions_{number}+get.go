@@ -55,7 +55,5 @@ var _ = declareRoute(routeDecl{
 		Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 		OpaqueContentTypes: []string{"application/octet-stream", "text/markdown"},
 	},
-	// A document gives the id of an approval request's ask and no wording. A version's markdown,
-	// an ask's block in it too, is a record: the restore's settlement writes a new version.
 	AbsentFields: []asof.AbsentField{},
 })

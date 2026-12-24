@@ -23,8 +23,5 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchResultsRouteQuery{},
 	},
-	// The snippet tree is in the list for an ask hit alone, whose wording at the cut no record may
-	// give: a past-time search draws every other snippet tree from the headline of the text at the
-	// cut.
 	AbsentFields: asof.SearchFields(),
 })

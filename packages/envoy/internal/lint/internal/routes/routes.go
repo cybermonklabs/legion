@@ -790,7 +790,6 @@ func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 	return constant.BoolVal(value), true
 }
 
-// text is the value of a string constant expression.
 func (r *reader) text(expression ast.Expr) (string, bool) {
 	value := r.pass.TypesInfo.Types[expression].Value
 	if value == nil || value.Kind() != constant.String {

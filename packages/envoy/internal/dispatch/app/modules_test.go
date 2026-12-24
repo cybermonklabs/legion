@@ -29,7 +29,6 @@ func TestTheModuleListIsSorted(t *testing.T) {
 	}
 }
 
-// moduleListNames is the Name of each line of the modules list in file, in the list's order.
 func moduleListNames(t *testing.T, file string) []string {
 	t.Helper()
 	parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)

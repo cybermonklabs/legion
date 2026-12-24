@@ -381,11 +381,8 @@ func holdsReadAndNotApprove(answer map[string]any) string {
 	return ""
 }
 
-// getRows is the GET rows of the table with its test hooks in (readOnlyTable, getRowsOf), made
-// once: what a drive's target is routed by, as the server's own mux routes it.
 var getRows = sync.OnceValue(func() *http.ServeMux { return getRowsOf(readOnlyTable()) })
 
-// getRowsOf is a mux holding every GET row of table, each answering nothing.
 func getRowsOf(table []apiRoute) *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, route := range table {

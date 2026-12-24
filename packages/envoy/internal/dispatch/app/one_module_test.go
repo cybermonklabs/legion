@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// apiDir is package api's directory, whose route files the tests read.
 const apiDir = "../api"
 
 // TestEachRouteIsDeclaredByOneModule reads, through a recording mux, every pattern the server
@@ -94,9 +93,6 @@ func TestEachRouteIsDeclaredByOneModule(t *testing.T) {
 	})
 }
 
-// declaringModules is the module that declares each pattern the mounts register, and a fault for
-// each pattern that no module declares or two declarations claim, for each composed route no mount
-// registers, and for each route of v1legacy outside /api/v1.
 func declaringModules(mounts []routing.RecordedMount, composed []app.ComposedRoute) (map[string]string, []string) {
 	byKey := map[string]string{}
 	var faults []string
@@ -134,8 +130,6 @@ func declaringModules(mounts []routing.RecordedMount, composed []app.ComposedRou
 	return declared, faults
 }
 
-// emptyRouteFiles names each route file of dir, route_<path>+<method>.go, that holds no call of
-// declareRoute or declareRow.
 func emptyRouteFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "route_*+*.go"))
@@ -167,7 +161,6 @@ func emptyRouteFiles(t *testing.T, dir string) []string {
 	return faults
 }
 
-// routeOf is the composed route key names.
 func routeOf(t *testing.T, composed []app.ComposedRoute, key string) app.ComposedRoute {
 	t.Helper()
 	for _, route := range composed {
@@ -179,7 +172,6 @@ func routeOf(t *testing.T, composed []app.ComposedRoute, key string) app.Compose
 	return app.ComposedRoute{}
 }
 
-// requireFault fails unless faults holds want.
 func requireFault(t *testing.T, faults []string, want string) {
 	t.Helper()
 	if !slices.Contains(faults, want) {

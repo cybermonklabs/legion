@@ -28,7 +28,5 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: postHistoryRead{}, Params: postHistoryQuery{},
 	},
-	// A post gives no ask's wording: a comment gives only the id of the ask whose thread holds it,
-	// and the text of the block that a reply names, a part of an ask too, is left out at every cut.
 	AbsentFields: []asof.AbsentField{},
 })

@@ -254,8 +254,6 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-// patchIssueKeyedFor keys the issue PATCH's status-change form by the status change's keyed facts,
-// bound once with the row, and leaves every other PATCH to the row's own.
 func (s *server) patchIssueKeyedFor() func(*http.Request) (keyedRoute, bool) {
 	statusChange := s.statusChangeKeyedRoute()
 	return func(r *http.Request) (keyedRoute, bool) {

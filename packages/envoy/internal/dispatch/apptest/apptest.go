@@ -32,7 +32,6 @@ type Server struct {
 // Option changes what New composes.
 type Option func(*settings)
 
-// settings is what New composes: the module list, and whether the server serves the test hooks.
 type settings struct {
 	modules     []app.Module
 	noTestHooks bool
@@ -67,9 +66,6 @@ func New(t testing.TB, options ...Option) Server {
 	return Server{Mux: mux, Modules: set.modules, Composed: composed}
 }
 
-// appContext is the application context New mounts the router of: no database, an in-memory
-// people store, header identity over it, a document service with no store, the test hooks on or
-// off and the test's own lifetime.
 func appContext(t testing.TB, testHooks bool) *routes.AppContext {
 	t.Helper()
 	people := &memoryPeople{people: map[string]auth.PersonMembership{}}
@@ -94,8 +90,6 @@ func appContext(t testing.TB, testHooks bool) *routes.AppContext {
 	return ctx
 }
 
-// memoryPeople is a people store that keeps who signed in, in memory: a composition mounts routes
-// and reads nobody, so nothing here is dated.
 type memoryPeople struct {
 	mu     sync.Mutex
 	people map[string]auth.PersonMembership

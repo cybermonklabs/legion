@@ -1,8 +1,5 @@
 package api
 
-// The policy types keep, as aliases, the names they had before they were exported, which the
-// route files and the rest of package api, its tests included, write. Each exported type leaves
-// package api for package routing through the carry, which rewrites none of those files.
 type (
 	routeAuth         = Auth
 	writeScope        = WriteScope
@@ -33,8 +30,6 @@ type (
 	routeAnswer        = StatusBody
 )
 
-// The constants of the policy types keep the names the route files and this package's tests write,
-// for the same reason.
 const (
 	authPublic = AuthPublic
 	authAny    = AuthAny

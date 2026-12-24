@@ -301,10 +301,8 @@ type QuerySchema struct {
 // TimeType is the type a query value is read into as an RFC3339 time.
 func TimeType() reflect.Type { return reflect.TypeFor[time.Time]() }
 
-// querySortType is the type of a list's order.
 func querySortType() reflect.Type { return reflect.TypeFor[QuerySort]() }
 
-// queryFilterPartsType is what every *QueryFilter[T] implements, whatever T is.
 func queryFilterPartsType() reflect.Type { return reflect.TypeFor[queryFilterParts]() }
 
 func compileV2Query(query any) (QuerySchema, error) {
@@ -530,7 +528,6 @@ type QueryRefusal struct {
 
 func (refusal *QueryRefusal) Error() string { return refusal.Message }
 
-// queryRefusalf is the refusal of code whose message format and args make.
 func queryRefusalf(code apicode.Code, format string, args ...any) *QueryRefusal {
 	return &QueryRefusal{Code: code, Message: fmt.Sprintf(format, args...)}
 }

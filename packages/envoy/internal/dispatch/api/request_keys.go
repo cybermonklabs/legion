@@ -80,8 +80,6 @@ func (row routeRow) keyed() keyedRoute {
 	return keyedRoute{replay: row.Replay, resumes: row.Resumes, reread: row.Reread, refuse: row.RefuseKey}
 }
 
-// statusChangeKeyedRoute is the status change's keyed facts as its own declaration states them,
-// which the issue PATCH's status-change form is keyed by too.
 func (s *server) statusChangeKeyedRoute() keyedRoute {
 	return v1Route(s, packageRegistries().declaration(routePostV1IssuesKeyStatusChange)).keyed()
 }

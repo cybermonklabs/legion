@@ -75,7 +75,5 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: []displaymodel.IssueSummary{}, Params: issueListQuery{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.IssueSummaryPage{}}},
 	},
-	// An unpaged listing is an array of issues; a paged one holds them under issues. The listing
-	// counts an issue's open asks: a count gives no ask's wording.
 	AbsentFields: slices.Concat(asof.IssueListingFields("/*"), asof.IssueListingFields("/issues/*")),
 })

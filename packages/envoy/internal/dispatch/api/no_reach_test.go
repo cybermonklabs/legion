@@ -221,7 +221,6 @@ func personPageRequest(t *testing.T, handler http.Handler, target, credential st
 	return response
 }
 
-// routesBeforeThisChild is every row of table, the composed routes, but the one this child added.
 func routesBeforeThisChild(t *testing.T, table []apiRoute) []apiRoute {
 	t.Helper()
 	var rows []apiRoute

@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// The modules whose code serves these mounts: identity's for the GitHub account link, and the
-// platform's for every other mount of this package, until each module's move takes its own.
 const (
 	identityModule = "identity"
 	platformModule = "platform"

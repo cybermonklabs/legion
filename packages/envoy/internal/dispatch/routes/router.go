@@ -659,9 +659,6 @@ func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount) api.Background {
 	return background
 }
 
-// mountOn builds New's router and mounts every route the server serves on mux, the API's by
-// mount, so a mux that keeps what is mounted on it reads the server's routes from the mounting
-// itself (TestAKeyedWriteNeverRunsUnkeyed).
 func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount) (*router, api.Background) {
 	r := newRouter(ctx)
 	// Each single read a read of several records runs passes the gate the router holds that read
