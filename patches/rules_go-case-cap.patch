@@ -86,10 +86,10 @@ index 0000000..49f9872
 +}
 diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
 new file mode 100644
-index 0000000..0248601
+index 0000000..efd171d
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap.go
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,280 @@
 +package bzltestutil
 +
 +import (
@@ -133,8 +133,9 @@ index 0000000..0248601
 +
 +func (clock *caseClock) total(now time.Time, seconds float64) time.Duration {
 +	start := clock.root.since
++	beforePause := clock.beforePause.end.Sub(clock.beforePause.start)
 +	if clock.subtests == nil {
-+		return clock.beforePause.end.Sub(clock.beforePause.start) + now.Sub(start)
++		return beforePause + now.Sub(start)
 +	}
 +	clock.addSpan(clock.beforePause)
 +	end := now
@@ -142,7 +143,7 @@ index 0000000..0248601
 +		const reportResolution = .01
 +		const frameLatencyAllowance = .05
 +		tail := now.Sub(clock.lastSubEnd)
-+		bound := max(0, seconds+reportResolution-tail.Seconds()) + frameLatencyAllowance
++		bound := max(0, seconds+reportResolution-beforePause.Seconds()-tail.Seconds()) + frameLatencyAllowance
 +		if bound < now.Sub(start).Seconds() {
 +			end = start.Add(time.Duration(math.Round(bound * float64(time.Second))))
 +		}
@@ -371,10 +372,10 @@ index 0000000..0248601
 +}
 diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
 new file mode 100644
-index 0000000..05f631a
+index 0000000..3f276bc
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap_test.go
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,254 @@
 +package bzltestutil
 +
 +import (
@@ -490,6 +491,18 @@ index 0000000..05f631a
 +			{70010, "=== CONT  TestOne/a"}, {71010, "--- PASS: TestOne/a (1.00s)"},
 +			{105010, "--- PASS: TestOne (34.00s)"},
 +		}, 35.06, false},
++		{"pre-pause work counts once", []frame{
++			{0, "=== RUN   TestOne"}, {34000, "=== PAUSE TestOne"}, {35000, "=== CONT  TestOne"},
++			{35000, "=== RUN   TestOne/a"}, {35000, "=== PAUSE TestOne/a"},
++			{105000, "=== CONT  TestOne/a"}, {106000, "--- PASS: TestOne/a (1.00s)"},
++			{106000, "--- PASS: TestOne (34.00s)"},
++		}, 35.06, false},
++		{"both parts of the parent body count", []frame{
++			{0, "=== RUN   TestOne"}, {34000, "=== PAUSE TestOne"}, {35000, "=== CONT  TestOne"},
++			{69000, "=== RUN   TestOne/a"}, {69000, "=== PAUSE TestOne/a"},
++			{139000, "=== CONT  TestOne/a"}, {140000, "--- PASS: TestOne/a (1.00s)"},
++			{140000, "--- PASS: TestOne (68.00s)"},
++		}, 69.06, true},
 +		{"serial subtest only", []frame{
 +			{0, "=== RUN   TestOne"}, {1000, "=== RUN   TestOne/a"},
 +			{2000, "--- PASS: TestOne/a (1.00s)"}, {3000, "--- PASS: TestOne (3.00s)"},
