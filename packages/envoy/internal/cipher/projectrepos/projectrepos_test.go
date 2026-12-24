@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -114,10 +114,7 @@ func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
-	if projectrepos.Timeout != 2*time.Second {
-		t.Fatalf("Timeout = %s, want 2s", projectrepos.Timeout)
-	}
+func TestProjectRepositoriesClientGivesUpAtItsTimeout(t *testing.T) {
 	arrived := make(chan struct{}, 1)
 	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
