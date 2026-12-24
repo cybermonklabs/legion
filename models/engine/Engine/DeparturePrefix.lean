@@ -64,7 +64,7 @@ private theorem firstTurn (merge : OpaqueMerge.State) :
     (.receiveRunning _ 3 pendingAttempt root rfl rfl rfl rfl rfl) (attachedNone rfl f) native
 
 private abbrev basisEvent : TimedFleet.Event := .base (.engine (.engine (.basisRecorded 0)))
-private abbrev endEvent : TimedFleet.Event := .base (.engine (.engine (.attemptEnded 3)))
+private abbrev endEvent : TimedFleet.Event := .exitedWithoutAct 3
 
 private def correctedBasis (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := connected merge
@@ -122,19 +122,21 @@ private theorem debtStep (merge : OpaqueMerge.State) :
 
 private def departed (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := withDebt merge
-  let w := s.fleet.fleet.engine.world
-  let after := { w with daemon := { w.daemon with
-    attempts := put w.daemon.attempts 3 (some { pendingAttempt with phase := .ended }) } }
-  let f := withWorld s.fleet after
+  let f := { s.fleet with fleet := s.fleet.afterFailure 3 ⟨rootKey, .architect, s.fleet.now⟩ .endedWithoutAct }
   { s with fleet := f, native := s.native.captureFleet s.fleet endEvent f }
+
+/-- Attempt 3 recorded no act: no decision, report, wait, parent choice,
+final request or refusal decision names it, and the run has no person wait. -/
+private theorem idle (merge : OpaqueMerge.State) : ¬ (withDebt merge).fleet.actedBy 3 rootKey := by
+  rintro (⟨_, _, found, _⟩ | ⟨_, _, found, _⟩ | ⟨_, _, found, _⟩ | ⟨_, _, found, _⟩ |
+    ⟨_, _, found, _⟩ | ⟨_, _, found, _⟩ | ⟨_, _, found, _⟩) <;> cases found
 
 private theorem departStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (withDebt merge) .daemon (.fleet endEvent) (departed merge) := by
   let s := withDebt merge
   let f := (departed merge).fleet
   have move : TimedFleet.Step s.fleet .daemon endEvent f :=
-    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.endAttempt _ 3 { pendingAttempt with phase := .running }
-      rfl (by decide)) rfl) trivial trivial) trivial ⟨_, rfl, rfl⟩
+    .exitedWithoutAct _ 3 rootKey rfl ⟨{ root with closeBasis := revised }, rfl, rfl, Or.inl rfl⟩ (idle merge)
   have gate : Original.permitsDrainFleet s endEvent f := by
     refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ row impossible
@@ -144,9 +146,10 @@ private theorem departStep (merge : OpaqueMerge.State) :
   exact .fleet s (.native move) (RuleRunner.State.keepsModeAtOfKeepsMode (attachedNone rfl f))
     rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ gate
 
-/-- The ordinary check duty is created for the live architect of a root. The
-actual daemon end leaves that exact open duty and its original clock in place,
-without a delivery receipt. This is the prefix for the all-fail control. -/
+/-- The ordinary check duty is created for the live architect of a root. Its
+process then exits with no act, which records an unproductive failure (R50)
+and leaves that exact open duty and its original clock in place, without a
+delivery receipt. This is the prefix for the all-fail control. -/
 theorem bootToUndeliveredDutyDeparture (merge : OpaqueMerge.State) :
     ∃ live gone : RuleRunner.State, ∃ key : EscalationKey,
       RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) live ∧

@@ -46,7 +46,7 @@ def FleetFact.Value : FleetFact → Type
   | .releaseActor => Option ReleaseActor
   | .deliveries => Table (ParentDutyKey × SessionId) Unit
   | .refusalDuties => Table RefusalAddress RefusalDuty
-  | .refusalDecisions => Table RefusalAddress RefusalDecision
+  | .refusalDecisions => Table RefusalAddress RecordedRefusal
   | .releasePolicy => Bool
   | .parentChoices => Table ParentDutyKey ParentChoice
   | .cancelledParentChoices => Table ParentDutyKey ParentCancellation

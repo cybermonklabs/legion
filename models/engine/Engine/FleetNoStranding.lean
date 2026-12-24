@@ -329,7 +329,8 @@ theorem currentArchitectCanDecideRefusal (s : State) (id : RefusalAddress) (duty
     (decision : RefusalDecision) (owed : s.refusalDuties id = some duty)
     (undecided : s.refusalDecisions id = none) (current : s.current duty.key)
     (live : ∃ reader, s.fleet.engine.world.daemon.attempts reader = some ⟨duty.key, .architect, .running⟩) :
-    ∃ after, Step s .agent (.refusalDecided id) after ∧ after.refusalDecisions id = some decision := by
+    ∃ after, Step s .agent (.refusalDecided id) after ∧
+      (after.refusalDecisions id).map (·.decision) = some decision := by
   obtain ⟨x, found, epoch, _⟩ := current
   obtain ⟨reader, running⟩ := live
   exact ⟨_, .refusalDecided s id x.custody.architect reader duty x decision
