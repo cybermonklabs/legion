@@ -220,7 +220,7 @@ func TestMergeWindowRepositoryRule(t *testing.T) {
 	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
 		got, err := mergeWindowRepos(envGetter(map[string]string{
 			"DISPATCH_MERGE_WINDOW_REPOS": repo,
-		}), false)
+		}))
 		if want == "" {
 			if err == nil || !strings.Contains(err.Error(), `repository "`+repo+`"`) {
 				t.Fatalf("refusal for %q = %v, want error naming the entry", repo, err)

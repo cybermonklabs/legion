@@ -79,11 +79,11 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return err
 	})
 	problems.judge(env, "DISPATCH_MERGE_WINDOW_REPOS", "invalid", func(view settingValues) (err error) {
-		boot.MergeWindowRepos, err = mergeWindowRepos(view, false)
+		boot.MergeWindowRepos, err = mergeWindowRepos(view)
 		return err
 	})
 	problems.judge(env, "DISPATCH_MERGE_WINDOW_REPOS", "invalid", func(view settingValues) error {
-		repos, err := mergeWindowRepos(view, false)
+		repos, err := mergeWindowRepos(view)
 		if err != nil || len(repos) == 0 || view.get("DISPATCH_NATS_DISABLED") != "1" {
 			return nil
 		}
@@ -134,11 +134,11 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			gated && accepted("DISPATCH_MERGE_WINDOW_REPOS") && accepted("DISPATCH_MERGE_WINDOW_CI_GATE")
 	}, problems)
 	problems.judge(env, "DISPATCH_MERGE_GROUP_CANCELS", "invalid", func(view settingValues) (err error) {
-		boot.MergeGroupCancels, err = mergeGroupCancels(view, false)
+		boot.MergeGroupCancels, err = mergeGroupCancels(view)
 		return err
 	})
 	problems.judge(env, "DISPATCH_MERGE_GROUP_CANCELS", "invalid", func(view settingValues) error {
-		cancels, err := mergeGroupCancels(view, false)
+		cancels, err := mergeGroupCancels(view)
 		if err != nil || len(cancels) == 0 || view.get("DISPATCH_NATS_DISABLED") != "1" {
 			return nil
 		}
@@ -419,7 +419,7 @@ func collectMergeBotSizes(env settingValues, problems *settingProblems) mergebot
 	raw := strings.TrimSpace(env.get(name))
 	var required error
 	if raw == "" {
-		repos, _ := mergeWindowRepos(env, false)
+		repos, _ := mergeWindowRepos(env)
 		modes, _ := mergeBotModes(env, repos)
 		_, required = mergeBotGroupSizes(env, repos, modes)
 	}
@@ -492,7 +492,7 @@ func podViewConfig(env settingValues, problems *settingProblems) podview.Config 
 			if podViewRefusal(config.UnreadRefusals(), setting.field, setting.name) == nil {
 				return nil
 			}
-			config.Project = strings.TrimSpace(view.get(podViewProjectSetting))
+			config.Project = podViewRead(view, podViewProjectSetting).Project
 			return podViewRefusal(config.UnreadRefusals(), setting.field, setting.name)
 		})
 	}
@@ -681,7 +681,7 @@ func devSignInFence(env settingValues, problems *settingProblems) {
 		if _, set := view.lookup("DISPATCH_LISTEN_FD"); set {
 			return nil
 		}
-		port, _ := view.fact("DISPATCH_PORT", nil)
+		port := view.unrecorded().get("DISPATCH_PORT")
 		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: DISPATCH_LISTEN_HOST=%q (listen address %q) must be 127.0.0.1 or [::1]", view.get("DISPATCH_LISTEN_HOST"), joinListenAddress(host, strings.TrimSpace(port)))
 	})
 	problems.judge(env, "DATABASE_URL", "invalid", func(view settingValues) error {

@@ -12,7 +12,7 @@ import (
 const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
 
 func privacyStoreEntries(raw string) (names, entries []string, err error) {
-	stores := map[string]string{}
+	stores := map[api.ServiceSubject]string{}
 	for index, item := range strings.Split(raw, ",") {
 		item = strings.TrimSpace(item)
 		if item == "" {
@@ -24,11 +24,11 @@ func privacyStoreEntries(raw string) (names, entries []string, err error) {
 		if !found || name == "" || name == "." || name == ".." || strings.ContainsAny(name, " \t\r\n%?#") || strings.TrimSpace(subject) == "" {
 			return nil, nil, fmt.Errorf("%s entry %d must be <store>/<subject> or <store>/<subject>=<issuer name>", privacyStoresSetting, index+1)
 		}
-		pair := strings.TrimSpace(subject) + "=" + strings.TrimSpace(issuer)
-		if previous, held := stores[pair]; held && previous != name {
+		account := api.ServiceSubject{Issuer: issuer, Subject: subject}
+		if previous, held := stores[account]; held && previous != name {
 			return nil, nil, fmt.Errorf("%s entry for store %q assigns a service account to more than one store", privacyStoresSetting, name)
 		}
-		stores[pair] = name
+		stores[account] = name
 		names, entries = append(names, name), append(entries, entry)
 	}
 	return names, entries, nil

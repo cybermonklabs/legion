@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -249,21 +248,31 @@ func writeSettings(w io.Writer) error {
 	return encoder.Encode(map[string]any{"settings": entries})
 }
 
-func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
-	repos, err := parseMergeWindowRepos(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
-	if err == nil && len(repos) > 0 && natsDisabled {
-		return nil, errors.New("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
-	}
-	return repos, err
+func mergeWindowRepos(env settingValues) ([]string, error) {
+	return parseMergeWindowRepos(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
 }
 
-func mergeWindowMembers(view settingValues) []string {
-	raw, _ := view.fact("DISPATCH_MERGE_WINDOW_REPOS", func(raw string) error {
-		_, err := parseMergeWindowRepos(raw)
-		return err
-	})
-	repos, _ := parseMergeWindowRepos(raw)
+// mergeWindowServed is the repository list a check of the window's repositories judges against,
+// with record taking the list's own refusal so the caller records its read. Beside
+// DISPATCH_NATS_DISABLED=1 a list refused by its own form is no read: the only list a repair leaves
+// accepted there is an empty one, so the check judges against no repository.
+func mergeWindowServed(view settingValues, record func(error)) []string {
+	raw, _ := view.unrecorded().lookup("DISPATCH_MERGE_WINDOW_REPOS")
+	repos, err := parseMergeWindowRepos(raw)
+	if err != nil && view.get("DISPATCH_NATS_DISABLED") == "1" {
+		return nil
+	}
+	record(err)
 	return repos
+}
+
+// mergeWindowMembers is the repository list a membership check judges an entry against: a
+// well-formed list as written, and a list refused by its own form as a fact the check waits on,
+// since a repair may name the entry.
+func mergeWindowMembers(view settingValues) []string {
+	return mergeWindowServed(view, func(err error) {
+		view.fact("DISPATCH_MERGE_WINDOW_REPOS", func(string) error { return err })
+	})
 }
 
 func parseMergeWindowRepos(raw string) ([]string, error) {
@@ -390,8 +399,8 @@ func mergeWindowApprovalCheck(env settingValues, problems *settingProblems) merg
 			if strings.TrimSpace(env.get(setting)) == "" {
 				return nil
 			}
-			repos, _ := mergeWindowRepos(env, false)
-			if len(repos) == 0 {
+			// A dependency, not a fact: the repair of a list refused for NATS empties it, which refuses this check.
+			if len(mergeWindowServed(env, func(error) { env.get("DISPATCH_MERGE_WINDOW_REPOS") })) == 0 {
 				return fmt.Errorf("%s: set while the merge window serves no repository", setting)
 			}
 			return nil
@@ -421,7 +430,7 @@ func mergeWindowWorkerURL(env settingValues, problems *settingProblems) string {
 		workerURL, err = httpURLSetting(name, "the merge window's conflict worker", raw)
 		return err
 	})
-	repos, _ := mergeWindowRepos(env, false)
+	repos, _ := mergeWindowRepos(env)
 	problems.setTogether([]togetherMember{newTogetherMember(name, strings.TrimSpace(env.get(name)) != "")}, func(accepted func(string) bool) bool {
 		return len(repos) > 0 && accepted("DISPATCH_MERGE_WINDOW_REPOS")
 	}, func([]string) error {
@@ -432,7 +441,7 @@ func mergeWindowWorkerURL(env settingValues, problems *settingProblems) string {
 
 var workflowFile = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
 
-func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entry, error) {
+func mergeGroupCancels(env settingValues) ([]mergecancel.Entry, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_GROUP_CANCELS"))
 	if raw == "" {
 		return nil, nil
@@ -459,14 +468,11 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 			seen[parsed] = true
 		}
 	}
-	if natsDisabled {
-		return nil, errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED")
-	}
 	return cancels, nil
 }
 
 func cancelApp(env settingValues, problems *settingProblems) *auth.AppConfig {
-	cancels, _ := mergeGroupCancels(env, false)
+	cancels, _ := mergeGroupCancels(env)
 	clientID := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID"))
 	var id int64
 	problems.judge(env, "DISPATCH_CANCEL_APP_ID", "invalid", func(env settingValues) error {

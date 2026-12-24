@@ -403,12 +403,18 @@ func usableStandIn(env settingValues) (string, error) {
 
 func signInHasNoReader(env settingValues, problems *settingProblems) {
 	signIn := readAzureSignIn(env)
+	azureEmbedder := func(env settingValues) bool {
+		place, _ := env.fact("DISPATCH_EMBEDDER", nil)
+		return strings.TrimSpace(place) == embed.PlaceAzure
+	}
+	// A conflict beside another embedder waits on it: a repair of it to azure makes the embedder the sign-in's reader.
+	waitOnEmbedder := func(env settingValues) { env.get("DISPATCH_EMBEDDER") }
 	for _, name := range append(slices.Clone(signIn.set), signIn.missing...) {
 		problems.judge(env, name, "conflict", func(env settingValues) error {
 			if strings.TrimSpace(env.get(name)) == "" {
 				return nil
 			}
-			if place, _ := env.fact("DISPATCH_EMBEDDER", nil); strings.TrimSpace(place) == embed.PlaceAzure {
+			if azureEmbedder(env) {
 				return nil
 			}
 			const keySetting = "DISPATCH_AZURE_EMBED_KEY"
@@ -416,17 +422,14 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			if strings.TrimSpace(key) == "" || modelSignInReader(env) != noAzureModel {
 				return nil
 			}
-			// The conflict waits on the embedder: a repair of it to azure makes the embedder the sign-in's reader.
-			if strings.TrimSpace(env.get("DISPATCH_EMBEDDER")) == embed.PlaceAzure {
-				return nil
-			}
-			return azureCredentialConflict(keySetting, azureSignInPresent(env))
+			waitOnEmbedder(env)
+			return azureCredentialConflict(keySetting, azureSignInPresent(env.unrecorded()))
 		})
 		problems.judge(env, name, "conflict", func(env settingValues) error {
 			if strings.TrimSpace(env.get(name)) == "" {
 				return nil
 			}
-			if place, _ := env.fact("DISPATCH_EMBEDDER", nil); strings.TrimSpace(place) == embed.PlaceAzure {
+			if azureEmbedder(env) {
 				return nil
 			}
 			const keyFileSetting = "DISPATCH_AZURE_EMBED_KEY_FILE"
@@ -434,10 +437,8 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			if strings.TrimSpace(file) == "" || !readable || modelSignInReader(env) != noAzureModel {
 				return nil
 			}
-			if strings.TrimSpace(env.get("DISPATCH_EMBEDDER")) == embed.PlaceAzure {
-				return nil
-			}
-			return azureCredentialConflict(keyFileSetting, azureSignInPresent(env))
+			waitOnEmbedder(env)
+			return azureCredentialConflict(keyFileSetting, azureSignInPresent(env.unrecorded()))
 		})
 		problems.judge(env, name, "conflict", func(env settingValues) error {
 			if strings.TrimSpace(env.get(name)) == "" {
@@ -446,15 +447,14 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			if !usableDevEmbedder(env) || modelSignInReader(env) != noAzureModel {
 				return nil
 			}
-			return fmt.Errorf("%s set, but DISPATCH_DEV_EMBEDDER=1: the shared Azure sign-in is read by an azure embedder and by each azure model group", strings.Join(azureSignInPresent(env), ", "))
+			return fmt.Errorf("%s set, but DISPATCH_DEV_EMBEDDER=1: the shared Azure sign-in is read by an azure embedder and by each azure model group", strings.Join(azureSignInPresent(env.unrecorded()), ", "))
 		})
 		problems.judge(env, name, "conflict", func(env settingValues) error {
 			if strings.TrimSpace(env.get(name)) == "" {
 				return nil
 			}
-			place, _ := env.fact("DISPATCH_EMBEDDER", nil)
 			groups := env
-			if strings.TrimSpace(place) == embed.PlaceAzure {
+			if azureEmbedder(env) {
 				groups = env.unrecorded()
 			}
 			if modelSignInReader(groups) != noAzureModel {
@@ -463,7 +463,7 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			if strings.TrimSpace(env.get("DISPATCH_EMBEDDER")) == embed.PlaceAzure {
 				return nil
 			}
-			return fmt.Errorf("%s set, but DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group", strings.Join(azureSignInPresent(env), ", "))
+			return fmt.Errorf("%s set, but DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group", strings.Join(azureSignInPresent(env.unrecorded()), ", "))
 		})
 	}
 	kind, _ := modelGroupKind(env, rewriteDefineModelSpec)

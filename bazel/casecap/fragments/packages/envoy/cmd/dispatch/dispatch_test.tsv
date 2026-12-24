@@ -156,7 +156,6 @@
 ["TestDevSignInRefusesADatabaseURLPrintingNoPartOfItsPassword"]	120
 ["TestDevSignInRefusesAnAppJSONKeyWhateverTheBase"]	120
 ["TestDevSignInRefusesAnAppKeyThatReachesGitHub"]	120
-["TestDevSignInRefusesTheSignInSettings"]	120
 ["TestDispatchArmsNATSExitBeforeClosingHTTPListener"]	120
 ["TestDispatchBootFillsIssueSessionsBeforeItStartsAReader"]	120
 ["TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes"]	120

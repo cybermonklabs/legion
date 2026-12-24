@@ -54,7 +54,10 @@ func TestConfigCheckNamesOnlyWhatEveryFixOfARefusedSettingStillRefuses(t *testin
 		}
 	}
 	generated := r1Generated(groups)
-	groupReads := r1GroupReads(base, groups, fixes)
+	groupReads, unregistered := r1GroupReads(base, groups, fixes)
+	for _, group := range unregistered {
+		t.Errorf("no combination of the members of %s registers the production group they were generated for", group)
+	}
 	cases := append(append(namedCases, generated...), groupReads...)
 	t.Logf("R1 table: %d groups, %d whole-group cases, %d generated cases, %d group-read cases, %d named cases", len(groups), len(groups), len(generated), len(groupReads), len(namedCases))
 	for _, tc := range cases {
@@ -64,22 +67,23 @@ func TestConfigCheckNamesOnlyWhatEveryFixOfARefusedSettingStillRefuses(t *testin
 			if tc.want != nil {
 				r1CheckExpected(t, r1ConfigCheck(env), tc.want)
 			}
-			for name, value := range tc.states {
-				if held, set := env[name]; value == r1Unset && set || value != r1Unset && held != value {
-					t.Errorf("the environment generated for %s holds %s=%q, not the requested %q\nenvironment:\n%s", tc.name, name, held, value, r1EnvList(env))
+			if len(tc.intents) > 0 {
+				judged := r1ConfigJudged(env)
+				for _, intent := range tc.intents {
+					for name, value := range intent.states {
+						if held, set := env[name]; value == r1Unset && set || value != r1Unset && held != value {
+							t.Errorf("the environment generated for %s holds %s=%q, not the requested %q\nenvironment:\n%s", tc.name, name, held, value, r1EnvList(env))
+						}
+					}
+					if intent.production != nil && !r1Registers(judged, intent.production) {
+						t.Errorf("the production group of %s is not registered in the environment generated for it\nenvironment:\n%s", strings.Join(intent.production.names, ", "), r1EnvList(env))
+					}
+					if tc.reader != "" && !slices.ContainsFunc(judged.judgments.checks, func(check settingJudgment) bool {
+						return check.name == tc.reader && slices.ContainsFunc(check.reads, func(name string) bool { return slices.Contains(intent.members, name) })
+					}) {
+						t.Errorf("the judgment of %s does not read the group %s in the environment generated for it\nenvironment:\n%s", tc.reader, strings.Join(intent.members, ", "), r1EnvList(env))
+					}
 				}
-			}
-			if tc.active && !slices.ContainsFunc(r1ConfigJudged(env).groups, func(group *togetherGroup) bool {
-				return slices.ContainsFunc(group.members, func(member togetherMember) bool {
-					return slices.ContainsFunc(member.names, func(name string) bool { return slices.Contains(tc.members, name) })
-				})
-			}) {
-				t.Errorf("no production group of %s is registered in the environment generated for it\nenvironment:\n%s", strings.Join(tc.members, ", "), r1EnvList(env))
-			}
-			if tc.reader != "" && !slices.ContainsFunc(r1ConfigJudged(env).judgments.checks, func(check settingJudgment) bool {
-				return check.name == tc.reader && slices.ContainsFunc(check.reads, func(name string) bool { return slices.Contains(tc.members, name) })
-			}) {
-				t.Errorf("the judgment of %s does not read the group %s in the environment generated for it\nenvironment:\n%s", tc.reader, strings.Join(tc.members, ", "), r1EnvList(env))
 			}
 			r1Check(t, env, fixes)
 		})
@@ -1628,14 +1632,29 @@ type r1Case struct {
 	env    map[string]string
 	want   []string
 	binary bool
-	// reader and members name the judgment a generated case is meant to reach,
-	// and the group whose members it reads there; states holds each member's
-	// requested value, r1Unset for an unset one, and active says that production
-	// registers a group of those members.
+	// reader names the judgment a generated case is meant to reach, and intents
+	// what each generation of the case asked of its environment.
 	reader  string
-	members []string
-	states  map[string]string
-	active  bool
+	intents []r1Intent
+}
+
+// r1Intent is what one generation of a case asks of its environment: members
+// are the group the reader reads there, states each member's requested value,
+// r1Unset for an unset one, and production the production group the member
+// states register without the reader's fixture, which the fixture must leave
+// registered, nil where the case asserts none.
+type r1Intent struct {
+	members    []string
+	states     map[string]string
+	production *r1Production
+}
+
+// r1Production names a production group by the call that registers it and the
+// members it had where the case was generated; the members a registration
+// holds can change with its members' values.
+type r1Production struct {
+	origin uintptr
+	names  []string
 }
 
 func r1CheckExpected(t *testing.T, found []settingProblem, want []string) {
@@ -1710,7 +1729,7 @@ type r1Way struct {
 // each value of an outside reader's own setting under which that reader reads
 // the group: with the settings that enable the read (the surroundings, and the
 // test hooks where the read needs them), and with the hooks alone.
-func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string][]string) []r1Case {
+func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string][]string) (cases []r1Case, unregistered []string) {
 	var ways []r1Way
 	valid, invalid := map[string]map[string]string{}, map[string]map[string]string{}
 	for _, group := range groups {
@@ -1735,7 +1754,12 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 			valid[name] = r1Set(name, accepted[name][0])
 		}
 	}
-	combine := func(members []string) []r1Refusal {
+	type memberStates struct {
+		by        string
+		env       map[string]string
+		requested map[string]string
+	}
+	combine := func(members []string) []memberStates {
 		own := func(member string, env map[string]string) map[string]string {
 			kept := map[string]string{}
 			for name, value := range env {
@@ -1745,7 +1769,7 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 			}
 			return kept
 		}
-		combinations := []r1Refusal{{"", map[string]string{}}}
+		combinations := []memberStates{{"", map[string]string{}, map[string]string{}}}
 		for _, member := range members {
 			states := []r1Refusal{{member + " unset", r1Set(member, r1Unset)}}
 			if valid[member] != nil {
@@ -1754,77 +1778,101 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 			if invalid[member] != nil {
 				states = append(states, r1Refusal{member + " invalid", own(member, invalid[member])})
 			}
-			var next []r1Refusal
+			var next []memberStates
 			for _, combination := range combinations {
 				for _, state := range states {
 					merged := maps.Clone(combination.env)
 					maps.Copy(merged, state.env)
-					next = append(next, r1Refusal{strings.TrimPrefix(combination.by+", "+state.by, ", "), merged})
+					requested := maps.Clone(combination.requested)
+					requested[member] = state.env[member]
+					next = append(next, memberStates{strings.TrimPrefix(combination.by+", "+state.by, ", "), merged, requested})
 				}
 			}
 			combinations = next
 		}
 		return combinations
 	}
-	seen := map[string]bool{}
-	var cases []r1Case
-	add := func(tc r1Case) {
+	seen := map[string]int{}
+	add := func(tc r1Case, intent r1Intent) {
 		key := r1EnvList(tc.env) + "\x00" + tc.reader
-		if !seen[key] {
-			seen[key] = true
-			cases = append(cases, tc)
+		if index, held := seen[key]; held {
+			cases[index].intents = append(cases[index].intents, intent)
+			return
 		}
+		seen[key] = len(cases)
+		tc.intents = []r1Intent{intent}
+		cases = append(cases, tc)
 	}
 	for _, group := range groups {
 		for _, gate := range []map[string]string{{}, r1Hooks} {
 			context := r1Env(group.beside, gate)
 			whole := r1Env(base, context, group.whole)
-			memberSets := [][]string{}
-			active := true
+			type membership struct {
+				members    []string
+				production *r1Production
+			}
+			var memberships []membership
 			for _, production := range r1ConfigJudged(whole).groups {
-				var names []string
-				for _, member := range production.members {
-					names = append(names, member.names...)
-				}
+				names := r1GroupNames(production)
 				if !slices.ContainsFunc(group.members, func(member r1Setting) bool { return slices.Contains(names, member.name) }) {
 					continue
 				}
+				members := slices.Clone(names)
 				for _, member := range group.members {
-					if !slices.Contains(names, member.name) {
-						names = append(names, member.name)
+					if !slices.Contains(members, member.name) {
+						members = append(members, member.name)
 					}
 				}
-				slices.Sort(names)
-				memberSets = append(memberSets, slices.Compact(names))
+				slices.Sort(members)
+				memberships = append(memberships, membership{members, &r1Production{production.origin, names}})
 			}
-			if len(memberSets) == 0 {
-				active = false
+			if len(memberships) == 0 {
 				var names []string
 				for _, member := range group.members {
 					names = append(names, member.name)
 				}
-				memberSets = append(memberSets, names)
+				memberships = append(memberships, membership{members: names})
 			}
-			for _, members := range memberSets {
+			for _, membership := range memberships {
+				members, production := membership.members, membership.production
 				conditions := map[string]string{}
 				for name, value := range group.whole {
 					if !slices.Contains(members, name) {
 						conditions[name] = value
 					}
 				}
-				states := func(combination map[string]string) map[string]string {
-					requested := map[string]string{}
-					for _, member := range members {
-						requested[member] = combination[member]
-					}
-					return requested
-				}
 				combinations := combine(members)
 				for _, combination := range combinations {
-					add(r1Case{name: group.name + " members: " + combination.by, env: r1Env(context, conditions, combination.env), members: members, states: states(combination.env), active: active})
+					add(r1Case{name: group.name + " members: " + combination.by, env: r1Env(context, conditions, combination.env)}, r1Intent{members, combination.requested, nil})
+				}
+				besides, alone := make([]*r1Production, len(combinations)), make([]*r1Production, len(combinations))
+				if production != nil {
+					for index, combination := range combinations {
+						if r1Registers(r1ConfigJudged(r1Env(base, context, conditions, combination.env)), production) {
+							besides[index] = production
+						}
+					}
+					if !slices.ContainsFunc(besides, func(registered *r1Production) bool { return registered != nil }) {
+						unregistered = append(unregistered, group.name+" ("+strings.Join(production.names, ", ")+")")
+					}
+				}
+				aloneRead := production == nil
+				registrations := func() {
+					if aloneRead {
+						return
+					}
+					aloneRead = true
+					for index, combination := range combinations {
+						if r1Registers(r1ConfigJudged(r1Env(base, gate, conditions, combination.env)), production) {
+							alone[index] = production
+						}
+					}
 				}
 				for _, way := range ways {
 					if slices.Contains(members, way.name) || slices.ContainsFunc(slices.Collect(maps.Keys(way.env)), func(name string) bool { return slices.Contains(members, name) }) {
+						continue
+					}
+					if r1Overrides(conditions, way.env) || r1Overrides(gate, way.env) {
 						continue
 					}
 					reads := slices.ContainsFunc(r1ConfigJudged(r1Env(whole, way.env)).judgments.checks, func(check settingJudgment) bool {
@@ -1833,16 +1881,34 @@ func r1GroupReads(base map[string]string, groups []r1Group, accepted map[string]
 					if !reads {
 						continue
 					}
-					for _, combination := range combinations {
+					registrations()
+					for index, combination := range combinations {
 						what := group.name + " members read by " + way.name + " (" + way.by + "): " + combination.by
-						add(r1Case{name: what, env: r1Env(context, conditions, way.env, combination.env), reader: way.name, members: members, states: states(combination.env), active: active})
-						add(r1Case{name: what + ", nothing beside", env: r1Env(gate, conditions, way.env, combination.env), reader: way.name, members: members, states: states(combination.env), active: active})
+						if !r1Overrides(group.beside, way.env) {
+							add(r1Case{name: what, env: r1Env(context, conditions, way.env, combination.env), reader: way.name}, r1Intent{members, combination.requested, besides[index]})
+						}
+						add(r1Case{name: what + ", nothing beside", env: r1Env(gate, conditions, way.env, combination.env), reader: way.name}, r1Intent{members, combination.requested, alone[index]})
 					}
 				}
 			}
 		}
 	}
-	return cases
+	return cases, unregistered
+}
+
+func r1GroupNames(group *togetherGroup) []string {
+	var names []string
+	for _, member := range group.members {
+		names = append(names, member.names...)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+func r1Registers(problems *settingProblems, production *r1Production) bool {
+	return production != nil && slices.ContainsFunc(problems.groups, func(group *togetherGroup) bool {
+		return group.origin == production.origin && slices.ContainsFunc(r1GroupNames(group), func(name string) bool { return slices.Contains(production.names, name) })
+	})
 }
 
 func r1Overrides(state, over map[string]string) bool {
@@ -2017,6 +2083,7 @@ func r1Groups(t *testing.T) []r1Group {
 	repos := r1Setting{"DISPATCH_MERGE_WINDOW_REPOS", r1Set("DISPATCH_MERGE_WINDOW_REPOS", "acme/widgets"), []r1Refusal{
 		r1Own("DISPATCH_MERGE_WINDOW_REPOS", "acme"),
 		{"DISPATCH_NATS_DISABLED", map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_NATS_DISABLED": "1"}},
+		{"its own value beside DISPATCH_NATS_DISABLED", map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme", "DISPATCH_NATS_DISABLED": "1"}},
 	}}
 	modes := func(mode string) r1Setting {
 		return r1Setting{"DISPATCH_MERGE_BOT_MODES", r1Set("DISPATCH_MERGE_BOT_MODES", "acme/widgets="+mode), []r1Refusal{
@@ -2964,6 +3031,36 @@ func r1Named(t *testing.T) []r1Case {
 			}, binary: true,
 		},
 		{
+			name: "entries beside a malformed repository list and a disabled NATS are judged against no repository",
+			env: map[string]string{
+				"DISPATCH_NATS_DISABLED": "1", "DISPATCH_MERGE_WINDOW_REPOS": "acme", "DISPATCH_MERGE_WINDOW_CI_GATE": "acme/other",
+				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/other=4", "DISPATCH_MERGE_BOT_MODES": "acme/other=print",
+				"DISPATCH_MERGE_BOT_STACKS": "acme/other", "DISPATCH_MERGE_BOT_GROUP_SIZES": "acme/other=2",
+				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "approval", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "12345",
+			},
+			want: []string{
+				"DISPATCH_MERGE_WINDOW_REPOS: invalid", "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid", "DISPATCH_MERGE_BOT_MODES: invalid", "DISPATCH_MERGE_BOT_STACKS: invalid",
+				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: invalid", "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK: invalid",
+				"DISPATCH_MERGE_WINDOW_CI_GATE: invalid", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid",
+			}, binary: true,
+		},
+		{
+			name: "entries a well-formed repository list beside a disabled NATS names are accepted",
+			env: map[string]string{
+				"DISPATCH_NATS_DISABLED": "1", "DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=4",
+				"DISPATCH_MERGE_BOT_STACKS": "acme/widgets",
+			},
+			want: []string{"DISPATCH_MERGE_WINDOW_REPOS: invalid"}, binary: true,
+		},
+		{
+			name: "two privacy stores whose subjects differ only in spacing are two accounts, as authorization reads them",
+			env: map[string]string{
+				"DISPATCH_OIDC_ISSUER": "first=https://oidc.example", "DISPATCH_OIDC_AUDIENCE": "dispatch",
+				"DISPATCH_PRIVACY_STORES": "archive/reader=first,backup/reader =first",
+			},
+			want: []string{}, binary: true,
+		},
+		{
 			name: "processes whose connections pass the budget are one conflict of both settings",
 			env:  map[string]string{"DISPATCH_CONNECTION_BUDGET": "1", "DISPATCH_CONNECTION_PROCESSES": "2"},
 			want: []string{"DISPATCH_CONNECTION_BUDGET: conflict", "DISPATCH_CONNECTION_PROCESSES: conflict"}, binary: true,
@@ -3225,6 +3322,78 @@ func TestTheFixTableRepairsEachServiceAccountListAndARemoteNATSList(t *testing.T
 	}
 }
 
+func TestAnAbsentSettingBesideARefusedOneIsAccepted(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"DATABASE_URL":         "postgres://dispatch@127.0.0.1:5432/dispatch",
+		"DISPATCH_AGENT_TOKEN": "agent-token",
+		"HOME":                 t.TempDir(),
+		"XDG_CONFIG_HOME":      t.TempDir(),
+	}
+	for _, row := range []struct {
+		name    string
+		refused map[string]string
+		absent  []string
+	}{
+		{"the process count beside a refused budget", map[string]string{"DISPATCH_CONNECTION_BUDGET": "0"}, []string{"DISPATCH_CONNECTION_PROCESSES"}},
+		{"the pod view's settings beside a refused project", map[string]string{podViewProjectSetting: "invalid_project"}, []string{
+			podViewLocationsSetting, podViewEvictionsSetting, podViewOOMKillsSetting, podViewDiskVolumeSetting, podViewSpendTableSetting, podViewCallsTableSetting,
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			judgments := r1ConfigJudged(r1Env(base, row.refused)).judgments
+			for name := range row.refused {
+				if state := judgments.valueStates[name]; state != judgmentRefused {
+					t.Errorf("%s ordinary state = %v; want refused", name, state)
+				}
+			}
+			for _, name := range row.absent {
+				if state, judged := judgments.valueStates[name]; !judged || state != judgmentAccepted {
+					t.Errorf("%s ordinary state = %v (judged %t); want accepted: unset, it reads no refused setting", name, state, judged)
+				}
+			}
+		})
+	}
+}
+
+func TestAMessageArgumentIsNoReadOfTheVerdict(t *testing.T) {
+	t.Parallel()
+	base := map[string]string{
+		"DATABASE_URL":         "postgres://dispatch@127.0.0.1:5432/dispatch",
+		"DISPATCH_AGENT_TOKEN": "agent-token",
+		"HOME":                 t.TempDir(),
+		"XDG_CONFIG_HOME":      t.TempDir(),
+	}
+	for _, row := range []struct {
+		name, judged string
+		env          map[string]string
+		unread       []string
+	}{
+		{"the port in a remote listen host's refusal", "DISPATCH_LISTEN_HOST", r1Env(r1DevSignIn, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0", "DISPATCH_PORT": "8080"}), []string{"DISPATCH_PORT"}},
+		{"the sign-in members a conflict with a key lists", "DISPATCH_AZURE_TENANT_ID", r1Env(r1AzureSign, r1Set("DISPATCH_AZURE_EMBED_KEY", "embed-key")), []string{"DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			refused := false
+			for _, check := range r1ConfigJudged(r1Env(base, row.env)).judgments.checks {
+				if check.name != row.judged || check.err == nil {
+					continue
+				}
+				refused = true
+				for _, name := range row.unread {
+					if slices.Contains(check.reads, name) {
+						t.Errorf("the refusal %q of %s records a read of %s, which only its words use", check.err, row.judged, name)
+					}
+				}
+			}
+			if !refused {
+				t.Fatalf("%s is not refused in %s", row.judged, r1EnvList(r1Env(base, row.env)))
+			}
+		})
+	}
+}
+
 func TestConfigCheckReadsNoAppFileWithoutAHome(t *testing.T) {
 	t.Parallel()
 	cmd := releaseCommand(t, nil, "config", "check")
@@ -3238,8 +3407,7 @@ func TestConfigCheckReadsNoAppFileWithoutAHome(t *testing.T) {
 	go func() { exited <- cmd.Run() }()
 	if _, finished := testwait.Within(exited, time.Minute); !finished {
 		_ = cmd.Process.Kill()
-		<-exited
-		t.Fatal("config check did not finish within a minute: it opened ./app.json, a FIFO that no writer serves")
+		t.Fatalf("config check did not finish within a minute: it opened ./app.json, a FIFO that no writer serves (killed: %v)", <-exited)
 	}
 	const want = "HOME: invalid\n"
 	if code := cmd.ProcessState.ExitCode(); code != 1 || stdout.String() != "" || stderr.String() != want {
