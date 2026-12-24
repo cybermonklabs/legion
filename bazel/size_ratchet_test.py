@@ -33,6 +33,21 @@ def row(
     return "\t".join(fields) + "\n"
 
 
+def git(*args, body=None):
+    return subprocess.check_output(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            *args,
+        ],
+        input=body,
+        text=True,
+    ).strip()
+
+
 def rule(
     label=LABEL,
     *,
@@ -41,10 +56,6 @@ def rule(
     deadline=None,
     tags=(),
     shards=1,
-    srcs=(),
-    args=(),
-    data=(),
-    env=(),
 ):
     attrs = [
         {"name": name, "stringValue": value}
@@ -56,13 +67,6 @@ def rule(
     attrs.extend(
         (
             {"name": "tags", "stringListValue": list(tags)},
-            {"name": "srcs", "stringListValue": list(srcs)},
-            {"name": "args", "stringListValue": list(args)},
-            {"name": "data", "stringListValue": list(data)},
-            {
-                "name": "env",
-                "stringDictValue": [{"key": k, "value": v} for k, v in env],
-            },
             {"name": "shard_count", "intValue": shards},
         )
     )
@@ -100,9 +104,8 @@ class SizeRatchetTest(unittest.TestCase):
         self.enterContext(
             patch.object(size_ratchet, "files_at", return_value=self.base_files)
         )
-        self.base_graph = self.enterContext(
-            patch.object(size_ratchet, "base_graph", create=True)
-        )
+        self.read_base_graph = size_ratchet.base_graph
+        self.base_graph = self.enterContext(patch.object(size_ratchet, "base_graph"))
 
     def check(
         self, rules, rows="", *, errors=(), inherited=(), summary=None, base=BASE_RULES
@@ -168,6 +171,16 @@ class SizeRatchetTest(unittest.TestCase):
         ):
             with self.subTest(field=field):
                 self.check([graph], entries, errors=(diagnostic,))
+
+    def test_listed_shards_cannot_increase(self):
+        diagnostic = f"{LABEL}: shard_count rose from 1 to 32"
+        self.check([rule(deadline=180, shards=32)], row(), errors=(diagnostic,))
+        sharded = (rule(deadline=180, shards=32),)
+        self.check(sharded, row(), base=sharded)
+        self.check([rule(deadline=180, shards=2)], row(), base=sharded)
+        self.check(
+            [rule(deadline=180, shards=1)], row(), base=(rule(deadline=180, shards=0),)
+        )
 
     def test_rows_must_match_head(self):
         self.check(
@@ -276,75 +289,7 @@ class SizeRatchetTest(unittest.TestCase):
             base=(),
         )
 
-    def test_only_manifest_fast_checks_receive_the_moderate_budget(self):
-        catalog = Path("tests/models/manifest.json")
-        catalog.parent.mkdir(parents=True, exist_ok=True)
-        self.addCleanup(catalog.unlink)
-        runner = "//bazel/tools:with-tools.sh"
-        checkout = "//bazel/sh:checkout.sh"
-        model_args = (
-            "--",
-            "bash",
-            "tests/models/matrix-leg.sh",
-            "run",
-            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-            "sample",
-        )
-        wrapper = {
-            "srcs": ("//bazel/sh:deadline.sh",),
-            "args": ("300", f"$(rootpath {runner})", *model_args),
-            "data": (runner, checkout, "//tools/models/cmd/models:models"),
-            "env": (("LEGION_WRAPPED_TEST", f"$(rlocationpath {checkout})"),),
-        }
-        for limit, extra, accepted in (
-            ("5m", {}, True),
-            ("4m59.5s", {}, True),
-            ("5m1ns", {}, False),
-            ("0s", {}, False),
-            ("5m", {"args": wrapper["args"][:-1] + ("unlisted",)}, False),
-            ("5m", {"args": wrapper["args"] + ("deep",)}, False),
-            ("5m", {"srcs": ("//pkg:other.sh",)}, False),
-            ("5m", {"env": ()}, False),
-            ("5m", {"shards": 2}, False),
-        ):
-            with self.subTest(limit=limit, extra=extra):
-                catalog.write_text(
-                    json.dumps(
-                        {
-                            "schema": 1,
-                            "models": [
-                                {
-                                    "id": "sample",
-                                    "kind": "lean",
-                                    "depths": {"ci": {"limit": limit}},
-                                }
-                            ],
-                        }
-                    )
-                )
-                self.check(
-                    [
-                        rule(
-                            MOVED,
-                            size="small",
-                            timeout="moderate",
-                            deadline=300,
-                            **(wrapper | extra),
-                        )
-                    ],
-                    errors=()
-                    if accepted
-                    else (
-                        "unlisted test budget (small, moderate, 300)",
-                        *(("unlisted shard_count 2",) if extra.get("shards") else ()),
-                    ),
-                )
-        self.check(
-            [rule(MOVED, size="small", timeout="moderate", deadline=300)],
-            errors=("unlisted test budget (small, moderate, 300)",),
-        )
-
-    def test_moves_and_splits_can_only_reuse_a_removed_budget(self):
+    def test_moves_can_only_reuse_a_removed_budget(self):
         self.check(
             [rule(MOVED, deadline=120)], row(MOVED, deadline=120, moved_from=LABEL)
         )
@@ -358,10 +303,14 @@ class SizeRatchetTest(unittest.TestCase):
             row() + row(MOVED, moved_from=LABEL),
             errors=("source still has a head exception",),
         )
+
+    def test_removed_exception_can_only_move_once(self):
+        unrelated = "//unrelated:other_test"
         self.check(
-            [rule(MOVED, deadline=120), rule("//pkg:second_test", deadline=90)],
+            [rule(MOVED, deadline=120), rule(unrelated, deadline=90)],
             row(MOVED, deadline=120, moved_from=LABEL)
-            + row("//pkg:second_test", deadline=90, moved_from=LABEL),
+            + row(unrelated, deadline=90, moved_from=LABEL),
+            errors=(f"{unrelated}: from {LABEL}: source already moved to {MOVED}",),
         )
 
     def test_ci_timeout_flags_must_exist_once_and_never_increase(self):
@@ -374,14 +323,80 @@ class SizeRatchetTest(unittest.TestCase):
                 "test:ratchet_probe --test_timeout=600,600,900,4200\n",
                 "expected one test:ci --test_timeout= line",
             ),
-            (
-                RC + "try-import %workspace%/bazel/ratchet-probe.bazelrc\n",
-                "rc imports can override the test timeouts",
-            ),
         ):
             with self.subTest(text=text):
                 size_ratchet.RC.write_text(text)
                 self.check([rule(deadline=180)], row(), errors=(diagnostic,))
+
+    def test_ci_timeout_parser_rejects_rc_import_directives(self):
+        for directive in (
+            'import "%workspace%/bazel/other.bazelrc"',
+            "try-import %workspace%/bazel/other.bazelrc",
+            "try-import-if-bazel-version >=8.0.0 %workspace%/bazel/other.bazelrc",
+            "'try-import-if-bazel-version' >=8.0.0 %workspace%/bazel/other.bazelrc",
+            "try-import-if-bazel-\\\nversion >=8.0.0 %workspace%/bazel/other.bazelrc",
+            "'try\\-import' %workspace%/bazel/other.bazelrc",
+            "'' import %workspace%/bazel/other.bazelrc",
+            "import-if-future %workspace%/bazel/other.bazelrc",
+            "try-import-experimental %workspace%/bazel/other.bazelrc",
+        ):
+            with self.subTest(directive=directive):
+                size_ratchet.RC.write_text(f"{RC}  {directive}\n")
+                self.check(
+                    [rule(deadline=180)],
+                    row(),
+                    errors=("rc imports can override the test timeouts",),
+                )
+        size_ratchet.RC.write_text(f"{RC}# import %workspace%/bazel/other.bazelrc\n")
+        self.check([rule(deadline=180)], row())
+
+    def test_reuses_head_graph_only_when_rule_inputs_are_unchanged(self):
+        self.base_graph.side_effect = self.read_base_graph
+        with (
+            tempfile.TemporaryDirectory(dir=self.work) as directory,
+            contextlib.chdir(directory),
+        ):
+            size_ratchet.EXCEPTIONS.parent.mkdir()
+            files = {
+                "BUILD.bazel": 'sh_test(name = "budget_test", srcs = ["t.sh"])\n',
+                "defs.bzl": "",
+                "t.sh": "",
+                str(size_ratchet.RC): RC,
+                str(size_ratchet.EXCEPTIONS): row(),
+            }
+            for path, content in files.items():
+                Path(path).write_text(content)
+            git("init", "-q")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            os.environ["LEGION_BASE_SHA"] = git("rev-parse", "HEAD")
+            graph = RuleGraph([rule(deadline=180)])
+            for name, content, queries in (
+                ("t.sh", "echo changed\n", 0),
+                ("BUILD.bazel", files["BUILD.bazel"] + "exports_files([])\n", 1),
+                ("defs.bzl", "X = 1\n", 1),
+                (str(size_ratchet.RC), RC + "test:ci --test_output=errors\n", 1),
+                ("new.sh", "", 1),
+                ("t.sh", None, 1),
+            ):
+                with self.subTest(path=name, content=content):
+                    path = Path(name)
+                    if content is None:
+                        path.unlink()
+                    else:
+                        path.write_text(content)
+                    try:
+                        with patch.object(RuleGraph, "load", return_value=graph) as query:
+                            size_ratchet.check(graph, self.work)
+                        self.assertEqual(
+                            (self.work / "test-size-problems").read_text(), ""
+                        )
+                        self.assertEqual(query.call_count, queries)
+                    finally:
+                        if name in files:
+                            path.write_text(files[name])
+                        else:
+                            path.unlink()
 
     def test_multiline_base_read_failure_marks_each_line_unknown(self):
         with patch.object(
@@ -414,27 +429,10 @@ class SizeRatchetTest(unittest.TestCase):
         self.check([rule(size="small")], summary=f"change base {BASE}")
 
     def test_bootstrap_compares_immutable_seed_and_rejects_foreign_base(self):
-
-
         with (
             tempfile.TemporaryDirectory(dir=self.work) as directory,
             contextlib.chdir(directory),
         ):
-
-            def git(*args, body=None):
-                return subprocess.check_output(
-                    [
-                        "git",
-                        "-c",
-                        "user.name=Fixture",
-                        "-c",
-                        "user.email=fixture@example.invalid",
-                        *args,
-                    ],
-                    input=body,
-                    text=True,
-                ).strip()
-
             git("init", "-q")
             tree = git("mktree", body="")
             anchor = git("commit-tree", tree, "-m", "seed")

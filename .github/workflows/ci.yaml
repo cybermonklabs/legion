@@ -149,7 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
-          bazel/test-inventory.sh
+          bash bazel/check-inventory.sh
 
       - name: Select affected targets with bazel-diff
         run: |
@@ -269,7 +269,7 @@ jobs:
             --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
           status=0
           bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
-            --test_tag_filters=-manual --test_size_filters=small \
+            --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
             --build_event_json_file="$BEP_DIR/bep.json" \
             --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
           # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for

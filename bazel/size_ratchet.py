@@ -1,13 +1,10 @@
 """Check exceptional Bazel test budgets against the graph and the change base."""
 
 import contextlib
-import json
 import os
 import re
-import shlex
 import subprocess
 from dataclasses import dataclass
-from fractions import Fraction
 from pathlib import Path
 
 from bazel_patterns import QueryFailed, RuleGraph, values
@@ -20,116 +17,11 @@ SIZE_TIMEOUT = dict(zip(SIZES, TIMEOUTS))
 INTERNAL = {"ci-inner", "ci-service-inner"}
 SEED_COMMIT = "607d8300b40c2ad36fd842afed96257846ffc0b5"
 SEED_BLOB = "9efd4a811f7d05e89659c8e63db0dad21c999bea"
-MODELS = Path("tests/models/manifest.json")
-MODEL_LIMIT = 300
-MODEL_WRAPPER = "//bazel/tools:with-tools.sh"
-MODEL_CHECKOUT = "//bazel/sh:checkout.sh"
-MODEL_BINARY = "//tools/models/cmd/models"
-MODEL_ARGS = (
-    "--",
-    "bash",
-    "tests/models/matrix-leg.sh",
-    "run",
-    f"$${{TEST_SRCDIR}}/_main/$(rootpath {MODEL_BINARY})",
+BAZEL_FILE = re.compile(
+    r"(?:^|/)(?:BUILD|BUILD\.bazel|MODULE\.bazel|MODULE\.bazel\.lock|REPO\.bazel"
+    r"|WORKSPACE|WORKSPACE\.bazel|WORKSPACE\.bzlmod|\.bazelrc|\.bazelversion|\.bazelignore)$"
+    r"|\.(?:bzl|scl)$|\.MODULE\.bazel$"
 )
-DURATION_PART = re.compile(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)")
-DURATION_NANOS = {
-    "ns": 1,
-    "us": 1000,
-    "µs": 1000,
-    "μs": 1000,
-    "ms": 1000000,
-    "s": 1000000000,
-    "m": 60000000000,
-    "h": 3600000000000,
-}
-
-
-def within_model_limit(limit):
-    if not isinstance(limit, str):
-        return False
-    remaining = limit.removeprefix("+")
-    nanos = 0
-    while remaining:
-        part = DURATION_PART.match(remaining)
-        if part is None:
-            return False
-        count, unit = part.groups()
-        nanos += int(Fraction(count) * DURATION_NANOS[unit])
-        if nanos > MODEL_LIMIT * DURATION_NANOS["s"]:
-            return False
-        remaining = remaining[part.end() :]
-    return nanos > 0
-
-
-def fast_model_legs(path):
-    try:
-        manifest = json.loads(path.read_bytes())
-    except (OSError, ValueError):
-        return set()
-    if not isinstance(manifest, dict) or manifest.get("schema") != 1:
-        return set()
-    allowed = set()
-    models = manifest.get("models")
-    if not isinstance(models, list):
-        return allowed
-    for model in models:
-        if not isinstance(model, dict) or not isinstance(model.get("id"), str):
-            continue
-        model_id = model["id"]
-        depths = model.get("depths")
-        ci = depths.get("ci") if isinstance(depths, dict) else None
-        if not isinstance(ci, dict) or not within_model_limit(ci.get("limit")):
-            continue
-        legs = ci.get("legs")
-        if legs is None:
-            allowed.add(model_id)
-        elif isinstance(legs, list):
-            allowed.update(
-                f"{model_id}/{leg['name']}"
-                for leg in legs
-                if isinstance(leg, dict) and isinstance(leg.get("name"), str)
-            )
-    return allowed
-
-
-def holds_model_fast_check(rule, budget, legs):
-    if (
-        rule.kind != "sh_test"
-        or budget.size != "small"
-        or budget.timeout != "moderate"
-        or (budget.deadline or 0) > MODEL_LIMIT
-    ):
-        return False
-    srcs = values(rule.attrs.get("srcs"))
-    args = values(rule.attrs.get("args"))
-    data = values(rule.attrs.get("data"))
-    env = {
-        entry.get("key"): entry.get("value")
-        for entry in rule.attrs.get("env", {}).get("stringDictValue", ())
-    }
-    if env.get("LEGION_WRAPPED_TEST") != f"$(rlocationpath {MODEL_CHECKOUT})":
-        return False
-    if MODEL_CHECKOUT not in data or f"{MODEL_BINARY}:models" not in data:
-        return False
-    if budget.deadline is None:
-        if srcs != (MODEL_WRAPPER,):
-            return False
-    else:
-        if (
-            srcs != ("//bazel/sh:deadline.sh",)
-            or MODEL_WRAPPER not in data
-            or args[:2] != (str(budget.deadline), f"$(rootpath {MODEL_WRAPPER})")
-        ):
-            return False
-        args = args[2:]
-    if args[-1:] == ("ci",):
-        args = args[:-1]
-    return (
-        len(args) == len(MODEL_ARGS) + 1
-        and args[:-1] == MODEL_ARGS
-        and args[-1] in legs
-    )
 
 
 @dataclass(frozen=True)
@@ -270,14 +162,46 @@ def change_base():
     return base
 
 
+def rc_words(path):
+    text = path.read_text()
+    if "\0" in text:
+        raise ValueError(f"{path}: NUL in Bazel rc")
+    for line in text.replace("\\\n", "").split("\n"):
+        chars = iter(line.strip(" \t\r\v\f"))
+        words, word, quote = [], [], None
+        for char in chars:
+            if char == "\\":
+                char = next(chars, None)
+                if char is None:
+                    raise ValueError(f"{path}: dangling escape in Bazel rc")
+                word.append(char)
+            elif quote:
+                if char == quote:
+                    quote = None
+                else:
+                    word.append(char)
+            elif char == "#":
+                break
+            elif char in "'\"":
+                quote = char
+            elif char in " \t\r":
+                if word:
+                    words.append("".join(word))
+                    word.clear()
+            else:
+                word.append(char)
+        if quote:
+            raise ValueError(f"{path}: unterminated quote in Bazel rc")
+        if word:
+            words.append("".join(word))
+        if words:
+            yield words
+
+
 def limits(path):
     flags = []
-    for line in path.read_text().replace("\\\n", "").splitlines():
-        tokens = shlex.split(line, comments=True)
-        if not tokens:
-            continue
-        command, *args = tokens
-        if command in ("import", "try-import"):
+    for command, *args in rc_words(path):
+        if command.startswith(("import", "try-import")):
             raise ValueError(f"{path}: rc imports can override the test timeouts")
         flags.extend(
             (command, arg)
@@ -313,6 +237,7 @@ def compare_budget(label, budget, old, caps, problems):
 
 
 def compare(head, budgets, before, caps, problems, earlier):
+    moved = {}
     for label in sorted(head.keys() | (before.keys() & budgets.keys())):
         row = head.get(label)
         old = before.get(label)
@@ -335,9 +260,15 @@ def compare(head, budgets, before, caps, problems, earlier):
                     f"{label}: from {source}: source has no exception at the change base"
                 )
                 continue
+            if source in moved:
+                problems.append(
+                    f"{label}: from {source}: source already moved to {moved[source]}"
+                )
+                continue
+            moved[source] = label
         elif row and row.moved_from and row.moved_from != old.moved_from:
             problems.append(
-                f"{label}: from is only for a newly moved or split exception"
+                f"{label}: from is only for a newly moved exception"
             )
         if label not in budgets:
             continue
@@ -404,7 +335,22 @@ def base_exceptions(base, files):
     )
 
 
-def base_graph(base, scratch):
+def same_rules(base):
+    changes = subprocess.check_output(
+        ["git", "diff", "--name-status", "--no-renames", "-z", base, "--"], text=True
+    ).split("\0")[:-1]
+    untracked = subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"], text=True
+    )
+    return not untracked and all(
+        status == "M" and not BAZEL_FILE.search(path)
+        for status, path in zip(changes[::2], changes[1::2])
+    )
+
+
+def base_graph(base, graph, scratch):
+    if same_rules(base):
+        return graph
     tree = scratch.resolve() / "size-base"
 
     def worktree(action, *args):
@@ -460,7 +406,7 @@ class Declarations:
         )
 
 
-def declarations(graph, budgets, rows, model_legs, problems):
+def declarations(graph, budgets, rows, problems):
     findings = {}
     shards = {}
     expected = set()
@@ -474,12 +420,6 @@ def declarations(graph, budgets, rows, model_legs, problems):
         if not budget.exceptional() and count <= 1:
             continue
         row = rows.get(label)
-        if (
-            count <= 1
-            and row is None
-            and holds_model_fast_check(graph.rules[label], budget, model_legs)
-        ):
-            continue
         expected.add(label)
         shown = ", ".join(budget.fields())
         if row is None:
@@ -523,7 +463,7 @@ def check(graph, scratch, *, check_cases=None):
     except (OSError, ValueError) as error:
         problems.append(str(error))
     current = (
-        declarations(graph, budgets, head, fast_model_legs(MODELS), problems)
+        declarations(graph, budgets, head, problems)
         if head is not None
         else None
     )
@@ -535,9 +475,7 @@ def check(graph, scratch, *, check_cases=None):
                 "test size ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
             )
         else:
-            extra = (str(MODELS),)
-            if check_cases:
-                extra += ("bazel/casecap/graph.py",)
+            extra = ("bazel/casecap/graph.py",) if check_cases else ()
             files = files_at(base, scratch, extra)
         if base and current is not None and caps is not None:
             old_caps = limits(files / RC)
@@ -548,15 +486,19 @@ def check(graph, scratch, *, check_cases=None):
                     )
             before, source = base_exceptions(base, files)
             if current.findings or head or before.keys() & budgets.keys():
-                old_graph = base_graph(base, scratch)
+                old_graph = base_graph(base, graph, scratch)
                 unknown = []
                 old_budgets = graph_budgets(old_graph, unknown)
-                old_rules = declarations(
-                    old_graph, old_budgets, before, fast_model_legs(files / MODELS), unknown
-                )
+                old_rules = declarations(old_graph, old_budgets, before, unknown)
                 if unknown:
                     raise ValueError("\n".join(unknown))
                 compare(head, budgets, before, caps, problems, old_budgets)
+                for label, count in current.shards.items():
+                    old_count = old_rules.shards.get(label, 1)
+                    if label in head and count > max(1, old_count):
+                        problems.append(
+                            f"{label}: shard_count rose from {old_count} to {count}"
+                        )
                 earlier = old_rules
             summary = f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}"
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

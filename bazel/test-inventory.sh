@@ -226,7 +226,13 @@ base = check_test_sizes(graph, scratch, check_cases=check_test_cases)
 if any("--junit" in graph.values(name, "args") for name in tests):
     from casecap.bun_timeouts import check as check_bun_timeouts
 
-    check_bun_timeouts(graph, scratch, base)
+    try:
+        check_bun_timeouts(graph, scratch, base)
+    except SystemExit:
+        (scratch / "bun-timeouts-failed").touch()
+else:
+    with open(scratch / "test-case-problems", "a") as case_problems:
+        case_problems.write("Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout\n")
 if check_deadlines(graph):
     (scratch / "deadline-problems").touch()
 PY
@@ -359,4 +365,8 @@ fi
 if [ -f "$scratch/deadline-problems" ]; then
   failed=1
 fi
+if [ -e "$scratch/bun-timeouts-failed" ]; then
+  failed=1
+fi
+echo "test inventory: complete"
 exit "$failed"
