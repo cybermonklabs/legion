@@ -23,19 +23,6 @@ func promptNoTurnTook(t *testing.T) (*harness, string) {
 	return h, sent.Message
 }
 
-// The task an acknowledged prompt delivered and no turn took is answered to the claim's own
-// session when its plugin asks between turns (AskTask, dispatch://INFRA-3570): the text the prompt
-// carried, with the task's delivery id. The answer is the same attempt: the turn the plugin says
-// carries the answered text (AskCarried) is taken as the task's, in no doubt, with the task's run
-// and entry as the run and entry the claim serves; the task is retired at that turn's end with no
-// prompt result to wait for; and no prompt of it goes meanwhile, not even at the sweep's finding of
-// the process alive, which sends a task left waiting. Both of the plugin's orders are cases: its
-// word before the stream's start of the turn (the text queued while idle), and in the turn (the
-// text steered into a turn that had started).
-//
-// Its control (red-run.sh, the asked basis taken out of turnAnswers and sendPending): the sweep's
-// finding sends the task again, and the turn's end leaves the task held for the result of the
-// prompt no turn took, which never comes.
 func TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore(t *testing.T) {
 	for _, order := range []string{"word before the turn", "word in the turn"} {
 		t.Run(order, func(t *testing.T) {
@@ -87,15 +74,6 @@ func askedTurnRetiresTheTask(t *testing.T, h *harness) {
 	h.wantPrompts(1)
 }
 
-// An asked turn whose end's retirement did not land (a broken connection: the retirement is owed,
-// owedWrite.retire) and whose refusal report then takes the task back ends that owed retirement.
-// The store still fails the retirement while the report is decided, so the repair at the head of
-// that decision leaves it owed, and only the take-back can end it. The restored task is then
-// pending and unconfirmed, and once the store takes writes again the next decision's repair writes
-// it rather than retiring it. The task is on the provider-error ladder (providerErrorClears), so
-// the ladder's timer sends it again. Its control, in the same test: before the report the owed
-// retirement names the delivery. Its plant (prs1-plant-ask-owedretire.patch, run off-box): the
-// take-back leaves the owed retirement, under which it is still owed after the report.
 func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T) {
 	h, _ := promptNoTurnTook(t)
 	if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked.DeliveryID != askedDelivery.ID {
@@ -144,18 +122,6 @@ func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T
 	}
 }
 
-// A turn that carried an answered task (an asked turn) runs no prompt of the daemon's, so only its
-// turn-outcome report tells that the provider refused it, before the turn's end or after it. The
-// report names the delivery its turn carried (Carried), and that report takes the task back, as a
-// refused prompt's result does: the task is pending and unconfirmed after the turn's end, and it
-// goes on the provider-error ladder with its note (providerErrorClears), whose timer sends it
-// again. A late refusal of another turn, which names no delivery, takes nothing back, in the turn
-// or after its end; nor does a refused report numbered before the asked turn's own clean report,
-// already held (beforeClean): the task is retired at the asked turn's end and sent no more. Its
-// plants (run off-box): prs1-plant-ask-refused.patch, no refused report takes anything back, under
-// which the asked turn's own refusal leaves the task retired; prs1-plant-ask-match.patch, any
-// refused report takes the task back, under which an unrelated refusal does; and
-// prs1-plant-ask-beforeclean.patch, beforeClean not read, under which the earlier refusal does.
 func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -230,13 +196,6 @@ func TestARefusedAskedTurnTakesItsTaskBack(t *testing.T) {
 	}
 }
 
-// The mark of an answered ask binds only the turn whose input is the answered text, on the
-// plugin's word naming the delivery (AskCarried). A turn that starts after the answer and that the
-// plugin says nothing of is another input's: it confirms nothing, the mark stands through it, so
-// the daemon's own sends of the task stay held, and the mark ends at its end, so they go on. The
-// recovered turn is the one the plugin says carries the text of the next answer: it confirms the
-// task, and its end retires it. Red at 5fc5b482, where the unrelated turn confirms the task. Its
-// plant (prs1-plant-ask-idbind.patch, run off-box): an unnamed turn taken for the ask again.
 func TestAnAskedTaskIsConfirmedByTheTurnItsAnswerCarriesAndNotByAnUnrelatedTurn(t *testing.T) {
 	h, text := promptNoTurnTook(t)
 	if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked.DeliveryID != askedDelivery.ID {
@@ -278,11 +237,6 @@ func TestAnAskedTaskIsConfirmedByTheTurnItsAnswerCarriesAndNotByAnUnrelatedTurn(
 	}
 }
 
-// A carried word is fenced to the claim the route authenticated it against, as an ask is
-// (askerMoved): a word of an earlier launch, of another session or of a rotated capability, in a
-// turn or before it, confirms nothing, and the turn that follows names nothing, so the task stays
-// pending and unconfirmed. Its control is TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore,
-// where the live claim's own word confirms it.
 func TestACarriedWordOfAClaimThatHasMovedSinceConfirmsNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -311,10 +265,6 @@ func TestACarriedWordOfAClaimThatHasMovedSinceConfirmsNothing(t *testing.T) {
 	}
 }
 
-// A forget is fenced to the claim the route authenticated it against, as an ask and a carried word
-// are (askerMoved): a late forget of an earlier launch ends no mark of the process the claim runs
-// now, so the daemon's own sends of the answered task stay held. The control: the live claim's own
-// forget ends the mark.
 func TestAForgetOfAClaimThatHasMovedSinceEndsNoMark(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -344,12 +294,6 @@ func TestAForgetOfAClaimThatHasMovedSinceEndsNoMark(t *testing.T) {
 	}
 }
 
-// A task whose delivery starts the role's working copy at the issue's branch (Delivery.StartAt) is
-// answered, once its prompt went and no turn took it, with the head the delivery records that start
-// names (AskedTask.Head, StartAt.MergedHead), beside the text the prompt carried, which opens with
-// the `legion working-copy` line (workingCopyLine), so the turn the plugin starts runs the same
-// start a prompt would. A task that starts nothing is answered no head
-// (TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore): no other delivery records one.
 func TestAnAskedTaskThatStartsTheWorkingCopyNamesTheHeadItsStartNames(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -367,10 +311,6 @@ func TestAnAskedTaskThatStartsTheWorkingCopyNamesTheHeadItsStartNames(t *testing
 	}
 }
 
-// An ask is answered no task where the daemon would not send the task now, or the task is none
-// of the issue's run and phase: while the wait for the acknowledged prompt's turn is armed, the
-// prompt's turn still to come; while the claim is in a turn; and for a task of another run or of
-// another phase. None of these asks holds a later send.
 func TestAnAskIsAnsweredNothingWhereTheDaemonWouldNotSendTheTaskNow(t *testing.T) {
 	t.Run("the wait for the prompt's turn is armed", func(t *testing.T) {
 		h := newHarness(t)
@@ -408,14 +348,6 @@ func TestAnAskIsAnsweredNothingWhereTheDaemonWouldNotSendTheTaskNow(t *testing.T
 	}
 }
 
-// AskTask answers only the claim the route authenticated the ask against, as it stands in the
-// locked section that would leave the mark: an ask authenticated against a snapshot of an earlier
-// launch, of a session other than the one the live claim records, or of a capability a
-// re-registration has since rotated is answered nothing and leaves no mark, so no prompt of the
-// task is held back for it and the sweep's finding of the process alive sends the task again. Its
-// control is TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore, where the live claim's own
-// snapshot is answered and the finding sends nothing. Its plant (prs1-plant-ask-fence.patch, run
-// off-box): the fence taken out, under which each stale snapshot is answered the task.
 func TestAnAskOfAClaimThatHasMovedSinceIsAnsweredNothingAndLeavesNoMark(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -440,15 +372,6 @@ func TestAnAskOfAClaimThatHasMovedSinceIsAnsweredNothingAndLeavesNoMark(t *testi
 	}
 }
 
-// An ask whose asking request has ended by the time the mark would be left is answered nothing
-// and leaves no mark (AskTask's askerGone): the answer reaches nobody, so the session's next turn
-// is not taken for the task by it. The task stays as an unanswered ask leaves it: the sweep's
-// finding of the process alive sends it again, and a turn that names no delivery is the
-// outstanding prompt's, whose end does not retire the task (it waits for that prompt's result),
-// where the turn an answered ask binds retires it at its end
-// (TestAnAskedTaskIsTheSessionsNextTurnAndIsSentNoMore, the control). Its plant
-// (prs1-plant-ask-cancel.patch, run off-box): the check taken out, under which the ask is answered
-// the task and the turn's end retires it.
 func TestAnAskWhoseRequestIsDoneIsAnsweredNothingAndLeavesNoMark(t *testing.T) {
 	t.Run("the turn that names no delivery", func(t *testing.T) {
 		h, _ := promptNoTurnTook(t)
