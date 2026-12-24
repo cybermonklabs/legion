@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHandler } from "../../http";
-import { effectCasesSchema, effectResponseSchema } from "./contract";
+import { effectCasesSchema, effectMergeSchema, effectResponseSchema } from "./contract";
 import { changeEffectRoutes, parseCases } from "./route";
 import { beforeChangeCase as historicalCase } from "./test-case";
 
@@ -18,6 +18,9 @@ const emptyEvidence = {
   coverage: [],
   changes: [],
 };
+const noMerge = async () => {
+  throw new Error("The merge lookup was not expected.");
+};
 
 function request(body: unknown, caller: string | null = "tester") {
   return new Request(url, {
@@ -33,9 +36,12 @@ function request(body: unknown, caller: string | null = "tester") {
 test("unauthorized and malformed requests do not reach the source", async () => {
   let queried = false;
   const handler = createHandler(
-    changeEffectRoutes([], async () => {
-      queried = true;
-      return emptyEvidence;
+    changeEffectRoutes([], {
+      evidence: async () => {
+        queried = true;
+        return emptyEvidence;
+      },
+      merge: noMerge,
     })
   );
   expect((await handler(request({ case: "check-speed" }, null))).status).toBe(401);
@@ -57,16 +63,22 @@ test("historical replay binds the approved dates and exposure cutoff at the rout
     ])
   );
   const handler = createHandler(
-    changeEffectRoutes(cases, async (input, signal, changeNumbers) => {
-      expect(changeNumbers).toEqual([100, 101]);
-      expect(signal.aborted).toBe(false);
-      expect(input.cutoff).toBe("2026-01-20T06:00:00Z");
-      expect(input.baseline).toEqual({ from: "2026-01-01T00:00:00Z", to: "2026-01-08T00:00:00Z" });
-      expect(input.comparison).toEqual({
-        from: "2026-01-13T00:00:00Z",
-        to: "2026-01-20T00:00:00Z",
-      });
-      return emptyEvidence;
+    changeEffectRoutes(cases, {
+      merge: noMerge,
+      evidence: async (input, signal, changeNumbers) => {
+        expect(changeNumbers).toEqual([100, 101]);
+        expect(signal.aborted).toBe(false);
+        expect(input.cutoff).toBe("2026-01-20T06:00:00Z");
+        expect(input.baseline).toEqual({
+          from: "2026-01-01T00:00:00Z",
+          to: "2026-01-08T00:00:00Z",
+        });
+        expect(input.comparison).toEqual({
+          from: "2026-01-13T00:00:00Z",
+          to: "2026-01-20T00:00:00Z",
+        });
+        return emptyEvidence;
+      },
     })
   );
   const choices = await handler(
@@ -99,7 +111,10 @@ test("only an archive observed by the cutoff can supply the matching case distri
   };
   const entry = { id, label: "Archive", input: historicalCase, baselineArchive: archive };
   const handler = createHandler(
-    changeEffectRoutes(parseCases(JSON.stringify([entry])), async () => emptyEvidence)
+    changeEffectRoutes(parseCases(JSON.stringify([entry])), {
+      evidence: async () => emptyEvidence,
+      merge: noMerge,
+    })
   );
   const result = effectResponseSchema.parse(await (await handler(request({ case: id }))).json());
   expect(result.baseline).toEqual({
@@ -122,4 +137,43 @@ test("only an archive observed by the cutoff can supply the matching case distri
   ]) {
     expect(() => parseCases(JSON.stringify([{ ...entry, baselineArchive: bad }]))).toThrow();
   }
+});
+
+test("the merge lookup validates its fields before it reads the store", async () => {
+  const reads: unknown[] = [];
+  const found = {
+    number: 24,
+    revision: "a".repeat(40),
+    mergedAt: "2026-01-02T00:00:00.000Z",
+    base: "main",
+    href: "https://github.com/example/project/pull/24",
+    workflows: [],
+  };
+  const handler = createHandler(
+    changeEffectRoutes([], {
+      evidence: async () => emptyEvidence,
+      merge: async (repository, number, cutoffMs, signal) => {
+        reads.push([repository, number]);
+        expect(Number.isSafeInteger(cutoffMs)).toBe(true);
+        expect(signal.aborted).toBe(false);
+        return number === 24 ? found : null;
+      },
+    })
+  );
+  const lookup = (query: string) =>
+    handler(
+      new Request(`${url}/merge?${query}`, { headers: { "Tailscale-User-Login": "tester" } })
+    );
+  expect((await lookup("repository=Example/Project&number=0")).status).toBe(400);
+  expect((await lookup("repository=example&number=24")).status).toBe(400);
+  expect((await lookup("number=24")).status).toBe(400);
+  expect(reads).toEqual([]);
+  const response = await lookup("repository=Example/Project&number=24");
+  expect(response.status).toBe(200);
+  expect(effectMergeSchema.parse(await response.json())).toEqual(found);
+  expect((await lookup("repository=example/project&number=25")).status).toBe(404);
+  expect(reads).toEqual([
+    ["example/project", 24],
+    ["example/project", 25],
+  ]);
 });

@@ -134,6 +134,22 @@ export const effectCasesSchema = z.strictObject({ rows: z.array(effectCaseChoice
 export const effectCaseRequestSchema = z.strictObject({ case: effectCaseChoiceSchema.shape.id });
 export const effectRequestSchema = z.union([effectCaseRequestSchema, effectInputSchema]);
 
+export const effectMergeParameters = [
+  { name: "repository", required: true, description: "The GitHub repository as owner/name." },
+  { name: "number", required: true, description: "The pull request number." },
+] as const;
+export const effectMergeSchema = z.strictObject({
+  number: pullNumber,
+  revision: revisionSchema,
+  mergedAt: timestampSchema,
+  base: z.string().min(1),
+  href: sourceLink,
+  workflows: z.array(
+    z.strictObject({ path: z.string().min(1), at: timestampSchema, href: sourceLink })
+  ),
+});
+export type EffectMerge = z.infer<typeof effectMergeSchema>;
+
 const duration = z.number().nonnegative().nullable();
 const distributionSchema = z.strictObject({
   total: count.nullable(),

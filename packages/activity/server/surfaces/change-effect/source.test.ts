@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
-import { readEvidence } from "./source";
+import { readEvidence, readMerge } from "./source";
 
 const revision = "a".repeat(40);
 const otherRevision = "b".repeat(40);
@@ -214,4 +214,54 @@ test("CI wait preserves observed merges without mislabelling a partial cohort as
     state: "unknown",
     detail: expect.stringContaining("12"),
   });
+});
+
+test("a merge lookup returns the merge receipt and the push workflows on its revision", async () => {
+  const merge = await readMerge(
+    fixture({
+      changes,
+      "merge-workflows": [
+        { path: ".github/workflows/check.yaml", id: "42", at_ms: String(changeMs + 2000) },
+        { path: ".github/workflows/lint.yaml", id: "43", at_ms: String(changeMs + 5000) },
+      ],
+    }),
+    "example/project",
+    24,
+    Date.parse(input.cutoff),
+    signal
+  );
+  expect(merge).toEqual({
+    number: 24,
+    revision,
+    mergedAt: changeAt,
+    base: "main",
+    href: "https://github.com/example/project/pull/24",
+    workflows: [
+      {
+        path: ".github/workflows/check.yaml",
+        at: new Date(changeMs + 2000).toISOString(),
+        href: "https://github.com/example/project/actions/runs/42",
+      },
+      {
+        path: ".github/workflows/lint.yaml",
+        at: new Date(changeMs + 5000).toISOString(),
+        href: "https://github.com/example/project/actions/runs/43",
+      },
+    ],
+  });
+});
+
+test("an open pull request has no merge to look up", async () => {
+  const merge = await readMerge(
+    fixture({
+      changes: [
+        { ...changes[0], merge_ms: null, revision: "", base: "", latest_transition: "opened" },
+      ],
+    }),
+    "example/project",
+    24,
+    Date.parse(input.cutoff),
+    signal
+  );
+  expect(merge).toBeNull();
 });

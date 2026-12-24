@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseEffectForm, readEffectRoute } from "./form";
+import { markerDraft, parseEffectForm, readEffectRoute } from "./form";
 
 const revision = "0123456789abcdef0123456789abcdef01234567";
 const changeAt = "2025-01-08T09:10:11.123Z";
@@ -157,4 +157,70 @@ test.each([
   expect(result.success).toBe(false);
   if (result.success) throw new Error("The form accepted invalid input.");
   expect(result.error.issues.map(({ path }) => path.join("."))).toContain(invalidField);
+});
+
+const pushRun = {
+  path: ".github/workflows/ci.yaml",
+  at: "2025-01-08T09:11:03.000Z",
+  href: "https://github.com/owner/example/actions/runs/7",
+};
+const merge = {
+  number: 42,
+  revision,
+  mergedAt: changeAt,
+  base: "main",
+  href: "https://github.com/owner/example/pull/42",
+  workflows: [pushRun],
+};
+const markerLink = { repository: "owner/example", changeKind: "merge", changeAt, number: "42" };
+
+test("a found merge fills the revision, destination, push workflow and seven-day windows", () => {
+  const draft = markerDraft(markerLink, merge, Date.parse("2025-02-01T00:00:00Z"));
+  expect(draft).toEqual({
+    ...markerLink,
+    revision,
+    destination: "refs/heads/main",
+    metric: "workflow-duration",
+    workflow: ".github/workflows/ci.yaml",
+    workflowEvent: "push",
+    workflowBranch: "main",
+    "baseline.from": "2025-01-01T09:10:00.000Z",
+    "baseline.to": "2025-01-08T09:10:00.000Z",
+    "comparison.from": "2025-01-08T09:12:00.000Z",
+    "comparison.to": "2025-01-15T09:12:00.000Z",
+    cutoff: "2025-01-15T10:12:00.000Z",
+    "criteria.minSamples": "20",
+    "criteria.maxMissingPercent": "10",
+  });
+  const form = new FormData();
+  for (const [name, value] of Object.entries(draft)) form.set(name, value);
+  form.set("criteria.medianPercent", "75");
+  form.set("criteria.sourceKind", "reader");
+  expect(parseEffectForm(form).success).toBe(true);
+});
+
+test("marker defaults end the comparison an hour before now and keep the link's own values", () => {
+  const draft = markerDraft(
+    { ...markerLink, destination: "refs/heads/release" },
+    {
+      ...merge,
+      workflows: [pushRun, { ...pushRun, path: ".github/workflows/lint.yaml" }],
+    },
+    Date.parse("2025-01-09T09:30:30Z")
+  );
+  expect(draft.destination).toBe("refs/heads/release");
+  expect(draft.workflow).toBeUndefined();
+  expect(draft["comparison.to"]).toBe("2025-01-09T08:30:00.000Z");
+  expect(draft.cutoff).toBe("2025-01-09T09:30:00.000Z");
+});
+
+test("without a merge receipt the marker gets windows but no revision or measure", () => {
+  const draft = markerDraft(markerLink, null, Date.parse("2025-02-01T00:00:00Z"));
+  expect(draft.revision).toBeUndefined();
+  expect(draft.metric).toBeUndefined();
+  expect(draft["comparison.from"]).toBe("2025-01-08T09:11:00.000Z");
+  expect(markerDraft({}, null, Date.now())).toEqual({});
+  expect(
+    markerDraft(markerLink, null, Date.parse("2025-01-08T09:40:00Z"))["comparison.from"]
+  ).toBeUndefined();
 });

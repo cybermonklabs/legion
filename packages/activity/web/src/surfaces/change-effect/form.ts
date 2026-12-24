@@ -1,5 +1,6 @@
 import {
   type EffectInput,
+  type EffectMerge,
   effectInputSchema,
   effectMarkerParameters,
 } from "../../../../server/surfaces/change-effect/contract";
@@ -37,6 +38,45 @@ export function readEffectRoute(search: URLSearchParams | string): EffectRoute {
     if (value !== null) draft[name] = value;
   }
   return { draft, caseId: Object.keys(draft).length === 0 ? params.get("case") : null };
+}
+
+const minute = 60_000;
+const hour = 60 * minute;
+const week = 7 * 24 * hour;
+
+// Link values win. The comparison ends an hour before `now` so that runs still in progress
+// at the cutoff do not count as missing results.
+export function markerDraft(draft: EffectDraft, merge: EffectMerge | null, now: number) {
+  const changeAt = draft.changeAt ?? merge?.mergedAt;
+  const changeMs = Date.parse(changeAt ?? "");
+  if (!changeAt || !Number.isFinite(changeMs)) return draft;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const firstRun = merge?.workflows[0];
+  const arrival = Math.max(changeMs, firstRun ? Date.parse(firstRun.at) : changeMs);
+  const baselineTo = Math.floor(changeMs / minute) * minute;
+  const comparisonFrom = Math.ceil(arrival / minute) * minute;
+  const comparisonTo = Math.min(comparisonFrom + week, Math.floor((now - hour) / minute) * minute);
+  const defaults: EffectDraft = {
+    changeAt,
+    "baseline.from": iso(baselineTo - week),
+    "baseline.to": iso(baselineTo),
+    "criteria.minSamples": "20",
+    "criteria.maxMissingPercent": "10",
+  };
+  if (comparisonTo > comparisonFrom) {
+    defaults["comparison.from"] = iso(comparisonFrom);
+    defaults["comparison.to"] = iso(comparisonTo);
+    defaults.cutoff = iso(comparisonTo + hour);
+  }
+  if (merge) {
+    defaults.revision = merge.revision;
+    defaults.destination = `refs/heads/${merge.base}`;
+    defaults.metric = "workflow-duration";
+    defaults.workflowEvent = "push";
+    defaults.workflowBranch = merge.base;
+    if (merge.workflows.length === 1) defaults.workflow = firstRun?.path;
+  }
+  return { ...defaults, ...draft };
 }
 
 export function parseEffectForm(form: FormData) {

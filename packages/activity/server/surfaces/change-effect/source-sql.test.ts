@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Param, StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
-import { readEvidence } from "./source";
+import { readEvidence, readMerge } from "./source";
 
 function literal(value: Param): string {
   if (typeof value === "number") return String(value);
@@ -97,7 +97,15 @@ const nativeRows = [
     repository: "example/other",
   }),
   run(9, "2026-01-03 00:00:00", "2026-01-03 00:00:01", "2026-01-03 00:00:02"),
+  run(10, "2026-01-02 00:00:02", "2026-01-02 00:00:03", "2026-01-02 00:00:04"),
+  run(11, "2026-01-02 00:00:03", "2026-01-02 00:00:04", "2026-01-02 00:00:05", {
+    revision,
+    branch: "release",
+  }),
 ];
+
+const deliveryColumns =
+  "repository String, named_repository String, kind String, subject String, payload String, action String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3), number UInt64, repository_id UInt64, fact_key String";
 
 function deployment(id: number, environment: string, state: string, second: string) {
   const payload = JSON.stringify({
@@ -106,15 +114,36 @@ function deployment(id: number, environment: string, state: string, second: stri
   });
   return (
     `('','example/project','deployment_status','',${literal(payload)},'','${id}',` +
-    `'2026-01-02 00:01:00','2026-01-02 00:01:01')`
+    `'2026-01-02 00:01:00','2026-01-02 00:01:01',0,0,'')`
+  );
+}
+
+function pull(number: number, action: string, observed: string, merge?: { base: string }) {
+  const payload = JSON.stringify(
+    merge
+      ? {
+          merged: "true",
+          merged_at: "2026-01-02T00:00:00Z",
+          merge_commit_sha: revision,
+          base_ref: merge.base,
+        }
+      : { merged: "false", base_ref: "main" }
+  );
+  return (
+    `('example/project','example/project','pr','',${literal(payload)},${literal(action)},` +
+    `'pr-${number}-${action}',${literal(observed)},${literal(observed)},${number},7,'pr-${number}-${action}')`
   );
 }
 
 const fixtureTables: Record<string, string> = {
   ci_runs_public: `values(${literal(nativeColumns)},${nativeRows.join(",")})`,
-  github_deliveries_public: `values('repository String, named_repository String, kind String, subject String, payload String, action String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
+  github_deliveries_public: `values(${literal(deliveryColumns)},
     ${deployment(10, "staging", "success", "01")}, ${deployment(11, "production", "failure", "02")},
-    ${deployment(12, "production", "success", "03")})`,
+    ${deployment(12, "production", "success", "03")},
+    ${pull(24, "opened", "2026-01-01 12:00:00")},
+    ${pull(24, "closed", "2026-01-02 00:00:01", { base: "main" })},
+    ${pull(25, "opened", "2026-01-01 12:00:00")},
+    ${pull(26, "closed", "2026-01-03 00:20:00", { base: "main" })})`,
   ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
     ('example/other','workflow_run','marker','2026-01-02 00:00:00','2026-01-02 00:00:00'))`,
   project_deploys_public: `values('repo String, program String, commit_sha String, deploy_id UInt64, deployed_at DateTime64(6), source String, url String, recorded_at DateTime64(6), written_at DateTime64(3)',
@@ -209,6 +238,31 @@ test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
     });
     const early = await readEvidence(store, { ...options, cutoff: "2026-01-02T00:00:08Z" }, signal);
     expect(early.destination.state).toBe("unknown");
+  },
+  45_000
+);
+
+test.skipIf(process.env.ACTIVITY_SOURCE_SQL_TEST !== "1")(
+  "a merge lookup finds the merge receipt and only the push workflows on its revision and base",
+  async () => {
+    const signal = new AbortController().signal;
+    const cutoff = Date.parse(input.cutoff);
+    expect(await readMerge(store, "example/project", 24, cutoff, signal)).toEqual({
+      number: 24,
+      revision,
+      mergedAt: "2026-01-02T00:00:00.000Z",
+      base: "main",
+      href: "https://github.com/example/project/pull/24",
+      workflows: [
+        {
+          path: workflow,
+          at: "2026-01-02T00:00:05.000Z",
+          href: "https://github.com/example/project/actions/runs/2",
+        },
+      ],
+    });
+    expect(await readMerge(store, "example/project", 25, cutoff, signal)).toBeNull();
+    expect(await readMerge(store, "example/project", 26, cutoff, signal)).toBeNull();
   },
   45_000
 );

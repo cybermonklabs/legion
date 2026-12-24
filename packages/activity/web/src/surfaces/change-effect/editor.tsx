@@ -191,13 +191,16 @@ const grid = "grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3";
 
 export function EffectEditor({
   draft,
+  workflows,
   pending,
   compare,
 }: {
   draft: EffectDraft;
+  workflows: readonly string[];
   pending: boolean;
   compare: (input: EffectInput) => void;
 }) {
+  const workflowList = useId();
   const form = useRef<HTMLFormElement>(null);
   const [errors, setErrors] = useState<Errors>({});
   const [changeKind, setChangeKind] = useState(draft.changeKind ?? "");
@@ -233,7 +236,7 @@ export function EffectEditor({
     setErrors(next);
   }
 
-  function field(name: TextName, overrides?: Pick<InputProps, "disabled" | "required">) {
+  function field(name: TextName, overrides?: Pick<InputProps, "disabled" | "required" | "list">) {
     const { label, description, invalid: _invalid, ...input } = fields[name];
     return (
       <Field label={label} description={description} error={errors[name]}>
@@ -277,7 +280,14 @@ export function EffectEditor({
             onChange={setMetric}
             error={errors.metric}
           />
-          {field("workflow")}
+          {field("workflow", workflows.length > 0 ? { list: workflowList } : undefined)}
+          {workflows.length > 0 && (
+            <datalist id={workflowList}>
+              {workflows.map((path) => (
+                <option key={path} value={path} />
+              ))}
+            </datalist>
+          )}
           <div hidden={!workflowDuration} className={workflowDuration ? "contents" : undefined}>
             {field("workflowEvent", { disabled: !workflowDuration })}
             {field("workflowBranch", { disabled: !workflowDuration })}

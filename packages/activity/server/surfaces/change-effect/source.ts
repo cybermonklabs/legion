@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Params, StoreReader } from "../../sources/store";
-import type { EffectInput } from "./contract";
+import type { EffectInput, EffectMerge } from "./contract";
 import type { EffectEvidence } from "./method";
 
 export type { EffectEvidence } from "./method";
@@ -91,6 +91,22 @@ WHERE repo = {repository:String} AND program = {program:String}
     AND recorded_at <= cutoff AND written_at <= cutoff
 ORDER BY deployed_at, written_at, deploy_id
 LIMIT 1`;
+
+const mergeWorkflowsSql = `/* change-effect: merge-workflows */
+WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff,
+    fromUnixTimestamp64Milli({changeMs:Int64}, 'UTC') AS changed
+SELECT path, toString(argMin(run_id, (run_started_at, run_id))) AS id,
+    toUnixTimestamp64Milli(min(run_started_at)) AS at_ms
+FROM events.ci_runs_public
+WHERE repository = {repository:String} AND workflow_id > 0
+    AND event = 'push' AND head_branch = {branch:String} AND head_sha = {revision:String}
+    AND run_id > 0 AND run_attempt > 0 AND action IN ('in_progress', 'completed')
+    AND created_at >= changed AND run_started_at >= created_at AND run_started_at <= received_at
+    AND received_at >= changed AND received_at < changed + INTERVAL 1 DAY
+    AND received_at <= cutoff AND written_at <= cutoff
+GROUP BY path
+ORDER BY at_ms, path
+LIMIT 20`;
 
 // The compact run table can replace an earlier action with one after the cutoff. The GitHub
 // notifications retain observed actions for the runs they carry, so include those attempts too.
@@ -206,6 +222,7 @@ const workflowRow = z.object({
   through_ms: stamp,
   unplaced: nonnegative,
 });
+const mergeWorkflowRow = z.object({ path: z.string().min(1), id: nativeId, at_ms: stamp });
 const cohorts = cohortSchema.options;
 
 async function rows<T>(
@@ -425,4 +442,46 @@ export async function readEvidence(
     });
   }
   return { ...result, changes, destination: target.destination };
+}
+
+export async function readMerge(
+  store: StoreReader,
+  repository: string,
+  number: number,
+  cutoffMs: number,
+  signal: AbortSignal
+): Promise<EffectMerge | null> {
+  const [merge] = await rows(
+    store,
+    changesSql,
+    { repository, numbers: [number], cutoffMs },
+    changeRow,
+    signal
+  );
+  if (!merge?.merge_ms || !merge.revision || !merge.base) return null;
+  const workflows = await rows(
+    store,
+    mergeWorkflowsSql,
+    {
+      repository,
+      branch: merge.base,
+      revision: merge.revision,
+      changeMs: Date.parse(merge.merge_ms),
+      cutoffMs,
+    },
+    mergeWorkflowRow,
+    signal
+  );
+  return {
+    number,
+    revision: merge.revision,
+    mergedAt: merge.merge_ms,
+    base: merge.base,
+    href: `https://github.com/${repository}/pull/${number}`,
+    workflows: workflows.map((row) => ({
+      path: row.path,
+      at: row.at_ms,
+      href: `https://github.com/${repository}/actions/runs/${row.id}`,
+    })),
+  };
 }

@@ -8,6 +8,15 @@ Get case IDs from `GET /api/change-effect/cases`.
 Send a case ID or the full comparison input to `POST /api/change-effect`.
 The Activity OpenAPI document gives the JSON shapes.
 
+## Open a comparison from a marker
+
+A merged pull request marker in the Timeline inspector, and a change marker in Overview, open this page with the change filled in.
+Build such links with `changeEffectHref` in `web/src/surfaces/change-effect/link.ts`.
+For a pull request number without a revision, the page reads `GET /api/change-effect/merge`.
+That route returns the merge revision, the base branch and the push workflows that started on that revision.
+The page then fills the destination, the workflow, seven-day windows on each side of the change, at least 20 measured results per window and at most 10% missing.
+The reader enters the duration limits and says who set them.
+
 ## Measure and destination
 
 Workflow duration measures one GitHub Actions run attempt from its recorded start to its recorded end.

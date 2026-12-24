@@ -2,6 +2,7 @@ import type { ZodType, z } from "zod";
 import {
   effectCaseRequestSchema,
   effectCasesSchema,
+  effectMergeSchema,
   type effectRequestSchema,
   effectResponseSchema,
 } from "../../../../server/surfaces/change-effect/contract";
@@ -26,6 +27,11 @@ async function read<T>(path: string, schema: ZodType<T>, init: RequestInit): Pro
 
 export function readCases(signal: AbortSignal) {
   return read(`${endpoint}/cases`, effectCasesSchema, { signal });
+}
+
+export function readMerge(repository: string, number: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ repository, number });
+  return read(`${endpoint}/merge?${query}`, effectMergeSchema, { signal });
 }
 
 export async function readEffect(request: EffectRequest, signal: AbortSignal) {

@@ -3,11 +3,14 @@ import { timestampSchema, windowSchema } from "../../../shared/contract";
 import { HttpError, type Route } from "../../http";
 import {
   type EffectInput,
+  type EffectMerge,
   type EffectResponse,
   effectCaseChoiceSchema,
   effectCaseRequestSchema,
   effectCasesSchema,
   effectInputSchema,
+  effectMergeParameters,
+  effectMergeSchema,
   effectRequestSchema,
   effectResponseSchema,
 } from "./contract";
@@ -49,11 +52,24 @@ const caseConfigSchema = effectCaseChoiceSchema
   );
 type EffectCase = z.infer<typeof caseConfigSchema>;
 
-type ReadEvidence = (
-  input: EffectInput,
-  signal: AbortSignal,
-  changeNumbers?: readonly number[]
-) => Promise<EffectEvidence>;
+type ChangeEffectSources = {
+  evidence: (
+    input: EffectInput,
+    signal: AbortSignal,
+    changeNumbers?: readonly number[]
+  ) => Promise<EffectEvidence>;
+  merge: (
+    repository: string,
+    number: number,
+    cutoffMs: number,
+    signal: AbortSignal
+  ) => Promise<EffectMerge | null>;
+};
+
+const mergeQuerySchema = z.strictObject({
+  repository: effectInputSchema.shape.repository,
+  number: z.coerce.number().pipe(z.int().positive()),
+});
 
 export function parseCases(raw: string | undefined): EffectCase[] {
   if (raw === undefined) return [];
@@ -73,7 +89,7 @@ export function parseCases(raw: string | undefined): EffectCase[] {
 
 export function changeEffectRoutes(
   cases: readonly EffectCase[],
-  read: ReadEvidence
+  { evidence: read, merge }: ChangeEffectSources
 ): readonly Route[] {
   const byId = new Map(cases.map((entry) => [entry.id, entry]));
   const choices = cases.map(({ id, label }) => ({ id, label }));
@@ -140,6 +156,35 @@ export function changeEffectRoutes(
       summary: "List the comparison cases configured for this preview.",
       schema: effectCasesSchema,
       handle: () => ({ rows: choices }),
+    },
+    {
+      path: "/api/change-effect/merge",
+      summary:
+        "Find a merged pull request's merge revision, base branch and the push workflows that ran on that revision.",
+      parameters: effectMergeParameters,
+      schema: effectMergeSchema,
+      async handle({ url, signal }) {
+        const parsed = mergeQuerySchema.safeParse({
+          repository: url.searchParams.get("repository") ?? undefined,
+          number: url.searchParams.get("number") ?? undefined,
+        });
+        if (!parsed.success) {
+          throw new HttpError(
+            400,
+            "invalid_change_effect",
+            "Send the repository as owner/name and a positive pull request number."
+          );
+        }
+        const found = await merge(parsed.data.repository, parsed.data.number, Date.now(), signal);
+        if (!found) {
+          throw new HttpError(
+            404,
+            "change_effect_merge_not_found",
+            "The store has no merge receipt for this pull request."
+          );
+        }
+        return found;
+      },
     },
   ];
 }

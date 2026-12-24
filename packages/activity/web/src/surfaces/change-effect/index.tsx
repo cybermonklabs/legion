@@ -5,10 +5,11 @@ import {
   type EffectResponse,
   effectMarkerParameters,
 } from "../../../../server/surfaces/change-effect/contract";
+import { ActivityReadError } from "../../api";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
-import { type EffectRequest, readCases, readEffect } from "./api";
+import { type EffectRequest, readCases, readEffect, readMerge } from "./api";
 import { EffectEditor } from "./editor";
-import { draftFromInput, type EffectRoute, readEffectRoute } from "./form";
+import { draftFromInput, type EffectRoute, markerDraft, readEffectRoute } from "./form";
 import { EffectResult } from "./result";
 
 type Comparison =
@@ -18,7 +19,12 @@ type Comparison =
   | { state: "failed"; message: string; focus: boolean };
 
 function Workspace({ entry }: { entry: EffectRoute }) {
-  const [editor, setEditor] = useState({ draft: entry.draft, revision: 0 });
+  const { repository, number, revision } = entry.draft;
+  const lookup = entry.caseId === null && repository && number && !revision;
+  const [editor, setEditor] = useState(() => ({
+    draft: markerDraft(entry.draft, null, Date.now()),
+    revision: 0,
+  }));
   const [editorOpen, setEditorOpen] = useState(entry.caseId === null);
   const [comparison, setComparison] = useState<Comparison>(() =>
     entry.caseId === null
@@ -28,6 +34,12 @@ function Workspace({ entry }: { entry: EffectRoute }) {
   const cases = useQuery({
     queryKey: ["change-effect-cases"],
     queryFn: ({ signal }) => readCases(signal),
+  });
+  const merge = useQuery({
+    queryKey: ["change-effect-merge", repository, number],
+    queryFn: ({ signal }) => readMerge(repository ?? "", number ?? "", signal),
+    enabled: Boolean(lookup),
+    retry: false,
   });
   const heading = useRef<HTMLHeadingElement>(null);
   const error = useRef<HTMLParagraphElement>(null);
@@ -61,6 +73,15 @@ function Workspace({ entry }: { entry: EffectRoute }) {
     );
     return () => controller.abort();
   }, [comparison]);
+
+  useEffect(() => {
+    if (!merge.data) return;
+    const found = merge.data;
+    setEditor((current) => ({
+      draft: markerDraft(entry.draft, found, Date.now()),
+      revision: current.revision + 1,
+    }));
+  }, [entry.draft, merge.data]);
 
   useEffect(() => {
     if (comparison.state === "ready" && comparison.focus) heading.current?.focus();
@@ -133,9 +154,22 @@ function Workspace({ entry }: { entry: EffectRoute }) {
           {comparison.state === "ready" ? "Edit comparison" : "Comparison inputs"}
         </summary>
         <div className="border-t border-border px-4 py-4">
+          {lookup && (
+            <p role="status" className="mb-4 text-sm text-text-muted">
+              {merge.isPending
+                ? `Finding the merge of pull request #${number}…`
+                : merge.data
+                  ? `The revision, destination and workflow come from the merge of pull request #${number}. Check them and enter the criteria.`
+                  : merge.error instanceof ActivityReadError &&
+                      merge.error.code === "change_effect_merge_not_found"
+                    ? `The store has no merge record for pull request #${number}. Enter the Git revision.`
+                    : `The merge of pull request #${number} could not load. Enter the Git revision.`}
+            </p>
+          )}
           <EffectEditor
             key={editor.revision}
             draft={editor.draft}
+            workflows={merge.data?.workflows.map(({ path }) => path) ?? []}
             pending={pending}
             compare={run}
           />
