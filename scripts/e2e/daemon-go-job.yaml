@@ -61,8 +61,21 @@ spec:
           emptyDir: {sizeLimit: 1Gi}
       initContainers:
         - name: postgres
-          image: ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+          image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
           restartPolicy: Always
+          command: &postgres-command
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              export LANG=en_US.utf8
+              bin=/usr/lib/postgresql/18/bin
+              if [ ! -s "$PGDATA/PG_VERSION" ]; then
+                install -d -m 0700 "$PGDATA"
+                "$bin/initdb" -D "$PGDATA" -U postgres --pwfile=<(printf '%s\n' "$POSTGRES_PASSWORD") $POSTGRES_INITDB_ARGS
+                printf 'host all all all scram-sha-256\n' >>"$PGDATA/pg_hba.conf"
+              fi
+              exec "$bin/postgres" -D "$PGDATA" -c listen_addresses='*' -c unix_socket_directories= "$@"
           args: ${PG_ARGS}
           securityContext:
             allowPrivilegeEscalation: false
@@ -92,8 +105,9 @@ spec:
               cpu: "4"
               memory: 8Gi
         - name: postgres-pg-stat
-          image: ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+          image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
           restartPolicy: Always
+          command: *postgres-command
           args: ${PG_STAT_ARGS}
           securityContext:
             allowPrivilegeEscalation: false
