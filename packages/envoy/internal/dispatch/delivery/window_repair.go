@@ -148,7 +148,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		repos = r.repos
 	}
 	colds := 0
-	var files []string
+	var files []windowRepoRead
 	for i, full := range repos {
 		if ctx.Err() != nil {
 			r.logger.Info("dispatch: merge window repository read", "repo", full, "complete", false,
@@ -170,14 +170,14 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 				continue
 			}
 		}
-		readWhole, err := r.readRepository(ctx, full, whole, through, &cost)
+		readWhole, queueStarted, err := r.readRepository(ctx, full, whole, through, &cost)
 		if readWhole {
 			colds++
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
 		} else {
-			files = append(files, full)
+			files = append(files, windowRepoRead{full, queueStarted})
 		}
 	}
 	caughtUp := false

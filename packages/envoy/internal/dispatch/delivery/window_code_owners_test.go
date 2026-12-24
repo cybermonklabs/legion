@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type codeOwnersGitHub struct {
@@ -50,6 +52,7 @@ type codeOwnersGitHub struct {
 	slow              func()
 	slowFiles         func(number int)
 	slowQuery         func(repo, query string)
+	withoutRateLedger bool
 }
 
 func codeOwnersRule(parameters map[string]any) map[string]any {
@@ -264,9 +267,11 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		w.WriteHeader(http.StatusNotFound)
 		mustEncode(t, w, map[string]any{"message": "Not Found"})
 	})
-	client := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP},
-		githubapp.WithLimits(ratelimit.New(pool)),
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
+	if !g.withoutRateLedger {
+		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
+	}
+	client := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP}, options...)
 	r := NewWindowReconcile(pool, client, &windowTestCI{}, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r
@@ -286,6 +291,24 @@ func codeOwnersPass(t *testing.T, r *WindowReconcile, retries ...time.Duration) 
 		pulls[p.Number] = p
 	}
 	return pulls
+}
+
+func windowQueueStarted(t *testing.T, r *WindowReconcile, repo string) time.Time {
+	t.Helper()
+	var started time.Time
+	if err := r.pool.QueryRow(t.Context(), `select started from merge_window_queue_reads where repo = $1`, repo).Scan(&started); err != nil {
+		t.Fatalf("read the start of %s's last queue read: %v", repo, err)
+	}
+	return started
+}
+
+func windowRepoReads(t *testing.T, r *WindowReconcile, repos ...string) []windowRepoRead {
+	t.Helper()
+	reads := make([]windowRepoRead, len(repos))
+	for i, repo := range repos {
+		reads[i] = windowRepoRead{repo, windowQueueStarted(t, r, repo)}
+	}
+	return reads
 }
 
 func file(path, previous string) map[string]any {
@@ -526,7 +549,7 @@ func TestWindowRefreshFileReadWakesTheEvaluator(t *testing.T) {
 	g.filesRefused[7] = false
 	g.mu.Unlock()
 	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
-	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, []int{7}, nil, &windowPassCost{}); err != nil {
+	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, windowQueueStarted(t, r, "acme/widgets"), []int{7}, nil, &windowPassCost{}); err != nil {
 		t.Fatalf("the files read failed: %v", err)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the refresh's file read", true)
@@ -549,7 +572,7 @@ func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 	ctx, cancel := r.clock.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	var cost windowPassCost
-	if errs := r.readPassFiles(ctx, r.clock.Now(), []string{"acme/widgets"}, &cost); len(errs) != 0 || cost.filesRead != 1 || cost.filesLeft != 1 {
+	if errs := r.readPassFiles(ctx, r.clock.Now(), windowRepoReads(t, r, "acme/widgets"), &cost); len(errs) != 0 || cost.filesRead != 1 || cost.filesLeft != 1 {
 		t.Fatalf("the file reads whose time ended in #8's list answered %v and counted %d lists read and %d not read; want no failure, #7 read and #8 left", errs, cost.filesRead, cost.filesLeft)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the pass's file read of #7", true)
@@ -621,7 +644,7 @@ func TestOldFileListRefreshesAfterAnOrdinaryBaseMerge(t *testing.T) {
 	}
 	check("after the ordinary push, before refresh", oldPath, 1)
 	for range 2 {
-		if errs := r.readPassFiles(ctx, r.clock.Now().Add(time.Minute), []string{repo}, &windowPassCost{}); len(errs) != 0 {
+		if errs := r.readPassFiles(ctx, r.clock.Now().Add(time.Minute), windowRepoReads(t, r, repo), &windowPassCost{}); len(errs) != 0 {
 			t.Fatal(errs)
 		}
 		check("after the file phase", newPath, 2)
@@ -873,7 +896,7 @@ func TestAgedFileReadsUseOnlyTimeLeftAfterCatchUp(t *testing.T) {
 			g.listOrder = []string{}
 			g.slowFiles = func(int) { fake.Advance(pageTime) }
 			g.mu.Unlock()
-			if errs := r.readPassFiles(ctx, r.clock.Now(), repos, &windowPassCost{}); len(errs) != 0 {
+			if errs := r.readPassFiles(ctx, r.clock.Now(), windowRepoReads(t, r, repos...), &windowPassCost{}); len(errs) != 0 {
 				t.Fatal(errs)
 			}
 			want := []string{catchUpRepo + "#7", catchUpRepo + "#8"}
@@ -1258,9 +1281,12 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	choosing := make(chan struct{})
+	r.fileChoosing = sync.OnceFunc(func() { close(choosing) })
 	done := make(chan error, 1)
 	go func() { done <- r.Pass(ctx) }()
-	refreshErr := refresh.readApprovedFiles(ctx, target, backlog, nil, &windowPassCost{})
+	testwait.Receive(t, "the pass's file reads", choosing)
+	refreshErr := refresh.readApprovedFiles(ctx, target, windowQueueStarted(t, r, repo), backlog, nil, &windowPassCost{})
 	if err := errors.Join(refreshErr, <-done); err != nil {
 		t.Fatal(err)
 	}
@@ -1319,10 +1345,10 @@ func TestAQueuedBootstrapReadSkipsTheListAnotherCallerRepaired(t *testing.T) {
 	if err != nil || len(heads) != 2 {
 		t.Fatalf("the scheduler chose %d lists with error %v, want two", len(heads), err)
 	}
-	if err := r.readApprovedFiles(ctx, target, []int{7}, nil, &windowPassCost{}); err != nil {
+	if err := r.readApprovedFiles(ctx, target, windowQueueStarted(t, r, repo), []int{7}, nil, &windowPassCost{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.readHeadsFiles(ctx, target, heads, nil, false, &windowPassCost{}); err != nil {
+	if err := r.readHeadsFiles(ctx, target, windowQueueStarted(t, r, repo), heads, nil, false, &windowPassCost{}); err != nil {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
@@ -1397,7 +1423,7 @@ func TestOrdinaryFilesAreReadBeforeAnotherRepositorysCatchUp(t *testing.T) {
 			if refresh {
 				_ = r.Refresh(bounded)
 			} else {
-				_ = r.readPassFiles(bounded, r.clock.Now(), []string{early, later}, &windowPassCost{})
+				_ = r.readPassFiles(bounded, r.clock.Now(), windowRepoReads(t, r, early, later), &windowPassCost{})
 			}
 			var current bool
 			if err := r.pool.QueryRow(ctx, `select exists (select from merge_window_current_file_lists
@@ -1609,8 +1635,9 @@ func TestApprovalRefreshReadsAFileListInvalidatedByAForcePush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	queueStarted := windowQueueStarted(t, r, repo)
 	for range 2 {
-		if err := r.readApprovedFiles(t.Context(), target, []int{7}, nil, &windowPassCost{}); err != nil {
+		if err := r.readApprovedFiles(t.Context(), target, queueStarted, []int{7}, nil, &windowPassCost{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1629,5 +1656,201 @@ func TestApprovalRefreshReadsAFileListInvalidatedByAForcePush(t *testing.T) {
 	defer g.mu.Unlock()
 	if g.fileReads[7] != 2 || g.fileReads[8] != 2 {
 		t.Fatalf("file listings for #7 and #8 = %d and %d; want one original read and one reread each", g.fileReads[7], g.fileReads[8])
+	}
+}
+
+// A former holder's read of the CODEOWNERS file at the old base, answered after its successor
+// stored the new base's rules and owners, records nothing: the code owners stay those of the base
+// the repository's rules were read at.
+func TestACodeOwnersReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsOwners(t *testing.T) {
+	t.Parallel()
+	const repo, oldOwners, newOwners = "acme/widgets", "skills/ @old-owner\n", "skills/ @new-owner\n"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": oldOwners}, base: "base-a",
+		withoutRateLedger: true}
+	r := newCodeOwnersReconcile(t, g)
+	entered, release := make(chan struct{}), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	var held atomic.Bool
+	g.mu.Lock()
+	g.slowQuery = func(_, query string) {
+		if strings.Contains(query, "object(expression:") && held.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}
+	g.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- r.Pass(ctx)
+	}()
+	defer func() {
+		cancel()
+		answer()
+		if err, ok := <-done; ok && err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("cancel the former holder's pass: %v", err)
+		}
+	}()
+	testwait.Receive(t, "the former holder's CODEOWNERS read at base-a", entered)
+
+	g.mu.Lock()
+	g.base, g.codeOwners = "base-b", map[string]string{".github/CODEOWNERS": newOwners}
+	g.mu.Unlock()
+	successor := NewWindowReconcile(r.pool, r.github, &windowTestCI{}, r.repos, nil)
+	successor.clock = clocktest.New(windowTestStart)
+	if err := successor.Pass(ctx); err != nil {
+		t.Fatalf("the successor's pass: %v", err)
+	}
+	recorded := func() string {
+		t.Helper()
+		var base, content string
+		if err := r.pool.QueryRow(ctx, `select base_sha, content from merge_window_code_owners where repo = $1`, repo).Scan(&base, &content); err != nil {
+			t.Fatalf("read the code owners: %v", err)
+		}
+		read, err := ReadWindow(ctx, r.pool, repo)
+		if err != nil || read.Repository == nil {
+			t.Fatalf("read the repository: %+v, %v", read.Repository, err)
+		}
+		return fmt.Sprintf("repository base %s, code owners base %s content %q", read.Repository.BaseSHA, base, content)
+	}
+	want := fmt.Sprintf("repository base base-b, code owners base base-b content %q", newOwners)
+	if got := recorded(); got != want {
+		t.Fatalf("control: the successor's pass recorded %s, want %s", got, want)
+	}
+
+	g.mu.Lock()
+	g.base, g.codeOwners = "base-a", map[string]string{".github/CODEOWNERS": oldOwners}
+	g.mu.Unlock()
+	answer()
+	if err := testwait.Receive(t, "the former holder's pass", done); err != nil {
+		t.Fatalf("the former holder's pass: %v", err)
+	}
+	if got := recorded(); got != want {
+		t.Fatalf("after the former holder's late CODEOWNERS read at base-a: %s, want its successor's %s", got, want)
+	}
+}
+
+const windowReviewOfNine = `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"9","head_sha":"head-9","author":"alice","state":"approved","review_id":"9","commit_id":"head-9","submitted_at":"2026-01-01T00:00:00Z"}`
+
+// A former holder's file list of a pull request's head, answered after its successor stored the
+// list of the head the pull request moved to, records nothing, whether a pass or a refresh read it.
+func TestAFileListReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsList(t *testing.T) {
+	t.Parallel()
+	for _, refresh := range []bool{false, true} {
+		name := "pass"
+		if refresh {
+			name = "refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const repo, oldPath, newPath = "acme/widgets", "skills/old/SKILL.md", "skills/new/SKILL.md"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+				files: map[int][]any{9: {file(oldPath, "")}}, withoutRateLedger: true}
+			r := newCodeOwnersReconcile(t, g)
+			codeOwnersPass(t, r)
+			seedWindowHead(t, ctx, r.pool, repo, 9, "main")
+			g.mu.Lock()
+			g.pulls = append(g.pulls, windowTestPull(9, "main"))
+			g.mu.Unlock()
+			former := r.Pass
+			if refresh {
+				former = r.Refresh
+				if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, windowReviewOfNine); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			answer := sync.OnceFunc(func() { close(release) })
+			var held atomic.Bool
+			g.mu.Lock()
+			g.slowFiles = func(number int) {
+				if number == 9 && held.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+			}
+			g.mu.Unlock()
+			done := make(chan error, 1)
+			go func() {
+				defer close(done)
+				done <- former(ctx)
+			}()
+			defer func() {
+				cancel()
+				answer()
+				if err, ok := <-done; ok && err != nil && !errors.Is(err, context.Canceled) {
+					t.Errorf("cancel the former holder's %s: %v", name, err)
+				}
+			}()
+			testwait.Receive(t, "the former holder's file read of head-9", entered)
+
+			g.mu.Lock()
+			g.pulls[2]["headRefOid"], g.files[9] = "head-9b", []any{file(newPath, "")}
+			g.mu.Unlock()
+			if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{Repo: repo, Number: 9, HeadSHA: "head-9b", HeadRef: "branch-9", BaseRef: "main", State: "open"}); err != nil {
+				t.Fatal(err)
+			}
+			successor := NewWindowReconcile(r.pool, r.github, &windowTestCI{}, r.repos, nil)
+			successor.clock = clocktest.New(windowTestStart)
+			if err := successor.Pass(ctx); err != nil {
+				t.Fatalf("the successor's pass: %v", err)
+			}
+			recorded := func() string {
+				t.Helper()
+				var head string
+				var files []string
+				if err := r.pool.QueryRow(ctx, `select head_sha, files from pull_request_window_files where repo = $1 and number = 9`, repo).Scan(&head, &files); err != nil {
+					t.Fatalf("read #9's file list: %v", err)
+				}
+				return fmt.Sprintf("head %s, files %v", head, files)
+			}
+			want := "head head-9b, files [" + newPath + "]"
+			if got := recorded(); got != want {
+				t.Fatalf("control: the successor's pass recorded %s, want %s", got, want)
+			}
+
+			g.mu.Lock()
+			g.files[9], g.moved = []any{file(oldPath, "")}, map[int]string{9: "head-9"}
+			g.mu.Unlock()
+			answer()
+			if err := testwait.Receive(t, "the former holder's read", done); err != nil {
+				t.Fatalf("the former holder's %s: %v", name, err)
+			}
+			if got := recorded(); got != want {
+				t.Fatalf("after the former holder's late list of head-9: %s, want its successor's %s", got, want)
+			}
+		})
+	}
+}
+
+// A refresh of a repository whose queue no pass has recorded a read of stores the file lists it
+// reads: no queue read stands that a later one could supersede.
+func TestARefreshWithNoRecordedQueueReadStoresItsFileLists(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files: map[int][]any{9: {file("skills/y/SKILL.md", "")}}}
+	r := newCodeOwnersReconcile(t, g)
+	codeOwnersPass(t, r)
+	if _, err := r.pool.Exec(t.Context(), `delete from merge_window_queue_reads where repo = $1`, repo); err != nil {
+		t.Fatal(err)
+	}
+	seedWindowHead(t, t.Context(), r.pool, repo, 9, "main")
+	g.mu.Lock()
+	g.pulls = append(g.pulls, windowTestPull(9, "main"))
+	g.mu.Unlock()
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, windowReviewOfNine); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Refresh(t.Context()); err != nil {
+		t.Fatalf("the refresh failed: %v", err)
+	}
+	var head string
+	if err := r.pool.QueryRow(t.Context(), `select head_sha from pull_request_window_files where repo = $1 and number = 9`, repo).Scan(&head); err != nil || head != "head-9" {
+		t.Fatalf("#9's file list after the refresh is at %q, %v; want one at head-9", head, err)
 	}
 }

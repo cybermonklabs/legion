@@ -362,6 +362,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 		}
 		var queueDue bool
 		var approvals []int
+		var standing *time.Time
 		if err := r.pool.QueryRow(ctx, `
 			select exists (select from pull_request_window_facts where repo = $1 and queue_request is not null)
 				and not exists (select from pull_request_window_facts where repo = $1 and queue_retry_at > clock_timestamp()),
@@ -371,7 +372,8 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 							where f.repo = r.repo and f.number = r.number and $2 = any(f.unread))
 						and not exists (select from pull_request_heads h
 							where lower(h.repo) = lower(r.repo) and h.number = r.number and h.state <> 'open')
-					order by r.number)`, full, mergewindow.UnreadReviews).Scan(&queueDue, &approvals); err != nil {
+					order by r.number),
+				(select started from merge_window_queue_reads where repo = $1)`, full, mergewindow.UnreadReviews).Scan(&queueDue, &approvals, &standing); err != nil {
 			errs = append(errs, fmt.Errorf("merge window refresh %s: %w", full, err))
 			if ctx.Err() != nil {
 				stopped = r.repos[i:]
@@ -390,7 +392,11 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 				break
 			}
 		}
-		errs = append(errs, r.refreshReads(cost.requests.Observe(ctx, repo.full), repo, asks, approvals, queueDue, &catchUp, &cost)...)
+		var queueStarted time.Time
+		if standing != nil {
+			queueStarted = *standing
+		}
+		errs = append(errs, r.refreshReads(cost.requests.Observe(ctx, repo.full), repo, asks, approvals, queueDue, queueStarted, &catchUp, &cost)...)
 		if ctx.Err() != nil {
 			stopped = r.repos[i+1:]
 			break
@@ -413,7 +419,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, asks windowApprovalCheckAsks, approvals []int, queueDue bool, catchUp *[]windowFileBatch, cost *windowPassCost) []error {
+func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, asks windowApprovalCheckAsks, approvals []int, queueDue bool, queueStarted time.Time, catchUp *[]windowFileBatch, cost *windowPassCost) []error {
 	var errs []error
 	failed := func(what string, err error) bool {
 		errs = append(errs, fmt.Errorf("merge window %s %s: %w", what, repo.full, err))
@@ -429,13 +435,17 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		if err != nil && failed("approvals", err) {
 			return errs
 		}
-		if err := r.readApprovedFiles(ctx, repo, direct, &deferred, cost); err != nil && failed("approved pull requests' files", err) {
+		if err := r.readApprovedFiles(ctx, repo, queueStarted, direct, &deferred, cost); err != nil && failed("approved pull requests' files", err) {
 			cost.filesLeft += len(deferred)
 			return errs
 		}
 	}
 	if queueDue {
-		if _, ok, err := r.readQueue(ctx, repo, cost); !ok && err != nil && failed("queue", err) {
+		queue, ok, err := r.readQueue(ctx, repo, cost)
+		if !queue.started.IsZero() {
+			queueStarted = queue.started
+		}
+		if !ok && err != nil && failed("queue", err) {
 			cost.filesLeft += len(deferred)
 			return errs
 		}
@@ -445,7 +455,7 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		return errs
 	}
 	if len(deferred) != 0 {
-		*catchUp = append(*catchUp, windowFileBatch{repo, deferred})
+		*catchUp = append(*catchUp, windowFileBatch{repo, deferred, queueStarted})
 	}
 	return errs
 }
@@ -580,7 +590,7 @@ func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantWhole bool, through *windowEventsThrough, cost *windowPassCost) (whole bool, err error) {
+func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantWhole bool, through *windowEventsThrough, cost *windowPassCost) (whole bool, queueStarted time.Time, err error) {
 	stage := "repository setup"
 	begin := r.clock.Now()
 	defer func() {
@@ -596,7 +606,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	whole = wantWhole
 	repo, err := settingRepo(full)
 	if err != nil {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	ctx = cost.requests.Observe(ctx, repo.full)
 	var prior string
@@ -607,57 +617,58 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		select base_sha, code_owners_owed, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
 			mergeable_unknown_base, mergeable_unknown_reads
 		from merge_window_repositories where repo = $1`, full).Scan(&prior, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	stage = "queue"
 	queue, ok, err := r.readQueue(ctx, repo, cost)
 	if !ok {
-		return whole, err
+		return whole, queueStarted, err
 	}
+	queueStarted = queue.started
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	stage = "base moves"
 	if prior != "" && queue.base != prior {
 		whole, baseMoved = true, true
 		if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior); err != nil {
-			return whole, err
+			return whole, queueStarted, err
 		}
 	}
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	retrying := unknownReads > 0 && unknownBase != nil && *unknownBase == queue.base
 	stage = "branch rules"
 	rules, err := r.readRules(ctx, repo, queue.branch)
 	if err != nil {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	stage = "linked heads"
 	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	owedRead := true
 	if whole {
 		if stage, err = r.completePullRequests(ctx, repo, rules, cost); err != nil {
-			return whole, err
+			return whole, queueStarted, err
 		}
 	} else {
 		stage = "repairs"
 		if owedRead, err = r.repairPullRequests(ctx, repo, r.approvalCheck.CheckMode(rules.required), cost); err != nil {
-			return whole, err
+			return whole, queueStarted, err
 		}
 	}
 	complete := whole
 	stage = "code owners"
 	readFile := complete || codeOwnersOwed
-	codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, readFile, cost)
+	codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue, rules, readFile, cost)
 	if err != nil {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	stage = "prune files"
 	if err := r.pruneWindowFiles(ctx, repo); err != nil {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	if !complete {
 		owedRead = owedRead && (codeOwnersRead || !codeOwnersOwed)
@@ -669,13 +680,13 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			and not exists (select 1 from pull_request_heads h
 				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
 		full, queue.started, windowReplayHorizon); err != nil {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	if _, err := r.pool.Exec(ctx, `
 		delete from merge_window_repairs d where d.repo = $1
 			and exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number and h.state <> 'open')`,
 		full); err != nil {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	unknown := false
 	if complete && (baseMoved || retrying) {
@@ -687,7 +698,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 					and f.mergeable_read_at >= $2
 					and f.mergeable_head is distinct from f.head_sha and f.conflicting_head is distinct from f.head_sha)`,
 			full, queue.started).Scan(&unknown); err != nil {
-			return whole, err
+			return whole, queueStarted, err
 		}
 	}
 	var readAt *time.Time
@@ -703,10 +714,10 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			and not exists (select 1 from pull_request_heads h
 				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
 		full, queue.started, windowReplayHorizon); err != nil {
-		return whole, err
+		return whole, queueStarted, err
 	}
 	stage = "record repository"
-	return whole, r.writeRepository(ctx, full, queue, rules, prior, readAt, codeOwnersRead, complete, unknown)
+	return whole, queueStarted, r.writeRepository(ctx, full, queue, rules, prior, readAt, codeOwnersRead, complete, unknown)
 }
 
 func (r *WindowReconcile) writeRepository(ctx context.Context, full string, queue windowQueue, rules windowRulesRead, prior string, readAt *time.Time, codeOwnersRead, complete, unknown bool) error {
@@ -720,13 +731,8 @@ func (r *WindowReconcile) writeRepository(ctx context.Context, full string, queu
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	var superseded bool
-	if err := tx.QueryRow(ctx, `select started > $2 from merge_window_queue_reads where repo = $1 for share`, full, queue.started).Scan(&superseded); err != nil {
+	if superseded, err := r.queueReadSuperseded(ctx, tx, full, queue.started, "repository"); err != nil || superseded {
 		return err
-	}
-	if superseded {
-		r.logger.Info("dispatch: a newer merge window queue read stands; the repository read is not recorded", "repo", full, "started", queue.started)
-		return nil
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,

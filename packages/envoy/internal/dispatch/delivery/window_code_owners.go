@@ -49,25 +49,36 @@ type WindowCodeOwners struct {
 	Path, Content, Unread string
 }
 
-func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, readFile bool, cost *windowPassCost) (fileRead bool, err error) {
+func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, queue windowQueue, rules windowRulesRead, readFile bool, cost *windowPassCost) (fileRead bool, err error) {
 	if !rules.reviews.CodeOwners || r.approvalCheck.CheckMode(rules.required) || !readFile {
 		return readFile, nil
 	}
-	owners, err := r.readCodeOwnersFile(ctx, repo, base, cost)
+	owners, err := r.readCodeOwnersFile(ctx, repo, queue.base, cost)
 	if windowReadEnds(ctx, err) {
 		return false, err
 	}
 	if err != nil {
-		r.logger.Warn("dispatch: merge window: read the CODEOWNERS file", "repo", repo.full, "base", base, "error", err)
+		r.logger.Warn("dispatch: merge window: read the CODEOWNERS file", "repo", repo.full, "base", queue.base, "error", err)
 		owners = WindowCodeOwners{Unread: err.Error()}
 	}
-	if _, err := r.pool.Exec(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if superseded, err := r.queueReadSuperseded(ctx, tx, repo.full, queue.started, "CODEOWNERS file", "base", queue.base); err != nil || superseded {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
 		values ($1, $2, $3, $4, $5, clock_timestamp())
 		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
 			unread = excluded.unread, read_at = excluded.read_at
 		where not (excluded.unread <> '' and merge_window_code_owners.unread = '' and merge_window_code_owners.base_sha = excluded.base_sha)`,
-		repo.full, base, owners.Path, owners.Content, owners.Unread); err != nil {
+		repo.full, queue.base, owners.Path, owners.Content, owners.Unread); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
 	return owners.Unread == "", nil
@@ -96,11 +107,17 @@ func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo)
 }
 
 type windowFileBatch struct {
-	repo  windowRepo
-	heads []PullRequestHead
+	repo         windowRepo
+	heads        []PullRequestHead
+	queueStarted time.Time
 }
 
-func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time, repos []string, cost *windowPassCost) []error {
+type windowRepoRead struct {
+	full         string
+	queueStarted time.Time
+}
+
+func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time, repos []windowRepoRead, cost *windowPassCost) []error {
 	if len(repos) == 0 {
 		return nil
 	}
@@ -110,7 +127,8 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 	choose, cancelChoose := r.clock.WithTimeout(outer, windowFileChooseTimeout)
 	var unchosen []string
 	chosen := make([]string, 0, len(repos))
-	for _, full := range repos {
+	for _, read := range repos {
+		full := read.full
 		if r.fileChoosing != nil {
 			r.fileChoosing()
 		}
@@ -125,10 +143,10 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 		}
 		chosen = append(chosen, full)
 		if waiting > 0 {
-			waitingBatches = append(waitingBatches, windowFileBatch{repo, heads[:waiting]})
+			waitingBatches = append(waitingBatches, windowFileBatch{repo, heads[:waiting], read.queueStarted})
 		}
 		if waiting < len(heads) {
-			restBatches = append(restBatches, windowFileBatch{repo, heads[waiting:]})
+			restBatches = append(restBatches, windowFileBatch{repo, heads[waiting:], read.queueStarted})
 		}
 	}
 	if len(unchosen) > 0 && outer.Err() == nil {
@@ -165,7 +183,7 @@ func (r *WindowReconcile) readFileBatches(ctx context.Context, batches []windowF
 		if catchUp != nil {
 			postpone = &deferred
 		}
-		err := r.readHeadsFiles(cost.requests.Observe(ctx, full), batch.repo, batch.heads, postpone, aged, cost)
+		err := r.readHeadsFiles(cost.requests.Observe(ctx, full), batch.repo, batch.queueStarted, batch.heads, postpone, aged, cost)
 		if _, ok := githubapp.AsRateLimit(err); ok {
 			limited[full] = true
 		}
@@ -175,7 +193,7 @@ func (r *WindowReconcile) readFileBatches(ctx context.Context, batches []windowF
 				errs = append(errs, fmt.Errorf("merge window %s: changed files: %w", full, err))
 			}
 		} else if len(deferred) != 0 {
-			*catchUp = append(*catchUp, windowFileBatch{batch.repo, deferred})
+			*catchUp = append(*catchUp, windowFileBatch{batch.repo, deferred, batch.queueStarted})
 		}
 	}
 	if catchUp != nil && len(limited) != 0 {
@@ -324,7 +342,7 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	return repo, heads, waiting, nil
 }
 
-func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo, numbers []int, postpone *[]PullRequestHead, cost *windowPassCost) error {
+func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo, queueStarted time.Time, numbers []int, postpone *[]PullRequestHead, cost *windowPassCost) error {
 	if required, err := r.codeOwnersRequired(ctx, repo.full); err != nil || !required {
 		return err
 	}
@@ -346,7 +364,7 @@ func (r *WindowReconcile) readApprovedFiles(ctx context.Context, repo windowRepo
 	if err != nil {
 		return err
 	}
-	return r.readHeadsFiles(ctx, repo, heads, postpone, false, cost)
+	return r.readHeadsFiles(ctx, repo, queueStarted, heads, postpone, false, cost)
 }
 
 func (r *WindowReconcile) codeOwnersRequired(ctx context.Context, full string) (bool, error) {
@@ -363,12 +381,12 @@ func (r *WindowReconcile) codeOwnersRequired(ctx context.Context, full string) (
 	return codeOwners && !r.approvalCheck.CheckMode(required), nil
 }
 
-func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, heads []PullRequestHead, postpone *[]PullRequestHead, aged bool, cost *windowPassCost) error {
+func (r *WindowReconcile) readHeadsFiles(ctx context.Context, repo windowRepo, queueStarted time.Time, heads []PullRequestHead, postpone *[]PullRequestHead, aged bool, cost *windowPassCost) error {
 	recorded := false
 	var stop error
 	for i, head := range heads {
 		begin := r.clock.Now()
-		stored, capped, err := r.readPullFiles(ctx, repo, head, postpone, aged)
+		stored, capped, err := r.readPullFiles(ctx, repo, queueStarted, head, postpone, aged)
 		if windowReadEnds(ctx, err) {
 			cost.filesLeft += len(heads) - i
 			stop = err
@@ -452,7 +470,7 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 	return WindowCodeOwners{}, nil
 }
 
-func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, head PullRequestHead, postpone *[]PullRequestHead, aged bool) (stored, capped bool, err error) {
+func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, queueStarted time.Time, head PullRequestHead, postpone *[]PullRequestHead, aged bool) (stored, capped bool, err error) {
 	ctx, cancel := r.clock.WithTimeout(outer, windowFileReadTimeout)
 	defer cancel()
 	defer func() {
@@ -552,14 +570,27 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 		stored, err := r.replaceAgedFileList(ctx, head, pull, files, *current, started, counts)
 		return stored, false, err
 	}
-	_, err = r.pool.Exec(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if superseded, err := r.queueReadSuperseded(ctx, tx, repo.full, queueStarted, "file list", "number", head.Number, "head", head.HeadSHA); err != nil || superseded {
+		return false, false, err
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at, changed_files, additions, deletions)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
 			files = excluded.files, unread = excluded.unread, read_at = excluded.read_at,
 			changed_files = excluded.changed_files, additions = excluded.additions, deletions = excluded.deletions`,
-		repo.full, head.Number, head.HeadSHA, head.BaseRef, append([]string{}, files...), unread, started, pull.ChangedFiles, pull.Additions, pull.Deletions)
-	return err == nil, unread != "", err
+		repo.full, head.Number, head.HeadSHA, head.BaseRef, append([]string{}, files...), unread, started, pull.ChangedFiles, pull.Additions, pull.Deletions); err != nil {
+		return false, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, false, err
+	}
+	return true, unread != "", nil
 }
 
 func (r *WindowReconcile) replaceAgedFileList(ctx context.Context, head PullRequestHead, pull pullRequestPayload, files []string, previous, started time.Time, counts []*int64) (bool, error) {

@@ -235,6 +235,21 @@ func lockQueueRead(ctx context.Context, tx pgx.Tx, repo windowRepo, started time
 	return current, err
 }
 
+func (r *WindowReconcile) queueReadSuperseded(ctx context.Context, tx pgx.Tx, repo string, started time.Time, read string, facts ...any) (bool, error) {
+	var superseded bool
+	switch err := tx.QueryRow(ctx, `select started > $2 from merge_window_queue_reads where repo = $1 for share`, repo, started).Scan(&superseded); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	if superseded {
+		r.logger.Info("dispatch: a newer merge window queue read stands; the read is not recorded",
+			append([]any{"repo", repo, "read", read, "started", started}, facts...)...)
+	}
+	return superseded, nil
+}
+
 func (r *WindowReconcile) markQueueUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, started time.Time, cause string, delay time.Duration) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
