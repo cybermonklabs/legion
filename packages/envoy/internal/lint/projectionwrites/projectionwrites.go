@@ -105,7 +105,6 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.markItemBlocksOwed"}, Verb: "update", Table: "tables.state"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.TombstoneItem"}, Verb: "update", Table: "tables.blocks"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.TombstoneItem"}, Verb: "update", Table: "tables.texts"},
-	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.QueueNewItems"}, Verb: "insert into", Table: "tables.state"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.queueNewItemBlocks"}, Verb: "insert into", Table: "tables.blocks"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.queueNewItemBlocks"}, Verb: "insert into", Table: "tables.texts"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.queueNewItemBlockRefs"}, Verb: "insert into", Table: "tables.refs"},

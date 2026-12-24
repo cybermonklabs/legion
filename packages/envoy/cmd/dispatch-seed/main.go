@@ -74,12 +74,9 @@ const (
 	maxScale float64 = 1000
 )
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return runLeavingOut(ctx, args, stdout, stderr)
-}
-
-// runLeavingOut is run whose seed does not take the steps leftOut names (sizes.leftOut).
-func runLeavingOut(ctx context.Context, args []string, stdout, stderr io.Writer, leftOut ...string) int {
+// run is the command on args; its seed does not take the steps and parts leftOut names
+// (sizes.leftOut).
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, leftOut ...string) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")

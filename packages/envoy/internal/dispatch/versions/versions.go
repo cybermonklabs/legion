@@ -257,12 +257,17 @@ const makeCopiedVersions = `
 		created_at timestamptz, schema_version integer
 	) on commit drop`
 
+// writeCopiedVersions inserts each document's versions newest first. The rows written are the
+// same in any order, since the document_search trigger keeps the highest number (its guard,
+// excluded.number >= document_search.number); newest first, that guard refuses each older
+// version's rewrite of the search row, which oldest first would write and the next row replace.
 const writeCopiedVersions = `
 	with copied as (
 		delete from pg_temp.artifact_versions_copied returning *
 	), written as (
 		insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
 		select id, artifact_id, number, markdown, authors, named, created_at from copied
+		order by number desc
 		returning id
 	)
 	insert into public.artifact_version_forms (version_id, schema_version)

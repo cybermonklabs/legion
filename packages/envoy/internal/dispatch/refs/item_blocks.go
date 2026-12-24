@@ -579,30 +579,22 @@ func (p NewItemPlan) For(itemID string, at time.Time) ItemIndexing {
 	return indexing
 }
 
-// QueueNewItems requires distinct, previously unindexed items of one kind, which the caller
-// inserted in the transaction that runs the batch: no other writer can see them yet, so it takes
-// no owner lock. It preserves the blocks, revision texts, references and state that each
-// ItemIndexing.Queue would write. Plans that reconcile an existing index or settle a repair queue
-// require Queue instead.
+// QueueNewItems writes the index of new items of one kind, which the caller inserted in the
+// transaction that runs the batch. No other transaction can see those items yet, so it takes no
+// lock on their state rows. It writes the blocks, revision texts, references and state that each
+// ItemIndexing.Queue would write. A plan that reconciles an existing index or settles a repair
+// queue needs Queue instead.
 func QueueNewItems(b *store.WriteBatch, indexings []ItemIndexing) error {
 	if len(indexings) == 0 {
 		return nil
 	}
 	kind, tables := indexings[0].kind, indexings[0].tables
-	items := make([]string, len(indexings))
-	for index, i := range indexings {
+	for _, i := range indexings {
 		if i.kind != kind || !i.firstIndexing || i.settleForms || i.settleGrammar {
 			return fmt.Errorf("index %s %s among new %ss: it is no index of a new %s (NewItemPlan.For)", i.kind, i.itemID, kind, kind)
 		}
-		items[index] = i.itemID
 	}
 	what := fmt.Sprintf("%d new %ss", len(indexings), kind)
-	b.Queue("create the block states of "+what, `
-		insert into `+tables.state+` (`+tables.item+`) select unnest($1::uuid[]) on conflict do nothing
-	`, items)
-	b.Queue("lock the block states of "+what, `
-		select 1 from `+tables.state+` where `+tables.item+` = any($1::uuid[]) order by `+tables.item+` for no key update
-	`, items)
 	queueNewItemBlocks(b, kind, tables, what, indexings)
 	queueNewItemBlockRefs(b, kind, tables, what, indexings)
 	queueNewItemsIndexed(b, tables, what, indexings)
@@ -1552,8 +1544,7 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // lock the serving writers of these rows that open their own transaction
 // (TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites), those that write inside a
 // transaction their caller opened rest on the lock that caller took, which that table does not
-// drive, and the writers that take none are named with why they take none (LockItemOwner). Which
-// writer is which is kept true by TestTheLockTablePlacesEveryWriterTheCensusNames.
+// drive, and the writers that take none are named with why they take none (LockItemOwner).
 // Reading and planning come first and its writes follow back to back (IndexItemIfOwed). A new
 // block and a new mention take the time the item's text was written, read the same way for all
 // three kinds: the row's coalesce(edited_at, created_at), a message's edited_at among them since
@@ -1627,9 +1618,7 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // that write inside a transaction their caller opened - docs' helpers that a version write, a
 // settlement or a route calls, this package's block-index statements, the drain's settle and the
 // stamp - take no lock of their own: they rest on the lock that caller took, which that table
-// does not drive, and its gap map (itemRowLockNoRow, item_writer_census_test.go) names each with
-// why it has no row. TestTheLockTablePlacesEveryWriterTheCensusNames holds every census name to
-// one of the two.
+// does not drive.
 //
 // The other half is a census of names (the code-rule analyzer itemwriters): it finds every write
 // of those rows in the module and reports it unless the function making it is on a list, so a
@@ -1637,25 +1626,22 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 // ships. It reads names and no lock - the lock named beside an entry is prose, and nothing
 // compares it with the code - so a writer that stopped taking its lock is still named and the
 // census stays green for it, which is what the table above is for.
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps the two lists one: every name on the
-// census is a row of that table, or is in that table's gap map with why it has none.
 //
-// Six of the census's names take no owner lock, in four exceptions, and cost this one nothing;
-// the lock table's gap map names the same six. cmd/dispatch-seed's three item loaders fill a
-// database before any server is started on it; api's writeBroadcast writes direct messages,
-// whose conversation is no owner (store.OwnerOf); docs' restoreWordings runs once at boot under
-// the copy locks alone (RestoreDecidedWordings) and refuses its restoration when the rows moved
-// under it; and RebuildAll raises the owed markers of every comment, message and ask so the index
-// re-derives them, and writes no item row and no other column of a state row.
-// Every other writer holds the owner this takes: those the lock table drives, the backfill among
-// them, by taking it themselves, and those its gap map names as running inside a caller's
-// transaction, through the lock that caller took.
+// Some of the census's writers take no owner lock and cost this one nothing, each with its reason
+// on the census: cmd/dispatch-seed's item loaders fill a database before any server is started on
+// it; api's writeBroadcast writes direct messages, whose conversation is no owner
+// (store.OwnerOf); docs' restoreWordings runs once at boot under the copy locks alone
+// (RestoreDecidedWordings) and refuses its restoration when the rows moved under it; and
+// RebuildAll raises the owed markers of every comment, message and ask so the index re-derives
+// them, and writes no item row and no other column of a state row. Every other writer holds the
+// owner this takes: those the lock table drives, the backfill among them, by taking it themselves,
+// and those that run inside a caller's transaction, through the lock that caller took.
 //
 // A new writer of one of those rows takes this lock before it reads what it writes:
 // store.LockOwner on store.OwnerOf(the row's issue key, its artifact id), as this function,
 // api's lockedComment and lockCommentOwner and docs' lockArtifactOwner each take it, and then
-// reads in the statement after it. Then it goes on the census with the lock it took, and on the
-// lock table that holds it behind that lock - or in that table's gap map, with why it has no row.
+// reads in the statement after it. Then it goes on the census with the lock it took, and, where
+// it opens its own transaction, on the lock table that holds it behind that lock.
 func LockItemOwner(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string) (bool, error) {
 	owner, found, err := sourceOwner(ctx, tx, string(kind), itemID)
 	if err != nil || !found {
@@ -1706,10 +1692,11 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 	if err != nil || !found {
 		return false, err
 	}
-	ids, aligned, err := currentItemBlockIDs(ctx, tx, kind, tables, itemID, blocks)
+	stored, _, err := storedItemBlocks(ctx, tx, kind, tables, itemID)
 	if err != nil {
 		return false, err
 	}
+	ids, aligned := alignedItemBlockIDs(stored, blocks)
 	if !aligned {
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
 	}
@@ -1813,6 +1800,10 @@ type itemWindowSource struct {
 	context string
 }
 
+// itemsWindowText is itemWindowText for a batch of items of one kind, in one statement and keyed
+// by item id: a comment's or a message's body under its issue's title, or an ask's parts under its
+// question. An item gone is absent from it. The read takes no row lock: the caller holds the owner
+// lock of every item (WriteItemsWindows), and the read comes in a statement after those locks.
 func itemsWindowText(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemIDs []string) (map[string]itemWindowSource, error) {
 	texts := make(map[string]itemWindowSource, len(itemIDs))
 	if kind == ItemAsk {
@@ -1887,12 +1878,11 @@ func storedItemsBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tabl
 //
 // A comment's and a message's two texts are one statement rather than two reads of the same row
 // by the same key: WriteItemWindows runs this path for every item it windows, which for the
-// window arm is once per comment, message and ask write now that no write of the text writes
-// its own windows, while WriteItemsWindows reads a batch's texts in one statement
-// (itemsWindowText). Neither read takes a row lock, which would give the transaction a
-// transaction id to hold through everything it then reads and plans: the caller holds the item's
-// owner lock, which every writer of the item takes (WriteItemWindows, LockItemOwner), and the
-// reads come in the statements after it, so each sees what the lock's previous holder committed.
+// window arm is once per comment, message and ask write. The read takes no row lock, which would
+// give the transaction a transaction id to hold through everything it then reads and plans: the
+// caller holds the item's owner lock, which every writer of the item takes (WriteItemWindows,
+// LockItemOwner), and the read comes in a statement after it, so it sees what the lock's previous
+// holder committed.
 func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
 		ask, _, found, err := askForParts(ctx, tx, itemID)
@@ -1913,15 +1903,6 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 		return nil, "", false, fmt.Errorf("read the text of %s %s for its windows: %w", kind, itemID, err)
 	}
 	return itemblocks.Split(body), title, true, nil
-}
-
-func currentItemBlockIDs(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string, blocks []itemblocks.Block) ([]string, bool, error) {
-	stored, _, err := storedItemBlocks(ctx, tx, kind, tables, itemID)
-	if err != nil {
-		return nil, false, err
-	}
-	ids, aligned := alignedItemBlockIDs(stored, blocks)
-	return ids, aligned, nil
 }
 
 // alignedItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it

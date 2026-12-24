@@ -52,6 +52,8 @@ The other filler events take types the keyword fill passes over (`child.added`, 
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
 The vacuum takes every relation a database-wide `vacuum (analyze)` takes, four at a time on connections of their own, as `vacuumdb --jobs` does, and updates the database's frozen-xid horizon once after them.
+That vacuum needs PostgreSQL 17 or later, for the `MAINTAIN` privilege it lists the relations by.
+On an older server, or where the role may maintain a relation in a schema it may not use and so cannot name it, the seed runs one database-wide `vacuum (analyze)` instead.
 
 That build is the one the database's own schema carries, read once from the catalogue rather than by running a build and catching its error, which could not tell a missing column from a real failure:
 a database holding `search_term_totals.snapshot` (migration `20261101182515_search_term_totals_snapshot`) is built by the server's own pass (`api.RefreshEverySearchTermStats`, which the command's `buildEverySearchTermStats` calls), so the row carries the snapshot that makes the first measured pass a step pass;

@@ -154,7 +154,7 @@ func (f *seedLockFixture) startDocument(t *testing.T, index int) (uint32, chan e
 	done := make(chan error, 1)
 	go func() {
 		done <- f.run.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			return f.run.writeDocument(ctx, tx, index)
+			return f.run.writeDocument(ctx, tx, nil, index)
 		})
 	}()
 	return uint32(pid), done

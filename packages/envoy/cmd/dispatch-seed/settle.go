@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -121,9 +120,9 @@ func (r *seedRun) settleSearchTable(ctx context.Context) error {
 	if !r.searchItems {
 		return nil
 	}
-	var total int
-	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
-		return fmt.Errorf("count the items owed a search table row: %w", err)
+	total, err := r.countSearchItemsOwed(ctx)
+	if err != nil {
+		return err
 	}
 	started := time.Now()
 	for done := 0; ; {
@@ -138,14 +137,22 @@ func (r *seedRun) settleSearchTable(ctx context.Context) error {
 			break
 		}
 	}
-	var owed int
-	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&owed); err != nil {
-		return fmt.Errorf("count the items owed a search table row: %w", err)
+	owed, err := r.countSearchItemsOwed(ctx)
+	if err != nil {
+		return err
 	}
 	if owed != 0 {
 		return fmt.Errorf("the seed left %d items owed a search table row", owed)
 	}
 	return nil
+}
+
+func (r *seedRun) countSearchItemsOwed(ctx context.Context) (int, error) {
+	var owed int
+	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&owed); err != nil {
+		return 0, fmt.Errorf("count the items owed a search table row: %w", err)
+	}
+	return owed, nil
 }
 
 const taskProgressOwedSettled = `
@@ -247,58 +254,90 @@ const vacuumJobs = 4
 // vacuumedRelations lists what a database-wide `vacuum (analyze)` processes (PostgreSQL's
 // get_all_vacuum_rels and vacuum_is_permitted_for_relation): every table, materialized view and
 // partitioned table the role may maintain, which is any relation it holds MAINTAIN on and, when the
-// role owns the database, every relation that is not shared. A partition is left to the vacuum of
-// its partitioned table, which takes every partition. No temporary table outlives the transaction
-// that makes it here. The largest come first, so no job is left with a large one at the end.
+// role owns the database, every relation that is not shared. A partition whose root the role may
+// maintain is left to the root's vacuum, which takes every partition. No temporary table outlives
+// the transaction that makes it here. The largest come first, a partitioned table by the size of
+// its partition tree, so no job is left with a large one at the end. The second column is whether
+// the role may use the relation's schema, without which a statement cannot name it.
 const vacuumedRelations = `
-	select format('%I.%I', n.nspname, c.relname)
-	  from pg_class c
-	  join pg_namespace n on n.oid = c.relnamespace
-	 where c.relkind in ('r', 'm', 'p') and not c.relispartition and c.relpersistence <> 't'
-	   and ((not c.relisshared
-	         and pg_has_role((select datdba from pg_database where datname = current_database()), 'USAGE'))
-	        or has_table_privilege(c.oid, 'MAINTAIN'))
-	 order by pg_total_relation_size(c.oid) desc, 1`
+	with maintained as (
+		select c.oid, c.relispartition, format('%I.%I', n.nspname, c.relname) as name,
+		       has_schema_privilege(n.oid, 'USAGE') as nameable
+		  from pg_class c
+		  join pg_namespace n on n.oid = c.relnamespace
+		 where c.relkind in ('r', 'm', 'p') and c.relpersistence <> 't'
+		   and ((not c.relisshared
+		         and pg_has_role((select datdba from pg_database where datname = current_database()), 'USAGE'))
+		        or has_table_privilege(c.oid, 'MAINTAIN')))
+	select m.name, m.nameable
+	  from maintained m
+	 where not m.relispartition or pg_partition_root(m.oid)::oid not in (select oid from maintained)
+	 order by coalesce((select sum(pg_total_relation_size(t.relid)) from pg_partition_tree(m.oid) t),
+	                   pg_total_relation_size(m.oid)) desc, 1`
 
-// vacuum runs `vacuum (analyze)` on every relation vacuumedRelations lists, vacuumJobs at a time.
-// Each one skips the database's frozen-xid update that a vacuum statement ends with, which runs
-// once after all of them (only_database_stats).
-func (r *seedRun) vacuum(ctx context.Context) error {
+type vacuumedRelation struct {
+	Name     string
+	Nameable bool
+}
+
+// relationsToVacuum is what vacuumedRelations lists, or false where vacuuming them one at a time
+// would not leave what a database-wide vacuum leaves: on a server before PostgreSQL 17, which has
+// no MAINTAIN privilege to list them by, or where the role may maintain a relation in a schema it
+// may not use, which the database-wide vacuum reaches by its OID and a statement cannot name.
+func (r *seedRun) relationsToVacuum(ctx context.Context) ([]string, bool, error) {
+	var version int
+	if err := r.database.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
+		return nil, false, fmt.Errorf("read the server's version: %w", err)
+	}
+	if version < 170000 {
+		return nil, false, nil
+	}
 	rows, err := r.database.Pool.Query(ctx, vacuumedRelations)
 	if err != nil {
-		return fmt.Errorf("list the relations to vacuum: %w", err)
+		return nil, false, fmt.Errorf("list the relations to vacuum: %w", err)
 	}
-	relations, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	listed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[vacuumedRelation])
 	if err != nil {
-		return fmt.Errorf("list the relations to vacuum: %w", err)
+		return nil, false, fmt.Errorf("list the relations to vacuum: %w", err)
 	}
-	var next atomic.Int64
-	jobs := min(vacuumJobs, int(r.database.Pool.Config().MaxConns), len(relations))
-	failures := make([]error, jobs)
-	var vacuuming sync.WaitGroup
-	for job := range jobs {
-		vacuuming.Go(func() { failures[job] = r.vacuumFrom(ctx, relations, &next) })
+	relations := make([]string, len(listed))
+	for index, relation := range listed {
+		if !relation.Nameable {
+			return nil, false, nil
+		}
+		relations[index] = relation.Name
 	}
-	vacuuming.Wait()
-	if err := errors.Join(failures...); err != nil {
+	return relations, true, nil
+}
+
+// vacuum runs `vacuum (analyze)` on every relation relationsToVacuum lists, vacuumJobs at a time,
+// each on a pool connection of its own. Each one skips the database's frozen-xid update that a
+// vacuum statement ends with, which runs once after all of them (only_database_stats). Where
+// relationsToVacuum answers false, one database-wide `vacuum (analyze)` runs instead.
+func (r *seedRun) vacuum(ctx context.Context) error {
+	relations, eachRelation, err := r.relationsToVacuum(ctx)
+	if err != nil {
+		return err
+	}
+	if !eachRelation {
+		if _, err := r.database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+			return fmt.Errorf("vacuum the database: %w", err)
+		}
+		return nil
+	}
+	vacuuming, vacuumCtx := errgroup.WithContext(ctx)
+	vacuuming.SetLimit(vacuumJobs)
+	for _, relation := range relations {
+		vacuuming.Go(func() error {
+			if _, err := r.database.Pool.Exec(vacuumCtx, `vacuum (analyze, skip_database_stats) `+relation); err != nil {
+				return fmt.Errorf("vacuum %s: %w", relation, err)
+			}
+			return nil
+		})
+	}
+	if err := vacuuming.Wait(); err != nil {
 		return err
 	}
 	_, err = r.database.Pool.Exec(ctx, `vacuum (only_database_stats)`)
 	return err
-}
-
-// vacuumFrom vacuums, on a connection of its own, the next relation no other job has taken, until
-// none is left.
-func (r *seedRun) vacuumFrom(ctx context.Context, relations []string, next *atomic.Int64) error {
-	connection, err := r.database.Pool.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	defer connection.Release()
-	for index := next.Add(1) - 1; index < int64(len(relations)); index = next.Add(1) - 1 {
-		if _, err := connection.Exec(ctx, `vacuum (analyze, skip_database_stats) `+relations[index]); err != nil {
-			return fmt.Errorf("vacuum %s: %w", relations[index], err)
-		}
-	}
-	return nil
 }

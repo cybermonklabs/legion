@@ -960,17 +960,105 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	`, artifactID, version)
 }
 
-// IndexBlocks indexes version's blocks of artifactID in tx at once: the document's index read
-// (ReadBlockIndex) with what the version's own row says of it (ReadIndexedVersion), the plan
-// (PlanBlocks), the blocks it keeps across another renderer version's spelling (KeepRespelled)
-// and the blocks it cites (Cited), as docs' planBlockIndex runs them, and its statements run as a
-// batch of their own (Queue, store.RunWrite). It is the whole index for a writer with no write
-// phase to queue it on: the seed, and a test that indexes a version itself, each at this build's
-// marking rule (BlockIndexMarkingRule). form is the database's form, which every read of a stored
-// version goes through, as PlanBlocks takes it: the form the seed read from the catalogue
-// (versions.ReadForm), and versions.HeadForm for a test on a migrated database. It answers the
-// targets the indexing moves, the cited blocks among them, whether it won the revision fence, and
-// what it states in the node and tuple store, for the caller to append under its cause
+// TransactionHold is what a writer keeps across the block-index passes of one transaction, so
+// that a later pass reads neither again: the transaction's time, which now() answers alike for
+// the whole transaction, and the block index each document's last pass left
+// (BlockIndexing.Held), written or still queued. A writer keeps one only where every write of a
+// document's blocks in the transaction holds the index it leaves (Hold). The zero hold holds
+// nothing yet; a nil hold reads both on every call.
+type TransactionHold struct {
+	now          *time.Time
+	blockIndexes map[string]BlockIndex
+}
+
+// Now is the transaction's time: the time h holds, or now() read through q, which h then holds.
+func (h *TransactionHold) Now(ctx context.Context, q store.Queryer) (time.Time, error) {
+	if h != nil && h.now != nil {
+		return *h.now, nil
+	}
+	var now time.Time
+	if err := q.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
+		return time.Time{}, fmt.Errorf("read the transaction's time: %w", err)
+	}
+	if h != nil {
+		h.now = &now
+	}
+	return now, nil
+}
+
+// SeedNow has h hold now as the transaction's time, unless it holds one already: the time a
+// writer read from the transaction with another statement.
+func (h *TransactionHold) SeedNow(now time.Time) {
+	if h.now == nil {
+		h.now = &now
+	}
+}
+
+// BlockIndex is the block index h holds for artifactID, or the one ReadBlockIndex reads through q.
+func (h *TransactionHold) BlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
+	if h != nil {
+		if index, held := h.blockIndexes[artifactID]; held {
+			return index, nil
+		}
+	}
+	return ReadBlockIndex(ctx, q, artifactID)
+}
+
+// Hold has h hold index as artifactID's block index, for the transaction's next pass over it.
+func (h *TransactionHold) Hold(artifactID string, index BlockIndex) {
+	if h == nil {
+		return
+	}
+	if h.blockIndexes == nil {
+		h.blockIndexes = make(map[string]BlockIndex)
+	}
+	h.blockIndexes[artifactID] = index
+}
+
+// DropBlockIndexes lets go of every block index h holds, and keeps its time.
+func (h *TransactionHold) DropBlockIndexes() {
+	h.blockIndexes = nil
+}
+
+// PlanBlockIndex plans version's block index in tx, as the server's write path does: the
+// document's index and the transaction's time (hold's, or read), the plan (PlanBlocks), the
+// blocks it keeps across another renderer version's spelling (KeepRespelled) and the blocks it
+// cites (Cited). It then has hold hold the planned index for the transaction's next pass over the
+// document. It answers the indexing, whose Queue the caller runs in tx, and the targets the
+// indexing moves, the cited blocks among them. form is the database's form, which every read of a
+// stored version goes through, as PlanBlocks takes it.
+func PlanBlockIndex(ctx context.Context, tx pgx.Tx, form versions.Form, hold *TransactionHold, rule int, version VersionBlocks) (BlockIndexing, []Target, error) {
+	index, err := hold.BlockIndex(ctx, tx, version.ArtifactID)
+	if err != nil {
+		return BlockIndexing{}, nil, err
+	}
+	now, err := hold.Now(ctx, tx)
+	if err != nil {
+		return BlockIndexing{}, nil, err
+	}
+	indexing, err := PlanBlocks(ctx, tx, form, index, rule, now, version)
+	if err != nil {
+		return BlockIndexing{}, nil, err
+	}
+	if err := indexing.KeepRespelled(ctx, tx); err != nil {
+		return BlockIndexing{}, nil, err
+	}
+	cited, err := indexing.Cited(ctx, tx)
+	if err != nil {
+		return BlockIndexing{}, nil, err
+	}
+	hold.Hold(version.ArtifactID, indexing.Held())
+	return indexing, slices.Concat(indexing.Moved(), cited), nil
+}
+
+// IndexBlocks indexes version's blocks of artifactID in tx at once: what the version's own row
+// says of it (ReadIndexedVersion), the plan of the server's write path with nothing held
+// (PlanBlockIndex), and its statements run as a batch of their own (Queue, store.RunWrite). It is
+// the whole index for a writer with no write phase to queue it on, such as a test that indexes a
+// version itself, each at this build's marking rule (BlockIndexMarkingRule). form is the
+// database's form, as PlanBlocks takes it: versions.HeadForm on a migrated database. It answers
+// the targets the indexing moves, the cited blocks among them, whether it won the revision fence,
+// and what it states in the node and tuple store, for the caller to append under its cause
 // (graphstore.Caused). origins are the server's, whose dashboard URLs each block's excerpt is cut
 // around (BlockExcerpt); typed is what the typed-node pass read of the version (DecisionFacts), as
 // PlanBlocks takes it (VersionBlocks.Typed).
@@ -988,29 +1076,14 @@ func IndexBlocks(
 	origins text.Origins,
 	typed TypedFacts,
 ) ([]Target, bool, graphstore.Uncaused, error) {
-	index, err := ReadBlockIndex(ctx, tx, artifactID)
-	if err != nil {
-		return nil, false, graphstore.Uncaused{}, err
-	}
 	record, err := ReadIndexedVersion(ctx, tx, artifactID, version)
 	if err != nil {
 		return nil, false, graphstore.Uncaused{}, err
 	}
-	var now time.Time
-	if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
-		return nil, false, graphstore.Uncaused{}, fmt.Errorf("read the transaction's time: %w", err)
-	}
-	indexing, err := PlanBlocks(ctx, tx, form, index, BlockIndexMarkingRule, now, VersionBlocks{
+	indexing, moved, err := PlanBlockIndex(ctx, tx, form, nil, BlockIndexMarkingRule, VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers, Origins: origins, Typed: typed,
 	})
-	if err != nil {
-		return nil, false, graphstore.Uncaused{}, err
-	}
-	if err := indexing.KeepRespelled(ctx, tx); err != nil {
-		return nil, false, graphstore.Uncaused{}, err
-	}
-	cited, err := indexing.Cited(ctx, tx)
 	if err != nil {
 		return nil, false, graphstore.Uncaused{}, err
 	}
@@ -1020,7 +1093,7 @@ func IndexBlocks(
 	}); err != nil {
 		return nil, false, graphstore.Uncaused{}, err
 	}
-	return slices.Concat(indexing.Moved(), cited), indexing.Won(), indexing.Stated(), nil
+	return moved, indexing.Won(), indexing.Stated(), nil
 }
 
 // CurrentPreventionsSQL is the read of every prevented_by tuple the store asserts now at a block

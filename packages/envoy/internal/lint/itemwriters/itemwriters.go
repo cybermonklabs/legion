@@ -15,10 +15,8 @@
 // names, and an entry whose function no longer writes an item row. What it does not catch is the
 // lock. The reason beside an entry is prose, and nothing here reads it. The lock is proved by
 // holding it: TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites
-// (internal/dispatch/api/item_row_owner_lock_test.go) requires each serving writer to wait for its
-// item's owner lock, and TestTheLockTablePlacesEveryWriterTheCensusNames
-// (internal/dispatch/api/item_writer_census_test.go) places every entry of ItemRowWriters in that
-// lock table or in its gap map.
+// (internal/dispatch/api/item_row_owner_lock_test.go) requires each serving writer that opens its
+// own transaction to wait for its item's owner lock.
 //
 // The rule reads each statement of every non-test file of the module as package sqltext folds
 // it, for a write of an item row by name, wherever in the statement it sits: a data-modifying
@@ -105,17 +103,11 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Thirty entries take no owner lock - eleven exceptions, since cmd/dispatch-seed's five loaders
-// share one, going/eval's three writers share another, refs' four writers of new items' indexes
-// share a third, the migration runners' five writers of their version tables share a fourth, the
-// broker's hold store's five writers share a fifth, the baseline cut's two writers share a sixth,
-// and the relay's two claims share a seventh.
-// Everything else on the list holds the item's owner, which is what makes the advisory lock at
+// An entry that takes no owner lock says why in its reason.
+// Every other entry holds the item's owner, which is what makes the advisory lock at
 // refs.LockItemOwner enough: those that take it in a transaction they open are rows of the lock
 // table, which proves it by holding it (item_row_owner_lock_test.go). Those that write inside
-// a transaction their caller opened rest on the lock that caller took, which no test here or
-// there drives; the gap map (itemRowLockNoRow, item_writer_census_test.go) names each with why.
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two.
+// a transaction their caller opened rest on the lock that caller took, which no test drives.
 //
 // One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
 // row of whichever fill it runs for, so the census admits it for the fills CursorFillTables
@@ -260,7 +252,6 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueBlocks": "the item's owner lock, which the caller holds (LockItemOwner, " +
 			"readSourceUnderOwner, or the writing route's own); its tables are the item's block " +
 			"and block-text tables, no item row",
-		"QueueNewItems":         newItemIndexException,
 		"queueNewItemBlockRefs": newItemIndexException,
 		"queueNewItemBlocks":    newItemIndexException,
 		"queueNewItemsIndexed":  newItemIndexException,

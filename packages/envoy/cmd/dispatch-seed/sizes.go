@@ -10,8 +10,9 @@ type sizes struct {
 	Scale float64
 
 	inboxReader string
-	// leftOut names steps of seedRun.do the run does not take; only a test sets it, for steps whose
-	// rows and state none of its checks reads.
+	// leftOut names steps of seedRun.do the run does not take, and parts of a step it does not
+	// write (olderBlockIndexes); only a test sets it, for steps and parts whose rows and state none
+	// of its checks reads.
 	leftOut []string
 
 	expertPress       bool
@@ -59,6 +60,14 @@ type sizes struct {
 	LegionAdmissionBlocks int
 	LegionStrayFilings    int
 }
+
+// olderBlockIndexes is the part of the documents step that indexes the blocks of each version of
+// a document but its newest. Left out, the step writes no document_block_texts or
+// document_indexed_versions row of an older version; it still draws and writes every version, so
+// every version row and every later random draw stay the same, and the newest version's pass
+// writes every block, block ref and block node. Only the inbox test leaves it out, since none of
+// its checks reads those rows; TestExpertPressSeedProfile counts the older versions' block texts.
+const olderBlockIndexes = "older block indexes"
 
 const (
 	versionBandMin = 1 << 10
