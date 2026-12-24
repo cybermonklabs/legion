@@ -15,8 +15,6 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # gazelle:exclude docs/research
 gazelle(name = "gazelle")
 
-# Every workflow: the check reads each one to find a call of aws-provider.yaml outside
-# release-aws-provider.yaml.
 # keep
 tool_harness_test(
     name = "check_release_credentials",
