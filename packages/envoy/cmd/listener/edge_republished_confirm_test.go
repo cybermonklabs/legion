@@ -224,7 +224,7 @@ func TestAnEdgeRoleSendNamesNoRePublishedHolder(t *testing.T) {
 	token := rig.personToken(sender, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sender), http.StatusOK, "the sender's registration")
 	holderToken := rig.personToken(holder, "PRIV")
-	startSessionStandIn(t, rig.url, holder, answerDone)
+	rig.standIn(t, holder)
 	requireStatus(t, rig.subscribe(t, holderToken, holder), http.StatusOK, "the holder's registration")
 	requireStatus(t, rig.call(t, http.MethodPost, holderToken, "/v1/roles/set",
 		fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, holder, role)), http.StatusOK, "the holder's claim")
@@ -358,27 +358,5 @@ func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &refusal)
 	if refusal.LastSeen != 0 {
 		t.Errorf("the 404 for %s names last_seen %d: the not-live branch judged the cached entry and answered a stopped session of the token's project, not an unknown one", forged, refusal.LastSeen)
-	}
-}
-
-func TestPruneEdgeInterestsSkipsAnUnadmittedSession(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
-	rig.tick(t)
-	const unadmitted = "ses_prune_unadmitted"
-	const githubTopic = contracts.GithubTopicPrefix + "acme.zzz.>"
-	if err := rig.deps.sessions.Put(unadmitted, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
-		t.Fatalf("store %s's record: %v", unadmitted, err)
-	}
-	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: unadmitted, MachineID: "test-machine"}, []string{githubTopic}); err != nil {
-		t.Fatalf("store %s's interest row: %v", unadmitted, err)
-	}
-	pruneEdgeInterests(context.Background(), rig.deps, "test-machine")
-	row, _, err := rig.deps.registry.RefreshAt(context.Background(), unadmitted)
-	if err != nil {
-		t.Fatalf("read %s's row after the prune: %v", unadmitted, err)
-	}
-	if !slices.Contains(row.Topics, githubTopic) {
-		t.Errorf("the prune removed %s's GitHub topic %q, though this replica admitted no registration of it: it judged the stored record's projects, not the admitted token (%v)", unadmitted, githubTopic, row.Topics)
 	}
 }

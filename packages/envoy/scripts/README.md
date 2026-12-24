@@ -1626,8 +1626,9 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   `infra/core`'s `Authorization.Render` writes, each line read whole
   (`lib/legacy-subjects-gate-publishers.jq`): each user, by its `# <name>` line, whose publish allow
   list can match a notification subject (`notifications.>`, `notifications.<x>.>`, `*.>`, `>`) or
-  that has none, which allows every subject, unless one deny entry matches every notification
-  subject. A line that only begins as one of Render's, which nats-server can read on past its
+  that has no allow list, unless one deny entry matches every notification subject. Allow entries
+  under `notifications.envoy.github_rate.` do not count: that lane has no old subject form.
+  A line that only begins as one of Render's, which nats-server can read on past its
   value (`no_auth_user: "U…"; accounts { … }`), and a user's object with a key Render does not write
   (`pub` beside `publish`, say) or written otherwise than Render writes it (a key twice, or
   escaped) are another shape. Behind an auth callout, each entry of the auth service's
@@ -1643,10 +1644,10 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   so the operator maps each
   with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
-  `envoy-cluster`, `dispatch` (Dispatch's listener) or `dispatch-server`. An edge listener's entry
-  (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
-  replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
-  `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
+  `envoy-cluster`, `dispatch` (Dispatch's listener) or `dispatch-server`. Only edge listener entries
+  omit the scope: `edge-listener/<machine id>=<account>`, with the optional `=<issuer names>` suffix.
+  Map the resulting identity `edge-listener/<machine id>` to `envoy-cluster`.
+  The pin census does not verify the mapping. The fact is true when every such user is
   mapped and every key it maps to printed `PASS`; a key that printed `GATE SHUT` makes it false; a
   user no `--publisher` maps, a key with no `PASS`, a `--hub-server` (whose users cannot be read),
   an `auth.conf` of another shape, a callout with no `--broker`, whose Deployment cannot be read,

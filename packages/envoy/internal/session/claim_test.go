@@ -176,8 +176,8 @@ func TestTheRegistrationWritesAnswerTheTimeTheyStamped(t *testing.T) {
 	}
 	refresh := func(sessionID string) func() (int64, error) {
 		return func() (int64, error) {
-			_, _, updatedAt, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
-			return updatedAt.UpdatedAt, err
+			_, _, registration, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
+			return registration.UpdatedAt, err
 		}
 	}
 

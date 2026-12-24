@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -37,7 +38,7 @@ func TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag(t *testing.T) {
 		{name: "loopback IPv4", host: "127.0.0.1", auth: onlyBrokers, wantStart: true},
 		{name: "localhost", host: "localhost", auth: onlyBrokers, wantStart: true},
 		{name: "beside the shared token", host: "0.0.0.0", auth: listenerAPIAuth{brokers: brokers, token: "expected-token"}, wantCredential: true, wantStart: true},
-		{name: "as an edge listener", host: "0.0.0.0", auth: listenerAPIAuth{brokers: brokers, edgeProjects: []string{"PRIV"}}, wantCredential: true, wantStart: true},
+		{name: "as an edge listener", host: "0.0.0.0", auth: listenerAPIAuth{edgeTokens: agenttoken.New(agenttoken.Options{DispatchURL: "http://dispatch.example"})}, wantCredential: true, wantStart: true},
 		{name: "no broker settings off loopback", host: "0.0.0.0"},
 		{name: "no broker settings with the flag", host: "0.0.0.0", allow: "1", wantStart: true},
 	} {

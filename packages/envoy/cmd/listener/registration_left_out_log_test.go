@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -86,6 +87,9 @@ func TestARegistrationWhoseEntryWriteFailsStillLogsTheTopicsItLeftOut(t *testing
 	stored, _, err := rig.harness.registry.RefreshAt(context.Background(), sessionID)
 	if err != nil || !slices.Contains(stored.Topics, leftOut) {
 		t.Fatalf("control: the row before the registration holds %v (%v), want %s among its topics", stored.Topics, err, leftOut)
+	}
+	if err := rig.harness.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine"}); err != nil {
+		t.Fatalf("store the earlier build's session entry: %v", err)
 	}
 	rig.harness.sessions.StopWatch()
 	swapSessionBucket(t, rig.deps.consumers, rig.harness.sessions, func(kv nats.KeyValue) nats.KeyValue {

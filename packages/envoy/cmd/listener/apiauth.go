@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
@@ -40,6 +41,7 @@ const (
 	credentialOIDC            = "oidc"
 	credentialGoogle          = "google"
 	credentialBroker          = "broker"
+	credentialAgentToken      = "agent_token"
 )
 
 const (
@@ -63,8 +65,8 @@ type listenerAPIAuth struct {
 	accounts       []string
 	google         *googleIdentities
 	brokers        *brokerTokens
+	edgeTokens     *agenttoken.Admission
 	brokerRequired bool
-	edgeProjects   []string
 	trustedProxies []netip.Prefix
 	proxyRefusals  *metrics.Counter
 	directRefusals *metrics.Counter
@@ -84,11 +86,11 @@ func (a listenerAPIAuth) clk() clock.Clock {
 }
 
 func (a listenerAPIAuth) requiresCredential() bool {
-	return a.token != "" || a.verifier != nil || a.google != nil || len(a.edgeProjects) > 0 || a.brokerRequired
+	return a.token != "" || a.verifier != nil || a.google != nil || a.edgeTokens != nil || a.brokerRequired
 }
 
 func listenerRequiresBrokerToken(cfg config.Service, auth listenerAPIAuth, allowUnauthenticated string) bool {
-	brokerOnly := auth.brokers != nil && auth.token == "" && auth.verifier == nil && auth.google == nil && len(auth.edgeProjects) == 0
+	brokerOnly := auth.brokers != nil && auth.token == "" && auth.verifier == nil && auth.google == nil && auth.edgeTokens == nil
 	return brokerOnly && allowUnauthenticated != "1" && !isLoopbackHost(cfg.ListenHost)
 }
 
@@ -304,7 +306,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		panic("listener API auth built with Google identities but no verifier for them")
 	}
 	open := !auth.requiresCredential()
-	proxies := forwardingProxies(len(auth.edgeProjects) > 0, auth.trustedProxies)
+	proxies := forwardingProxies(auth.edgeTokens != nil, auth.trustedProxies)
 	warnings := newAdmissionWarnings(auth.clk().Now)
 	routeOf := func(r *http.Request) string {
 		if auth.route != nil {
@@ -321,6 +323,8 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case credentialBroker:
 				caller, _ := brokerCaller(r)
 				record.principal = caller.Session
+			case credentialAgentToken:
+				record.principal = requestPrincipal(r)
 			case credentialOIDC, credentialGoogle:
 				record.principal = verifiedPrincipal(r)
 			}
@@ -344,7 +348,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		}
 		_, presented := ciphertoken.Presented(r)
 		viaTrustedProxy := fromForwardingProxy(r.RemoteAddr, auth.trustedProxies)
-		if !(auth.brokers != nil && presented) && viaTrustedProxy {
+		if auth.edgeTokens == nil && !(auth.brokers != nil && presented) && viaTrustedProxy {
 			auth.refuseProxiedWithoutBrokerToken(w, r, routeOf(r))
 			return
 		}
@@ -363,8 +367,15 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			}
 		}
+		if auth.edgeTokens != nil {
+			caller, ok := auth.admitEdge(w, r)
+			if ok {
+				admit(w, r.WithContext(withEdgeHold(r.Context(), caller, auth.logger)), credentialAgentToken)
+			}
+			return
+		}
 		if auth.brokers != nil && presented {
-			if r.ContentLength == 0 && (len(auth.edgeProjects) > 0 || viaTrustedProxy) {
+			if r.ContentLength == 0 && viaTrustedProxy {
 				spend := &proofSpend{}
 				r = r.WithContext(withProofSpend(r.Context(), spend))
 				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
@@ -390,18 +401,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			}
 			ctx := withBrokerCaller(r.Context(), caller)
-			if len(auth.edgeProjects) > 0 {
-				if err := EdgeAdmits(auth.edgeProjects, caller); err != nil {
-					auth.logger.Warn("listener: edge listener refused a broker token",
-						slog.String("session", caller.Session),
-						slog.String("reason", err.Error()),
-						slog.Any("served", auth.edgeProjects),
-						slog.String("path", r.URL.Path))
-					auth.refusals.writeJSON(w, r, refusedTokenNotAdmitted, http.StatusForbidden, listenerwire.EdgeRefusal{Reason: edgeTokenNotAdmitted, Error: err.Error()})
-					return
-				}
-				ctx = withEdgeHold(ctx, auth.logger)
-			}
 			admit(w, r.WithContext(ctx), credentialBroker)
 			return
 		}
@@ -411,10 +410,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			}
 			admit(w, r, credentialNone)
-			return
-		}
-		if len(auth.edgeProjects) > 0 {
-			auth.refusals.writeError(w, r, refusedEdgeCredential, http.StatusUnauthorized, "unauthorized")
 			return
 		}
 
@@ -748,6 +743,9 @@ func splitAccountList(setting, value string) ([]string, error) {
 
 func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 	named := make([]string, 0, 4)
+	if auth.edgeTokens != nil {
+		return "Dispatch personal agent tokens only"
+	}
 	if auth.token != "" {
 		named = append(named, "shared token")
 	}
@@ -762,9 +760,6 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 		named = append(named, "google "+auth.google.audience+" for "+strings.Join(auth.google.accounts, ", "))
 	}
 	if described := auth.brokers.describe(); described != "" {
-		if len(auth.edgeProjects) > 0 {
-			described += " alone, as the edge listener of " + strings.Join(auth.edgeProjects, ", ")
-		}
 		named = append(named, described)
 	}
 	if len(named) == 0 {

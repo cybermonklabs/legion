@@ -57,8 +57,8 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		{name: "an open listener and an edge listener beside it", causes: []registrationRefusal{
 			refusedHostNotAllowed, refusedContentTypeNotJSON, refusedMethod, refusedBodyTooLarge, refusedInvalidJSON,
 			refusedSessionIDMissing, refusedSessionIDReserved, refusedPort, refusedNotRequested, refusedInvalidSessionID,
-			refusedCallerAddressMissing, refusedProxiedWithoutBrokerToken, refusedEdgeCredential, refusedTokenNotAdmitted, refusedTopicNotInProject,
-			refusedRepositoryNotInProject, refusedRepositoriesUnknown, refusedEdgeReleaseFailed,
+			refusedProxiedWithoutBrokerToken, refusedCallerAddressMissing, refusedEdgeCredential, refusedTokenNotAdmitted, refusedTopicNotInProject,
+			refusedEdgeReleaseFailed,
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []registrationRefusal{
 			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed, refusedDelegationOnly,
@@ -330,10 +330,12 @@ func notReadyRefusals(t *testing.T, binary string, rows *refusalRows) {
 
 func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 	uri := testnats.URL(t)
-	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: "refusals-open"})
+	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: "refusals-open",
+		Env: []string{"ENVOY_PROXY_PORT=0", trustedProxyRangesEnvVar + "=" + trustedProxyRange.String()}})
 	open := &listenerProcess{Process: started.Process, port: started.Port}
 	open.waitHealthy(t)
 	origin := listenerOrigin(open.port)
+	openProxyAddr, _ := soleRecord(t, open.Output.Lines(`"msg":"envoy-listener PROXY listening"`))["addr"].(string)
 	rows.on(t, processMetrics(open.port))
 	rows.row(t, refusedHostNotAllowed, func(t *testing.T) map[registrationRefusal]int {
 		status, body := postRegistration(t, origin, http.MethodPost, consumerRegistration("ses_refused_host", "epoch-1"), func(r *http.Request) { r.Host = "refusals.example" })
@@ -390,8 +392,32 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return oneRefusal(refusedInvalidSessionID)
 	})
 
+	rows.row(t, refusedProxiedWithoutBrokerToken, func(t *testing.T) map[registrationRefusal]int {
+		conn := dialLive(t, openProxyAddr)
+		body := consumerRegistration("ses_refused_proxied", "epoch-1")
+		if _, err := fmt.Fprintf(conn, "PROXY TCP4 10.129.0.7 203.0.113.10 40101 9020\r\nPOST %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+			subscribeRoute, openProxyAddr, forwardedForHeader, forwardedFor("198.51.100.20"), len(body), body); err != nil {
+			t.Fatal(err)
+		}
+		status, answer := readProxyTestResponse(t, conn)
+		requireAnswer(t, "a registration through a trusted proxy with no broker token", status, answer, http.StatusUnauthorized, trustedProxyRangesEnvVar)
+		return oneRefusal(refusedProxiedWithoutBrokerToken)
+	})
+
 	const releasing, infraRole = "ses_refused_release", "legion-infra-infra-6-reviewer"
-	registerAsTheClientDoes(t, open.port, consumerRegistration(releasing, "epoch-1", contracts.RoleTopicPrefix+infraRole))
+	const topicSession = "ses_refused_topic"
+	widened, narrowed, topicToken := testAgentToken(), testAgentToken(), testAgentToken()
+	identity := serveEdgeIdentity(t, map[string]edgeTokenAnswer{
+		widened:    {Kind: "agent", Owner: "outside-person@example.test", TokenID: "token-" + releasing, Projects: []string{edgeProject, "INFRA"}},
+		narrowed:   {Kind: "agent", Owner: "outside-person@example.test", TokenID: "token-" + releasing, Projects: []string{edgeProject}},
+		topicToken: {Kind: "agent", Owner: "outside-person@example.test", TokenID: "token-" + topicSession, Projects: []string{edgeProject}},
+	})
+	edge := startEdgeListenerProcess(t, binary, uri, "refusals-edge", identity.URL, "ENVOY_PROXY_PORT=0")
+	edge.waitHealthy(t)
+	proxyAddr, _ := soleRecord(t, edge.Output.Lines(`"msg":"envoy-listener PROXY listening"`))["addr"].(string)
+	edgeOrigin := listenerOrigin(edge.port)
+	status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(releasing, "epoch-1", contracts.RoleTopicPrefix+infraRole), bearer(widened))
+	requireAnswer(t, "the edge registration of INFRA's role on a token that sees INFRA", status, body, http.StatusOK, `"mode":"consumer"`)
 	js, err := testnats.Connect(t, uri).JetStream()
 	if err != nil {
 		t.Fatal(err)
@@ -403,24 +429,6 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 	if _, err := roles.Put(infraRole, []byte(`{"holder_session_id":7}`)); err != nil {
 		t.Fatalf("store an unreadable claim of %s: %v", infraRole, err)
 	}
-	broker := ciphertokentest.NewStubBroker(t)
-	broker.Repositories(edgeProject, "acme/widgets")
-	caller := ciphertokentest.NewCaller(t)
-	token := func(sessionID string, projects ...string) string {
-		token := "access-token-of-" + sessionID
-		broker.Says(token, ciphertoken.Introspection{
-			Active: true, Session: sessionID, Person: "outside-person@example.test",
-			ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects,
-			ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
-			ValidFor: new(int64(8)),
-		})
-		return token
-	}
-	edge := startEdgeListenerProcess(t, binary, uri, "refusals-edge", edgeProject, broker.Server.URL, edgeAccountToken, "ENVOY_PROXY_PORT=0",
-		trustedProxyRangesEnvVar+"="+trustedProxyRange.String())
-	edge.waitHealthy(t)
-	proxyAddr, _ := soleRecord(t, edge.Output.Lines(`"msg":"envoy-listener PROXY listening"`))["addr"].(string)
-	edgeOrigin := listenerOrigin(edge.port)
 	rows.on(t, processMetrics(edge.port))
 	rows.row(t, refusedCallerAddressMissing, func(t *testing.T) map[registrationRefusal]int {
 		conn := dialLive(t, proxyAddr)
@@ -433,52 +441,23 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration from Google's proxies forwarding no caller", status, answer, http.StatusBadRequest, forwardedForHeader)
 		return oneRefusal(refusedCallerAddressMissing)
 	})
-	rows.row(t, refusedProxiedWithoutBrokerToken, func(t *testing.T) map[registrationRefusal]int {
-		conn := dialLive(t, proxyAddr)
-		body := consumerRegistration("ses_refused_proxied", "epoch-1")
-		if _, err := fmt.Fprintf(conn, "PROXY TCP4 10.129.0.7 203.0.113.10 40101 9020\r\nPOST %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n%s: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
-			subscribeRoute, proxyAddr, forwardedForHeader, forwardedFor("198.51.100.20"), len(body), body); err != nil {
-			t.Fatal(err)
-		}
-		status, answer := readProxyTestResponse(t, conn)
-		requireAnswer(t, "a registration through a trusted proxy with no broker token", status, answer, http.StatusUnauthorized, trustedProxyRangesEnvVar)
-		return oneRefusal(refusedProxiedWithoutBrokerToken)
-	})
 	rows.row(t, refusedEdgeCredential, func(t *testing.T) map[registrationRefusal]int {
 		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration("ses_refused_bearer", "epoch-1"), bearer(listenerTestToken))
-		requireAnswer(t, "a registration at the edge on a bearer", status, body, http.StatusUnauthorized, "unauthorized")
+		requireAnswer(t, "a registration at the edge on a bearer that is no agent token", status, body, http.StatusUnauthorized, `"reason":"agent_token_required"`)
 		return oneRefusal(refusedEdgeCredential)
 	})
 	rows.row(t, refusedTokenNotAdmitted, func(t *testing.T) map[registrationRefusal]int {
-		const sessionID = "ses_refused_other_project"
-		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(sessionID, "epoch-1"), dpop(t, caller, edgeOrigin, token(sessionID, "OTHER")))
-		requireAnswer(t, "a registration at the edge on a token of another project", status, body, http.StatusForbidden, `"reason":"token_not_admitted"`)
+		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration("ses_refused_unadmitted", "epoch-1"), bearer(testAgentToken()))
+		requireAnswer(t, "a registration at the edge on an agent token Dispatch does not admit", status, body, http.StatusForbidden, `"reason":"agent_token_refused"`)
 		return oneRefusal(refusedTokenNotAdmitted)
 	})
 	rows.row(t, refusedTopicNotInProject, func(t *testing.T) map[registrationRefusal]int {
-		const sessionID = "ses_refused_topic"
-		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(sessionID, "epoch-1", contracts.LegacyAgentSubject("ses_of_someone_else")),
-			dpop(t, caller, edgeOrigin, token(sessionID, edgeProject)))
+		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(topicSession, "epoch-1", contracts.LegacyAgentSubject("ses_of_someone_else")), bearer(topicToken))
 		requireAnswer(t, "a registration at the edge of another session's agent subject", status, body, http.StatusForbidden, `"reason":"topic_not_in_project"`)
 		return oneRefusal(refusedTopicNotInProject)
 	})
-	gadgets := contracts.GithubRepositoryPrefix("acme", "gadgets") + ".>"
-	rows.row(t, refusedRepositoryNotInProject, func(t *testing.T) map[registrationRefusal]int {
-		const sessionID = "ses_refused_repository"
-		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(sessionID, "epoch-1", gadgets), dpop(t, caller, edgeOrigin, token(sessionID, edgeProject)))
-		requireAnswer(t, "a registration at the edge of a repository the broker does not name", status, body, http.StatusForbidden, `"reason":"repository_not_in_project"`)
-		return oneRefusal(refusedRepositoryNotInProject)
-	})
-	rows.row(t, refusedRepositoriesUnknown, func(t *testing.T) map[registrationRefusal]int {
-		const sessionID = "ses_refused_repositories_unread"
-		broker.RefusesRepositories(http.StatusServiceUnavailable, "REPOSITORIES_UNKNOWN")
-		defer broker.RefusesRepositories(0, "")
-		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(sessionID, "epoch-1", gadgets), dpop(t, caller, edgeOrigin, token(sessionID, edgeProject)))
-		requireAnswer(t, "a registration at the edge while the broker cannot read the repositories", status, body, http.StatusServiceUnavailable, `"reason":"repositories_unknown"`)
-		return oneRefusal(refusedRepositoriesUnknown)
-	})
 	rows.row(t, refusedEdgeReleaseFailed, func(t *testing.T) map[registrationRefusal]int {
-		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(releasing, "epoch-1"), dpop(t, caller, edgeOrigin, token(releasing, edgeProject)))
+		status, body := postRegistration(t, edgeOrigin, http.MethodPost, consumerRegistration(releasing, "epoch-1"), bearer(narrowed))
 		requireAnswer(t, "a registration at the edge whose role release meets an unreadable claim", status, body, http.StatusServiceUnavailable, edgeReleaseFailedPrefix)
 		return oneRefusal(refusedEdgeReleaseFailed)
 	})
@@ -491,7 +470,7 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	account := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(account, []byte(edgeAccountToken), 0o600); err != nil {
+	if err := os.WriteFile(account, []byte("listener-account-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	listener := startListenerProcess(t, binary, uri, "refusals-broker",
@@ -661,7 +640,7 @@ func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 		t.Fatalf("take the listening socket's descriptor: %v", err)
 	}
 	account := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(account, []byte(edgeAccountToken), 0o600); err != nil {
+	if err := os.WriteFile(account, []byte("listener-account-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	const machineID = "refusals-broker-required"
@@ -868,7 +847,7 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 			edge.deps.registrationRefusals = refusals
 			onStillClock(edge.deps, edge.harness.sessionClock)
 			const sessionID, infraRole = "ses_refused_release_unanswered", "legion-infra-infra-6-reviewer"
-			edge.placeElsewhereFollowing(t, sessionID, []string{}, contracts.RoleTopicPrefix+infraRole)
+			edge.placeBoundElsewhere(t, sessionID, []string{"INFRA"}, contracts.RoleTopicPrefix+infraRole)
 			setRegistryRoleKV(t, edge.deps.registry, bucketThatFails{KeyValue: registryRoleKV(t, edge.deps.registry), err: errors.New("nats: timeout")})
 			recorder := edge.subscribe(t, edge.personToken(sessionID, edgeProject), sessionID)
 			requireRecorded(t, "a registration at the edge whose role release the bus does not answer", recorder, http.StatusServiceUnavailable, busUnansweredPrefix)

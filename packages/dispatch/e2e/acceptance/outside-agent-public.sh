@@ -63,7 +63,16 @@ other_project=${OUTSIDE_OTHER_PROJECT:-EXAMPLE}
 [ "$other_project" != "$project" ] || other_project="${project}X"
 other_repository=${OUTSIDE_OTHER_REPOSITORY:-example-owner/example-repo}
 [ "$other_repository" != "$repository" ] || other_repository="${repository}-other"
-event_seconds=${OUTSIDE_GITHUB_EVENT_SECONDS:-900}
+agent_token_file=${OUTSIDE_AGENT_TOKEN_FILE:-}
+case $agent_token_file in '' | /*) ;; *) agent_token_file="$PWD/$agent_token_file" ;; esac
+edge_problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_AGENT_TOKEN_FILE)
+if [ -z "$edge_problem" ]; then
+  if [ ! -f "$agent_token_file" ] || [ ! -r "$agent_token_file" ]; then
+    edge_problem="OUTSIDE_AGENT_TOKEN_FILE does not name a readable file"
+  elif [[ ! $(<"$agent_token_file") =~ ^[[:space:]]*dsp_[A-Za-z0-9_-]{43}[[:space:]]*$ ]]; then
+    edge_problem="OUTSIDE_AGENT_TOKEN_FILE does not hold a Dispatch personal agent token"
+  fi
+fi
 
 work=''
 tmux_socket=''
@@ -98,6 +107,7 @@ session_env=(
   "OMP_SKIP_SETUP=1"
   "ENVOY_URL=$listener"
   "ENVOY_INBOUND=listener"
+  "ENVOY_TOKEN_FILE=$agent_token_file"
   "DISPATCH_URL=$dispatch"
   "DISPATCH_TOKEN_BROKER=1"
   "AGENT_SECRETS_URL=$broker"
@@ -109,11 +119,13 @@ pane() { tmux -S "$tmux_socket" capture-pane -p -J -S -3000 -t outside-e2e 2>/de
 
 probe() {
   env -i "${session_env[@]}" OUTSIDE_LISTENER_URL="$listener" OUTSIDE_DISPATCH_URL="$dispatch" \
+    OUTSIDE_AGENT_TOKEN_FILE="$agent_token_file" \
     OUTSIDE_PROBE_SESSION="${probe_as:-$probe_session}" \
     bun "$here/outside-agent-probe.ts" "$@" 2>>"$work/probe.log" </dev/null
 }
 probe_exec() {
   exec env -i "${session_env[@]}" OUTSIDE_LISTENER_URL="$listener" OUTSIDE_DISPATCH_URL="$dispatch" \
+    OUTSIDE_AGENT_TOKEN_FILE="$agent_token_file" \
     OUTSIDE_PROBE_SESSION="${probe_as:-$probe_session}" \
     bun "$here/outside-agent-probe.ts" "$@" 2>>"$work/probe.log" </dev/null
 }
@@ -298,24 +310,19 @@ sanitize() {
   value=${value//>/_}
   printf '%s' "$value"
 }
-admitted_topic="notifications.github.$(sanitize "$owner").$(sanitize "$name").>"
-[ -n "$repository" ] || admitted_topic="notifications.github.<OUTSIDE_REPOSITORY>.>"
-problem5=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PROJECT OUTSIDE_REPOSITORY)
+own_topic="notifications.github.$(sanitize "$owner").$(sanitize "$name").>"
+[ -n "$repository" ] || own_topic="notifications.github.<OUTSIDE_REPOSITORY>.>"
+problem5=$edge_problem
+[ -n "$problem5" ] || problem5=$(lacking OUTSIDE_PROJECT OUTSIDE_REPOSITORY)
 [ -n "$problem5" ] || problem5=$(probe_problem)
 case $repository in */*) ;; '') ;; *) problem5="${problem5:+$problem5; }OUTSIDE_REPOSITORY is not owner/name: $repository" ;; esac
-if [ -z "$problem5" ]; then
-  say "P5: waiting up to $event_seconds s for an event of $admitted_topic"
-  probe_as="outside-e2e-events-$nonce" probe_exec github-event "$admitted_topic" "$event_seconds" >"$work/p5.event" &
-  event_pid=$!
-  background="$background $event_pid"
-fi
 
 want4="the session at ${listener:-<OUTSIDE_LISTENER_URL>} pings ${peer:-<OUTSIDE_PEER_SESSION>}, and holds its pong and its hello within 10 s of the peer's sends; it replies to the hello, and holds the peer's done within 10 s"
-problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_SESSION OUTSIDE_PROJECT)
+problem=$edge_problem
+[ -n "$problem" ] || problem=$(lacking OUTSIDE_PEER_SESSION OUTSIDE_PROJECT)
 [ -n "$problem" ] || problem=$(tool_problem tmux omp)
 [ -n "$problem" ] || problem=$(probe_problem)
 session_id=''
-session_seen_at=''
 model_port=''
 if [ -z "$problem" ]; then
   env -i "${session_env[@]}" bun "$here/outside-agent-probe.ts" model >"$work/model.log" 2>&1 </dev/null &
@@ -402,7 +409,6 @@ EOF
     session_id=''
     sleep 3
   done
-  [ -z "$session_id" ] || session_seen_at=$(now)
   pong_lag=''
   hello_lag=''
   done_lag=''
@@ -457,7 +463,12 @@ EOF
   fi
 fi
 
-want5="403 for $other_project's Dispatch topic; topic_not_in_project for slack, whatsapp and team; repository_not_in_project for $other_repository and every repository; topic_not_published for a publish of a ${project:-<OUTSIDE_PROJECT>} Dispatch event; $admitted_topic admitted and one of its events delivered within $event_seconds s"
+want5="403 for $other_project's Dispatch topic; topic_not_in_project for slack, whatsapp and team; github_not_served for $own_topic, $other_repository and every repository; topic_not_published for a publish of a ${project:-<OUTSIDE_PROJECT>} Dispatch event"
+if [ -z "$problem5" ]; then
+  admitted=$(probe relay-sub "notifications.envoy.deliver.$probe_session")
+  [ "$(json_field granted "$admitted")" = true ] ||
+    problem5="the probe could not register and open its relay: ${admitted:0:200}"
+fi
 if [ -n "$problem5" ]; then
   row P5 "$want5" "$problem5" UNKNOWN
 else
@@ -467,36 +478,23 @@ else
   refused interest 'notifications.slack.>' topic_not_in_project
   refused interest 'notifications.whatsapp.>' topic_not_in_project
   refused interest 'notifications.team.>' topic_not_in_project
-  refused interest "notifications.github.$(sanitize "${other_repository%%/*}").$(sanitize "${other_repository#*/}").>" repository_not_in_project
-  refused interest 'notifications.github.>' repository_not_in_project
+  refused interest "$own_topic" github_not_served
+  refused interest "notifications.github.$(sanitize "${other_repository%%/*}").$(sanitize "${other_repository#*/}").>" github_not_served
+  refused interest 'notifications.github.>' github_not_served
   refused publish "notifications.dispatch.issue.$project.$project-1.comment.created" topic_not_published
-  say "P5: waiting for the event probe"
-  await_child "$event_pid" $((event_seconds + 120))
-  event=$(cat "$work/p5.event" 2>/dev/null)
-  status=$(json_field status "$event")
-  delivered=$(json_field event "$event")
-  sockets=$(json_field sockets "$event")
-  if [ -n "$(unknown_of "$event")" ] || [ -z "$status" ]; then
-    unread="${unread:+$unread; }the admitted interest: ${event:0:200}"
-  elif [ "${status#5}" != "$status" ]; then
-    unread="${unread:+$unread; }$admitted_topic answered $status, so the edge could not decide it: ${event:0:200}"
-  elif [ "${status#2}" = "$status" ]; then
-    wrong="${wrong:+$wrong; }$admitted_topic answered $status"
-  elif [ "$delivered" = null ] || [ -z "$delivered" ]; then
-    unread="${unread:+$unread; }$admitted_topic admitted, and no event of it arrived within $event_seconds s (${sockets:-?} sockets, each opened again on a fresh token when the edge closed the one before)"
-  fi
   if [ -n "$wrong" ]; then
     row P5 "$want5" "$wrong${unread:+; $unread}" FAIL
   elif [ -n "$unread" ]; then
     row P5 "$want5" "$unread" UNKNOWN
   else
-    row P5 "$want5" "every refusal by its code; $admitted_topic admitted and its event $delivered delivered (socket ${sockets:-?})" PASS
+    row P5 "$want5" "every refusal had the expected code" PASS
   fi
 fi
 
 foreign="$peer-foreign"
 want6="GET /v1/sessions lists ${peer:-<OUTSIDE_PEER_SESSION>} (the control) and not ${peer:-<OUTSIDE_PEER_SESSION>}-foreign, a session outside ${project:-<OUTSIDE_PROJECT>}; a send to that session answered 404, as to a session no listener knows; a relay sub to notifications.envoy.deliver.${peer:-<OUTSIDE_PEER_SESSION>} is subject_not_granted"
-problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_SESSION)
+problem=$edge_problem
+[ -n "$problem" ] || problem=$(lacking OUTSIDE_PEER_SESSION)
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then
   row P6 "$want6" "$problem" UNKNOWN
@@ -578,56 +576,26 @@ else
   fi
 fi
 
-want8="a relay socket closes 4401 within 25 s after its token's exp, at most 300 s after the trade; the Oh My Pi session reopens and holds a message sent after that"
-problem=$(lacking OUTSIDE_LISTENER_URL)
+want8="the Dispatch agent token opens the edge relay and takes its own subject; a broker token to the same URL gets 401 agent_token_required"
+problem=$edge_problem
 [ -n "$problem" ] || problem=$(probe_problem)
 if [ -n "$problem" ]; then
   row P8 "$want8" "$problem" UNKNOWN
-elif ! passed P4; then
-  row P8 "$want8" "not run: P4 did not pass, so there is no open session socket to watch" UNKNOWN
 else
-  say "P8: waiting for a token to expire (up to 300 s)"
-  closed=$(probe_as="outside-e2e-expiry-$nonce" probe expiry 60 300)
-  wrong=''
-  unread=''
-  traded=$(json_field traded_at "$closed")
-  expires=$(json_field expires_at "$closed")
-  closed_at=$(json_field closed_at "$closed")
-  code=$(json_field code "$closed")
-  case $traded$expires in *[!0-9]* | '') unread="the expiry probe: ${closed:0:200}" ;; esac
-  if [ -z "$unread" ]; then
-    if [ $((expires - traded)) -gt 301000 ]; then
-      wrong="the token lasts $(((expires - traded) / 1000)) s from the trade, past 300 s"
-    elif [ "$code" = null ]; then
-      wrong="the socket was still open 60 s after its token's exp"
-    elif [ $((closed_at - expires)) -lt 0 ]; then
-      unread="the socket closed $code $(((expires - closed_at) / 1000)) s before its token's exp, so its close at the exp was not read"
-    elif [ "$code" != 4401 ] || [ $((closed_at - expires)) -gt 25000 ]; then
-      wrong="closed $code $(((closed_at - expires) / 1000)) s after the token's exp"
-    fi
-  fi
-  left=$((session_seen_at + 330 - $(now)))
-  [ "$left" -le 0 ] || sleep "$left"
-  sent=$(probe send "$session_id" "outside-e2e after-reopen $nonce")
-  sent_at=$(now)
-  shown=''
-  while [ -z "$shown" ] && [ "$(now)" -le $((sent_at + 10)) ]; do
-    case $(shown_text) in *"outside-e2e after-reopen $nonce"*) shown=$(($(now) - sent_at)) ;; *) pause ;; esac
-  done
-  sent_status=$(json_field status "$sent")
-  if [ -n "$(unknown_of "$sent")" ] || [ -z "$sent_status" ]; then
-    unread="${unread:+$unread; }the send after the reopen: ${sent:0:200}"
-  elif [ "${sent_status#2}" = "$sent_status" ]; then
-    wrong="${wrong:+$wrong; }the send after the reopen answered $sent_status"
-  elif [ -z "$shown" ]; then
-    wrong="${wrong:+$wrong; }a message sent $(($(now) - session_seen_at)) s after the session was first listed was not held within 10 s"
-  fi
-  if [ -n "$wrong" ]; then
-    row P8 "$want8" "$wrong${unread:+; $unread}" FAIL
-  elif [ -n "$unread" ]; then
-    row P8 "$want8" "$unread" UNKNOWN
+  broker_answer=$(probe relay-broker-control)
+  broker_status=$(json_field status "$broker_answer")
+  agent_answer=$(probe relay-sub "notifications.envoy.deliver.$probe_session")
+  agent_granted=$(json_field granted "$agent_answer")
+  agent_status=$(json_field status "$agent_answer")
+  if [ -z "$broker_status" ] || [ -n "$(unknown_of "$agent_answer")" ] ||
+    [[ $broker_status = 5?? || $agent_status = 5?? ]]; then
+    row P8 "$want8" "broker: ${broker_answer:0:200}; agent: ${agent_answer:0:200}" UNKNOWN
+  elif [ "$broker_status" = 401 ] &&
+    [ "$(json_field code "$broker_answer")" = agent_token_required ] &&
+    [ "$agent_granted" = true ]; then
+    row P8 "$want8" "the broker credential was refused and the agent relay took its subject" PASS
   else
-    row P8 "$want8" "closed 4401 $(((closed_at - expires) / 1000)) s after exp, $(((expires - traded) / 1000)) s after the trade; a message after the reopen held in $shown s" PASS
+    row P8 "$want8" "broker: ${broker_answer:0:200}; agent: ${agent_answer:0:200}" FAIL
   fi
 fi
 
@@ -651,7 +619,7 @@ else
 fi
 
 want10="as ${session_id:-<the Oh My Pi session>} at ${listener:-<OUTSIDE_LISTENER_URL>}: publish agentstream.<session>.frames refused topic_not_published; interest agentstream.> refused topic_not_in_project; relay sub agentstream.<session>.> refused subject_not_granted"
-problem=$(lacking OUTSIDE_LISTENER_URL)
+problem=$edge_problem
 [ -n "$problem" ] || problem=$(probe_problem)
 [ -n "$problem" ] || [ -n "$session_id" ] ||
   problem="not run: P4 found no Oh My Pi session at the edge, whose live view this row asks for"
@@ -673,7 +641,8 @@ else
 fi
 
 codex_rows='C0 C1 C2 C3 C4 C5 C6 C7'
-problem=$(probe_problem)
+problem=$edge_problem
+[ -n "$problem" ] || problem=$(probe_problem)
 [ -n "$problem" ] || [ -f "$here/outside-agent-codex.sh" ] ||
   problem="outside-agent-codex.sh is not beside this file in $here"
 if [ -n "$problem" ]; then
@@ -683,7 +652,8 @@ else
   : >"$work/codex.tsv"
   env -i "PATH=$work/tools:$PATH" "HOME=$home" "TERM=${TERM:-xterm-256color}" \
     "TMPDIR=${TMPDIR:-/tmp}" OUTSIDE_DISPATCH_URL="$dispatch" OUTSIDE_BROKER_URL="$broker" \
-    OUTSIDE_LISTENER_URL="$listener" OUTSIDE_INSIDE_DISPATCH_URL="${OUTSIDE_INSIDE_DISPATCH_URL:-}" \
+    OUTSIDE_LISTENER_URL="$listener" OUTSIDE_AGENT_TOKEN_FILE="$agent_token_file" \
+    OUTSIDE_INSIDE_DISPATCH_URL="${OUTSIDE_INSIDE_DISPATCH_URL:-}" \
     OUTSIDE_PROJECT="$project" OUTSIDE_PERSON="$person" OUTSIDE_PEER_SESSION="$peer" \
     OUTSIDE_DEVICE_LOGIN_HOME="$home" OUTSIDE_ALLOW_HTTP="$allow_http" \
     OUTSIDE_CODEX_ENVOY_VERSION="${OUTSIDE_CODEX_ENVOY_VERSION:-}" \
@@ -725,11 +695,32 @@ else
 fi
 
 t5_seconds=${OUTSIDE_T5_SECONDS:-1200}
-want_t5a="once the owner removes ${person:-<OUTSIDE_PERSON>}: a fresh trade of the device login is refused and no later trade answered, and the relay socket open at that moment closes 4401 or 4403"
+want_t5a="once the owner removes ${person:-<OUTSIDE_PERSON>}: a fresh trade of the device login is refused and no later trade answered, and the agent token's relay socket closes 4403"
 want_t5c="the person's cookie answered 401 after the removal"
 want_t5p="the person's passkey sign-in refused after the removal"
-problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_SESSION)
+problem=$edge_problem
+[ -n "$problem" ] || problem=$(lacking OUTSIDE_PEER_SESSION)
 [ -n "$problem" ] || problem=$(probe_problem)
+socket_pid=''
+socket_log=''
+sockets=0
+t5_socket_start() {
+  sockets=$((sockets + 1))
+  socket_log="$work/t5-socket-$sockets.log"
+  probe_as="outside-e2e-t5-$nonce" probe_exec hold "$((t5_seconds + 325))" >"$socket_log" &
+  socket_pid=$!
+  background="$background $socket_pid"
+}
+if [ -z "$problem" ]; then
+  t5_socket_start
+  socket_until=$(($(now) + 30))
+  while [ ! -s "$socket_log" ] && running_child "$socket_pid" && [ "$(now)" -lt "$socket_until" ]; do
+    pause
+  done
+  if [ -z "$(json_field opened_at "$(cat "$socket_log")")" ] || ! running_child "$socket_pid"; then
+    problem="the agent token did not open a relay socket before the removal window"
+  fi
+fi
 if [ -n "$problem" ]; then
   row T5-agent "$want_t5a" "$problem" UNKNOWN
   row T5-cookie "$want_t5c" "not run: the window did not open: $problem" UNKNOWN
@@ -737,7 +728,7 @@ if [ -n "$problem" ]; then
 else
   opened=$(now)
   deadline=$((opened + t5_seconds))
-  told=$(probe send "$peer" "outside-e2e t5-open $nonce at $(stamp)")
+  told=$(probe_as="outside-e2e-t5-$nonce" probe send "$peer" "outside-e2e t5-open $nonce at $(stamp)")
   say "T5: window open for up to $t5_seconds s: $told"
   t5_driver=''
   if [ -n "${OUTSIDE_T5_COMMAND:-}" ]; then
@@ -756,10 +747,25 @@ else
   answered_after=''
   unread_after=0
   last_answered_at=''
-  socket_pid=''
-  socket_log=''
-  sockets=0
   socket_unread=''
+  socket_opened_at=''
+  closed_at=''
+  close_code=''
+  t5_socket_read() {
+    local held opened_ms closed_ms
+    [ -n "$socket_pid" ] || return 1
+    running_child "$socket_pid" && return 0
+    held=$(cat "$socket_log")
+    held=${held##*"$newline"}
+    close_code=$(json_field code "$held")
+    opened_ms=$(json_field opened_at "$held")
+    closed_ms=$(json_field closed_at "$held")
+    case $opened_ms in '' | *[!0-9]*) socket_opened_at='' ;; *) socket_opened_at=$((opened_ms / 1000)) ;; esac
+    case $closed_ms in '' | *[!0-9]*) closed_at='' ;; *) closed_at=$((closed_ms / 1000)) ;; esac
+    [ -z "$(unknown_of "$held")" ] || socket_unread=$(text_of "$socket_log")
+    socket_pid=''
+    return 1
+  }
   while [ "$(now)" -lt "$deadline" ]; do
     answer=$(probe trade)
     case $(json_field traded "$answer") in
@@ -771,28 +777,14 @@ else
         ;;
       true) last_answered_at=$(now) ;;
     esac
-    if [ -z "$socket_unread" ] && { [ -z "$socket_pid" ] || ! running_child "$socket_pid"; }; then
-      sockets=$((sockets + 1))
-      socket_log="$work/t5-socket-$sockets.log"
-      probe_as="outside-e2e-t5-$nonce" probe_exec hold "$t5_seconds" >"$socket_log" &
-      socket_pid=$!
-      background="$background $socket_pid"
-      socket_until=$(($(now) + 3))
-      while [ ! -s "$socket_log" ] && running_child "$socket_pid" && [ "$(now)" -lt "$socket_until" ]; do
-        pause
-      done
-      case $(cat "$socket_log") in *'"unknown"'*) socket_unread=$(text_of "$socket_log") ;; esac
+    if ! t5_socket_read && [ -z "$socket_unread" ] && [ "$close_code" != 4403 ]; then
+      t5_socket_start
     fi
     sleep 10
   done
   socket_open=''
-  socket_opened_at=''
-  closed_at=''
-  close_code=''
   if [ -n "$refused_at" ]; then
-    if [ -z "$socket_unread" ] && [ -n "$socket_pid" ] && running_child "$socket_pid"; then
-      socket_open=yes
-    fi
+    t5_socket_read && socket_open=yes
     while [ "$(now)" -le $((refused_at + 325)) ]; do
       if [ -n "$socket_open" ]; then end_within "$socket_pid" 10; else sleep 10; fi
       answer=$(probe trade)
@@ -801,16 +793,8 @@ else
         true) [ -n "$answered_after" ] || answered_after=$(now) ;;
         *) unread_after=$((unread_after + 1)) ;;
       esac
-      if [ -z "$socket_open" ] || ! running_child "$socket_pid"; then break; fi
+      t5_socket_read || break
     done
-    if [ -n "$socket_open" ]; then
-      held=$(cat "$socket_log")
-      socket_opened_at=$(json_field opened_at "$held")
-      case $socket_opened_at in '' | null) socket_opened_at='' ;; *) socket_opened_at=$((socket_opened_at / 1000)) ;; esac
-      closed_at=$(json_field closed_at "$held")
-      close_code=$(json_field code "$held")
-      case $closed_at in '' | null) closed_at='' ;; *) closed_at=$((closed_at / 1000)) ;; esac
-    fi
   fi
   marks="opened_at=$opened last_answered_at=${last_answered_at:-none} refused_at=${refused_at:-none} socket_opened_at=${socket_opened_at:-none} socket_closed_at=${closed_at:-none} code=${close_code:-none} sockets=$sockets refusals=$refusals unread_after=$unread_after"
   if [ -z "$refused_at" ]; then
@@ -821,15 +805,12 @@ else
     row T5-agent "$want_t5a" "after the first refusal, $unread_after later trade(s) got no readable answer, so whether every later trade was refused is not read; $marks" UNKNOWN
   elif [ -n "$socket_unread" ]; then
     row T5-agent "$want_t5a" "the trades were refused; the socket part was not read: $socket_unread; $marks" UNKNOWN
-  elif [ -z "$socket_open" ]; then
-    row T5-agent "$want_t5a" "the trades were refused; no relay socket was open at the first refusal (the removal came before one opened, or as one had closed), so the socket part was not read; $marks" UNKNOWN
-  elif [ -z "$closed_at" ]; then
+  elif [ "$close_code" = 4403 ] && [ -n "$socket_opened_at" ] && [ -n "$closed_at" ]; then
+    row T5-agent "$want_t5a" "the trades were refused (status $(json_field status "$refusal")) and the socket closed 4403; $marks" PASS
+  elif [ -n "$socket_open" ] && [ -n "$socket_pid" ]; then
     row T5-agent "$want_t5a" "the trades were refused, and the socket open at the first refusal was still open 325 s later; $marks" FAIL
   else
-    case $close_code in
-      4401 | 4403) row T5-agent "$want_t5a" "the trades were refused (status $(json_field status "$refusal")) and the socket open then closed $close_code; $marks" PASS ;;
-      *) row T5-agent "$want_t5a" "the trades were refused; the socket open then closed $close_code, not the edge's own 4401 or 4403, so its close says nothing of the removal; $marks" UNKNOWN ;;
-    esac
+    row T5-agent "$want_t5a" "the trades were refused; no 4403 close was observed; $marks" UNKNOWN
   fi
   if [ -z "$t5_driver" ]; then
     row T5-cookie "$want_t5c" "OUTSIDE_T5_COMMAND is unset, so the browser was not read" UNKNOWN

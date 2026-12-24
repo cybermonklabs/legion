@@ -31,8 +31,8 @@ func TestAnUnreadableTokenFileIsNamedByTheSettingThatHoldsIt(t *testing.T) {
 	if err := os.WriteFile(readable, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const path = "/api/v1/access/projects/PRIV/repositories"
-	for _, setting := range []string{"BROKER_PROJECT_REPOSITORIES_TOKEN_FILE", "BROKER_PROJECT_ACCESS_TOKEN_FILE"} {
+	const path = "/api/v1/access/person"
+	for _, setting := range []string{"BROKER_JUDGE_DISPATCH_TOKEN_FILE", "BROKER_PROJECT_ACCESS_TOKEN_FILE"} {
 		reader := dispatchread.New("envoy-broker-test", dispatch.URL, ciphertoken.NewAccountToken(setting, missing), nil, time.Second, 1<<10)
 		_, err := reader.Get(t.Context(), "", path, nil)
 		var unread *ciphertoken.AccountTokenError

@@ -56,7 +56,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if err != nil {
 		return msg, false, err
 	}
-	switch m.edgeWithholds(sessionID, msg).action {
+	switch _, verdict := m.edgeWithholds(sessionID, msg); verdict.action {
 	case framePass:
 		return msg, true, nil
 	case frameDrop:

@@ -46,7 +46,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		{
 			name: "sessions", path: "/v1/sessions", missStatus: http.StatusOK, list: true,
 			handler: func(state *listenerDeps) http.HandlerFunc {
-				return sessionsHandler(state.registry, state.sessions, nil, nil)
+				return sessionsHandler(state.registry, state.sessions, nil)
 			},
 		},
 		{
@@ -56,7 +56,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		{
 			name: "interests", path: "/v1/interests/", missStatus: http.StatusNotFound, budget: sendRequestBudget,
 			handler: func(state *listenerDeps) http.HandlerFunc {
-				return adminInterestsHandler(state.clk(), state.registry, state.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+				return adminInterestsHandler(state.clk(), state.registry, state.sessions, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
 			},
 		},
 	} {

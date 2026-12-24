@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
@@ -63,17 +62,13 @@ func TestParseNATSServicesReadsTheIssuersAnEntryNames(t *testing.T) {
 }
 
 func TestParseNATSServicesReadsTheIssuersAnEdgeListenersEntryNames(t *testing.T) {
-	named, unnamed := "edge-listener/edge-a/PRIV="+edgeAccount+"=second,first", "edge-listener/edge-b/OTHER="+otherEdgeAccount
+	named, unnamed := "edge-listener/edge-a="+edgeAccount+"=second,first", "edge-listener/edge-b="+otherEdgeAccount
 	services, err := ParseNATSServices(named+" "+unnamed, issuersOf(t, twoIssuers))
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
-		{Kind: NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Issuers: []string{"second", "first"}, Projects: []string{"PRIV"}, Text: named},
-		{Kind: NATSEdgeListener, MachineID: "edge-b", Account: inCluster(otherEdgeAccount), Issuers: []string{"first"}, Projects: []string{"OTHER"}, Text: unnamed},
+		{Kind: NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Issuers: []string{"second", "first"}, AllProjects: true, Text: named},
+		{Kind: NATSEdgeListener, MachineID: "edge-b", Account: inCluster(otherEdgeAccount), Issuers: []string{"first"}, AllProjects: true, Text: unnamed},
 	}, services)
-	require.Equal(t, []api.EdgeListener{
-		{Account: inCluster(edgeAccount), Issuers: []string{"second", "first"}, Projects: []string{"PRIV"}},
-		{Account: inCluster(otherEdgeAccount), Issuers: []string{"first"}, Projects: []string{"OTHER"}},
-	}, NATSCallout{Services: services}.EdgeListeners())
 }
 
 // If this test fails because it is brittle, delete it.
@@ -83,8 +78,8 @@ func TestParseNATSServicesRefusesAnIssuerNameItCannotTake(t *testing.T) {
 		twice      = "daemon/-/*=" + daemonAccount + "=first,second,first"
 		onGoogle   = "measure/-/*=google:" + measureAccount + "=first"
 		besideBare = "daemon/-/*=" + daemonAccount + "=first"
-		edgeUnheld = "edge-listener/edge-a/PRIV=" + edgeAccount + "=first,third"
-		edgeGoogle = "edge-listener/edge-g/PRIV=google:example-edge@example-project.iam.gserviceaccount.com=first"
+		edgeUnheld = "edge-listener/edge-a=" + edgeAccount + "=first,third"
+		edgeGoogle = "edge-listener/edge-g=google:example-edge@example-project.iam.gserviceaccount.com=first"
 		emptyNames = "daemon/-/*=" + daemonAccount + "="
 	)
 	for name, row := range map[string]struct {
@@ -127,25 +122,14 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	require.Empty(t, none)
 }
 
-func TestParseNATSServicesReadsAnEdgeListenersProjects(t *testing.T) {
-	edge, listener := "edge-listener/edge-a/PRIV,OTHER="+edgeAccount, "listener/host-a/*="+listenerAccount
+func TestParseNATSServicesReadsAnEdgeListenerWithoutScope(t *testing.T) {
+	edge, listener := "edge-listener/edge-a="+edgeAccount, "listener/host-a/*="+listenerAccount
 	services, err := ParseNATSServices(edge+" "+listener, noIssuers)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
-		{Kind: NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"OTHER", "PRIV"}, Text: edge},
+		{Kind: NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), AllProjects: true, Text: edge},
 		{Kind: NATSListener, MachineID: "host-a", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
 	}, services)
-}
-
-func TestEdgeListenersAreTheEdgeListenerEntries(t *testing.T) {
-	services, err := ParseNATSServices("listener/host-a/*="+listenerAccount+" edge-listener/edge-a/PRIV="+edgeAccount+
-		" edge-listener/edge-g/OTHER=google:example-edge@example-project.iam.gserviceaccount.com daemon/-/-="+daemonAccount, noIssuers)
-	require.NoError(t, err)
-	require.Equal(t, []api.EdgeListener{
-		{Account: inCluster(edgeAccount), Projects: []string{"PRIV"}},
-		{Account: identity.Account{Kind: google.Kind, Address: "example-edge@example-project.iam.gserviceaccount.com"}, Projects: []string{"OTHER"}},
-	}, NATSCallout{Services: services}.EdgeListeners())
-	require.Empty(t, NATSCallout{}.EdgeListeners())
 }
 
 // If this test fails because it is brittle, delete it.
@@ -172,7 +156,7 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 		"a machine id holding a space":                "listener/a\u00a0b/*=" + listenerAccount,
 		"a machine id holding the escape character":   "listener/a%2Eb/*=" + listenerAccount,
 		"a machine id whose durable name is too long": "listener/" + strings.Repeat("a", 250) + "/*=" + listenerAccount,
-		"an edge machine id holding the escape":       "edge-listener/a%2Eb/PRIV=" + edgeAccount,
+		"an edge machine id holding the escape":       "edge-listener/a%2Eb=" + edgeAccount,
 		"a scope that is neither":                     "daemon/-/PROJ=" + daemonAccount,
 		"no account":                                  "daemon/-/-",
 		"too few parts":                               "daemon/-=" + daemonAccount,
@@ -181,11 +165,8 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 		"a Google default account":                    "measure/-/*=google:123-compute@developer.gserviceaccount.com",
 		"a Google service agent":                      "measure/-/*=google:service-123@gcp-sa-pubsub.iam.gserviceaccount.com",
 		"an account given twice":                      "daemon/-/-=" + daemonAccount + " listener/host-a/*=" + daemonAccount,
-		"an edge listener with no machine id":         "edge-listener/-/PRIV=" + edgeAccount,
-		"an edge listener naming no project key":      "edge-listener/edge-a/priv=" + edgeAccount,
-		"an edge listener naming a project twice":     "edge-listener/edge-a/PRIV,PRIV=" + edgeAccount,
-		"an edge listener naming an empty project":    "edge-listener/edge-a/PRIV,=" + edgeAccount,
-		"an edge listener naming seventeen projects":  "edge-listener/edge-a/AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AN,AO,AP,AQ=" + edgeAccount,
+		"an edge listener with no machine id":         "edge-listener/-=" + edgeAccount,
+		"an edge listener with an empty machine id":   "edge-listener/=" + edgeAccount,
 		"projects for a listener":                     "listener/host-a/PRIV=" + listenerAccount,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -198,9 +179,9 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 
 func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 	const machineID = "host.example.internal"
-	for kind, scope := range map[NATSServiceKind]string{NATSListener: "*", NATSWebhookListener: "*", NATSDispatch: "*", NATSEdgeListener: "PRIV"} {
+	for kind, suffix := range map[NATSServiceKind]string{NATSListener: "/*", NATSWebhookListener: "/*", NATSDispatch: "/*", NATSEdgeListener: ""} {
 		t.Run(string(kind), func(t *testing.T) {
-			services, err := ParseNATSServices(string(kind)+"/"+machineID+"/"+scope+"="+listenerAccount, noIssuers)
+			services, err := ParseNATSServices(string(kind)+"/"+machineID+suffix+"="+listenerAccount, noIssuers)
 			require.NoError(t, err)
 			require.Len(t, services, 1)
 			require.Equal(t, machineID, services[0].MachineID)
@@ -548,11 +529,13 @@ func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUs
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAnEdgeEntryOfEveryOrTheExchangeProjectsIsRefusedNamingWhy(t *testing.T) {
-	for _, scope := range []string{allProjectsScope, exchangeScope} {
-		_, err := ParseNATSServices("edge-listener/edge-a/"+scope+"="+edgeAccount, noIssuers)
-		require.ErrorContains(t, err, "an edge listener serves only the projects its entry names", "scope %q", scope)
+func TestAnEdgeEntryWithAScopeNamesItsReplacement(t *testing.T) {
+	const replacement = "edge-listener/edge-a=" + edgeAccount + "=second"
+	for _, scope := range []string{"PRIV,OTHER", allProjectsScope, exchangeScope, ""} {
+		entry := "edge-listener/edge-a/" + scope + "=" + edgeAccount + "=second"
+		_, err := ParseNATSServices(entry, issuersOf(t, twoIssuers))
+		require.ErrorContains(t, err, entry)
+		require.ErrorContains(t, err, replacement)
 	}
 }
 

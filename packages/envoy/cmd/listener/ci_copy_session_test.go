@@ -175,16 +175,10 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 			if err := json.Unmarshal(got.Data, &resolved); err != nil || resolved.Payload != body || resolved.Topic != alias {
 				t.Fatalf("resolved alias = %+v, %v", resolved, err)
 			}
-			now := ref.Time
-			repositories := &edgeRepositories{now: func() time.Time { return now }, renames: renames, answers: map[string]repositoryAnswer{
-				"ALIAS":     {repositories: []string{"acme/old-widgets"}, readAt: now},
-				"CANONICAL": {repositories: []string{"acme/widgets"}, readAt: now},
-			}}
-			if verdict := edgeFrameVerdict(repositories, "ses_test", []string{"ALIAS"}, alias, got.Data); verdict.action != frameDrop {
-				t.Fatalf("a session with only alias project access received the private copy: %+v", verdict)
-			}
-			if verdict := edgeFrameVerdict(repositories, "ses_test", []string{"CANONICAL"}, alias, got.Data); verdict.action != framePass {
-				t.Fatalf("canonical project could not read the mapped alias: %+v", verdict)
+			for _, projects := range [][]string{{"ALIAS"}, {"CANONICAL"}} {
+				if verdict := edgeFrameVerdict("ses_test", projects, alias, got.Data); verdict != frameDrops(edgeGitHubNotServed) {
+					t.Fatalf("an edge session of %v received a GitHub CI copy: %+v", projects, verdict)
+				}
 			}
 		})
 	}

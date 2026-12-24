@@ -33,18 +33,18 @@ func registryBody(t *testing.T, met *metrics.Registry) string {
 
 func testEdgeGrant(t *testing.T, met *metrics.Registry) *edgeGrant {
 	t.Helper()
-	grant, err := newEdgeGrant("test-machine", []string{"PRIV"}, met)
+	grant, err := newEdgeGrant("test-machine", met)
 	if err != nil {
 		t.Fatalf("the edge's grant: %v", err)
 	}
 	return grant
 }
 
-func TestAnEdgeListenerGrantRefusesAListThatIsNoListOfProjectKeys(t *testing.T) {
+func TestAnEdgeListenerGrantRefusesAnInvalidMachineID(t *testing.T) {
 	t.Parallel()
-	grant, err := newEdgeGrant("test-machine", []string{"*"}, metrics.New())
+	grant, err := newEdgeGrant("machine with spaces", metrics.New())
 	if err == nil || grant != nil || !strings.Contains(err.Error(), "edge mode") {
-		t.Fatalf("newEdgeGrant(test-machine, [*]) = %v, %v; want no grant and a refusal naming edge mode", grant, err)
+		t.Fatalf("newEdgeGrant for an invalid machine ID = %v, %v; want no grant and a refusal naming edge mode", grant, err)
 	}
 }
 
@@ -233,7 +233,7 @@ func TestAnEdgeListenerPublishesNoDeliveryExceptionItsGrantDoesNotHold(t *testin
 	}
 	for _, prefix := range []string{"notifications.agent", "notifications.role"} {
 		if got := counterValue(t, body, edgeWithheldSeries(prefix, "delivery_failed")); got != -1 {
-			t.Fatalf("the edge counted an exception on %s withheld (%d): it raises none for an agent subject, and its grant publishes its own project's role lane", prefix, got)
+			t.Fatalf("the edge counted an exception on %s withheld (%d): agent errors raise none, and the grant covers project-qualified roles", prefix, got)
 		}
 	}
 }

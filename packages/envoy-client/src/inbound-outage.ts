@@ -6,6 +6,7 @@ import { EnvoyApiError, EnvoyUnreachedError, isBusUnanswered } from "./transport
 export type InboundOutageKind =
   | "unrecorded"
   | "github_withheld"
+  | "deferred"
   | "refused"
   | "unreached"
   | "no_relay";
@@ -19,8 +20,14 @@ const REPOSITORIES_UNKNOWN = "repositories_unknown";
 
 function refusalKind(error: unknown): InboundOutageKind {
   if (isBusUnanswered(error)) return "unrecorded";
-  if (error instanceof EnvoyApiError && error.reason === REPOSITORIES_UNKNOWN) {
-    return "github_withheld";
+  if (error instanceof EnvoyApiError) {
+    if (
+      error.details.status === 503 &&
+      (error.reason === "first_registration_in_flight" || error.code === "agent_token_unanswered")
+    ) {
+      return "deferred";
+    }
+    if (error.reason === REPOSITORIES_UNKNOWN) return "github_withheld";
   }
   if (error instanceof EnvoyUnreachedError) return "unreached";
   return "refused";
@@ -28,6 +35,7 @@ function refusalKind(error: unknown): InboundOutageKind {
 
 const OUTAGE_DEPTH: Record<InboundOutageKind, number> = {
   unrecorded: 0,
+  deferred: 1,
   github_withheld: 1,
   refused: 2,
   unreached: 2,
@@ -56,6 +64,11 @@ const UNAVAILABLE_NOTICES: Record<
     detail:
       "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
   },
+  deferred: {
+    notice: "Envoy registration deferred",
+    detail:
+      "The listener deferred this registration. A consumer the session already has keeps delivering messages for its last accepted registration. The session registers again at every heartbeat.",
+  },
   refused: NO_CONSUMER_NOTICE,
   unreached: NO_CONSUMER_NOTICE,
   no_relay: NO_CONSUMER_NOTICE,
@@ -80,6 +93,10 @@ const RESTORED_NOTICES: Record<
     notice: "Envoy GitHub topics followed again",
     detail:
       "The listener accepted a registration of this session, so it follows this session's GitHub topics again, and their messages reach the session again. A GitHub message the listener withheld meanwhile may be missing.",
+  },
+  deferred: {
+    notice: "Envoy registration accepted",
+    detail: "The listener accepted a registration after deferring an earlier one.",
   },
   refused: RECEIVES_AGAIN_NOTICE,
   unreached: RECEIVES_AGAIN_NOTICE,
@@ -139,7 +156,13 @@ export function inboundUnavailable(
   const say = (kind: InboundOutageKind, error: unknown) => {
     if (stopping()) return;
     if (told !== undefined && OUTAGE_DEPTH[kind] <= OUTAGE_DEPTH[told.kind]) return;
-    told = { kind, why: messageFor(error) };
+    const wait =
+      kind === "deferred" && error instanceof EnvoyApiError ? error.retryAfterSeconds : undefined;
+    const why = messageFor(error);
+    told = {
+      kind,
+      why: wait === undefined ? why : `${why} (the listener names a wait of ${wait} s)`,
+    };
     tell(told);
   };
   return {

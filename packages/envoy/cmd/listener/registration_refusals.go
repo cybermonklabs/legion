@@ -26,7 +26,7 @@ const (
 	refusedMembershipHeld            registrationRefusal = "membership_held"
 	refusedMembershipLapsed          registrationRefusal = "membership_lapsed"
 	refusedDelegationOnly            registrationRefusal = "delegation_only"
-	refusedTokenNotAdmitted          registrationRefusal = edgeTokenNotAdmitted
+	refusedTokenNotAdmitted          registrationRefusal = "token_not_admitted"
 	refusedEdgeCredential            registrationRefusal = "edge_credential_refused"
 	refusedIdentityIssuerUnavailable registrationRefusal = "identity_issuer_unavailable"
 	refusedIdentityToken             registrationRefusal = "identity_token_refused"
@@ -40,8 +40,6 @@ const (
 	refusedSessionNotBound           registrationRefusal = "session_not_bound"
 	refusedPort                      registrationRefusal = "port"
 	refusedTopicNotInProject         registrationRefusal = edgeTopicNotInProject
-	refusedRepositoryNotInProject    registrationRefusal = edgeRepositoryNotInProject
-	refusedRepositoriesUnknown       registrationRefusal = edgeRepositoriesUnknown
 	refusedPrivateProjectsUnknown    registrationRefusal = privateProjectsUnknown
 	refusedKnownRecordUnreadable     registrationRefusal = "known_record_unreadable"
 	refusedEdgeBusUnavailable        registrationRefusal = "edge_bus_unavailable"
@@ -90,8 +88,6 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedSessionNotBound,
 	refusedPort,
 	refusedTopicNotInProject,
-	refusedRepositoryNotInProject,
-	refusedRepositoriesUnknown,
 	refusedPrivateProjectsUnknown,
 	refusedKnownRecordUnreadable,
 	refusedEdgeBusUnavailable,

@@ -701,7 +701,82 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
   }
 })
 
-// If this test fails because it is brittle, delete it.
+test("a deferred registration reports the deferral once and then reports acceptance", async () => {
+  const nats = new FakeNats()
+  const notifier = heldNotifier()
+  const error = "Dispatch could not check the agent token; try again shortly"
+  const why = `${error} (the listener names a wait of 1 s)`
+  let deferred = false
+  const { client, registrations } = listener(() => {
+    if (!deferred) return { ...noInterest(), delivery: CONSUMER }
+    throw new EnvoyApiError({
+      method: "POST",
+      url: "http://127.0.0.1:4000/v1/interests/subscribe",
+      status: 503,
+      responseBody: JSON.stringify({ error, code: "agent_token_unanswered" }),
+      retryAfter: "1",
+    })
+  })
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier: notifier.notifier,
+      client,
+      heartbeatMs: 10,
+    }),
+  )
+  const notices = () => notifier.written.filter((write) => write.eventId === undefined)
+  try {
+    const before = registrations.length
+    deferred = true
+    await waitFor(async () => notices().length === 1, "the deferral notice")
+    expect(notices()[0]?.content).toContain("Envoy registration deferred")
+    expect(notices()[0]?.content).not.toContain("Envoy inbound unavailable")
+    expect(written).toContain(
+      `envoy-channel: registration deferred (${why}); registering again every heartbeat\n`,
+    )
+    await waitFor(async () => registrations.length >= before + 2, "a repeated deferral")
+    expect(notices()).toHaveLength(1)
+    notifier.pending[0]?.reject(new Error("the test notifier did not take the notice"))
+    await waitFor(
+      async () =>
+        written.some((line) =>
+          line.includes(
+            "the session could not be told that the listener deferred its registration",
+          ),
+        ),
+      "the failed deferral notice on stderr",
+    )
+
+    deferred = false
+    await waitFor(async () => notices().length === 2, "the acceptance notice")
+    expect(notices()[1]?.content).toContain("Envoy registration accepted")
+    expect(notices()[1]?.content).not.toContain("Envoy inbound restored")
+    expect(written).toContain(
+      "envoy-channel: the listener accepted a registration after deferring one\n",
+    )
+    notifier.pending[1]?.reject(new Error("the test notifier did not take the notice"))
+    await waitFor(
+      async () =>
+        written.some((line) =>
+          line.includes(
+            "the session could not be told that the listener accepted its registration",
+          ),
+        ),
+      "the failed acceptance notice on stderr",
+    )
+  } finally {
+    for (const write of notifier.pending) write.resolve()
+    await session.shutdown()
+    stderr.mockRestore()
+  }
+})
+
 test("a first relay open that fails at the start is told only past the bound, and the registration that opens the relay tells the session it receives again", async () => {
   const directory = scratchState()
   const first = new FakeNats()

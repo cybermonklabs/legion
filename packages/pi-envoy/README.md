@@ -249,14 +249,10 @@ recorded for certain, since the retry may have landed, and, when one is accepted
 listener recorded one. A retry the listener refuses with a reason, such as `consumer_limit`, is
 told at once as Envoy inbound unavailable. A refusal or a lost relay subject after that
 notice is told once more, as Envoy inbound unavailable, and the accepted registration after it
-says that Envoy inbound is restored. An edge listener's 503 `repositories_unknown` (it could not
-read the repositories of the session's projects) is told at once as Envoy GitHub topics withheld:
-the listener withholds the messages of the session's GitHub topics. If the listener already held
-the session's registration, it kept that registration and the session's consumer, so the session
-receives its other messages; if it held none, the session receives nothing until a registration
-is accepted. The notice, the pane note and the log line say both. The accepted registration after
-it says that the listener follows those topics again. A refusal or a lost relay subject after that
-notice is told once more, as Envoy inbound unavailable. At the session's start the first NATS
+says that Envoy inbound is restored. If the edge defers a registration, Oh My Pi reports the
+deferral without treating inbound as unavailable: an existing consumer can still deliver messages
+for the last accepted registration. The session retries at every heartbeat and reports when
+the listener accepts a registration. At the session's start the first NATS
 dial can fail: the start warns in the pane that the session is not registered and keeps trying in
 the background, but the session is told that Envoy inbound is unavailable only when no
 registration is accepted within two minutes. The log does not wait: the first registration that
@@ -688,11 +684,11 @@ field; a file's token goes with
 or seed variable. A `wss://` NATS URL uses TLS WebSocket; see
 `packages/envoy-client/README.md`, "NATS connection", for certificate trust and reconnects.
 `ENVOY_INBOUND=listener` (or `"inbound": "listener"` in the `envoy` section)
-takes inbound messages through the listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`,
-over HTTPS alone, with the session's own broker token, rather than over NATS: for an agent on a
-machine with no NATS connection to the deployment. It is refused beside `ENVOY_NATS_URL` or
-`envoy.natsUrls`, naming both, with a bearer for the listener, with no broker route, and for a
-process that names no session. With the setting, a listener at a plain http address of another
+takes inbound messages through the edge relay at `<ENVOY_URL>/v1/sessions/<id>/relay` instead
+of NATS. Set the listener URL explicitly and give Envoy a Dispatch personal agent token through
+`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`. The socket and HTTP calls use that token;
+neither trades at the broker. Do not set `ENVOY_NATS_URL` or `envoy.natsUrls` for this session.
+The relay requires a session ID. A listener at a plain HTTP address of another
 machine turns Envoy off as a whole, its tools included, a NATS server named or not (the token
 would cross the network unencrypted; a conflict with a NATS server is named first; this machine's
 own listener may be plain http, and a session not set to `listener` keeps plain http); the

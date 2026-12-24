@@ -17,9 +17,11 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -48,18 +50,16 @@ const (
 )
 
 const (
-	relaySocketCloseExpired = 4401
 	relaySocketCloseRefused = 4403
 
-	relaySocketReasonExpired           = "credential_expired"
-	relaySocketReasonRefused           = "credential_refused"
-	relaySocketReasonMembershipHeld    = "membership_held"
-	relaySocketReasonDeadlinePassed    = "deadline_passed"
-	relaySocketReasonBrokerUnavailable = "broker_unavailable"
-	relaySocketReasonNATSUnavailable   = "nats_unavailable"
-	relaySocketReasonSlowConsumer      = "slow_consumer"
-	relaySocketReasonStopping          = "listener_stopping"
-	relaySocketReasonTextOnly          = "text_frames_only"
+	relaySocketReasonRefused         = "credential_refused"
+	relaySocketReasonMembershipHeld  = "membership_held"
+	relaySocketReasonDeadlinePassed  = "deadline_passed"
+	relaySocketReasonUnanswered      = "agent_token_unanswered"
+	relaySocketReasonNATSUnavailable = "nats_unavailable"
+	relaySocketReasonSlowConsumer    = "slow_consumer"
+	relaySocketReasonStopping        = "listener_stopping"
+	relaySocketReasonTextOnly        = "text_frames_only"
 )
 
 const (
@@ -77,10 +77,11 @@ func relaySocketCheckInterval() time.Duration {
 
 type relaySockets struct {
 	client                    *bus.Client
-	brokers                   *brokerTokens
+	tokens                    *agenttoken.Admission
+	sessions                  *session.SessionRegistry
 	logger                    *logging.Logger
-	repositories              *edgeRepositories
 	upgrader                  websocket.Upgrader
+	bindingRecheckSent        bus.Sent
 	relaySocketCheckEvery     time.Duration
 	closeGrace                time.Duration
 	writeWait                 time.Duration
@@ -98,11 +99,12 @@ type relaySockets struct {
 	stopped bool
 }
 
-func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.Logger) *relaySockets {
+func newRelaySockets(client *bus.Client, tokens *agenttoken.Admission, sessions *session.SessionRegistry, logger *logging.Logger) *relaySockets {
 	return &relaySockets{
-		client:  client,
-		brokers: brokers,
-		logger:  logger,
+		client:   client,
+		tokens:   tokens,
+		sessions: sessions,
+		logger:   logger,
 		upgrader: websocket.Upgrader{
 			Subprotocols:     []string{relaySubprotocol},
 			HandshakeTimeout: relaySocketWriteWait,
@@ -142,37 +144,32 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "the session is not one NATS subject token: it holds a '.', '*', '>', whitespace or a control character")
 		return
 	}
-	caller, ok := brokerCaller(r)
+	caller, ok := agentCallerOf(r)
 	if !ok {
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		refuseEdge(http.StatusUnauthorized, "agent_token_required", "this listener requires a Dispatch personal agent token").write(w)
 		return
 	}
-	if refusal := sessionNotBound(r, s.logger, session); refusal != "" {
-		writeJSONError(w, http.StatusForbidden, refusal)
+	if err := s.checkBinding(r.Context(), session, caller, false); err != nil {
+		writeSocketBindingError(w, err)
 		return
 	}
 	if !slices.Contains(websocket.Subprotocols(r), relaySubprotocol) {
 		writeJSONError(w, http.StatusBadRequest, "the relay socket speaks the subprotocol "+relaySubprotocol)
 		return
 	}
-	_, expires, err := s.brokers.verifier.Load().LiveUntil(r.Context(), r)
-	if err != nil {
-		refuseBrokerToken(w, s.logger, r, s.brokers, nil, err)
-		return
-	}
+	raw, _ := strings.CutPrefix(r.Header.Get("Authorization"), bearerPrefix)
 	socket := &relaySocket{
-		sockets:      s,
-		session:      session,
-		admitted:     caller,
-		expires:      expires,
-		check:        r.Clone(context.Background()),
-		repositories: s.repositories,
-		subs:         map[int64]*nats.Subscription{},
-		replies:      map[string]time.Time{},
-		done:         make(chan struct{}),
-		pumped:       make(chan struct{}),
-		wake:         make(chan struct{}, 1),
+		sockets:  s,
+		session:  session,
+		admitted: caller,
+		raw:      raw,
+		subs:     map[int64]*nats.Subscription{},
+		replies:  map[string]time.Time{},
+		done:     make(chan struct{}),
+		pumped:   make(chan struct{}),
+		wake:     make(chan struct{}, 1),
 	}
+	socket.validUntil.Store(agenttoken.AnswerEnds(caller.AskedAt).UnixMilli())
 	if status, refusal := s.admit(socket); status != 0 {
 		writeJSONError(w, status, refusal)
 		return
@@ -225,14 +222,14 @@ func (s *relaySockets) stop() {
 }
 
 type relaySocket struct {
-	sockets      *relaySockets
-	conn         *websocket.Conn
-	session      string
-	admitted     ciphertoken.Caller
-	caller       *relayCaller
-	expires      time.Time
-	check        *http.Request
-	repositories *edgeRepositories
+	sockets    *relaySockets
+	conn       *websocket.Conn
+	session    string
+	admitted   agenttoken.Caller
+	caller     *relayCaller
+	raw        string
+	validUntil atomic.Int64
+	scopeWrite atomic.Uint32
 
 	writeMu sync.Mutex
 	ended   atomic.Bool
@@ -251,7 +248,6 @@ type relaySocket struct {
 	replies     map[string]time.Time
 	replyOrder  []forwardedReply
 	strayLogged atomic.Bool
-	unknownNaks atomic.Int64
 	noticeHolds atomic.Int64
 
 	endOnce sync.Once
@@ -352,8 +348,12 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 		return
 	}
 	sid := *frame.SID
-	subject := bus.DeliverSubject(socket.session)
-	if frame.Subject != subject {
+	if frame.Subject != bus.DeliverSubject(socket.session) {
+		socket.refuse(frame.SID, relayErrSubjectNotGranted)
+		return
+	}
+	subject, err := bus.EdgeDeliverSubject(socket.admitted.TokenID, socket.session)
+	if err != nil {
 		socket.refuse(frame.SID, relayErrSubjectNotGranted)
 		return
 	}
@@ -414,7 +414,7 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 
 func (socket *relaySocket) publish(frame relayClientFrame) {
 	_, first := relayFirstHandling(frame.Data)
-	if (first && !relayProofOf(frame.Subject, socket.session)) ||
+	if !socket.liveAnswer() || (first && !relayProofOf(frame.Subject, socket.session)) ||
 		(!first && (!socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data))) {
 		socket.refuse(nil, relayErrPublishNotGranted)
 		return
@@ -449,9 +449,14 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		socket.stray(msg)
 		return
 	}
+	if !socket.liveAnswer() {
+		return
+	}
 	subject := msg.Header.Get(bus.RelayHeaderSubject)
 	verdict, cause := socket.frameVerdict(subject, msg)
-	socket.endUnknownNaks(verdict)
+	if !socket.liveAnswer() {
+		return
+	}
 	if verdict.action != framePass {
 		socket.withhold(msg, subject, verdict, cause)
 		return
@@ -466,22 +471,13 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := bus.RelayReplyDone
-	switch {
-	case verdict.action == frameAnswerUnknown, verdict.action == frameHold, msg.Header.Get(bus.RelayHeaderGap) == "true":
+	if verdict.action == frameHold || msg.Header.Get(bus.RelayHeaderGap) == "true" {
 		answer = bus.RelayReplyNak
-	default:
-		if socket.repositories != nil {
-			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
-		}
 	}
-	switch {
-	case verdict.action == frameHold:
+	if verdict.action == frameHold {
 		socket.logNoticeHold(msg, subject, verdict.reason, answer, cause)
-	case verdict.action != frameAnswerUnknown:
+	} else {
 		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session",
-			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
-	case socket.unknownNaks.Add(1) == 1:
-		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session for want of a fresh repository answer; it answers each such frame nak, unlogged, until a fresh answer decides a GitHub frame of its session, which is logged",
 			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
 	}
 	marked := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
@@ -491,16 +487,6 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	if err := socket.sockets.client.Connection().PublishMsg(marked); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
-	}
-}
-
-func (socket *relaySocket) endUnknownNaks(verdict frameVerdict) {
-	if !verdict.answered {
-		return
-	}
-	if naked := socket.unknownNaks.Swap(0); naked > 0 {
-		socket.sockets.logger.Info("listener: the relay socket decides its session's GitHub frames by a fresh repository answer again",
-			slog.String("session_id", socket.session), slog.Int64("given_back", naked))
 	}
 }
 
@@ -570,17 +556,39 @@ func (socket *relaySocket) forwarded(subject string) bool {
 
 var errRelaySocketEnded = errors.New("the relay socket has ended")
 
+const (
+	relayScopeOpen uint32 = iota
+	relayScopeFinishing
+	relayScopeRefused
+)
+
+func (socket *relaySocket) refuseScope() {
+	if socket.scopeWrite.Swap(relayScopeRefused) == relayScopeFinishing {
+		_ = socket.conn.Close()
+	}
+	socket.validUntil.Store(0)
+}
+
 func (socket *relaySocket) write(frame any) error {
 	socket.writeMu.Lock()
 	defer socket.writeMu.Unlock()
-	if socket.ended.Load() {
+	if socket.ended.Load() || socket.scopeWrite.Load() == relayScopeRefused {
 		return errRelaySocketEnded
 	}
-	if err := socket.conn.SetWriteDeadline(time.Now().Add(socket.sockets.writeWait)); err != nil {
+	wait := socket.sockets.writeWait
+	_, delivery := frame.(relayMsgFrame)
+	if delivery {
+		remaining := socket.answerRemaining()
+		if remaining <= 0 {
+			return errRelaySocketEnded
+		}
+		wait = min(wait, remaining)
+	}
+	if err := socket.conn.SetWriteDeadline(time.Now().Add(wait)); err != nil {
 		return err
 	}
-	if err := writeFragments(socket.conn, frame); err != nil {
-		if socket.ended.Load() {
+	if err := socket.writeFragments(frame, delivery); err != nil {
+		if socket.ended.Load() || socket.scopeWrite.Load() == relayScopeRefused {
 			return errRelaySocketEnded
 		}
 		return err
@@ -588,23 +596,42 @@ func (socket *relaySocket) write(frame any) error {
 	return nil
 }
 
-func writeFragments(conn *websocket.Conn, frame any) error {
+func (socket *relaySocket) writeFragments(frame any, delivery bool) error {
+	conn := socket.conn
 	w, err := conn.NextWriter(websocket.TextMessage)
 	if err != nil {
 		return err
 	}
-	err = json.NewEncoder(fragments{w}).Encode(frame)
+	pieces := fragments{w: w}
+	if delivery {
+		pieces.scopeWrite = &socket.scopeWrite
+	}
+	err = json.NewEncoder(pieces).Encode(frame)
+	if delivery {
+		if !socket.scopeWrite.CompareAndSwap(relayScopeOpen, relayScopeFinishing) {
+			return errRelaySocketEnded
+		}
+	}
 	if closeErr := w.Close(); err == nil {
 		err = closeErr
+	}
+	if delivery {
+		socket.scopeWrite.CompareAndSwap(relayScopeFinishing, relayScopeOpen)
 	}
 	return err
 }
 
-type fragments struct{ w io.Writer }
+type fragments struct {
+	w          io.Writer
+	scopeWrite *atomic.Uint32
+}
 
 func (f fragments) Write(p []byte) (int, error) {
 	written := 0
 	for written < len(p) {
+		if f.scopeWrite != nil && f.scopeWrite.Load() == relayScopeRefused {
+			return written, errRelaySocketEnded
+		}
 		n, err := f.w.Write(p[written:min(len(p), written+relaySocketWriteFragment)])
 		written += n
 		if err != nil {
@@ -656,24 +683,24 @@ func (socket *relaySocket) end(code int, reason string) {
 func (socket *relaySocket) watch() {
 	ticker := time.NewTicker(socket.sockets.relaySocketCheckEvery)
 	defer ticker.Stop()
-	var expiry <-chan time.Time
-	if !socket.expires.IsZero() {
-		timer := socket.sockets.newExpiryTimer(socket.expires.Sub(socket.sockets.now()))
-		defer timer.Stop()
-		expiry = timer.C()
-	}
+	expiry := socket.sockets.newExpiryTimer(socket.answerRemaining())
+	defer expiry.Stop()
 	for {
 		select {
 		case <-socket.done:
 			return
 		case <-ticker.C:
-		case <-expiry:
-			expiry = nil
+		case <-expiry.C():
+			if !socket.liveAnswer() {
+				socket.end(websocket.CloseTryAgainLater, relaySocketReasonUnanswered)
+				return
+			}
 		}
 		if code, reason := socket.verdict(); code != 0 {
 			socket.end(code, reason)
 			return
 		}
+		expiry.Reset(socket.answerRemaining())
 		if !socket.subscribed() {
 			socket.end(websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
 			return
@@ -705,51 +732,73 @@ func (socket *relaySocket) subscribed() bool {
 	return true
 }
 
-func (socket *relaySocket) verdict() (int, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
-	defer cancel()
-	verifier := socket.sockets.brokers.verifier.Load()
-	caller, until, err := verifier.LiveUntil(ctx, socket.check)
-	var why string
-	switch {
-	case err == nil:
-		if !until.IsZero() && !socket.sockets.now().Before(until) {
-			return relaySocketCloseExpired, relaySocketReasonExpired
-		}
-		if caller.Held {
-			socket.sockets.logger.Warn("listener: the broker answers the relay socket's person held; it is closed",
-				slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonMembershipHeld))
-			return relaySocketCloseRefused, relaySocketReasonMembershipHeld
-		}
-		if sameRelayCaller(caller, socket.admitted) {
-			return 0, ""
-		}
-		why = "the broker's answer names another caller than the socket was opened as"
-	case errors.Is(err, ciphertoken.ErrExpiring):
-		return relaySocketCloseExpired, relaySocketReasonExpired
-	case errors.Is(err, ciphertoken.ErrNotActive):
-		if !socket.expires.IsZero() && !socket.sockets.now().Before(socket.expires) {
-			return relaySocketCloseExpired, relaySocketReasonExpired
-		}
-		why = err.Error()
-	case errors.Is(err, ciphertoken.ErrNotASession), errors.Is(err, ciphertoken.ErrKeyMismatch):
-		why = err.Error()
-	case errors.Is(err, ciphertoken.ErrStandingLapsed):
-		socket.sockets.logger.Warn("listener: whether the relay socket's person may still act could not be read; it is closed",
-			slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonDeadlinePassed))
-		return websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed
-	default:
-		socket.sockets.logger.Warn("listener: the relay socket could not ask the broker about its token; it is closed",
-			slog.String("session_id", socket.session), slog.String("reason", brokerTokenReason(err)))
-		return websocket.CloseTryAgainLater, relaySocketReasonBrokerUnavailable
-	}
-	socket.sockets.logger.Warn("listener: the relay socket's token no longer admits it; it is closed",
-		slog.String("session_id", socket.session), slog.String("why", why))
-	return relaySocketCloseRefused, relaySocketReasonRefused
+func (socket *relaySocket) answerRemaining() time.Duration {
+	return time.UnixMilli(socket.validUntil.Load()).Sub(socket.sockets.now())
 }
 
-func sameRelayCaller(answer, admitted ciphertoken.Caller) bool {
-	return answer.Session == admitted.Session && answer.Person == admitted.Person && answer.Service == admitted.Service &&
-		answer.ProjectScope == admitted.ProjectScope && answer.ReadOnly == admitted.ReadOnly &&
-		slices.Equal(answer.Projects, admitted.Projects)
+func (socket *relaySocket) liveAnswer() bool {
+	return socket.answerRemaining() > 0
+}
+
+func (socket *relaySocket) verdict() (int, string) {
+	remaining := socket.answerRemaining()
+	if remaining <= 0 {
+		return websocket.CloseTryAgainLater, relaySocketReasonUnanswered
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), min(relaySocketCheckWait, remaining))
+	defer cancel()
+	caller, err := socket.sockets.tokens.Admit(ctx, socket.raw)
+	var unavailable *agenttoken.UnavailableError
+	switch {
+	case errors.As(err, &unavailable):
+		if socket.liveAnswer() {
+			return 0, ""
+		}
+		return websocket.CloseTryAgainLater, relaySocketReasonUnanswered
+	case err != nil, caller.TokenID != socket.admitted.TokenID, caller.Owner != socket.admitted.Owner:
+		socket.refuseScope()
+		return relaySocketCloseRefused, relaySocketReasonRefused
+	}
+	changed := !slices.Equal(caller.Projects, socket.admitted.Projects)
+	if changed {
+		socket.refuseScope()
+	}
+	bindingErr := socket.sockets.checkBinding(ctx, socket.session, caller, true)
+	if changed {
+		return relaySocketCloseRefused, relaySocketReasonRefused
+	}
+	if err := bindingErr; err != nil {
+		if errors.Is(err, session.ErrEdgeNotBound) {
+			socket.refuseScope()
+			return relaySocketCloseRefused, relaySocketReasonRefused
+		}
+		if socket.liveAnswer() {
+			return 0, ""
+		}
+		return websocket.CloseTryAgainLater, relaySocketReasonUnanswered
+	}
+	socket.validUntil.Store(agenttoken.AnswerEnds(caller.AskedAt).UnixMilli())
+	return 0, ""
+}
+
+func (s *relaySockets) checkBinding(ctx context.Context, id string, caller agenttoken.Caller, refresh bool) error {
+	entry, found, err := s.sessions.StoredByWriter(ctx, id)
+	if err != nil || !found {
+		return err
+	}
+	if !entry.BoundTo(caller.TokenID) {
+		return session.ErrEdgeNotBound
+	}
+	if refresh {
+		return s.sessions.RecheckEdgeWithin(ctx, id, edgeBindingOf(caller), caller.Projects, s.bindingRecheckSent)
+	}
+	return nil
+}
+
+func writeSocketBindingError(w http.ResponseWriter, err error) {
+	if errors.Is(err, session.ErrEdgeNotBound) {
+		refuseEdge(http.StatusForbidden, edgeSessionNotBoundReason, "this session belongs to another credential").write(w)
+		return
+	}
+	writeStoreError(context.Background(), w, err, http.StatusServiceUnavailable)
 }

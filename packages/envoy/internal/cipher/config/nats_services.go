@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -119,21 +118,31 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, or edge-listener/<machine id>=<account>, with an optional =<issuer name>[,<issuer name>…] suffix; scope * or - where allowed, or <KEY>[,<KEY>…] for proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe, and the account system:serviceaccount:<namespace>:<name> or google:<service account email>; got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
 	if !ok || !named {
 		return NATSService{}, form()
 	}
-	parts := strings.Split(head, "/")
-	if len(parts) != 3 {
+	kind, rest, ok := strings.Cut(head, "/")
+	if !ok {
 		return NATSService{}, form()
 	}
-	entry := NATSService{Kind: NATSServiceKind(parts[0]), Text: text}
-	machineID, scope := parts[1], parts[2]
+	entry := NATSService{Kind: NATSServiceKind(kind), Text: text}
 	requiresMachine, known := natsServiceMachines[entry.Kind]
 	if !known {
+		return NATSService{}, form()
+	}
+	machineID, scope, scoped := strings.Cut(rest, "/")
+	if entry.Kind == NATSEdgeListener {
+		if scoped {
+			if strings.Contains(scope, "/") {
+				return NATSService{}, form()
+			}
+			return NATSService{}, fmt.Errorf("%s entry %q gives an edge listener a scope; write %q instead", NATSServicesVariable, text, "edge-listener/"+machineID+"="+strings.TrimPrefix(text, head+"="))
+		}
+	} else if !scoped || strings.Contains(scope, "/") {
 		return NATSService{}, form()
 	}
 	if requiresMachine {
@@ -151,9 +160,9 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 	}
 	switch {
-	case entry.Kind == NATSEdgeListener && (scope == allProjectsScope || scope == exchangeScope):
-		return NATSService{}, fmt.Errorf("%s entry %q gives an edge listener %s, and an edge listener serves only the projects its entry names: write them as <KEY>[,<KEY>…]", NATSServicesVariable, text, scope)
-	case entry.Kind == NATSEdgeListener || entry.Kind == NATSProofFrontier:
+	case entry.Kind == NATSEdgeListener:
+		entry.AllProjects = true
+	case entry.Kind == NATSProofFrontier:
 		projects, err := serviceProjects(text, scope)
 		if err != nil {
 			return NATSService{}, err
@@ -213,16 +222,4 @@ func serviceProjects(text, scope string) ([]string, error) {
 		return nil, fmt.Errorf("%s entry %q lists projects that are no list of project keys: %w", NATSServicesVariable, text, err)
 	}
 	return projects, nil
-}
-
-func (n NATSCallout) EdgeListeners() []api.EdgeListener {
-	var edges []api.EdgeListener
-	for _, entry := range n.Services {
-		if entry.Kind == NATSEdgeListener {
-			edges = append(edges, api.EdgeListener{
-				Account: entry.Account, Issuers: slices.Clone(entry.Issuers), Projects: slices.Clone(entry.Projects),
-			})
-		}
-	}
-	return edges
 }

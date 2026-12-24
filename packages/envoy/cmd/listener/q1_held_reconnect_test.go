@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,6 +65,18 @@ type heldRegistration struct {
 	at     time.Time
 }
 
+type heldRegistrationStartedKey struct{}
+
+type heldRegistrationClock struct{ clock.Clock }
+
+func (c heldRegistrationClock) WithDeadline(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	ctx, cancel := c.Clock.WithDeadline(ctx, deadline)
+	if started, ok := ctx.Value(heldRegistrationStartedKey{}).(func()); ok {
+		started()
+	}
+	return ctx, cancel
+}
+
 func heldReconnectRun(t *testing.T, run int) int {
 	_, url := testnats.StartOnMemoryFilesystem(t)
 	rig, hold, _, client := heldReplyListenerOn(t, url)
@@ -73,7 +86,7 @@ func heldReconnectRun(t *testing.T, run int) int {
 	}
 	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
 	l := &heldReconnectListener{rig: rig, hold: hold, client: client, relays: relays}
-	rig.deps.consumers.beforeRegister = func() { l.registering.Add(1) }
+	rig.deps.clock = heldRegistrationClock{rig.deps.clk()}
 	for i := range heldReconnectSessions {
 		sessionID := fmt.Sprintf("ses_held_reconnect_%02d", i)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -140,11 +153,18 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) int {
 		arrived[i] = time.Now()
 		go func() {
 			recorder := httptest.NewRecorder()
-			l.rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
+			var started atomic.Bool
+			ctx := context.WithValue(t.Context(), heldRegistrationStartedKey{}, func() {
+				if started.CompareAndSwap(false, true) {
+					l.registering.Add(1)
+				}
+			})
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1")))
+			l.rig.mux.ServeHTTP(recorder, request)
 			answers[i] <- heldRegistration{status: recorder.Code, body: recorder.Body.String(), at: time.Now()}
 		}()
 	}
-	testwait.Until(t, "each registration to reach its consumer call while the hub is cut (the last read is how many had)", func() (int64, bool) {
+	testwait.Until(t, "each registration to start its budget while the hub is cut", func() (int64, bool) {
 		reached := l.registering.Load()
 		return reached, reached >= int64(len(l.sessions))
 	})

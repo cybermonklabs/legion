@@ -36,7 +36,7 @@ func logged(t *testing.T, server *testnats.Server, what string) {
 func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
-	edge := edge(t, "m", "PRIV")
+	edge := edge(t, "m")
 	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
@@ -118,7 +118,7 @@ func TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI(t *testing.T) 
 	edgeSeed, edgeKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	edge, listener := edge(t, "m"), natsgrant.Listener("shared")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
@@ -238,7 +238,7 @@ func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
 	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
 	otherSeed, otherKey := testnats.User(t)
-	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	edge, shared := edge(t, "m"), natsgrant.Listener("shared")
 	everything := []string{">"}
 	_, uri := testnats.StartConfig(t, twoAccountsConfig(
 		[]testnats.StaticUser{
@@ -397,7 +397,7 @@ func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
-	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	edge, shared := edge(t, "m"), natsgrant.Listener("shared")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
@@ -443,7 +443,7 @@ func TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
-	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	edge, shared := edge(t, "m"), natsgrant.Listener("shared")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},

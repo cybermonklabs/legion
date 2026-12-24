@@ -367,13 +367,49 @@ An isolated test can set `GITHUB_API_URL` and `GIT_FACTS_GIT_BASE` to its own en
 
 ## The edge listener's deployment
 
-The edge listener is the listener that `ENVOY_EDGE_PROJECTS` sets, which an outside person's agents reach Envoy through.
-The header of `cmd/listener/project_scope.go` holds its rules and names the function that holds each one.
-`cmd/listener/edge_frames.go` holds the frame rules, and `cmd/listener/edge_forwarded.go` reads the caller's address, as it does on every listener for a peer in `ENVOY_TRUSTED_PROXY_RANGES` (`deploy/README.md`).
-`readyzHandler` (`cmd/listener/starting_gate.go`) serves `/readyz`.
-`proofReleasingWriter` (`cmd/listener/brokerauth.go`) handles the DPoP proof a `503` gives back.
-`cmd/listener/relay_socket.go` holds the relay socket's protocol and limits.
-The deployment constraints and address-limit caveat below remain outside those code rules:
+Set `ENVOY_EDGE_DISPATCH_URL` to Dispatch's HTTPS base URL to run the listener in edge mode.
+Plain HTTP is allowed only on loopback. Without this setting the listener runs in shared mode.
+The obsolete `ENVOY_EDGE_PROJECTS` setting refuses startup, and edge mode refuses shared
+bearer, identity, broker-token and webhook settings.
+
+Each `/v1` request presents a personal Dispatch agent token as `Authorization: Bearer <token>`.
+The edge checks that token at Dispatch's `/api/v1/whoami` and uses the projects on the token's
+list that its owner can still see. The listener has no Dispatch credential of its own.
+A broker token gets `401 agent_token_required`, a token with no allowed projects gets
+`403 agent_token_refused`, and an unanswered check gets `503 agent_token_unanswered`.
+
+First registration binds the session ID to the token before writing interests or starting a
+relay. A competing first registration waits for that decision. If the session store cannot
+answer, the listener returns `503 session_principal_unanswered` with `Retry-After: 1`.
+A previous registration with no recorded identity or one owned by another credential gets
+`403 session_not_bound`. Neither refusal creates a binding. While a binding exists, a
+different credential cannot change the session's registration, interests or claims through
+the edge or through a shared listener that checks the binding. A person can have at most
+16 live edge sessions across their tokens.
+
+Set `ENVOY_INBOUND=listener` or `envoy.inbound: "listener"` on a client that uses the edge.
+Set `ENVOY_URL` or `envoy.url` to the listener's HTTPS URL (plain HTTP is allowed only on
+loopback). Supply the token in `ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`. The client
+does not trade at the broker for this route. Leave NATS servers unset to receive messages
+through the edge's relay socket.
+
+The WebSocket at `GET /v1/sessions/{session}/relay` requires the `envoy-relay.v1`
+subprotocol and the same bearer. It maps the session's relay subscription to a NATS subject
+that contains the token ID and the session ID. The listener refuses subscriptions to GitHub
+topics and withholds GitHub frames and frames outside the token's scope; see
+[`project_scope.go`](cmd/listener/project_scope.go) and [`edge_frames.go`](cmd/listener/edge_frames.go).
+The socket rechecks its token with Dispatch every 20 seconds. A refusal or changed project
+list closes it with `4403 credential_refused`. If Dispatch stops answering, the socket stops
+delivery 40 seconds after the start of the request that gave its last answer, then closes
+with `1013 agent_token_unanswered`. [`relay_socket.go`](cmd/listener/relay_socket.go) documents
+the protocol and limits.
+
+The edge trusts the second-to-last entry of the one `X-Forwarded-For` line only from Google's
+load balancer or a peer in `ENVOY_TRUSTED_PROXY_RANGES`. Shared listeners still require a
+verified broker token from a peer in the configured proxy ranges. The starting gate returns
+`503` before either listener checks credentials. An edge retry needs no DPoP proof; a shared
+listener behind a trusted proxy gives back the proof for a request without a body when its
+handler returns `503` (`proofReleasingWriter` in `cmd/listener/brokerauth.go`).
 
 - `/metrics` and `/healthz` answer on the edge's port with no credential, so the edge's public route forwards `/v1/` alone.
   The edge's load balancer health check reads `/readyz`, and the deployment's health-check policy for the edge names that path.
@@ -383,6 +419,18 @@ The deployment constraints and address-limit caveat below remain outside those c
 
 - An IPv6 caller's subnet key is not a per-person ceiling: a caller with a larger allocation has multiple buckets.
   A coarser prefix or a ceiling shared by buckets would bound that exposure (`forwardedCallerAddress`, `cmd/listener/edge_forwarded.go`).
+
+- Before enabling edge access, compare the deployed edge grant with `natsgrant.Edge`. No
+  session-held subscribe grant on the same NATS account, including a host credential, may
+  read the token-specific edge relay subjects.
+
+- Before enabling edge delivery, upgrade every process that writes the session bucket on
+  the edge's NATS account, including the shared listeners, Dispatch's listener and any
+  host listener, to a release that enforces the edge binding. Keep all writers on such a
+  release while edge delivery is enabled. An older writer can replace a bound registration
+  and relay it on `notifications.envoy.deliver.<session>` while leaving the edge binding
+  field in place. It can also delete the binding. Disable the edge route before rolling any
+  of those writers back to a release that does not check the binding.
 
 ## The listener's conditional role claim
 

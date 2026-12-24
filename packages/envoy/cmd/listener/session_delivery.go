@@ -89,7 +89,6 @@ type sessionDelivery struct {
 	stream                 *bus.Client
 	logger                 *logging.Logger
 	relay                  sessionRelay
-	admissions             edgeAdmissions
 	consumerCounts         *sessionConsumerCounts
 	outcomes               *deliveryOutcomes
 	gaps                   *gapNotices
@@ -168,31 +167,6 @@ type sessionDelivery struct {
 	createsMu sync.Mutex
 	creates   map[string]*consumerCreate
 	kept      map[string]keptCreate
-}
-
-// admitHeld records the admission of r, sessionID's registration or role-claim refresh, that an
-// edge listener's relay holds the session's frames to: the projects of its broker token
-// (edgeAdmissions.admit), so its relay holds its frames to those projects and relays nothing to a
-// session it admitted none of. A registration and a role-claim refresh each record the admission
-// of their own token so the relay they start here has it before the session's next registration.
-// It records nothing on every other listener, whose relay reads the session's replicated entry
-// (privateWithholds), and nothing for a nil delivery (a listener built without one).
-func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) {
-	if d == nil {
-		return
-	}
-	if projects, held := heldProjects(r); held {
-		d.admissions.admit(sessionID, projects)
-	}
-}
-
-func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
-	if d == nil || d.relay == nil {
-		return
-	}
-	if _, held := heldProjects(r); held {
-		d.relay.registered(sessionID, false, d.mark(), relayConsumerFloor{})
-	}
 }
 
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {

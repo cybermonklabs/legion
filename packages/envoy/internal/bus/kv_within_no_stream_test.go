@@ -215,6 +215,60 @@ func TestACountingHandleCountsEachSendOfAnUpdateNoStreamTook(t *testing.T) {
 	}
 }
 
+func TestAKVWriteChecksAuthorityBeforeSendingAgain(t *testing.T) {
+	t.Parallel()
+	const bucket, key = "kv_within_authorized_retry", "target"
+	base := modernNoStreamBucket(t, bucket)
+	current := modernNoStreamSeed(t, base, key, "current")
+	kv, fault := modernNoStreamHandle(base, "Delete")
+	series := &sentCount{}
+	refused := errors.New("write authority changed")
+	ctx := WithKVWriteCheck(testwait.Context(t), bucket, key, func(context.Context) error {
+		if fault.sends != 0 {
+			return refused
+		}
+		return nil
+	})
+
+	_, err := kv.CountingSends(series).DeleteAtRead(ctx, key)
+	if !errors.Is(err, refused) || fault.sends != 1 || series.count.Load() != 1 {
+		t.Errorf("delete after refusal: error %v, %d calls, %d counted; want the refusal and one send", err, fault.sends, series.count.Load())
+	}
+	entry, readErr := base.Legacy().Get(key)
+	if !modernNoStreamEntry(entry, readErr, bucket, key, "current", current) {
+		t.Errorf("delete after refusal left %v (%v); want the pre-existing row at revision %d", entry, readErr, current)
+	}
+}
+
+func TestAKVWriteCheckAppliesOnlyToItsBucketAndKey(t *testing.T) {
+	t.Parallel()
+	const bucket, key = "kv_within_authorized_scope", "target"
+	base := modernNoStreamBucket(t, bucket)
+	other := modernNoStreamBucket(t, bucket+"_other")
+	current := modernNoStreamSeed(t, base, key, "current")
+	otherRevision := modernNoStreamSeed(t, other, key, "current")
+	refused := errors.New("write authority refused")
+	series := &sentCount{}
+	ctx := WithKVWriteCheck(testwait.Context(t), bucket, key, func(context.Context) error { return refused })
+
+	if read, err := base.ReadFromLeader(ctx, key); err != nil || read.Revision != current {
+		t.Errorf("leader read under write check: %+v (%v); want revision %d", read, err, current)
+	}
+	if _, err := base.CountingSends(series).UpdateWithin(ctx, key, []byte("forbidden"), current); !errors.Is(err, refused) || series.count.Load() != 0 {
+		t.Errorf("guarded update: error %v, %d sends; want the refusal and no send", err, series.count.Load())
+	}
+	if _, err := base.UpdateWithin(ctx, "sentinel", []byte("another key"), 1); err != nil {
+		t.Errorf("update another key in the bucket: %v", err)
+	}
+	if _, err := other.UpdateWithin(ctx, key, []byte("another bucket"), otherRevision); err != nil {
+		t.Errorf("update the same key in another bucket: %v", err)
+	}
+	entry, readErr := base.Legacy().Get(key)
+	if !modernNoStreamEntry(entry, readErr, bucket, key, "current", current) {
+		t.Errorf("guarded row: %v (%v); want original value at revision %d", entry, readErr, current)
+	}
+}
+
 func TestACountingHandleCountsNoSendItsContextHadEndedFor(t *testing.T) {
 	t.Parallel()
 	base := modernNoStreamBucket(t, "kv_within_counted_ended")

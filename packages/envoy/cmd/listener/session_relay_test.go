@@ -22,6 +22,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
@@ -63,6 +64,8 @@ func newRelayRigPatient(t *testing.T) *relayRig {
 	t.Helper()
 	return newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, math.MaxInt64)
 }
+
+func shortenEdgeNakLadder(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond }
 
 func newRelayRigOnFakeClock(t *testing.T, configureRelay ...func(*sessionRelays)) (*relayRig, *clocktest.Fake) {
 	t.Helper()
@@ -198,9 +201,14 @@ func startSessionStandIn(t *testing.T, url, sessionID string, answer func(relaye
 
 func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
 	t.Helper()
+	return startSessionStandInSubject(t, conn, sessionID, bus.DeliverSubject(sessionID), answer)
+}
+
+func startSessionStandInSubject(t *testing.T, conn *natsgo.Conn, sessionID, subject string, answer func(relayedFrame) []string) *sessionStandIn {
+	t.Helper()
 	standIn := &sessionStandIn{t: t, conn: conn, flushes: testnats.Context(t), frames: make(chan relayedFrame, 256)}
 	t.Cleanup(standIn.close)
-	if _, err := standIn.conn.Subscribe(bus.DeliverSubject(sessionID), func(msg *natsgo.Msg) {
+	if _, err := standIn.conn.Subscribe(subject, func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			standIn.probeReply.Store(&msg.Reply)
 			standIn.probed.Add(1)
@@ -968,7 +976,7 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 			testPausedRelayProbeRewinds(t, resume)
 		})
 	}
-	for _, change := range []string{"removed", "stream identity", "unfollowed", "admission", "consumer removed", "consumer replaced"} {
+	for _, change := range []string{"removed", "stream identity", "unfollowed", "expired edge answer", "consumer removed", "consumer replaced"} {
 		t.Run(change, func(t *testing.T) {
 			testPausedRelayProbeRevalidates(t, change)
 		})
@@ -1134,8 +1142,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 			session: sessionID,
 			sockets: &relaySockets{client: relay.harness.client, logger: relay.relays.logger},
 		}
-		socket.withhold(first.msg, first.msg.Header.Get(bus.RelayHeaderSubject),
-			frameVerdict{action: frameAnswerUnknown}, nil)
+		socket.withhold(first.msg, first.msg.Header.Get(bus.RelayHeaderSubject), frameHolds(), nil)
 		frame = standIn.receive(t, 1)[0]
 		if frame.item.EventID != envelopeID || frame.msg.Reply == first.msg.Reply ||
 			frame.proofSubject() == "" || frame.proofSubject() != first.proofSubject() {
@@ -1760,12 +1767,23 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 	sessionID := "ses_probe_revalidate_" + id.New()
 	agent := contracts.LegacyAgentSubject(sessionID)
 	topic := "notifications.dispatch.issue.PROBE.comment"
-	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
-	if change == "admission" {
-		rig.relays.repositories = &edgeRepositories{}
-		rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
+	relaySubject := bus.DeliverSubject(sessionID)
+	if change == "expired edge answer" {
+		relaySubject = socketTestSubject(sessionID)
 	}
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	standIn := startSessionStandInSubject(t, testnats.Connect(t, rig.url), sessionID, relaySubject, nil)
+	if change == "expired edge answer" {
+		edge := newEdgeRigServingOn(t, []string{"PRIV"}, rig)
+		requireStatus(t, edge.subscribe(t, edge.personToken(sessionID, "PRIV"), sessionID), http.StatusOK, "register the edge session")
+		entry, found, err := rig.relays.sessions.StoredByWriter(t.Context(), sessionID)
+		if err != nil || !found || entry.Edge == nil {
+			t.Fatalf("read the edge binding: found=%t, err=%v", found, err)
+		}
+		deadline := agenttoken.AnswerEnds(time.UnixMilli(entry.Edge.CheckedAt()))
+		fake.Set(deadline.Add(-relayReceiptWait - relayPauseFirst))
+	} else {
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	}
 	subject := agent
 	if change == "unfollowed" {
 		subject = topic
@@ -1809,8 +1827,6 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 		}
 	case "unfollowed":
 		rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+topic+`"]}`)
-	case "admission":
-		rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
 	}
 	marker, _ := rig.storeEvent(t, agent)
 	fake.Set(backoff)
@@ -1829,10 +1845,17 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 			t.Fatal("the probe reused a reply token and acker from the replaced consumer")
 		}
 		standIn.noneBefore(t, marker)
-	case "admission", "consumer removed":
-		testwait.Receive(t, "the relay without admission or a consumer to end", run.done)
+	case "expired edge answer", "consumer removed":
+		if change == "consumer removed" {
+			testwait.Receive(t, "the relay without a consumer to end", run.done)
+		} else {
+			testwait.Eventually(t, "the pause probe to rewind after the Dispatch answer expired", func() bool {
+				lines := edgeSessionLogLines(rig.harness.logs.String(), "INFO", "session relay ends its pause probe", sessionID)
+				return len(lines) == 1 && lines[0]["cause"] == "edge_withheld"
+			})
+		}
 		if err := rig.relays.delivery.consumers.Publish(testwait.Context(t), &natsgo.Msg{
-			Subject: bus.DeliverSubject(sessionID),
+			Subject: relaySubject,
 			Header:  natsgo.Header{bus.RelayHeaderStreamSeq: []string{"0"}},
 			Data:    marshalListenerEnvelope(t, marker),
 		}); err != nil {

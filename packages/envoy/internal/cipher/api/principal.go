@@ -20,7 +20,7 @@ type Principal struct {
 	Kind string
 	// Subject is the identity the credential verified: the launcher credential's id, the
 	// enrollment's id, the verified account of a listed caller or of a service's or the
-	// operator's token, the edge listener's account, or the signed-in person's login.
+	// operator's token, or the signed-in person's login.
 	Subject string
 	// Enrollment is the enrollment a session's proof names, "" for every other kind.
 	Enrollment string
@@ -33,7 +33,7 @@ type Principal struct {
 	// Session is the Envoy session a session's enrollment recorded, never the enrollment's id;
 	// "" for one that names none and for every other kind.
 	Session string
-	// Projects are the projects a session named, or an edge listener's entry may ask about.
+	// Projects are the projects a session named.
 	Projects []string
 	// recorded is the identity the answer's record has always named this kind by.
 	recorded string
@@ -64,9 +64,6 @@ func (c caller) principal(auth routeAuth) Principal {
 			recorded: serviceIdentity(c.service)}
 	case authOperator:
 		return Principal{Kind: answer.CallerService, Subject: c.operator, Service: "operator", recorded: "operator@" + c.operator}
-	case authEdgeListener:
-		return Principal{Kind: answer.CallerEdgeListener, Subject: c.edge.Account.Address, Projects: c.edge.Projects,
-			recorded: c.edge.Account.Address}
 	case authSignIn:
 		if c.signIn.Login == "" {
 			return Principal{Kind: answer.CallerUnauthenticated}

@@ -72,6 +72,10 @@ func (r *Registry) malformedRecordAs(msg, sessionID string, revision uint64, err
 }
 
 func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Interest, record []byte, revision uint64, replaced kvchunk.Layout, sent kvchunk.Sent) (kvchunk.Written, uint64, error) {
+	return r.putInterestWithMsgID(ctx, sessionID, row, record, revision, replaced, sent, "")
+}
+
+func (r *Registry) putInterestWithMsgID(ctx context.Context, sessionID string, row Interest, record []byte, revision uint64, replaced kvchunk.Layout, sent kvchunk.Sent, msgID string) (kvchunk.Written, uint64, error) {
 	kv, epoch := r.watcher.Handle()
 	view := func(room int) ([]byte, error) {
 		return ChunkedRecordView(room, row.Topics, func(topics []string) ([]byte, error) {
@@ -81,7 +85,10 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 		})
 	}
 	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(ctx context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
-		return kv.UpdateWithin(ctx, sessionID, head, revision)
+		if msgID == "" {
+			return kv.UpdateWithin(ctx, sessionID, head, revision)
+		}
+		return kv.UpdateWithMsgID(ctx, sessionID, head, revision, msgID)
 	}, r.now, r.logger(), interestRecord, sent)
 	return written, epoch, err
 }

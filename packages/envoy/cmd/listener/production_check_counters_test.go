@@ -272,7 +272,7 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		{name: "record write terms", run: runRecordCounterRows},
 		{name: "consumer repair rewrites", run: runRepairCounterRows},
 		{name: "reap known writes", run: runReapCounterRows},
-		{name: "edge session writes", run: runEdgeCounterRows},
+		{name: "edge binding writes", run: runEdgeCounterRows},
 	} {
 		t.Run(group.name, func(t *testing.T) {
 			t.Parallel()

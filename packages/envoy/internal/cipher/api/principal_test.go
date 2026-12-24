@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
-var theElevenAdapters = []string{
+var theTenAdapters = []string{
 	"public", "launcherAuth", "launcherEndAuth", "sessionAuth", "sessionEndAuth", "renewAuth",
-	"accountAuth", "serviceAuth", "edgeListenerAuth", "signInAuth", "operatorAuth",
+	"accountAuth", "serviceAuth", "signInAuth", "operatorAuth",
 }
 
 var theSelfAuthenticatingHandlers = map[string]string{
@@ -52,8 +52,6 @@ func adapterOf(h routeHandler) string {
 		return "accountAuth"
 	case authService:
 		return "serviceAuth"
-	case authEdgeListener:
-		return "edgeListenerAuth"
 	case authSignIn:
 		return "signInAuth"
 	case authOperator:
@@ -101,9 +99,6 @@ func principalRows() map[string]principalRow {
 			caller: caller{account: Account{Name: "dispatch"}, proved: identity.Account{Kind: "kubernetes", Address: exampleAccount}},
 			want:   Principal{Kind: answer.CallerAccount, Subject: exampleAccount, Service: "dispatch", recorded: "dispatch"}},
 		"serviceAuth": {auth: authService, caller: caller{service: login}, want: loginWant},
-		"edgeListenerAuth": {auth: authEdgeListener,
-			caller: caller{edge: EdgeListener{Account: identity.Account{Kind: "kubernetes", Address: exampleAccount}, Projects: []string{"ACME"}}},
-			want:   Principal{Kind: answer.CallerEdgeListener, Subject: exampleAccount, Projects: []string{"ACME"}, recorded: exampleAccount}},
 		"signInAuth": {auth: authSignIn, caller: caller{signIn: approval.Session{Login: person}},
 			want: Principal{Kind: answer.CallerSignIn, Subject: person, Person: person, recorded: person}},
 		"operatorAuth": {auth: authOperator, caller: caller{operator: exampleAccount},
@@ -118,10 +113,10 @@ func TestEveryAuthenticationAdapterHasAPrincipalRow(t *testing.T) {
 	for _, route := range routes() {
 		used[adapterOf(route.Handler)] = true
 	}
-	if got := slices.Sorted(maps.Keys(used)); !slices.Equal(got, slices.Sorted(slices.Values(theElevenAdapters))) {
-		t.Errorf("the route table is built from the adapters %v, want the eleven %v", got, theElevenAdapters)
+	if got := slices.Sorted(maps.Keys(used)); !slices.Equal(got, slices.Sorted(slices.Values(theTenAdapters))) {
+		t.Errorf("the route table is built from the adapters %v, want the ten %v", got, theTenAdapters)
 	}
-	for _, name := range theElevenAdapters {
+	for _, name := range theTenAdapters {
 		if _, ok := rows[name]; !ok {
 			t.Errorf("the adapter %s has no principal row", name)
 		}
@@ -140,7 +135,7 @@ func TestEveryAuthenticationAdapterHasAPrincipalRow(t *testing.T) {
 			t.Errorf("the route table has no %s, whose handler %s proves its own caller", route, handler)
 		}
 	}
-	if extra := len(rows) - len(theElevenAdapters); extra != 0 {
+	if extra := len(rows) - len(theTenAdapters); extra != 0 {
 		t.Errorf("principalRows holds %d rows that are not authentication adapters", extra)
 	}
 }

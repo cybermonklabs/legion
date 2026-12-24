@@ -52,6 +52,7 @@ type driveWorld struct {
 	github                                             *driveGitHub
 	caller                                             *brokerCaller
 	readOnly, writer, personalReadOnly, personalWriter string
+	personalReadOnlyID, personalWriterID               string
 	untiedReadOnly                                     string
 	values                                             map[string]string
 	entries                                            *clocktest.Fake
@@ -183,11 +184,12 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 	}
 	for _, token := range []struct {
 		target   *string
+		id       *string
 		scopes   []string
 		readOnly bool
 	}{
-		{&w.personalReadOnly, []string{model.ScopeRead, model.ScopePerson}, true},
-		{&w.personalWriter, []string{model.ScopePerson}, false},
+		{&w.personalReadOnly, &w.personalReadOnlyID, []string{model.ScopeRead, model.ScopePerson}, true},
+		{&w.personalWriter, &w.personalWriterID, []string{model.ScopePerson}, false},
 	} {
 		minted := mintPersonalToken(t, w.rig.handler, drivePerson, fmt.Sprintf("the drive's %v token", token.scopes), token.scopes)
 		actor, _, err := w.rig.served.optionalActor(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+minted.Token, ""))
@@ -197,6 +199,7 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 				token.scopes, credential, err, drivePerson, token.readOnly)
 		}
 		*token.target = minted.Token
+		*token.id = minted.ID
 	}
 }
 

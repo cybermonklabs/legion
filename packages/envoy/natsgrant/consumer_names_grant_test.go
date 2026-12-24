@@ -50,7 +50,7 @@ func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 	refused := []user{
 		{name: "Host", grant: natsgrant.Host("example-host-d")},
 		{name: "Session", grant: session},
-		{name: "Edge", grant: edge(t, "example-edge", "PRIV")},
+		{name: "Edge", grant: edge(t, "example-edge")},
 	}
 	var granted []testnats.GrantedUser
 	for _, list := range [][]user{allowed, refused} {

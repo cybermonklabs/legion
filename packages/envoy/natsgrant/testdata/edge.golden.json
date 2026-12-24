@@ -1,16 +1,16 @@
 {
   "machine_id": "m",
-  "projects": ["PRIV"],
   "publish": [
     "notifications.agent.>",
-    "notifications.role.PRIV.>",
-    "notifications.legion.PRIV.reports",
+    "notifications.role.*.>",
+    "notifications.legion.*.reports",
     "notifications.envoy.deliver.*",
+    "notifications.envoy.deliver.*.*",
     "notifications.envoy.relayreply.>",
     "notifications.envoy.resume.>",
     "notifications.envoy.exceptions.notifications.agent.>",
     "notifications.envoy.refused_message_end.*",
-    "notifications.envoy.exceptions.notifications.role.PRIV.>",
+    "notifications.envoy.exceptions.notifications.role.*.>",
     "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
     "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
     "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-m",
@@ -68,6 +68,7 @@
     "$JS.FC.KV_envoy_dpop_proofs.>",
     "$JS.API.STREAM.PURGE.KV_envoy_interests",
     "$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
+    "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
     "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
     "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>",
     "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
@@ -87,7 +88,7 @@
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",
-    "notifications.envoy.deliver.*",
+    "notifications.envoy.deliver.*.*",
     "notifications.envoy.relayreply.m.>"
   ],
   "publish_deny": ["notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"]

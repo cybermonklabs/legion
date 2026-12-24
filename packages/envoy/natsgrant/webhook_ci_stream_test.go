@@ -85,7 +85,7 @@ func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
 	const prefix = "$JS.EVENT.ADVISORY.STREAM."
 	const info = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
 	advisories := []string{prefix + "CREATED.ENVOY_CI_COPIES", prefix + "DELETED.ENVOY_CI_COPIES"}
-	edge, err := Edge("test-edge", []string{"PRIV"})
+	edge, err := Edge("test-edge")
 	require.NoError(t, err)
 	session, err := Session("ses_copy_epoch")
 	require.NoError(t, err)

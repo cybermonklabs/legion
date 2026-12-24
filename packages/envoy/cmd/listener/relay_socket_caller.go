@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 )
 
 type relayCaller struct {
@@ -12,11 +12,8 @@ type relayCaller struct {
 	buffered atomic.Int64
 }
 
-func relayCallerKey(caller ciphertoken.Caller) string {
-	if caller.Person != "" {
-		return "person " + caller.Person
-	}
-	return "service " + caller.Service
+func relayCallerKey(caller agenttoken.Caller) string {
+	return caller.Owner
 }
 
 func (s *relaySockets) admit(socket *relaySocket) (int, string) {

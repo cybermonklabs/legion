@@ -82,14 +82,9 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		}
 		settings.URLs = append(settings.URLs, entry)
 	}
-	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
+	if len(services) == 0 && settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" &&
 		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
-		for _, entry := range services {
-			if entry.Kind != NATSEdgeListener {
-				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS and the three seed files", entry.Text, NATSEdgeListener)
-			}
-		}
-		return NATSCallout{Services: services}, nil
+		return NATSCallout{}, nil
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
@@ -123,16 +118,6 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	}
 	settings.HoldSigningKeys = keys
 	return nil
-}
-
-func (n NATSCallout) edgeEntries() []NATSService {
-	var edges []NATSService
-	for _, entry := range n.Services {
-		if entry.Kind == NATSEdgeListener {
-			edges = append(edges, entry)
-		}
-	}
-	return edges
 }
 
 func hubURLRefusal(entry string) string {

@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   standInDeliverSubject,
   startRelaySocketStandIn,
 } from "@legion/envoy-client/test/relay-socket-stand-in";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
@@ -13,14 +12,13 @@ import { runRelaySession } from "../test/relay-session-report";
 
 const tempDir = temporaryDirectories("pi-envoy-relay-socket");
 const SESSION = "ses_relay_socket";
+const AGENT_TOKEN = `dsp_${"a".repeat(43)}`;
 
 // If this test fails because it is brittle, delete it.
 test("a relay socket session takes its relay subject on the socket and no agent stream", async () => {
-  const server = startRelaySocketStandIn();
+  const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN });
   try {
     const home = tempDir();
-    const tokenFile = join(home, "token");
-    writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`);
     const report = await runRelaySession({
       session: SESSION,
       cwd: import.meta.dir,
@@ -31,9 +29,7 @@ test("a relay socket session takes its relay subject on the socket and no agent 
         ENVOY_CONFIG_FILE: join(home, "envoy.json"),
         ENVOY_URL: server.url,
         ENVOY_INBOUND: "listener",
-        AGENT_SECRETS_URL: server.url,
-        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-        AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+        ENVOY_TOKEN: AGENT_TOKEN,
       },
     });
     const opened = server.upgrades.filter((upgrade) => upgrade.status === 101);
@@ -43,7 +39,8 @@ test("a relay socket session takes its relay subject on the socket and no agent 
       );
     }
     expect(opened.map((upgrade) => upgrade.session)).toEqual([SESSION]);
-    expect(server.minted.map((token) => token.session)).toEqual([SESSION]);
+    expect(server.tradesAsked).toBe(0);
+    expect(opened.map(({ token, proof }) => [token, proof])).toEqual([[AGENT_TOKEN, ""]]);
     if (server.refusedSubs.length > 0) {
       throw new Error(
         `the stand-in refused these subscribes: ${server.refusedSubs.map((sub) => sub.subject).join(", ")}`
@@ -61,12 +58,10 @@ test("a relay socket session takes its relay subject on the socket and no agent 
 });
 
 test("a relay subject the listener refuses is told naming why", async () => {
-  const server = startRelaySocketStandIn();
+  const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN });
   server.refuseOwnSubject = true;
   try {
     const home = tempDir();
-    const tokenFile = join(home, "token");
-    writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`);
     const refusal = `the listener's relay socket refused the subject ${standInDeliverSubject(SESSION)} (subject_not_granted)`;
     const report = await runRelaySession({
       session: SESSION,
@@ -78,9 +73,7 @@ test("a relay subject the listener refuses is told naming why", async () => {
         ENVOY_CONFIG_FILE: join(home, "envoy.json"),
         ENVOY_URL: server.url,
         ENVOY_INBOUND: "listener",
-        AGENT_SECRETS_URL: server.url,
-        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-        AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+        ENVOY_TOKEN: AGENT_TOKEN,
       },
       waitFor: "receives nothing",
     });
@@ -101,11 +94,9 @@ test("a relay subject the listener refuses is told naming why", async () => {
 
 // If this test fails because it is brittle, delete it.
 test("a reopen of the relay socket takes the relay subject again and registers a new epoch", async () => {
-  const server = startRelaySocketStandIn();
+  const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN });
   try {
     const home = tempDir();
-    const tokenFile = join(home, "token");
-    writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`);
     const epochFile = join(home, "epochs.jsonl");
     const reporting = runRelaySession({
       session: SESSION,
@@ -117,9 +108,7 @@ test("a reopen of the relay socket takes the relay subject again and registers a
         ENVOY_CONFIG_FILE: join(home, "envoy.json"),
         ENVOY_URL: server.url,
         ENVOY_INBOUND: "listener",
-        AGENT_SECRETS_URL: server.url,
-        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-        AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+        ENVOY_TOKEN: AGENT_TOKEN,
       },
       epochs: { file: epochFile, count: 2 },
     });

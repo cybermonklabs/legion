@@ -52,7 +52,7 @@ func forgedSessionBody(t *testing.T, sessionID string) []byte {
 	body, err := json.Marshal(map[string]any{
 		"session_id": sessionID, "machine_id": "edge-x", "updated_at": time.Now().UnixMilli(),
 		"projects": []string{"PUB"}, "title": "forged", "delivery": "broken", "epoch": "forged-epoch",
-		"repository_gap": "forged-mark", "client_instance_id": "forged-instance",
+		"forged_extension": true, "client_instance_id": "forged-instance",
 	})
 	if err != nil {
 		t.Fatalf("encode the RePublished record: %v", err)
@@ -69,7 +69,7 @@ func requireClearedClaimRefresh(t *testing.T, r *SessionRegistry, sessionID, wha
 	if after.SessionID != sessionID || after.MachineID != "edge-a" || !after.SelfSubscribed || len(after.Projects) != 0 || after.BrokerToken || after.CredentialRecorded() {
 		t.Errorf("%s: the record of %s is %+v, want its own key, edge-a, self-subscribed and no credential recorded", what, sessionID, after)
 	}
-	if after.Title != "" || after.Delivery != "" || after.Epoch != "" || after.RepositoryGap != "" || after.ClientInstanceID != "" {
+	if after.Title != "" || after.Delivery != "" || after.Epoch != "" || after.ClientInstanceID != "" || len(after.unknown) != 0 {
 		t.Errorf("%s: the record of %s keeps the server-written record's fields: %+v", what, sessionID, after)
 	}
 }
@@ -92,9 +92,9 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
+	prior, own, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
 	if err != nil {
-		t.Fatalf("PutClearingGap(%s) over the record republished at %d: %v", sessionID, stored, err)
+		t.Fatalf("PutClaimRefresh(%s) over the record republished at %d: %v", sessionID, stored, err)
 	}
 	requireNoOwnRecord(t, prior, own, "over the RePublish")
 	requireClearedClaimRefresh(t, r, sessionID, "after the refresh over the RePublish")
@@ -115,8 +115,8 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 	useKV(t, r, seam)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, _, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true); err != nil {
-		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
+	if _, _, _, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil); err != nil {
+		t.Fatalf("PutClaimRefresh(%s): %v", sessionID, err)
 	}
 	if raced == 0 {
 		t.Fatal("the RePublish never landed between the refresh's read and its write, so the row tests nothing")

@@ -18,9 +18,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -847,41 +847,6 @@ func relayEndRowsBeyondTheTable(t *testing.T) {
 		}
 	})
 
-	t.Run("the edge's refused admission", func(t *testing.T) {
-		t.Parallel()
-		var met *metrics.Registry
-		fake := clocktest.New(time.Now())
-		edge := newEdgeRigServing(t, []string{"PRIV"}, func(relays *sessionRelays) {
-			met = metrics.New()
-			outcomes := newDeliveryOutcomes(met)
-			relays.delivery.outcomes = outcomes
-			outcomes.follow(relays)
-			relays.clock = fake
-		})
-		rig := &outcomeRig{relayRig: edge.relayRig, met: met, fake: fake}
-		const sessionID = "ses_outcome_end_admission"
-		token := edge.personToken(sessionID, "PRIV")
-		standIn := startSessionStandIn(t, edge.url, sessionID, answerByPrefix)
-		requireStatus(t, edge.subscribe(t, token, sessionID), http.StatusOK, "the registration of "+sessionID)
-		rig.awaitStarted(t, sessionID)
-		item := storePRIVEvent(t, rig.relayRig, sessionID, "open-")
-		frames := standIn.receive(t, 1)
-		requireFrames(t, frames, item)
-		before := rig.awaitRelay(t, sessionID, "hold one open receipt", func(view relayView) bool { return view.open == 1 })
-		run := rig.runOf(t, frames[0])
-		standIn.silent.Store(true)
-		unanswered := storePRIVEvent(t, rig.relayRig, sessionID, "silent-")
-		requireFrames(t, standIn.receive(t, 1), unanswered)
-		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-		expireReceiptWait(t, rig.fake)
-		deadline := rig.fake.Now().Add(relayPauseFirst)
-		rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
-		rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
-		rig.fake.Set(deadline)
-		awaitEnded(t, run)
-		requireRelayEnd(t, rig, sessionID, before.id, false)
-	})
-
 	t.Run("a pull restart: the session-consumer connection reconnected", func(t *testing.T) {
 		t.Parallel()
 		_, url := testnats.Start(t)
@@ -1470,34 +1435,28 @@ func TestARunEndsForTheCauseThatDecidedItFirst(t *testing.T) {
 	}
 }
 
-// The edge answers nak again at each delay for a frame it withholds for want of a fresh
-// repository answer (relaySocket.withhold): the relay counts the message refused once, under its
-// first reason, and none of the marked naks as the session's nak.
+// The edge answers nak again at each delay for a retention-gap frame it withholds
+// (relaySocket.withhold): the relay counts the message refused once, under its first reason, and
+// none of the marked naks as the session's nak.
 func TestARepeatedRefusalOfOneMessageCountsOnce(t *testing.T) {
 	t.Parallel()
-	grant, err := newEdgeGrant("test-machine", []string{"PRIV"}, metrics.New())
-	if err != nil {
-		t.Fatalf("the edge's grant: %v", err)
-	}
-	rig := outcomeRigOver(newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant))
-	rig.relays.nakDelay = 20 * time.Millisecond
-	rig.relays.setOwned(true)
+	edge, rig := newEdgeOutcomeRig(t, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })
 	const sessionID = "ses_outcome_refused_again"
-	socket := socketOver(t, rig.relayRig, sessionID, []string{"PRIV"})
-	copies := forwardToSocket(t, rig.relayRig, sessionID, socket)
-	subject := contracts.GithubRepositoryPrefix("acme", "pub") + ".pr.1"
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", subject))
+	socket := socketOver(t, edge.relayRig, sessionID, []string{"PRIV"})
+	copies := forwardToSocket(t, edge.relayRig, sessionID, socket, func(msg *natsgo.Msg) {
+		msg.Header.Set(bus.RelayHeaderGap, "true")
+		msg.Header.Set(bus.RelayHeaderGapReason, string(bus.RelayGapRetention))
+	})
+	requireStatus(t, edge.subscribe(t, edge.personToken(sessionID, "PRIV", "PUB"), sessionID), http.StatusOK, "the registration of "+sessionID)
 	rig.awaitStarted(t, sessionID)
-	item := listenerTestEnvelope(subject, "outcome-github-"+id.New())
-	item.Source = "github"
-	item.Payload = `{"kind":"pr","action":"opened","repo":"acme/pub"}`
-	if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
-		t.Fatalf("store a GitHub event: %v", err)
+	own := contracts.LegacyAgentSubject(sessionID)
+	if _, err := rig.harness.client.JS().Publish(own, routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), own, "")); err != nil {
+		t.Fatalf("store PUB's frame: %v", err)
 	}
 	for range 3 {
-		testwait.Receive(t, "a copy of the withheld GitHub event", copies)
+		testwait.Receive(t, "a copy of the withheld frame", copies)
 	}
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldAnswerUnknown): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldProjectNotHeld): 1})
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeNak): 0, outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, handoverReceiptsMetric: 0,
 	})
@@ -1534,18 +1493,37 @@ func TestAWithheldAnswerForAReasonOutsideTheListCountsAsOther(t *testing.T) {
 
 func socketOver(t *testing.T, rig *relayRig, sessionID string, projects []string) *relaySocket {
 	t.Helper()
-	logger := rig.harness.config.logger
-	return &relaySocket{sockets: &relaySockets{client: rig.harness.client, logger: logger}, session: sessionID,
-		admitted: ciphertoken.Caller{Projects: projects},
-		repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), projects,
-			newEdgeWithheldCounter(metrics.New()), logger)}
+	socket := &relaySocket{sockets: &relaySockets{client: rig.harness.client, logger: rig.harness.config.logger, now: time.Now}, session: sessionID,
+		admitted: agenttoken.Caller{Projects: projects}}
+	socket.validUntil.Store(time.Now().Add(agenttoken.AnswerLife).UnixMilli())
+	return socket
 }
 
-func forwardToSocket(t *testing.T, rig *relayRig, sessionID string, socket *relaySocket) <-chan *natsgo.Msg {
+func newEdgeOutcomeRig(t *testing.T, configure ...func(*sessionRelays)) (*edgeRig, *outcomeRig) {
+	t.Helper()
+	grant, err := newEdgeGrant("test-machine", metrics.New())
+	if err != nil {
+		t.Fatalf("the edge's grant: %v", err)
+	}
+	var met *metrics.Registry
+	edge := newEdgeRigServingOn(t, []string{"PRIV"}, newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant),
+		append([]func(*sessionRelays){func(relays *sessionRelays) {
+			met = metrics.New()
+			outcomes := newDeliveryOutcomes(met)
+			relays.delivery.outcomes = outcomes
+			outcomes.follow(relays)
+		}}, configure...)...)
+	return edge, &outcomeRig{relayRig: edge.relayRig, met: met}
+}
+
+func forwardToSocket(t *testing.T, rig *relayRig, sessionID string, socket *relaySocket, edits ...func(*natsgo.Msg)) <-chan *natsgo.Msg {
 	t.Helper()
 	copies := make(chan *natsgo.Msg, 64)
 	conn := testnats.Connect(t, rig.url)
-	if _, err := conn.Subscribe(bus.DeliverSubject(sessionID), func(msg *natsgo.Msg) {
+	if _, err := conn.Subscribe(socketTestSubject(sessionID), func(msg *natsgo.Msg) {
+		for _, edit := range edits {
+			edit(msg)
+		}
 		socket.forward(1, msg)
 		select {
 		case copies <- msg:
@@ -2336,7 +2314,7 @@ func TestConnectionProbesAreNotCountedAsSent(t *testing.T) {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	ctx := testwait.Context(t)
-	if !probeSessionConnection(ctx, clock.Real(), rig.harness.client, sessionID, logging.New("test")) {
+	if !probeSessionConnection(ctx, clock.Real(), rig.harness.client, sessionID, nil, logging.New("test")) {
 		t.Fatal("the probe read the session stopped while it holds its relay subject")
 	}
 	testwait.Receive(t, "the connection probe", received)
@@ -2500,13 +2478,12 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 		}},
 
 		"refusal/" + refusalTooLarge:        {"a frame too large to relay, sent as its notice (sendFrame)", tooLargeRow},
-		"refusal/" + withheldNotInProject:   {"the edge relay's verdict on a repository not in the project (acknowledgeWithheld)", edgeRefusalRow(withheldNotInProject)},
 		"refusal/" + withheldProjectNotHeld: {"the edge relay's verdict on another project's frame (acknowledgeWithheld)", edgeRefusalRow(withheldProjectNotHeld)},
 		"refusal/" + withheldAmbiguousKey:   {"the edge relay's verdict on a frame readers disagree on (acknowledgeWithheld)", edgeRefusalRow(withheldAmbiguousKey)},
 		"refusal/" + withheldPrototypeKey:   {"the edge relay's verdict on a frame with a __proto__ key (acknowledgeWithheld)", edgeRefusalRow(withheldPrototypeKey)},
 		"refusal/" + withheldDispatchProjectUnread: {"the edge relay's verdict on a Dispatch frame of no project (acknowledgeWithheld)",
 			edgeRefusalRow(withheldDispatchProjectUnread)},
-		"refusal/" + withheldAnswerUnknown: {"the edge relay's verdict on a GitHub frame with no fresh answer (acknowledgeWithheld)", edgeRefusalRow(withheldAnswerUnknown)},
+		"refusal/" + edgeGitHubNotServed: {"the edge relay's verdict on a GitHub frame (acknowledgeWithheld)", edgeRefusalRow(edgeGitHubNotServed)},
 		"refusal/" + withheldPrivateProject: {"the private-project rule's verdict on a frame of a private project the token does not name (acknowledgeWithheld)",
 			privateRefusalRow(withheldPrivateProject)},
 		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
@@ -2632,57 +2609,37 @@ func keptHourRow(t *testing.T) *metrics.Registry {
 
 func edgeRefusalRow(reason string) func(t *testing.T) {
 	return func(t *testing.T) {
-		var met *metrics.Registry
-		edge := newEdgeRigServing(t, []string{"PRIV"}, func(relays *sessionRelays) {
-			met = metrics.New()
-			outcomes := newDeliveryOutcomes(met)
-			relays.delivery.outcomes = outcomes
-			outcomes.follow(relays)
-		})
+		edge, rig := newEdgeOutcomeRig(t)
 		sessionID := "ses_outcome_edge_" + id.New()
 		token := edge.personToken(sessionID, "PRIV")
-		standIn := startSessionStandIn(t, edge.url, sessionID, answerByPrefix)
+		standIn := edge.standIn(t, sessionID)
 		own := contracts.LegacyAgentSubject(sessionID)
-		var subject string
+		requireStatus(t, edge.subscribe(t, token, sessionID), http.StatusOK, "the registration of "+sessionID)
 		var data []byte
 		switch reason {
-		case withheldNotInProject, withheldAnswerUnknown:
-			requireStatus(t, edge.subscribe(t, token, sessionID, "notifications.github.acme.two.>"), http.StatusOK, "the registration of "+sessionID)
-			if reason == withheldNotInProject {
-				edge.tick(t)
-				edge.repositories.answer("PRIV", "acme/pub")
-				edge.tick(t)
-			} else {
-				edge.repositories.failWith(http.StatusServiceUnavailable)
-				edge.clock.advance(edgeRepositoryAnswerLife + time.Second)
-			}
-			edge.storeGithubEvent(t, "acme/two", "pr.1")
-		default:
-			requireStatus(t, edge.subscribe(t, token, sessionID), http.StatusOK, "the registration of "+sessionID)
-			subject = own
-			switch reason {
-			case withheldProjectNotHeld:
-				data = routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), own, "")
-			case withheldDispatchProjectUnread:
-				data = []byte(payloadJSON(t, contracts.Envelope{EventID: "dispatch-outcome", Source: "dispatch", Topic: own, DedupeKey: "dispatch-outcome",
-					Payload: `{"type":"comment.created","actor":{"kind":"user","id":"alice"},"issue_key":null,"payload":{"body":"unplaced"}}`}))
-			case withheldAmbiguousKey:
-				data = []byte(`{"source":"agent","Source":"dispatch","topic":"` + own + `"}`)
-			case withheldPrototypeKey:
-				data = []byte(`{"source":"agent","topic":"` + own + `","__proto__":{"topic":"notifications.agent.ses_other"}}`)
-			}
-			if verdict := edgeFrameVerdict(edge.reader, sessionID, []string{"PRIV"}, subject, data); verdict.action != frameDrop || verdict.reason != reason {
-				t.Fatalf("UNKNOWN: the row's frame is judged {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, reason)
-			}
-			if _, err := edge.harness.client.JS().Publish(subject, data); err != nil {
-				t.Fatalf("store the withheld frame: %v", err)
-			}
+		case edgeGitHubNotServed:
+			data = marshalListenerEnvelope(t, listenerTestEnvelope("notifications.github.acme.pub.pr.7", "outcome-github-"+id.New()))
+		case withheldProjectNotHeld:
+			data = routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), own, "")
+		case withheldDispatchProjectUnread:
+			data = []byte(payloadJSON(t, contracts.Envelope{EventID: "dispatch-outcome", Source: "dispatch", Topic: own, DedupeKey: "dispatch-outcome",
+				Payload: `{"type":"comment.created","actor":{"kind":"user","id":"alice"},"issue_key":null,"payload":{"body":"unplaced"}}`}))
+		case withheldAmbiguousKey:
+			data = []byte(`{"source":"agent","Source":"dispatch","topic":"` + own + `"}`)
+		case withheldPrototypeKey:
+			data = []byte(`{"source":"agent","topic":"` + own + `","__proto__":{"topic":"notifications.agent.ses_other"}}`)
+		}
+		if verdict := edgeFrameVerdict(sessionID, []string{"PRIV"}, own, data); verdict.action != frameDrop || verdict.reason != reason {
+			t.Fatalf("UNKNOWN: the row's frame is judged {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, reason)
+		}
+		if _, err := edge.harness.client.JS().Publish(own, data); err != nil {
+			t.Fatalf("store the withheld frame: %v", err)
 		}
 		marker := storePRIVEvent(t, edge.relayRig, sessionID, "done-")
 		frames := standIn.receive(t, 1)
 		requireFrames(t, frames, marker)
-		awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
-		awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
+		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
 	}
 }
 
@@ -2713,15 +2670,10 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 
 func socketRefusal(t *testing.T) (*outcomeRig, <-chan *natsgo.Msg) {
 	t.Helper()
-	grant, err := newEdgeGrant("test-machine", []string{"PRIV"}, metrics.New())
-	if err != nil {
-		t.Fatalf("the edge's grant: %v", err)
-	}
-	rig := outcomeRigOver(newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant))
-	rig.relays.setOwned(true)
+	edge, rig := newEdgeOutcomeRig(t)
 	const sessionID = "ses_outcome_socket"
-	frames := forwardToSocket(t, rig.relayRig, sessionID, socketOver(t, rig.relayRig, sessionID, []string{"PRIV"}))
-	rig.register(t, sessionID)
+	frames := forwardToSocket(t, edge.relayRig, sessionID, socketOver(t, edge.relayRig, sessionID, []string{"PRIV"}))
+	requireStatus(t, edge.subscribe(t, edge.personToken(sessionID, "PRIV", "PUB"), sessionID), http.StatusOK, "the registration of "+sessionID)
 	rig.awaitStarted(t, sessionID)
 	own := contracts.LegacyAgentSubject(sessionID)
 	if _, err := rig.harness.client.JS().Publish(own, routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), own, "")); err != nil {
@@ -2876,19 +2828,22 @@ func TestTheLossLatchEndsEachOldRelayOnceBeforeOneLoopDrain(t *testing.T) {
 // A session on an edge listener answers its frames through the relay socket a replica serves:
 // each receipt its client publishes over the socket counts once, at the owning relay, and not once
 // for each hop; a frame the socket withholds is answered by the socket itself with the marked
-// answer, which grows refused, by the socket's verdict, and no received, done or nak; the socket's
-// own counter counts the frame as it always has. The relay judges frames by the registration's
-// token, of INFRA and PRIV, and the socket by its own token, of PRIV alone, so an INFRA frame passes
-// the relay and the socket withholds it.
+// answer, which grows refused, by the socket's verdict, and no received, done or nak. The relay
+// judges frames by the registration's token, of INFRA and PRIV, and the socket by its own token, of
+// PRIV alone, so an INFRA frame passes the relay and the socket withholds it.
 func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
 	uri := testnats.URL(t)
 	shared := startListenerProcess(t, binary, uri, "outcome-socket-shared")
 	shared.waitHealthy(t)
-	broker := ciphertokentest.NewStubBroker(t)
-	caller := ciphertokentest.NewCaller(t)
-	edge := startEdgeListenerProcess(t, binary, uri, "outcome-socket-edge", "INFRA,PRIV", broker.Server.URL, edgeAccountToken, config.RelayLogEnvVar+"=1")
+	const sessionID = "ses_outcome_socket_session"
+	registration, socketToken := testAgentToken(), testAgentToken()
+	identity := serveEdgeIdentity(t, map[string]edgeTokenAnswer{
+		registration: {Kind: "agent", Owner: "outside@example.com", TokenID: "token-" + sessionID, Projects: []string{"INFRA", "PRIV"}},
+		socketToken:  {Kind: "agent", Owner: "outside@example.com", TokenID: "token-" + sessionID, Projects: []string{"PRIV"}},
+	})
+	edge := startEdgeListenerProcess(t, binary, uri, "outcome-socket-edge", identity.URL, config.RelayLogEnvVar+"=1")
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the shared listener's output:\n%s", shared.Output.String())
@@ -2897,18 +2852,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	})
 	edge.waitHealthy(t)
 
-	const sessionID = "ses_outcome_socket_session"
-	registration, socketToken := "access-token-of-"+sessionID, "socket-token-of-"+sessionID
-	both := sessionAnswer(sessionID, "outside@example.com", caller.JKT())
-	both.Projects = []string{"INFRA", "PRIV"}
-	broker.Says(registration, both)
-	priv := sessionAnswer(sessionID, "outside@example.com", caller.JKT())
-	priv.Projects = []string{"PRIV"}
-	broker.Says(socketToken, priv)
-
-	origin := "http://127.0.0.1:" + strconv.Itoa(edge.port)
-	signed := caller.Signed(t, http.MethodGet, origin+relaySocketPath(sessionID), socketToken)
-	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
+	header := http.Header{"Authorization": {bearerPrefix + socketToken}}
 	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 5 * time.Second}
 	conn, response, err := dialer.Dial("ws://127.0.0.1:"+strconv.Itoa(edge.port)+relaySocketPath(sessionID), header)
 	if err != nil {
@@ -2916,7 +2860,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	}
 	client := startRelaySocketClient(t, conn)
 	client.subscribeOwn(sessionID)
-	if status, body := edgeProcessCall(t, caller, edge, registration, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")); status != http.StatusOK {
+	if status, body := edgeProcessCall(t, edge, registration, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")); status != http.StatusOK {
 		t.Fatalf("the session's registration: status %d %s", status, body)
 	}
 	awaitRelayRecords(t, edge.Output, relayEventStart, map[string]any{"session_id": sessionID}, 1)
@@ -2958,7 +2902,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	if _, err := publisher.JS().Publish(own, routed(t, issueEvent("INFRA", "comment.created", comment("INFRA-1", "INFRA's comment")), own, "")); err != nil {
 		t.Fatalf("store INFRA's frame: %v", err)
 	}
-	await(outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldProjectNotHeld): 1, `envoy_edge_github_withheld_total{reason="project_not_held"}`: 1})
+	await(outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldProjectNotHeld): 1})
 	await(outcomeCounts{
 		outcomeSeries(outcomeSent): 2, outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1, outcomeSeries(outcomeNak): 0,
 		handoverReceiptsMetric: 0, openReceiptsMetric: 0,

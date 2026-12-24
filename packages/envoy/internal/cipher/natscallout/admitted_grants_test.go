@@ -15,9 +15,7 @@ var operatorPhases = []natsgrant.OperatorPhase{
 
 func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
-	if kind == config.NATSEdgeListener {
-		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
-	} else if kind == config.NATSProofFrontier {
+	if kind == config.NATSProofFrontier {
 		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{"EXAMPLE"}
 	}
 	var admitted []natsgrant.Permissions

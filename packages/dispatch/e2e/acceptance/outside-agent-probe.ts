@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
 
@@ -11,7 +12,6 @@ const relaySubprotocol = "envoy-relay.v1";
 const deliverPrefix = "notifications.envoy.deliver.";
 const neverCarried = "agentstream.outside-e2e.frames";
 const callMs = 15_000;
-const maxSockets = 30;
 const modelBodyLimit = 4 * 2 ** 20;
 
 class Unreadable extends Error {}
@@ -28,8 +28,8 @@ const session = (): string => required("OUTSIDE_PROBE_SESSION");
 
 let held: TradedToken | undefined;
 
-async function token(fresh = false): Promise<TradedToken> {
-  if (held !== undefined && !fresh && held.token.expiresAt.getTime() - Date.now() > 10_000) {
+async function token(): Promise<TradedToken> {
+  if (held !== undefined && held.token.expiresAt.getTime() - Date.now() > 10_000) {
     return held;
   }
   try {
@@ -54,6 +54,16 @@ async function headersFor(
   };
 }
 
+async function edgeHeaders(): Promise<Record<string, string>> {
+  const file = required("OUTSIDE_AGENT_TOKEN_FILE");
+  const bearer = await readFile(file, "utf8").catch(() => "");
+  const token = bearer.trim();
+  if (!/^dsp_[A-Za-z0-9_-]{43}$/.test(token)) {
+    throw new Unreadable("OUTSIDE_AGENT_TOKEN_FILE does not hold a Dispatch personal agent token");
+  }
+  return { Authorization: `Bearer ${token}` };
+}
+
 interface Answer {
   readonly status: number;
   readonly body: unknown;
@@ -63,15 +73,16 @@ async function call(
   method: string,
   url: string,
   body?: unknown,
-  traded?: TradedToken
+  authorization?: Record<string, string>
 ): Promise<Answer> {
-  const headers = await headersFor(method, url, traded);
+  const headers = authorization ?? (await edgeHeaders());
   let response: Response;
   try {
     response = await fetch(url, {
       method,
       headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: "error",
       signal: AbortSignal.timeout(callMs),
     });
   } catch (error) {
@@ -87,6 +98,14 @@ async function call(
   return { status: response.status, body: parsed };
 }
 
+async function brokerCall(
+  method: string,
+  url: string,
+  body?: unknown,
+  traded?: TradedToken
+): Promise<Answer> {
+  return call(method, url, body, await headersFor(method, url, traded));
+}
 function flat(answer: Answer): { status: number; code: string | null; detail: string | null } {
   const at = (value: unknown, name: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
@@ -155,10 +174,12 @@ interface Relay {
   readonly closed: Promise<{ readonly code: number; readonly at: number }>;
 }
 
-async function openRelay(traded?: TradedToken): Promise<Relay | { readonly status: number }> {
+async function openRelay(): Promise<Relay | { readonly status: number }> {
   const url = listener(`/v1/sessions/${encodeURIComponent(session())}/relay`);
+  const headers = await edgeHeaders();
   const plain = await fetch(url, {
-    headers: await headersFor("GET", url, traded),
+    headers,
+    redirect: "error",
     signal: AbortSignal.timeout(callMs),
   }).catch((error: unknown) => {
     throw new Unreadable(
@@ -167,7 +188,7 @@ async function openRelay(traded?: TradedToken): Promise<Relay | { readonly statu
   });
   if (plain.status !== 400 && plain.status !== 426) return { status: plain.status };
   const socket = new BunWebSocket(url.replace(/^http/, "ws"), {
-    headers: await headersFor("GET", url, traded),
+    headers,
     protocols: relaySubprotocol,
   });
   const queue: RelayFrame[] = [];
@@ -285,7 +306,7 @@ async function foreignSession(): Promise<void> {
   const trade = brokerTokenFor({ ...env, AGENT_SECRETS_PROJECTS: project }, foreign);
   const signed = async (method: string, url: string, body?: unknown): Promise<Answer> => {
     const traded = await trade(AbortSignal.timeout(callMs));
-    return call(method, url, body, traded);
+    return brokerCall(method, url, body, traded);
   };
   const register = (): Promise<Answer> =>
     signed("POST", `${listenerUrl}/v1/interests/subscribe`, {
@@ -319,10 +340,10 @@ async function foreignSession(): Promise<void> {
             body: String(error),
           }))
         );
-  const edgeAdmits =
+  const edgeAdmitsBroker =
     atEdge === undefined
       ? undefined
-      : atEdge.status === 403 && atEdge.code === "token_not_admitted"
+      : atEdge.status === 401 && atEdge.code === "agent_token_required"
         ? false
         : atEdge.status >= 200 && atEdge.status < 300
           ? true
@@ -333,23 +354,27 @@ async function foreignSession(): Promise<void> {
     listed: named,
     ...(atEdge === undefined
       ? {}
-      : { edge_admits: edgeAdmits, edge_status: atEdge.status, edge_detail: atEdge.detail }),
+      : {
+          edge_admits_broker: edgeAdmitsBroker,
+          edge_status: atEdge.status,
+          edge_detail: atEdge.detail,
+        }),
   });
   setInterval(() => void register().catch(() => undefined), 30_000);
 }
 
 async function peer(): Promise<void> {
   await foreignSession();
-  const registered = await subscribe([]);
-  if (registered.status >= 300) {
-    throw new Unreadable(`the peer's registration answered ${registered.status}`);
-  }
   const relay = await openRelay();
   if (!("socket" in relay))
     throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
   const granted = await ask(relay, `${deliverPrefix}${session()}`);
   if (!granted.granted)
     throw new Unreadable(`the relay socket refused the peer's own subject (${granted.code})`);
+  const registered = await subscribe([]);
+  if (registered.status >= 300) {
+    throw new Unreadable(`the peer's registration answered ${registered.status}`);
+  }
   print({ peer: session(), ready: true });
   const heartbeat = setInterval(() => void subscribe([]).catch(() => {}), 30_000);
   const answered = new Set<string>();
@@ -474,7 +499,7 @@ async function main(): Promise<void> {
   const [command, ...args] = Bun.argv.slice(2);
   switch (command) {
     case "whoami": {
-      const answer = await call("GET", dispatch("/api/v1/whoami"));
+      const answer = await brokerCall("GET", dispatch("/api/v1/whoami"));
       const read = (name: string): unknown =>
         typeof answer.body === "object" && answer.body !== null
           ? Reflect.get(answer.body, name)
@@ -540,99 +565,23 @@ async function main(): Promise<void> {
     case "relay-sub": {
       const subject = args[0] ?? "";
       if (subject === "") throw new Unreadable("relay-sub needs a subject");
-      await subscribe([]);
       const relay = await openRelay();
       if (!("socket" in relay)) {
         print(relay);
         return;
       }
-      print(await ask(relay, subject));
-      relay.socket.close(1000, "the probe is done");
-      return;
-    }
-    case "github-event": {
-      const [topic = "", seconds = ""] = args;
-      const waitMs = Number(seconds) * 1000;
-      if (topic === "" || !(waitMs > 0))
-        throw new Unreadable("github-event needs a topic and seconds");
-      const followed = await subscribe([topic]);
-      if (followed.status >= 300) {
-        print({ ...flat(followed), event: null, sockets: 0 });
-        return;
-      }
-      const prefix = topic.replace(/\.>$/, ".");
-      const until = Date.now() + waitMs;
-      let sockets = 0;
-      while (Date.now() < until) {
-        if (sockets > 0) {
-          if (sockets >= maxSockets) {
-            throw new Unreadable(`the relay socket closed ${sockets} times before the wait ended`);
-          }
-          await Bun.sleep(1000);
-          await token(true);
-          const again = await subscribe([topic]);
-          if (again.status >= 300) {
-            print({ ...flat(again), event: null, sockets });
-            return;
-          }
-        }
-        const relay = await openRelay();
-        if (!("socket" in relay))
-          throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
-        sockets += 1;
-        const own = await ask(relay, `${deliverPrefix}${session()}`);
-        if (!own.granted)
-          throw new Unreadable(`the relay socket refused the session's own subject (${own.code})`);
-        for (;;) {
-          const frame = await nextFrame(relay, Math.max(0, until - Date.now()));
-          if (frame === undefined) break;
-          if (frame.op !== "msg") continue;
-          receipt(relay, frame);
-          const subject = envelopeOf(frame)?.topic ?? frame.subject ?? "";
-          if (subject.startsWith(prefix)) {
-            print({ ...flat(followed), event: subject, sockets });
-            relay.socket.close(1000, "the probe is done");
-            return;
-          }
-        }
+      try {
+        const result = await ask(relay, subject);
+        const registered = await subscribe([]);
+        print(registered.status >= 300 ? flat(registered) : result);
+      } finally {
         relay.socket.close(1000, "the probe is done");
       }
-      print({ ...flat(followed), event: null, sockets });
       return;
     }
-    case "expiry": {
-      const graceMs = Number(args[0] ?? "") * 1000;
-      const longestMs = Number(args[1] ?? "") * 1000;
-      if (!(graceMs > 0) || !(longestMs > 0)) {
-        throw new Unreadable(
-          "expiry needs the seconds to wait past the token's expiry and the longest a token may last"
-        );
-      }
-      const tradedAt = Date.now();
-      const traded = await token(true);
-      const expiresAt = traded.token.expiresAt.getTime();
-      if (expiresAt - tradedAt > longestMs + 1000) {
-        print({ traded_at: tradedAt, expires_at: expiresAt, closed_at: null, code: null });
-        return;
-      }
-      await subscribe([]);
-      const relay = await openRelay(traded);
-      if (!("socket" in relay))
-        throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
-      const timer = Promise.withResolvers<undefined>();
-      const handle = setTimeout(
-        () => timer.resolve(undefined),
-        Math.max(0, expiresAt + graceMs - Date.now())
-      );
-      const closed = await Promise.race([relay.closed, timer.promise]);
-      clearTimeout(handle);
-      print({
-        traded_at: tradedAt,
-        expires_at: expiresAt,
-        closed_at: closed?.at ?? null,
-        code: closed?.code ?? null,
-      });
-      relay.socket.close(1000, "the probe is done");
+    case "relay-broker-control": {
+      const url = listener(`/v1/sessions/${encodeURIComponent(session())}/relay`);
+      print(flat(await brokerCall("GET", url)));
       return;
     }
     case "send": {
@@ -643,7 +592,7 @@ async function main(): Promise<void> {
       return;
     }
     case "agent-token": {
-      const answer = await call("POST", dispatch("/api/v1/me/agent-tokens"), {
+      const answer = await brokerCall("POST", dispatch("/api/v1/me/agent-tokens"), {
         name: `outside-e2e-probe-${randomUUID().slice(0, 8)}`,
       });
       const made: unknown = answer.body;
@@ -651,9 +600,10 @@ async function main(): Promise<void> {
         typeof made === "object" && made !== null ? Reflect.get(made, "id") : undefined;
       if (answer.status < 300) {
         if (typeof id === "string") {
-          await call("DELETE", dispatch(`/api/v1/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
-            () => undefined
-          );
+          await brokerCall(
+            "DELETE",
+            dispatch(`/api/v1/me/agent-tokens/${encodeURIComponent(id)}`)
+          ).catch(() => undefined);
         }
         print({ status: answer.status, code: null, detail: null, revoked: typeof id === "string" });
         return;
@@ -681,24 +631,35 @@ async function main(): Promise<void> {
     case "hold": {
       const holdMs = Number(args[0] ?? "") * 1000;
       if (!(holdMs > 0)) throw new Unreadable("hold needs the seconds to hold the socket");
-      await subscribe([]);
       const relay = await openRelay();
       if (!("socket" in relay)) {
         throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
       }
-      print({ opened_at: Date.now() });
+      const own = await ask(relay, `${deliverPrefix}${session()}`);
+      if (!own.granted)
+        throw new Unreadable(
+          `the relay socket refused the held session's own subject (${own.code})`
+        );
+      const registered = await subscribe([]);
+      if (registered.status >= 300) {
+        throw new Unreadable(`the socket session's registration answered ${registered.status}`);
+      }
+      const openedAt = Date.now();
+      print({ opened_at: openedAt });
+      const heartbeat = setInterval(() => void subscribe([]).catch(() => {}), 30_000);
       const timer = Promise.withResolvers<undefined>();
       const handle = setTimeout(() => timer.resolve(undefined), holdMs);
       const closed = await Promise.race([relay.closed, timer.promise]);
       clearTimeout(handle);
-      print({ closed_at: closed?.at ?? null, code: closed?.code ?? null });
+      clearInterval(heartbeat);
+      print({ opened_at: openedAt, closed_at: closed?.at ?? null, code: closed?.code ?? null });
       relay.socket.close(1000, "the probe is done");
       return;
     }
     case "approve":
       print(
         flat(
-          await call("POST", dispatch(`/api/v1/credential-requests/${"0".repeat(64)}/approve`), {
+          await brokerCall("POST", dispatch(`/api/v1/credential-requests/${"0".repeat(64)}/approve`), {
             code: "ABCD-EFGH",
           })
         )
@@ -725,7 +686,7 @@ async function main(): Promise<void> {
       const title = words.join(" ");
       if (project === "" || title === "") throw new Unreadable("issue needs a project and a title");
       const query = new URLSearchParams({ project, limit: "250", offset: "0" });
-      const answer = await call("GET", dispatch(`/api/v1/issues?${query}`));
+      const answer = await brokerCall("GET", dispatch(`/api/v1/issues?${query}`));
       const issues: unknown =
         typeof answer.body === "object" && answer.body !== null
           ? Reflect.get(answer.body, "issues")
@@ -744,7 +705,7 @@ async function main(): Promise<void> {
       const wanted = words.join(" ");
       if (issue === "" || wanted === "")
         throw new Unreadable("comment-find needs an issue and a text");
-      const answer = await call(
+      const answer = await brokerCall(
         "GET",
         dispatch(`/api/v1/issues/${encodeURIComponent(issue)}/comments`)
       );
@@ -756,16 +717,16 @@ async function main(): Promise<void> {
       const waitMs = Number(seconds) * 1000;
       const wanted = words.join(" ");
       if (!(waitMs > 0) || wanted === "") throw new Unreadable("receive needs seconds and a text");
-      const registered = await subscribe([]);
-      if (registered.status >= 300) {
-        throw new Unreadable(`the receiver's registration answered ${registered.status}`);
-      }
       const relay = await openRelay();
       if (!("socket" in relay))
         throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
       const own = await ask(relay, `${deliverPrefix}${session()}`);
       if (!own.granted)
         throw new Unreadable(`the relay socket refused the receiver's own subject (${own.code})`);
+      const registered = await subscribe([]);
+      if (registered.status >= 300) {
+        throw new Unreadable(`the receiver's registration answered ${registered.status}`);
+      }
       print({ ready: true });
       const heartbeat = setInterval(() => void subscribe([]).catch(() => {}), 30_000);
       const until = Date.now() + waitMs;

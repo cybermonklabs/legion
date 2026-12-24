@@ -7,8 +7,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -95,8 +95,9 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	resemblingSeq, resemblingData := store(resembling)
 	doubled := []byte(`{"source":"envoy","source":"agent","dedupe_key":"` + relayNoticeDedupePrefix + `x","topic":"` + agent + `"}`)
 	logs := &cmdtest.LockedBuffer{}
-	socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs)}, session: session,
-		admitted: ciphertoken.Caller{Projects: []string{"PRIV"}}}
+	socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs), now: time.Now}, session: session,
+		admitted: agenttoken.Caller{Projects: []string{"PRIV"}}}
+	socket.validUntil.Store(time.Now().Add(agenttoken.AnswerLife).UnixMilli())
 	unread, uncanonical := noticeHold(withheldNoticeUnread), noticeHold(withheldNoticeNotCanonical)
 	for _, row := range []struct {
 		name   string

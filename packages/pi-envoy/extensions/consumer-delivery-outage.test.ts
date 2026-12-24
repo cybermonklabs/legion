@@ -273,6 +273,52 @@ describe("consumer delivery", () => {
     })
   );
 
+  test(
+    "a deferred registration preserves delivery and reports acceptance on the next successful heartbeat",
+    inRow(async () => {
+      const logged: string[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(`${entry.level} ${entry.message}`);
+      });
+      const session = await bootConsumer("consumer-registration-deferred");
+      const error = "Dispatch could not check the agent token; try again shortly";
+      const why = `${error} (the listener names a wait of 1 s)`;
+      try {
+        session.refuse({ status: 503, code: "agent_token_unanswered", error, retryAfter: "1" });
+        await refusedTick(session);
+        expect(session.cards("Envoy registration deferred")).toHaveLength(1);
+        expect(session.cards("Envoy inbound unavailable")).toEqual([]);
+        expect(session.notifications).toContain(
+          `envoy: registration deferred (${why}); registering again every heartbeat`
+        );
+        expect(logged).toContain(
+          `warn envoy: the listener deferred this session's registration: ${why}`
+        );
+
+        const inbox = session.relay(1, peer("during-deferral"));
+        await until(
+          "delivery during registration deferral",
+          rowProbe(() => session.replies(inbox).includes("done"))
+        );
+        expect(session.cards("evt-during-deferral")).toHaveLength(1);
+        await refusedTick(session);
+        expect(session.cards("Envoy registration deferred")).toHaveLength(1);
+
+        session.accept();
+        await session.tick();
+        expect(session.cards("Envoy registration accepted")).toHaveLength(1);
+        expect(session.cards("Envoy inbound restored")).toEqual([]);
+        expect(session.notifications).toContain("envoy: registration accepted");
+        expect(logged).toContain(
+          "info envoy: the listener accepted a registration after deferring one"
+        );
+      } finally {
+        await session.stop();
+        stopSink();
+      }
+    })
+  );
+
   const UNRECORDED = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ${SESSION}: context deadline exceeded`;
 
   async function refusedTick(session: {

@@ -74,8 +74,8 @@ def auth_conf:
 
 def nats_services:
   [splits("\\s+") | select(length > 0)] as $entries
-  | "^(?<kind>[a-z][a-z-]*)/(?<machine>[^/=\\s]+)/(?<scope>[^/=\\s]+)=(?<account>[^=\\s]+)(?:=[a-z0-9-]{1,64}(?:,[a-z0-9-]{1,64})*)?$" as $form
-  | ([$entries[] | select(test($form) | not)] | first) as $bad
+  | "^(?<kind>[a-z][a-z-]*)/(?<machine>[^/=\\s]+)(?:/(?<scope>[^/=\\s]+))?=(?<account>[^=\\s]+)(?:=[a-z0-9-]{1,64}(?:,[a-z0-9-]{1,64})*)?$" as $form
+  | ([$entries[] | select(if test($form) then capture($form) | ((.kind == "edge-listener") != (.scope == null)) else true end)] | first) as $bad
   | if $bad != null then {error: {entry: $bad}}
     else {entries: [$entries[] | capture($form) | {kind, identity: "\(.kind)/\(if .machine == "-" then (.account | ltrimstr("google:")) else .machine end)"}]} end;
 

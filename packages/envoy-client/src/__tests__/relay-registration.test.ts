@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import * as path from "node:path";
 import {
   frame,
   opens,
@@ -8,13 +10,15 @@ import {
 } from "../../test/relay-socket-fixtures";
 import { startRelaySocketStandIn } from "../../test/relay-socket-stand-in";
 import { consumerDelivery, projectRefusal } from "../../test/subscribe-answer";
-import { brokerCredential } from "../broker-credential";
 import { createConsumerDelivery } from "../consumer-delivery";
+import { readEnvoyConfig } from "../envoy-config";
+import { envoySettings } from "../envoy-settings";
 import {
   type InboundUnavailable,
   inboundRestoredNoticeText,
   inboundUnavailable,
 } from "../inbound-outage";
+import { connectListenerRelay } from "../listener-relay";
 import {
   NoRelaySubjectError,
   type RegisteringRelay,
@@ -23,7 +27,8 @@ import {
 } from "../relay-registration";
 import { createEnvoyClient, EnvoyApiError, expandSubscriptionTopics } from "../transport";
 
-const { started, standIn, podEnvironment, opened } = relaySocketFixtures("relay-registration");
+const { started, standIn, podEnvironment, opened, tempDir } =
+  relaySocketFixtures("relay-registration");
 
 const encoder = new TextEncoder();
 
@@ -598,13 +603,44 @@ describe("a relay socket", () => {
     await restoredOnlyOnceAccepted(outage, told);
   });
 
-  test("a topic the edge refuses for the session's projects is dropped, and the rest go on being delivered", async () => {
+  test("the edge uses the Dispatch bearer and a deferred registration keeps relay delivery", async () => {
+    const agentToken = `dsp_${"a".repeat(43)}`;
     const kept = "notifications.dispatch.issue.PRIV-1.>";
     const refusedRoot = "notifications.github.acme.priv";
     const registered: (readonly string[])[] = [];
+    let atSessionBound = true;
+    let deferred = false;
     const server = startRelaySocketStandIn({
+      agentToken,
       routes: async (request) => {
         if (new URL(request.url).pathname !== "/v1/interests/subscribe") return undefined;
+        if (
+          request.headers.get("Authorization") !== `Bearer ${agentToken}` ||
+          request.headers.has("DPoP")
+        ) {
+          return Response.json(
+            { error: "wrong credential", code: "agent_token_required" },
+            { status: 401 }
+          );
+        }
+        if (atSessionBound) {
+          return Response.json(
+            {
+              error: "an agent token's person may hold at most 16 live edge sessions",
+              reason: "edge_sessions_at_bound",
+            },
+            { status: 429, headers: { "Retry-After": "60" } }
+          );
+        }
+        if (deferred) {
+          return Response.json(
+            {
+              error: "Dispatch could not check the agent token; try again shortly",
+              code: "agent_token_unanswered",
+            },
+            { status: 503, headers: { "Retry-After": "1" } }
+          );
+        }
         const body = (await request.json()) as {
           readonly session_id: string;
           readonly dir: string;
@@ -613,7 +649,10 @@ describe("a relay socket", () => {
         registered.push(body.topics);
         const refused = body.topics.filter((topic) => topic.startsWith(refusedRoot));
         if (refused.length > 0) {
-          return Response.json(projectRefusal(refused), { status: 403 });
+          return Response.json(
+            { error: "no GitHub topics", reason: "github_not_served", refused },
+            { status: 403 }
+          );
         }
         return Response.json({
           session_id: body.session_id,
@@ -625,7 +664,42 @@ describe("a relay socket", () => {
       },
     });
     started.push(() => server.stop());
-    const relay = await opened(server, "ses_a");
+    const rejected = await fetch(`${server.url}/v1/sessions/ses_a/relay`, {
+      headers: { Authorization: `Bearer dsp_${"b".repeat(43)}` },
+    });
+    expect(rejected.status).toBe(401);
+    expect(await rejected.text()).toBe("agent_token_required");
+    const cwd = tempDir();
+    const tokenFile = path.join(cwd, "edge-token");
+    writeFileSync(tokenFile, `${agentToken}\n`, { mode: 0o600 });
+    const env = {
+      ...podEnvironment(server),
+      ENVOY_INBOUND: "listener",
+      ENVOY_TOKEN_FILE: tokenFile,
+    };
+    const settings = await envoySettings(
+      env,
+      await readEnvoyConfig(path.join(cwd, "envoy.json"), env, { cwd }),
+      { session: "ses_a" }
+    );
+    if (!settings.enabled || !("relaySetting" in settings.inbound)) {
+      throw new Error("the edge settings did not open a relay");
+    }
+    const told: string[] = [];
+    const outage = inboundUnavailable(({ kind, why }) => told.push(`${kind}: ${why}`), {
+      restored: () => told.push("restored"),
+    });
+    const relay = await connectListenerRelay(
+      {
+        url: settings.url,
+        session: "ses_a",
+        credential: settings.inbound.relayCredential,
+        outage,
+        log: () => undefined,
+      },
+      AbortSignal.timeout(5_000)
+    );
+    started.push(() => relay.close());
     const handed: string[] = [];
     const delivery = createConsumerDelivery({
       sessionID: "ses_a",
@@ -649,14 +723,10 @@ describe("a relay socket", () => {
     const client = createEnvoyClient({
       baseUrl: server.url,
       fetch,
-      credential: brokerCredential(podEnvironment(server), "ses_a"),
+      credential: settings.credential,
     });
     const followed = new Set(expandSubscriptionTopics([kept, `${refusedRoot}.>`]));
     const logs: string[] = [];
-    const told: string[] = [];
-    const outage = inboundUnavailable(({ why }) => told.push(why), {
-      restored: () => told.push("restored"),
-    });
     const heartbeat = () =>
       registerWithRelay({
         counts: () => true,
@@ -676,12 +746,22 @@ describe("a relay socket", () => {
             plugin: { name: "test", version: "0.0.0" },
             delivery: request,
           }),
-        answered: () => undefined,
+        answered: (answer) => delivery.answered(answer.delivery),
         drop: (topics) => {
           for (const topic of topics) followed.delete(topic);
         },
         log: (line) => logs.push(line),
       });
+
+    await expect(heartbeat()).rejects.toMatchObject({
+      details: { status: 429 },
+      reason: "edge_sessions_at_bound",
+      retryAfterSeconds: 60,
+    });
+    const refusal =
+      "refused: an agent token's person may hold at most 16 live edge sessions (reason: edge_sessions_at_bound)";
+    expect(told).toEqual([refusal]);
+    atSessionBound = false;
 
     await heartbeat();
     await heartbeat();
@@ -706,9 +786,22 @@ describe("a relay socket", () => {
     ]);
     expect([...followed]).toEqual(keptTopics);
     expect(logs).toEqual([
-      `the listener refused ${expandSubscriptionTopics([`${refusedRoot}.>`]).join(", ")} for this session's projects (repository_not_in_project); the session no longer follows them and registers the rest`,
+      `the listener refused ${expandSubscriptionTopics([`${refusedRoot}.>`]).join(", ")} because it serves no GitHub topic to this session (github_not_served); the session no longer follows them and registers the rest`,
     ]);
-    expect(told).toEqual([]);
+    expect(told).toEqual([refusal, "restored"]);
+    expect(server.tradesAsked).toBe(0);
+    expect(opens(server).map(({ token, proof }) => [token, proof])).toEqual([[agentToken, ""]]);
+
+    deferred = true;
+    await expect(heartbeat()).rejects.toMatchObject({
+      details: { status: 503 },
+      code: "agent_token_unanswered",
+      reason: undefined,
+      retryAfterSeconds: 1,
+    });
+    const deferral =
+      "deferred: Dispatch could not check the agent token; try again shortly (the listener names a wait of 1 s)";
+    expect(told).toEqual([refusal, "restored", deferral]);
 
     const reply = server.deliver(
       "ses_a",
@@ -722,5 +815,9 @@ describe("a relay socket", () => {
         `the frame on the kept topic was never answered done; the host was handed ${JSON.stringify(handed)}`
     );
     expect(handed).toEqual(["notifications.dispatch.issue.PRIV-1.comment"]);
+    deferred = false;
+    await heartbeat();
+    expect(told).toEqual([refusal, "restored", deferral, "restored"]);
+    expect(opens(server)).toHaveLength(1);
   });
 });

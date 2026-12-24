@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -36,12 +37,15 @@ func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 
 func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 	t.Parallel()
+	edge, err := natsgrant.Edge("edge-a")
+	require.NoError(t, err)
+	blocked := []string{"notifications.dispatch.x", "notifications.github.x", "notifications.ci.x"}
 	for _, row := range []struct {
 		name   string
 		deny   []string
 		denied bool
 	}{
-		{"denied Dispatch's lane", []string{"notifications.dispatch.>"}, true},
+		{"the edge deny list", edge.PublishDeny, true},
 		{"control: the same grant with no deny", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -63,7 +67,9 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			errs := make(chan error, 16)
 			nc, err := connectSession(t, url, a, errs)
 			require.NoError(t, err)
-			require.NoError(t, nc.Publish("notifications.dispatch.x", []byte("dispatch")))
+			for _, subject := range blocked {
+				require.NoError(t, nc.Publish(subject, []byte(subject)))
+			}
 			require.NoError(t, nc.Publish("notifications.other.x", []byte("other")))
 			require.NoError(t, nc.Flush())
 
@@ -76,11 +82,13 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			}
 			if row.denied {
 				require.Equal(t, []string{"other"}, got, "the denied publish reached the subscriber")
-				err := testwait.Receive(t, "the server's permissions violation for the denied publish", errs)
-				require.Contains(t, err.Error(), `Permissions Violation for Publish to "notifications.dispatch.x"`)
+				for _, subject := range blocked {
+					err := testwait.Receive(t, "the server's permissions violation for "+subject, errs)
+					require.Contains(t, err.Error(), `Permissions Violation for Publish to "`+subject+`"`)
+				}
 				return
 			}
-			require.ElementsMatch(t, []string{"dispatch", "other"}, got, "the control's publishes did not both arrive")
+			require.Equal(t, append(slices.Clone(blocked), "other"), got, "the grant without denies did not deliver every publish")
 		})
 	}
 }

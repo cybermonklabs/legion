@@ -159,6 +159,7 @@ import {
   NoRelaySubjectError,
   RegistrationStoppingError,
   refusedTopicsNoticeText,
+  refusedTopicsWhy,
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
 import {
@@ -2908,7 +2909,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let hasRelayedSubagentTopics = false;
   const parentFollowSince = new Map<string, number>();
   const pendingSubagentRemovals = new Set<string>();
-  const pendingSubscriptions = new Set<string[]>();
+  const pendingSubscriptions = new Set<Map<string, string>>();
   interface PendingFollow {
     readonly visit: RegistrationVisit;
     readonly subjects: Set<string>;
@@ -4977,7 +4978,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         settlePendingFollows(visit, carried);
       },
       drop: (topics, reason) => {
-        for (const pending of pendingSubscriptions) pending.push(...topics);
+        for (const pending of pendingSubscriptions) {
+          for (const topic of topics) pending.set(topic, reason);
+        }
         if (sessionID !== registeringFor) return;
         const stillFollowed = topics.filter(dropFollow);
         for (const topic of topics) directSubagents.delete(legacyTwin(topic) ?? topic);
@@ -4996,7 +4999,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         });
         notify(
           activeSessionContext,
-          `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`,
+          `envoy: the listener refused ${stillFollowed.join(", ")} ${refusedTopicsWhy(reason)} (${reason}); the session no longer follows them`,
           "warning"
         );
         sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
@@ -6017,14 +6020,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             await ledgerFollowedChanged();
             if (!target.open() || !sessionOpen(parentID))
               throw new Error("the subscribing session closed");
-            const answer = await registerSession();
+            const dropped = new Map<string, string>();
+            pendingSubscriptions.add(dropped);
+            const answer = await registerSession().finally(() => {
+              pendingSubscriptions.delete(dropped);
+            });
             if (!target.open() || !sessionOpen(parentID))
               throw new Error("the subscribing session closed");
+            const refused = new Map<string, string | undefined>();
+            for (const topic of topics) {
+              if (!target.topics.has(topic)) refused.set(topic, dropped.get(topic));
+            }
             return {
               answer,
               added: added.filter((topic) => target.topics.has(topic)),
               already: already.filter((topic) => target.topics.has(topic)),
-              refused: topics.filter((topic) => !target.topics.has(topic)),
+              refused,
             };
           } catch (error) {
             await removeSubagentTopics(target, added).catch((failure: unknown) => {
@@ -6783,7 +6794,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               return subscribedTopics(
                 [],
                 [],
-                [],
+                new Map(),
                 [],
                 messageFor(new RegistrationSessionChangedError())
               );
@@ -6801,7 +6812,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             if (pending.subjects.size > 0 || claimed) pendingFollows.add(pending);
             let warnings: readonly string[] = [];
             let registrationError: string | undefined;
-            const dropped: string[] = [];
+            const dropped = new Map<string, string>();
             pendingSubscriptions.add(dropped);
             try {
               const answer = await registrations.register({
@@ -6816,12 +6827,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               pendingSubscriptions.delete(dropped);
             }
             if (registrations.visit() !== visit) {
-              return subscribedTopics([], already, [], [], registrationError);
+              return subscribedTopics([], already, new Map(), [], registrationError);
             }
-            const refused = added.filter((topic) =>
-              expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
-            );
-            const kept = added.filter((topic) => !refused.includes(topic));
+            const refused = new Map<string, string>();
+            for (const topic of added) {
+              const reason = expandSubscriptionTopics([topic])
+                .map((subject) => dropped.get(subject))
+                .find((reason) => reason !== undefined);
+              if (reason !== undefined) refused.set(topic, reason);
+            }
+            const kept = added.filter((topic) => !refused.has(topic));
             if (added.length > 0 || claimed) await ledgerFollowedChanged();
             return subscribedTopics(kept, already, refused, warnings, registrationError);
           };
@@ -7184,7 +7199,7 @@ function topicsFor(
 function subscribedTopics(
   added: string[],
   already: string[],
-  refused: string[],
+  refused: ReadonlyMap<string, string | undefined>,
   warnings: readonly string[],
   registrationError?: string
 ): ToolResult {
@@ -7193,14 +7208,24 @@ function subscribedTopics(
       ? `Subscribed: ${added.join(", ") || "(none new)"}`
       : `Could not register subscriptions: ${registrationError}`,
   ];
-  if (refused.length > 0) {
-    lines.push(`Refused by the listener for this session's projects: ${refused.join(", ")}`);
+  const byReason = new Map<string | undefined, string[]>();
+  for (const [topic, reason] of refused) {
+    const topics = byReason.get(reason);
+    if (topics === undefined) byReason.set(reason, [topic]);
+    else topics.push(topic);
+  }
+  for (const [reason, topics] of byReason) {
+    const note =
+      reason === undefined
+        ? "Not registered"
+        : `Refused by the listener ${refusedTopicsWhy(reason)}`;
+    lines.push(`${note}: ${topics.join(", ")}`);
   }
   if (warnings.length > 0) lines.push(`Warnings: ${warnings.join("; ")}`);
   return toolSuccess(lines.join("\n"), {
     added,
     already,
-    ...(refused.length === 0 ? {} : { refused }),
+    ...(refused.size === 0 ? {} : { refused: [...refused.keys()] }),
     ...(warnings.length === 0 ? {} : { warnings }),
     ...(registrationError === undefined ? {} : { registrationError }),
   });

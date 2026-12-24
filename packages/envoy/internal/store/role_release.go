@@ -15,6 +15,7 @@ import (
 type RoleReleaseAuthority struct {
 	ClientInstanceID string
 	Force            bool
+	BeforeWrite      WriteCheck
 	HolderEpochs     HolderEpochs
 	HolderShown      HolderShown
 	handsBack        bool
@@ -65,6 +66,7 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 const roleClaimReleaseAttempts = 3
 
 func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority) (bool, error) {
+	ctx = bus.WithKVWriteCheck(ctx, bus.RoleClaimBucket, role, release.BeforeWrite)
 	stated := release.HolderEpochs.of(role, release.HolderShown)
 	outcome, stood, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,

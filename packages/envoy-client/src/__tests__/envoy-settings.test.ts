@@ -38,6 +38,8 @@ function errorOf(config: EnvoyConfig): string {
 
 const tempDir = temporaryDirectories("envoy-settings");
 
+const AGENT_TOKEN = `dsp_${"a".repeat(43)}`;
+
 const ENVIRONMENT_TOKEN = fixtureSecret("envoy");
 const FILE_TOKEN = fixtureSecret("file");
 const POINTER_TOKEN = fixtureSecret("pointer");
@@ -779,20 +781,42 @@ describe("which inbound a session takes", () => {
       { ...caller, session: "ses_a" }
     );
 
-  test("ENVOY_INBOUND=listener takes it through the relay socket on the broker credential", async () => {
-    const { inbound } = (await settings({ ...pod(), ENVOY_INBOUND: "listener" })).resolved;
+  test("the edge uses only the configured Dispatch agent bearer for HTTP and the relay", async () => {
+    const token = AGENT_TOKEN;
+    const { resolved } = await settings(
+      { ...pod(), ENVOY_URL: "" },
+      { envoy: { url: "https://edge.example", token, inbound: "listener" } }
+    );
+    const { inbound, credential, url } = resolved;
     if (!("relaySetting" in inbound))
       throw new Error(`no relay socket: ${JSON.stringify(inbound)}`);
-    expect(inbound.relaySetting).toBe("ENVOY_INBOUND");
-    expect(inbound.relayCredential.scheme).toBe("DPoP");
+    expect(await credential?.headers("POST", `${url}/v1/interests/subscribe`)).toEqual({
+      Authorization: `Bearer ${token}`,
+    });
+    expect(await inbound.relayCredential.headers("GET", `${url}/v1/sessions/ses_a/relay`)).toEqual({
+      Authorization: `Bearer ${token}`,
+    });
   });
 
-  test("envoy.inbound listener in the file does too, and ENVOY_INBOUND=nats overrides it", async () => {
-    const { configPath, resolved } = await settings(pod(), { envoy: { inbound: "listener" } });
-    const fromFile = resolved.inbound;
-    expect("relaySetting" in fromFile && fromFile.relaySetting).toBe(
-      `envoy.inbound in ${configPath}`
+  test("a Cipher token file does not replace an explicitly configured edge bearer", async () => {
+    const tokenFile = secretFile(`${AGENT_TOKEN}\n`);
+    const result = await resolve(
+      {
+        ...pod(),
+        AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+        CIPHER_TOKEN_FILE: path.join(tempDir(), "unused-cipher-token"),
+        ENVOY_INBOUND: "listener",
+        ENVOY_TOKEN_FILE: tokenFile,
+      },
+      { nats: false }
     );
+    if (!result.enabled) throw new Error(result.error ?? result.notice);
+    expect(await result.credential?.headers("POST", `${result.url}/v1/interests/subscribe`)).toEqual({
+      Authorization: `Bearer ${AGENT_TOKEN}`,
+    });
+  });
+
+  test("ENVOY_INBOUND=nats overrides envoy.inbound listener in the file", async () => {
     expect(
       (await settings({ ...pod(), ENVOY_INBOUND: "nats" }, { envoy: { inbound: "listener" } }))
         .resolved.inbound
@@ -807,34 +831,65 @@ describe("which inbound a session takes", () => {
       ...pod(),
       ENVOY_INBOUND: "listener",
       ENVOY_NATS_URL: "nats://nats.internal.example:4222",
+      ENVOY_TOKEN: AGENT_TOKEN,
     };
     expect((await settings(env)).resolved.inbound).toEqual({
       off: "ENVOY_INBOUND is listener, and ENVOY_NATS_URL names NATS servers: set one of the two",
     });
-    const { configPath, resolved } = await settings(pod(), {
-      envoy: { inbound: "listener", natsUrls: ["nats://nats.internal.example:4222"] },
-    });
+    const { configPath, resolved } = await settings(
+      { ...pod(), ENVOY_TOKEN: AGENT_TOKEN },
+      { envoy: { inbound: "listener", natsUrls: ["nats://nats.internal.example:4222"] } }
+    );
     const fromFile = resolved.inbound;
     expect("off" in fromFile && fromFile.off).toBe(
       `envoy.inbound in ${configPath} is listener, and envoy.natsUrls in ${configPath} names NATS servers: set one of the two`
     );
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("ENVOY_INBOUND=listener with a bearer or no broker route is refused naming why", async () => {
-    const bearer = await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: "bearer-1" });
-    expect(bearer.resolved.inbound).toEqual({
-      off: "ENVOY_INBOUND is listener, but the listener's credential is a bearer (ENVOY_TOKEN, ENVOY_TOKEN_FILE or envoy.token), and the relay socket admits only the session's broker token",
+  test("an edge without an Envoy bearer never falls back to the configured broker", async () => {
+    const env = { ...pod(), ENVOY_INBOUND: "listener" };
+    for (const caller of [{}, { nats: false }]) {
+      expect(await resolve(env, caller)).toMatchObject({
+        enabled: false,
+        error: expect.stringContaining("Dispatch agent token"),
+      });
+    }
+  });
+
+  test("an edge without a URL does not send the token to the default listener", async () => {
+    const result = await resolve({
+      ...pod(),
+      ENVOY_URL: "",
+      ENVOY_INBOUND: "listener",
+      ENVOY_TOKEN: AGENT_TOKEN,
     });
-    const noRoute = await settings({ ...pod(), ENVOY_INBOUND: "listener", AGENT_SECRETS_URL: "" });
-    expect(noRoute.resolved.inbound).toEqual({
-      off: "ENVOY_INBOUND is listener, but AGENT_SECRETS_URL names no secrets broker to trade it at",
+    expect(result).toMatchObject({
+      enabled: false,
+      error: expect.stringContaining("ENVOY_URL"),
+    });
+  });
+
+  test("an edge refuses a bearer that is not a Dispatch agent token", async () => {
+    const result = await resolve({
+      ...pod(),
+      ENVOY_INBOUND: "listener",
+      ENVOY_TOKEN: "not-an-agent-token",
+    });
+    expect(result).toMatchObject({
+      enabled: false,
+      error: expect.stringContaining("Dispatch agent token"),
     });
   });
 
   test("ENVOY_INBOUND=listener for a caller that names no session is refused naming it", async () => {
     expect(
-      (await settings({ ...pod(), ENVOY_INBOUND: "listener" }, undefined, {})).resolved.inbound
+      (
+        await settings(
+          { ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: AGENT_TOKEN },
+          undefined,
+          {}
+        )
+      ).resolved.inbound
     ).toEqual({
       off: "ENVOY_INBOUND is listener, but this process names no session for its relay socket's token",
       noSessionNamed: true,
@@ -852,7 +907,12 @@ describe("which inbound a session takes", () => {
         "ENVOY_INBOUND is listener, but the listener's address is plain http to envoy.example, which is not this machine, so the session's token would cross the network unencrypted; use an https address",
     });
     for (const url of ["http://127.0.0.1:9020", "http://localhost:9020", "http://[::1]:9020"]) {
-      const { resolved } = await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_URL: url });
+      const { resolved } = await settings({
+        ...pod(),
+        ENVOY_INBOUND: "listener",
+        ENVOY_URL: url,
+        ENVOY_TOKEN: AGENT_TOKEN,
+      });
       expect({ url, relay: "relaySetting" in resolved.inbound }).toEqual({ url, relay: true });
     }
     const nats = await resolve({
@@ -870,6 +930,7 @@ describe("which inbound a session takes", () => {
     const env = {
       ...pod(),
       ENVOY_INBOUND: "listener",
+      ENVOY_TOKEN: AGENT_TOKEN,
       ENVOY_NATS_URL: "nats://nats.internal.example:4222",
       ENVOY_URL: "http://envoy.example:9020",
     };
@@ -918,13 +979,18 @@ describe("which inbound a session takes", () => {
         "ENVOY_INBOUND is listener, but the listener's address is plain http to envoy.example, which is not this machine, so the session's token would cross the network unencrypted; use an https address",
     });
     const local = await resolve(
-      { ...pod(), ENVOY_INBOUND: "listener", ENVOY_URL: "http://127.0.0.1:9020" },
+      {
+        ...pod(),
+        ENVOY_INBOUND: "listener",
+        ENVOY_URL: "http://127.0.0.1:9020",
+        ENVOY_TOKEN: AGENT_TOKEN,
+      },
       { nats: false }
     );
     expect({
       enabled: local.enabled,
       credential: local.enabled ? local.credential?.scheme : undefined,
-    }).toEqual({ enabled: true, credential: "DPoP" });
+    }).toEqual({ enabled: true, credential: "Bearer" });
   });
 
   test("ENVOY_INBOUND=listener with a plain http listener off this machine runs no token command of the file's", async () => {
@@ -936,7 +1002,7 @@ describe("which inbound a session takes", () => {
           enabled: true,
           url,
           inbound: "listener",
-          token: `!echo run >> ${shellQuote(runs)}; echo ${FILE_TOKEN}`,
+          token: `!echo run >> ${shellQuote(runs)}; echo ${AGENT_TOKEN}`,
         },
       });
     expect(
@@ -951,9 +1017,11 @@ describe("which inbound a session takes", () => {
     ).toMatchObject({ enabled: false });
     expect(existsSync(runs)).toBe(false);
     const local = await withListener("http://127.0.0.1:9020");
-    await onHeldClock(() =>
-      envoySettings({ PATH: process.env.PATH }, local, { nats: false, session: "ses_a" })
-    );
+    expect(
+      await onHeldClock(() =>
+        envoySettings({ PATH: process.env.PATH }, local, { nats: false, session: "ses_a" })
+      )
+    ).toMatchObject({ enabled: true, credential: { scheme: "Bearer" } });
     expect(existsSync(runs)).toBe(true);
   });
 
@@ -975,7 +1043,7 @@ describe("which inbound a session takes", () => {
   });
 
   test("the start notice says the relay socket carries no live view", async () => {
-    const env = { ...pod(), ENVOY_INBOUND: "listener" };
+    const env = { ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: AGENT_TOKEN };
     const file = path.join(tempDir(), "envoy.json");
     const { notice } = await sessionSettings({ path: file, error: null }, env, {
       cwd: tempDir(),

@@ -6,7 +6,7 @@ import (
 )
 
 func scopeGrant(entry config.NATSService, grant natsgrant.Permissions) (natsgrant.Permissions, error) {
-	if entry.AllProjects || entry.Kind == config.NATSEdgeListener || entry.Kind == config.NATSProofFrontier {
+	if entry.AllProjects || entry.Kind == config.NATSProofFrontier {
 		return grant, nil
 	}
 	return natsgrant.Permissions{}, refuse(labelHeldToProjects, "held to exchange projects, which this broker cannot read: service "+entry.Name())

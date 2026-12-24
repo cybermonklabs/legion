@@ -79,6 +79,14 @@ func (r *edgeRig) awaitCachedRecordReplaced(t *testing.T, sessionID, machine str
 
 func (r *edgeRig) heals(t *testing.T, token, sessionID string, standIn *sessionStandIn, after string) uint64 {
 	t.Helper()
+	wantPrincipal := edgeTokenPrincipalPrefix + "token-" + sessionID
+	principal, state, err := recordedPrincipal(t.Context(), r.deps.clk(), r.deps.known, sessionID)
+	if err != nil || state != principalRecorded || principal != wantPrincipal {
+		t.Fatalf("before healing %s after %s: known principal %q (state %d, error %v), want %q", sessionID, after, principal, state, err, wantPrincipal)
+	}
+	if entry, writer, err := r.deps.sessions.StoredByWriter(t.Context(), sessionID); err != nil || writer {
+		t.Fatalf("before healing %s after %s: server overwrite is still a writer's record: %+v (writer %t, error %v)", sessionID, after, entry, writer, err)
+	}
 	requireStatus(t, r.subscribe(t, token, sessionID, forgePrivTopic), http.StatusOK, "the registration of "+sessionID+" after "+after)
 	if listed := r.listedSessions(t, token); !slices.Contains(listed, sessionID) {
 		t.Fatalf("after %s and a registration, GET /v1/sessions lists %v, want %s", after, listed, sessionID)
@@ -108,7 +116,7 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 	rig := newEdgeRig(t)
 	const priv, pub, none = "ses_forge_priv", "ses_forge_pub", "ses_forge_none"
 	token := rig.personToken(priv, "PRIV")
-	standIn := startSessionStandIn(t, rig.url, priv, answerDone)
+	standIn := rig.standIn(t, priv)
 	requireStatus(t, rig.subscribe(t, token, priv, forgePrivTopic), http.StatusOK, "S_priv's registration")
 	rig.placeElsewhere(t, pub, "PUB")
 	rig.placeElsewhere(t, none)
@@ -122,7 +130,24 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 
 	t.Run("G4 a copy of S_priv's bound record onto a key no session has used", func(t *testing.T) {
 		const phantom = "ses_forge_phantom"
-		testnats.ServerCopiesKey(t, conn, bus.SessionBucket, phantom, bus.SessionBucket, priv)
+		testnats.ServerCopyRefused(t, conn, bus.SessionBucket, phantom, bus.SessionBucket, priv)
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kv, err := js.KeyValue(bus.SessionBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bound, err := kv.Get(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const createSource = "ses_forge_create_source"
+		if _, err := kv.Create(createSource, bound.Value()); err != nil {
+			t.Fatal(err)
+		}
+		testnats.ServerCopiesKey(t, conn, bus.SessionBucket, phantom, bus.SessionBucket, createSource)
 		rig.awaitCachedRecordReplaced(t, phantom, "shared-listener")
 		if entry, err := rig.deps.sessions.Refresh(context.Background(), phantom); err == nil {
 			t.Errorf("the session registry reads the copy at %s as %+v, want no record", phantom, entry)
@@ -226,7 +251,7 @@ func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
 	t.Run("G3pre a copy of S_pub's row onto S_priv's key before its first registration", func(t *testing.T) {
 		const priv, pub = "ses_forge_row_priv", "ses_forge_row_pub"
 		token := rig.personToken(priv, "PRIV")
-		standIn := startSessionStandIn(t, rig.url, priv, answerDone)
+		standIn := rig.standIn(t, priv)
 		rig.placeFollowing(t, pub, []string{"PUB"}, forgePubTopic)
 		pubRow, pubRevision, err := rig.deps.registry.RefreshAt(ctx, pub)
 		if err != nil {
@@ -256,7 +281,7 @@ func TestAnEdgeRegistrationTakesNoForgedInterestRow(t *testing.T) {
 	t.Run("A2 a stream info answer onto S_priv's row", func(t *testing.T) {
 		const priv = "ses_forge_row_info"
 		token := rig.personToken(priv, "PRIV")
-		standIn := startSessionStandIn(t, rig.url, priv, answerDone)
+		standIn := rig.standIn(t, priv)
 		requireOwnAnswer(t, rig.subscribe(t, token, priv, forgePrivTopic), priv, "S_priv's registration")
 		stored := testnats.ServerWritesKey(t, conn, bus.InterestBucket, priv, testnats.StreamInfo(bus.Stream), nil)
 

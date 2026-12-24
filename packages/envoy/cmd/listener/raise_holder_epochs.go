@@ -33,7 +33,7 @@ restore is answered again. A second run raises every claim again, which is safe:
 ever rises.
 
 It reaches NATS as the listener does, with the listener's own settings (NATS_URLS,
-ENVOY_MACHINE_ID, the listener's NATS credential and, for an edge listener, ENVOY_EDGE_PROJECTS),
+ENVOY_MACHINE_ID, the listener's NATS credential and, for an edge listener, ENVOY_EDGE_DISPATCH_URL),
 and opens the role bucket alone: it creates no bucket and no stream.
 `
 
@@ -60,8 +60,8 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	options := append([]bus.ConnectOption{bus.WithName("envoy-" + raiseHolderEpochsCommand)}, dialOptions...)
-	if len(cfg.EdgeProjects) > 0 {
-		edge, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, metrics.New())
+	if cfg.EdgeDispatchURL != "" {
+		edge, err := newEdgeGrant(cfg.MachineID, metrics.New())
 		if err != nil {
 			fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 			return 1

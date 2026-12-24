@@ -140,7 +140,7 @@ func TestTheEdgeRequiresBothProjectsOfAChildEvent(t *testing.T) {
 					payload["from"], payload["to"] = "todo", "in_progress"
 				}
 				data := routed(t, issueEvent("PRIV", kind, payload), subject, "")
-				if got := edgeFrameVerdict(nil, payloadSession, row.projects, subject, data); got != row.want {
+				if got := edgeFrameVerdict(payloadSession, row.projects, subject, data); got != row.want {
 					t.Errorf("%s: verdict %+v, want %+v", row.name, got, row.want)
 				}
 			}
@@ -258,7 +258,7 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 	)
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict := edgeFrameVerdict(nil, payloadSession, projects, own, tc.data)
+			verdict := edgeFrameVerdict(payloadSession, projects, own, tc.data)
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					own, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
@@ -343,7 +343,7 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		{"control: the same mention on another project's document", own, documentMention("PUB"), frameDrops(withheldProjectNotHeld)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict := edgeFrameVerdict(nil, payloadSession, projects, tc.subject, tc.data)
+			verdict := edgeFrameVerdict(payloadSession, projects, tc.subject, tc.data)
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
@@ -353,7 +353,7 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 
 	t.Run("control: a message on no issue aimed at another session, at a listener that is no edge one", func(t *testing.T) {
 		msg := bus.SessionMessage{Subject: own, Data: sent(t, apiEvent("", "message.created", message("", "hi", "session:ses_w")), targeted, "m-1:steer", "")}
-		if verdict := (&sessionRelays{}).edgeWithholds(payloadSession, msg); verdict != framePasses() {
+		if _, verdict := (&sessionRelays{}).edgeWithholds(payloadSession, msg); verdict != framePasses() {
 			t.Fatalf("edgeWithholds at a listener that is no edge one = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 		}
 	})

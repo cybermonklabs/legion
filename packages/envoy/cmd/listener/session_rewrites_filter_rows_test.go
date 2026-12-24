@@ -14,9 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,8 +23,6 @@ const (
 	rewriteDropped = "notifications.team.rewrite-dropped"
 	rewriteAdded   = "notifications.team.rewrite-added"
 )
-
-var rewriteLeaving = contracts.GithubRepositoryPrefix("acme", "two") + ".>"
 
 type filterRewriteRow struct {
 	*causeCase
@@ -372,28 +368,10 @@ func rewriteRowOrderedStop(t *testing.T) {
 }
 
 func rewriteRowLateProducer(t *testing.T) {
-	url := testnats.URL(t)
-	writer := newRewriteRig(t, url, false, true)
-	edge := newEdgeRigServingOn(t, []string{"PRIV"}, writer.relayRig)
-	edge.relays.setOwned(false)
-	const kept = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
-	s := newCauseSession(t, "rewrite-late", kept, rewriteLeaving)
-	token := edge.personToken(s.id, "PRIV")
-	if response := edge.call(t, http.MethodPost, token, "/v1/interests/subscribe", s.encoded(t, s.body)); response.Code != http.StatusOK {
-		t.Fatalf("admit the session on the edge listener: %d %s", response.Code, response.Body.String())
+	r := newFilterRewriteRow(t, "late-producer", rewriteKept, rewriteDropped)
+	if removal, err := r.writer.deps.registry.Remove(testwait.Context(t), r.s.id, []string{rewriteDropped}, store.RoleReleaseAuthority{}, nil); err != nil || !slices.Equal(removal.Removed, []string{rewriteDropped}) {
+		t.Fatalf("prepare stored filter change: removed %v, error %v", removal.Removed, err)
 	}
-	s.caller = &ciphertoken.Caller{Session: s.id, Person: "outside@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"PRIV"}, KeyThumbprint: edge.caller.JKT()}
-	c := newCauseCaseOn(t, url, causeRigConfig{})
-	c.keep(t, s)
-	r := &filterRewriteRow{causeCase: c, writer: writer, s: s, store: openSessionStore(t, url), standIn: startSessionStandIn(t, url, s.id, answerDone)}
-	r.window = writer.window(t, s.id)
-	edge.tick(t)
-	edge.repositories.answer("PRIV", "acme/pub")
-	edge.tick(t)
-	testwait.Eventually(t, "the edge's interest copy to hold the admitted session", func() bool {
-		_, found := writer.harness.registry.Cached(s.id)
-		return found
-	})
 	server := httptest.NewServer(r.writer.mux)
 	t.Cleanup(server.Close)
 	rowRead, updated := newCausePause(t, ""), newCausePause(t, "")
@@ -409,15 +387,15 @@ func rewriteRowLateProducer(t *testing.T) {
 	passDone := make(chan struct{})
 	go func() {
 		defer close(passDone)
-		pruneEdgeInterests(passCtx, r.writer.deps, "test-machine")
+		_ = r.writer.deps.consumers.refollow(passCtx, r.writer.deps, r.s.id)
 	}()
-	if !rowRead.reachedBefore(t, "the prune's refollow to read the row before its update", passDone) {
-		t.Fatalf("the plant did not take: the edge prune made no filter write of %s", r.s.id)
+	if !rowRead.reachedBefore(t, "the refollow to read the row before its update", passDone) {
+		t.Fatalf("the plant did not take: refollow made no filter write of %s", r.s.id)
 	}
-	r.storeNewer(t, kept, rewriteLeaving)
+	r.storeNewer(t, rewriteKept)
 	rowRead.release()
-	if !updated.reachedBefore(t, "the prune's refollow to stand once its update returned", passDone) {
-		t.Fatalf("the prune's refollow of %s ended without its hold", r.s.id)
+	if !updated.reachedBefore(t, "the refollow to stand once its update returned", passDone) {
+		t.Fatalf("the refollow of %s ended without its hold", r.s.id)
 	}
 	r.wire.syncConsumer(t, r.writer.deps.consumers.consumers)
 	waits := make(chan struct{})

@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -163,7 +164,9 @@ func parityRowEdgeDropped(t *testing.T) {
 	second.caller = edge.caller
 	wire := watchCauseWire(t, url)
 	s := newCauseSession(t, "parity_edge", privIssues)
-	edge.placeElsewhereFollowing(t, s.id, []string{}, slack)
+	if _, err := edge.deps.registry.Upsert(store.Interest{SessionID: s.id, MachineID: "shared-listener"}, []string{slack}); err != nil {
+		t.Fatalf("seed %s's interest row: %v", s.id, err)
+	}
 	token := edge.personToken(s.id, "PRIV")
 	first, _ := edgeRegistration(t, edge, met, wire, s, token, "the first registration at the edge", wantFullPath)
 	requireWarnedWith(t, first, slack+" was removed from the session's interests")

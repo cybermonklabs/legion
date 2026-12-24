@@ -8,7 +8,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -21,12 +20,15 @@ func (d *listenerDeps) initRegistrationMemory(machineID string) {
 	}
 	d.consumers.registrationWatch.Do(func() {
 		d.sessions.OnChange(func(change session.Change) {
-			entry, err := d.sessions.Get(change.SessionID)
-			if err != nil || entry.MachineID != machineID {
-				d.consumers.registrations.mark(change.SessionID)
-			}
+			d.observeRegistrationEntry(machineID, change.SessionID)
 		})
 	})
+}
+
+func (d *listenerDeps) observeRegistrationEntry(machineID, sessionID string) {
+	if !d.sessions.HoldsRegistrationOn(sessionID, machineID) {
+		d.consumers.registrations.mark(sessionID)
+	}
 }
 
 func (m *sessionDelivery) bindingHeld() bool {
@@ -37,7 +39,7 @@ func (m *sessionDelivery) bindingHeld() bool {
 	return ok && relay.owned.Load()
 }
 
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
+func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID, admissionToken string, body listenerwire.SubscribeRequest, requested, projects []string, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -66,9 +68,9 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	if err != nil {
 		return registeredSession{}, nil, nil
 	}
-	plan, dropped, err := hold.holdPlan(ctx, plan)
+	plan, dropped, err := hold.holdPlan(plan)
 	if err != nil {
-		return registeredSession{}, nil, nil
+		return registeredSession{}, nil, err
 	}
 	plan, leftOut := planWithoutLeftOut(body.SessionID, plan)
 	if !slices.Equal(plan.Topics, kept.registered.plan.Topics) || !slices.Equal(plan.Roles, kept.registered.plan.Roles) ||
@@ -85,6 +87,14 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	registered.epochChanged, registered.returning = false, false
 	registered.uncaptured = kept.uncaptured
 	registered.delivery.heard = m.mark()
+	binding := hold.edgeBinding()
+	if binding == nil && (registered.entry.Edge != nil || entry.Edge != nil) {
+		return registeredSession{}, nil, nil
+	}
+	if binding != nil && (!registered.entry.BoundTo(binding.Token()) || !entry.BoundTo(binding.Token()) ||
+		binding.CheckedAt() < entry.Edge.CheckedAt()) {
+		return registeredSession{}, nil, nil
+	}
 	registered.delivery.floor = relayConsumerFloor{}
 	retained := registered.entry
 	retained.ToldResumeGap = entry.ToldResumeGap
@@ -96,8 +106,8 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		registered.delivery.answer = &answer
 		notice.found()
 	}
-	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained)
-	entry.AdmissionToken = id.New()
+	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained, binding)
+	entry.AdmissionToken = admissionToken
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
 	if lost || err != nil {

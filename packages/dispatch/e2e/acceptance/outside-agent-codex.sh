@@ -65,6 +65,8 @@ emit "row${tab}want${tab}got${tab}verdict"
 dispatch=${OUTSIDE_DISPATCH_URL:-}
 broker=${OUTSIDE_BROKER_URL:-}
 listener=${OUTSIDE_LISTENER_URL:-}
+agent_token_file=${OUTSIDE_AGENT_TOKEN_FILE:-}
+case $agent_token_file in '' | /*) ;; *) agent_token_file="$PWD/$agent_token_file" ;; esac
 inside=${OUTSIDE_INSIDE_DISPATCH_URL:-}
 project=${OUTSIDE_PROJECT:-}
 person=${OUTSIDE_PERSON:-}
@@ -135,7 +137,14 @@ finish() {
   exit 0
 }
 
-problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_BROKER_URL OUTSIDE_LISTENER_URL OUTSIDE_PROJECT OUTSIDE_PERSON OUTSIDE_PEER_SESSION OUTSIDE_DEVICE_LOGIN_HOME)
+problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_BROKER_URL OUTSIDE_LISTENER_URL OUTSIDE_AGENT_TOKEN_FILE OUTSIDE_PROJECT OUTSIDE_PERSON OUTSIDE_PEER_SESSION OUTSIDE_DEVICE_LOGIN_HOME)
+if [ -z "$problem" ]; then
+  if [ ! -f "$agent_token_file" ] || [ ! -r "$agent_token_file" ]; then
+    problem="OUTSIDE_AGENT_TOKEN_FILE does not name a readable file"
+  elif [[ ! $(<"$agent_token_file") =~ ^[[:space:]]*dsp_[A-Za-z0-9_-]{43}[[:space:]]*$ ]]; then
+    problem="OUTSIDE_AGENT_TOKEN_FILE does not hold a Dispatch personal agent token"
+  fi
+fi
 [ -n "$problem" ] || [ -n "$work" ] || problem="mktemp -d made no scratch directory"
 if [ -z "$problem" ] && [ ! -f "$login_home/.config/legion/device-login.json" ]; then
   problem="no device login at $login_home/.config/legion/device-login.json"
@@ -222,6 +231,7 @@ codex_env=(
   "CODEX_HOME=$codex_home"
   "ENVOY_URL=$listener"
   "ENVOY_INBOUND=listener"
+  "ENVOY_TOKEN_FILE=$agent_token_file"
   "DISPATCH_URL=$dispatch"
   "DISPATCH_TOKEN_BROKER=1"
   "AGENT_SECRETS_URL=$broker"
@@ -236,6 +246,7 @@ probe_env=(
   "TMPDIR=${TMPDIR:-/tmp}"
   "ENVOY_URL=$listener"
   "ENVOY_INBOUND=listener"
+  "OUTSIDE_AGENT_TOKEN_FILE=$agent_token_file"
   "DISPATCH_URL=$dispatch"
   "DISPATCH_TOKEN_BROKER=1"
   "AGENT_SECRETS_URL=$broker"
@@ -668,9 +679,9 @@ inbound_answer=''
 inbound_sent_at=''
 listing_ran_out=''
 if [ -n "$listed" ]; then
-  control_answer=$(probe send "$peer-foreign" "$control_text")
+  control_answer=$(probe_as=$receiver probe send "$peer-foreign" "$control_text")
   inbound_sent_at=$(now)
-  inbound_answer=$(probe send "$session" "$inbound_text")
+  inbound_answer=$(probe_as=$receiver probe send "$session" "$inbound_text")
   finish_run main $((main_seconds - ($(now) - started))) sent wait-ended
   main_end=$run_end
 elif [ -z "$main_problem" ] && codex_alive main; then

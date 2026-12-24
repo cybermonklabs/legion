@@ -27,8 +27,8 @@ func TestTaskSubagentDirectSend(t *testing.T) {
 	rig := newEdgeRigServing(t, []string{"PRIV"})
 	parentToken := rig.namedToken(parent, "PRIV")
 	peerToken := rig.namedToken(peer, "PRIV")
-	parentRelay := startSessionStandIn(t, rig.url, parent, answerDone)
-	peerRelay := startSessionStandIn(t, rig.url, peer, answerDone)
+	parentRelay := rig.standIn(t, parent)
+	peerRelay := rig.standIn(t, peer)
 	subscribe := func(t *testing.T, token, id string, topics ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		response := rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", marshalled(t, listenerwire.SubscribeRequest{

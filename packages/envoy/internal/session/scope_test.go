@@ -129,7 +129,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 				}
 				return stored
 			}
-			_, own, registration, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
+			_, own, registration, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
 			if err != nil || !own {
 				t.Fatalf("refresh %s for its claim: own %t, %v", sessionID, own, err)
 			}
@@ -204,7 +204,7 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				if !frozen {
 					now.Advance(time.Second)
 				}
-				_, _, registration, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
+				_, _, registration, err := r.PutClaimRefresh(ctx, sessionID, "edge-a", true, nil, nil)
 				if err != nil {
 					t.Fatalf("refresh %s for its claim: %v", sessionID, err)
 				}
@@ -260,7 +260,7 @@ func TestAnEntrysCredentialIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	if err := r.RenewWithin(ctx, sessionID, func(SessionEntry) bool { return true }, nil); err != nil {
 		t.Fatalf("renew %s: %v", sessionID, err)
 	}
-	if renewed := read("after the edge's renewal"); !renewed.CredentialRecorded() || renewed.UpdatedAt == registered.UpdatedAt {
+	if renewed := read("after a shared renewal"); !renewed.CredentialRecorded() || renewed.UpdatedAt == registered.UpdatedAt {
 		t.Errorf("the renewal left credential_at %d beside updated_at %d (before it %d), want the mark moved with the time", renewed.CredentialAt, renewed.UpdatedAt, registered.UpdatedAt)
 	}
 	put := func(fields map[string]any) {

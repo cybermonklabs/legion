@@ -608,11 +608,11 @@ func startResponderEdgeServer(t *testing.T) (edgeStartServer, *streamResponder) 
 
 func edgeStartRun(t *testing.T, uri string) (config.Service, *edgeGrant) {
 	t.Helper()
-	edge, err := newEdgeGrant(edgeStartMachine, []string{edgeProject}, metrics.New())
+	edge, err := newEdgeGrant(edgeStartMachine, metrics.New())
 	if err != nil {
 		t.Fatalf("the edge listener's grant: %v", err)
 	}
-	return config.Service{MachineID: edgeStartMachine, NATSURLs: []string{uri}, NATSReplicas: 1, EdgeProjects: []string{edgeProject}}, edge
+	return config.Service{MachineID: edgeStartMachine, NATSURLs: []string{uri}, NATSReplicas: 1, EdgeDispatchURL: "http://dispatch.example"}, edge
 }
 
 func TestAnEdgeListenerStartWaitsOutACredentialRefusal(t *testing.T) {

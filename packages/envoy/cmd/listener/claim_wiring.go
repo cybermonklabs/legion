@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID string, delivery sessionDeliveryOutcome, projects []string, brokerToken bool, retained session.SessionEntry) session.SessionEntry {
+func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID string, delivery sessionDeliveryOutcome, projects []string, brokerToken bool, retained session.SessionEntry, binding *session.EdgeBinding) session.SessionEntry {
 	if projects == nil {
 		projects = []string{}
 	}
@@ -23,6 +23,7 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 	entry.MachineLabel = strings.TrimSpace(body.MachineLabel)
 	entry.Plugin, entry.PluginVersion = strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion)
 	entry.ClientInstanceID, entry.Projects = strings.TrimSpace(body.ClientInstanceID), projects
+	entry.Edge = binding
 	entry.Delivery, entry.Epoch, entry.ConsumerStart = "", "", 0
 	if delivery.relayed() {
 		entry.Delivery = session.DeliveryConsumer

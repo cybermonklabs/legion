@@ -44,7 +44,7 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 	for name, grant := range map[string]natsgrant.Permissions{
 		"Host":     natsgrant.Host("m"),
 		"Dispatch": natsgrant.Dispatch("m"),
-		"Edge":     edge(t, "m", "PRIV"),
+		"Edge":     edge(t, "m"),
 	} {
 		require.NotContains(t, grant.Publish, mergeStatePurge, "%s", name)
 		require.Contains(t, grant.Publish, "$KV.envoy_merge_state.>", "%s writes the merge-state bucket", name)
@@ -536,8 +536,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
-		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
-		{"edge with a dotted machine id", edge(t, "host.example.internal", "PRIV"), "", []string{"_INBOX_envoy_edge_host%2Eexample%2Einternal.>"}},
+		{"edge", edge(t, "m"), "", []string{"_INBOX_envoy_edge_m.>"}},
+		{"edge with a dotted machine id", edge(t, "host.example.internal"), "", []string{"_INBOX_envoy_edge_host%2Eexample%2Einternal.>"}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -562,7 +562,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		})
 	}
 	t.Run("control: the edge's grant without its listing names the edge's prefix", func(t *testing.T) {
-		require.Equal(t, []string{"_INBOX_envoy_edge_m.>"}, outsideTheRoot(edge(t, "m", "PRIV"), nil))
+		require.Equal(t, []string{"_INBOX_envoy_edge_m.>"}, outsideTheRoot(edge(t, "m"), nil))
 	})
 }
 
@@ -576,10 +576,10 @@ func outsideTheRoot(grant natsgrant.Permissions, transitional []string) []string
 	return outside
 }
 
-func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissions {
+func edge(t *testing.T, machineID string) natsgrant.Permissions {
 	t.Helper()
-	grant, err := natsgrant.Edge(machineID, projects)
-	require.NoError(t, err, "Edge(%q, %v)", machineID, projects)
+	grant, err := natsgrant.Edge(machineID)
+	require.NoError(t, err, "Edge(%q)", machineID)
 	return grant
 }
 
@@ -588,8 +588,8 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	const id, spelled = "host.example.internal", "host%2Eexample%2Einternal"
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
-	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>"}, grant.Subscribe)
+	grant := edge(t, id)
+	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*.*", "notifications.envoy.relayreply." + spelled + ".>"}, grant.Subscribe)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
 	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {
@@ -600,7 +600,7 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 
 func TestEachEdgeMachineHoldsItsOwnInboxesAndReceipts(t *testing.T) {
 	for _, pair := range [][2]string{{"edge-a", "edge-b"}, {"edge-a", "edge-ab"}, {"edge-a", "edge-a.internal"}, {"edge-a.internal", "edge-a"}} {
-		a, b := edge(t, pair[0], "PRIV"), edge(t, pair[1], "PRIV")
+		a, b := edge(t, pair[0]), edge(t, pair[1])
 		inboxOfB := natsgrant.EdgeInboxPrefix(pair[1]) + ".nuid"
 		receiptOfB := natsgrant.EdgeRelayReplyPrefix(pair[1]) + ".nuid"
 		require.True(t, admits(b.Subscribe, inboxOfB), "%s does not subscribe its own inbox %s", pair[1], inboxOfB)
@@ -611,39 +611,31 @@ func TestEachEdgeMachineHoldsItsOwnInboxesAndReceipts(t *testing.T) {
 	}
 }
 
-func TestTheEdgeGrantRefusesAMachineOrProjectsItCannotName(t *testing.T) {
+// spelling makes one token.
+func TestTheEdgeGrantRefusesAMachineItCannotName(t *testing.T) {
 	for _, machineID := range []string{"example hub", "*", ">", "", "a%2Eb"} {
-		grant, err := natsgrant.Edge(machineID, []string{"PRIV"})
-		require.ErrorContains(t, err, strconv.Quote(machineID), "Edge(%q, [PRIV])", machineID)
+		grant, err := natsgrant.Edge(machineID)
+		require.ErrorContains(t, err, strconv.Quote(machineID), "Edge(%q)", machineID)
 		require.Equal(t, natsgrant.Permissions{}, grant)
 	}
-	_, err := natsgrant.Edge("a.b", []string{"PRIV"})
-	require.NoError(t, err, "Edge(a.b, [PRIV])")
-	for name, projects := range map[string][]string{"no list": nil, "an empty list": {}, "a wildcard": {"*"}} {
-		grant, err := natsgrant.Edge("m", projects)
-		require.Error(t, err, "Edge(m, %s)", name)
-		require.Equal(t, natsgrant.Permissions{}, grant)
-	}
-	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
-		_, err := natsgrant.Edge("m", projects)
-		require.NoError(t, err, "Edge(m, %q)", projects)
-	}
+	_, err := natsgrant.Edge("a.b")
+	require.NoError(t, err, "Edge(a.b)")
 }
 
 func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
+	edge, listener := edge(t, "m"), natsgrant.Listener("m")
 	for _, subject := range []string{
 		"notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
 		"notifications.github.acme.pub.pr.1.opened",
 		"notifications.slack.example-channel",
 		"notifications.legion.wake",
 		"notifications.team.deploy-squad",
-		"notifications.role.INFRA.x",
 		"notifications.role.legion-infra-controller",
+		"notifications.envoy.deliver.token_a.ses_a.extra",
 		"notifications.envoy.kept.role.x",
 		"notifications.envoy.kept.cursor.x",
 		"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
-		"notifications.envoy.exceptions.notifications.role.INFRA.x",
+		"notifications.envoy.exceptions.notifications.role.legion-infra-controller",
 		"notifications.envoy.exceptions.notifications.team.deploy-squad",
 		"envoy.private.direct_send.origin.ses_a.msg.1",
 		"notifications.envoy.relayreply",
@@ -670,34 +662,42 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 	for _, subject := range []string{
 		"notifications.agent.ses_a",
 		"notifications.role.PRIV.reviewer",
+		"notifications.role.INFRA.reviewer",
 		"notifications.envoy.deliver.ses_a",
+		"notifications.envoy.deliver.token_a.ses_a",
 		"notifications.envoy.relayreply.m.t1",
 		"notifications.envoy.relayreply.other.t1",
 		"notifications.envoy.resume.ses_a",
 		"notifications.envoy.exceptions.notifications.agent.ses_a",
 		"notifications.envoy.refused_message_end.ses_a",
 		"notifications.envoy.exceptions.notifications.role.PRIV.reviewer",
+		"notifications.envoy.exceptions.notifications.role.INFRA.reviewer",
 		"envoy.private.direct_send.handled.ses_a.msg.1.stream.15.event",
 	} {
 		require.True(t, admits(edge.Publish, subject), "Edge does not publish %s", subject)
 	}
-	for _, entries := range [][]string{edge.Publish, edge.Subscribe} {
-		for _, entry := range entries {
-			require.False(t, strings.HasPrefix(entry, "agentstream."), "Edge names the agent stream subject %q", entry)
-		}
+	directAgentStream := func(entry string) bool {
+		return natsserver.SubjectsCollide(entry, "agentstream.>")
 	}
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(session.Publish, directAgentStream), "control: the session cannot publish agent stream frames")
+	require.True(t, slices.ContainsFunc(natsgrant.Dispatch("m").Subscribe, directAgentStream), "control: Dispatch cannot subscribe to agent stream frames")
+	require.False(t, slices.ContainsFunc(edge.Publish, directAgentStream), "Edge can publish directly on the agent stream")
+	require.False(t, slices.ContainsFunc(edge.Subscribe, directAgentStream), "Edge can subscribe directly to the agent stream")
 	for _, entry := range edge.Publish {
 		require.False(t, strings.HasPrefix(entry, "_INBOX"), "Edge publishes to the reply inboxes %q", entry)
 	}
 }
 
-func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing.T) {
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
+// Session credentials cannot publish Legion receipts or dead letters; both listener grants
+// can publish them regardless of project.
+func TestListenerGrantsPublishLegionReportsButSessionGrantsDoNot(t *testing.T) {
+	edge, listener := edge(t, "m"), natsgrant.Listener("m")
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
-	require.True(t, admits(edge.Publish, bus.LegionReportSubject("PRIV")), "Edge does not publish its served project's report subject")
-	require.False(t, admits(edge.Publish, bus.LegionReportSubject("INFRA")), "Edge publishes a report subject of a project it does not serve")
 	for _, subject := range []string{bus.LegionReportSubject("PRIV"), bus.LegionReportSubject("INFRA")} {
+		require.True(t, admits(edge.Publish, subject), "Edge does not publish %s", subject)
 		require.False(t, admits(session.Publish, subject), "Session publishes %s", subject)
 		require.True(t, admits(listener.Publish, subject), "Listener does not publish %s, so the matcher finds nothing", subject)
 	}
@@ -770,7 +770,7 @@ func TestTheRefusalRecordsAreGrantedInTheirOwnBucketForTheMachineAlone(t *testin
 			{"WebhookListenerHost", natsgrant.WebhookListenerHost(machine.id), true, true},
 			{"Dispatch", natsgrant.Dispatch(machine.id), true, true},
 			{"Host", natsgrant.Host(machine.id), true, false},
-			{"Edge", edge(t, machine.id, "PRIV"), false, false},
+			{"Edge", edge(t, machine.id), false, false},
 		} {
 			for _, subject := range []string{info, own, direct + own} {
 				require.Equal(t, row.records, admits(row.grant.Publish, subject), "%s(%q) publishing %s", row.name, machine.id, subject)
@@ -795,7 +795,7 @@ func TestTheRefusalRecordsAreGrantedInTheirOwnBucketForTheMachineAlone(t *testin
 }
 
 func TestTheEdgeGrantOpensNoDirection(t *testing.T) {
-	grant := edge(t, "m", "PRIV")
+	grant := edge(t, "m")
 	direction, open := natsgrant.OpenDirection(grant)
 	require.False(t, open, "Edge opens its %s direction", direction)
 	entry, named := natsgrant.NamesSystemSubject(grant)

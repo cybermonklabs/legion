@@ -124,6 +124,7 @@ export interface RelaySocketStandInOptions {
     request: Request,
     standIn: RelaySocketStandIn
   ) => Response | undefined | Promise<Response | undefined>;
+  readonly agentToken?: string;
 }
 
 export function startRelaySocketStandIn(
@@ -274,27 +275,39 @@ export function startRelaySocketStandIn(
       }
       const session = decodeURIComponent(matched[1] ?? "");
       const authorization = request.headers.get("Authorization") ?? "";
-      const token = authorization.startsWith("DPoP ") ? authorization.slice("DPoP ".length) : "";
+      const token = authorization.startsWith("DPoP ")
+        ? authorization.slice("DPoP ".length)
+        : authorization.startsWith("Bearer ")
+          ? authorization.slice("Bearer ".length)
+          : "";
       if (standIn.refuseUpgrades !== undefined) {
         return refuse(session, token, standIn.refuseUpgrades, "refused while the test says so");
       }
-      const proof = verifiedProof(request.headers.get("DPoP") ?? "");
-      const held = live(token);
-      if (held === undefined) return refuse(session, token, 401, "the token is not live");
-      if (proof === undefined) return refuse(session, token, 401, "the proof does not verify");
-      const jkt = await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]);
-      const ath = createHash("sha256").update(token).digest("base64url");
-      const htu = `${standIn.url}/v1/sessions/${matched[1]}/relay`;
-      if (
-        jkt !== held.jkt ||
-        proof.claims.htm !== "GET" ||
-        proof.claims.htu !== htu ||
-        proof.claims.ath !== ath
-      ) {
-        return refuse(session, token, 401, "the proof does not name this request and token");
-      }
-      if (held.session !== session) {
-        return refuse(session, token, 403, `the token names ${held.session}, not ${session}`);
+      if (options.agentToken !== undefined) {
+        if (authorization !== `Bearer ${options.agentToken}` || request.headers.has("DPoP")) {
+          return refuse(session, token, 401, "agent_token_required");
+        }
+      } else {
+        const proof = verifiedProof(request.headers.get("DPoP") ?? "");
+        const held = live(token);
+        if (held === undefined) return refuse(session, token, 401, "the token is not live");
+        if (proof === undefined || !authorization.startsWith("DPoP ")) {
+          return refuse(session, token, 401, "the proof does not verify");
+        }
+        const jkt = await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]);
+        const ath = createHash("sha256").update(token).digest("base64url");
+        const htu = `${standIn.url}/v1/sessions/${matched[1]}/relay`;
+        if (
+          jkt !== held.jkt ||
+          proof.claims.htm !== "GET" ||
+          proof.claims.htu !== htu ||
+          proof.claims.ath !== ath
+        ) {
+          return refuse(session, token, 401, "the proof does not name this request and token");
+        }
+        if (held.session !== session) {
+          return refuse(session, token, 403, `the token names ${held.session}, not ${session}`);
+        }
       }
       const asked = (request.headers.get("Sec-WebSocket-Protocol") ?? "")
         .split(",")

@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"time"
@@ -54,6 +55,25 @@ func writtenOn[T any](kv KeyValue, key string, send func() (T, error)) (T, error
 	})
 }
 
+type kvWriteCheckKey struct{}
+
+type kvWriteCheck struct {
+	bucket string
+	key    string
+	check  func(context.Context) error
+}
+
+// WithKVWriteCheck checks an update or delete of one key in one bucket immediately
+// before each send attempt. Reads and operations on other keys do not run the check.
+func WithKVWriteCheck(ctx context.Context, bucket, key string, check func(context.Context) error) context.Context {
+	if check == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, kvWriteCheckKey{}, kvWriteCheck{bucket: bucket, key: key, check: check})
+}
+
+var errKVWriteCheck = errors.New("key-value write check refused")
+
 func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send func(context.Context) (T, error)) (T, error) {
 	started := time.Now()
 	firstCtx := caller
@@ -62,11 +82,26 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 		firstCtx, cancelFirst = context.WithDeadline(caller, callerDeadline.Add(-noStreamMargin))
 		defer cancelFirst()
 	}
-	return refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
-		if firstCtx.Err() == nil {
+	guard, _ := caller.Value(kvWriteCheckKey{}).(kvWriteCheck)
+	var checkErr error
+	sendOnce := func(ctx context.Context) (T, error) {
+		if ctx.Err() == nil {
+			if guard.check != nil && guard.key == key && guard.bucket == kv.Bucket() {
+				if checkErr = guard.check(ctx); checkErr != nil {
+					var zero T
+					return zero, errKVWriteCheck
+				}
+				if err := ctx.Err(); err != nil {
+					var zero T
+					return zero, err
+				}
+			}
 			kv.countSend(key)
 		}
-		value, err := send(firstCtx)
+		return send(ctx)
+	}
+	value, err := refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
+		value, err := sendOnce(firstCtx)
 		if !isNoStreamResponse(err) {
 			return value, err
 		}
@@ -76,12 +111,13 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send 
 		retrySends, cancelRetries := context.WithDeadline(caller, deadline.Add(-noStreamMargin))
 		defer cancelRetries()
 		return sentAgainOn(kv, span, value, err, func() (T, error) {
-			if retrySends.Err() == nil {
-				kv.countSend(key)
-			}
-			return send(retrySends)
+			return sendOnce(retrySends)
 		})
 	})
+	if checkErr != nil {
+		return value, checkErr
+	}
+	return value, err
 }
 
 func (kv KeyValue) countSend(key string) {

@@ -175,15 +175,11 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   listener refuses with a reason, such as `consumer_limit`, is told at once as Envoy inbound
   unavailable. A refusal or a lost relay subject after that notice is told once more, as Envoy
   inbound unavailable, and the accepted registration after it says that Envoy inbound is
-  restored. An edge listener's 503 `repositories_unknown` (it could not read the repositories of
-  the session's projects) is told at once as Envoy GitHub topics withheld: the listener withholds
-  the messages of the session's GitHub topics. If the listener already held the session's
-  registration, it kept that registration and the session's consumer, so the session receives its
-  other messages; if it held none, the session receives nothing until a registration is accepted.
-  The notice and the stderr line say both. The accepted registration after it says that the
-  listener follows those topics again. A refusal or a lost relay subject after that notice is told
-  once more, as Envoy inbound unavailable. A session whose shutdown has begun registers nothing,
-  and is told neither that Envoy inbound is unavailable nor that it is restored.
+  restored. If the edge defers a registration, the channel reports the deferral without treating
+  inbound as unavailable. An existing relay can still deliver for the last accepted registration
+  while the last successful token check remains valid. The channel retries at every heartbeat
+  and reports when the listener accepts a registration. Once shutdown begins, the session makes
+  no further registrations and gets no notice that Envoy inbound is unavailable or restored.
 - No receipt is published. A role message reaches this session as a forward the listener stored on
   the session's own subject, which its consumer relays and whose `done` answers for it; the
   listener waits only for the stream's acknowledgement that it stored the forward. A frame's reply
@@ -1111,11 +1107,12 @@ only when it is the file's own. A `wss://` NATS URL uses TLS WebSocket; see
 `NATS_AUTH=broker` and no seed the NATS connection presents the session's own broker token, which
 a hub's NATS auth service admits to that session's subjects alone, and a `/clear` moves it to the
 new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=listener` (or
-`"inbound": "listener"`), a Claude Code or Codex session takes its inbound messages through the
-listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`, over HTTPS alone, with the session's
-own broker token, rather than over NATS, and a `/clear` or `/new` opens the socket again for the
-new id; it is refused beside `ENVOY_NATS_URL` or `envoy.natsUrls`, naming both, with a bearer for
-the listener, with no broker route, and for a process that names no session. With the setting, a
+`"inbound": "listener"`), the session takes inbound messages through the edge relay at
+`<ENVOY_URL>/v1/sessions/<id>/relay`. Set the listener URL explicitly and give Envoy a Dispatch
+personal agent token through `ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`. The socket and
+HTTP calls use that token without trading at the broker. `/clear` or `/new` opens the socket for
+the new session ID. The relay requires a session ID and cannot be used with `ENVOY_NATS_URL` or
+`envoy.natsUrls`. With the setting, a
 listener at a plain http address of another machine turns Envoy off as a whole, its tools
 included, a NATS server named or not (the token would cross the network unencrypted; a conflict
 with a NATS server is named first; this machine's own listener may be plain http, and a session

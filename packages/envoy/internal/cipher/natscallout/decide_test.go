@@ -508,45 +508,33 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"edge-token": {account: edgeAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
-	for _, test := range []struct {
-		entry    string
-		projects []string
-	}{
-		{entry: "edge-listener/edge-a/PRIV=" + edgeAccount, projects: []string{"PRIV"}},
-		{entry: "edge-listener/edge-a/PRIV,OTHER=" + edgeAccount, projects: []string{"OTHER", "PRIV"}},
-	} {
-		t.Run(test.entry, func(t *testing.T) {
-			services, err := config.ParseNATSServices(test.entry, boot.Settings{})
-			require.NoError(t, err)
-			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
-			require.NoError(t, err)
-			want, err := natsgrant.Edge("edge-a", test.projects)
-			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
-			for _, project := range test.projects {
-				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
-				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
-			}
-			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
-			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
-			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, decision.Grant.PublishDeny)
-			require.Nil(t, guard(decision.Grant))
-		})
-	}
+	services, err := config.ParseNATSServices("edge-listener/edge-a="+edgeAccount, boot.Settings{})
+	require.NoError(t, err)
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
+	require.NoError(t, err)
+	want, err := natsgrant.Edge("edge-a")
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
+	require.Contains(t, decision.Grant.Publish, "notifications.role.*.>")
+	require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role.*.>")
+	require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.*.*")
+	require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, decision.Grant.PublishDeny)
+	require.Nil(t, guard(decision.Grant))
 }
 
 func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
-	text := "edge-listener/" + machineID + "/PRIV=" + edgeAccount
+	text := "edge-listener/" + machineID + "=" + edgeAccount
 	services, err := config.ParseNATSServices(text, boot.Settings{})
 	require.NoError(t, err)
-	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
+	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), AllProjects: true, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
 	require.Equal(t, []string{
 		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
-		"notifications.envoy.deliver.*",
+		"notifications.envoy.deliver.*.*",
 		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
 	}, grant.Subscribe)
 	durable := bus.ListenerDurable(machineID)
@@ -557,9 +545,9 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Nil(t, guard(grant))
 }
 
-func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
+func TestAnEdgeEntryWithAnInvalidMachineGetsNoGrant(t *testing.T) {
 	t.Parallel()
-	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}})
+	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "*", Account: inCluster(edgeAccount), AllProjects: true})
 	require.Equal(t, natsgrant.Permissions{}, grant)
 	refused := guard(grant)
 	require.NotNil(t, refused)

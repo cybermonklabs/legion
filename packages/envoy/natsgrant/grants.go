@@ -34,7 +34,7 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		grants["Operator("+string(phase)+")"] = Operator(phase)
 	}
 	for _, id := range machineIDs {
-		edge, err := Edge(id, projects)
+		edge, err := Edge(id)
 		if err != nil {
 			return nil, err
 		}
@@ -44,7 +44,7 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id)
 		grants["Dispatch("+id+")"] = Dispatch(id)
 		grants["Host("+id+")"] = Host(id)
-		grants["Edge("+id+", "+list+")"] = edge
+		grants["Edge("+id+")"] = edge
 	}
 	return grants, nil
 }

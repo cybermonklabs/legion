@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -30,7 +30,7 @@ type Service struct {
 	AllowedHosts             []string
 	ConsumerNames            consumernames.Mode
 	HostListener             bool
-	EdgeProjects             []string
+	EdgeDispatchURL          string
 	ProfileAddress           string
 	RelayLog                 bool
 }
@@ -134,11 +134,33 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener owns no stream, so it may not set the session bucket's maximum age; it adopts the age the bucket carries, which a listener of a user of its own sets",
 			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, bus.SessionMaxAgeEnvVar, sessionMaxAgeValue)
 	}
-	edgeProjects, err := parseEdgeProjects(getenv(EdgeProjectsEnvVar))
-	if err != nil {
-		return Service{}, err
+	if _, set := lookupEnv(EdgeProjectsEnvVar); set {
+		return Service{}, fmt.Errorf("%s is no longer supported; unset it and use %s", EdgeProjectsEnvVar, EdgeDispatchURLEnvVar)
 	}
-	if allowMsgTTL && (hostListener || len(edgeProjects) != 0) {
+	edgeURL := strings.TrimSpace(getenv(EdgeDispatchURLEnvVar))
+	if edgeURL != "" {
+		dispatch, err := url.Parse(edgeURL)
+		if err != nil || (dispatch.Scheme != "http" && dispatch.Scheme != "https") ||
+			dispatch.Hostname() == "" || dispatch.User != nil || dispatch.ForceQuery || dispatch.RawQuery != "" || dispatch.Fragment != "" {
+			return Service{}, fmt.Errorf("%s must be an HTTP or HTTPS base URL without credentials, query, or fragment", EdgeDispatchURLEnvVar)
+		}
+		if dispatch.Scheme == "http" {
+			host := dispatch.Hostname()
+			switch {
+			case host == "localhost", net.ParseIP(host).IsLoopback():
+			case HostName(dispatch.Host) == "localhost":
+				port := dispatch.Port()
+				dispatch.Host = "localhost"
+				if port != "" {
+					dispatch.Host = net.JoinHostPort(dispatch.Host, port)
+				}
+				edgeURL = dispatch.String()
+			default:
+				return Service{}, fmt.Errorf("%s must use HTTPS unless the host is localhost or a loopback IP address", EdgeDispatchURLEnvVar)
+			}
+		}
+	}
+	if allowMsgTTL && (hostListener || edgeURL != "") {
 		return Service{}, fmt.Errorf("%s=true requires a shared stream-owning listener", bus.NotificationsAllowMsgTTLEnvVar)
 	}
 	if allowMsgTTL && interestRetention {
@@ -166,7 +188,7 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		ListenSocket:             listenSocket,
 		ConsumerNames:            consumerNames,
 		HostListener:             hostListener,
-		EdgeProjects:             edgeProjects,
+		EdgeDispatchURL:          edgeURL,
 		ProfileAddress:           profileAddress,
 		RelayLog:                 relayLog,
 	}, nil
@@ -202,6 +224,11 @@ func HostName(host string) string {
 	return strings.TrimSuffix(fold.ASCII(host), ".")
 }
 
+const (
+	EdgeProjectsEnvVar    = "ENVOY_EDGE_PROJECTS"
+	EdgeDispatchURLEnvVar = "ENVOY_EDGE_DISPATCH_URL"
+)
+
 // ProfilePortEnvVar names the port of the listener's profile server (Service.ProfileAddress).
 const ProfilePortEnvVar = "ENVOY_PROFILE_PORT"
 
@@ -229,17 +256,4 @@ func parseRelayLog(raw string) (bool, error) {
 		return true, nil
 	}
 	return false, fmt.Errorf("invalid %s %q: want 1 to write the relay log records, or 0 or unset for none", RelayLogEnvVar, raw)
-}
-
-const EdgeProjectsEnvVar = "ENVOY_EDGE_PROJECTS"
-
-func parseEdgeProjects(raw string) ([]string, error) {
-	projects, err := oauthwire.ParseProjects(strings.ReplaceAll(raw, ",", " "))
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", EdgeProjectsEnvVar, err)
-	}
-	if raw != "" && len(projects) == 0 {
-		return nil, fmt.Errorf("%s=%q names no project: set it to the project keys the edge listener serves, or to the empty string for a listener that is no edge", EdgeProjectsEnvVar, raw)
-	}
-	return projects, nil
 }

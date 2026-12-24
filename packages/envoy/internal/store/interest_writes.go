@@ -114,7 +114,7 @@ func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []str
 		if err != nil {
 			return Interest{}, err
 		}
-		row, _, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, InterestPlan{Roles: roles, Topics: topics}, sent)
+		row, _, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, InterestPlan{Roles: roles, Topics: topics}, sent, false)
 		if err != nil {
 			return Interest{}, err
 		}
@@ -189,12 +189,22 @@ var ErrInterestPlanConflict = errors.New("the interest record changed under the 
 // is never judged as a revision, while a missing row (nats.ErrKeyNotFound) and an undecodable
 // row (ErrMalformedInterest) are compared at their revisions.
 //
-// It answers the row the session's record now holds and the revision the bucket holds it at: the
-// one the write landed at, or, for a row the heartbeat skip left alone, the one the read found it
-// at. sent is the series the caller counts this call's bucket writes on, nil for none: each chunk,
-// head and delete of a replaced chunk the write sends, a refused head included, counted as it is
-// sent (putInterestAt, kvchunk.Write); a skip sends nothing.
+// It returns the row and its bucket revision, including when the registration leaves the row
+// unchanged. sent counts every bucket write, including chunk writes and deletes (kvchunk.Write).
 func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan InterestPlan, sent kvchunk.Sent) (Interest, uint64, error) {
+	return r.upsertPlanned(ctx, item, plan, sent, nil)
+}
+
+// UpsertPlannedWrite also returns a RowWrite for TakeBack, or a zero RowWrite if the row was
+// unchanged. If the acknowledgement is lost, a write the bucket leader confirms as its own
+// still returns a RowWrite (putInterestLanded).
+func (r *Registry) UpsertPlannedWrite(ctx context.Context, item Interest, plan InterestPlan, sent kvchunk.Sent) (Interest, uint64, RowWrite, error) {
+	var write RowWrite
+	row, revision, err := r.upsertPlanned(ctx, item, plan, sent, &write)
+	return row, revision, write, err
+}
+
+func (r *Registry) upsertPlanned(ctx context.Context, item Interest, plan InterestPlan, sent kvchunk.Sent, write *RowWrite) (Interest, uint64, error) {
 	read := readBucket
 	if plan.read == readLeader {
 		read = readLeader
@@ -206,33 +216,43 @@ func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan Intere
 	if revision != plan.Revision {
 		return Interest{}, 0, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
 	}
-	row, stands, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, plan, sent)
+	row, written, stored, err := r.writeRowAt(ctx, cur, revision, getErr, item, plan, sent, write != nil)
 	if err != nil {
 		return Interest{}, 0, err
 	}
 	if !stored {
 		return Interest{}, 0, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
 	}
-	return row, stands, nil
+	if !written.Stored {
+		return row, revision, nil
+	}
+	if write != nil {
+		*write = RowWrite{sessionID: item.SessionID, prior: cur, priorRevision: revision, priorHeld: getErr == nil, written: written, sent: sent}
+	}
+	return row, written.Revision, nil
 }
 
-func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint64, getErr error, item Interest, plan InterestPlan, sent kvchunk.Sent) (Interest, uint64, bool, error) {
+func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint64, getErr error, item Interest, plan InterestPlan, sent kvchunk.Sent, takenBack bool) (Interest, kvchunk.Written, bool, error) {
 	merged, buf, unchanged, err := r.interestRow(cur.Interest, getErr, item, plan)
 	if err != nil {
-		return Interest{}, 0, false, err
+		return Interest{}, kvchunk.Written{}, false, err
 	}
 	if unchanged {
-		return cur.Interest, revision, true, nil
+		return cur.Interest, kvchunk.Written{}, true, nil
 	}
-	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout, sent)
+	put := r.putInterestAt
+	if takenBack {
+		put = r.putInterestLanded
+	}
+	written, epoch, err := put(ctx, item.SessionID, merged, buf, revision, cur.layout, sent)
 	if err != nil {
-		return Interest{}, 0, false, err
+		return Interest{}, kvchunk.Written{}, false, err
 	}
 	if !written.Stored {
-		return Interest{}, 0, false, nil
+		return Interest{}, kvchunk.Written{}, false, nil
 	}
 	r.recordInterest(storedRow{Interest: merged, layout: written.Layout}, written.Revision, epoch, getErr)
-	return merged, written.Revision, true, nil
+	return merged, written, true, nil
 }
 
 func (r *Registry) interestRow(cur Interest, getErr error, item Interest, plan InterestPlan) (merged Interest, buf []byte, unchanged bool, err error) {
@@ -423,8 +443,24 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 }
 
 func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority, sent kvchunk.Sent) (InterestRemoval, error) {
+	return r.RemoveChecked(ctx, sessionID, topics, release, nil, sent)
+}
+
+// bus.ErrRefused the routes answer 400) before anything is read or released.
+//
+// release.BeforeWrite fences role and interest writes independently of check. A non-nil
+// check also runs after the row changes, including after recovery of a lost acknowledgement.
+// On refusal it restores the previous row only if the refused revision still stands. An empty
+// row is written first: a delete returns no revision to fence an undo. Role releases that had
+// authority when sent are not undone. sent counts interest writes, including undo and chunk deletes.
+func (r *Registry) RemoveChecked(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority, check WriteCheck, sent kvchunk.Sent) (InterestRemoval, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return InterestRemoval{}, kvchunk.ReservedKey(sessionID)
+	}
+	if release.BeforeWrite != nil {
+		if err := release.BeforeWrite(ctx); err != nil {
+			return InterestRemoval{}, err
+		}
 	}
 	if len(topics) == 0 {
 		record, _, err := r.getWithRevision(ctx, sessionID, readBucket)
@@ -435,7 +471,7 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		if err != nil {
 			return InterestRemoval{}, err
 		}
-		return InterestRemoval{Superseded: superseded}, r.deregisterInterests(ctx, sessionID, record.Topics, superseded, sent)
+		return InterestRemoval{Superseded: superseded}, r.deregisterInterests(ctx, sessionID, record.Topics, superseded, release.BeforeWrite, check, sent)
 	}
 	release.handsBack = release.ClientInstanceID == "" && !release.Force
 	kept, superseded, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
@@ -447,7 +483,7 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		return InterestRemoval{Removed: removed, Superseded: superseded}, nil
 	}
 	others := r.otherFormsHeld(ctx, sessionID, removed)
-	err = r.removeInterestTopics(ctx, sessionID, removed, sent)
+	err = r.removeInterestTopicsChecked(ctx, sessionID, removed, release.BeforeWrite, check, sent)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return InterestRemoval{Superseded: superseded}, nil
 	}
@@ -462,24 +498,23 @@ type InterestRemoval struct {
 	Superseded []string
 }
 
-func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, superseded []string, sent kvchunk.Sent) error {
-	if len(superseded) == 0 {
-		return r.removeInterestTopics(ctx, sessionID, nil, sent)
-	}
-	var kept []string
-	for _, topic := range topics {
-		if role, ok := roleOfTopic(topic); ok && slices.Contains(superseded, role) {
-			kept = append(kept, topic)
+func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, superseded []string, beforeWrite, check WriteCheck, sent kvchunk.Sent) error {
+	var removed []string
+	if len(superseded) != 0 {
+		var kept []string
+		for _, topic := range topics {
+			if role, ok := roleOfTopic(topic); ok && slices.Contains(superseded, role) {
+				kept = append(kept, topic)
+			}
+		}
+		if len(kept) != 0 {
+			removed = topicsExcept(topics, kept)
+			if len(removed) == 0 {
+				return nil
+			}
 		}
 	}
-	if len(kept) == 0 {
-		return r.removeInterestTopics(ctx, sessionID, nil, sent)
-	}
-	removed := topicsExcept(topics, kept)
-	if len(removed) == 0 {
-		return nil
-	}
-	if err := r.removeInterestTopics(ctx, sessionID, removed, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+	if err := r.removeInterestTopicsChecked(ctx, sessionID, removed, beforeWrite, check, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		return err
 	}
 	return nil
@@ -523,8 +558,17 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
 func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
-	if len(topics) == 0 {
-		return r.deleteInterest(ctx, sessionID, sent)
+	return r.removeInterestTopicsChecked(ctx, sessionID, topics, nil, nil, sent)
+}
+
+func (r *Registry) removeInterestTopicsChecked(ctx context.Context, sessionID string, topics []string, beforeWrite, check WriteCheck, sent kvchunk.Sent) error {
+	writeCtx := bus.WithKVWriteCheck(ctx, bus.InterestBucket, sessionID, beforeWrite)
+	if len(topics) == 0 && check == nil {
+		return r.deleteInterest(writeCtx, sessionID, sent)
+	}
+	put := r.putInterestAt
+	if check != nil {
+		put = r.putInterestLanded
 	}
 	for attempt := range interestWriteAttempts {
 		from := readCache
@@ -533,6 +577,9 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		}
 		read, revision, err := r.readRow(ctx, sessionID, from)
 		if errors.Is(err, ErrMalformedInterest) {
+			if len(topics) == 0 {
+				return r.deleteInterest(writeCtx, sessionID, sent)
+			}
 			r.logger().Warn("registry left an interest record it cannot decode unchanged",
 				slog.String("session_id", sessionID),
 				slog.Any("topics", topics),
@@ -542,14 +589,20 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		if err != nil {
 			return err
 		}
-		item := Remove(read.Interest, topics)
-		roles, err := r.controllerLaneRoles(ctx, sessionID, item.Topics)
-		if err != nil {
-			return err
+		item := read.Interest
+		if len(topics) == 0 {
+			item.Topics = nil
+		} else {
+			item = Remove(read.Interest, topics)
+			roles, err := r.controllerLaneRoles(ctx, sessionID, item.Topics)
+			if err != nil {
+				return err
+			}
+			item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
 		}
-		item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
-		if len(item.Topics) == 0 {
-			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, sent)
+		emptied := len(item.Topics) == 0
+		if emptied && check == nil {
+			deleted, err := r.deleteInterestAt(writeCtx, sessionID, revision, read.layout, sent)
 			if err != nil || deleted {
 				return err
 			}
@@ -562,7 +615,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		if err != nil {
 			return err
 		}
-		written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, read.layout, sent)
+		written, epoch, err := put(writeCtx, sessionID, item, buf, revision, read.layout, sent)
 		if err != nil {
 			return err
 		}
@@ -572,6 +625,17 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		r.mu.Lock()
 		r.cache.Put(r.watcher, epoch, sessionID, storedRow{Interest: item, layout: written.Layout}, written.Revision)
 		r.mu.Unlock()
+		if check == nil {
+			return nil
+		}
+		w := RowWrite{sessionID: sessionID, prior: read, priorRevision: revision, priorHeld: true, written: written, sent: sent}
+		if err := check.run(r, ctx, func(checked context.Context) { r.TakeBack(checked, w) }); err != nil {
+			return err
+		}
+		if emptied {
+			_, err := r.deleteInterestAt(writeCtx, sessionID, written.Revision, written.Layout, sent)
+			return err
+		}
 		return nil
 	}
 	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",

@@ -20,7 +20,7 @@ func TestTheEdgeWritesSessionRecordsAndItsOwnDurablesAlone(t *testing.T) {
 		prefix string
 		edge   bool
 	}{
-		{name: "edge", grant: edge(t, machine, "PRIV"), prefix: natsgrant.EdgeInboxPrefix(machine), edge: true},
+		{name: "edge", grant: edge(t, machine), prefix: natsgrant.EdgeInboxPrefix(machine), edge: true},
 		{name: "listener", grant: natsgrant.Listener(machine), prefix: "_INBOX"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

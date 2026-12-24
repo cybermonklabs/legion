@@ -13,11 +13,13 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestAnEdgeRelaysReceiptIsStoredForAProjectItServesAlone(t *testing.T) {
+// The listener decides which projects a token can act on. Its NATS grant can store
+// receipts for any project, but cannot publish unrelated Legion notifications.
+func TestAnEdgeRelaysReceiptsButCannotPublishOtherLegionSubjects(t *testing.T) {
 	t.Parallel()
 	edgeSeed, edgePublic := testnats.User(t)
 	sharedSeed, sharedPublic := testnats.User(t)
-	edgeGrant, err := natsgrant.Edge("edge-receipt", []string{"PRIV"})
+	edgeGrant, err := natsgrant.Edge("edge-receipt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,10 +72,15 @@ func TestAnEdgeRelaysReceiptIsStoredForAProjectItServesAlone(t *testing.T) {
 	served, servedID := receiptOf("PRIV")
 	other, otherID := receiptOf("INFRA")
 	if err := publish(edge, served, servedID); err != nil {
-		t.Fatalf("the edge's receipt on %s, a project it serves: %v; want it stored", served.Topic, err)
+		t.Fatalf("the edge's receipt on %s: %v; want it stored", served.Topic, err)
 	}
-	if err := publish(edge, other, otherID); !errors.Is(err, bus.ErrPublishDenied) {
-		t.Fatalf("the edge's receipt on %s, a project it does not serve: %v; want NATS to refuse it", other.Topic, err)
+	if err := publish(edge, other, otherID); err != nil {
+		t.Fatalf("the edge's receipt on %s: %v; want it stored", other.Topic, err)
+	}
+	nonReport := other
+	nonReport.Topic = "notifications.legion.INFRA.issues"
+	if err := publish(edge, nonReport, otherID+".non-report"); !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("publish the edge's unrelated Legion topic %s: %v; want NATS to refuse it", nonReport.Topic, err)
 	}
 	for _, receipt := range []struct {
 		envelope contracts.Envelope

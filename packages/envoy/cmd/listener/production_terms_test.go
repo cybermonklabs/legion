@@ -17,9 +17,9 @@ func TestTheWritesOfEachPathToTheSessionInterestAndKnownBuckets(t *testing.T) {
 		"interest chunk collection",
 		"known chunk collection",
 		"known refresh",
-		"edge renewal",
-		"edge gap mark set",
-		"edge gap mark clear",
+		"binding_create",
+		"binding_release",
+		"binding_recheck",
 		"role-claim reap",
 		"edge role release",
 	} {

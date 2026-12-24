@@ -40,14 +40,14 @@ func sessionSuccessorsHandler(d *listenerDeps, logger *logging.Logger) http.Hand
 			writeJSON(w, http.StatusOK, listenerwire.SessionSuccessors{SessionID: sessionID, Successors: []string{}})
 			return
 		}
-		sanitize := edgeScopeOf(r, nil) != nil || hold.mayHide()
+		sanitize := edgeScopeOf(r) != nil || hold.mayHide()
 		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
 		readPending := errors.Is(err, session.ErrKnownSessionsUnavailable)
 		if err != nil && !readPending {
 			writeBusUnavailable(w, successorFailure(logger, sessionID, err, sanitize))
 			return
 		}
-		shown, err := shownSuccessors(ctx, edgeScopeOf(r, nil), d.sessions, successors)
+		shown, err := shownSuccessors(ctx, edgeScopeOf(r), d.sessions, successors)
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // dropRefusedStored holds sessionID's stored interests and role claims to hold's private rule for
@@ -37,16 +38,34 @@ import (
 // (sessionDelivery.refollowStrict): a lock that was not free and an update the server refused or
 // denied are failures here, where the unsubscribe route's repair leaves them to the session's next
 // heartbeat. It answers nil once done, and otherwise the answer of the step that failed, which the
-// route writes in place of the 403, counted under its cause (registrationRefusals), and which the
-// client retries: the retryable 503 of a release that failed (writeEdgeReleaseRefusal,
-// edge_release_failed or edge_bus_unavailable), private_projects_unknown where the rule could not
-// judge the stored topics for want of a list it may act on (refusedTopics' one error), and, for a
-// read, a removal, a filter repair or a known-session record write that failed, whatever its cause
-// - a consumer update the listener's grant denied included, which the store's answer would make a
-// 403 the client never retries - registration_repair_failed, 503 with Retry-After: 1
-// (registrationRepairRefusal), the cause logged apart.
-func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
-	if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
+// route writes in place of the 403, counted under its cause (registrationRefusals).
+func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, beforeWrite store.WriteCheck, logger *logging.Logger) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
+	bindingRefusal := func(err error) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
+		var refusal *edgeRefusal
+		switch {
+		case errors.Is(err, session.ErrEdgeNotBound):
+			refusal = wrongEdgeBinding()
+		case errors.Is(err, session.ErrRegistrationPending):
+			refusal = firstRegistrationInFlight()
+		default:
+			return nil
+		}
+		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+			refusal.writeRegistration(w, r, refusals, registrationRefusal(refusal.body.Reason))
+		}
+	}
+	if err := beforeWrite(ctx); err != nil {
+		if refusal := bindingRefusal(err); refusal != nil {
+			return refusal
+		}
+		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+			refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, err, listenerwire.FaultStatus)
+		}
+	}
+	if _, err := hold.releaseRefusedRoles(ctx, d.registry, beforeWrite); err != nil {
+		if refusal := bindingRefusal(err); refusal != nil {
+			return refusal
+		}
 		logger.Warn("listener could not release a role claim of a private project the session's token does not name from a registration it refused; the registration is answered 503",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
@@ -54,6 +73,9 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		}
 	}
 	unavailable := func(what string, err error) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
+		if refusal := bindingRefusal(err); refusal != nil {
+			return refusal
+		}
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
 			slog.String("session_id", sessionID), slog.String("step", what), slog.String("error", err.Error()))
 		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
@@ -74,12 +96,15 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		}
 	}
 	if len(refused) > 0 {
-		removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{BeforeWrite: beforeWrite}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
 		if err != nil {
 			return unavailable("remove the stored topics of a private project", err)
 		}
 		logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
 			slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
+	}
+	if err := beforeWrite(ctx); err != nil {
+		return unavailable("confirm session authority before repair", err)
 	}
 	if err := d.consumers.refollowStrict(ctx, d, sessionID); err != nil {
 		return unavailable("set the consumer filter", err)

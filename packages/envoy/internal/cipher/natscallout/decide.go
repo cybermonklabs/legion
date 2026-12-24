@@ -134,7 +134,7 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSEdgeListener:
-		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
+		grant, _ := natsgrant.Edge(entry.MachineID)
 		return grant
 	case config.NATSDaemon:
 		return natsgrant.Daemon()

@@ -40,6 +40,9 @@ func (r *SessionRegistry) CopyRegistrations(into map[string]Registration) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for id, row := range r.cache.All() {
+		if row.entry.registrationPlaceholder() {
+			continue
+		}
 		into[id] = registrationOf(row.entry)
 	}
 }
@@ -51,7 +54,7 @@ func (r *SessionRegistry) CachedRegistration(sessionID string) (Registration, bo
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	row, ok := r.cache.Get(sessionID)
-	if !ok {
+	if !ok || row.entry.registrationPlaceholder() {
 		return Registration{}, false
 	}
 	return registrationOf(row.entry), true

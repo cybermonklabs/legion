@@ -6,8 +6,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -39,14 +37,12 @@ const (
 	framePass frameAction = iota
 	frameDrop
 	frameHold
-	frameAnswerUnknown
 	frameGiveBack
 )
 
 type frameVerdict struct {
 	action    frameAction
 	reason    string
-	answered  bool
 	projected *json.RawMessage
 }
 
@@ -60,12 +56,9 @@ func (verdict frameVerdict) data(data []byte) []byte {
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
 func frameDrops(reason string) frameVerdict { return frameVerdict{action: frameDrop, reason: reason} }
 func frameHolds() frameVerdict              { return frameVerdict{action: frameHold, reason: withheldNotAdmitted} }
-func frameAnswerUnknownVerdict() frameVerdict {
-	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
-}
-func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
+func frameGivesBack() frameVerdict          { return frameVerdict{action: frameGiveBack} }
 
-func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
+func edgeFrameVerdict(sessionID string, projects []string, subject string, data []byte) frameVerdict {
 	topic, named, err := exactFrameTopic(data)
 	if err != nil {
 		return frameKeyWithheld(err)
@@ -91,25 +84,16 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 	if withheld {
 		return dispatch
 	}
-	verdict := edgeSubjectVerdict(repositories, sessionID, projects, subject, topic, named, data)
+	verdict := edgeSubjectVerdict(sessionID, projects, subject, topic, named, data)
 	if verdict.action == framePass {
 		verdict.projected = dispatch.projected
 	}
 	return verdict
 }
 
-func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject, topic string, named bool, data []byte) frameVerdict {
-	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
-		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if contracts.IsGithubCIKindSubject(subject) && topic != subject {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if repositories == nil {
-			return frameAnswerUnknownVerdict()
-		}
-		return repositories.relayVerdict(projects, subject, data)
+func edgeSubjectVerdict(sessionID string, projects []string, subject, topic string, named bool, data []byte) frameVerdict {
+	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) || strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
+		return frameDrops(edgeGitHubNotServed)
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		if !ownFrameAgentSubject(sessionID, projects, subject) {
@@ -129,7 +113,7 @@ func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projec
 		if ownFrameAgentSubject(sessionID, projects, topic) {
 			return framePasses()
 		}
-		if strings.HasPrefix(topic, contracts.GithubTopicPrefix) || strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
+		if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		subject = topic
@@ -474,42 +458,4 @@ func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 
 func ownFrameAgentSubject(sessionID string, projects []string, subject string) bool {
 	return ownAgentSubject(sessionID, projects, subject) && subject != contracts.AgentTopicPrefix+"*."+sessionID
-}
-
-type edgeAdmissions struct {
-	mu       sync.Mutex
-	admitted map[string]edgeAdmission
-}
-
-type edgeAdmission struct {
-	projects []string
-	at       time.Time
-}
-
-const edgeAdmissionGrace = relayPruneInterval
-
-func (a *edgeAdmissions) admit(sessionID string, projects []string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.admitted == nil {
-		a.admitted = map[string]edgeAdmission{}
-	}
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
-}
-
-func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	admission, admitted := a.admitted[sessionID]
-	return admission.projects, admitted
-}
-
-func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for sessionID, admission := range a.admitted {
-		if admission.at.Before(cutoff) && gone(sessionID) {
-			delete(a.admitted, sessionID)
-		}
-	}
 }

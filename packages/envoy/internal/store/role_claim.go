@@ -28,6 +28,7 @@ type RoleClaimRequest struct {
 	IfClaimRevision   *uint64
 	Supersedable      []string
 	BeforeTry         func(ctx context.Context, read RoleClaim) error
+	AfterWrite        WriteCheck
 	Sent              bus.Sent
 }
 
@@ -45,7 +46,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	roleTopic := contracts.RoleTopicPrefix + req.Role
 	tries, cancelTries := r.claimTriesContext(ctx)
 	defer cancelTries()
-	oldClaim, writeRev, floorEpoch, err := r.readRoleRecordFromLeader(tries, req.Role)
+	oldClaim, writeRev, floorEpoch, oldValue, err := r.readRoleRecordFromLeader(tries, req.Role)
 	if err != nil {
 		return Interest{}, RoleClaim{}, err
 	}
@@ -150,11 +151,10 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 					nextClaim    RoleClaim
 					nextWriteRev uint64
 					nextFloor    uint64
+					nextValue    []byte
 				)
-				if nextClaim, nextWriteRev, nextFloor, readErr = r.readRoleRecordPastFromLeader(tries, req.Role, writeRev); readErr == nil {
-					oldClaim = nextClaim
-					writeRev = nextWriteRev
-					floorEpoch = nextFloor
+				if nextClaim, nextWriteRev, nextFloor, nextValue, readErr = r.readRoleRecordPastFromLeader(tries, req.Role, writeRev); readErr == nil {
+					oldClaim, writeRev, floorEpoch, oldValue = nextClaim, nextWriteRev, nextFloor, nextValue
 					continue
 				}
 			}
@@ -170,10 +170,21 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			current   RoleClaim
 			holderErr error
 		)
-		if answered && bus.IsCASConflict(err) {
-			current, _, _, holderErr = r.readRoleRecordPastFromLeader(cleanup, req.Role, writeRev)
+		casConflict := answered && bus.IsCASConflict(err)
+		if casConflict {
+			current, _, _, _, holderErr = r.readRoleRecordPastFromLeader(cleanup, req.Role, writeRev)
 		} else {
 			current, holderErr = r.RoleClaimFromLeader(cleanup, req.Role)
+			if req.AfterWrite != nil && !storedNothing(err) {
+				if holderErr != nil {
+					return Interest{}, RoleClaim{}, errors.Join(err, holderErr)
+				}
+				if current.HolderSessionID == req.SessionID && current.GrantID == claim.GrantID {
+					claim, revision = current, current.Revision
+					cancelCleanup()
+					break
+				}
+			}
 		}
 		if rollbackErr := r.rollBackUnlessHeld(cleanup, req, roleTopic, current, holderErr); rollbackErr != nil {
 			return Interest{}, RoleClaim{}, errors.Join(err, holderErr, rollbackErr)
@@ -181,7 +192,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		holder := current.HolderSessionID
 		heldBySession := holderErr == nil && holder == req.SessionID
 		heldByClaimant := heldBySession && current.HeldByProcess(req.ClientInstanceID)
-		conditionalLoss := req.IfClaimRevision != nil && holderErr == nil && bus.IsCASConflict(err)
+		conditionalLoss := req.IfClaimRevision != nil && holderErr == nil && casConflict
 		if heldByClaimant && !conditionalLoss {
 			return item, current, nil
 		}
@@ -205,6 +216,9 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			}
 		}
 		return Interest{}, RoleClaim{}, err
+	}
+	if checkErr := r.checkClaimWrite(ctx, req, roleTopic, oldValue, claim); checkErr != nil {
+		return Interest{}, RoleClaim{}, checkErr
 	}
 	oldSessionID = oldClaim.HolderSessionID
 	r.setOwnRoleHolder(req.Role, req.SessionID, revision, epoch)
@@ -274,6 +288,42 @@ func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest,
 		r.logger().Warn("registry role claim that wrote nothing left its claimant's role topic",
 			slog.String("role", req.Role),
 			slog.String("session_id", req.SessionID),
+			slog.String("error", err.Error()))
+	}
+}
+
+func (r *Registry) checkClaimWrite(ctx context.Context, req RoleClaimRequest, roleTopic string, prior []byte, written RoleClaim) error {
+	if req.AfterWrite == nil {
+		return nil
+	}
+	undo := func(checked context.Context) { r.undoClaimWrite(checked, req, prior, written) }
+	if err := req.AfterWrite.run(r, ctx, undo); err != nil {
+		r.rollBackClaimTopic(ctx, req, roleTopic)
+		return err
+	}
+	return nil
+}
+
+func (r *Registry) undoClaimWrite(ctx context.Context, req RoleClaimRequest, prior []byte, written RoleClaim) {
+	roles := r.roles()
+	_, answered, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
+		if prior == nil {
+			return struct{}{}, roles.DeleteWithHeader(ctx, req.Role, written.Revision, epochDeleteHeader(written.epochFloor()))
+		}
+		_, err := roles.UpdateWithin(ctx, req.Role, prior, written.Revision)
+		return struct{}{}, err
+	})
+	switch {
+	case answered && bus.IsCASConflict(err):
+		r.logger().Info("registry left a refused role claim to the write that landed over it since",
+			slog.String("role", req.Role),
+			slog.String("session_id", req.SessionID),
+			slog.Uint64("claim_revision", written.Revision))
+	case !answered || err != nil:
+		r.logger().Warn("registry could not take back a role claim its check refused; the claim stands",
+			slog.String("role", req.Role),
+			slog.String("session_id", req.SessionID),
+			slog.Uint64("claim_revision", written.Revision),
 			slog.String("error", err.Error()))
 	}
 }

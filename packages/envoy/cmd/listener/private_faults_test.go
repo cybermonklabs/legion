@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,12 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -329,6 +332,98 @@ func TestARegistrationRefusedForItsTopicsStillDropsWhatTheSessionHeld(t *testing
 	if holder := rig.holder(t, privRole); holder == sessionID {
 		t.Errorf("after the refused registration %s is still held by %s, want it released", privRole, holder)
 	}
+}
+
+func TestARefusedPrivateRegistrationDoesNotRepairAnEdgeBoundSession(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const sessionID = privIntruder
+	const stored = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	entry := session.SessionEntry{
+		MachineID: "test-machine",
+		Projects:  []string{"PRIV"},
+		Edge:      session.NewEdgeBinding("outside-token", "outside@example.com", time.Now().UnixMilli()),
+	}
+	if _, revision, err := rig.deps.sessions.ReserveRegistration(t.Context(), sessionID, entry, func() error { return nil }, nil); err != nil || revision == 0 {
+		t.Fatalf("reserve edge binding: revision %d, error %v", revision, err)
+	}
+	if _, _, err := rig.deps.sessions.PutWithin(t.Context(), sessionID, entry, nil); err != nil {
+		t.Fatalf("settle edge registration: %v", err)
+	}
+	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: entry.MachineID}, []string{stored}); err != nil {
+		t.Fatalf("store the edge session's interests: %v", err)
+	}
+	_, revision, err := rig.deps.registry.FromLeader(t.Context(), sessionID)
+	if err != nil {
+		t.Fatalf("read the fixture's interest row: %v", err)
+	}
+	rig.makePrivate(t, "PRIV")
+	answer := rig.subscribe(t, rig.namedToken(sessionID, "INFRA"), sessionID, stored)
+	row, after, err := rig.deps.registry.FromLeader(t.Context(), sessionID)
+	if err != nil || after != revision || !slices.Equal(row.Topics, []string{stored}) {
+		t.Fatalf("broker refusal changed the edge session's interest row: revision %d (was %d), topics %v, error %v", after, revision, row.Topics, err)
+	}
+	requireStatus(t, answer, http.StatusForbidden, "the unbound broker registration")
+	if !strings.Contains(answer.Body.String(), edgeSessionNotBoundReason) {
+		t.Errorf("broker refusal = %s, want %s", answer.Body, edgeSessionNotBoundReason)
+	}
+}
+
+type bindingAfterInterestRead struct {
+	nats.KeyValue
+	leader bus.KeyValue
+	key    string
+	bind   func(context.Context) error
+	ran    atomic.Bool
+}
+
+func (kv *bindingAfterInterestRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	row, err := kv.leader.NewestFromLeader(ctx, key)
+	if err == nil && key == kv.key && kv.ran.CompareAndSwap(false, true) {
+		err = kv.bind(ctx)
+	}
+	return row, err
+}
+
+func TestARefusedPrivateRegistrationRechecksBindingBeforeRemovingTopics(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const sessionID = privIntruder
+	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{privTopic}); err != nil {
+		t.Fatalf("seed interests: %v", err)
+	}
+	_, revision, err := rig.deps.registry.FromLeader(t.Context(), sessionID)
+	if err != nil {
+		t.Fatalf("read seeded interests: %v", err)
+	}
+	rig.makePrivate(t, "PRIV")
+	var hook *bindingAfterInterestRead
+	wrapInterestReads(t, rig.deps.registry, func(base bus.KeyValue) nats.KeyValue {
+		hook = &bindingAfterInterestRead{KeyValue: base.Legacy(), leader: base, key: sessionID}
+		hook.bind = func(ctx context.Context) error {
+			entry := session.SessionEntry{
+				MachineID: "edge-machine",
+				Projects:  []string{"PRIV"},
+				Edge:      session.NewEdgeBinding("racing-edge-token", "edge@example.com", time.Now().UnixMilli()),
+			}
+			if _, revision, err := rig.deps.sessions.ReserveRegistration(ctx, sessionID, entry, func() error { return nil }, nil); err != nil || revision == 0 {
+				return fmt.Errorf("reserve racing edge binding: revision %d, error %v", revision, err)
+			}
+			_, _, err := rig.deps.sessions.PutWithin(ctx, sessionID, entry, nil)
+			return err
+		}
+		return hook
+	})
+
+	answer := rig.subscribe(t, rig.namedToken(sessionID, "INFRA"), sessionID, privTopic)
+	if !hook.ran.Load() || !leaderEntry(t, rig, sessionID).BoundTo("racing-edge-token") {
+		t.Fatal("control did not settle the edge binding after the repair read")
+	}
+	row, after, err := rig.deps.registry.FromLeader(t.Context(), sessionID)
+	if err != nil || after != revision || !slices.Equal(row.Topics, []string{privTopic}) {
+		t.Fatalf("racing broker refusal changed the edge session's interest row: revision %d (was %d), topics %v, error %v", after, revision, row.Topics, err)
+	}
+	requireEdgeRefusal(t, answer, http.StatusForbidden, edgeSessionNotBoundReason, "the refused repair after the binding landed")
 }
 
 func TestARefusedRegistrationRemovesWhatTheLeadersRowHolds(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -471,6 +472,24 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // from a plain NATS subscription of its own (packages/envoy/ARCHITECTURE.md, "Principles").
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
+}
+
+// EdgeDeliverSubject names the relay of a session bound to a Dispatch agent token. The token's
+// ID, not its secret, adds a subject token that ordinary session relay subscriptions do not match.
+// The frame travels over core NATS; the notification stream does not store it.
+func EdgeDeliverSubject(tokenID, sessionID string) (string, error) {
+	if !SubjectToken(tokenID) {
+		return "", fmt.Errorf("the edge session's token id %q is not one subject token", tokenID)
+	}
+	if !SubjectToken(sessionID) {
+		return "", fmt.Errorf("the edge session id %q is not one subject token", sessionID)
+	}
+	return DeliverSubjectPrefix + tokenID + "." + sessionID, nil
+}
+
+// SubjectToken reports whether id is one literal NATS subject token.
+func SubjectToken(id string) bool {
+	return native.ValidSubjectToken(id)
 }
 
 // RelayReplyPrefix begins the receipt family of the edge listeners: an edge machine's relay frame

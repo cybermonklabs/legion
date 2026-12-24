@@ -9,7 +9,19 @@ peer_setup() {
   : >"$peer_seen"
   peer_tmux="$work/peer-tmux.sock"
   peer_sessions="$work/peer-sessions"
-  peer_problem=$(lacking OUTSIDE_LISTENER_URL)
+  peer_problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_AGENT_TOKEN_FILE)
+  peer_token_file=${OUTSIDE_PEER_AGENT_TOKEN_FILE:-}
+  case $peer_token_file in '' | /*) ;; *) peer_token_file="$PWD/$peer_token_file" ;; esac
+  if [ -z "$peer_problem" ]; then
+    if [ ! -f "$peer_token_file" ] || [ ! -r "$peer_token_file" ]; then
+      peer_problem="OUTSIDE_PEER_AGENT_TOKEN_FILE does not name a readable file"
+    elif [[ ! $(<"$peer_token_file") =~ ^[[:space:]]*(dsp_[A-Za-z0-9_-]{43})[[:space:]]*$ ]]; then
+      peer_problem="OUTSIDE_PEER_AGENT_TOKEN_FILE does not hold a Dispatch personal agent token"
+    elif [ -n "${OUTSIDE_AGENT_TOKEN_FILE:-}" ] && [ -r "$OUTSIDE_AGENT_TOKEN_FILE" ] &&
+      [[ $(<"$OUTSIDE_AGENT_TOKEN_FILE") =~ ^[[:space:]]*${BASH_REMATCH[1]}[[:space:]]*$ ]]; then
+      peer_problem="the peer and the outside agent must use different Dispatch agent tokens"
+    fi
+  fi
   [ -n "$peer_problem" ] || peer_problem=$(tool_problem bun)
   case $peer_kind in
     omp)
@@ -63,18 +75,10 @@ peer_env_make() {
     "OMP_SKIP_SETUP=1"
     "ENVOY_URL=${OUTSIDE_LISTENER_URL:-}"
     "ENVOY_INBOUND=listener"
-    "AGENT_SECRETS_SIGNIN_DIR=${AGENT_SECRETS_SIGNIN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/signins}"
-    "AGENT_SECRETS_PROJECTS=$project"
+    "ENVOY_TOKEN_FILE=$peer_token_file"
   )
-  while IFS= read -r name; do
-    case $name in
-      AGENT_SECRETS_PROJECTS | AGENT_SECRETS_SIGNIN_DIR) ;;
-      AGENT_SECRETS_* | GCE_METADATA_HOST | XDG_RUNTIME_DIR) peer_vars+=("$name=${!name}") ;;
-    esac
-  done <<EOF
-$(compgen -e)
-EOF
   for name in ${OUTSIDE_PEER_ENV:-}; do
+    case $name in ENVOY_URL | ENVOY_INBOUND | ENVOY_CONFIG_FILE | ENVOY_TOKEN | ENVOY_TOKEN_FILE) continue ;; esac
     [ -z "${!name:-}" ] || peer_vars+=("$name=${!name}")
   done
 }
@@ -136,6 +140,7 @@ peer_start() {
     for _ in 1 2 3 4 5 6 7 8 9 10; do
       [ -n "$ready" ] || break
       peer=$(json_field at_dir "$(env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" \
+        OUTSIDE_AGENT_TOKEN_FILE="$peer_token_file" \
         OUTSIDE_PROBE_SESSION="outside-e2e-peer-finder-$nonce" OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" \
         OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" bun "$here/outside-agent-probe.ts" sessions "$peer_dir" \
         2>>"$work/probe.log" </dev/null)")
@@ -155,6 +160,7 @@ peer_start() {
   else
     say "starting the scripted peer $peer at $OUTSIDE_LISTENER_URL"
     env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" OUTSIDE_PROBE_SESSION="$peer" \
+      OUTSIDE_AGENT_TOKEN_FILE="$peer_token_file" \
       OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" \
       bun "$here/outside-agent-probe.ts" peer >"$work/peer.log" 2>&1 </dev/null &
     background="$background $!"
@@ -181,7 +187,7 @@ peer_stop() {
 
 foreign_start() {
   local deadline
-  foreign_in_project=''
+  foreign_broker_admitted=''
   foreign_problem=$(lacking OUTSIDE_INTERNAL_LISTENER_URL OUTSIDE_FOREIGN_PROJECT OUTSIDE_LISTENER_URL)
   [ -n "$foreign_problem" ] || [ "${OUTSIDE_FOREIGN_PROJECT:-}" != "$project" ] ||
     foreign_problem="OUTSIDE_FOREIGN_PROJECT names $project, the edge's own project"
@@ -201,11 +207,11 @@ foreign_start() {
     pause
   done
   case $(cat "$work/foreign.log") in
-    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits":false'*) ;;
-    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits":true'*)
-      foreign_in_project="the edge admits the token of $peer-foreign ($(text_of "$work/foreign.log")), so that session is in $project, and its absence from the list cannot be asked: its token names ${OUTSIDE_FOREIGN_PROJECT:-} only where this box trades as its person, not as a machine whose entry decides its projects"
-      foreign_problem=$foreign_in_project
+    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits_broker":false'*) ;;
+    *'"foreign":"'*'"registered":2'*'"listed":true'*'"edge_admits_broker":true'*)
+      foreign_broker_admitted="the edge accepted the broker credential of $peer-foreign ($(text_of "$work/foreign.log")), so P6's control did not establish that it is private"
+      foreign_problem=$foreign_broker_admitted
       ;;
-    *) foreign_problem="the session $peer-foreign was not registered and listed at $OUTSIDE_INTERNAL_LISTENER_URL, with the edge's answer to its token read: $(text_of "$work/foreign.log")" ;;
+    *) foreign_problem="the session $peer-foreign was not registered and listed at $OUTSIDE_INTERNAL_LISTENER_URL or the edge did not answer 401 agent_token_required for its broker credential: $(text_of "$work/foreign.log")" ;;
   esac
 }

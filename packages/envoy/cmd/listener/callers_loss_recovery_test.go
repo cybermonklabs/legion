@@ -289,7 +289,7 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		fake := clocktest.New(time.Now())
 		var connected bool
 		if err := listenerLossAnswered(t, hold, client, "probeSessionConnection", bus.DeliverSubject(sessionID), true, func() error {
-			connected = probeSessionConnection(testwait.Context(t), fake, client, sessionID, logger)
+			connected = probeSessionConnection(testwait.Context(t), fake, client, sessionID, nil, logger)
 			return nil
 		}); err != nil {
 			t.Fatalf("probeSessionConnection: %v", err)
@@ -302,7 +302,7 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 			t.Fatalf("probeSessionConnection logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
 		}
 		before := logs.Len()
-		if !probeSessionConnection(testwait.Context(t), fake, client, sessionID, logger) {
+		if !probeSessionConnection(testwait.Context(t), fake, client, sessionID, nil, logger) {
 			t.Fatal("probeSessionConnection once reconnected reported disconnected, want true")
 		}
 		if logs.Len() != before {

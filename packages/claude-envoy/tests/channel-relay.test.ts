@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { type EnvoyEnvironment, envoySettings } from "@legion/envoy-client/envoy-settings"
@@ -9,7 +8,6 @@ import {
   startRelaySocketStandIn,
 } from "@legion/envoy-client/test/relay-socket-stand-in"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { ModEvent } from "../hooks/mod-protocol"
@@ -38,6 +36,7 @@ isolatePaneEnvironment()
 const scratchState = useScratchState()
 
 const SESSION = "0c3b6f6e-0000-4000-8000-0000000000aa"
+const AGENT_TOKEN = `dsp_${"a".repeat(43)}`
 const tempDir = temporaryDirectories("channel-relay")
 const started: (() => unknown)[] = []
 afterEach(async () => {
@@ -63,15 +62,11 @@ function quietLink(): ModLink {
 
 async function relaySettings(server: RelaySocketStandIn) {
   const dir = tempDir()
-  const tokenFile = path.join(dir, "token")
-  writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`)
   const env: EnvoyEnvironment = {
     HOME: dir,
     ENVOY_URL: server.url,
     ENVOY_INBOUND: "listener",
-    AGENT_SECRETS_URL: server.url,
-    AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-    AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+    ENVOY_TOKEN: AGENT_TOKEN,
   }
   const settings = await envoySettings(
     env,
@@ -83,7 +78,7 @@ async function relaySettings(server: RelaySocketStandIn) {
 }
 
 test("a relay socket session dials the socket, and neither live view takes a subject on it", async () => {
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
@@ -104,6 +99,8 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   expect(server.upgrades.map((upgrade) => [upgrade.session, upgrade.status])).toEqual([
     [SESSION, 101],
   ])
+  expect(server.tradesAsked).toBe(0)
+  expect(server.upgrades[0]?.proof).toBe("")
 
   const claude = startAgentStream({
     connection: dialled.connection,
@@ -132,10 +129,9 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   expect(server.subs).toEqual([{ session: SESSION, subject: standInDeliverSubject(SESSION) }])
 })
 
-// If this test fails because it is brittle, delete it.
-test("trades refused before the session starts are said on stderr once, and the socket opens once one succeeds", async () => {
+test("retries upgrade credential errors before startup and reports them only once", async () => {
   useRowGuard(30_000)
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
@@ -150,7 +146,7 @@ test("trades refused before the session starts are said on stderr once, and the 
       headers: (...args: Parameters<typeof credential.headers>) => {
         if (refusals > 0) {
           refusals -= 1
-          return Promise.reject(new Error("the secrets broker refused the trade (fixture)"))
+          return Promise.reject(new Error("credential headers unavailable (fixture)"))
         }
         return credential.headers(...args)
       },
@@ -168,14 +164,17 @@ test("trades refused before the session starts are said on stderr once, and the 
   )
   started.push(() => dialled.connection.close())
   expect(refusals).toBe(0)
-  expect(warnings.filter((line) => line.includes("has no token"))).toEqual([
-    "this session's relay socket has no token: the secrets broker refused the trade (fixture); the session starts once a trade succeeds",
+  expect(server.upgrades.map((upgrade) => [upgrade.session, upgrade.status])).toEqual([
+    [SESSION, 101],
+  ])
+  expect(warnings.filter((line) => line.includes("could not read its credential"))).toEqual([
+    "this session's relay socket could not read its credential: credential headers unavailable (fixture)",
   ])
 }, 30_000)
 
 // If this test fails because it is brittle, delete it.
 test("a relay socket dialled with the session's stop reading opens no socket again once the stop has begun", async () => {
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
@@ -203,7 +202,7 @@ test("a relay socket dialled with the session's stop reading opens no socket aga
 })
 
 test("a reopened relay socket opens no socket again and writes nothing on stderr once the server's stop has begun", async () => {
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
@@ -260,7 +259,7 @@ function notices(notifier: FakeNotifier, heading: string): string[] {
 
 test("a relay subject the listener refuses is told as an outage naming why, and the heartbeat takes it again", async () => {
   useRowGuard(30_000)
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings
@@ -319,7 +318,7 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
 
 test("a reopen of the relay socket takes the relay subject again and registers a new epoch", async () => {
   useRowGuard(30_000)
-  const server = startRelaySocketStandIn()
+  const server = startRelaySocketStandIn({ agentToken: AGENT_TOKEN })
   started.push(() => server.stop())
   const settings = await relaySettings(server)
   const { inbound } = settings

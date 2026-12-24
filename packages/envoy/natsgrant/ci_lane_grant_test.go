@@ -21,7 +21,7 @@ import (
 func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubscribesToNoneOfIt(t *testing.T) {
 	t.Parallel()
 	subject := contracts.GithubCISubject("acme", "widgets", contracts.GithubWorkflowJob)
-	edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
+	edge, err := natsgrant.Edge("edge-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edge, err := natsgrant.Edge("copy-test-edge", []string{"PRIV"})
+	edge, err := natsgrant.Edge("copy-test-edge")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 		stream = "ENVOY_CI_COPIES"
 		get    = "$JS.API.STREAM.MSG.GET." + stream
 	)
-	edge, err := natsgrant.Edge("copy-get-edge", []string{"PRIV"})
+	edge, err := natsgrant.Edge("copy-get-edge")
 	if err != nil {
 		t.Fatal(err)
 	}

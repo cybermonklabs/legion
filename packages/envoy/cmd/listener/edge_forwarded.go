@@ -55,7 +55,7 @@ func forwardingProxies(edge bool, trusted []netip.Prefix) []netip.Prefix {
 }
 
 func describeForwardingProxies(auth listenerAPIAuth) string {
-	proxies := forwardingProxies(len(auth.edgeProjects) > 0, auth.trustedProxies)
+	proxies := forwardingProxies(auth.edgeTokens != nil, auth.trustedProxies)
 	if len(proxies) == 0 {
 		return "none (each caller is its connection's address)"
 	}

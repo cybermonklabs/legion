@@ -206,28 +206,28 @@ func TestListenerPermissionsNameTheDurableAndQueueOfAMachineIDWithASpace(t *test
 	require.Contains(t, p.Subscribe.Allow, "notifications.role.> envoy-listener-example-host")
 }
 
-func edgePermissions(t *testing.T, machineID string, projects ...string) core.Permissions {
+func edgePermissions(t *testing.T, machineID string) core.Permissions {
 	t.Helper()
-	p, err := core.EdgePermissions(machineID, projects)
-	require.NoError(t, err, "EdgePermissions(%q, %v)", machineID, projects)
+	p, err := core.EdgePermissions(machineID)
+	require.NoError(t, err, "EdgePermissions(%q)", machineID)
 	return p
 }
 
 func TestEdgePermissionsRefuseWhatTheEdgeGrantRefuses(t *testing.T) {
 	t.Parallel()
-	p, err := core.EdgePermissions("example-host-a", []string{"*"})
+	p, err := core.EdgePermissions("*")
 	require.Error(t, err)
 	require.Equal(t, core.Permissions{}, p)
 }
 
 func TestEdgePermissionsRefuseASubscribeToOtherClientsInboxes(t *testing.T) {
 	t.Parallel()
-	_, subscribe := renderedRules(t, edgePermissions(t, "example-host-a", "PRIV"))
+	_, subscribe := renderedRules(t, edgePermissions(t, "example-host-a"))
 	require.Contains(t, subscribe, "_INBOX_envoy_edge_example-host-a.>")
 	for _, entry := range subscribe {
 		require.False(t, admitsInbox(entry), "the edge's subscribe entry %q admits a reply inbox", entry)
 	}
-	_, other := renderedRules(t, edgePermissions(t, "example-host-b", "PRIV"))
+	_, other := renderedRules(t, edgePermissions(t, "example-host-b"))
 	require.NotContains(t, other, "_INBOX_envoy_edge_example-host-a.>")
 	_, listener := renderedRules(t, core.ListenerPermissions("example-host-a"))
 	require.True(t, slices.ContainsFunc(listener, admitsInbox), "the listener's set subscribes to the inboxes")
@@ -316,7 +316,7 @@ func permissionSets(t *testing.T) map[string]core.Permissions {
 		"host":                  core.HostPermissions("example-host-a"),
 		"daemon":                core.DaemonPermissions(),
 		"dispatch":              core.DispatchPermissions("example-host-a"),
-		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
+		"edge":                  edgePermissions(t, "example-host-a"),
 		"clickhouse":            core.ClickHousePermissions(),
 	}
 }
@@ -385,7 +385,7 @@ func TestOnlyTheListenersOwnSetsHoldTheSessionConsumersCalls(t *testing.T) {
 	require.Subset(t, core.ListenerPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
 	require.Subset(t, core.ListenerHostPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
 	require.Subset(t, core.WebhookListenerHostPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
-	require.Subset(t, edgePermissions(t, "example-host-a", "PRIV").Publish.Allow, sessionConsumerPublish)
+	require.Subset(t, edgePermissions(t, "example-host-a").Publish.Allow, sessionConsumerPublish)
 	for name, p := range map[string]core.Permissions{
 		"host":     core.HostPermissions("example-host-a"),
 		"dispatch": core.DispatchPermissions("example-host-a"),
@@ -536,9 +536,7 @@ func TestDispatchPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
-	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
-		requireNoTaskBucketGrant(t, edgePermissions(t, "example-host-a", projects...))
-	}
+	requireNoTaskBucketGrant(t, edgePermissions(t, "example-host-a"))
 }
 
 // If this test fails because it is brittle, delete it.

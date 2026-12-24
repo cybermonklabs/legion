@@ -12,19 +12,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func edgeConfirmRequest(ctx context.Context, outside string, projects []string, method, path, body string) *http.Request {
-	caller := ciphertoken.Caller{Session: outside, Person: "outside@example.com", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects}
+	caller := agenttoken.Caller{TokenID: "token-" + outside, Owner: "outside@example.com", Projects: projects}
 	var reader io.Reader
 	if body != "" {
 		reader = strings.NewReader(body)
 	}
-	return httptest.NewRequest(method, path, reader).WithContext(withEdgeHold(withBrokerCaller(ctx, caller), logging.New("test")))
+	return httptest.NewRequest(method, path, reader).WithContext(withEdgeHold(ctx, caller, logging.New("test")))
 }
 
 func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
@@ -32,6 +32,7 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 	rig := newEdgeRigServing(t, []string{"PRIV"})
 	const outside, peer = "ses_confirm_fault_outside", "ses_confirm_fault_peer"
 	rig.placeElsewhere(t, peer, "PRIV")
+	requireStatus(t, rig.subscribe(t, rig.personToken(outside, "PRIV"), outside), http.StatusOK, "the sender's registration")
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -47,8 +48,8 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 	}{
 		{"the full registry view", http.MethodGet, "/v1/registry/" + peer, "", sessionEntryHandler(rig.deps), false},
 		{"the registration view", http.MethodGet, "/v1/registry/" + peer + "?view=registration", "", sessionEntryHandler(rig.deps), true},
-		{"the session list", http.MethodGet, "/v1/sessions", "", sessionsHandler(rig.deps.registry, rig.deps.sessions, rig.deps.repositories, nil), false},
-		{"the send route", http.MethodPost, "/v1/messages/send", sendBody, sendHandler(rig.deps, logging.New("test")), false},
+		{"the session list", http.MethodGet, "/v1/sessions", "", sessionsHandler(rig.deps.registry, rig.deps.sessions, nil), false},
+		{"the send route", http.MethodPost, "/v1/messages/send", sendBody, sendHandler(rig.deps, logging.New("test")), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ok := httptest.NewRecorder()

@@ -20,12 +20,14 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc9449"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type switchableSpentProofs struct {
@@ -40,23 +42,30 @@ func (s *switchableSpentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jt
 	return s.spentProofsInMemory.CheckAndSetDPoPProofUsed(ctx, jti, jkt, nonce, htm, htu, exp)
 }
 
-func TestEdgeRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
+// The retry reuses its proof, so a 503 from the startup gate, broker or proof store must not
+// spend it before the request reaches the route.
+func TestBrokerRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
 	t.Parallel()
 	logger := logging.NewWithWriter("test-machine", io.Discard)
 	caller := ciphertokentest.NewCaller(t)
 	broker := edgeLBBroker(t, caller)
+	proxied := func(tokens *brokerTokens, gate *startingGate) http.Handler {
+		return v1API(listenerAPIAuth{
+			brokers: tokens, trustedProxies: []netip.Prefix{trustedProxyRange}, logger: logger,
+		}, gate)
+	}
 	served := http.NewServeMux()
 	served.Handle("/v1/", noContent)
 	retry := func(t *testing.T, handler http.Handler, p edgeLBPresentation, first int, between func()) {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, p.through("35.191.7.7:40001", forwardedFor("203.0.113.9")))
+		handler.ServeHTTP(recorder, p.through("10.129.0.7:40001", forwardedFor("203.0.113.9")))
 		if recorder.Code != first {
 			t.Fatalf("the first presentation: status %d body %s, want %d", recorder.Code, recorder.Body.String(), first)
 		}
 		between()
 		recorder = httptest.NewRecorder()
-		handler.ServeHTTP(recorder, p.through("130.211.1.2:40002", forwardedFor("203.0.113.9")))
+		handler.ServeHTTP(recorder, p.through("10.129.0.8:40002", forwardedFor("203.0.113.9")))
 		if recorder.Code != http.StatusNoContent {
 			t.Fatalf("the balancer's retry of the same proof: status %d body %s, want 204", recorder.Code, recorder.Body.String())
 		}
@@ -65,7 +74,7 @@ func TestEdgeRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
 	for _, path := range []string{"/v1/registry/ses_collaborator", "/v1/sessions"} {
 		t.Run("the closed gate, GET "+path, func(t *testing.T) {
 			gate := newStartingGate("v1", logger)
-			handler := v1API(edgeLBAuth(edgeLBTokens(t, broker.Server.URL, &spentProofsInMemory{}), logger), gate)
+			handler := proxied(edgeLBTokens(t, broker.Server.URL, &spentProofsInMemory{}), gate)
 			retry(t, handler, presentEdgeLB(t, caller, http.MethodGet, path, edgeLBToken, ""), http.StatusServiceUnavailable, func() { gate.open(served) })
 		})
 	}
@@ -88,7 +97,7 @@ func TestEdgeRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
 		t.Cleanup(front.Close)
 		gate := newStartingGate("v1", logger)
 		gate.open(served)
-		handler := v1API(edgeLBAuth(edgeLBTokens(t, front.URL, &spentProofsInMemory{}), logger), gate)
+		handler := proxied(edgeLBTokens(t, front.URL, &spentProofsInMemory{}), gate)
 		retry(t, handler, presentEdgeLB(t, caller, http.MethodGet, "/v1/sessions", edgeLBToken, ""), http.StatusServiceUnavailable, func() { down.Store(false) })
 	})
 
@@ -97,12 +106,12 @@ func TestEdgeRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
 		store.down.Store(true)
 		gate := newStartingGate("v1", logger)
 		gate.open(served)
-		handler := v1API(edgeLBAuth(edgeLBTokens(t, broker.Server.URL, store), logger), gate)
+		handler := proxied(edgeLBTokens(t, broker.Server.URL, store), gate)
 		retry(t, handler, presentEdgeLB(t, caller, http.MethodGet, "/v1/sessions", edgeLBToken, ""), http.StatusServiceUnavailable, func() { store.down.Store(false) })
 	})
 }
 
-type edgeLBRig struct {
+type brokerRetryRig struct {
 	handler http.Handler
 	caller  *ciphertokentest.Caller
 }
@@ -120,13 +129,9 @@ func faultOnce(fault func(http.ResponseWriter)) http.Handler {
 	})
 }
 
-func newEdgeLBRig(t *testing.T, edge bool, trusted ...netip.Prefix) *edgeLBRig {
+func newBrokerRetryRig(t *testing.T, routes *http.ServeMux, trusted ...netip.Prefix) *brokerRetryRig {
 	t.Helper()
-	var options []bus.ConnectOption
-	if edge {
-		options = append(options, bus.WithStreamMessageReads())
-	}
-	client := setupPublishTestClient(t, options...)
+	client := setupPublishTestClient(t)
 	caller := ciphertokentest.NewCaller(t)
 	broker := edgeLBBroker(t, caller)
 	accountFile := filepath.Join(t.TempDir(), "account-token")
@@ -137,6 +142,14 @@ func newEdgeLBRig(t *testing.T, edge bool, trusted ...netip.Prefix) *edgeLBRig {
 	if err := tokens.open(t.Context(), client.Conn, 1, withProofsGivenBack(len(trusted) > 0)); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
+	logger := logging.NewWithWriter("test-machine", io.Discard)
+	gate := newStartingGate("v1", logger)
+	gate.open(routes)
+	auth := listenerAPIAuth{brokers: tokens, trustedProxies: trusted, logger: logger}
+	return &brokerRetryRig{handler: v1API(auth, gate), caller: caller}
+}
+
+func retryFaultRoutes() *http.ServeMux {
 	busFault := func(w http.ResponseWriter) { writeBusUnavailable(w, errors.New("nats: timeout")) }
 	routes := http.NewServeMux()
 	routes.Handle("GET /v1/sessions", faultOnce(writeListRefilling))
@@ -144,25 +157,19 @@ func newEdgeLBRig(t *testing.T, edge bool, trusted ...netip.Prefix) *edgeLBRig {
 	routes.Handle("POST /v1/messages/send", faultOnce(busFault))
 	routes.Handle("GET /v1/registry/{session}", noContent)
 	routes.Handle("GET /v1/interests/{session}", faultOnce(func(w http.ResponseWriter) { w.WriteHeader(http.StatusInternalServerError) }))
-	gate := newStartingGate("v1", logging.NewWithWriter("test-machine", io.Discard))
-	gate.open(routes)
-	logger := logging.NewWithWriter("test-machine", io.Discard)
-	auth := listenerAPIAuth{brokers: tokens, trustedProxies: trusted, logger: logger}
-	if edge {
-		auth = edgeLBAuth(tokens, logger)
-	}
-	return &edgeLBRig{handler: v1API(auth, gate), caller: caller}
+	return routes
 }
 
-func (r *edgeLBRig) send(p edgeLBPresentation, peer string) *httptest.ResponseRecorder {
+func (r *brokerRetryRig) send(p edgeLBPresentation, peer string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	r.handler.ServeHTTP(recorder, p.through(peer, forwardedFor("203.0.113.9")))
 	return recorder
 }
 
-func TestEdgeRetryOfAProofAfterAPostAuth503(t *testing.T) {
+// The trusted proxy retries body-less requests after a 503 without issuing a new proof.
+func TestTrustedProxyRetriesABodylessRequestAfterAPostAuth503(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeLBRig(t, true)
+	rig := newBrokerRetryRig(t, retryFaultRoutes(), trustedProxyRange)
 	for _, tc := range []struct {
 		name, method, path, body string
 		first                    int
@@ -176,20 +183,21 @@ func TestEdgeRetryOfAProofAfterAPostAuth503(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := presentEdgeLB(t, rig.caller, tc.method, tc.path, edgeLBToken, tc.body)
-			if got := rig.send(p, "35.191.7.7:40001"); got.Code != tc.first {
+			if got := rig.send(p, "10.129.0.7:40001"); got.Code != tc.first {
 				t.Fatalf("the first presentation: status %d body %s, want %d", got.Code, got.Body.String(), tc.first)
 			}
-			if got := rig.send(p, "130.211.1.2:40002"); got.Code != tc.retried {
+			if got := rig.send(p, "10.129.0.8:40002"); got.Code != tc.retried {
 				t.Fatalf("the balancer's retry of the same proof: status %d body %s, want %d", got.Code, got.Body.String(), tc.retried)
 			}
-			if got := rig.send(p, "35.191.7.9:40003"); got.Code != http.StatusUnauthorized {
+			if got := rig.send(p, "10.129.0.9:40003"); got.Code != http.StatusUnauthorized {
 				t.Fatalf("the same proof once more: status %d body %s, want 401", got.Code, got.Body.String())
 			}
 		})
 	}
 }
 
-func TestEdgeAndATrustedProxyAloneGiveAProofBackOnA503(t *testing.T) {
+// The same 503 leaves a direct or untrusted peer's proof spent.
+func TestOnlyATrustedProxyGivesAProofBackOnA503(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		what    string
@@ -202,7 +210,7 @@ func TestEdgeAndATrustedProxyAloneGiveAProofBackOnA503(t *testing.T) {
 		{"a peer outside the trusted ranges of a listener behind a proxy", []netip.Prefix{trustedProxyRange}, "192.0.2.10", http.StatusUnauthorized},
 	} {
 		t.Run(row.what, func(t *testing.T) {
-			rig := newEdgeLBRig(t, false, row.trusted...)
+			rig := newBrokerRetryRig(t, retryFaultRoutes(), row.trusted...)
 			p := presentEdgeLB(t, rig.caller, http.MethodGet, "/v1/sessions", edgeLBToken, "")
 			if got := rig.send(p, row.peer+":40001"); got.Code != http.StatusServiceUnavailable {
 				t.Fatalf("the first presentation: status %d body %s, want 503", got.Code, got.Body.String())
@@ -299,7 +307,8 @@ func (k staleCopyJS) Create(ctx context.Context, key string, value []byte, _ ...
 	return 0, err
 }
 
-func TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent(t *testing.T) {
+// Both server codes mean another request spent the proof, not that the proof store is unavailable.
+func TestSpentProofsReadALostCreateAfterAReleaseAsSpent(t *testing.T) {
 	t.Parallel()
 	for _, code := range []nats.ErrorCode{nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant} {
 		if err := fmt.Errorf("record the proof: %w", &nats.APIError{Code: http.StatusBadRequest, ErrorCode: code}); !bus.IsCASConflict(err) {
@@ -337,9 +346,10 @@ func (k lostCreateJS) Create(context.Context, string, []byte, ...jetstream.KVCre
 	return 0, &jetstream.APIError{Code: http.StatusBadRequest, ErrorCode: jetstream.ErrorCode(k.code), Description: "wrong last sequence"}
 }
 
-func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
+// The release checks the revision so it cannot erase a later record of the same proof.
+func TestBrokerProofReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, bus.WithStreamMessageReads())
+	client := setupPublishTestClient(t)
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
@@ -347,6 +357,10 @@ func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	kv, err := ensureSpentProofBucket(t.Context(), client.Conn, js, 1)
 	if err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
+	}
+	kv, err = spentProofHandle(kv, true)
+	if err != nil {
+		t.Fatalf("open the leader-read handle: %v", err)
 	}
 	store := spentProofs{kv: kv}
 	const jti, htu = "jti-release-own-record", listenerBrokerOrigin + "/v1/sessions"
@@ -374,19 +388,9 @@ func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	}
 }
 
-func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
+// Holding the first request open until the second spends its proof exposes a shared release record.
+func TestTrustedProxyGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t, bus.WithStreamMessageReads())
-	caller := ciphertokentest.NewCaller(t)
-	broker := edgeLBBroker(t, caller)
-	accountFile := filepath.Join(t.TempDir(), "account-token")
-	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), client.Conn, 1); err != nil {
-		t.Fatal(err)
-	}
 	entered, release := make(chan struct{}), make(chan struct{})
 	first := true
 	routes := http.NewServeMux()
@@ -401,40 +405,40 @@ func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	routes.Handle("GET /v1/registry/{session}", noContent)
-	gate := newStartingGate("v1", logging.NewWithWriter("test-machine", io.Discard))
-	gate.open(routes)
-	rig := &edgeLBRig{handler: v1API(edgeLBAuth(tokens, logging.NewWithWriter("test-machine", io.Discard)), gate), caller: caller}
+	rig := newBrokerRetryRig(t, routes, trustedProxyRange)
+	finish := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
 
-	a := presentEdgeLB(t, caller, http.MethodGet, "/v1/sessions", edgeLBToken, "")
-	b := presentEdgeLB(t, caller, http.MethodGet, "/v1/registry/ses_collaborator", edgeLBToken, "")
+	a := presentEdgeLB(t, rig.caller, http.MethodGet, "/v1/sessions", edgeLBToken, "")
+	b := presentEdgeLB(t, rig.caller, http.MethodGet, "/v1/registry/ses_collaborator", edgeLBToken, "")
 	aDone := make(chan int)
-	go func() { aDone <- rig.send(a, "35.191.7.7:40001").Code }()
-	<-entered
-	if got := rig.send(b, "35.191.7.7:40002").Code; got != http.StatusNoContent {
+	go func() { aDone <- rig.send(a, "10.129.0.7:40001").Code }()
+	testwait.Receive(t, "the first request to enter its route", entered)
+	if got := rig.send(b, "10.129.0.8:40002").Code; got != http.StatusNoContent {
 		t.Fatalf("B: %d, want 204", got)
 	}
-	close(release)
-	if got := <-aDone; got != http.StatusServiceUnavailable {
+	finish()
+	if got := testwait.Receive(t, "the first request's 503", aDone); got != http.StatusServiceUnavailable {
 		t.Fatalf("A: %d, want 503", got)
 	}
-	if got := rig.send(b, "130.211.1.2:40003").Code; got != http.StatusUnauthorized {
+	if got := rig.send(b, "10.129.0.8:40003").Code; got != http.StatusUnauthorized {
 		t.Errorf("B's served proof presented again: %d, want 401", got)
 	}
-	if got := rig.send(a, "130.211.1.2:40004").Code; got != http.StatusNoContent {
+	if got := rig.send(a, "10.129.0.7:40004").Code; got != http.StatusNoContent {
 		t.Errorf("the balancer's retry of A: %d, want 204", got)
 	}
 }
 
 type slowSpentProofs struct {
 	store     rfc9449.DPoPReplayStorage
-	clock     *relaySocketClock
+	clock     *clocktest.Fake
 	armed     atomic.Bool
 	meanwhile func()
 }
 
 func (s *slowSpentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonce, htm, htu string, exp time.Time) (bool, error) {
 	if s.armed.CompareAndSwap(true, false) {
-		s.clock.advance(oauthwire.MaxValidFor + time.Second)
+		s.clock.Advance(oauthwire.MaxValidFor + time.Second)
 		if s.meanwhile != nil {
 			s.meanwhile()
 		}
@@ -446,35 +450,35 @@ func (s *slowSpentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt
 // for once more (ciphertoken.Verifier.Verify), and the request is decided on the broker's fresh
 // answer: served, with nothing given back, so the same proof presented again is refused as a
 // replay. Where that second introspection fails, here because the broker answers it 503, the
-// broker-token check answers 503 after the proof is spent (refuseBrokerToken). An edge gives a
-// body-less request's proof back on that 503, as on a route's 503 (proofReleasingWriter), so the
-// balancer's retry with that proof is judged afresh, its answer introspected again, and served; a
-// request that carries a body keeps its proof spent, and so does every request of a listener of no
-// edge, whose retry with the same proof is refused as a replay. The store is the spent-proof bucket
-// of a real bus, as each listener opens it. Controls: apiAuth writing its refusal of a token
-// through no proofReleasingWriter, and the edge's body-less retry after the failed second
-// introspection is refused as a replay, failing its row; Verify answering the answer that ran out
-// 503 with no second introspection, and the row asked again fails on its 503, each other row on
-// its count of introspections.
-func TestAnEdgeGivesAProofBackWhenItsRanOutAnswerCannotBeAskedForAgain(t *testing.T) {
+// broker-token check answers 503 after the proof is spent (refuseBrokerToken). A listener behind a
+// trusted proxy gives a body-less request's proof back on that 503, as on a route's 503
+// (proofReleasingWriter), so the proxy's retry with that proof is judged afresh, its answer
+// introspected again, and served; a request that carries a body keeps its proof spent, and so does
+// every request of a listener reached directly, whose retry with the same proof is refused as a
+// replay. The store is the spent-proof bucket of a real bus, as each listener opens it. Controls:
+// apiAuth writing its refusal of a token through no proofReleasingWriter, and the proxied
+// body-less retry after the failed second introspection is refused as a replay, failing its row;
+// Verify answering the answer that ran out 503 with no second introspection, and the row asked
+// again fails on its 503, each other row on its count of introspections.
+func TestATrustedProxyGivesAProofBackWhenItsRanOutAnswerCannotBeAskedForAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name               string
-		edge               bool
+		proxied            bool
 		method, path, body string
 		outage             bool
 		first, retried     int
 		introspections     int64
 	}{
-		{name: "an edge's body-less request asked again", edge: true, method: http.MethodGet, path: "/v1/sessions", first: http.StatusNoContent, retried: http.StatusUnauthorized, introspections: 2},
-		{name: "an edge's body-less request", edge: true, method: http.MethodGet, path: "/v1/sessions", outage: true, first: http.StatusServiceUnavailable, retried: http.StatusNoContent, introspections: 3},
-		{name: "an edge's request with a body", edge: true, method: http.MethodPost, path: "/v1/messages/send", body: `{"target_session":"ses_other","message":"hello"}`, outage: true, first: http.StatusServiceUnavailable, retried: http.StatusUnauthorized, introspections: 3},
-		{name: "a body-less request of a listener of no edge", method: http.MethodGet, path: "/v1/sessions", outage: true, first: http.StatusServiceUnavailable, retried: http.StatusUnauthorized, introspections: 3},
+		{name: "a proxied body-less request asked again", proxied: true, method: http.MethodGet, path: "/v1/sessions", first: http.StatusNoContent, retried: http.StatusUnauthorized, introspections: 2},
+		{name: "a proxied body-less request", proxied: true, method: http.MethodGet, path: "/v1/sessions", outage: true, first: http.StatusServiceUnavailable, retried: http.StatusNoContent, introspections: 3},
+		{name: "a proxied request with a body", proxied: true, method: http.MethodPost, path: "/v1/messages/send", body: `{"target_session":"ses_other","message":"hello"}`, outage: true, first: http.StatusServiceUnavailable, retried: http.StatusUnauthorized, introspections: 3},
+		{name: "a body-less request of a listener reached directly", method: http.MethodGet, path: "/v1/sessions", outage: true, first: http.StatusServiceUnavailable, retried: http.StatusUnauthorized, introspections: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var options []bus.ConnectOption
-			if tc.edge {
+			if tc.proxied {
 				options = append(options, bus.WithStreamMessageReads())
 			}
 			client := setupPublishTestClient(t, options...)
@@ -488,19 +492,21 @@ func TestAnEdgeGivesAProofBackWhenItsRanOutAnswerCannotBeAskedForAgain(t *testin
 			}
 			caller := ciphertokentest.NewCaller(t)
 			broker := edgeLBBroker(t, caller)
-			clock := &relaySocketClock{}
+			clock := clocktest.New(time.Now())
 			slow := &slowSpentProofs{store: spentProofs{kv: kv}, clock: clock}
-			tokens := listenerBrokerTokensOver(t, broker.Server.URL, slow, func(o *ciphertoken.Options) { o.Now = clock.now })
+			tokens := listenerBrokerTokensOver(t, broker.Server.URL, slow, func(o *ciphertoken.Options) { o.Now = clock.Now })
 			logger := logging.NewWithWriter("test-machine", io.Discard)
 			auth := listenerAPIAuth{brokers: tokens, logger: logger}
-			if tc.edge {
-				auth = edgeLBAuth(tokens, logger)
+			first, second := "35.191.7.7:40001", "35.191.7.7:40002"
+			if tc.proxied {
+				auth.trustedProxies = []netip.Prefix{trustedProxyRange}
+				first, second = "10.129.0.7:40001", "10.129.0.8:40002"
 			}
 			routes := http.NewServeMux()
 			routes.Handle("/v1/", noContent)
 			gate := newStartingGate("v1", logger)
 			gate.open(routes)
-			rig := &edgeLBRig{handler: v1API(auth, gate), caller: caller}
+			rig := &brokerRetryRig{handler: v1API(auth, gate), caller: caller}
 
 			p := presentEdgeLB(t, caller, tc.method, tc.path, edgeLBToken, tc.body)
 			if tc.outage {
@@ -509,13 +515,13 @@ func TestAnEdgeGivesAProofBackWhenItsRanOutAnswerCannotBeAskedForAgain(t *testin
 				}
 			}
 			slow.armed.Store(true)
-			got := rig.send(p, "35.191.7.7:40001")
+			got := rig.send(p, first)
 			if got.Code != tc.first || (tc.outage && got.Header().Get("Retry-After") != "1") {
 				t.Fatalf("the presentation whose answer ran out while its proof was recorded: status %d Retry-After %q body %s, want %d (with Retry-After 1 for a 503)",
 					got.Code, got.Header().Get("Retry-After"), got.Body.String(), tc.first)
 			}
 			broker.Answers(edgeLBToken, nil)
-			if got := rig.send(p, "130.211.1.2:40002"); got.Code != tc.retried {
+			if got := rig.send(p, second); got.Code != tc.retried {
 				t.Fatalf("the retry of the same proof: status %d body %s, want %d", got.Code, got.Body.String(), tc.retried)
 			}
 			if broker.Count() != tc.introspections {

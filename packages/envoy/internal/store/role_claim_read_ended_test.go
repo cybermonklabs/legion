@@ -104,7 +104,7 @@ func TestALeaderReadOfARoleClaimThatItsCallersContextEndedIsAnsweredWithThatEnd(
 		read func(r *Registry, ctx context.Context) error
 	}{
 		{"a hard claim's read (readRoleRecordFromLeader)", func(r *Registry, ctx context.Context) error {
-			_, _, _, err := r.readRoleRecordFromLeader(ctx, role)
+			_, _, _, _, err := r.readRoleRecordFromLeader(ctx, role)
 			return err
 		}},
 		{"a conditional soft claim's read (RoleClaimFromLeader)", func(r *Registry, ctx context.Context) error {

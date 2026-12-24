@@ -23,7 +23,7 @@ func TestAServerWrittenRecordReadsAsAbsent(t *testing.T) {
 	const outside, inHouse = "ses_written_outside", "ses_written_in_house"
 	const privTopic = "notifications.dispatch.issue.PRIV.>"
 	token := rig.personToken(outside, "PRIV")
-	standIn := startSessionStandIn(t, rig.url, outside, answerDone)
+	standIn := rig.standIn(t, outside)
 	if recorder := rig.subscribe(t, token, outside, privTopic); recorder.Code != http.StatusOK {
 		t.Fatalf("O's registration: status %d (%s)", recorder.Code, recorder.Body.String())
 	}
@@ -132,20 +132,14 @@ func TestAnEdgeRoleClaimWritesNoForgedProjectsBack(t *testing.T) {
 		entry, _ := rig.deps.sessions.Lookup(outside)
 		return slices.Contains(entry.Projects, forged)
 	})
-	if recorder := rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, outside, role)); recorder.Code != http.StatusOK {
-		t.Fatalf("O's role claim: status %d (%s)", recorder.Code, recorder.Body.String())
+	recorder := rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, outside, role))
+	requireEdgeRefusal(t, recorder, http.StatusForbidden, "session_not_bound", "O's role claim after the server overwrites its binding")
+	if _, own, err := rig.deps.sessions.StoredByWriter(context.Background(), outside); err != nil || own {
+		t.Errorf("StoredByWriter(O) after the claim = %t, %v; want false (the claim must not promote the server's message)", own, err)
 	}
-	stored, err := rig.deps.sessions.Refresh(context.Background(), outside)
-	if err != nil {
-		t.Fatalf("read O's record after the claim: %v", err)
-	}
-	if slices.Contains(stored.Projects, forged) {
-		t.Errorf("O's record after the role claim lists %v, which holds the forged project %q: the server-written record's projects were written back as O's own registration", stored.Projects, forged)
-	}
-	if !slices.Equal(stored.Projects, []string{project}) {
-		t.Errorf("O's record after the role claim lists %v, want only its token's project [%s]", stored.Projects, project)
-	}
-	if _, own, err := rig.deps.sessions.StoredByWriter(context.Background(), outside); err != nil || !own {
-		t.Errorf("StoredByWriter(O) after the claim = %t, %v; want true (the refresh wrote a writer's record)", own, err)
+	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "O re-registers with the original token")
+	stored, own, err := rig.deps.sessions.StoredByWriter(t.Context(), outside)
+	if err != nil || !own || !slices.Equal(stored.Projects, []string{project}) {
+		t.Fatalf("O after re-registering: writer=%t projects=%v error=%v, want only %s", own, stored.Projects, err, project)
 	}
 }

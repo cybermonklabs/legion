@@ -51,7 +51,6 @@ const (
 	CallerSession         = "session"
 	CallerAccount         = "account"
 	CallerService         = "service"
-	CallerEdgeListener    = "edge-listener"
 	CallerSignIn          = "sign-in"
 	CallerAirlock         = "airlock"
 )

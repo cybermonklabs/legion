@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch identity responses at `GET /api/v1/whoami` and `GET /api/v2/me`
+  can include `token_id` and `projects` for a personal agent token.
+  The ID identifies the token but is not the bearer. The list contains only
+  the token's projects that its owner can currently see.

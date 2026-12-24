@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -75,10 +74,10 @@ type edgeGrant struct {
 	withheld    *metrics.Counter
 }
 
-func newEdgeGrant(machineID string, projects []string, met *metrics.Registry) (*edgeGrant, error) {
-	grant, err := natsgrant.Edge(machineID, projects)
+func newEdgeGrant(machineID string, met *metrics.Registry) (*edgeGrant, error) {
+	grant, err := natsgrant.Edge(machineID)
 	if err != nil {
-		return nil, fmt.Errorf("edge mode: the edge listener's grant for ENVOY_MACHINE_ID %q and ENVOY_EDGE_PROJECTS %q: %w", machineID, strings.Join(projects, ","), err)
+		return nil, fmt.Errorf("edge mode: the edge listener's grant for ENVOY_MACHINE_ID %q: %w", machineID, err)
 	}
 	return &edgeGrant{
 		inboxPrefix: natsgrant.EdgeInboxPrefix(machineID),

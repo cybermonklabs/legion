@@ -90,17 +90,19 @@ func v2MarkIDs() *idRoute {
 }
 
 type meV2 struct {
-	Kind           string   `json:"kind" enum:"user,agent"`
-	Person         *string  `json:"person"`
-	Session        *string  `json:"session"`
-	Service        *string  `json:"service"`
-	Project        *string  `json:"project"`
-	ProjectScope   *string  `json:"project_scope"`
-	Scopes         []string `json:"scopes"`
-	Cut            *string  `json:"cut"`
-	MemberKind     *string  `json:"member_kind" enum:"full,restricted"`
-	SignInRequired bool     `json:"sign_in_required"`
-	Admin          bool     `json:"admin"`
+	Kind           string    `json:"kind" enum:"user,agent"`
+	Person         *string   `json:"person"`
+	Session        *string   `json:"session"`
+	Service        *string   `json:"service"`
+	Project        *string   `json:"project"`
+	TokenID        *string   `json:"token_id,omitempty" description:"ID of the personal agent token, not the bearer."`
+	Projects       *[]string `json:"projects,omitempty" description:"Projects the personal agent token lists and its person can currently see. An empty list names none."`
+	ProjectScope   *string   `json:"project_scope"`
+	Scopes         []string  `json:"scopes"`
+	Cut            *string   `json:"cut"`
+	MemberKind     *string   `json:"member_kind" enum:"full,restricted"`
+	SignInRequired bool      `json:"sign_in_required"`
+	Admin          bool      `json:"admin"`
 }
 
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +123,7 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
 	case actor.Owner != nil:
 		me.Person = new(model.CanonicalLogin(*actor.Owner))
+		me.TokenID, me.Projects = personalTokenIdentity(actor, viewer, resolved)
 	}
 	if !human && actor.Kind == "session" && actor.ID != "" {
 		me.Session = new(actor.ID)

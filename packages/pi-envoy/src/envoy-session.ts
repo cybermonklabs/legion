@@ -23,7 +23,7 @@ export interface SubagentTopicRelay {
     readonly answer: SubscribeResult;
     readonly added: string[];
     readonly already: string[];
-    readonly refused: string[];
+    readonly refused: ReadonlyMap<string, string | undefined>;
   }>;
   directAddress(target: SubagentTopicTarget, childID: string): Promise<string | undefined>;
   attachDirect(target: SubagentTopicTarget, childID: string): void;

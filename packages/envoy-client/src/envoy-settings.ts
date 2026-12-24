@@ -224,18 +224,10 @@ function natsConflictText(source: string, natsSetting: string): string {
 function listenerInbound(
   source: string,
   natsSetting: string | undefined,
-  credential: RequestCredential | { readonly noBrokerRoute: string },
+  credential: RequestCredential,
   session: BrokerSessionName | undefined
 ): EnvoyInbound {
   if (natsSetting !== undefined) return { off: natsConflictText(source, natsSetting) };
-  if ("noBrokerRoute" in credential) {
-    return { off: `${source} is listener, but ${credential.noBrokerRoute}` };
-  }
-  if (credential.scheme !== "DPoP") {
-    return {
-      off: `${source} is listener, but the listener's credential is a bearer (ENVOY_TOKEN, ENVOY_TOKEN_FILE or envoy.token), and the relay socket admits only the session's broker token`,
-    };
-  }
   if (session === undefined) {
     return {
       off: `${source} is listener, but this process names no session for its relay socket's token`,
@@ -266,6 +258,17 @@ export async function envoySettings(
     return offWithNotice(`${config.path} sets envoy.enabled to false: Envoy is off`);
   }
   const namedUrl = nonEmpty(env.ENVOY_URL);
+  const namedInbound = nonEmpty(env.ENVOY_INBOUND);
+  const choice =
+    namedInbound !== undefined
+      ? { value: namedInbound, source: ENVOY_INBOUND_VAR }
+      : section.inbound === undefined
+        ? undefined
+        : { value: section.inbound, source: `envoy.inbound in ${config.path}` };
+  const edge = choice?.value === "listener";
+  if (edge && namedUrl === undefined && section.url === undefined) {
+    return offWithError(`${choice.source} requires an edge URL in ENVOY_URL or envoy.url`);
+  }
   const namedNatsUrls = (env.ENVOY_NATS_URL ?? "")
     .split(",")
     .map((url) => url.trim())
@@ -288,20 +291,13 @@ export async function envoySettings(
   }
   const listener = section.url ?? DEFAULT_ENVOY_URL;
   const url = namedUrl ?? listener;
-  const namedInbound = nonEmpty(env.ENVOY_INBOUND);
-  const choice =
-    namedInbound !== undefined
-      ? { value: namedInbound, source: ENVOY_INBOUND_VAR }
-      : section.inbound === undefined
-        ? undefined
-        : { value: section.inbound, source: `envoy.inbound in ${config.path}` };
   const natsSetting =
     namedNatsUrls.length > 0
       ? "ENVOY_NATS_URL"
       : (section.natsUrls ?? []).length > 0
         ? `envoy.natsUrls in ${config.path}`
         : undefined;
-  if (choice?.value === "listener") {
+  if (edge) {
     const host = plainHttpOffMachine(url);
     if (host !== undefined) {
       const plainHttp = `the listener's address is plain http to ${host}, which is not this machine, so the session's token would cross the network unencrypted; use an https address`;
@@ -315,27 +311,36 @@ export async function envoySettings(
   let credential: RequestCredential | undefined;
   let noBrokerRoute = "";
   try {
-    const source = usesTokenFile(env)
-      ? ({ kind: "none" } as const)
-      : await bearerSource(env, "ENVOY", () =>
-          section.token === undefined
-            ? undefined
-            : {
-                token: section.token,
-                field: "envoy.token",
-                path: config.path,
-                server: listener,
-                checkout: false,
-              }
-        );
+    const source =
+      !edge && usesTokenFile(env)
+        ? ({ kind: "none" } as const)
+        : await bearerSource(env, "ENVOY", () =>
+            section.token === undefined
+              ? undefined
+              : {
+                  token: section.token,
+                  field: "envoy.token",
+                  path: config.path,
+                  server: listener,
+                  checkout: false,
+                }
+          );
+    if (edge && source.kind === "none") {
+      return offWithError(
+        `${choice.source} requires a Dispatch agent token in ENVOY_TOKEN_FILE, ENVOY_TOKEN or envoy.token`
+      );
+    }
     if (source.kind === "none") {
       const route = brokerRouteConfigured(env);
       credential = route.traded ? brokerCredential(env, options.session) : undefined;
       if (!route.traded) noBrokerRoute = route.gap;
     } else {
-      credential = bearerCredential(
-        source.kind === "variable" ? source.token : await fileBearer(source, url, "ENVOY", env)
-      );
+      const token =
+        source.kind === "variable" ? source.token : await fileBearer(source, url, "ENVOY", env);
+      if (edge && !/^dsp_[A-Za-z0-9_-]{43}$/.test(token)) {
+        return offWithError(`${choice.source} requires a Dispatch agent token, not another bearer`);
+      }
+      credential = bearerCredential(token);
     }
   } catch (error) {
     return offWithError(messageFor(error));
@@ -345,13 +350,8 @@ export async function envoySettings(
   if (options.nats === false) inbound = { off: NO_NATS_CONNECTION };
   else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
     inbound = { off: `${choice.source} is neither nats nor listener` };
-  } else if (choice?.value === "listener") {
-    inbound = listenerInbound(
-      choice.source,
-      natsSetting,
-      credential ?? { noBrokerRoute },
-      options.session
-    );
+  } else if (edge && credential !== undefined) {
+    inbound = listenerInbound(choice.source, natsSetting, credential, options.session);
   } else if (natsSetting === undefined) inbound = { off: NO_NATS_SERVER };
   else {
     try {

@@ -23,8 +23,7 @@ func TestAReplicaServesOnePersonNoMoreSocketsThanTheirCap(t *testing.T) {
 		rig.open(t, sessionOf(i))
 	}
 	next := sessionOf(relaySocketMaxPerCaller)
-	token := "access-token-of-" + next
-	rig.broker.Says(token, relaySocketAnswer(next, rig.caller.JKT(), time.Hour, relaySocketProject))
+	token := rig.dispatch.mint(next, relaySocketPerson, relaySocketProject)
 	if _, response, err := rig.dialAs(t, next, rig.upgradeHeader(t, next, token), relaySubprotocol); err == nil || response == nil || response.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("the person's socket past their cap of %d = %v (%s), want 429", relaySocketMaxPerCaller, err, describeUpgrade(response))
 	}
@@ -173,11 +172,11 @@ func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T
 		bus.RelayReplyPrefix + "edge-rows.rows." + session,
 		relayFrameReceipt(session) + ".more",
 	} {
-		if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: strayHeader, Data: []byte(`{"stray":true}`)}); err != nil {
+		if err := publisher.PublishMsg(&natsgo.Msg{Subject: socketTestSubject(session), Reply: reply, Header: strayHeader, Data: []byte(`{"stray":true}`)}); err != nil {
 			t.Fatalf("publish a frame whose receipt is %s: %v", reply, err)
 		}
 	}
-	own := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Data: []byte(`{"own":true}`),
+	own := &natsgo.Msg{Subject: socketTestSubject(session), Reply: relayFrameReceipt(session), Data: []byte(`{"own":true}`),
 		Header: natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}}
 	if err := publisher.PublishMsg(own); err != nil {
 		t.Fatalf("publish the session's own frame: %v", err)

@@ -14,6 +14,35 @@ import { EnvoyApiError, EnvoyUnreachedError } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";
 
 describe("one registration", () => {
+  test("a first registration in flight is reported once and clears on acceptance", () => {
+    const told: InboundOutage[] = [];
+    const restored: InboundOutage[] = [];
+    const outage = inboundUnavailable((event) => told.push(event), {
+      restored: (event) => restored.push(event),
+    });
+    const answer = (status: number) =>
+      new EnvoyApiError({
+        method: "POST",
+        url: "http://listener/v1/interests/subscribe",
+        status,
+        responseBody: JSON.stringify({
+          error: "this session's first registration has not finished",
+          reason: "first_registration_in_flight",
+        }),
+        retryAfter: "1",
+      });
+    outage.accepted();
+    outage.refused(answer(503));
+    outage.refused(answer(503));
+    expect(told.map((event) => event.kind)).toEqual(["deferred"]);
+    expect(told[0]?.why).toContain("1 s");
+    outage.accepted();
+    expect(restored).toEqual(told);
+
+    outage.refused(answer(429));
+    expect(told.map((event) => event.kind)).toEqual(["deferred", "refused"]);
+  });
+
   const TEAM = "notifications.team.deploys";
 
   function fakeRelay() {

@@ -157,7 +157,7 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
 
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(string, Admission) error) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
 	}
@@ -184,7 +184,7 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return admission, nil
 	}
 	if beforeClear != nil {
-		if err := beforeClear(admission); err != nil {
+		if err := beforeClear(held.Principal, admission); err != nil {
 			return Admission{}, err
 		}
 	}

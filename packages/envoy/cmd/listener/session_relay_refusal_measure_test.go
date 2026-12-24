@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -371,7 +370,6 @@ func TestARefusedMessageTheEdgeWithholdsAndAcknowledgesIsLoggedThen(t *testing.T
 	const sessionID, streamID = "ses_refused_withheld", "stream-1"
 	fake := clocktest.New(time.Unix(0, 0))
 	m, logs := newUnitRelays(fake)
-	m.repositories = &edgeRepositories{withheld: newEdgeWithheldCounter(metrics.New())}
 	refused := relayRefused{firstNak: fake.Now(), lastActive: fake.Now(), naks: 1, delivered: 2}
 	m.refusals = map[string]map[relayRefusal]relayRefused{sessionID: {
 		{streamID: streamID, seq: 7}: refused,

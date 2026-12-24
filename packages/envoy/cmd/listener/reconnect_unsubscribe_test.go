@@ -46,9 +46,9 @@ func TestAnUnsubscribeThroughANATSReconnectFailsByName(t *testing.T) {
 	answer := callReconnectRoute(t, listener, "/v1/interests/unsubscribe", unsubscribeBody(t, sessionID, topic))
 	t.Logf("the unsubscribe during the outage answered %s", answer)
 	if answer.err != nil || answer.status != http.StatusServiceUnavailable ||
-		!strings.Contains(answer.body, "write the interest record "+sessionID) ||
+		!strings.Contains(answer.body, "read session "+sessionID+" from the bucket's stream leader") ||
 		!strings.Contains(answer.body, reconnectingReason+": context deadline exceeded") {
-		t.Fatalf("the unsubscribe during the outage answered %s, want 503 naming the interest write and the reconnect deadline", answer)
+		t.Fatalf("the unsubscribe during the outage answered %s, want 503 naming the session authority read and the reconnect deadline", answer)
 	}
 	t.Log(waitChildRecord(t, listener, from, "listener unsubscribe", "session_id", sessionID))
 	if output := listener.Output.String(); strings.Contains(output, reconnectBufferRefusal) {

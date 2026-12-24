@@ -6,15 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +21,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -45,7 +42,7 @@ var edgeServerAddress = regexp.MustCompile(`Listening for client connections on 
 
 func edgeLiveGrant(t *testing.T) natsgrant.Permissions {
 	t.Helper()
-	grant, err := natsgrant.Edge(edgeLiveMachine, []string{edgeProject})
+	grant, err := natsgrant.Edge(edgeLiveMachine)
 	if err != nil {
 		t.Fatalf("the edge's grant: %v", err)
 	}
@@ -120,8 +117,7 @@ func (h edgeLiveHub) violations(t *testing.T) [][]string {
 
 type edgeLiveRig struct {
 	edgeLiveHub
-	broker     *ciphertokentest.StubBroker
-	caller     *ciphertokentest.Caller
+	identity   *httptest.Server
 	token      string
 	otherToken string
 	binary     string
@@ -139,32 +135,20 @@ func newEdgeLiveRigWithBuckets(t *testing.T, edge natsgrant.Permissions, buckets
 		"edge":             edge,
 		"example-dispatch": natsgrant.Dispatch("example-dispatch"),
 		"shared":           natsgrant.ListenerHost("example-shared"),
-		"observer":         {Publish: []string{natsgo.InboxPrefix + ">", natsgrant.EdgeInboxPrefix(edgeLiveMachine) + ".>", bus.RelayReplyPrefix + ">"}, Subscribe: []string{bus.DeliverSubjectPrefix + "*"}},
+		"observer":         {Publish: []string{natsgo.InboxPrefix + ">", natsgrant.EdgeInboxPrefix(edgeLiveMachine) + ".>", bus.RelayReplyPrefix + ">"}, Subscribe: []string{bus.DeliverSubjectPrefix + "*", bus.DeliverSubjectPrefix + "*.*"}},
 	}, "example-dispatch", buckets)
 
-	rig.broker = ciphertokentest.NewStubBroker(t)
-	rig.caller = ciphertokentest.NewCaller(t)
-	rig.token = "access-token-of-the-edge-session"
-	rig.otherToken = "access-token-of-the-other-edge-session"
-	for token, session := range map[string]string{rig.token: edgeLiveSession, rig.otherToken: edgeLiveOtherSession} {
-		rig.broker.Says(token, ciphertoken.Introspection{
-			Active:       true,
-			Session:      session,
-			Person:       "outside-person@example.test",
-			ProjectScope: ciphertoken.ProjectScopeNamed,
-			Projects:     []string{edgeProject},
-			ClientID:     ciphertoken.ExchangeClientID,
-			Thumbprint:   rig.caller.JKT(),
-			ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-			ValidFor:     new(int64(8)),
-		})
-	}
+	rig.token, rig.otherToken = testAgentToken(), testAgentToken()
+	rig.identity = serveEdgeIdentity(t, map[string]edgeTokenAnswer{
+		rig.token:      {Kind: "agent", Owner: "person@example.com", TokenID: "token-" + edgeLiveSession, Projects: []string{edgeProject}},
+		rig.otherToken: {Kind: "agent", Owner: "person@example.com", TokenID: "token-" + edgeLiveOtherSession, Projects: []string{edgeProject}},
+	})
 	return rig
 }
 
 func (r *edgeLiveRig) startEdge(t *testing.T) *listenerProcess {
 	t.Helper()
-	return startEdgeListenerProcess(t, r.binary, r.uri, edgeLiveMachine, edgeProject, r.broker.Server.URL, edgeAccountToken, bus.NkeySeedEnvVar+"="+r.seeds["edge"])
+	return startEdgeListenerProcess(t, r.binary, r.uri, edgeLiveMachine, r.identity.URL, bus.NkeySeedEnvVar+"="+r.seeds["edge"])
 }
 
 func (r *edgeLiveRig) startShared(t *testing.T) *listenerProcess {
@@ -189,25 +173,7 @@ func (r *edgeLiveRig) call(t *testing.T, edge *listenerProcess, method, path, bo
 
 func (r *edgeLiveRig) callAs(t *testing.T, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
-	origin := "http://127.0.0.1:" + strconv.Itoa(edge.port)
-	signed := r.caller.Signed(t, method, origin+path, token)
-	request, err := http.NewRequest(method, origin+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", signed.Header.Get("Authorization"))
-	request.Header.Set("DPoP", signed.Header.Get("DPoP"))
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response.StatusCode, string(answer)
+	return edgeProcessCall(t, edge, token, method, path, body)
 }
 
 func (r *edgeLiveRig) mustCall(t *testing.T, edge *listenerProcess, method, path, body string) string {
@@ -229,13 +195,21 @@ func (r *edgeLiveRig) register(t *testing.T, edge *listenerProcess) {
 	r.registerAs(t, edge, edgeLiveSession, r.token)
 }
 
-func (r *edgeLiveRig) registerAs(t *testing.T, edge *listenerProcess, session, token string) {
+func (r *edgeLiveRig) registerAs(t *testing.T, edge *listenerProcess, session, token string, topics ...string) {
 	t.Helper()
-	answer := r.mustCallAs(t, edge, token, http.MethodPost, "/v1/interests/subscribe",
-		`{"session_id":"`+session+`","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"edge-epoch"}}`)
+	answer := r.mustCallAs(t, edge, token, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "edge-epoch", topics...))
 	if !strings.Contains(answer, `"mode":"consumer"`) || !strings.Contains(answer, `"subject":"`+bus.DeliverSubject(session)+`"`) {
 		t.Fatalf("session %s's registration was not answered consumer delivery on its relay subject: %s", session, answer)
 	}
+}
+
+func liveEdgeSubject(t *testing.T, session string) string {
+	t.Helper()
+	subject, err := bus.EdgeDeliverSubject("token-"+session, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return subject
 }
 
 func (r *edgeLiveRig) requireRoleHolder(t *testing.T, edge *listenerProcess, holder string) {
@@ -257,8 +231,11 @@ func nextRelayFrame(t *testing.T, sub *natsgo.Subscription, within time.Duration
 	deadline := time.Now().Add(within)
 	for {
 		msg, err := sub.NextMsg(time.Until(deadline))
-		if err != nil {
+		if errors.Is(err, natsgo.ErrTimeout) {
 			return contracts.Envelope{}, false
+		}
+		if err != nil {
+			t.Fatalf("read the next relay frame on %s: %v", sub.Subject, err)
 		}
 		if msg.Reply != "" {
 			if err := msg.Respond([]byte("done")); err != nil {
@@ -283,11 +260,17 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 		rig := newEdgeLiveRig(t, edgeLiveGrant(t))
 		edge := rig.startEdge(t)
 		edge.waitHealthy(t)
-		frames, err := rig.connect(t, "observer").SubscribeSync(bus.DeliverSubject(edgeLiveSession))
+		frames, err := rig.connect(t, "observer").SubscribeSync(liveEdgeSubject(t, edgeLiveSession))
 		if err != nil {
 			t.Fatalf("the observer reads the relay subject: %v", err)
 		}
-		rig.register(t, edge)
+		const github, project = "notifications.github.acme.priv.>", "notifications.dispatch.issue.PRIV.>"
+		status, answer := rig.call(t, edge, http.MethodPost, "/v1/interests/subscribe",
+			consumerRegistration(edgeLiveSession, "edge-epoch", github, project))
+		if status != http.StatusForbidden || !strings.Contains(answer, "github_not_served") {
+			t.Fatalf("subscribe to GitHub and an allowed project topic: %d %s, want 403 github_not_served", status, answer)
+		}
+		rig.registerAs(t, edge, edgeLiveSession, rig.token, project)
 		rig.mustCall(t, edge, http.MethodPost, "/v1/messages/send", `{"target_session":"`+edgeLiveSession+`","source_session":"`+edgeLiveSession+`","message":"example message to the edge"}`)
 		envelope, ok := nextRelayFrame(t, frames, 15*time.Second)
 		if !ok {
@@ -295,6 +278,15 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 		}
 		if envelope.PayloadSummary != "example message to the edge" || !slices.Contains(contracts.TopicForms(contracts.LegacyAgentSubject(edgeLiveSession)), envelope.Topic) {
 			t.Fatalf("the relay frame carries %q on %s, want the send on the session's agent subject", envelope.PayloadSummary, envelope.Topic)
+		}
+
+		const projectTopic = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+		event := listenerTestEnvelope(projectTopic, "allowed-project-"+id.New())
+		if _, err := rig.dispatch.PublishStoredAck(testwait.Context(t), projectTopic, event, event.DedupeKey); err != nil {
+			t.Fatalf("store the allowed project event: %v", err)
+		}
+		if envelope, ok := nextRelayFrame(t, frames, 15*time.Second); !ok || envelope.EventID != event.EventID {
+			t.Fatalf("allowed project event %q did not reach the edge session (got %q, %v):\n%s", event.EventID, envelope.EventID, ok, edge.Output.String())
 		}
 
 		const provoked = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
@@ -323,10 +315,11 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 	t.Run("without its inbox prefix", func(t *testing.T) {
 		grant := edgeLiveGrant(t)
 		prefix := natsgrant.EdgeInboxPrefix(edgeLiveMachine)
-		grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), func(entry string) bool { return entry == prefix+".>" })
-		if len(grant.Subscribe) != 2 {
-			t.Fatalf("the edge's grant does not subscribe %s.>: %v", prefix, grant.Subscribe)
+		subscribe := slices.DeleteFunc(slices.Clone(grant.Subscribe), func(entry string) bool { return entry == prefix+".>" })
+		if len(subscribe) != len(grant.Subscribe)-1 {
+			t.Fatalf("the edge's grant does not subscribe %s.> exactly once: %v", prefix, grant.Subscribe)
 		}
+		grant.Subscribe = subscribe
 		rig := newEdgeLiveRig(t, grant)
 		edge := rig.startEdge(t)
 		edge.WaitExit(t, "its start")
@@ -389,7 +382,7 @@ func TestARoleHeldAtTheEdgeIsReachedThroughASharedListener(t *testing.T) {
 	rig := newEdgeLiveRig(t, edgeLiveGrant(t))
 	edge := rig.startEdge(t)
 	edge.waitHealthy(t)
-	frames, err := rig.connect(t, "observer").SubscribeSync(bus.DeliverSubject(edgeLiveSession))
+	frames, err := rig.connect(t, "observer").SubscribeSync(liveEdgeSubject(t, edgeLiveSession))
 	if err != nil {
 		t.Fatalf("the observer reads the relay subject: %v", err)
 	}
@@ -442,7 +435,7 @@ func TestAnEdgeSessionIsRelayedARoleMessageWhoseRoleAnotherSessionHolds(t *testi
 	rig := newEdgeLiveRig(t, edgeLiveGrant(t))
 	edge := rig.startEdge(t)
 	edge.waitHealthy(t)
-	frames, err := rig.connect(t, "observer").SubscribeSync(bus.DeliverSubject(edgeLiveSession))
+	frames, err := rig.connect(t, "observer").SubscribeSync(liveEdgeSubject(t, edgeLiveSession))
 	if err != nil {
 		t.Fatalf("the observer reads the relay subject: %v", err)
 	}

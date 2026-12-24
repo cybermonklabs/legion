@@ -72,7 +72,7 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
-	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	edge, shared := edge(t, "m"), natsgrant.Listener("shared")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
@@ -95,7 +95,7 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("a push consumer delivers on a subject the grant does not publish", func(t *testing.T) {
-		const target, own = "notifications.role.INFRA.x", "notifications.agent.ses_edge_own"
+		const target, own = "notifications.role.legion-infra-controller", "notifications.agent.ses_edge_own"
 		received, err := reader.SubscribeSync(target)
 		require.NoError(t, err)
 		require.NoError(t, reader.FlushWithContext(ctx))
@@ -147,28 +147,75 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 		require.ErrorIs(t, err, natsgo.ErrConsumerNotFound, "%s is still there", durable)
 	})
 	t.Run("a subscription under deliver.> is refused", func(t *testing.T) {
-		const wide, twoTokens, oneToken = bus.DeliverSubjectPrefix + ">", bus.DeliverSubjectPrefix + "x.y", bus.DeliverSubjectPrefix + "x"
+		const wide = "notifications.envoy.deliver.>"
 		_, err := edgeConn.SubscribeSync(wide)
-		require.NoError(t, err)
-		_, err = edgeConn.SubscribeSync(twoTokens)
 		require.NoError(t, err)
 		require.NoError(t, edgeConn.FlushWithContext(ctx))
 		refusedNaming(t, edgeErrs, `Subscription to "`+wide+`"`)
-		refusedNaming(t, edgeErrs, `Subscription to "`+twoTokens+`"`)
-		relay, err := edgeConn.SubscribeSync(oneToken)
-		require.NoError(t, err)
-		require.NoError(t, edgeConn.FlushWithContext(ctx))
-		require.NoError(t, owner.Conn.Publish(oneToken, []byte("one token")))
-		require.NoError(t, owner.Conn.FlushWithContext(ctx))
-		msg := nextMsg(t, relay, "a frame on "+oneToken+" at the edge's subscription to it")
-		require.Equal(t, "one token", string(msg.Data))
 	})
+}
+
+func TestTheEdgeRelayDoesNotReachSessionSubscribers(t *testing.T) {
+	const sharedSubject = "notifications.envoy.deliver.ses_test"
+	const edgeSubject = "notifications.envoy.deliver.token_test.ses_test"
+	const edgeFilter = "notifications.envoy.deliver.*.*"
+	session, err := natsgrant.Session("ses_test")
+	require.NoError(t, err)
+	sessionPattern := natsgrant.SessionPattern()
+	edgeGrant := edge(t, "m")
+	edgeSeed, edgeKey := testnats.User(t)
+	sharedSeed, sharedKey := testnats.User(t)
+	sessionSeed, sessionKey := testnats.User(t)
+	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: edgeKey, Publish: edgeGrant.Publish, Subscribe: edgeGrant.Subscribe},
+		testnats.StaticUser{NKey: sharedKey, Publish: sessionPattern.Publish, Subscribe: sessionPattern.Subscribe},
+		testnats.StaticUser{NKey: sessionKey, Publish: session.Publish, Subscribe: session.Subscribe},
+	), nil, false)
+	ctx := testnats.Context(t)
+	relay, _ := grantedConnection(t, uri, edgeSeed)
+	shared, sharedErrs := grantedConnection(t, uri, sharedSeed)
+	ordinary, ordinaryErrs := grantedConnection(t, uri, sessionSeed)
+
+	sharedFrames, err := shared.SubscribeSync("notifications.envoy.deliver.*")
+	require.NoError(t, err)
+	ordinaryFrames, err := ordinary.SubscribeSync(sharedSubject)
+	require.NoError(t, err)
+	require.NoError(t, shared.FlushWithContext(ctx))
+	require.NoError(t, ordinary.FlushWithContext(ctx))
+	require.NoError(t, relay.Publish(sharedSubject, []byte("shared frame")))
+	require.NoError(t, relay.FlushWithContext(ctx))
+	require.Equal(t, "shared frame", string(nextMsg(t, sharedFrames, "the shared session's frame").Data))
+	require.Equal(t, "shared frame", string(nextMsg(t, ordinaryFrames, "the ordinary session's frame").Data))
+
+	socket, _ := grantedConnection(t, uri, edgeSeed)
+	edgeFrames, err := socket.SubscribeSync(edgeFilter)
+	require.NoError(t, err)
+	require.NoError(t, socket.FlushWithContext(ctx))
+	for _, row := range []struct {
+		conn *natsgo.Conn
+		errs <-chan error
+	}{{shared, sharedErrs}, {ordinary, ordinaryErrs}} {
+		for _, subject := range []string{"notifications.envoy.deliver.>", edgeFilter, edgeSubject} {
+			_, err := row.conn.SubscribeSync(subject)
+			require.NoError(t, err)
+			require.NoError(t, row.conn.FlushWithContext(ctx))
+			refusedNaming(t, row.errs, `Subscription to "`+subject+`"`)
+		}
+	}
+	require.NoError(t, relay.Publish(edgeSubject, []byte("edge frame")))
+	require.NoError(t, relay.Publish(sharedSubject, []byte("shared marker")))
+	require.NoError(t, relay.FlushWithContext(ctx))
+	msg := nextMsg(t, edgeFrames, "the edge relay's token-bound frame")
+	require.Equal(t, edgeSubject, msg.Subject)
+	require.Equal(t, "edge frame", string(msg.Data))
+	require.Equal(t, "shared marker", string(nextMsg(t, sharedFrames, "the shared session's marker").Data))
+	require.Equal(t, "shared marker", string(nextMsg(t, ordinaryFrames, "the ordinary session's marker").Data))
 }
 
 func TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts(t *testing.T) {
 	aSeed, aKey := testnats.User(t)
 	bSeed, bKey := testnats.User(t)
-	a, b := edge(t, "edge-a", "PRIV"), edge(t, "edge-b", "PRIV")
+	a, b := edge(t, "edge-a"), edge(t, "edge-b")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: aKey, Publish: a.Publish, Subscribe: a.Subscribe},
 		testnats.StaticUser{NKey: bKey, Publish: b.Publish, Subscribe: b.Subscribe},
@@ -178,7 +225,7 @@ func TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts(t *t
 	bConn, bErrs := grantedConnection(t, uri, bSeed)
 	familyOf := func(machine string) string { return natsgrant.EdgeRelayReplyPrefix(machine) + ".>" }
 	receiptOf := func(machine string) string { return natsgrant.EdgeRelayReplyPrefix(machine) + ".n1.t1" }
-	const session = "notifications.envoy.deliver.ses_s"
+	const session = "notifications.envoy.deliver.token_s.ses_s"
 	receipts, err := aConn.SubscribeSync(familyOf("edge-a"))
 	require.NoError(t, err)
 	ownOfB, err := bConn.SubscribeSync(familyOf("edge-b"))
@@ -213,7 +260,7 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("example-hub")
+	edge, listener := edge(t, "m"), natsgrant.Listener("example-hub")
 	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
@@ -258,22 +305,25 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 var edgeOwnLanes = []string{
 	"notifications.agent.x",
 	"notifications.role.PRIV.x",
+	"notifications.role.INFRA.x",
 	"notifications.legion.PRIV.reports",
+	"notifications.legion.INFRA.reports",
 	"notifications.envoy.deliver.x",
+	"notifications.envoy.deliver.token_test.ses_test",
 	"notifications.envoy.relayreply.other.x",
 	"notifications.envoy.resume.x",
 	"notifications.envoy.exceptions.notifications.agent.x",
 	"notifications.envoy.refused_message_end.x",
 	"notifications.envoy.exceptions.notifications.role.PRIV.x",
+	"notifications.envoy.exceptions.notifications.role.INFRA.x",
 }
 
 var edgeRefusedLanes = []string{
 	"notifications.envoy.kept.role.x",
 	"notifications.envoy.kept.cursor.x",
-	"notifications.role.INFRA.x",
 	"notifications.role.legion-infra-controller",
 	"notifications.legion.wake",
-	"notifications.legion.INFRA.reports",
+	"notifications.legion.INFRA.notice",
 	"notifications.slack.x",
 	"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
 	"notifications.envoy.refused_message_end",
@@ -318,7 +368,7 @@ func TestTheEdgeGrantPublishesOnlyItsOwnLanes(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
+	edge, listener := edge(t, "m"), natsgrant.Listener("m")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},

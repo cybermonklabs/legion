@@ -14431,7 +14431,7 @@ describe("envoy OMP extension", () => {
     expect(registrations.at(-1)).toContain(topic);
   });
 
-  test("a topic the edge refuses for the session's projects is dropped, named, and never registered again", async () => {
+  test("a GitHub topic the edge refuses is named as unsupported and never registered again", async () => {
     const refusedRoot = "notifications.github.acme.priv";
     const registrations: string[][] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -14441,7 +14441,12 @@ describe("envoy OMP extension", () => {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         registrations.push(topics);
         const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
-        if (refused.length > 0) return Response.json(projectRefusal(refused), { status: 403 });
+        if (refused.length > 0) {
+          return Response.json(
+            { error: "the edge serves no GitHub topics", reason: "github_not_served", refused },
+            { status: 403 }
+          );
+        }
       }
       return responseWithRegistration(input, init, {});
     });
@@ -14467,7 +14472,7 @@ describe("envoy OMP extension", () => {
       refused: [refusedRoot, `${refusedRoot}.>`],
     });
     expect(subscribed.content[0]?.text).toContain(
-      `Refused by the listener for this session's projects: ${refusedRoot}, ${refusedRoot}.>`
+      `Refused by the listener because it serves no GitHub topic to this session: ${refusedRoot}, ${refusedRoot}.>`
     );
     expect(await followedTopics(fixture.tools, context)).not.toContain(`${refusedRoot}.>`);
     const refusedAt = registrations.findIndex((topics) =>
@@ -22713,6 +22718,51 @@ describe("envoy OMP extension", () => {
     } finally {
       await child.handlers.get("session_shutdown")?.({}, child.context);
       await resumed?.handlers.get("session_shutdown")?.({}, resumed.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("a task subagent sees why the edge refused a GitHub topic", async () => {
+    const fixture = transcriptFixture();
+    const refused = "notifications.github.acme.priv";
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.topics?.includes(refused)) {
+          return Response.json(
+            {
+              error: "the edge serves no GitHub topics",
+              reason: "github_not_served",
+              refused: [refused],
+            },
+            { status: 403 }
+          );
+        }
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-edge-refusal", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const subscribe = child.tools.find((entry) => entry.name === "envoy_subscribe");
+      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+      const result = await subscribe.execute(
+        "",
+        { topics: [refused] },
+        undefined,
+        undefined,
+        child.context
+      );
+      expect(result.details).toMatchObject({ added: [], refused: [refused] });
+      expect(result.content[0]?.text).toContain(
+        `Refused by the listener because it serves no GitHub topic to this session: ${refused}`
+      );
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
       await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
       fixture.remove();
     }

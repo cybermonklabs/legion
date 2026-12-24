@@ -22,6 +22,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/census"
@@ -71,7 +72,6 @@ type listenerDeps struct {
 	senderLimit                  *senderLimit
 	dispatchPrincipal            string
 	relaySockets                 *relaySockets
-	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
@@ -885,7 +885,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := validateEdgeMode(cfg.EdgeProjects, os.Environ()); err != nil {
+	if err := validateEdgeMode(cfg.EdgeDispatchURL, os.Environ()); err != nil {
 		log.Fatal(err)
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
@@ -942,6 +942,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	var edgeTokens *agenttoken.Admission
+	if cfg.EdgeDispatchURL != "" {
+		edgeTokens = agenttoken.New(agenttoken.Options{DispatchURL: cfg.EdgeDispatchURL})
+	}
 	allowUnauthenticated := os.Getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")
 	apiAuthConfig := listenerAPIAuth{
 		token:          apiToken,
@@ -949,7 +953,7 @@ func main() {
 		accounts:       oidcAccounts,
 		google:         googleCallers,
 		brokers:        brokerTokenAuth,
-		edgeProjects:   cfg.EdgeProjects,
+		edgeTokens:     edgeTokens,
 		trustedProxies: trustedProxies,
 		allowedHosts:   cfg.AllowedHosts,
 		logger:         logger,
@@ -1009,8 +1013,8 @@ func main() {
 	absence := census.New(met, logger.Slog(), censusConfig, absenceCensusTestOptions()...)
 	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))
 	var edge *edgeGrant
-	if len(cfg.EdgeProjects) > 0 {
-		grant, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, met)
+	if edgeTokens != nil {
+		grant, err := newEdgeGrant(cfg.MachineID, met)
 		if err != nil {
 			logger.Error("edge listener grant refused", slog.String("error", err.Error()))
 			os.Exit(1)
@@ -1441,20 +1445,13 @@ func main() {
 			client.Conn.Close()
 			os.Exit(1)
 		}
-		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
-	}
-	var repositories *edgeRepositories
-	if len(cfg.EdgeProjects) > 0 {
-		repositories = newEdgeRepositories(brokerConfig.BrokerURL, brokerConfig.account(), cfg.EdgeProjects, newEdgeWithheldCounter(met), logger)
-		repositories.renames = renames
-		relays.repositories = repositories
-		sockets.repositories = repositories
-		repositories.refresh(context.Background())
+		sockets = newRelaySockets(socketsClient, edgeTokens, sessions, logger)
+		sockets.bindingRecheckSent = sentSeries(checkCounters.EdgeSessionWrites, "kind", "binding_recheck")
 	}
 	var private *privateProjects
 	var stopPrivate func()
 	var privateDone chan struct{}
-	if len(cfg.EdgeProjects) == 0 {
+	if edge == nil {
 		private = newPrivateProjects(client.Connection, logger)
 		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
 		private.refresh(context.Background())
@@ -1521,7 +1518,6 @@ func main() {
 		senderLimit:          senderMessageLimit,
 		dispatchPrincipal:    dispatchPrincipal,
 		relaySockets:         sockets,
-		repositories:         repositories,
 		privateProjects:      private,
 		repositoryWarnings:   &repositoryWarningCache{},
 		registrationBudget:   storeRequestWait(),
@@ -1606,17 +1602,6 @@ func main() {
 
 	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
-
-	if repositories != nil {
-		edgeDone := make(chan struct{})
-		go func() {
-			defer close(edgeDone)
-			ticker := time.NewTicker(edgeRepositoryRefresh)
-			defer ticker.Stop()
-			runEdgeRepositories(kvLoopsCtx, ready, cfg.MachineID, ticker.C)
-		}()
-		kvLoopsDone = append(kvLoopsDone, edgeDone)
-	}
 
 	kvLoopsDone = append(kvLoopsDone, startSessionConsumerSweep(kvLoopsCtx, clock.Real(), delivery, ready, consumerSweep, sessions,
 		sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))

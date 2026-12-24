@@ -45,6 +45,9 @@ func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 }
 
 func requestPrincipal(r *http.Request) string {
+	if caller, ok := agentCallerOf(r); ok {
+		return edgeTokenPrincipalPrefix + caller.TokenID
+	}
 	if caller, ok := brokerCaller(r); ok {
 		return caller.Principal()
 	}

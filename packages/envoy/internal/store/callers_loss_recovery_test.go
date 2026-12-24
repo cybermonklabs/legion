@@ -107,7 +107,7 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 			case "readRoleRecordFromLeader":
 				prefix = "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket
 				call = func() error {
-					_, _, _, err := reg.readRoleRecordFromLeader(r.ctx, role)
+					_, _, _, _, err := reg.readRoleRecordFromLeader(r.ctx, role)
 					return err
 				}
 			case "SetRoleWithPrevious":

@@ -40,7 +40,7 @@ func (s stopScopeRig) registers(t *testing.T, admission string, projects ...stri
 
 func (s stopScopeRig) claimsLive(t *testing.T, projects ...string) ClaimRegistration {
 	t.Helper()
-	_, _, registration, err := s.r.PutClearingGap(testwait.Context(t), stopScopeSession, "edge-a", true)
+	_, _, registration, err := s.r.PutClaimRefresh(testwait.Context(t), stopScopeSession, "edge-a", true, nil, nil)
 	if err != nil {
 		t.Fatalf("refresh the session for the claim: %v", err)
 	}

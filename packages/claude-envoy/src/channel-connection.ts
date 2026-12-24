@@ -196,9 +196,7 @@ export async function dialChannelInbound(
       session,
       credential: inbound.relayCredential,
       outage: inboundUnavailable(({ why }) =>
-        warn(
-          `this session's relay socket has no token: ${why}; the session starts once a trade succeeds`,
-        ),
+        warn(`this session's relay socket could not read its credential: ${why}`),
       ),
       log: (line) => warn(line),
       ...(stopping === undefined ? {} : { stopping }),

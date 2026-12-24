@@ -554,6 +554,7 @@ export class EnvoyApiError extends Error {
       readonly url: string;
       readonly status: number;
       readonly responseBody: string;
+      readonly retryAfter?: string | undefined;
     },
     shown: {
       readonly tokens?: Tokens;
@@ -593,7 +594,11 @@ export class EnvoyApiError extends Error {
     this.sessionState = parsed?.holder_state ?? parsed?.state;
     this.lastSeen = parsed?.last_seen;
     this.claimReleased = parsed?.claim_released;
-    this.retryAfterSeconds = parsed?.retry_after_seconds;
+    const header = details.retryAfter?.trim();
+    const seconds = header !== undefined && /^\d+$/.test(header) ? Number(header) : 0;
+    this.retryAfterSeconds =
+      parsed?.retry_after_seconds ??
+      (Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined);
     this.refused = parsed?.refused;
     this.notSent = notSentAnswer && shown.afterUnanswered !== true;
   }
@@ -907,6 +912,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             url: shown(url),
             status: response.status,
             responseBody: call === "subscribe" ? registrationRefusal(body, proof) : body,
+            retryAfter: response.headers.get("Retry-After") ?? undefined,
           },
           {
             tokens: redacted,
@@ -922,7 +928,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           sent = true;
         }
         if (options.busUnansweredStands === true && isBusUnanswered(error)) busUnanswered = error;
-        end = () => (error.reason === undefined ? (busUnanswered ?? error) : error);
+        end = () =>
+          error.reason === undefined &&
+          !(response.status === 503 && error.code === "agent_token_unanswered")
+            ? (busUnanswered ?? error)
+            : error;
       }
       lastEnd = end;
       if (!lastAttempt) {

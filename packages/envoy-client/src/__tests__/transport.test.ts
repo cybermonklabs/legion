@@ -2353,6 +2353,25 @@ describe("EnvoyClient", () => {
       }
     );
 
+    test("a retry deferred by Dispatch takes precedence over an earlier bus timeout", async () => {
+      const error = "Dispatch could not check the agent token; try again shortly";
+      const session = registrations(async () =>
+        Response.json(
+          { error, code: "agent_token_unanswered" },
+          { status: 503, headers: { "Retry-After": "1" } }
+        )
+      );
+
+      await expect(session.register()).rejects.toMatchObject({
+        code: "agent_token_unanswered",
+        details: { status: 503 },
+        retryAfterSeconds: 1,
+      });
+      expect(session.calls()).toBe(2);
+      expect(session.kinds).toEqual(["deferred"]);
+      expect(session.told).toEqual([`${error} (the listener names a wait of 1 s)`]);
+    });
+
     test("a retry the listener refuses with a 4xx fails with that refusal, told at once", async () => {
       const refusal =
         "ses_sender asked for no session consumer: a session receives only what its own consumer holds, so register with delivery.consumer true";

@@ -15,10 +15,35 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	revision := r.cache.FenceFor(epoch, sessionID)
+	cached, cachedKnown := r.cache.Get(sessionID)
 	r.beginOwnDeleteLocked(sessionID)
 	r.mu.Unlock()
 	defer r.endOwnDelete(sessionID)
-	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
+	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) {
+		leader, err := kv.ReadFromLeader(ctx, sessionID)
+		switch {
+		case errors.Is(err, bus.ErrTooLarge) && revision != 0 && cachedKnown:
+			leader = bus.LeaderEntry{Kind: bus.LeaderPut, Revision: revision}
+			if err := sharedDeleteRefusal(cached.entry); err != nil {
+				return leader, err
+			}
+		case err != nil:
+			return bus.LeaderEntry{}, err
+		case leader.Kind == bus.LeaderAbsent || leader.Kind == bus.LeaderMarker:
+			return bus.LeaderEntry{}, nil
+		case leader.Kind == bus.LeaderPut:
+			if stored, err := DecodeEntry(sessionID, leader.Value); err == nil {
+				if err := sharedDeleteRefusal(stored); err != nil {
+					return leader, err
+				}
+			}
+		}
+		revision, err := kv.DeleteAt(ctx, sessionID, leader.Revision)
+		if revision != leader.Revision {
+			leader = bus.LeaderEntry{Kind: bus.LeaderServerWritten, Revision: revision}
+		}
+		return leader, err
+	})
 	if !answered {
 		return fmt.Errorf("delete session %s from the bucket: %w", sessionID, err)
 	}
@@ -29,10 +54,14 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-func (r *SessionRegistry) recordOf(sessionID string) func(value []byte) bool {
-	return func(value []byte) bool {
-		_, err := DecodeEntry(sessionID, value)
-		return err == nil
+func sharedDeleteRefusal(entry SessionEntry) error {
+	switch {
+	case entry.RegistrationPending:
+		return ErrRegistrationPending
+	case entry.Edge != nil:
+		return ErrEdgeNotBound
+	default:
+		return nil
 	}
 }
 
@@ -44,6 +73,7 @@ const (
 	EntryKeptForAnotherInstance
 	EntryKeptForALaterRegistration
 	EntryKeptAfterLostRace
+	EntryKeptNotBound
 )
 
 func (o DeleteOutcome) String() string {
@@ -56,6 +86,8 @@ func (o DeleteOutcome) String() string {
 		return "kept for a later registration"
 	case EntryKeptAfterLostRace:
 		return "kept after a lost compare-and-swap"
+	case EntryKeptNotBound:
+		return "kept for another credential"
 	default:
 		return "unanswered"
 	}
@@ -64,10 +96,13 @@ func (o DeleteOutcome) String() string {
 type DeleteConditions struct {
 	ClientInstanceID   string
 	NotRegisteredAfter int64
+	EdgeToken          string
 }
 
 func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 	switch {
+	case stored.Edge != nil && !stored.BoundTo(c.EdgeToken), stored.Edge == nil && c.EdgeToken != "":
+		return EntryKeptNotBound
 	case !InstanceMatches(stored.ClientInstanceID, c.ClientInstanceID):
 		return EntryKeptForAnotherInstance
 	case c.NotRegisteredAfter > 0 && stored.UpdatedAt > c.NotRegisteredAfter:
@@ -101,38 +136,77 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	fence := r.cache.FenceFor(epoch, sessionID)
+	cached, cachedKnown := r.cache.Get(sessionID)
 	r.beginOwnDeleteLocked(sessionID)
 	r.mu.Unlock()
 	defer r.endOwnDelete(sessionID)
+	legacyStop := fromLeader && conditions == (DeleteConditions{})
+	fromLeader = fromLeader || conditions.EdgeToken != ""
 	lost := false
 	for {
-		entry, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return r.readForStop(ctx, kv, sessionID, fromLeader) })
+		entry, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) {
+			if fromLeader {
+				return kv.ReadFromLeader(ctx, sessionID)
+			}
+			row, err := kv.Get(sessionID)
+			if err != nil {
+				return bus.LeaderEntry{}, err
+			}
+			return bus.LeaderEntry{Kind: bus.LeaderPut, Revision: row.Revision(), Value: row.Value()}, nil
+		})
 		if !answered {
 			return EntryUnanswered, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 		}
-		if errors.Is(err, nats.ErrKeyNotFound) {
-			return EntryDeleted, nil
+		if errors.Is(err, nats.ErrKeyNotFound) && !fromLeader {
+			fromLeader = true
+			continue
 		}
-		if beforeDelete != nil && conditions == (DeleteConditions{}) && errors.Is(err, bus.ErrRefused) {
-			if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) { return struct{}{}, kv.DeleteWithin(ctx, sessionID) }); !answered || err != nil {
-				return EntryUnanswered, fmt.Errorf("delete session %s from the bucket: %w", sessionID, err)
+		if legacyStop && errors.Is(err, bus.ErrTooLarge) && fence != 0 && cachedKnown {
+			if cached.entry.Edge != nil {
+				return EntryKeptNotBound, nil
 			}
-			r.reconcileDeleted(ctx, kv, epoch, sessionID, fence)
+			if cached.entry.RegistrationPending {
+				return EntryUnanswered, ErrRegistrationPending
+			}
+			deletedAt, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
+				return kv.DeleteAt(ctx, sessionID, fence)
+			})
+			if !answered || err != nil {
+				return EntryUnanswered, fmt.Errorf("delete session %s from the bucket at revision %d: %w", sessionID, fence, err)
+			}
+			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, deletedAt))
 			return EntryDeleted, nil
 		}
 		if err != nil {
 			return EntryUnanswered, err
 		}
-		revision := entry.Revision()
-		stored, err := DecodeEntry(sessionID, entry.Value())
-		record := err == nil
-		if err != nil {
-			stored = SessionEntry{}
-			r.logger().Warn("session registry deleting a malformed value under a stop or a conditional delete",
-				slog.String("key", entry.Key()),
-				slog.Uint64("revision", revision),
-				slog.String("error", err.Error()),
-			)
+		if entry.Kind == bus.LeaderAbsent || entry.Kind == bus.LeaderMarker {
+			return EntryDeleted, nil
+		}
+		revision := entry.Revision
+		var stored SessionEntry
+		record := false
+		if entry.Kind == bus.LeaderPut {
+			decoded, err := DecodeEntry(sessionID, entry.Value)
+			if err == nil {
+				stored, record = decoded, true
+			} else if !fromLeader {
+				fromLeader = true
+				continue
+			} else {
+				r.logger().Warn("session registry deleting a malformed value under a stop or a conditional delete",
+					slog.String("key", sessionID),
+					slog.Uint64("revision", revision),
+					slog.String("error", err.Error()),
+				)
+			}
+		}
+		if stored.RegistrationPending {
+			if !fromLeader {
+				fromLeader = true
+				continue
+			}
+			return EntryUnanswered, ErrRegistrationPending
 		}
 		if kept := conditions.keeps(stored); kept != EntryDeleted {
 			if !fromLeader {
@@ -185,17 +259,6 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 			return EntryUnanswered, err
 		}
 	}
-}
-
-func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (nats.KeyValueEntry, error) {
-	if fromLeader {
-		return kv.GetFromLeader(ctx, sessionID)
-	}
-	entry, err := kv.ReadStored(ctx, sessionID, r.recordOf(sessionID))
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return kv.GetFromLeader(ctx, sessionID)
-	}
-	return entry, err
 }
 
 func (r *SessionRegistry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64) {

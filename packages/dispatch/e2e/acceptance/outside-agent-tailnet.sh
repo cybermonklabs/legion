@@ -1053,7 +1053,7 @@ else
   fi
 fi
 
-want_t5="once the owner removes ${person:-<OUTSIDE_PERSON>} from ${project:-<project>}'s access list: the person's cookie gets 401 within 30 s, their passkey sign-in is refused, a fresh trade of their live device login is refused and no later trade answered, and the relay socket open then, opened before the removal, closes 4401 or 4403, each within 325 s"
+want_t5="once the owner removes ${person:-<OUTSIDE_PERSON>} from ${project:-<project>}'s access list: the person's cookie gets 401 within 30 s, their passkey sign-in is refused, a fresh trade of their live device login is refused and no later trade answered, and the Dispatch agent token's relay socket, opened before the removal, closes 4403; the last three within 325 s"
 trade_bound=325
 t5_tsv=$public_tsv
 t5_source='the public TSV'
@@ -1097,7 +1097,7 @@ else
     elif [ "$verdict" != PASS ] || [ -z "$at" ]; then
       unread="${unread:+$unread; }$name ($key) not read: ${got:0:200}"
     elif [ "$key" = socket_closed_at ] && { [ -z "$opened_at" ] || [ "$opened_at" -ge "$removal_from" ]; }; then
-      unread="${unread:+$unread; }$name: the socket open at the refusal opened at ${opened_at:-no time read}, not before the removal began at $removal_from, so its close says nothing of the removal"
+      unread="${unread:+$unread; }$name: the socket opened at ${opened_at:-no time read}, not before the removal began at $removal_from, so its close says nothing of the removal"
     elif [ "$at" -lt "$removal_from" ]; then
       unread="${unread:+$unread; }$name ($key) stopped $((removal_from - at)) s before the removal began, for another reason"
     elif [ $((at - removal_from)) -le "$bound" ]; then
@@ -1142,7 +1142,7 @@ EOF
     C4:PASS) [ -z "$foreign_problem" ] || held_by="its control's session outside the project: $foreign_problem" ;;
     P6:FAIL)
       case $(mark_word sub "$got") in
-        refused | unread) [ -z "$foreign_in_project" ] || held_by=$foreign_in_project ;;
+        refused | unread) [ -z "$foreign_broker_admitted" ] || held_by=$foreign_broker_admitted ;;
       esac
       ;;
     P7:PASS) held_by=${p7_control_problem:+no positive control: $p7_control_problem} ;;

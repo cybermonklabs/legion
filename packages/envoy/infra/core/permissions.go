@@ -25,8 +25,8 @@ func WebhookListenerHostPermissions(machineID string) Permissions {
 	return rules(natsgrant.WebhookListenerHost(machineID))
 }
 
-func EdgePermissions(machineID string, projects []string) (Permissions, error) {
-	grant, err := natsgrant.Edge(machineID, projects)
+func EdgePermissions(machineID string) (Permissions, error) {
+	grant, err := natsgrant.Edge(machineID)
 	if err != nil {
 		return Permissions{}, err
 	}

@@ -182,6 +182,106 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	}
 }
 
+func TestSessionPublishRechecksAdmissionWhenReconnectWinsTheWait(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	waiting := make(chan struct{})
+	release := make(chan struct{})
+	enter := sync.OnceFunc(func() {
+		close(waiting)
+		<-release
+	})
+	resume := sync.OnceFunc(func() { close(release) })
+	consumers, err := ConnectSessionConsumers([]string{proxy.URL()}, 0, nil,
+		WithReconnectWait(20*time.Millisecond), WithReconnectWaitTick(enter))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	t.Cleanup(resume)
+	client := consumers.client
+	reader := testnats.Connect(t, url)
+	t.Cleanup(reader.Close)
+	subject := DeliverSubject("ses_publish_recheck")
+	received, err := reader.SubscribeSync(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	proxy.Cut()
+	testwait.Eventually(t, "the session publisher to enter reconnect", func() bool {
+		return client.Connection().IsReconnecting() && !client.Connected()
+	})
+	ctx := testwait.Context(t)
+	expired := false
+	refused := errors.New("session publish admission expired")
+	done := make(chan error, 1)
+	go func() {
+		done <- consumers.PublishChecked(ctx, &nats.Msg{Subject: subject, Data: []byte("stale frame")}, func() error {
+			if expired {
+				return refused
+			}
+			return nil
+		})
+	}()
+	testwait.Receive(t, "the session publish to wait for reconnect", waiting)
+	changed := client.ConnectionChanged()
+	proxy.Restore()
+	testwait.Receive(t, "the session publisher's connection to change", changed)
+	testwait.Eventually(t, "the session publisher to be connected", client.Connected)
+	expired = true
+	resume()
+	if err := testwait.Receive(t, "the session publish to return after reconnect", done); !errors.Is(err, refused) {
+		t.Errorf("publish returned %v, want the admission refusal %v", err, refused)
+	}
+	if err := consumers.Publish(testwait.Context(t), &nats.Msg{Subject: subject, Data: []byte("marker")}); err != nil {
+		t.Fatal(err)
+	}
+	actual, err := received.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(actual.Data) != "marker" {
+		t.Errorf("the session subject received %q before the marker", actual.Data)
+	}
+}
+
+func TestEdgeDeliveryUsesTwoTokensOutsideTheStream(t *testing.T) {
+	t.Parallel()
+	subject, err := EdgeDeliverSubject("token-a", "ses_a")
+	if err != nil || subject != "notifications.envoy.deliver.token-a.ses_a" {
+		t.Fatalf("edge delivery subject = %q, %v", subject, err)
+	}
+	agent := "notifications.agent.ses_a"
+	if !StreamCaptures(agent) {
+		t.Fatalf("the stream does not capture the control subject %s", agent)
+	}
+	if StreamCaptures(subject) {
+		t.Fatalf("the stream captures %s", subject)
+	}
+}
+
+func TestEdgeDeliveryRefusesInvalidSubjectTokens(t *testing.T) {
+	t.Parallel()
+	for _, invalid := range []string{"", "a.b", "a*b", "a>b", "a b", "a\tb", "a\u00a0b", "a\x00b"} {
+		for _, row := range []struct {
+			token, session, label string
+		}{
+			{invalid, "ses_a", "token id"},
+			{"token-a", invalid, "session id"},
+		} {
+			subject, err := EdgeDeliverSubject(row.token, row.session)
+			if subject != "" || err == nil || !strings.Contains(err.Error(), row.label) {
+				t.Errorf("EdgeDeliverSubject(%q, %q) = %q, %v; want no subject and an invalid %s error", row.token, row.session, subject, err, row.label)
+			}
+		}
+	}
+}
+
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
 	uri := testnats.URL(t)

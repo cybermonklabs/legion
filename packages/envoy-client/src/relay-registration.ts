@@ -22,25 +22,39 @@ export interface RelayRegistration<Result> {
   readonly stopping?: () => boolean;
 }
 
+const GITHUB_NOT_SERVED = "github_not_served";
+
+export function refusedTopicsWhy(reason: string): string {
+  return reason === GITHUB_NOT_SERVED
+    ? "because it serves no GitHub topic to this session"
+    : "for this session's projects";
+}
+
 export function refusedTopicsNoticeText(topics: readonly string[], reason: string): string {
   return envoyNoticeText({
     notice: "Envoy topics refused",
     topics: topics.join(", "),
     reason,
     detail:
-      "The listener delivers to this session only the topics of its token's projects, so it refused these, and this session no longer follows them. Every other topic it follows stays followed and goes on being delivered.",
+      reason === GITHUB_NOT_SERVED
+        ? "The edge listener serves no GitHub topics. This session stops following the refused topics and keeps following the rest."
+        : "The listener delivers to this session only the topics of its token's projects, so it refused these, and this session no longer follows them. Every other topic it follows stays followed and goes on being delivered.",
   });
 }
 
-const PROJECT_TOPIC_REFUSALS = ["topic_not_in_project", "repository_not_in_project"] as const;
+const TOPIC_REFUSALS = [
+  "topic_not_in_project",
+  "repository_not_in_project",
+  GITHUB_NOT_SERVED,
+] as const;
 
-function projectRefusedTopics(
+function refusedTopicsOf(
   error: unknown,
   topics: readonly string[],
   ownAgentSubject: string
 ): { readonly reason: string; readonly topics: string[] } | undefined {
   if (!(error instanceof EnvoyApiError) || error.details.status !== 403) return undefined;
-  const reason = PROJECT_TOPIC_REFUSALS.find((refusal) => refusal === error.reason);
+  const reason = TOPIC_REFUSALS.find((refusal) => refusal === error.reason);
   if (reason === undefined) return undefined;
   const refused = new Set(error.refused ?? []);
   const named = topics.filter(
@@ -96,14 +110,14 @@ export async function registerWithRelay<Result>({
     try {
       result = await send(topics, relay.registration());
     } catch (error) {
-      const refused = projectRefusedTopics(error, topics, ownAgentSubject);
+      const refused = refusedTopicsOf(error, topics, ownAgentSubject);
       if (refused === undefined || stopping()) {
         if (counts()) outage.refused(error);
         throw error;
       }
       drop(refused.topics, refused.reason);
       log(
-        `the listener refused ${refused.topics.join(", ")} for this session's projects (${refused.reason}); the session no longer follows them and registers the rest`
+        `the listener refused ${refused.topics.join(", ")} ${refusedTopicsWhy(refused.reason)} (${refused.reason}); the session no longer follows them and registers the rest`
       );
       relay.unfollow(refused.topics);
       const still = new Set(requestedTopics());

@@ -396,50 +396,30 @@ func TestARelayLogSettingOutsideItsValuesRefusesStart(t *testing.T) {
 	}
 }
 
-func TestEdgeProjectsAreReadSortedAndRefusedNamingTheVariable(t *testing.T) {
-	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
-	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	load := func(value string) (Service, error) {
-		t.Setenv("ENVOY_EDGE_PROJECTS", value)
-		return Load(9020)
+func TestEdgeModeRefusesEnvoyEdgeProjects(t *testing.T) {
+	t.Setenv(EdgeDispatchURLEnvVar, "https://dispatch.example")
+	t.Setenv(EdgeProjectsEnvVar, "PRIV")
+	_, err := loadWith(t, nil)
+	if err == nil || !strings.Contains(err.Error(), EdgeProjectsEnvVar) {
+		t.Fatalf("start with the obsolete edge setting: %v, want refusal naming ENVOY_EDGE_PROJECTS", err)
 	}
-	for _, tc := range []struct {
-		value string
-		want  []string
-	}{
-		{"", nil},
-		{"PRIV", []string{"PRIV"}},
-		{"PRIV, INFRA", []string{"INFRA", "PRIV"}},
-		{"OEDGE PRIV", []string{"OEDGE", "PRIV"}},
-	} {
-		service, err := load(tc.value)
-		if err != nil || !slices.Equal(service.EdgeProjects, tc.want) {
-			t.Errorf("ENVOY_EDGE_PROJECTS=%q: EdgeProjects %q, error %v; want %q", tc.value, service.EdgeProjects, err, tc.want)
-		}
-	}
-	for _, value := range []string{"priv", "PRIV,PRIV", "PRIV,_", "P"} {
-		if _, err := load(value); err == nil || !strings.Contains(err.Error(), "ENVOY_EDGE_PROJECTS") {
-			t.Errorf("ENVOY_EDGE_PROJECTS=%q: error %v, want a refusal naming ENVOY_EDGE_PROJECTS", value, err)
-		}
-	}
-	fixtureenv.Unset(t, "ENVOY_EDGE_PROJECTS")
-	if service, err := Load(9020); err != nil || service.EdgeProjects != nil {
-		t.Errorf("ENVOY_EDGE_PROJECTS unset: EdgeProjects %q, error %v; want none", service.EdgeProjects, err)
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	if cfg, err := loadWith(t, nil); err != nil || cfg.EdgeDispatchURL != "https://dispatch.example" {
+		t.Fatalf("start with the Dispatch URL alone: %q, %v", cfg.EdgeDispatchURL, err)
 	}
 }
 
-func TestAnEdgeProjectsValueNamingNoProjectIsRefused(t *testing.T) {
-	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
-	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, value := range []string{",", " , ", ",,", "  "} {
-		t.Setenv("ENVOY_EDGE_PROJECTS", value)
-		if service, err := Load(9020); err == nil || !strings.Contains(err.Error(), "ENVOY_EDGE_PROJECTS") {
-			t.Errorf("ENVOY_EDGE_PROJECTS=%q: EdgeProjects %q, error %v; want a refusal naming ENVOY_EDGE_PROJECTS", value, service.EdgeProjects, err)
-		}
+func TestLoadRefusesNotificationExpiryInEdgeMode(t *testing.T) {
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	fixtureenv.Unset(t, EdgeDispatchURLEnvVar)
+	t.Setenv(bus.ListenerRoleEnvVar, "")
+	t.Setenv(bus.NotificationsAllowMsgTTLEnvVar, "true")
+	if cfg, err := loadWith(t, nil); err != nil || !cfg.NotificationsAllowMsgTTL {
+		t.Fatalf("load expiry for a stream-owning listener: enabled = %v, error = %v", cfg.NotificationsAllowMsgTTL, err)
 	}
-	t.Setenv("ENVOY_EDGE_PROJECTS", "")
-	if service, err := Load(9020); err != nil || service.EdgeProjects != nil {
-		t.Errorf("ENVOY_EDGE_PROJECTS empty: EdgeProjects %q, error %v; want none and no error", service.EdgeProjects, err)
+	t.Setenv(EdgeDispatchURLEnvVar, "https://dispatch.example")
+	if _, err := loadWith(t, nil); err == nil || !strings.Contains(err.Error(), "requires a shared stream-owning listener") {
+		t.Fatalf("load expiry for an edge listener: %v, want refusal", err)
 	}
 }
 
@@ -460,15 +440,46 @@ func TestHostName(t *testing.T) {
 	}
 }
 
-func TestEdgeProjectsRefuseMoreKeysThanATokenCarries(t *testing.T) {
-	keys := []string{"AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ", "AK", "AL", "AM", "AN", "AO", "AP", "AQ"}
-	t.Setenv(EdgeProjectsEnvVar, strings.Join(keys, ","))
-	if _, err := loadWith(t, nil); err == nil || !strings.Contains(err.Error(), EdgeProjectsEnvVar) {
-		t.Fatalf("seventeen keys: error %v, want a refusal naming %s", err, EdgeProjectsEnvVar)
+func TestEdgeDispatchURLRequiresHTTPSOffLoopback(t *testing.T) {
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	for _, tc := range []struct {
+		name string
+		url  string
+		want string
+	}{
+		{name: "HTTPS", url: "https://dispatch.example/base", want: "https://dispatch.example/base"},
+		{name: "localhost", url: "http://localhost:9020", want: "http://localhost:9020"},
+		{name: "normalized localhost", url: " HTTP://LocalHost.:9020/base ", want: "http://localhost:9020/base"},
+		{name: "IPv4 loopback", url: "http://127.0.0.2:9020", want: "http://127.0.0.2:9020"},
+		{name: "IPv6 loopback", url: "http://[::1]:9020", want: "http://[::1]:9020"},
+		{name: "remote name", url: "http://dispatch.example"},
+		{name: "private IPv4", url: "http://10.0.0.1:9020"},
+		{name: "unspecified IPv4", url: "http://0.0.0.0:9020"},
+		{name: "non-loopback IPv6", url: "http://[fd00::1]:9020"},
+		{name: "localhost lookalike", url: "http://localhost.example"},
+		{name: "loopback lookalike", url: "http://127.0.0.1.example"},
+		{name: "rooted numeric name", url: "http://127.0.0.1."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EdgeDispatchURLEnvVar, tc.url)
+			cfg, err := loadWith(t, nil)
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), EdgeDispatchURLEnvVar) {
+					t.Errorf("edge URL %q: %v, want refusal naming %s", tc.url, err, EdgeDispatchURLEnvVar)
+				}
+			} else if err != nil || cfg.EdgeDispatchURL != tc.want {
+				t.Errorf("edge URL %q: got %q, %v, want %q", tc.url, cfg.EdgeDispatchURL, err, tc.want)
+			}
+		})
 	}
-	t.Setenv(EdgeProjectsEnvVar, strings.Join(keys[:16], ","))
-	service, err := loadWith(t, nil)
-	if err != nil || len(service.EdgeProjects) != 16 {
-		t.Fatalf("sixteen keys: EdgeProjects %q, error %v; want all sixteen", service.EdgeProjects, err)
+}
+
+func TestEdgeDispatchURLRejectsCredentialsAndNonHTTPURLs(t *testing.T) {
+	fixtureenv.Unset(t, EdgeProjectsEnvVar)
+	for _, invalid := range []string{"dispatch.example", "file:///tmp", "https://user@dispatch.example", "https://dispatch.example?other=", "https://dispatch.example#other"} {
+		t.Setenv(EdgeDispatchURLEnvVar, invalid)
+		if _, err := loadWith(t, nil); err == nil || !strings.Contains(err.Error(), EdgeDispatchURLEnvVar) {
+			t.Errorf("edge URL %q: %v, want refusal naming %s", invalid, err, EdgeDispatchURLEnvVar)
+		}
 	}
 }
