@@ -28,7 +28,7 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { until } from "@legion/test-fixtures/wait";
+import { settled as settledWithin, until } from "@legion/test-fixtures/wait";
 import { brokerStandIns } from "../../envoy-client/src/__tests__/broker-stand-ins";
 import { callOf, claimOf, evidenceOf, MINUTE, SECOND, START } from "../test/stall-fixtures";
 import type { LegionSessionKind } from "./classify";
@@ -220,7 +220,7 @@ test("a notice whose claim ended while the publisher was built is not sent under
     return built.promise;
   };
   const telling = rig.teller.tellOverdue(evidenceOf());
-  await building.promise;
+  await settledWithin("the publisher's build to start", building.promise);
   rig.claim = undefined;
   built.resolve();
 
@@ -240,7 +240,7 @@ test("a notice whose claim changed while the publisher was built is not sent und
     return built.promise;
   };
   const telling = rig.teller.tellOverdue(evidenceOf());
-  await building.promise;
+  await settledWithin("the publisher's build to start", building.promise);
   rig.claim = claimOf({ issue: "ACME-1275" });
   built.resolve();
 
@@ -1490,8 +1490,7 @@ function watchdogWith(teller: StallWatchdogTeller, clock: () => number): StallWa
     processes: { tree: () => ({ read: true, processes: [] }), endCall: () => 0 },
     teller,
     aborter: { abortTurn: () => {}, sendMessage: () => {} },
-    exits: { read: () => 0, write: () => true },
-    exitProcess: () => {},
+    exits: { counter: { read: () => 0, write: () => true }, exitProcess: () => {} },
     log: { debug: () => {}, warn: () => {} },
   });
 }
