@@ -1117,9 +1117,6 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 				document := createProjectDocument(t, handler, "STOP", "Glossary", "# Glossary\n\nA word.\n").ID
 				stopped := rig.strandStoppedDefine(document)
 				run := rig.defineRun(stopped)
-				// A pass's own context ends at its cutoff (withSweepCutoff), so a statement runs late only
-				// when it starts between the cutoff and that end: this context outlives the cutoff to hold
-				// that gap open.
 				pass := context.WithValue(context.Background(), sweepCutoffKey{},
 					sweepCutoff{clock: ticks, at: ticks.Now().Add(MaintenanceSweepInterval)})
 				if err := served.settleOwedDeliveries(context.WithValue(pass, resumeSweepTraceKey{}, true)); err != nil {
