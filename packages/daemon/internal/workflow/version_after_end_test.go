@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -380,4 +382,119 @@ func TestALaterVersionAtWorkStartsAsToday(t *testing.T) {
 		t.Fatalf("version 3 at implementing = %+v, generation %d, x %s at %+v; want it taken and x started at its first step", result.Refusal,
 			after.Generation, got.State, got.Place)
 	}
+}
+
+func TestACarriedUnmergedNeedIsNoBaseOfTheTaskThatNeedsIt(t *testing.T) {
+	t.Parallel()
+	const opens = "Open the pull request of this task against"
+	for _, carried := range []bool{true, false} {
+		stored := textPlan(
+			textTask{id: "p", roles: []string{"implementer"}},
+			textTask{id: "a", roles: []string{"implementer"}},
+			textTask{id: "b", roles: []string{"implementer"}},
+			textTask{id: "d", needs: []string{"a", "b"}, roles: []string{"implementer"}},
+			textTask{id: "e", needs: []string{"a"}, roles: []string{"implementer"}},
+			textTask{id: "z", needs: []string{"d", "e", "p"}, roles: []string{"implementer"}})
+		if carried {
+			stored.Tasks[1].State, stored.Tasks[1].EndedUnmerged = record.TaskDone, true
+		}
+		d, e := stepText(t, stored, "d", 1), stepText(t, stored, "e", 1)
+		if !carried {
+			holds(t, "control: implementer of d", d, opens+" legion/LEGION-208.d.join:")
+			holds(t, "control: implementer of e", e, opens+" legion/LEGION-208.a:")
+			continue
+		}
+		holds(t, "implementer of d", d, opens+" legion/LEGION-208.b:")
+		lacks(t, "implementer of d", d, "legion/LEGION-208.d.join")
+		lacks(t, "implementer of e", e, opens)
+	}
+}
+
+func TestAVersionThatAddsATaskWhileARunIsOpenKeepsItsRequest(t *testing.T) {
+	t.Parallel()
+	rig := endedChangeRig(t)
+	run := seedRunAt(t, rig.pool, waitRoot, changeGeneration, stepPlace(1).StepPlace("a"), agentClaim(t, waitRoot, "impl-a"),
+		record.RunEntry{Entry: 9, Task: "Fix the widget."}, rig.now, true)
+	if run.Mark != record.RunOpen {
+		t.Fatalf("setup: the run of a is %q, want open", run.Mark)
+	}
+	result := rig.fact(versionTwo(t, changeGeneration))
+	after := rig.issue(waitRoot)
+	requests := rig.requests(waitRoot)
+	x, _ := planAt(t, rig, changeGeneration).TaskOf("x")
+	t.Logf("after the version: refusal %+v; %s in %s at generation %d, change %d; requests %+v; x %s at %+v", result.Refusal, waitRoot,
+		after.Phase, after.Generation, after.NextChange, requests, x.State, x.Place)
+	if result.Refusal != nil {
+		t.Fatalf("version 2 was refused: %+v", result.Refusal)
+	}
+	if after.Generation != changeGeneration || after.NextChange != 0 || after.Phase != phase.Verifying || x.State != record.TaskWaiting ||
+		len(requests) != 1 || requests[0].carriedBy != 0 {
+		t.Errorf("version 2 over an open run left %s in %s at generation %d with change %d, requests %+v, x %s; want the request kept, no change started, x waiting",
+			waitRoot, after.Phase, after.Generation, after.NextChange, requests, x.State)
+	}
+}
+
+func TestAPersonsTodoOverAKeptVersionRequestCarriesThePlan(t *testing.T) {
+	t.Parallel()
+	rig, root := keptVersionRig(t)
+	root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Implementing, "in_progress", "in_progress", nil
+	seedIssue(t, rig.pool, root)
+	rig.now = waitMergedAt.Add(2 * time.Hour)
+	result := rig.fact(todoBy("person", rig.issue(waitChild).LastDispatchSeq+1))
+	changed := rig.issue(waitChild)
+	t.Logf("after the todo: refusal %+v; %s in %s at generation %d, change %d", result.Refusal, waitChild, changed.Phase, changed.Generation,
+		changed.NextChange)
+	if result.Refusal != nil || changed.Generation != waitGeneration+1 || changed.NextChange != waitGeneration+1 {
+		t.Fatalf("UNKNOWN: the todo = %+v left %s at generation %d with change %d; want one change at %d", result.Refusal, waitChild,
+			changed.Generation, changed.NextChange, waitGeneration+1)
+	}
+	var carried *record.StoredPlan
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		carried, err = record.NewStore().Plan(t.Context(), tx, waitChild, waitGeneration+1)
+		return err
+	})
+	a, _ := carried.TaskOf("a")
+	x, ok := carried.TaskOf("x")
+	if !ok || x.State != record.TaskWaiting || a.State != record.TaskDone {
+		t.Errorf("the change the todo started holds a %s and x %s (held %t); want the plan in force carried: a done, x waiting", a.State, x.State, ok)
+	}
+}
+
+func TestAVersionThatChangesAStoppedTaskWhileATaskVerifiesKeepsItStopped(t *testing.T) {
+	t.Parallel()
+	for _, at := range []phase.Phase{phase.Verifying, phase.Implementing} {
+		t.Run(fmt.Sprint(at), func(t *testing.T) {
+			t.Parallel()
+			rig := readyChild(t, at)
+			mustTake(t, "the architect's stop of x", rig.fact(ownersStop(t, rig.issue(waitChild), "x")))
+			if stopped := xStartsOf(t, rig); stopped.task.State != record.TaskStopped {
+				t.Fatalf("setup: x after the stop is %s, want stopped", stopped.task.State)
+			}
+			result := rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), xNeedingA(t, "Do x well.")))
+			got := xStartsOf(t, rig)
+			t.Logf("after version 2 in %s: refusal %+v; x %s at %+v with text %q; starts %d, joins %d", at, result.Refusal, got.task.State,
+				got.task.Place, got.task.BlockText, got.starts, got.joins)
+			if result.Refusal != nil || got.task.BlockText != "Do x well." {
+				t.Fatalf("UNKNOWN: version 2 = %+v with x's text %q; want it taken and written", result.Refusal, got.task.BlockText)
+			}
+			if at == phase.Verifying {
+				if got.task.State != record.TaskStopped || got.starts != 0 || got.joins != 0 {
+					t.Errorf("version 2 while a verifies left x %s at %+v with %d starts and %d joins; want it still stopped, nothing started",
+						got.task.State, got.task.Place, got.starts, got.joins)
+				}
+				return
+			}
+			if got.task.State != record.TaskRunning || got.task.Place != stepPlace(1) {
+				t.Errorf("control: version 2 at work left x %s at %+v; want it restarted at its first step", got.task.State, got.task.Place)
+			}
+		})
+	}
+}
+
+func xNeedingA(t *testing.T, text string) plan.Task {
+	t.Helper()
+	x := givenTask(t, text, "implementer")
+	x.ID, x.Needs = "x", []string{"a"}
+	return x
 }

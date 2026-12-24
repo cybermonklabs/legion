@@ -268,7 +268,7 @@ func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation)
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
-		if !ok || !p.CurrentAttestationPass(a, input.PassedHead) {
+		if !ok || input.CarriedUnmerged() || !p.CurrentAttestationPass(a, input.PassedHead) {
 			continue
 		}
 		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead

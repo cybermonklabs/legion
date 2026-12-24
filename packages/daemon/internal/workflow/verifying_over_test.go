@@ -7,10 +7,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func verifyingOverOf(t *testing.T, rig *waitRig, key string, generation uint64) []string {
@@ -185,6 +188,39 @@ func TestAVersionOverUnnamedRowsWhoseSinkMovedHolds(t *testing.T) {
 		got.State != record.TaskWaiting || got.Place.Started() || len(joins) > 0 || starts > 0 {
 		t.Errorf("version 3 over the unnamed rows left %s in %s at generation %d, named %v, and x %s at %+v with %d joins and %d starts; want a named, the child verifying and x waiting at no act, nothing started",
 			waitChild, after.Phase, after.Generation, named, got.State, got.Place, len(joins), starts)
+	}
+}
+
+func TestNoTaskStartsOverUnnamedRowsWhoseSinkMoved(t *testing.T) {
+	t.Parallel()
+	rig := endedChildChange(t)
+	closeTree(t, rig)
+	x := givenTask(t, "Do x.", "implementer")
+	x.ID, x.Needs = "x", []string{"a"}
+	mustTake(t, "version 2", rig.fact(ownersPlan(t, waitChild, changeGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x)))
+	asTheReleaseBefore(t, rig, false)
+	if got := verifyingOverOf(t, rig, waitChild, changeGeneration); len(got) != 0 {
+		t.Fatalf("setup: the rows name %v, want none", got)
+	}
+	issue := rig.issue(waitChild)
+	if err := store.TransactScoped(rig.engine.OpenFact(t.Context()), testpg.ForProject(rig.pool), "the test's fact", treelock.Exclusive(),
+		func(ctx context.Context, tx pgx.Tx) error {
+			if err := rig.engine.StartReady(ctx, tx, issue, "a", claim.RoleReviewer); err != nil {
+				return err
+			}
+			return rig.engine.SettleFact(ctx, tx)
+		}); err != nil {
+		t.Fatal(err)
+	}
+	after := rig.issue(waitChild)
+	got, _ := planOf(t, rig, waitChild, changeGeneration).TaskOf("x")
+	joins, starts := joinsAndStartsOn(t, rig, waitChild, "x")
+	t.Logf("after StartReady: %s in %s at generation %d; x %s at %+v; joins %d, starts %d", waitChild, after.Phase, after.Generation,
+		got.State, got.Place, len(joins), starts)
+	if after.Phase != phase.Verifying || after.Generation != changeGeneration || got.State != record.TaskWaiting || got.Place.Started() ||
+		len(joins) > 0 || starts > 0 {
+		t.Errorf("StartReady over the unnamed rows left %s in %s at generation %d and x %s at %+v with %d joins and %d starts; want the child verifying and x waiting at no act, nothing started",
+			waitChild, after.Phase, after.Generation, got.State, got.Place, len(joins), starts)
 	}
 }
 

@@ -59,22 +59,22 @@ func (e *Engine) versionChange(ctx context.Context, tx pgx.Tx, fact intake.PlanG
 	}
 	request := Request{Requester: claim.RoleArchitect,
 		Text: fmt.Sprintf("Version %d of the plan adds task %s.", fact.Plan.Version, strings.Join(added, ", "))}
-	inPlace, err := e.RequestInPlace(ctx, tx, issue)
+	startsNow, err := e.RequestInPlace(ctx, tx, issue)
 	if err != nil {
 		return false, err
 	}
-	if !inPlace {
+	if startsNow {
+		open, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return false, err
+		}
+		startsNow = len(open) == 0
+	}
+	if !startsNow {
 		return true, e.KeepRequest(ctx, tx, issue, request)
 	}
-	carry, err := e.pendingVersion(ctx, tx, issue)
-	if err != nil {
-		return false, err
-	}
 	started, err := e.StartRequestedChange(ctx, tx, issue.Key, request, ChangeInPlace(issue))
-	if err != nil || started == nil {
-		return started != nil, err
-	}
-	return true, e.carryVersion(ctx, tx, issue.Key, carry, started)
+	return started != nil, err
 }
 
 type versionCarry struct {
@@ -322,11 +322,6 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion, verifies bool) error {
 	issue := *given.issue
-	if !record.InWorkflow(issue) && issue.OwnState != record.IssueDone {
-		e.logOnCommit(ctx, "workflow: a version of an issue out of the workflow starts nothing", "issue", issue.Key,
-			"generation", issue.Generation, "version", fact.Plan.Version, "phase", issue.Phase, "status", issue.Status)
-		return nil
-	}
 	if verifies {
 		e.logOnCommit(ctx, "workflow: a version of an issue whose task verifies starts nothing", "issue", issue.Key,
 			"generation", issue.Generation, "version", fact.Plan.Version)

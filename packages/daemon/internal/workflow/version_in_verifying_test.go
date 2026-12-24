@@ -426,7 +426,7 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 				t.Errorf("a todo on %s held for %s's stop while m verifies left %s %s at %+v, own state %q at generation %d, with %d starts of it; want %s still stopped, verifying at %d, nothing started",
 					waitRoot, stopped, stopped, task.State, task.Place, after.OwnState, after.Generation, startsOfRootTask(t, rig, stopped)-before, stopped, gen)
 			}
-			why := fmt.Sprintf("task %s of %s stays stopped: the merged work of %s verifies, and no task of it starts at the generation whose work merged",
+			why := fmt.Sprintf("task %s of %s stays stopped: %s verifies, and no task of it starts at the generation whose work ended",
 				stopped, waitRoot, waitRoot)
 			want := record.OrdinaryStatusWrite(held.Status, "todo", why)
 			if len(queued) != 1 || queued[0] != want {

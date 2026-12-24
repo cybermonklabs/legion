@@ -1279,7 +1279,7 @@ func heldAttestationHeads(s State, t Task) bool {
 		if !slices.Contains(inputs, a.Task) || reads(s.Tasks, a.Attester, t.ID) {
 			continue
 		}
-		if input, ok := taskOf(s.Tasks, a.Task); !ok || !currentAttestationPass(s.Tasks, a, input.PassedHead) {
+		if input, ok := taskOf(s.Tasks, a.Task); !ok || carriedUnmerged(input) || !currentAttestationPass(s.Tasks, a, input.PassedHead) {
 			continue
 		}
 		key := fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)
@@ -1297,7 +1297,7 @@ func neededAttestationHeads(s State, t Task) []Input {
 		if !slices.Contains(inputs, a.Task) || reads(s.Tasks, a.Attester, t.ID) {
 			continue
 		}
-		if input, ok := taskOf(s.Tasks, a.Task); !ok || !currentAttestationPass(s.Tasks, a, input.PassedHead) {
+		if input, ok := taskOf(s.Tasks, a.Task); !ok || carriedUnmerged(input) || !currentAttestationPass(s.Tasks, a, input.PassedHead) {
 			continue
 		}
 		heads = putInput(heads, Input{Key: fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position), Head: a.ReadHead})

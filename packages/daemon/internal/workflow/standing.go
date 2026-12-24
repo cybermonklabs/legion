@@ -454,7 +454,7 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 	if stored == nil {
 		return planTold{}, nil
 	}
-	base, err := stored.BaseOf(issue, task)
+	base, err := stored.JoinBaseOf(issue, task)
 	if err != nil {
 		return planTold{}, err
 	}
@@ -463,7 +463,7 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 	if base != issue.DefaultBranch {
 		told.base = base
 	}
-	if len(of.Needs) > 1 {
+	if stored.JoinedNeedCount(of) > 1 {
 		told.join = of.JoinBranchOf(issue.Key)
 		told.unmerged = of.JoinUnmerged
 	}

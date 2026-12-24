@@ -96,3 +96,26 @@ func TestAReturnedCarriedTaskIsItsChangesWork(t *testing.T) {
 		})
 	}
 }
+
+func TestACarriedUnmergedInputNeedsNoAttestationHead(t *testing.T) {
+	t.Parallel()
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "ia", Implements: true}
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "it", Attests: true}
+	pass := Attestation{Task: "a", Attester: "t", Position: 1, SourceHead: "h1", ReadHead: "r1", Verdict: "pass"}
+	for _, carried := range []bool{true, false} {
+		t.Run(fmt.Sprintf("carried=%t", carried), func(t *testing.T) {
+			t.Parallel()
+			a := Task{ID: "a", State: TaskDone, PassedHead: "h1", Line: []LineStep{impl}, EndedUnmerged: carried}
+			tester := Task{ID: "t", State: TaskPassed, At: 1, Needs: []string{"a"}, Line: []LineStep{test}}
+			x := Task{ID: "x", State: TaskRunning, Needs: []string{"a"}, JoinedHead: "j1", Line: []LineStep{impl}}
+			s := State{Attests: true, Tasks: []Task{a, tester, x}, Evidence: []Attestation{pass}}
+			heads, held := neededAttestationHeads(s, x), heldAttestationHeads(s, x)
+			if carried && (len(heads) != 0 || !held) {
+				t.Errorf("x over a carried a needs the heads %v and holds them %t; want none needed and held", heads, held)
+			}
+			if !carried && (!slices.Equal(heads, []Input{{Key: "attestation:a:t:1", Head: "r1"}}) || held) {
+				t.Errorf("control: x over a needs the heads %v and holds them %t; want t's read head r1, not held by j1", heads, held)
+			}
+		})
+	}
+}

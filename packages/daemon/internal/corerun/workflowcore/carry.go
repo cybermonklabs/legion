@@ -618,17 +618,16 @@ func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, plac
 }
 
 func (e Events) TaskVerifies(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	_, _, tasks, err := e.loadedTasks(ctx, tx, issue)
+	stood, lines, tasks, err := e.loadedTasks(ctx, tx, issue)
 	if err != nil {
 		return false, err
 	}
-	return workflow.ATaskVerifies(tasks), nil
+	return workflow.ATaskVerifies(tasks) || unnamedVerifying(stood, lines) && len(doneSinks(lines)) > 0, nil
 }
 
 func (e Events) NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error {
 	stood, lines, tasks, err := e.loadedTasks(ctx, tx, issue)
-	if err != nil || stood == nil || stood.OwnState != record.IssueVerifying || len(lines) == 0 || !lines[0].planned ||
-		lines[0].overNamed {
+	if err != nil || !unnamedVerifying(stood, lines) {
 		return err
 	}
 	var over []string
@@ -644,6 +643,10 @@ func (e Events) NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) 
 		return nil
 	}
 	return e.core.store.MarkVerifyingOver(ctx, tx, issue, stood.Generation, over[0])
+}
+
+func unnamedVerifying(stood *record.Issue, lines []line) bool {
+	return stood != nil && stood.OwnState == record.IssueVerifying && len(lines) > 0 && lines[0].planned && !lines[0].overNamed
 }
 
 func doneSinks(lines []line) []string {

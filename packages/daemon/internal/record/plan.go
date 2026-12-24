@@ -400,29 +400,52 @@ func (p *StoredPlan) VerifyingTask() (string, bool) {
 }
 
 func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
+	return p.baseOf(issue, id, false)
+}
+
+func (p StoredPlan) JoinBaseOf(issue Issue, id string) (string, error) {
+	return p.baseOf(issue, id, true)
+}
+
+func (p StoredPlan) baseOf(issue Issue, id string, joined bool) (string, error) {
 	task, ok := p.TaskOf(id)
 	if !ok {
 		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
 	}
 	var first PlanTask
-	for i, name := range task.Needs {
+	needs := 0
+	for _, name := range task.Needs {
 		need, ok := p.TaskOf(name)
 		if !ok {
 			return "", fmt.Errorf("the base of task %s of %s: it needs %s, which its plan holds no task of", id, issue.Key, name)
 		}
-		if i == 0 {
+		if joined && need.CarriedUnmerged() {
+			continue
+		}
+		if needs == 0 {
 			first = need
 		}
+		needs++
 	}
 	merging, _ := p.MergingTask()
 	switch {
-	case len(task.Needs) == 0 || id == merging || !p.Implements(id):
+	case needs == 0 || id == merging || !p.Implements(id):
 		return issue.DefaultBranch, nil
-	case len(task.Needs) == 1:
+	case needs == 1:
 		return first.BranchOf(issue.Key), nil
 	default:
 		return task.JoinBranchOf(issue.Key), nil
 	}
+}
+
+func (p *StoredPlan) JoinedNeedCount(task PlanTask) int {
+	count := 0
+	for _, id := range task.Needs {
+		if need, ok := p.TaskOf(id); !ok || !need.CarriedUnmerged() {
+			count++
+		}
+	}
+	return count
 }
 
 func (p StoredPlan) Implements(id string) bool {

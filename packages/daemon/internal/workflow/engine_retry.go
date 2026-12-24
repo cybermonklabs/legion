@@ -139,7 +139,7 @@ func stoppedWhileVerifying(key string, tasks []string) string {
 	if len(tasks) > 1 {
 		subject = "tasks " + strings.Join(tasks, ", ") + " of " + key + " stay"
 	}
-	return fmt.Sprintf("%s stopped: the merged work of %s verifies, and no task of it starts at the generation whose work merged", subject, key)
+	return fmt.Sprintf("%s stopped: %s verifies, and no task of it starts at the generation whose work ended", subject, key)
 }
 
 const releaseReason = "the issue was set to todo while its phase was held"

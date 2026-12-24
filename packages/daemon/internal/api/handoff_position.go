@@ -141,7 +141,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			return err
 		}
 		if pos.plan != nil && !pos.noStep {
-			base, err := pos.plan.BaseOf(*issue, pos.task)
+			base, err := pos.plan.JoinBaseOf(*issue, pos.task)
 			if err != nil {
 				return err
 			}

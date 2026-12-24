@@ -33,6 +33,10 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 			"generation", issue.Generation, "open", issue.NextChange)
 		return nil, nil
 	}
+	carry, err := e.pendingVersion(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
 	now := e.now()
 	next := nextGeneration(issue)
 	if err := e.closeOpenChecksBefore(ctx, tx, issue.Key, next, ""); err != nil {
@@ -125,6 +129,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		"generation", next, "changes", started.NextChanges, "reason_count", len(carried))
 	if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
 		Reason: nextChangeReason(started, carried)}); err != nil {
+		return nil, err
+	}
+	if err := e.carryVersion(ctx, tx, started.Key, carry, &started); err != nil {
 		return nil, err
 	}
 	return &started, nil
@@ -559,15 +566,8 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return false, err
 	}
-	carry, err := e.pendingVersion(ctx, tx, *issue)
-	if err != nil {
-		return false, err
-	}
 	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
-	if err != nil || started == nil {
-		return started != nil, err
-	}
-	return true, e.carryVersion(ctx, tx, issue.Key, carry, started)
+	return started != nil, err
 }
 
 func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal, workFinished bool) error {

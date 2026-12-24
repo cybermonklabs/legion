@@ -43,6 +43,30 @@ func TestAJoinReadsACarriedUnmergedNeedAsNoInput(t *testing.T) {
 	}
 }
 
+func TestACarriedUnmergedNeedsPassIsNoNeededHead(t *testing.T) {
+	t.Parallel()
+	pass := Attestation{Task: "a", Attester: "t", Position: 1, SourceHead: "h1", ReadHead: "r1", Verdict: "pass"}
+	for _, carried := range []bool{true, false} {
+		stored := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+			{Task: "a", State: TaskDone, PassedHead: "h1", EndedUnmerged: carried},
+			{Task: "t", Needs: []string{"a"}, State: TaskPassed},
+			{Task: "x", Needs: []string{"a"}, State: TaskRunning},
+		}, Steps: map[string][]PlanStep{
+			"a": {{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}},
+			"t": {{Task: "t", Position: 1, Role: "tester", Type: "testing"}},
+			"x": {{Task: "x", Position: 1, Role: "implementer", Type: "implementation"}},
+		}}
+		heads := stored.NeededAttestationHeads("x", []Attestation{pass})
+		want := map[string]string{"attestation:a:t:1": "r1"}
+		if carried {
+			want = map[string]string{}
+		}
+		if !maps.Equal(heads, want) {
+			t.Errorf("x over a carried %t needs the heads %v, want %v", carried, heads, want)
+		}
+	}
+}
+
 // The carried mark round-trips through the record: MarkEndedUnmerged marks a task of the plan,
 // Plan reads it back, a carry that carries its run copies it, a copy that starts its plan fresh
 // holds none, a task the plan does not hold is refused naming it, and an empty list writes nothing.
