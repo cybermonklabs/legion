@@ -903,7 +903,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	containers := make([]corev1.ContainerArgs, 0, max(1, len(ordered)))
 	if len(ordered) == 0 {
-		env := s.connectionBudgets[s.hostname].appendEnv(withEventStore(appEnv, true))
+		env := s.connectionBudgets[s.hostname].appendEnv(append(withEventStore(appEnv, true), valueEnv("DISPATCH_ROLES", "all")))
 		containers = append(containers, appContainer(s.appResources.appCPU, s.appResources.appMemory, env))
 	}
 	for _, entry := range ordered {
