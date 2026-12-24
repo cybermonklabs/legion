@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Auth: authAny, Versions: onlyV2, ServiceAccounts: ServiceListProjectRepositoryReaders,
-		Sight: sightOpenOnly,
+		Sight: SightOpenOnly,
 		Read:  readNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +
 			"repositories to: for each issue of any status, the repository it resolves to (its own, else the " +

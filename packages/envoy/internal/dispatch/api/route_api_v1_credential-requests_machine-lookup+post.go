@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:            http.MethodPost,
 	Pattern:           "/api/v1/credential-requests/machine-lookup",
 	Auth:              authAny,
-	Sight:             sightOpenOnly,
+	Sight:             SightOpenOnly,
 	Description:       "Resolve a pending machine login by its typed confirmation code, returning its facts.",
 	Handler:           (*server).lookupMachineCredential,
 	GoingExempt:       goingWriteNoToolYet,

@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/agent-tokens", Auth: authAny, Versions: onlyV2,
-		Sight: sightOwn,
+		Sight: SightOwn,
 		Read:  s.declaredRead("GET /api/v1/me/agent-tokens"),
 		Description: "The caller's personal agent tokens, newest first, each with its expires_at: " +
 			"a revoked token stays listed with its revoked_at; a read-only token lists read. Needs the person scope. " +

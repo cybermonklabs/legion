@@ -506,7 +506,7 @@ An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_childr
 The sight gate holds every route, read or write, to what its caller sees (`internal/dispatch/api/sight.go`).
 Every route states a sight class, and the server refuses to start with a route that states none.
 The gate resolves the caller's viewer (`access.Resolve`) and carries it to the prefix layer and the handler.
-Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
+Every class but `SightOwn` and `SightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
 `GET /ws/doc/{room}` refuses a sign-in it could not read as the document service does, `401`, or `503` where the sign-in issuer cannot be reached.
 A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
 The gate still reads what such a write's person sees, once, in front of the project check, and refuses a caller it could not read, a store error or a timeout among the causes, with that failure, never falling back to the list.
@@ -515,16 +515,16 @@ A handler can read the grants again, as the result routes do above, without drop
 The gate holds every read by that token, and every write by a credential that names no project, as it holds any other request.
 A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
 
-- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
+- `SightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
   For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
   So the upload's `400 INVALID_SESSION_ID` for a malformed session id reaches only a caller that sees every row.
   An ask its path names by its id, and the issue a comment's create names, are judged instead by the hidden-target check in front of the gate, the one check of that row: it hands a request for a row its caller does not see on, marked, so the route answers it exactly as it answers a missing row, the decoder's refusal included, and the gate reads no second check of it.
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 
-- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
+- `SightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
 
-- `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
+- `SightUntilPrivate`: no statement holds the route's rows to the viewer yet.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate;
   what the route's own reads hold they still hold, such as the prefix layer's document clause.
   A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
@@ -538,17 +538,17 @@ A deployment that holds no private project and no restricted member answers ever
   Document admission also renews its viewer if access changes during the room check.
   These steps do not change which rows the queries can read.
 
-- `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
+- `SightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
   So do the creates whose path names no row: an issue and a project.
   Issue create also holds the project its body names to the caller: a project it does not see gets the 404 a project no row holds gets.
   The answerer request holds its body's project to no viewer: a question about a project the caller does not see is recorded and answered as one about a project no row holds, and the run reads only what the caller sees.
 
-- `sightProjectSettings`: a write of a project's settings.
-  A full member is held as on a `sightPath` row.
+- `SightProjectSettings`: a write of a project's settings.
+  A full member is held as on a `SightPath` row.
   A restricted member gets `403 RESTRICTED_MEMBER` before any other check of the route, through a sign-in or a personal agent token, for any project that the path names or the token lists, and nothing is written.
 
-- `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
+- `SightOwn` and `SightDeployment`: the caller's own rows, and rows of no project or conversation.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
 A kept comment list or event feed is keyed by the projects its caller sees.

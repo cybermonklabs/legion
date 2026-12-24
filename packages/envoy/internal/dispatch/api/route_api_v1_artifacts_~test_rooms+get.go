@@ -8,7 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/_test/rooms",
 	Auth:        authAny,
-	Sight:       sightDeployment,
+	Sight:       SightDeployment,
 	Description: "Test hook: list the documents this process holds a room of.",
 	Handler:     (*server).listResidentRooms,
 	TestHook:    true,

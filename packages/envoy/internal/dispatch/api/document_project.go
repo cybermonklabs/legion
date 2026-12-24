@@ -27,7 +27,7 @@ func documentRowOf(route apiRoute) projectPath {
 // withinSeenDocument holds a route the sight gate admits every full member to while no statement
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentRowOf(route)
-	if route.Sight != sightUntilPrivate || of == projectPathNone {
+	if route.Sight != SightUntilPrivate || of == projectPathNone {
 		return handler
 	}
 	resolve, _ := s.resolverOf(of)

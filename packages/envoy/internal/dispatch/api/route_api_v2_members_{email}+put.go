@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/members/{email}", Auth: authAny,
-		Sight: sightOpenOnly,
+		Sight: SightOpenOnly,
 		Description: "Make the person {email} a full or a restricted member, as an administrator (DISPATCH_ADMINS) signed in " +
 			"as themselves; an agent credential acting for one, whatever its project list, is 403 ADMIN_REQUIRED, as is any " +
 			"other caller. A restricted member sees only the projects whose lists name them. member_kind restricted is " +

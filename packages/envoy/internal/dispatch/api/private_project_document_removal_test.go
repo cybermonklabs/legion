@@ -171,7 +171,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			if differences := answerDifferences(hidden, missing, as); len(differences) > 0 {
 				t.Errorf("%s, %s: the private project's document %s", c.name(), caller.name, strings.Join(differences, "; "))
 			}
-			if code, refused := caller.refuses[c.route]; refused && (!c.short || beforeShortIDs(code)) && (route.Sight != sightPath || beforeTheGate(code)) {
+			if code, refused := caller.refuses[c.route]; refused && (!c.short || beforeShortIDs(code)) && (route.Sight != SightPath || beforeTheGate(code)) {
 				if fault := refusalFault(t, route, hidden, code); fault != "" {
 					t.Errorf("%s, %s: %s", c.name(), caller.name, fault)
 				}

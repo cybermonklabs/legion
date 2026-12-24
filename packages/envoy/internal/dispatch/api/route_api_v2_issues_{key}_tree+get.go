@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/tree", Auth: authAny, Versions: onlyV2, ProjectOf: projectPathIssue,
-		Sight: sightPath,
+		Sight: SightPath,
 		Read:  readNoHistory,
 		Description: "Read an issue's visible tree. The root is the issue's node. branch names a visible node " +
 			"and reads its children in tree order. Each page holds at most 50 children of a node, " +

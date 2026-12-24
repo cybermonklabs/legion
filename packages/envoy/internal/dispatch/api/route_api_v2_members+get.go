@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/members", Auth: authAny,
-		Sight: sightOpenOnly,
+		Sight: SightOpenOnly,
 		Description: "List the people Dispatch holds, in email order, each with their member kind: full, or restricted to " +
 			"the projects whose lists name them. Only an administrator (DISPATCH_ADMINS) signed in as themselves reads it: " +
 			"an agent credential acting for one, whatever its project list, is 403 ADMIN_REQUIRED, as is any other caller. " +

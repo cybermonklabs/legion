@@ -10,7 +10,7 @@ import (
 var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/replies", Auth: authBearer, Versions: onlyV2, ProjectOf: projectPathMessage,
-		Sight: sightPath,
+		Sight: SightPath,
 		Description: "The targeted session's answer to one delivery attempt of a message, " +
 			"under a bearer credential: the session names itself in actor, and the attempt must be " +
 			"its own; a cookie caller, an attempt that is not its own and a body naming neither or both of body and " +

@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/pipeline", Auth: authAny, Versions: onlyV2, ProjectOf: projectPathProject,
-		Sight: sightPath,
+		Sight: SightPath,
 		Read:  readNoHistory,
 		Description: fmt.Sprintf("A project's Pipeline numbers over the %d UTC days ending on at's day (at RFC3339, default now; "+
 			"days lists them, YYYY-MM-DD, oldest first), each as the telemetry store's views compute it, which Dispatch "+

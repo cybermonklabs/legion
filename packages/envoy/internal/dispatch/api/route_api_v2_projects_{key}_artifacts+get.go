@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Auth: authAny, Versions: onlyV2, ProjectOf: projectPathProject,
-		Sight:        sightPath,
+		Sight:        SightPath,
 		Read:         artifactIncludeRead,
 		VariesOnAsks: true,
 		Description: "List a project's documents, files and images, oldest first: its own and its issues' " +

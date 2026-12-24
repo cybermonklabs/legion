@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions", Auth: authAny, Versions: onlyV2, DocumentPath: DocumentByID, ProjectOf: projectPathArtifact,
-		Sight: sightPath,
+		Sight: SightPath,
 		Read:  readNoHistory,
 		Description: "List an artifact's versions: " +
 			"no markdown; token is a file's or a picture's version token, which an upload replacing " +

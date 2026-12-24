@@ -86,7 +86,7 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 }
 
 func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.OAuthAlternative != controllerRule {
+	if route.OAuthAlternative != ControllerRule {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -149,13 +149,13 @@ func controllerRuleFaults(routes []apiRoute) []string {
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.OAuthAlternative == controllerRule {
+		if route.OAuthAlternative == ControllerRule {
 			if fault := placed(route, route.OAuthScopes); fault != "" {
 				faults = append(faults, name+": "+fault)
 			}
 		}
 		for _, rule := range route.Authorities {
-			if rule.Alternative != controllerRule {
+			if rule.Alternative != ControllerRule {
 				continue
 			}
 			if fault := placed(route, rule.Scopes); fault != "" {

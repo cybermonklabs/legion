@@ -14,7 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 	least, fallback, most := searchRecordsList.Limits()
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
-		Sight: sightFiltered,
+		Sight: SightFiltered,
 		Read:  readNoHistory,
 		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +

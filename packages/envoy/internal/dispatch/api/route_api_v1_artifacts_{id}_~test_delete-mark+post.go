@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/_test/delete-mark", ProjectOf: projectPathArtifact, DocumentPath: DocumentByID,
 	Auth:  authAny,
-	Sight: sightPath,
+	Sight: SightPath,
 	Description: "Test hook: {action: mark} marks the document deleted by the caller and adds one to its count of deletes, " +
 		"announcing the removal to every process and closing this process's room of it; {action: clear} clears the mark " +
 		"and keeps the count. Answers 204. A mark of a marked document, and a clear of a live one, write nothing. An " +

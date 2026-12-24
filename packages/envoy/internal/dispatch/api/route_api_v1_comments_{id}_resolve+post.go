@@ -10,7 +10,7 @@ var routePostV1CommentsIdResolve = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/resolve", ProjectOf: projectPathComment,
 	Auth:            authAny,
-	Sight:           sightPath,
+	Sight:           SightPath,
 	Description:     "Resolve a comment thread.",
 	Handler:         (*server).resolveComment,
 	Reread:          (*server).rereadComment,

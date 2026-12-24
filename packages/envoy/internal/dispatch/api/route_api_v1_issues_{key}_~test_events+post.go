@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/_test/events", ProjectOf: projectPathIssue,
 	Auth:  authAny,
-	Sight: sightPath,
+	Sight: SightPath,
 	Description: "Test hook: {type, payload} appends an artifact.removed or artifact.restored event to the issue " +
 		"as the caller, using {} when payload is absent, and answers the event 201. An unknown issue is " +
 		"404 ISSUE_NOT_FOUND; a missing or unsupported type is 400 INVALID_BODY.",

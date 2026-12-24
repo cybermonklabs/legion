@@ -297,7 +297,7 @@ func TestMentionReplyDuringSendUsesTheRelaysPin(t *testing.T) {
 
 // A credential that does not read a private project - the token scoped to another project, or the
 // shared token, which lists none - is answered by the sight gate as for a post nobody holds,
-// before either reply route reads the attempt (sightPath), except where the project check holds a
+// before either reply route reads the attempt (SightPath), except where the project check holds a
 // project-scoped token's write first: the comment route's PROJECT_SCOPE. A credential that reads
 // the project reaches the attempt checks, which must not make the message answerable merely because
 // its route names the token's session, nor let another session answer the mention.

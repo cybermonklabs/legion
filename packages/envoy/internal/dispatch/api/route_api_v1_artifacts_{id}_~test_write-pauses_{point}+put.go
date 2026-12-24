@@ -8,7 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/artifacts/{id}/_test/write-pauses/{point}", ProjectOf: projectPathArtifact, DocumentPath: DocumentRoom,
 	Auth:        authAny,
-	Sight:       sightPath,
+	Sight:       SightPath,
 	Description: "Test hook: park the document's next write of caller content on this process at a point (after-read: its request read, before its transaction takes a lock).",
 	Handler:     (*server).armWritePause,
 	TestHook:    true,

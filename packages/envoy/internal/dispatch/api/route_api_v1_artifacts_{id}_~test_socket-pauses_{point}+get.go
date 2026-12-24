@@ -8,7 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/_test/socket-pauses/{point}", ProjectOf: projectPathArtifact, DocumentPath: DocumentRoom,
 	Auth:        authAny,
-	Sight:       sightPath,
+	Sight:       SightPath,
 	Description: "Test hook: wait until a document socket's token step parks at the armed pause.",
 	Handler:     (*server).awaitSocketParked,
 	TestHook:    true,

@@ -7,7 +7,7 @@ import (
 var routePostIssuesKeyComments = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/comments", Auth: authAny, Versions: onlyV2, SeenTarget: SeenCommentIssue,
-		Sight: sightPath,
+		Sight: SightPath,
 		Description: "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor. " +
 			limitedCommentMentionDescription +
 			"A reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of " +

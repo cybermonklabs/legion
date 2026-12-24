@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/ci-verification", Auth: authAny,
 		Read:  readNoHistory,
-		Sight: sightFiltered,
+		Sight: SightFiltered,
 		Description: "Read one pull-request head's CI verification stamp from the listener's CI record bucket. " +
 			"issue, owner, repo, number and sha are required: a visible issue, a GitHub repository, a positive " +
 			"pull-request number and a head commit of " + commitid.Words + ". The caller's current project " +

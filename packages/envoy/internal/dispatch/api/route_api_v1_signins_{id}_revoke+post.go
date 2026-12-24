@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/signins/{id}/revoke",
 	Auth:        authAny,
-	Sight:       sightOwn,
+	Sight:       SightOwn,
 	Description: "End one of the caller's own sign-ins: that machine trades no token for them again and every access token already minted under it ends, while their sign-ins on other machines keep working. A sign-in of anyone else is an unknown id.",
 	Handler:     (*server).revokeSignIn,
 	GoingExempt: goingWriteNoToolYet,

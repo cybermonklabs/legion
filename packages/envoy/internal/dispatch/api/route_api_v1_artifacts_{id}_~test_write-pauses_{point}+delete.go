@@ -8,7 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/artifacts/{id}/_test/write-pauses/{point}", ProjectOf: projectPathArtifact, DocumentPath: DocumentRoom,
 	Auth:        authAny,
-	Sight:       sightPath,
+	Sight:       SightPath,
 	Description: "Test hook: release the write of caller content parked at the pause and disarm it.",
 	Handler:     (*server).releaseWritePause,
 	TestHook:    true,

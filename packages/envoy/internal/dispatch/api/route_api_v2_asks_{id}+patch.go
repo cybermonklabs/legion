@@ -9,7 +9,7 @@ import (
 var routePatchAsksId = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/asks/{id}", Auth: authAny, Versions: onlyV2, SeenTarget: SeenAsk,
-		Sight: sightPath,
+		Sight: SightPath,
 		Description: "Change an open ask: reword it, " +
 			"its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a " +
 			"block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody " +

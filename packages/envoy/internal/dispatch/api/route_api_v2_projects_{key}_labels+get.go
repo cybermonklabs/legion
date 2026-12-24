@@ -15,7 +15,7 @@ type projectLabelsAnswer struct {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/labels", Auth: authAny, Versions: onlyV2, ProjectOf: projectPathProject,
-		Sight: sightPath,
+		Sight: SightPath,
 		Read:  readNoHistory,
 		Description: "List the distinct label names used by open or closed issues in one project, in first occurrence " +
 			"order of that project's issue list. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",

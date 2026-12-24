@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Auth: authAny,
-		Sight: sightPath,
+		Sight: SightPath,
 		Description: "Write the attestation of {task} by step {place} of {attester} in {generation}, under the " +
 			"attested task's own pull request {owner}/{repo} #{number}. Dispatch stores the repository in lowercase. " +
 			"read_head is the head of that pull request the step attested. Dispatch does not require a stored pull " +

@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/asks/{id}/followers", ProjectOf: projectPathAsk, SeenTarget: SeenAsk,
 	Auth:        authAny,
-	Sight:       sightPath,
+	Sight:       SightPath,
 	Description: "List the sessions an ask's answer and replies reach.",
 	Handler:     (*server).listAskFollowers,
 	Successor:   deletedFor(http.MethodGet, "/asks/{id}?include=thread"),

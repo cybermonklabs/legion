@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/events/pages", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: SightUntilPrivate,
 		Read:  readNoHistory,
 		Description: "Read independent event pages for the repeated issue parameter, 1 to 50 distinct issue keys, " +
 			"in the request's order. issue_before=<key>:<seq>, repeatable once per requested issue, keeps that issue's " +

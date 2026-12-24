@@ -8,7 +8,7 @@ var routePostV1AgentsSessionIdArtifacts = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/agents/{session_id}/artifacts", ProjectOf: projectPathSession, SessionPath: "session_id",
 	Auth:  authAny,
-	Sight: sightPath,
+	Sight: SightPath,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +
 		"its bytes): ref_key agent/<session_id>/<slug>, addressed " +
 		"dispatch://agent/<session_id>/artifact/<slug>. It holds files and images only: a markdown document " +

@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/asks", ProjectOf: projectPathArtifact, DocumentPath: DocumentByID,
 	Auth:  authAny,
-	Sight: sightPath,
+	Sight: SightPath,
 	Description: "List a document's asks." +
 		" The state query accepts all, open or answered. Omit it to select all states. The document must not " +
 		"belong to an issue or to an agent conversation.",

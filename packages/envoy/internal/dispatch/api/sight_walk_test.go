@@ -331,24 +331,24 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //   - sightRestricted is sent every read, and every write the row's class refuses it, at HIDDEN's
 //     values, and every read at SEEN's, including its issue blocked by HIDDEN and its child of
 //     HIDDEN's issue: no field of an answer holds anything of HIDDEN (hiddenMarkers) beyond the
-//     values the request sent and the fields sightKnownLeaks names. Where a sightPath row refuses it, its answer is its answer at
+//     values the request sent and the fields sightKnownLeaks names. Where a SightPath row refuses it, its answer is its answer at
 //     the values of rows nobody holds (sightMissing), byte for byte once each value is a
 //     placeholder (sightNormalized), and where another class refuses it the answer is 403
 //     RESTRICTED_MEMBER;
 //   - sightOutsider, a full member who does not see HIDDEN, is held the same way on every row but
-//     a sightUntilPrivate one. There the gate admits every full member, since no statement holds
+//     a SightUntilPrivate one. There the gate admits every full member, since no statement holds
 //     those rows to a viewer yet, so the walk holds such a row to admitting it and counts it
 //     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until
 //     INFRA-6168's row policies (slices 2, 3, 9 and 11) and Wave E's E3 hold those rows to what
 //     their caller sees. The restricted member is refused there, and that refusal is checked;
-//   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightOwn or
-//     sightDeployment row answers nothing of HIDDEN, and every sightPath, sightFiltered and
-//     sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
+//   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a SightOwn or
+//     SightDeployment row answers nothing of HIDDEN, and every SightPath, SightFiltered and
+//     SightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
 //     answer holds something of HIDDEN, or differs from its answer at EMPTY's values (asEmpty),
 //     which a count does; a call that names no row of either project, the same call at both, reads
 //     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
 //     is blind and fails, since a walk that read nothing of HIDDEN there could not have seen a leak
-//     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
+//     of it. A SightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
 //     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
@@ -398,7 +398,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					continue
 				}
 				response := f.serve(route, call, login)
-				if route.Sight == sightUntilPrivate && !refused {
+				if route.Sight == SightUntilPrivate && !refused {
 					if refusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
 							call.target, login, response.Code, response.Body.String())
@@ -409,14 +409,14 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				checkLeaks(route, call, login, response)
 				switch {
 				case !refused, call.short:
-				case route.Sight == sightProjectSettings && login == sightRestricted:
+				case route.Sight == SightProjectSettings && login == sightRestricted:
 					missing := f.serve(route, f.missingCall(route, call), login)
 					if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != apicode.RestrictedMember.Name() ||
 						missing.Code != response.Code || missing.Body.String() != response.Body.String() {
 						t.Errorf("%s as the limited member: hidden project %d %s, missing project %d %s; want one RESTRICTED_MEMBER refusal",
 							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 					}
-				case route.Sight == sightPath || route.Sight == sightProjectSettings:
+				case route.Sight == SightPath || route.Sight == SightProjectSettings:
 					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
@@ -441,7 +441,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			response := f.serve(route, call, sightControl)
 			held := heldMarkers(markers, call, response.Body.String())
 			switch route.Sight {
-			case sightOwn, sightDeployment:
+			case SightOwn, SightDeployment:
 				if len(held) > 0 {
 					t.Errorf("%s (%s) at %s as %s answered %v of HIDDEN, which no %s row reads", name, route.Sight, call.target,
 						sightControl, held, route.Sight)
@@ -463,7 +463,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			}
 		}
 		_, exempt := sightBlindExempt[name]
-		if !seen && !exempt && slices.Contains([]sightClass{sightPath, sightFiltered, sightOpenOnly}, route.Sight) {
+		if !seen && !exempt && slices.Contains([]SightClass{SightPath, SightFiltered, SightOpenOnly}, route.Sight) {
 			blind++
 			t.Errorf("%s (%s) is blind: no answer to %s at HIDDEN's values holds anything of HIDDEN or differs from its answer at EMPTY's",
 				name, route.Sight, sightControl)
@@ -471,7 +471,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		for _, of := range []projectFixture{f.seen, waiting, child} {
 			for _, call := range f.calls(route, of) {
 				for _, login := range []string{sightRestricted, sightOutsider} {
-					if route.Sight == sightUntilPrivate && login == sightOutsider {
+					if route.Sight == SightUntilPrivate && login == sightOutsider {
 						continue
 					}
 					checkLeaks(route, call, login, f.serve(route, call, login))

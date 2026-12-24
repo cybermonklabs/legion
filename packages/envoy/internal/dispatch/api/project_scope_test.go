@@ -55,11 +55,11 @@ func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) 
 		return routeRow{Method: method, Pattern: pattern, Scope: scopeProject, ProjectOf: projectPathProject, OAuthScopes: scopes}
 	}
 	routeLevel := func(row routeRow) apiRoute {
-		row.OAuthAlternative = controllerRule
+		row.OAuthAlternative = ControllerRule
 		return apiRoute{routeRow: row}
 	}
 	fieldLevel := func(row routeRow, scopes routeScopeSet) apiRoute {
-		row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "member"}, Scopes: scopes, Alternative: controllerRule}}
+		row.Authorities = []authorityRule{{Where: authorityWhere{In: partBody, Name: "member"}, Scopes: scopes, Alternative: ControllerRule}}
 		return apiRoute{routeRow: row}
 	}
 	deployment := project(http.MethodPut, "/api/v2/projects/{key}/deployment-wide", settingsScope)

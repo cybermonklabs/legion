@@ -80,10 +80,10 @@ var (
 	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
 	// ArtifactNotFound also answers a caller that cannot see a document's project, as do
 	// IssueNotFound and ProjectNotFound for a path that names the document by its issue's or
-	// project's key. A route whose path names a document is sightPath on that row, so the sight
+	// project's key. A route whose path names a document is SightPath on that row, so the sight
 	// gate is its one rule and answers such a caller before the project check, the body's decoder,
 	// the Idempotency-Key layer or the route reads anything (api's sight.go). The two pairs held
-	// until a project is private (sightUntilPrivate), a person's read state of a document and the
+	// until a project is private (SightUntilPrivate), a person's read state of a document and the
 	// target of a document mark, are held behind the gate by a check of their own, on the viewer
 	// the gate resolved: a route that reads the document by its id runs its handler marked
 	// (markedByID), whose read by id gives the 404 of an id no document has, and the other
@@ -550,7 +550,7 @@ var (
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
 	// RestrictedMember refuses a restricted member a route that holds rows of projects it may not
 	// see and no rule of its own for them, among them every route whose rows are not yet held to
-	// what its caller sees (holdToSight, sightUntilPrivate), which admits every full member.
+	// what its caller sees (holdToSight, SightUntilPrivate), which admits every full member.
 	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden)
 	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
 	// record a broker token's proof, or not answering within its bound: the request was never

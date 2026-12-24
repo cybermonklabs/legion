@@ -132,7 +132,7 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 		return registries
 	}
 	refusal := registerRefusalOf(t, withDefaults(Policy{
-		Auth: authAny, Sight: sightOpenOnly, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
+		Auth: authAny, Sight: SightOpenOnly, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
 		Delegation: delegationResolve, DelegationState: "resolved", DelegationRead: true,
 	}))
 	for _, field := range []string{"Auth", "Sight", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead"} {

@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/agents/{session_id}/artifacts/{slug}", SessionPath: "session_id",
 	Auth:         authAny,
-	Sight:        sightUntilPrivate,
+	Sight:        SightUntilPrivate,
 	Description:  "Read an agent's conversation's file or image and its versions by slug.",
 	Handler:      (*server).getArtifact,
 	Successor:    successorIs(http.MethodGet, "/agents/{session_id}/artifacts?slug={slug}"),

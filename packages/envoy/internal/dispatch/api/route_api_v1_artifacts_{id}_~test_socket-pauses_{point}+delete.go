@@ -8,7 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/artifacts/{id}/_test/socket-pauses/{point}", ProjectOf: projectPathArtifact, DocumentPath: DocumentRoom,
 	Auth:        authAny,
-	Sight:       sightPath,
+	Sight:       SightPath,
 	Description: "Test hook: release the document socket's token step parked at the pause and disarm it.",
 	Handler:     (*server).releaseSocketPause,
 	TestHook:    true,

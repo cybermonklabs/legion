@@ -34,24 +34,24 @@ const (
 
 // String is the class as a route's declaration names it, for a refusal of the table and a test's
 // message.
-func (class sightClass) String() string {
+func (class SightClass) String() string {
 	switch class {
-	case sightPath:
-		return "sightPath"
-	case sightFiltered:
-		return "sightFiltered"
-	case sightUntilPrivate:
-		return "sightUntilPrivate"
-	case sightOpenOnly:
-		return "sightOpenOnly"
-	case sightOwn:
-		return "sightOwn"
-	case sightDeployment:
-		return "sightDeployment"
-	case sightProjectSettings:
-		return "sightProjectSettings"
+	case SightPath:
+		return "SightPath"
+	case SightFiltered:
+		return "SightFiltered"
+	case SightUntilPrivate:
+		return "SightUntilPrivate"
+	case SightOpenOnly:
+		return "SightOpenOnly"
+	case SightOwn:
+		return "SightOwn"
+	case SightDeployment:
+		return "SightDeployment"
+	case SightProjectSettings:
+		return "SightProjectSettings"
 	}
-	return "sightUnset"
+	return "SightUnset"
 }
 
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
@@ -397,21 +397,21 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 }
 
 func holdsEveryCaller(route apiRoute) bool {
-	return route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment
+	return route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == SightOwn || route.Sight == SightDeployment
 }
 
 func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
-	case sightOwn, sightDeployment:
+	case SightOwn, SightDeployment:
 		return next
-	case sightFiltered:
+	case SightFiltered:
 		return s.carryViewer(next)
-	case sightUntilPrivate:
+	case SightUntilPrivate:
 		return s.holdUntilPrivate(name, s.requestViewerOf, s.writeAuthenticationError, next)
-	case sightOpenOnly:
+	case SightOpenOnly:
 		return s.holdOpenViewer(name+" is served to no restricted member", next)
-	case sightPath, sightProjectSettings:
+	case SightPath, SightProjectSettings:
 		if s.heldByTheHiddenTargetCheck(route) {
 			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
@@ -419,7 +419,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		read, addressed := s.sightOf(route.ProjectOf)
 		if !addressed {
 			return func(w http.ResponseWriter, r *http.Request) {
-				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
+				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, SightPath))
 			}
 		}
 		notFound, noun := sightNotFound(route.ProjectOf, route.IDs)
@@ -582,25 +582,25 @@ func sightClassRefusals(routes []apiRoute) []string {
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		_, addressed := sightStatements[route.ProjectOf]
-		pathHeld := route.Sight == sightPath || route.Sight == sightProjectSettings
+		pathHeld := route.Sight == SightPath || route.Sight == SightProjectSettings
 		switch {
-		case route.Sight == sightUnset:
+		case route.Sight == SightUnset:
 			refused = append(refused, name+": no sight class (its declaration's Sight)")
-		case route.Sight == sightProjectSettings && (route.Method == http.MethodGet || route.ProjectOf != projectPathProject):
-			refused = append(refused, name+": classed sightProjectSettings, but is not a write addressed to a project")
+		case route.Sight == SightProjectSettings && (route.Method == http.MethodGet || route.ProjectOf != projectPathProject):
+			refused = append(refused, name+": classed SightProjectSettings, but is not a write addressed to a project")
 		case pathHeld && !addressed:
 			refused = append(refused, name+": classed "+route.Sight.String()+", and its path names no row whose sight is read (ProjectOf)")
-		case route.Auth == authPublic && route.Sight != sightDeployment:
+		case route.Auth == authPublic && route.Sight != SightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
-				route.Sight.String()+", where sightDeployment is the one class it may state")
+				route.Sight.String()+", where SightDeployment is the one class it may state")
 		case route.Method != http.MethodGet && route.Scope == scopeProject && !pathHeld:
 			refused = append(refused, name+": a project's write states "+route.Sight.String()+
-				", which does not hold the row its path names to its caller (sightPath)")
-		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):
+				", which does not hold the row its path names to its caller (SightPath)")
+		case addressed && (route.Sight == SightOwn || route.Sight == SightDeployment):
 			refused = append(refused, name+": its path names a project's row, which no "+route.Sight.String()+" route reads")
-		case addressed && (route.Sight == sightOpenOnly || route.Sight == sightFiltered):
+		case addressed && (route.Sight == SightOpenOnly || route.Sight == SightFiltered):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
-				" serves without reading whether its caller sees that row (sightPath)")
+				" serves without reading whether its caller sees that row (SightPath)")
 		case route.AdminsReach && !reachRow(route, adminsReachRows):
 			refused = append(refused, name+": AdminsReach lets a caller reach a project it does not see, "+
 				"and this route is not a project's access record (adminsReachRows)")
@@ -621,5 +621,5 @@ var (
 
 func reachRow(route apiRoute, paths []string) bool {
 	path, ok := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
-	return ok && route.Sight == sightPath && route.ProjectOf == projectPathProject && slices.Contains(paths, path)
+	return ok && route.Sight == SightPath && route.ProjectOf == projectPathProject && slices.Contains(paths, path)
 }

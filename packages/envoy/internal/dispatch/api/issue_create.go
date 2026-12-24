@@ -177,7 +177,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// not name, whose visibility one statement reads here (projectVisibility), and a restricted
 	// member's cannot create in any project it does not name (access.Credential.Restricted, from
 	// the request's one read of what its caller sees). On the create routes the sight gate refuses
-	// every restricted member before the handler runs (sightOpenOnly), so that hold decides once
+	// every restricted member before the handler runs (SightOpenOnly), so that hold decides once
 	// restricted members may create. A Legion outage's join creates through here too, on a route
 	// whose path names the project (scopeProject), where the project check took the write by the
 	// token's list (R-35): the viewer this reads is the one the gate made for the request

@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Auth: authAny, Versions: onlyV2,
-		Sight: sightProjectSettings,
+		Sight: SightProjectSettings,
 		Description: "Add a repository as an architecture source of a project, or change the branch of the source it " +
 			"is, a bearer naming its session in actor, after proving the GitHub App can read it and that branch " +
 			"is the name of a branch it has; a missing branch, a commit SHA, a relative ref (main~1, HEAD) or a refs/ path " +
@@ -26,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: putArchitectureSourceInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.ArchitectureSource{}},
 		Scope: scopeProject, ProjectOf: projectPathProject, OAuthScopes: settingsScope,
-		OAuthAlternative: controllerRule,
+		OAuthAlternative: ControllerRule,
 		Refusals:         []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, sourceInputRefusal, sourceUnreadableRefusal},
 	}
 })

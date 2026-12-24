@@ -826,13 +826,13 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 		}
 	}
 	switch p.Sight {
-	case sightProjectSettings:
+	case SightProjectSettings:
 		codes = append(codes, apicode.RestrictedMember)
 		fallthrough
-	case sightPath:
+	case SightPath:
 		notFound, _ := sightNotFound(p.ProjectOf, p.IDs)
 		codes = append(codes, notFound)
-	case sightUntilPrivate, sightOpenOnly:
+	case SightUntilPrivate, SightOpenOnly:
 		codes = append(codes, apicode.RestrictedMember)
 	}
 	tooLarge := p.BodyLimit.Code

@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/settings/new-issue", Auth: authAny, Versions: onlyV2,
-		Sight: sightDeployment,
+		Sight: SightDeployment,
 		Read:  s.declaredRead("GET /api/v1/settings/new-issue"),
 		Description: "What the dashboard's search bar files a person's unmatched typed words as: " +
 			"the label and session set by PUT /api/v2/settings/new-issue. Until a pair is stored, " +

@@ -11,7 +11,7 @@ var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGive
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Auth: authAny, SeenTarget: SeenAsk,
-		Sight: sightPath,
+		Sight: SightPath,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
 			"ask read carries it: rewriting while the rewrite runs. A Rewrite with the person's own instructions is POST " +

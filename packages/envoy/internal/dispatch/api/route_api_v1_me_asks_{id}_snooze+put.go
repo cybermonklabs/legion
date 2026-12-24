@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/me/asks/{id}/snooze", SeenTarget: SeenAsk,
 	Auth:        authAny,
-	Sight:       sightUntilPrivate,
+	Sight:       SightUntilPrivate,
 	Description: "Snooze an inbox row for the caller until snoozed_until.",
 	Handler:     (*server).putAskSnooze,
 	GoingExempt: goingWriteNoToolYet,

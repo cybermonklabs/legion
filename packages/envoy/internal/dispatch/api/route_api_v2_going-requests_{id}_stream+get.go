@@ -11,7 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/going-requests/{id}/stream", Auth: authAny, Versions: onlyV2,
-		Sight: sightOwn,
+		Sight: SightOwn,
 		Read:  s.declaredRead("GET /api/v1/going/requests/{id}/stream"),
 		Description: fmt.Sprintf("One run's answer as server-sent events: each frame is "+
 			"`id:` its sequence, `event:` its name (%s, %s, %s, %s, %s, %s, %s, %s, %s) and `data:` the JSON that "+

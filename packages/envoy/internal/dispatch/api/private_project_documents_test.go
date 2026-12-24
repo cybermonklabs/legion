@@ -119,7 +119,7 @@ func (rig *privateDocumentRig) place(t *testing.T, project string) documentPlace
 	}](t, spec).Slug, document: document.ID, documentSlug: document.Slug}
 }
 
-// gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
+// gate holds each such route on that row (SightPath), or the document check does (withinSeenDocument).
 func documentPathOf(route apiRoute) projectPath {
 	switch of := documentRowOf(route); {
 	case of == projectPathArtifact:

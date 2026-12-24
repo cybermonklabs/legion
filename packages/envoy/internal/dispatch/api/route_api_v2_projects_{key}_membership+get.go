@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/membership", Auth: authBearer, ServiceAccounts: ServiceListAccessAccounts, ProjectOf: projectPathProject,
-		Sight: sightPath, AccessAccountsReach: true,
+		Sight: SightPath, AccessAccountsReach: true,
 		Description: "Read whether the person ?person= names may see the project, with the project's owner, visibility " +
 			"and Slack channels and the person's member kind; with no person, visible is whether the project is public: " +
 			"the membership answer the secrets broker reads. Only a verified service-account token whose subject and " +

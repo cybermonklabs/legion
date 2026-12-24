@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/parent-approvals", Auth: authAny, Versions: onlyV2,
-		Sight: sightPath,
+		Sight: SightPath,
 		Description: "Use this route to approve a child's spec or test plan as the architect of its parent issue. " +
 			"Use it only when both issues belong to the same project. " +
 			"You can approve requirements that only divide work already approved for the parent. " +

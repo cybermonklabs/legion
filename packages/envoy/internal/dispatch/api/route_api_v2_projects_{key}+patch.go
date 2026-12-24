@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/projects/{key}", Auth: authAny, Versions: onlyV2,
-		Sight: sightProjectSettings,
+		Sight: SightProjectSettings,
 		Description: "Change a project, a " +
 			"bearer naming its session in actor; a patch naming default_assignee or proven_sessions false from a " +
 			"credential that holds the person scope is written as the person the credential acts for instead, with " +
@@ -52,9 +52,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: patchProjectV2Input{}},
 		Shape: routeShape{Status: http.StatusOK, Response: projectV2{}},
 		Authorities: []authorityRule{
-			{Where: authorityWhere{In: partBody, Name: "default_assignee"}, Scopes: settingsScope, Alternative: controllerRule},
+			{Where: authorityWhere{In: partBody, Name: "default_assignee"}, Scopes: settingsScope, Alternative: ControllerRule},
 			{Where: authorityWhere{In: partBody, Name: "default_repository"}, Scopes: settingsScope},
-			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Scopes: settingsScope, Alternative: controllerRule},
+			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Scopes: settingsScope, Alternative: ControllerRule},
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{

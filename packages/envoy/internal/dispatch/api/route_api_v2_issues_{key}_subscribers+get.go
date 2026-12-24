@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/subscribers", Auth: authAny, Versions: onlyV2, ProjectOf: projectPathIssue,
-		Sight: sightPath,
+		Sight: SightPath,
 		Read:  s.declaredRead("GET /api/v1/issues/{key}/subscribers"),
 		Description: "The sessions subscribed to an issue's topics, newest heartbeat first, for every authenticated " +
 			"caller that sees the issue's project: removable false where only a " +

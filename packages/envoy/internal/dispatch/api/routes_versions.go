@@ -204,7 +204,7 @@ type routeRow struct {
 	Method       string
 	Pattern      string
 	Auth         routeAuth
-	Sight        sightClass
+	Sight        SightClass
 	Description  string
 	Handler      http.HandlerFunc
 	VariesOnAsks bool
@@ -225,7 +225,7 @@ type routeRow struct {
 	List     listBounds
 
 	OAuthScopes             routeScopeSet
-	OAuthAlternative        scopeRule
+	OAuthAlternative        ScopeRule
 	Authorities             []authorityRule
 	CreatesCredential       bool
 	CreatesCredentialStates []string

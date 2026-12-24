@@ -63,7 +63,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 				if actor.Credential.Holds(scope) {
 					continue
 				}
-				if rule.Alternative == controllerRule {
+				if rule.Alternative == ControllerRule {
 					admitted, ok, err := s.admitController(r, route, actor)
 					if err != nil {
 						s.writeHandlerError(w, r, err)

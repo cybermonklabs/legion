@@ -126,7 +126,7 @@ type routeDecl struct {
 	Method      string
 	Pattern     string
 	Auth        routeAuth
-	Sight       sightClass
+	Sight       SightClass
 	Description string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
 
@@ -150,7 +150,7 @@ type routeDecl struct {
 	// caller must hold, and no person holds that one. The limited-token gate (refuseLimitedToken)
 	// call the route at all, or a results token may call it (refuseLimitedToken) - and it only
 	OAuthScopes      routeScopeSet
-	OAuthAlternative scopeRule
+	OAuthAlternative ScopeRule
 
 	// (refuseLimitedToken) admits a read-only credential on a readWritesNothing route or a
 	// (refuseLimitedToken): 403 AS_OF_TOKEN_NOT_SERVED for one that carries a cut, 403
@@ -425,13 +425,13 @@ func (s *server) routes() []apiRoute {
 	for index, route := range routes {
 		routes[index].storesNothing = route.Kind == kindComputation ||
 			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
-		if route.Sight == sightProjectSettings {
+		if route.Sight == SightProjectSettings {
 			routes[index].Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.decoded() {
 			routes[index].Description += AsOfDescription(route.Read, route.AbsentFields)
 		}
-		if route.OAuthAlternative == controllerRule {
+		if route.OAuthAlternative == ControllerRule {
 			routes[index].Description += controllerRuleText
 		}
 	}

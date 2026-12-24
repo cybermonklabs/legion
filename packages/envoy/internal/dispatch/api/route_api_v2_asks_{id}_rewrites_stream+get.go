@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Auth: authAny, SeenTarget: SeenAsk, ProjectOf: projectPathAsk,
-		Sight: sightPath,
+		Sight: SightPath,
 		Read:  readNoHistory,
 		Description: "The draft of the ask's Rewrite as the model writes it, as server-sent events to the person who " +
 			"pressed: an `event: draft` frame whose `data:` is {\"body\": the question so far} each time the draft " +

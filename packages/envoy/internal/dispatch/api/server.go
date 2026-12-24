@@ -1813,7 +1813,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// read-only token carries is known before as_of is read (asOfGate).
 	handler = s.asOfGate(route, handler)
 	// A limited member cannot use any query, scope or target check of a settings write.
-	if route.Sight == sightProjectSettings {
+	if route.Sight == SightProjectSettings {
 		handler = s.holdOpenViewer("limited members cannot change project settings", handler)
 	}
 	// Outside the scope gate and every layer inside it, so that, on routes without
@@ -2811,7 +2811,7 @@ func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.
 		timed.start()
 		actor, human, err := s.optionalActor(r)
 		lacked := -1
-		if err == nil && !(route.OAuthAlternative == controllerRule && provesControllerSession(actor)) {
+		if err == nil && !(route.OAuthAlternative == ControllerRule && provesControllerSession(actor)) {
 			lacked = slices.IndexFunc(route.OAuthScopes, func(scope string) bool {
 				return !actor.Credential.Holds(scope)
 			})

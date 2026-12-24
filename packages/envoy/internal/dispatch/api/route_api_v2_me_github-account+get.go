@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/github-account", Auth: authAny,
-		Sight: sightOwn,
+		Sight: SightOwn,
 		Read:  readNoHistory,
 		Description: "The GitHub account linked to the caller's verified browser principal: the immutable account " +
 			"(the sign-in issuer and its subject) that the browser's verified sign-in, or Identity-Aware Proxy's " +

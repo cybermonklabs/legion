@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/projects/{key}/spec-sources", ProjectOf: projectPathProject,
 	Auth:        authAny,
-	Sight:       sightPath,
+	Sight:       SightPath,
 	Description: "A project's spec sources, the repositories whose approved spec of The Spec it holds, by repository; [] when it names none, 404 for a project that does not exist.",
 	Handler:     (*server).listProjectSpecSources,
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},

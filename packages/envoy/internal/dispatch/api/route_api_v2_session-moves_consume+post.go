@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/session-moves/consume", Auth: authAny, Versions: onlyV2, ServiceAccounts: ServiceListSessionMoveConsumers,
-		Sight: sightOpenOnly,
+		Sight: SightOpenOnly,
 		Description: "Consume a live session move reservation for a Sandbox uid. Send the expected session id and owner label or full login. " +
 			"Dispatch checks both against the reservation before consuming it. A retry for the current Sandbox returns the assignment unchanged. " +
 			"Only a verified service-account token whose subject and issuer an entry of DISPATCH_SESSION_MOVE_CONSUMERS names " +

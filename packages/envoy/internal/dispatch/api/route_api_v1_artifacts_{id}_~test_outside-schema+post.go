@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/_test/outside-schema", ProjectOf: projectPathArtifact, DocumentPath: DocumentByID,
 	Auth:        authAny,
-	Sight:       sightPath,
+	Sight:       SightPath,
 	Description: "Test hook: write a crafted tree outside the Proof schema.",
 	Handler:     (*server).injectArtifactSchemaFailure,
 	TestHook:    true,

@@ -19,12 +19,10 @@ type (
 	authorityWhere    = AuthorityWhere
 	authorityRule     = AuthorityRule
 	projectPath       = ProjectPath
-	sightClass        = SightClass
 	documentOwnerKind = DocumentOwnerKind
 	cliBinding        = CLIBinding
 	dataCheck         = DataCheck
 	delegationWrite   = DelegationWrite
-	scopeRule         = ScopeRule
 
 	routeIndexPosition = RouteIndexPosition
 	routeAnswer        = StatusBody
@@ -86,17 +84,6 @@ const (
 	projectPathResult         = ProjectPathResult
 	projectPathSession        = ProjectPathSession
 	projectPathMarkedDocument = ProjectPathMarkedDocument
-
-	noScopeRule          = NoScopeRule
-	controllerRule       = ControllerRule
-	sightUnset           = SightUnset
-	sightPath            = SightPath
-	sightFiltered        = SightFiltered
-	sightUntilPrivate    = SightUntilPrivate
-	sightOpenOnly        = SightOpenOnly
-	sightOwn             = SightOwn
-	sightDeployment      = SightDeployment
-	sightProjectSettings = SightProjectSettings
 
 	documentOwnerNone    = DocumentOwnerNone
 	documentOwnerIssue   = DocumentOwnerIssue
