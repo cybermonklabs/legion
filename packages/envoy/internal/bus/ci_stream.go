@@ -29,7 +29,11 @@ type NotificationStreamState struct {
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
 
 func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStreamState, error) {
-	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
+	return c.CIStreamInfo(ctx, Stream)
+}
+
+func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationStreamState, error) {
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
 		return NotificationStreamState{}, err
 	}
@@ -48,10 +52,10 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
+		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
 	}
 	if response.Error != nil {
-		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
+		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, response.Error)
 	}
 	return NotificationStreamState{
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,

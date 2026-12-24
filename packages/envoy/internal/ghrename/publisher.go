@@ -3,7 +3,6 @@ package ghrename
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -13,7 +12,7 @@ type Bus interface {
 	Publish(contracts.Envelope) error
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
 	MaxPayload(ctx context.Context) (int64, bool)
-	PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, ttl time.Duration, published func(string, bool, bool)) (uint64, error)
+	PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error)
 }
 
 type Publisher struct {
@@ -54,14 +53,14 @@ func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {
 	return p.bus.MaxPayload(ctx)
 }
 
-func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, ttl time.Duration, published func(string, bool, bool)) (uint64, error) {
-	sequence, err := p.bus.PublishStoredEachWithin(ctx, item, ttl, published)
+func (p *Publisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
+	sequence, err := p.bus.PublishStoredEachWithin(ctx, item, stream, privateKey, published)
 	if err != nil || contracts.IsGitHubCIReceiptSubject(item.Topic) {
 		return sequence, err
 	}
 	if former, ok := p.formerTopic(item.Topic); ok {
 		item.Topic = former
-		_, err = p.bus.PublishStoredEachWithin(ctx, item, ttl, published)
+		_, err = p.bus.PublishStoredEachWithin(ctx, item, stream, privateKey, published)
 	}
 	return sequence, err
 }

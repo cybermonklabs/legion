@@ -252,6 +252,26 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 	})
 }
 
+// UpdateExistingConsumer sends config to stream as the update of the consumer config names, and
+// returns the consumer as the server answers it. The request is {"stream_name": stream, "config":
+// config, "action": "update"}, sent on the consumer's create subject as the version of the
+// connection's server picks it (consumerCreateSubject). On a server that reads the action, the
+// update never creates a consumer: a consumer the stream does not hold is the server's refusal
+// ("consumer does not exist"), where nats.go's legacy UpdateConsumer, which sends no action,
+// creates it. Dispatch's take-over sends with it the update that moves a durable it keeps
+// (internal/dispatch/delivery, keepDurable).
+//
+// It goes through requestConfirmed, so a request the connection's grant refuses ends at once with
+// ErrPublishDenied rather than at the end of ctx, and one whose connection is lost before the
+// answer comes ends as requestConfirmed's request does; its errors come back wrapped, and errors.Is
+// finds them. An API error the server answers, that refusal among them, comes back wrapped as the
+// *nats.APIError it is. A config that names no consumer is nats.ErrConsumerNameRequired, and
+// nothing is sent. A ctx with no deadline waits c.confirmedWait(), as requestConfirmed's does.
+//
+// The server's version is read once the client has a connection that can take the request
+// (connForRequest). A connection nats.go is reconnecting reports none, which reads as a
+// server older than 2.9.0, so a version read then would send the update, once the connection is
+// back, to an older server's create subject, which Dispatch's grant does not admit.
 func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
 	name := cmp.Or(config.Name, config.Durable)
 	if name == "" {
@@ -266,10 +286,22 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
 		defer cancel()
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
-	subject := consumerCreateSubject(c.Connection().ConnectedServerVersion(), stream, &config)
+	conn := c.Connection()
+	beforeHeldStateRead(conn)
+	var version string
+	if c.lockHeld(ctx) {
+		read, answered := readHeldWithin(ctx, true, conn, conn.ConnectedServerVersion)
+		if !answered {
+			return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, c.unreadBeforeSend(ctx, conn))
+		}
+		version = read
+	} else {
+		version = conn.ConnectedServerVersion()
+	}
+	subject := consumerCreateSubject(version, stream, &config)
 	reply, err := c.requestConfirmed(ctx, subject, data)
 	if err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)

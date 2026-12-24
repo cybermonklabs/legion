@@ -14,7 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// DispatchCIDurable is the provisioned durable on the dedicated copy stream. The combined
+// notification-stream fixture uses the same broker durable name on its own stream.
 const DispatchCIDurable = "dispatch-ci"
+
+// DispatchCICopiesPosition is the dedicated copy intake's database position key and hold suffix.
+// It differs from the combined intake's key so both versions can run during a rollout.
+const DispatchCICopiesPosition = "dispatch-ci-copies"
+
+const DispatchCINotificationsDurable = "dispatch-ci-notifications"
 
 func DispatchCIDurableConfig() nats.ConsumerConfig {
 	return nats.ConsumerConfig{

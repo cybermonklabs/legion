@@ -2094,6 +2094,13 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
+	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
+	if err != nil {
+		return relayPaused, relayCancelUnknown
+	}
+	if !found {
+		return rewind(relayRewindMismatch)
+	}
 	if ctx.Err() != nil {
 		return relayEnded, relayCancelUnknown
 	}
@@ -2255,6 +2262,20 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
 			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			continue
+		}
+		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
+		if err != nil {
+			nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
+			if msg.Delivered <= 1 || nakErr != nil {
+				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
+					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
+					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
+			}
+			continue
+		}
+		if !found {
+			m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent")
 			continue
 		}
 		if owed == "" {
@@ -2655,6 +2676,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
+	countedWithheld, reason := relayAnswerOf(msg)
+	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
+		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
 	var (
 		summary   relayRefusalSummary
 		isSummary bool
@@ -2681,7 +2705,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if live {
 		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, notice: notice}
 	} else {
-		if !isClass && !isSummary {
+		if !withheld && !isClass && !isSummary {
 			if proofToken, ok := relayTransportProofToken(token); ok {
 				m.settleProofLocked(sessionID, proofToken)
 			}
@@ -2735,16 +2759,15 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
-	withheld, reason := relayAnswerOf(msg)
-	if receipt.notice && (withheld || reply != bus.RelayReplyNak) {
-		withheld, reason = true, refusalTooLarge
+	if receipt.notice && (countedWithheld || reply != bus.RelayReplyNak) {
+		countedWithheld, reason = true, refusalTooLarge
 	}
-	m.replyCountedLocked(receipt.relay, receipt.identity, reply, withheld, reason)
+	m.replyCountedLocked(receipt.relay, receipt.identity, reply, countedWithheld, reason)
 	if !live {
 		m.framesMu.Unlock()
 		return
 	}
-	if frame.proofReply != "" {
+	if !withheld && frame.proofReply != "" {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
 	frame.answered = true
@@ -2768,7 +2791,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
-		owesReceipt = !notice && frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"
+		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
 		if owesReceipt && !frame.probed {
 			m.lines.Add()
 		}

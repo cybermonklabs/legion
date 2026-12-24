@@ -466,10 +466,18 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 }
 
 func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
-	if LockHeld(ctx) {
+	if LockHeld(ctx) && conn != nil {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
+		reconnecting, answered := readHeldWithin(ctx, true, conn, func() bool { return connecting(conn) })
+		if !answered {
+			return (*Client)(nil).unreadBeforeSend(ctx, conn)
+		}
+		if reconnecting {
+			return (*Client)(nil).lostOrClosed(nil, true)
+		}
+		return nil
 	}
 	return awaitConnected(ctx, conn)
 }
@@ -647,14 +655,18 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 	}
 }
 
+// RequestOnConnectionWithoutWait makes one watched request without waiting for admission.
+// A caller holding a lock sends nothing when the connection is down. A slow read keeps
+// waiting within ctx while the connection's status record still reports it up.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if client.jetStreamWatchTaken != nil {
 		client.jetStreamWatchTaken()
 	}
-	watch, read := client.watchConnectionWithin(ctx)
-	if !read {
-		return zero, reconnectWaitEnded(ctx)
+	held := client.lockHeld(ctx)
+	watch, err := client.watchConnectionWithin(ctx)
+	if err != nil {
+		return zero, namedJetStreamCall(err)
 	}
 	if watch.conn == nil {
 		return request(ctx)
@@ -662,11 +674,14 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	if client.beforeRequestSend != nil {
 		client.beforeRequestSend()
 	}
-	down, read := readWithin(ctx, func() bool { return connecting(watch.conn) })
+	down, read := readHeldWithin(ctx, held, watch.conn, func() bool { return connecting(watch.conn) })
 	if !read {
-		return zero, reconnectWaitEnded(ctx)
+		return zero, namedJetStreamCall(client.unreadBeforeSend(ctx, watch.conn))
 	}
 	if down {
+		if held {
+			return zero, namedJetStreamCall(client.lostOrClosed(nil, true))
+		}
 		watch = connWatch{}
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
@@ -711,11 +726,14 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 }
 
 func jetStreamCallLost(c *Client, cause error) error {
-	named := c.lostOrClosed(cause, false)
-	if !errors.Is(named, ErrRequestLostWithConnection) {
-		return named
+	return namedJetStreamCall(c.lostOrClosed(cause, false))
+}
+
+func namedJetStreamCall(err error) error {
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		return err
 	}
-	return fmt.Errorf("bus: a JetStream call: %w", named)
+	return fmt.Errorf("bus: a JetStream call: %w", err)
 }
 
 func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
@@ -1098,12 +1116,71 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 	return refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, kv.legacy.Status))
 }
 
+// Bounded is call, a bucket call on conn that takes no context, as a caller holding ctx waits for
+// it: nats.go's KV reads, writes and deletes take none and wait out the JetStream MaxWait (10 s), so
+// the wait ends at the earlier of call's answer and ctx's end. conn is the connection the bucket's
+// handle is on (KeyValue.Conn), and nil waits for none.
+//
+// call starts only once conn can take it. While nats.go reconnects conn, which with the reconnect
+// buffer off refuses every send at once, a caller holding a lock returns an unsent loss.
+// Others wait within ctx (awaitConnectedFor). If ctx ends there, answered is false and err is
+// ErrReconnecting with ctx's error, `bus: NATS is reconnecting: context deadline exceeded`, so the
+// caller's answer says why the bus did not answer. ctx is read again once the wait ends, before
+// the call starts, so a call never starts after its caller's ctx has ended. A ctx found ended
+// there starts no call either, and its err is the same ErrReconnecting while nats.go reconnects
+// conn, and ctx's bare error while nats.go is not connecting or reconnecting conn (endedUnsent). A
+// connection that drops again after the wait refuses the call itself, which a KeyValue call names
+// ErrReconnecting (kvAnswer).
+//
+// The wait and endedUnsent read conn's state, and each read waits for nats.go's connection lock,
+// which nats.go holds through a reconnect's dial and handshake. So each read is made on a goroutine
+// of its own and waited for within ctx (readWithin). A call made during a handshake waits for the
+// connection as a call made between two attempts does: when ctx ends first, it starts no call, and
+// its err is the same ErrReconnecting, at ctx's end. Each read is given ConnLockWait however soon
+// ctx ends, so a connection whose lock is free gives the answers above under any ctx, and a call
+// made during a handshake under a ctx that ends sooner answers once ConnLockWait has passed. A read
+// left running when Bounded returns ends when nats.go lets the lock go, and changes nothing.
+//
+// A start's waits on the cluster pass a nil conn (sentAgain, limitedRead, updateStream and the
+// stream ensure's migrate and purge): their requests go through a JetStream context that names a
+// send nats.go refuses while it reconnects (namedRequests), so such a send fails at once as
+// ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence
+// (unanswered). A call that waits for its client's connection itself passes a nil conn too: a send
+// window's first pin (window.pinFirst). So does a call that reads its connection's state itself, an
+// intake's flush of its hand-backs (delivery's flushHandBacks). A read of roles.Buckets is not a
+// Bounded call: it is bounded on its client's connection (BoundedOnConnection), which waits for
+// that client's connection before it starts the read. The listener's flush that /healthz and
+// /readyz share passes a nil conn too (cmd/listener busAnswers): a flush takes nats.go's
+// connection lock before it waits on its context, and again to forget its PING once that context
+// ends, so a reconnect's handshake would otherwise hold the check past its budget. A call on a bucket
+// handle that must also end at its connection's loss is BoundedOn, which waits for the connection
+// as this does before it starts the call.
+// A legacy JetStream read (namedRead) passes a nil conn too: nats.go takes its connection lock to
+// remove the request's reply entry when ctx ends.
+//
+// Once call has started, answered is false when ctx ended first, and err is then ctx's error; the
+// abandoned call runs on to its own end and its answer is dropped. So a write or a delete that was
+// sent may still land after the caller has answered (each caller says why that is safe), and one
+// still waiting for the connection when ctx ended was never sent and never lands. A ctx that can
+// never end (context.Background, which a caller with no request behind it passes) is simply call,
+// in this goroutine, with no wait: there is no deadline to wait within, so a call on a
+// reconnecting connection fails at once as ErrReconnecting. A background loop is not such a
+// caller: the role claim reaper passes its own loop's ctx, which the listener's shutdown ends
+// under a pass in flight or a wait (store.StartRoleClaimReaper).
+// An answer ready when ctx ends wins over ctx's error.
+//
+// A panic in call while the wait runs reaches the caller as a panic of its own, with the value
+// call panicked with, so a caller that recovers panics recovers it: the wait logs the stack of
+// call's goroutine once at ERROR, to the logger of the client that owns conn (loggerOwning), since
+// the caller's own trace does not show it, then panics again (startBounded). A panic once the wait
+// has ended without call's answer has no caller left to reach and ends the process from call's
+// goroutine. Under a ctx that can never end, call's panic is already the caller's.
 func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)) (value T, answered bool, err error) {
 	if ctx.Done() == nil {
 		value, err = call()
 		return value, true, err
 	}
-	if err := awaitConnected(ctx, conn); err != nil {
+	if err := awaitConnectedFor(ctx, conn); err != nil {
 		return value, false, err
 	}
 	if ctx.Err() != nil {
