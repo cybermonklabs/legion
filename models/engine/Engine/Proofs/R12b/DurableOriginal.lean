@@ -10,8 +10,8 @@ original certificate is LiveDelivery, which is also the sole premise of R9A. -/
 theorem durableLifeOfLiveDelivery (live : CertifiedOriginal Temporal LiveDelivery) :
     CertifiedOriginal Temporal DurableLife := by
   intro r input boot causal temporal
-  exact ⟨Contracts.Proofs.R9A.r9AOfLiveDelivery live r input boot causal temporal,
-    Contracts.Proofs.R9ARecovery.certifiedRecoveryRecords r input boot causal temporal⟩
+  have original := Contracts.Proofs.R9A.r9AOfLiveDelivery live r input boot causal temporal
+  exact ⟨original.1, original.2.2⟩
 
 theorem reportObligationOfLiveDelivery (live : CertifiedOriginal Temporal LiveDelivery) :
     r12_19_sourceObligation :=
