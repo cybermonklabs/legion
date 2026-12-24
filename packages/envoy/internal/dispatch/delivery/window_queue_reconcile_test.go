@@ -171,7 +171,9 @@ func TestARepositoryReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsRules(t *test
 	defer func() {
 		cancel()
 		answer()
-		<-done
+		if err, ok := <-done; ok && err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("cancel the former holder's pass: %v", err)
+		}
 	}()
 	testwait.Receive(t, "the former holder's list of open pull requests", entered)
 
