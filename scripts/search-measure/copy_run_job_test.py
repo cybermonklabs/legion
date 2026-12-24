@@ -360,7 +360,7 @@ class BunTest(JobFixture):
             archive.addfile(entry, io.BytesIO(self.binary))
 
     def execute_plan(self, run, *, machine="x86_64", fetch=None, execute=None):
-        def make_job(_plan, writer, _scratch):
+        def make_job(_plan, writer, _scratch, *, work_root=None):
             run.writer = writer
             return run
 
