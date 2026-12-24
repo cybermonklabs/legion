@@ -35,6 +35,8 @@ fi
 case $(<"$state") in
   base) ;;
   none)
+    # The no-base fact names a head-only run, which holds no base pin to compare the head's with
+    # and no base trusted root to verify against; the ci job always stages its base.
     echo "jj-pin-attestation: the run has no change base (CI_COMPARISON_KIND=none), so no jj pin is compared, and no archive and no attestation is read"
     exit 0
     ;;
