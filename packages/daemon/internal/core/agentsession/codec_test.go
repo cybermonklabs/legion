@@ -14,7 +14,7 @@ func TestInitReadsTheCheckpointsLayout(t *testing.T) {
 		Seq: 41, Parent: "parent", Turn: 3, Phase: Running, Step: 2, Calling: true, Cancel: Cancelling,
 		Started: []int64{7}, Taken: []int64{8}, Joined: []int64{9}, Waiting: []int64{10, 11},
 		Calls: []Call{{ID: "c1", Placement: PlaceDriver, Turn: 3, Status: Started, Opened: 12, EndsTurn: true}},
-		Floor: 5, Compacting: true, Method: "soft", CoversTo: 6, Session: SessionClosing, EndCode: CodeCancelled,
+		Floor: 5, Compacting: true, Method: "soft", CoversTo: 6, Session: SessionClosing, EndCode: CodeCancelled, Shown: 6,
 	}
 	encoded := EncodeState(s)
 	got, err := Init(StateVersion, encoded)
@@ -32,5 +32,15 @@ func TestInitReadsTheCheckpointsLayout(t *testing.T) {
 	}
 	if _, err := Init(StateVersion, append(encoded, 0)); err == nil || !strings.Contains(err.Error(), "1 bytes remain after the fields of layout") {
 		t.Fatalf("a byte after the layout's fields: %v; want it refused", err)
+	}
+	// Layout 0 ends at Lost; layout 1 adds Shown, eight bytes, after it.
+	layout0 := encoded[:len(encoded)-8]
+	old := s
+	old.Shown = 0
+	if got, err := Init(0, layout0); err != nil || !reflect.DeepEqual(got, old) {
+		t.Fatalf("Init(0, a layout-0 state) = %+v, %v; want %+v, Shown 0", got, err, old)
+	}
+	if _, err := Init(1, layout0); err == nil {
+		t.Fatal("a layout-0 state read as layout 1; want it refused for its missing Shown")
 	}
 }

@@ -13,7 +13,10 @@ import (
 // Init keeps reading every earlier layout, so a driver of the new release resumes every session an
 // earlier one checkpointed. A value added at the end of an enum needs no new layout: no earlier state
 // holds it, and an earlier reader refuses it by the enum's bound.
-const StateVersion = 0
+//
+// Layout 1 adds Shown after Lost. A layout-0 state reads Shown as 0, which only holds compaction
+// back until the session's next answered reply.
+const StateVersion = 1
 
 // EncodeState writes a checkpoint's core_state in layout StateVersion, the format the Lean copy
 // reads: an int64 as 8 bytes little-endian, a bool as one byte, a length as an unsigned varint, a
@@ -52,6 +55,7 @@ func EncodeState(s State) []byte {
 	w.int64(int64(s.Session))
 	w.int64(int64(s.EndCode))
 	w.bool(s.Lost)
+	w.int64(s.Shown)
 	return w.buf
 }
 
@@ -100,6 +104,9 @@ func Init(version int, state []byte) (State, error) {
 	s.Session = SessionState(r.enum(uint64(SessionClosed)))
 	s.EndCode = TurnCode(r.enum(uint64(CodeStepLimit)))
 	s.Lost = r.bool()
+	if version >= 1 {
+		s.Shown = r.int64()
+	}
 	if s.Code == reservedTurnCode || s.EndCode == reservedTurnCode {
 		r.fail(fmt.Errorf("reserved turn code %d", reservedTurnCode))
 	}
