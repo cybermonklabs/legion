@@ -512,4 +512,15 @@ theorem droppedDecisionOfMatchedTemporal (original : CertifiedOriginal Temporal 
 
 #print axioms droppedDecisionOfMatchedTemporal
 
+theorem workRecoveryControlsOfDurableLife (original : CertifiedOriginal Temporal DurableLife) :
+    r12_19_obligationDecision WorkArm.dropsDecision.rules ∧
+    r12_19_decisionIntent WorkArm.splitsIntent.rules := by
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  exact ⟨droppedDecisionOfMatchedTemporal original merge (workRecoveryTemporal merge .original)
+      (workRecoveryTemporal merge .dropsDecision),
+    splitIntentOfMatchedTemporal original merge (workRecoveryTemporal merge .original)
+      (workRecoveryTemporal merge .splitsIntent)⟩
+
+#print axioms workRecoveryControlsOfDurableLife
+
 end Engine.V7.Proofs.R12b.RecoveredDecision

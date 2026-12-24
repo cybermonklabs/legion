@@ -1631,4 +1631,224 @@ private theorem workTailDaemon {merge arm n e t}
     obtain ⟨_, tracked, _⟩ := enabled
     cases arm <;> cases tracked
 
+private def workPulse (arm : WorkArm) (p : Part) (event : RuleRunner.Event) : Prop :=
+  arm = .dropsDecision ∧ p = .dispatch ∧ event = .fleet answerLabel
+
+private def workDispatchTimed : TimedFleet.Event → Prop
+  | .base action => DispatchHandler (.base action) ∨ ∃ id, action = .engine (.engine (.commitAsk id))
+  | event => DispatchHandler event
+
+private theorem workTailDispatchBase {merge arm n action next}
+    (step : Fleet.Step (fleet (workTailPoint merge arm n)) .dispatch action next)
+    (selected : workDispatchTimed (.base action)) : workPulse arm .dispatch (.fleet (.base action)) := by
+  rcases selected with handler | ⟨id, rfl⟩
+  · cases action <;> try cases handler
+    case admission event =>
+      cases event <;> try cases handler
+      cases step
+      cases ‹Admission.Step _ _ _ _›
+      expose_names
+      cases arm <;> have same : _ = 3 := onlyRecoveryCell sent
+      all_goals subst_vars
+      all_goals contradiction
+    case work event =>
+      cases event <;> try cases handler
+      cases step
+      obtain ⟨rfl, rfl⟩ := workTailOnlyRecurringAnswer (‹WorkStep _ _ _ _›)
+      exact ⟨rfl, rfl, rfl⟩
+    case terminal event =>
+      cases event <;> try cases handler
+      cases step
+      cases ‹TerminalStep _ _ _ _› <;> expose_names
+      all_goals cases arm <;> cases sent
+    case engine event =>
+      cases event <;> try cases handler
+      all_goals cases step
+      all_goals cases ‹V7.Step _ _ _ _›
+      all_goals expose_names
+      all_goals cases arm
+      all_goals first | cases sent | cases refused | cases decided |
+        (obtain ⟨key, present⟩ : ∃ key, ((fleet (workTailPoint merge _ n)).engine.owed key).isSome = true :=
+          ⟨_, by assumption⟩
+         cases present)
+  · cases step
+    cases ‹V7.Step _ _ _ _›
+    cases ‹Move _ _ _ _›
+    expose_names
+    by_cases newAsk : id = 7
+    · subst id; cases arm <;> cases fresh
+    by_cases oldAsk : id = 2
+    · subst id; cases arm <;> cases fresh
+    cases arm <;>
+      change put (put (fun _ : Nat => (none : Option PersonAsk)) 2 (some _)) 7 (some _) id = some _ at authored
+    all_goals simp [put, newAsk, oldAsk] at authored
+
+private theorem workTailDispatchFromTimed {merge arm n event t}
+    (edge : TimedFleet.Step (workTailPoint merge arm n).fleet .dispatch event t)
+    (selected : workDispatchTimed event) : workPulse arm .dispatch (.fleet event) := by
+  cases edge
+  exact workTailDispatchBase (by assumption) selected
+
+private theorem workTailDispatchTimedOffer {merge arm n e t event}
+    (edge : RuleRunner.Step arm.rules (workTailPoint merge arm n) .dispatch e t)
+    (label : timedEvent e = some event) (selected : workDispatchTimed event) :
+    workPulse arm .dispatch e := by
+  cases edge <;> try dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at label <;>
+    try contradiction
+  case fleet =>
+    cases label
+    cases ‹Audit.MoveWith _ _ _ _ _› <;> first
+      | exact workTailDispatchFromTimed (by assumption) selected
+      | contradiction
+      | (cases arm <;> contradiction)
+  case admission =>
+    cases label
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+      | exact workTailDispatchFromTimed (by assumption) selected
+      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;>
+         exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)))
+      | contradiction
+  case parent =>
+    cases label
+    cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
+      | exact workTailDispatchFromTimed (by assumption) selected
+      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;>
+         exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)))
+      | contradiction
+  case eligibility =>
+    cases label
+    exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h))
+  case duties =>
+    cases ‹NativeDuties.Event› <;> try dsimp [timedEvent, NativeDuties.Event.timedEvent] at label
+    all_goals try (cases ‹NativeDuties.Duty› <;> dsimp [timedEvent, NativeDuties.Event.timedEvent] at label)
+    all_goals cases label
+    all_goals first | exact False.elim selected |
+      exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h))
+
+private theorem workTailDispatch {merge arm n e t}
+    (edge : RuleRunner.Step arm.rules (workTailPoint merge arm n) .dispatch e t)
+    (selected : dispatchSelected e) : workPulse arm .dispatch e := by
+  rcases selected with ⟨event, label, handler⟩ | ⟨id, label⟩ | localEvent
+  · exact workTailDispatchTimedOffer edge label (by cases event <;> first | exact handler | exact Or.inl handler)
+  · exact workTailDispatchTimedOffer edge label (Or.inr ⟨id, rfl⟩)
+  cases e <;> try (change False at localEvent; contradiction)
+  case request event =>
+    have settled := workTailRequestQuiet merge arm n
+    cases event <;> try (change False at localEvent; contradiction)
+    exact (settled.1 _ _ edge).elim
+  case duties event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    case session =>
+      cases edge
+      cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+      obtain ⟨attempt, failure, found⟩ : ∃ attempt failure,
+        (workTailPoint merge arm n).native.duties.failures attempt = some failure := ⟨_, _, by assumption⟩
+      cases arm <;> cases found
+    case finalized =>
+      cases edge
+      · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+        cases ‹NativeFinalization.Step _ _ _ _ _ _›
+        obtain ⟨_, found⟩ : ∃ outcome, (workTailPoint merge arm n).native.finalization.outcomes _ = some outcome :=
+          ⟨_, by assumption⟩
+        cases arm <;> cases found
+      · expose_names
+        cases arm <;> simp [WorkArm.rules, RuleRunner.Rules.creditsWrongDelivery] at fault
+      · cases arm <;> contradiction
+  case finalization event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases edge
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
+    obtain ⟨_, found⟩ : ∃ outcome, (workTailPoint merge arm n).native.finalization.recorded _ = some outcome :=
+      ⟨_, by assumption⟩
+    cases arm <;> cases found
+  case workerDueSource event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases edge
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
+    obtain ⟨attempt, since, due, found⟩ : ∃ attempt since due,
+      (workTailPoint merge arm n).native.workers.due (attempt, since) = some due := ⟨_, _, _, by assumption⟩
+    cases arm <;> cases found
+  case openChoice => cases edge; exact (workTailNoIdle merge arm n _ (by assumption)).elim
+  case drain event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases edge
+    all_goals cases ‹NativeDrain.Step _ _ _ _ _ _›
+    all_goals expose_names
+    case boot => cases (workTailLedger merge arm n _).2.symm.trans down
+    all_goals first
+      | exact (workTailNotDraining draining).elim
+      | (obtain ⟨_, old, target, phase⟩ := (‹NativeDrain.InDrain _ _ _›)
+         exact (workTailNotDraining phase).elim)
+
+private theorem workTailNoScoped (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) (event : RuleRunner.Event) :
+    ¬ scopedDispatchSelected (workTailPoint merge arm n) event := by
+  rintro (⟨i, epoch, address, source, ⟨old, target, phase⟩, _⟩ |
+    ⟨i, epoch, source, attached, _⟩ | ⟨i, epoch, duty, disp, _, record⟩ |
+    ⟨id, decision, rejected, _⟩ | ⟨i, attempt, source, successor, _, cancellation⟩)
+  · exact workTailNotDraining phase
+  · cases arm <;> cases attached
+  · obtain ⟨_, _, _, _, target, phase, _⟩ := record
+    exact workTailNotDraining phase
+  · obtain ⟨_, found, undecided, _, noRequest⟩ := rejected
+    cases arm
+    · have same : id = 4 := onlyRecoveryCell found
+      subst id; cases undecided
+    · have same : id = 4 := onlyRecoveryCell found
+      subst id
+      have sameDecision : probe.decision = decision := Option.some.inj found
+      subst decision
+      exact noRequest 5 rfl
+    · have same : id = 4 := onlyRecoveryCell found
+      subst id; cases undecided
+  · obtain ⟨_, ⟨old, target, phase⟩⟩ := cancellation.1
+    exact workTailNotDraining phase
+
+private theorem workTailQuiet (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) :
+    QuietAtWith arm.rules (workTailPoint merge arm n) recoveryMail (workPulse arm) where
+  daemon _ _ edge selected := (workTailDaemon edge selected).elim
+  dispatch _ _ edge selected := workTailDispatch edge selected
+  transport _ _ _ edge := workTailTransport merge arm n edge
+  duty duty attempt _ _ _ := workTailNoFreshDuty merge arm n duty attempt
+  scopedOffers e _ _ := workTailNoScoped merge arm n e
+
+private theorem workRecoveryTailMail (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) :
+    (workRecoveryRun merge arm).sender (30 + n) = recoveryMail := by
+  cases arm
+  · exact (recoveryGoodPrefix merge).joinSenderAtTail (committedClockTail merge false) rfl
+      (recoveryGoodPrefixEnds merge).1.symm (recoveryGoodPrefixEnds merge).2.symm n
+  · exact (recoveryDecisionPrefix merge).joinSenderAtTail (recoveryDecisionTail merge) rfl
+      (recoveryDecisionPrefixEnds merge).1.symm (recoveryDecisionPrefixEnds merge).2.symm n
+  · exact (recoverySplitPrefix merge).joinSenderAtTail (committedClockTail merge true) rfl
+      (recoverySplitPrefixEnds merge).1.symm (recoverySplitPrefixEnds merge).2.symm n
+
+private theorem workRecoveryReleaseReady (merge : OpaqueMerge.State) (arm : WorkArm) (n : Nat) :
+    ((workRecoveryRun merge arm).state n).fleet.release = .ready 0 := by
+  by_cases before : n < 30
+  · rw [((workRecoveryBefore merge arm).1 n (by omega)).1]
+    cases arm <;> rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
+      | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest <;> first | omega | rfl
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 30 ≤ n by omega)
+    rw [workRecoveryAfterState]
+    cases arm <;> rfl
+
+theorem workRecoveryTemporal (merge : OpaqueMerge.State) (arm : WorkArm) :
+    Temporal (workRecoveryRun merge arm) := by
+  apply temporalFromScheduledTail (finish := 30) (pulse := workPulse arm)
+  · intro sample after
+    obtain ⟨n, rfl⟩ := Nat.exists_eq_add_of_le after
+    rw [workRecoveryAfterState, workRecoveryTailMail]
+    cases arm
+    · exact workTailQuiet merge .original ((committedEnd merge false).fleet.now + n)
+    · exact workTailQuiet merge .dropsDecision (1 + n / 2)
+    · exact workTailQuiet merge .splitsIntent ((committedEnd merge true).fleet.now + n)
+  · rintro p e ⟨rfl, rfl, rfl⟩
+    exact workRecoveryPulseScheduled merge
+  · exact workRecoveryClockRuns merge arm
+  · intro n episode active
+    change ((workRecoveryRun merge arm).state n).fleet.release = .active episode at active
+    cases (workRecoveryReleaseReady merge arm n).symm.trans active
+  · cases arm <;> rfl
+
+#print axioms workRecoveryTemporal
+
 end Engine.V7.Proofs.R12b.RecoveredDecision
