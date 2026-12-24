@@ -67,14 +67,7 @@ var runSources = `select data->>'kind', data->>'id' from going_events
 	union select 'message', message_id::text from going_request_posts
 	where request_id = ` + store.CanonicalUUID("$1::text") + ` and message_id is not null`
 
-// RunSourcesSeen reports whether who can still read every item the short answer run id used, by
-// each item's read route's own test (access.SeesItems) for who as access.Resolve resolves them. A
-// run that used no item is seen. The answer's text can quote or name any of them, and its
-// citations name them, so a reader who cannot read one reads none of the answer. A caller reads
-// the frames it answers and this check from one snapshot, such as one read-only transaction at
-// REPEATABLE READ: a running answer can commit a citation between two reads, and a check made
-// before it did not see that citation.
-func RunSourcesSeen(ctx context.Context, q store.Queryer, id string, who model.Actor) (bool, error) {
+func runSourcesSeen(ctx context.Context, q store.Queryer, id string, who model.Actor) (bool, error) {
 	rows, err := q.Query(ctx, runSources, id, contracts.GoingEventItem)
 	if err != nil {
 		return false, err
@@ -140,7 +133,7 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 	if betweenInteractionReads != nil {
 		betweenInteractionReads()
 	}
-	seen, err := RunSourcesSeen(ctx, q, id, who)
+	seen, err := runSourcesSeen(ctx, q, id, who)
 	if err != nil {
 		return nil, fmt.Errorf("check the sources of interaction %s: %w", id, err)
 	}
