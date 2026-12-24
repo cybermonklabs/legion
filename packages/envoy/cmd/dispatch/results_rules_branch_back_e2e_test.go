@@ -7,15 +7,6 @@ import (
 	"testing"
 )
 
-// The check c-map-head: the branch an architecture source imports moves back to a commit Dispatch
-// imported before, whose .dispatch/ci-checks.yaml differs from the file Dispatch imported last.
-// The newest read of the file names the version the results read resolves through, so after the
-// move the version of the commit the branch stands at applies again, and the move stores no
-// version. Here the old job maps to two jobs at commit A and to one of them at commit C, and the
-// job only A's file names fails at the head, so A's file reads the check a fail and C's file reads
-// it a pass. The head's runs reach Dispatch's CI record whole, through the listener's CI copies
-// (serveHead), and the loopback GitHub is given none: the last step fails where a results read or
-// a settle reads CI at GitHub.
 func TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)

@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// RetireMergeForwardAtBoot drops obsolete work before the outbox starts. The boot holds only
-// its own project lock, so other projects must keep the work their older daemons still use.
 func (s *Store) RetireMergeForwardAtBoot(ctx context.Context, project string) error {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err

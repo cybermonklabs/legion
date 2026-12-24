@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-// fakeHub is the address of a server that sends the i-th client it admits the INFO of builds[i]
-// (the last build to each after them) as the server hub-<i+1>, and answers each PING it reads.
-// served receives i once the server answered the i-th client's first PING, and drop ends the
-// connection of the latest client. The server ends when t ends.
 func fakeHub(t *testing.T, builds ...natsversion.HubBuild) (address string, served <-chan int, drop func()) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -78,13 +74,8 @@ func fakeHub(t *testing.T, builds ...natsversion.HubBuild) (address string, serv
 	}
 }
 
-// listed is the patched build the rule of a gate in these tests lists: the hub's own rule is unset
-// until a fixed build ships, so a test sets its own.
 var listed = natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}
 
-// servingAcrossAReconnect is what serving answers on a connection to a fake hub whose first server
-// runs a listed build and whose second, which the connection reconnects to, runs another: at
-// start, and once the connection is on the second server.
 func servingAcrossAReconnect(t *testing.T, serving func(*nats.Conn) func(context.Context) error) (atStart, afterReconnect error) {
 	t.Helper()
 	unlisted := natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: "def5678"}
@@ -105,10 +96,6 @@ func servingAcrossAReconnect(t *testing.T, serving func(*nats.Conn) func(context
 	return atStart, gate(testwait.Context(t))
 }
 
-// A service on the hub stops serving once its connection reconnects from a server whose build is
-// listed to one whose build is not: the gate reads the INFO of the server the connection is on,
-// which the bus kept when it dialled it. The control is a gate that checks only at start, which
-// keeps serving after that reconnect, so the test's assertion fails it.
 func TestAServiceStopsServingAfterAReconnectToAnUnlistedBuild(t *testing.T) {
 	t.Parallel()
 	gate := func(conn *nats.Conn) func(context.Context) error {
@@ -145,9 +132,6 @@ func TestAServiceStopsServingAfterAReconnectToAnUnlistedBuild(t *testing.T) {
 	})
 }
 
-// A gate of a service with two connections to the hub refuses while the server either one is on
-// does not pass, though the first is on a listed build. The control is a gate that reads only the
-// first connection, which serves, so the assertion fails it. A gate with no connection refuses.
 func TestAGateRefusesWhereAnyOfItsConnectionsIsOnAServerThatDoesNotPass(t *testing.T) {
 	t.Parallel()
 	rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{listed}}
@@ -171,9 +155,6 @@ func TestAGateRefusesWhereAnyOfItsConnectionsIsOnAServerThatDoesNotPass(t *testi
 		"a gate with no connection")
 }
 
-// passesOnly is a refusal of service that serves the builds passes passes, as a rule's Refusal does
-// with its own Passes: it reads nothing while the rule does not check service, by setFor or, where
-// setFor is nil, the rule's own SetFor, and refuses with natsversion.ErrHubNotFixed.
 func passesOnly(rule natsversion.HubRule, service natsversion.Service, passes func(natsversion.HubRule, natsversion.Service, natsversion.HubBuild) bool, setFor func(natsversion.HubRule, natsversion.Service) bool) func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error {
 	if setFor == nil {
 		setFor = natsversion.HubRule.SetFor
@@ -193,14 +174,6 @@ func passesOnly(rule natsversion.HubRule, service natsversion.Service, passes fu
 	}
 }
 
-// A gate serves on a fixture server whose INFO names a build the rule passes, and refuses the rest
-// with natsversion.ErrHubNotFixed: a release at or above the minimum by semver that the rule does
-// not refuse, or a patched build listed by version and commit both. A cut of a release line
-// announces the version of the release it patches, so only its commit tells it from stock. A
-// listed patched build checks no service by itself: its general value has it check every service,
-// and a hold the services it names, ahead of the minimum, so a gate of a service neither names is
-// not checked until a minimum is set. Eleven planted checks a looser reading would write each take
-// the row named beside it the wrong way, so the rows fail each one.
 func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 	t.Parallel()
 	const commitA, commitB = "abc1234", "def5678"
@@ -254,8 +227,6 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 		{"a listed cut of 2.15.4, held: fan-out, on 2.15.4 with no commit", cutHeld, fanOut, natsversion.HubBuild{Version: "2.15.4"}, false},
 		{"a listed cut of 2.15.4, held: fan-out, on 2.15.4 at another commit", cutHeld, fanOut, natsversion.HubBuild{Version: "2.15.4", GitCommit: "1234abc"}, false},
 	}
-	// Each planted check is a passes function and, where the check reads the hold its own way,
-	// which services it checks (nil for the rule's own SetFor).
 	planted := []struct {
 		name, wrongOn string
 		passes        func(natsversion.HubRule, natsversion.Service, natsversion.HubBuild) bool
@@ -337,8 +308,6 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 	}
 }
 
-// The first line of a socket is kept as its INFO however the reads split it, and nothing is kept
-// of a first line that is not an INFO, such as a TLS record, or that passes infoLineMax.
 func TestTheFirstINFOOfASocketIsReadAcrossReads(t *testing.T) {
 	t.Parallel()
 	const line = `INFO {"server_id":"hub-1","version":"2.15.4-envoy.1","git_commit":"abc1234","proto":1}` + "\r\nPONG\r\n"
@@ -364,15 +333,8 @@ func TestTheFirstINFOOfASocketIsReadAcrossReads(t *testing.T) {
 	}
 }
 
-// stampFlag is how a host go test stamps this test binary's nats-server with a commit, as
-// bus_test's x_defs does under Bazel: an in-process server's INFO gives as git_commit what that
-// variable holds, and a test binary has no VCS stamp that nats-server's init would read instead.
 const stampFlag = "-ldflags=-X=github.com/nats-io/nats-server/v2/server.gitCommit=e2e7cb1"
 
-// A server whose INFO names no git_commit is refused while its version is listed at its commit:
-// the server is a stamped one, served directly under the same rule, and its commit is removed only
-// by testnats.StripCommitRelay, so the refusal is the missing commit's and never an unstamped
-// build's.
 func TestAGateRefusesAStampedServerReadWithoutItsCommit(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)

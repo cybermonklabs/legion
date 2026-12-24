@@ -130,11 +130,6 @@ func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 	}
 }
 
-// envoy_sessions_reaped_total counts the records a pass deleted at the gone horizon, one for each,
-// and nothing else. A record the bucket's own maximum age removed is no session a pass took away:
-// the bucket dropped it with no delete marker, so the copy may still hold its row when a pass
-// judges it gone, and the pass's delete, conditioned on the revision the copy holds, finds no such
-// revision and counts nothing.
 func TestAReapedSessionIsCountedAndARecordExpiredAtItsMaxAgeIsNot(t *testing.T) {
 	t.Parallel()
 	const reapedName, reapedHelp = "envoy_sessions_reaped_total", "Session records deleted at the gone horizon with no clean stop"

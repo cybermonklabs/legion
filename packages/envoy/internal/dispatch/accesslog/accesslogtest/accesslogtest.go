@@ -17,8 +17,6 @@ func Lines(logged string) []string {
 	return linesOf(logged, Message)
 }
 
-// ShareLines are the share lines of logged, a log written by slog's text handler as cmd/dispatch
-// installs it, in order.
 func ShareLines(logged string) []string {
 	return linesOf(logged, ShareMessage)
 }
@@ -38,7 +36,6 @@ func ShareLine(minute time.Time, kind, caller string, milliseconds int64, share 
 		ShareMessage, minute.UTC().Format(time.RFC3339), kind, caller, milliseconds, share, total)
 }
 
-// Charge is one charge a ledger made, as accesslog.Shares.OnChargeForTest hands it on.
 type Charge struct {
 	Kind, Key    string
 	Milliseconds int64

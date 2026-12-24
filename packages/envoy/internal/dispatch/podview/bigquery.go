@@ -55,15 +55,11 @@ func (r *Reader) readSpend(ctx context.Context, ids []string) (map[string]float6
 	return spend, nil
 }
 
-// tableProject is the project a table's name begins with, which its read's job runs in: a reader
-// of the table then needs bigquery.jobs.create in that project, and the job's bytes bill there.
 func tableProject(table string) string {
 	project, _, _ := strings.Cut(table, ".")
 	return project
 }
 
-// bigQueryAnswer is the part of jobs.query's and jobs.getQueryResults' answer a read uses. BigQuery
-// writes schema on a job that finished; a finished answer with none is no result.
 type bigQueryAnswer struct {
 	JobComplete  bool `json:"jobComplete"`
 	JobReference struct {

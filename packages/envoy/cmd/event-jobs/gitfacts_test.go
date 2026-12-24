@@ -224,12 +224,6 @@ func TestGitFactsReadsAClosedPullRequestOnceMoreAndThenNoMore(t *testing.T) {
 	}
 }
 
-// TestGitFactsReadsACloseTheStoreHeldOnlyAfterTheRunThatMissedIt has #2's close sent at day 3.2,
-// before the run at day 3.5 stamped, and stored only after that run read the stored items. That run
-// reads #2 open and keeps the backfill's state_at. The next run reads #2 closed, as of the close's
-// send time, and the run after leaves #2 out. The control: runList over the same read, with the
-// newest run's run_at in place of its state_at, as the job compared before, keeps #2 open, so no
-// run would read the close.
 func TestGitFactsReadsACloseTheStoreHeldOnlyAfterTheRunThatMissedIt(t *testing.T) {
 	h := buildFactsHistory(t)
 	backfill := h.run(3)
@@ -263,11 +257,6 @@ func TestGitFactsReadsACloseTheStoreHeldOnlyAfterTheRunThatMissedIt(t *testing.T
 	}
 }
 
-// TestGitFactsKeepsABackfilledStateAgainstAnOlderItemStoredLater has GitHub hold #2 closed when the
-// backfill at day 3 reads it, and an open item of #2, sent at day 2.9, stored after the backfill.
-// The runs after do not read #2: the item is older than the state the backfill read. The control:
-// a list from the stored items alone reads #2 open. An item sent after the backfill, at day 4.5,
-// reopens #2 at the next run.
 func TestGitFactsKeepsABackfilledStateAgainstAnOlderItemStoredLater(t *testing.T) {
 	h := buildFactsHistory(t)
 	h.github.addPull(2, factsAt(0.6), "closed")
@@ -292,10 +281,6 @@ func TestGitFactsKeepsABackfilledStateAgainstAnOlderItemStoredLater(t *testing.T
 	}
 }
 
-// TestGitFactsRunListComparesAnItemWithTheSourceOfTheRunsState holds runList to its rule: an item
-// replaces the state of a pull request's newest git_pr_runs row only when the listener sent it
-// after that state's source, the row's state_at, and an open row keeps its state_at, as does a row
-// of a pull request with a review that the store holds no fact of.
 func TestGitFactsRunListComparesAnItemWithTheSourceOfTheRunsState(t *testing.T) {
 	at := func(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
 	for _, row := range []struct {

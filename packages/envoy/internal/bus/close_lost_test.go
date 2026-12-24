@@ -102,21 +102,6 @@ func TestAReadAnsweredForItsConnectionsCloseBeforeTheLifeEndsIsLost(t *testing.T
 	}
 }
 
-// A raw call BoundedOn waits for, whose request a ForceReconnect clears, answers the loss,
-// unanswered, when nats.go answers it before the drain has ended the connection's life and the
-// goroutine beside the call takes its watch only once nats.go has reconnected. nats.go answers
-// each pending request nats.ErrDisconnected before it reports the connection reconnecting
-// (nats.go v1.55.0 :2664-2678), and a watch taken after the reconnect reads the new reconnect count
-// and settles on the life of the connection that came back, so the connection it reads is
-// connected and has not reconnected since. The life the caller took before the call is the one the
-// drop ends: the close answer waits for the watch or that life's end, and the watch taken on the
-// same connection follows that life (boundedBeside, connWatch.takenOver). The row holds the drain at
-// the drop's report until the call has answered (lateDropReport), and the goroutine beside the call
-// until nats.go has reconnected (jetStreamWatchTaken).
-//
-// The control is boundedBeside's reading of a close answer without that life: the wait for the
-// watch ends at the watch alone, which the wait reads as taken, and the call answers
-// nats.ErrDisconnected, answered.
 func TestACallBoundedOnThatAForceReconnectClearsBeforeItsWatchIsTakenIsLost(t *testing.T) {
 	t.Parallel()
 	hold := newWatchHold()

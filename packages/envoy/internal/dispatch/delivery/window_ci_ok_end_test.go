@@ -12,17 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// The merge bot takes ci-ok from the window's view of a head's checks: the view the window takes
-// from Dispatch's CI record of the head (recordWindowView), which its snapshot reads
-// (LoadWindowSnapshot). The repository requires ci-ok (seedWindowRepository), so the view judges it
-// as GitHub's required check judges it, by its newest run; contracts.CIOKEvidenceEnd, from which a
-// ci-ok run proves no check to the results read, is no part of that judgment. A ci-ok success that
-// started after the end passes the merge bot's ci-ok gate (mergebot.Ready), and a record that holds
-// no ci-ok leaves the pull request out for ci-ok (LeftOutCIOKNotPassed). So does one whose run of
-// ci-ok's job carries another name alone: ci.yaml posts `ci-ok (<why>)`, passing, where its run
-// tested nothing at the head, and contracts.NamesCIOK reads it as ci-ok's. The facts the test does
-// not hold to the gate, GitHub's mergeable answer, the delivery rank and the approval's carry, are
-// given as the gate needs them.
 func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks(t *testing.T) {
 	t.Parallel()
 	after := contracts.CIOKEvidenceEnd.Add(time.Hour)

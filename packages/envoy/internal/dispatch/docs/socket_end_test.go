@@ -321,11 +321,6 @@ func TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd(t *testing.T) {
 	}
 }
 
-// ygo ends a socket it sent a close frame by shutting its write side and reading on until the page
-// closes, so a reset does not lose the frame, and closes at once where the connection cannot shut
-// its write side alone (the pinned fork's peer.go, lingerClose). Each connection Dispatch puts
-// under a document socket shuts the write side of the TCP connection beneath it: the page reads
-// the end of the stream and can still send, and the server still reads what it sends.
 func TestADocumentSocketsConnectionsShutTheirWriteSideAlone(t *testing.T) {
 	t.Parallel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

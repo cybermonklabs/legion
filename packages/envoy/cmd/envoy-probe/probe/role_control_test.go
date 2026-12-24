@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// An intentional release must finish after a claim already in flight, whether the start, a
-// heartbeat, a retry or the explicit control sent it. The listener holds the claim before applying
-// it, and the release must wait on the pass until the claim finishes. The role's lookup, not the
-// probe's bookkeeping, must then say the role is unclaimed.
 func TestRoleControlsSerializeWithRegistrationPasses(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []string{"start", "heartbeat", "retry", "explicit claim"} {

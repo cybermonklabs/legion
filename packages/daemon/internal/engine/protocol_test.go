@@ -106,8 +106,6 @@ func TestASubmitInATaskBodyJoinsIt(t *testing.T) {
 	}
 }
 
-// A hook a task registers to run before the next task runs before the next task on the task's key
-// starts: when it runs, the engine has started only the first task.
 func TestBeforeNextHooksRunBeforeTheNextTaskOnTheKey(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
@@ -361,12 +359,6 @@ func TestAloneRunsTheOpeningStatementsInTheBody(t *testing.T) {
 	}
 }
 
-// The engine exports the peak of tree commits in flight: two tasks of distinct roots that wait for
-// each other after their handlers read 2; two tasks of one root read 1; two tasks of distinct roots
-// whose handlers take one shared lock read 1, because the lock holds until the first commits. The
-// first to take the lock holds it until the other's handler waits on it; the other's handler, which
-// takes it once the first commits, ends once the engine counts the first's commit ended, which is
-// after the database released the lock.
 func TestTheEngineExportsThePeakOfTreeCommitsInFlight(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

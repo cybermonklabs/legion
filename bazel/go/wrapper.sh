@@ -1,48 +1,4 @@
 #!/bin/sh
-# Runs the Go binary of a public test and checks the top-level case records the rules_go
-# converter writes. A deadline bounds test selection, execution and checks together.
-#
-#   --tagged <tagged-tests> <tag> <package directory>
-#       runs tagged-tests over the package's test files first, and gives the inner
-#       -test.run <the tag's tests> before its other arguments; a refusal fails the test, and no
-#       test runs.
-#   --shard <index> <count>
-#       runs the inner as shard <index> (counted from 0) of <count>: it exports
-#       TEST_TOTAL_SHARDS=<count>, TEST_SHARD_INDEX=<index> and TEST_SHARD_STATUS_FILE, a file under
-#       TEST_TMPDIR, which rules_go's test main reads (testsInShard in its generated main): of the
-#       binary's tests, in the order the binary lists them, it runs those whose position modulo
-#       <count> is <index>. Each shard of a go_test with `shards` is a test target of its own, so
-#       CI places its shards in different legs, where Bazel's shard_count would put every shard of
-#       the target in one leg. Before the inner runs it lists, with the inner's own
-#       -test.list '^(Test|Fuzz|Example)' (what a run without -test.bench runs), the tests of this
-#       shard and every test the binary declares, one a line, into shard-tests.txt and
-#       declared-tests.txt of the undeclared outputs (or TEST_TMPDIR), and exports their paths as
-#       GO_TEST_SHARD_TESTS and GO_TEST_DECLARED_TESTS for the check. A target Bazel also shards
-#       (TEST_TOTAL_SHARDS above 0 already) is refused.
-#   --check <check>
-#       saves the inner's output, its stdout and stderr together, to
-#       $TEST_UNDECLARED_OUTPUTS_DIR/inner.log as well, and once the inner has passed runs
-#       <check> <that log> <the inner's arguments>; the test fails when the check fails.
-# The inner and the check run with the test's own environment (XML_OUTPUT_FILE as Bazel set it)
-# and its working directory, the runfiles root of the main repository, from which the target's
-# $(rootpath) arguments are found.
-#
-# Under deadline.sh, the inner runs with TEST_TIMEOUT set to the whole seconds left of the
-# deadline's budget (deadline.sh's LEGION_DEADLINE_END, 5 s before its TERM) less one, after what
-# this script and the runner that ran it spent first (the builds dispatch-build-test.sh prepares):
-# rules_go sets the inner's -test.timeout from TEST_TIMEOUT, so its alarm, and t.Deadline(), come
-# no later than the budget's end, before deadline.sh's TERM; an inner whose TestMain spends more
-# runs its tests through testwait.Run, which shortens the alarm to the budget's end again. At least
-# 1 s, as 0 would turn the alarm off.
-#
-# deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
-# test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
-# its alarm, if it still runs. So a checked inner's run waits for the inner, and tee ignores TERM,
-# which keeps what the inner writes after the TERM in the test's output and in inner.log. The
-# processes the inner started still get the TERM.
-#
-# Usage (the target's args):
-#   wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]
 set -eu
 
 usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] [--native <adapter runfile>] <inner> [<argument>...]'
@@ -139,11 +95,8 @@ if [ "$caps" != default ]; then
   [ -f "$caps" ] || case_error "$target: missing caps runfile $caps"
 fi
 
-# Use the public launcher's PID to distinguish concurrent converter reports. The
-# converter opens the report exclusively and writes its XML before returning.
 record=$outputs/casecap/go-$$.jsonl
 [ ! -e "$record" ] || case_error "$target: stale report $record"
-# Catch TERM rather than ignoring it: the converter gets the default disposition.
 trap : TERM
 run_inner() {
   unset LEGION_CASE_CAPS LEGION_CASE_CAP_TARGET LEGION_CASE_CAP_CHECK \
@@ -164,8 +117,6 @@ if [ -z "$check" ]; then
   exec "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
 fi
 
-# POSIX pipelines return the logger's status. Read the test's status first so
-# neither a logging error nor the checker can mask a test failure.
 status_file=${TEST_TMPDIR:-$outputs}/.go-case-status-$$
 log=$outputs/inner.log
 tee_status=0
@@ -178,7 +129,6 @@ read -r status < "$status_file" || case_error "$target: could not read Go conver
 [ "$status" -eq 0 ] || exit "$status"
 [ "$tee_status" -eq 0 ] || exit "$tee_status"
 "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
-# Required-case checks use this to decide whether XML contains passing cases.
 export GO_TEST_WRAP_TESTV=1
 check_status=0
 "$check" "$log" "$@" || check_status=$?

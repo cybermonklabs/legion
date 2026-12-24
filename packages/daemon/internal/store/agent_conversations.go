@@ -19,18 +19,16 @@ const (
 )
 
 type AgentConversation struct {
-	Session    string
-	Project    string
-	Issue      string
-	Role       claim.Role
-	Token      claim.Token
-	Harness    runtime.Backend
-	Location   string
-	StartedAt  time.Time
-	Source     ConversationSource
-	RecordedAt time.Time
-	// StartEstimated marks a start the boot's restore estimated, which the session's next
-	// registration replaces. Only ScanConversations writes it; no read returns it.
+	Session        string
+	Project        string
+	Issue          string
+	Role           claim.Role
+	Token          claim.Token
+	Harness        runtime.Backend
+	Location       string
+	StartedAt      time.Time
+	Source         ConversationSource
+	RecordedAt     time.Time
 	StartEstimated bool
 }
 

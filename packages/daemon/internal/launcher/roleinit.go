@@ -135,9 +135,6 @@ type roleReplacement struct {
 	inHomes  bool
 	carried  bool
 	optional bool
-	// readOnly is a roleBound the role reads and never writes, which role-init binds read-only
-	// (bindReadOnly) whatever the volume under it allows: the role's gh directory, which a warm
-	// pod's container mounts writable for its launcher's writes at adoption.
 	readOnly bool
 }
 

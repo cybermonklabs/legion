@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A failed backoff write must delay another delivery even if another commit wakes the pump: the
-// handler runs again no sooner than PumpRetryFirst after it failed, though a wake came between.
 func TestFailedBackoffStillWaitsBeforeRetrying(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create function refuse_message_backoff() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;
@@ -39,7 +37,6 @@ func TestFailedBackoffStillWaitsBeforeRetrying(t *testing.T) {
 	if failure := testwait.Receive(t, "the pump round whose backoff write the trigger refuses", failures); !strings.Contains(failure, "write message backoff") {
 		t.Fatalf("the pump round failed with %q, want its backoff write refused", failure)
 	}
-	// The pump now waits after its failed round; wake it with another kind.
 	_, err := e.Submit(context.Background(), engine.Task{Name: "wake", Keys: []engine.Key{engine.Tree("A")}, Root: engine.NoTree(),
 		Open: engine.Write(st.PG(), func(ctx context.Context, tx pg.Tx, _ engine.Turn) (engine.Outcome, error) {
 			return engine.Outcome{}, engine.Send(ctx, tx, engine.Tree("C"), "unhandled", []byte(`{}`))

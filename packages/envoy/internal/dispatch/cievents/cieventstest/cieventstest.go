@@ -1,16 +1,3 @@
-// Package cieventstest writes GitHub's CI deliveries into Dispatch's CI record for a test, as the
-// CI-lane intake writes them: each delivery as the listener's copy of it, applied by the build's
-// handlers (cievents.Default, cievents.ApplyBatch) in one transaction that also marks the check
-// states owed at each head it changed (cievents.MarkOwed), as the intake's commit does. A test of a
-// reader of the record (the results routes, the check states settler, the merge bot gate, the merge
-// window) seeds the record through it rather than writing the record's tables by hand, so the rows
-// are the ones the handlers write.
-//
-// The record reads a head whole only on an active CI lane, and only from facts whose GitHub source
-// time is more than five minutes after the lane's latest activation (cievents' lanestart.go). So New
-// records an activation long before any time a test writes (ActivateLongAgo), where the database
-// holds no control of the lane, and each check_run and check_suite delivery the Writer writes carries
-// its suite's created_at, as GitHub's do, at or before the suite's first run's start.
 package cieventstest
 
 import (
@@ -27,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// GitHubActionsApp is GitHub Actions' App: its id and its slug.
 const (
 	GitHubActionsApp     = int64(15368)
 	GitHubActionsAppSlug = "github-actions"
@@ -35,10 +21,6 @@ const (
 
 const epoch = int64(1766000000000000)
 
-// Run is one check run a test writes. Status "" is completed; Conclusion is GitHub's word, "" for a
-// run that has not completed. AppID 0 is GitHub Actions, AppSlug "" its slug for GitHub Actions and
-// "app-<id>" for another App. StartedAt zero is one minute before CompletedAt, or the Writer's
-// clock where both are zero; CompletedAt zero, for a completed run, is a minute after StartedAt.
 type Run struct {
 	Repo, SHA, Name string
 	ID, SuiteID     int64
@@ -52,15 +34,6 @@ type Run struct {
 	Title, Summary  string
 }
 
-// Suite is one check suite of a head, completed with Count runs in its newest attempt. A suite of
-// GitHub Actions (AppID 0) also has its workflow run's attempts 1 to Attempt (RunID, Path, Event),
-// completed, written before the suite's completion so the completion is current, and the record
-// then holds every fact the selection reads of it. Attempt 0 is 1, Event "" is pull_request, Path ""
-// is .github/workflows/ci.yaml, RunID 0 is the suite's id plus one. Attempt k starts at Starts[k-1]
-// where Starts gives it, else StartedAt (zero: the Writer's clock) plus k-1 minutes. Where Attempt
-// is above 1, the record counts only the runs placed in it (Place). NoWorkflowRun writes a GitHub
-// Actions suite's completion alone, with no workflow_run delivery, so the record holds the gap of a
-// suite with no workflow run (cievents.GapNoWorkflowRun).
 type Suite struct {
 	Repo, SHA     string
 	ID            int64
@@ -75,8 +48,6 @@ type Suite struct {
 	NoWorkflowRun bool
 }
 
-// Writer writes deliveries into pool's record, each at the next stream sequence. It keeps the
-// created_at it gave each suite (createdAt).
 type Writer struct {
 	t           testing.TB
 	pool        *store.Pool
@@ -92,8 +63,6 @@ type suiteKey struct {
 	id        int64
 }
 
-// New is a Writer of pool's record, on a lane activated long ago (ActivateLongAgo). Its clock
-// starts an hour before the test.
 func New(t testing.TB, pool *store.Pool) *Writer {
 	ActivateLongAgo(t, pool)
 	return &Writer{t: t, pool: pool, now: time.Now().UTC().Add(-time.Hour).Truncate(time.Second), streamEpoch: epoch, created: map[suiteKey]time.Time{}}
@@ -104,15 +73,8 @@ func (w *Writer) OnStream(epoch int64) *Writer {
 	return w
 }
 
-// LaneActivatedAt is the time of the activation ActivateLongAgo records: before every GitHub time a
-// test writes.
 var LaneActivatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// ActivateLongAgo records an activation of the CI lane, generation 1, at LaneActivatedAt, in pool's
-// database where ci_lane_controls holds no row, as the intake writes one
-// (cievents.LaneControlHandler) but for its time, which the handler takes from the database's clock.
-// A database whose lane a test already activated or suspended keeps its controls as they are, and a
-// second call writes nothing.
 func ActivateLongAgo(t testing.TB, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
@@ -123,7 +85,6 @@ func ActivateLongAgo(t testing.TB, pool *store.Pool) {
 	}
 }
 
-// ServeForTest skips the operator backfill for tests of event evidence, not of cutover.
 func ServeForTest(t testing.TB, pool *store.Pool) {
 	t.Helper()
 	ActivateLongAgo(t, pool)
@@ -148,7 +109,6 @@ func (w *Writer) createdAt(repo, sha string, id int64, start time.Time) time.Tim
 	return start
 }
 
-// Runs writes each of runs as its check_run delivery, in one batch.
 func (w *Writer) Runs(runs ...Run) {
 	w.t.Helper()
 	raws := make([]cievents.Raw, 0, len(runs))
@@ -160,10 +120,6 @@ func (w *Writer) Runs(runs ...Run) {
 	Apply(w.t, w.pool, raws...)
 }
 
-// RunObjects writes each of objects, check runs as GitHub's REST answer or delivery carries them,
-// as its check_run delivery of repo, its head_sha set to sha, in one batch. An object whose
-// check_suite carries no created_at gets its suite's (createdAt), at or before its started_at, else
-// the Writer's clock.
 func (w *Writer) RunObjects(repo, sha string, objects ...map[string]any) {
 	w.t.Helper()
 	raws := make([]cievents.Raw, 0, len(objects))
@@ -199,8 +155,6 @@ func (w *Writer) RunObjects(repo, sha string, objects ...map[string]any) {
 	Apply(w.t, w.pool, raws...)
 }
 
-// Suite writes s: for a GitHub Actions suite each attempt's completed workflow_run delivery, then
-// the suite's completed check_suite delivery, in one batch.
 func (w *Writer) Suite(s Suite) {
 	w.t.Helper()
 	app, slug := appOf(s.AppID, s.AppSlug)
@@ -252,10 +206,6 @@ func (w *Writer) Suite(s Suite) {
 	Apply(w.t, w.pool, raws...)
 }
 
-// Place writes, for each of ids, a completed workflow_job delivery of repo at sha whose job id is
-// that check run's id, in attempt of workflow run runID, so the record places the run in that
-// attempt (cievents.WorkflowJobHandler), as a suite whose newest attempt is above 1 needs for each
-// run of that attempt.
 func (w *Writer) Place(repo, sha string, runID int64, attempt int, ids ...int64) {
 	w.t.Helper()
 	raws := make([]cievents.Raw, 0, len(ids))
@@ -271,8 +221,6 @@ func (w *Writer) Place(repo, sha string, runID int64, attempt int, ids ...int64)
 	Apply(w.t, w.pool, raws...)
 }
 
-// Head writes runs and, for each suite they name, that suite whole: a GitHub Actions suite with its
-// workflow run, each counting the runs of it among runs, so the record holds the head with no gap.
 func (w *Writer) Head(runs ...Run) {
 	w.t.Helper()
 	w.Runs(runs...)
@@ -361,10 +309,6 @@ func (w *Writer) raw(event, repo, action string, body map[string]any) cievents.R
 	return cievents.Raw{Subject: envelope.Topic, Data: data, StreamEpoch: w.streamEpoch, StreamSeq: seq, PublishedAt: w.now.Add(time.Duration(seq) * time.Second)}
 }
 
-// Apply applies raws, the CI lane's messages, to pool's record as the CI-lane intake applies a batch
-// it takes off the stream: in order by the build's handlers (cievents.Default, cievents.ApplyBatch),
-// then cievents.MarkOwed of what they changed, in one transaction that it commits. A message the
-// handlers park or refuse fails t.
 func Apply(t testing.TB, pool *store.Pool, raws ...cievents.Raw) {
 	t.Helper()
 	ctx := t.Context()

@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// A previous build's job intake could mark a run's jobs complete while the run
-// still had jobs to create. A new reconcile must recover those missing jobs,
-// including when an old replica writes its marker during a rolling upgrade.
 func TestALegacyJobsCompleteMarkerDoesNotHideJobsCreatedAfterItsListing(t *testing.T) {
 	t.Parallel()
 	for _, endedBeforeUpgrade := range []bool{false, true} {

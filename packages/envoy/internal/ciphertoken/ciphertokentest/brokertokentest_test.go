@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The stub broker answers GET /v1/project-repositories as the broker does an edge listener: the
-// repositories the test gave a project, [] for a project given none, 403 PROJECT_NOT_LISTED for a
-// project it was given nothing of, and the refusal the test asks for in place of every answer until
-// the test lifts it. A read is no introspection, so the introspection count stays where it was.
 func TestTheStubBrokerAnswersTheProjectRepositoriesItIsGiven(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -98,11 +94,6 @@ func TestTheStubBrokerAnswersTheProjectRepositoriesItIsGiven(t *testing.T) {
 	}
 }
 
-// The trade broker answers its introspection route as the broker answers a listener: a token it
-// minted at a real client's trade is answered active, for the session that trade named and bound
-// to the thumbprint of the client's key, which is the answer its Go Introspect gives; a token it
-// never minted is answered inactive. It keeps each answer the route gave, in order (Presented),
-// and a trade adds none.
 func TestTheTradeBrokerAnswersItsIntrospectionRouteWithEachBinding(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewTradeBroker(t, clock.Real())

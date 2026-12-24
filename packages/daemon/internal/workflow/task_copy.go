@@ -47,8 +47,6 @@ func (e *Engine) snapshotTaskInputs(ctx context.Context, tx pgx.Tx, s *TaskScope
 	return nil
 }
 
-// StartCarriedTask starts a step on the input revisions the core saved. A restart uses its
-// new instructions; a carried step starts with the exact instructions its row kept.
 func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, restart *record.WaitedStart) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {

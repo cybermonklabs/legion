@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// startSh starts sh -c script, unsupervised, and kills it at the test's end if it still runs.
 func startSh(t *testing.T, script string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command("sh", "-c", script)
@@ -32,8 +31,6 @@ func startSh(t *testing.T, script string) *exec.Cmd {
 	return cmd
 }
 
-// awaitExited waits until the process has exited and is not yet waited for: its state in
-// /proc/<pid>/stat is Z.
 func awaitExited(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
 	path := fmt.Sprintf("/proc/%d/stat", cmd.Process.Pid)
@@ -47,10 +44,6 @@ func awaitExited(t *testing.T, cmd *exec.Cmd) {
 	})
 }
 
-// TestStoppingAServerSucceedsOnlyWhereSIGTERMEndedIt stops four processes: one still running that
-// SIGTERM kills; one that exited 42 and was waited for before the stop; one that exited 42 and is
-// not yet waited for when the stop begins, which SIGTERM still reaches, so the stop finds it either
-// running or exited; and one that traps SIGTERM and exits 3. Only the first stop answers nil.
 func TestStoppingAServerSucceedsOnlyWhereSIGTERMEndedIt(t *testing.T) {
 	t.Parallel()
 	t.Run("killed by SIGTERM", func(t *testing.T) {

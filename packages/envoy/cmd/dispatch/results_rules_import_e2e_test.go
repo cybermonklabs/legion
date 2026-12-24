@@ -114,21 +114,6 @@ func rulesMalformedMaps() []struct{ rule, text string } {
 	}
 }
 
-// The check c-map-import-surface: dispatch architecture-sync imports rulesRepo's
-// .dispatch/ci-checks.yaml. Each distinct text of the file, and the absence of a file, is stored
-// once, and the repository's head row names the version the newest read found, at the commit of
-// that read. Each file that breaks one of the file's rules is refused, with the log line
-// `dispatch: refused the CI checks map`, and the version in force stays: the results read still
-// resolves through it. A second process starts on the database as the build before this one left
-// it, holding a source synced at the branch's head and no version: its first sync, at that unmoved
-// head, reads the map. A sync the loopback GitHub holds at its read of the file's blob until the
-// second process's sync of a later commit has ended stores no version of the file it read. A
-// source on release, which is not the repository's default branch, reads no file and stores no
-// version; beside the enabled source of main it leaves the head row as it is, and once the source
-// of main is disabled, or deleted, its sync retires the head row until a sync of main writes it
-// again. The head's run reaches Dispatch's CI record whole, through the listener's CI copies
-// (serveHead), and the loopback GitHub is given none: the last step fails where a results read or
-// a settle, of either process, reads CI at GitHub.
 func TestResultsRulesImportTheMap(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)

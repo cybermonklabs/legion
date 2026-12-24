@@ -71,12 +71,6 @@ var (
 	advisoryLockFunction = regexp.MustCompile(`^(?:[a-z_][a-z0-9_]*\.)?pg_advisory_(?:xact_)?lock(?:_shared)?$`)
 )
 
-// LockFunctionsIn is the lock functions that migrations, the texts of forward migrations in the
-// order a runner applies them, define, sorted: each SQL function in plpgsql or sql whose
-// dollar-quoted body takes a lock that waits and does no other work (lockOnlyBody), each migration
-// split with pgmigrate.Statements. A later definition of a name replaces the earlier one. api's
-// TestTheLockFunctionsAreTheLockWaitsAnalyzersList (internal/dispatch/api/lock_wait_functions_test.go)
-// holds LockFunctions to LockFunctionsIn of the store's migrations.
 func LockFunctionsIn(migrations []string) []string {
 	functions := map[string]bool{}
 	for _, migration := range migrations {

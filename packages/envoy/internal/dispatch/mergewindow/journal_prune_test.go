@@ -71,12 +71,6 @@ func TestMergeWindowJournalPruneDeletesOldRowsOfEveryRepository(t *testing.T) {
 	}
 }
 
-// PruneJournal deletes each write of the held label older than 30 days that does not count as the
-// last write (a failed one, a remove of unknown outcome), or that a later counted write of its pull
-// request followed, so the last counted write of each pull request stays: #1's old add, followed
-// only by a failed remove, and #5's, followed only by a remove of unknown outcome, are still the
-// window's own label to remove when its repository leaves the CI gate, and an add of unknown
-// outcome counts (#6, #7). Younger writes stay.
 func TestMergeWindowJournalPruneKeepsTheLastLabelWriteGitHubTook(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

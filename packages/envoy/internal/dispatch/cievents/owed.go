@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// MarkOwed marks owed, in tx, the check states of every issue that holds an open pull request at a
-// head of applied whose served facts changed (check_states_owe_commit), each head once and all in
-// one statement, so the settler reads the record again once tx commits, and reads it committed. A
-// head whose facts did not change marks nothing. Where applied changed the CI lane itself (Lane),
-// which decides whether any head reads whole, it marks every issue that holds an open pull request
-// (MarkOpenHeadsOwed) as well.
 func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 	type head struct{ repo, sha string }
 	seen := make(map[head]bool, len(applied))
@@ -66,16 +60,6 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// MarkOpenHeadsOwed marks owed the check states of every issue that holds an open pull request,
-// attributed (its head row's issue) or linked (a link of the issue names it, in any case of its
-// repository's name, matched by refs.PullRequestURLPattern), once each, in one statement: the
-// backfill migration's (20261206090025_check_states_backfill). It runs where the record's answer at
-// every head may change with no fact of a head: a take-over of the delivery durable, before it
-// changes the durable (delivery's heldDurable.beforeTakeOver); the CI intake once it has bound its
-// durable under its hold, before it applies a message (delivery's CIIntake.tryBind), which covers a
-// settlement a holder before acknowledged with no mark, as a build before these marks does; and a
-// lane control that applies (MarkOwed). Its cost is one settle of each such issue; a settle that
-// finds a state unchanged publishes nothing.
 func MarkOpenHeadsOwed(ctx context.Context, q execer) error {
 	if _, err := q.Exec(ctx, `
 		select check_states_owe(owed.issue_key)

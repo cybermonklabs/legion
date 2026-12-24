@@ -17,13 +17,6 @@ func deadlineError(q conflicts.Question) conflicts.Answer {
 		Error: "the worker had not answered this question by 2026-12-22T23:18:37Z, 5s before the request's deadline 2026-12-22T23:18:42Z"}
 }
 
-// A pass asks its questions subject by subject in the order the window may admit them: the ready
-// pull requests first, by delivery rank, then the rest. Of a pass the worker answers only part of,
-// past a cut or scattered, every other question having the deadline's error, each subject the pass
-// judges has the verdict a pass with every answer gives it, a hold naming no holder the whole pass
-// does not, and each subject with an unanswered question is neither free nor admitted: an
-// unanswered question never reads as no conflict. A cut past the ready subjects' questions judges
-// every ready subject.
 func TestAPassCutAtItsDeadlineJudgesItsFirstSubjectsAsAWholePassDoes(t *testing.T) {
 	t.Parallel()
 	const ready, notReady = 20, 20
@@ -80,9 +73,6 @@ func TestAPassCutAtItsDeadlineJudgesItsFirstSubjectsAsAWholePassDoes(t *testing.
 	}
 }
 
-// A subject a question of which is unanswered is not judged, never held by the holders its answered
-// questions name: with #3 held by #1 and #2 in a whole pass, a pass without #3's answer about #2
-// holds #3 by #1 alone in no verdict, since a consumer reads a hold's holders as the whole list.
 func TestASubjectWithAnUnansweredQuestionIsNotHeldByFewer(t *testing.T) {
 	t.Parallel()
 	s := window(pull(1, issueAt("ACME", 1)), pull(2, issueAt("ACME", 2)), pull(3, issueAt("ACME", 3)))
@@ -99,10 +89,6 @@ func TestASubjectWithAnUnansweredQuestionIsNotHeldByFewer(t *testing.T) {
 	}
 }
 
-// A subject whose own comparison is unanswered takes no verdict from another subject at its head
-// (an alias): #31, the upper layer of stack 7, conflicts with the base through its stack, while #33,
-// at #31's head on main, is free, so a whole pass judges #31 a base conflict and #33 free. Where
-// only #31's own comparisons have the deadline's error, #31 is not judged, not freed by #33.
 func TestAnAliasSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *testing.T) {
 	t.Parallel()
 	s := window(pull(20, issueAt("ACME", 5)),
@@ -136,8 +122,6 @@ func TestAnAliasSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *testi
 	}
 }
 
-// #33 shares #31's head, ranks above it, and conflicts with queued #20. The conflict holds #33
-// at any rank but supplies no verdict for #31 when #31's own comparisons through #30 are unanswered.
 func TestAnAliasHoldSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *testing.T) {
 	t.Parallel()
 	s := window(pull(20, issueAt("ACME", 5), queued),
@@ -160,9 +144,6 @@ func TestAnAliasHoldSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *t
 	}
 }
 
-// With one place free and #1 queued, a whole pass finds a base conflict for #31 through its stack.
-// #33, at #31's head on main, takes the place alone and #40 waits. With #31's comparisons
-// unanswered, the head may take one place (#33) or two (#31 and #33). The cap cannot judge #40.
 func TestEachUncertainMemberOfAHeadIsAllocatedOnItsOwn(t *testing.T) {
 	t.Parallel()
 	s := capped(2, inQueue(1), append(queuedPulls(1),
@@ -191,10 +172,6 @@ func TestEachUncertainMemberOfAHeadIsAllocatedOnItsOwn(t *testing.T) {
 	}
 }
 
-// A head the queue cap may give a place once its answers come keeps every subject at it from a place
-// outside the cap's count: with one place free and #1 queued, #3, stacked on #2, shares its head with
-// #4, which outranks both, and a whole pass makes #4 wait for the cap. Where only #2's answer about
-// #1 is missing, #2 and #3 are not judged, and #4, at #3's head, is not judged rather than freed.
 func TestAMemberOfAHeadTheCapMayPlaceIsNotFreedOutsideTheCap(t *testing.T) {
 	t.Parallel()
 	s := capped(2, inQueue(1), append(queuedPulls(1),
@@ -214,10 +191,6 @@ func TestAMemberOfAHeadTheCapMayPlaceIsNotFreedOutsideTheCap(t *testing.T) {
 	}
 }
 
-// An unanswered question of a higher-ranked subject keeps the queue cap's place for it: with a cap of
-// three and two pull requests queued, #11, which ranks above #10, takes the one free place in a whole
-// pass, and #10 waits for the cap. Where #11's questions have the deadline's error, #10, every
-// question of which is answered, is not judged rather than freed into the place #11 may take.
 func TestAnUnansweredHigherSubjectKeepsTheQueueCapsPlace(t *testing.T) {
 	t.Parallel()
 	s := capped(3, inQueue(1, 2),
@@ -238,10 +211,6 @@ func TestAnUnansweredHigherSubjectKeepsTheQueueCapsPlace(t *testing.T) {
 	}
 }
 
-// With a cap of four and #20 queued, a whole pass frees #30 and #32 at the lower head of stack 7
-// and #31 at the upper one. #40 waits. If #32's comparison against #20 times out, #31 cannot be
-// freed above it. The cap does not judge #40, even with all its answers, because the stack may
-// take the places it needs.
 func TestAnUnansweredLowerLayerKeepsItsStacksQueueCapPlaces(t *testing.T) {
 	t.Parallel()
 	s := capped(4, inQueue(20), append(queuedPulls(20),
@@ -270,10 +239,6 @@ func TestAnUnansweredLowerLayerKeepsItsStacksQueueCapPlaces(t *testing.T) {
 	}
 }
 
-// The queue cap judges a candidate both with and without each subject unanswered above it: with a
-// cap of five and two pull requests queued, a whole pass frees #11, #10 and #12, and #13 waits.
-// Where #11's questions have the deadline's error, #10 and #12, which get a place either way, stay
-// free, and only #13, which gets one without #11 and waits with it, is not judged.
 func TestTheQueueCapFreesWhatEveryAnswerWouldFree(t *testing.T) {
 	t.Parallel()
 	s := capped(5, inQueue(1, 2), append(queuedPulls(1, 2),
@@ -295,10 +260,6 @@ func TestTheQueueCapFreesWhatEveryAnswerWouldFree(t *testing.T) {
 	}
 }
 
-// Over random windows, with stacks, shared heads, queued pull requests, queue caps and conflicts,
-// and random sets of unanswered questions, a pass missing answers never gives a subject another
-// verdict than the whole pass gives it: it may only leave more subjects not judged
-// (requireCutAgrees).
 func TestAPassMissingAnswersNeverChangesAVerdictOverRandomWindows(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(7964, 12464))
@@ -546,9 +507,6 @@ func numbers1To(n int) []int {
 	return out
 }
 
-// The order a pass asks its questions in serves every subject (runAskCase): least recently served
-// first, a subject that fits the budget whole, a larger one split on its turn from where its last
-// turn ended. The random windows vary the budget, cuts, failing questions and base moves.
 func TestTheAskOrderServesEverySubject(t *testing.T) {
 	t.Parallel()
 	thirty := func() mergewindow.Snapshot {
@@ -702,11 +660,6 @@ func TestTheAskOrderServesEverySubject(t *testing.T) {
 	}
 }
 
-// The queue cap judges a head that many subjects wait on: 62, 63 and 64 pull requests at one head,
-// one comparison of theirs unanswered, with one place free. The cap must not fail, whatever the
-// number, and the pass judges each as a whole pass does or not at all (requireCutAgrees).
-// When #30 also conflicts with the base, a whole pass gives #33 the only place and #40 waits.
-// With #31's comparisons unanswered, the cap cannot judge #40.
 func TestTheQueueCapJudgesHeadsManySubjectsWaitOn(t *testing.T) {
 	t.Parallel()
 	for _, many := range []int{62, 63, 64} {
@@ -755,14 +708,6 @@ func TestTheQueueCapJudgesHeadsManySubjectsWaitOn(t *testing.T) {
 	})
 }
 
-// With a budget of 128, ready #53 has two unready lower layers and asks 96 questions. Ready #60 asks
-// 33 questions, so a pass sends #53's 96 first. Only the pass's own deadline can change the budget.
-// The next budget counts usable verdicts, wherever they occur among the questions sent.
-//   - 62 verdicts and the last question sent, the rest the deadline's errors: the next budget falls
-//     to 63, and the next pass sends #60's 33 first.
-//   - 63 verdicts, 65 git errors and deadline errors for the rest: the next budget falls to 63 too.
-//   - every answer but a fast HTTP 503 on the second request, which leaves its 64 questions with no
-//     answer and no deadline error: the budget stays 128, and #53's 96 still go first.
 func TestAnOutOfOrderPassSetsThePaceByItsAnswers(t *testing.T) {
 	t.Parallel()
 	s := window(append(queuedPulls(numbers1To(32)...),

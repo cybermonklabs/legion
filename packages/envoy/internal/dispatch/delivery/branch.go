@@ -24,10 +24,6 @@ const (
 	BranchUnknown BranchAnswer = iota
 	BranchCarries
 	BranchDoesNotCarry
-	// BranchUnseen is a refused comparison (cannotSeeRepository), not a membership answer.
-	// GitHub can answer 403 or 404 for a missing branch or commit, or when the App cannot
-	// see the repository. A rate limit reported with either status is BranchUnknown instead
-	// (githubapp.CheckRepositoryResponse).
 	BranchUnseen
 )
 
@@ -51,18 +47,11 @@ type BranchCommit struct {
 
 const BranchCommitStaleAfter = 5 * time.Minute
 
-// Branches caches each repository's default branch and the result of the metadata read.
-// The server shares one cache across requests; its zero value is ready to use. Membership
-// answers are stored separately in branch_commits. Read-only callers can read the cache,
-// but keep new metadata in their own BranchCarry instead of changing it.
 type Branches struct {
 	mu    sync.Mutex
 	known map[string]cachedBranch
 }
 
-// BranchCarry keeps repository metadata learned by one read-only request. Its entries take
-// precedence over the process cache for the rest of that request. A writer passes nil and
-// updates the process cache instead.
 type BranchCarry struct {
 	known map[string]cachedBranch
 }
@@ -116,16 +105,6 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed}
 }
 
-// DefaultBranch (the empty branch argument) asks branchOf to resolve the default branch named
-// by GitHub. Callers can also pass an explicit branch name.
-//
-// A refused comparison answers BranchUnseen. A rate limit, server error, timeout, or cancelled
-// comparison answers BranchUnknown. Neither is stored as a membership answer.
-//
-// A writer passes carry nil. A read-only caller records newly learned repository metadata
-// in carry rather than updating the process cache. It also passes answers (HeadAnswers),
-// where a merge it learned supplies the same membership answer as the row a writer would
-// have stored (UpsertPullRequestHead).
 func (c *Branches) ApplyCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,

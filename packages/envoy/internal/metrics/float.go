@@ -7,23 +7,18 @@ import (
 	"sync/atomic"
 )
 
-// FloatGauge is a gauge whose value is a float, for seconds and timestamps, which a Gauge's
-// integer would cut to whole units. It reads 0 until it is set, and a scrape writes the value in
-// the fewest digits that read back as it exactly.
 type FloatGauge struct {
 	name string
 	help string
 	bits atomic.Uint64
 }
 
-// NewFloatGauge creates, registers, and returns a new float gauge.
 func (r *Registry) NewFloatGauge(name, help string) *FloatGauge {
 	g := &FloatGauge{name: name, help: help}
 	r.register(g)
 	return g
 }
 
-// Set stores v as the current gauge value. A nil gauge stores nothing, as a nil Gauge does.
 func (g *FloatGauge) Set(v float64) {
 	if g == nil {
 		return

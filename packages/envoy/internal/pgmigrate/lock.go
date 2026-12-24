@@ -21,61 +21,10 @@ const LockTimeout = 5 * time.Second
 
 const FirstLockTimeout = 2 * time.Second
 
-// IndexBuildLockTimeout bounds each lock wait of a non-transactional migration's concurrent index
-// build or drop, and of the drop of the INVALID index an earlier build left
-// (ExecNonTransactional): it is the zero Locking's IndexBuildTimeout. A concurrent build waits, as
-// a ShareLock on a virtualxid, for every transaction in its database whose snapshot is older than
-// its own, and a DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock
-// on its table. Serving pods run search statements of up to 15 s all the time
-// (searchStatementBound in internal/dispatch/api/search.go), and production records statements of
-// up to 165.2 s (max_exec_time in pg_stat_statements), so the bound is five minutes, above both.
-// It does not bound a transaction: one that runs several statements, or one of the serving
-// process's loops whose transactions no statement_timeout bounds, can outlast it, and the build
-// then gives up.
-// It blocks no read or write: while it waits, a concurrent build or drop holds only SHARE
-// UPDATE EXCLUSIVE on its table, which no plain read or write conflicts with, and the drop's last
-// ACCESS EXCLUSIVE is on an index no session can use any more. The cost is that it holds SHARE
-// UPDATE EXCLUSIVE longer, which holds up an autovacuum, an ANALYZE, another index build or DDL on
-// that table, and that it delays the boot. Each wait is bounded, not the attempt: a build waits
-// more than once (for the table's writers, then for older snapshots), and an attempt that follows
-// a timed-out one first drops its leftover. A build or drop that gives up on its first wait spends
-// more than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the
-// next start tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
-// budget, however long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait
-// that holds readers (cancelWaitQuery), so a concurrent build's wait for older snapshots is not
-// cancelled once its attempt would take the run past the budget: the build still makes each of its
-// remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
-// IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
-// deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and a
-// drop goes on up to its statement_timeout (buildStatementTimeout: the bound the migration
-// declares, else IndexBuildStatementTimeout), a build until it ends (indexBuildSettings). Where
-// that is longer than what is left of the app container's startup probe of 30 minutes
-// (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first, and the
-// backend runs the statement on: pgx closes the connection and sends no cancel.
 const IndexBuildLockTimeout = 5 * time.Minute
 
-// MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
-// and of the runner's own statements in that migration's transaction: Pin sets it
-// transaction-local beside lock_timeout, and a migration that needs longer raises its own bound
-// with SET LOCAL statement_timeout or Migration.StatementTimeout. A statement in the runner's
-// transaction keeps its locks until that transaction ends, so this stops an unexpected long scan
-// or rewrite from holding a table for an hour while leaving room for ordinary migrations on a
-// busy database. A non-transactional concurrent drop uses IndexBuildStatementTimeout instead,
-// unless the migration declares its own bound, and a concurrent build runs with none
-// (indexBuildSettings).
 const MigrationStatementTimeout = 5 * time.Minute
 
-// IndexBuildStatementTimeout is the statement_timeout ExecNonTransactional sets for the session of
-// a concurrent index drop where the migration declares no bound of its own
-// (Migration.StatementTimeout): twice IndexBuildLockTimeout, ten minutes, since a statement's first
-// lock wait alone may take IndexBuildLockTimeout. In Dispatch's database the session would
-// otherwise start at the role's default (store.RoleStatementTimeout), which a statement waiting
-// behind serving pods outlasts. Ten minutes is under Dispatch's startup probe of 30 minutes, so a
-// drop that runs too long fails with its error and migration's name, rather than the kubelet ending
-// a pod whose backend still runs it. A drop that needs longer declares its own bound
-// (-- pgmigrate:statement-timeout). A build, and the drop of its leftover, run with no statement
-// bound (indexBuildSettings): one that ends a build before it commits leaves the index INVALID.
 const IndexBuildStatementTimeout = 2 * IndexBuildLockTimeout
 
 const IndexBuildMaintenanceWorkMem = "1GB"
@@ -137,12 +86,6 @@ func (l Locking) timeoutRefusal() error {
 	return fmt.Errorf("%w; its %s is %v: Postgres takes lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, name, refused, maxLockTimeout.Milliseconds())
 }
 
-// statementTimeoutRefusal is why Postgres cannot take m's StatementTimeout as statement_timeout,
-// nil where it is zero (no declaration) or a whole number of milliseconds from 1 to 2147483647
-// (maxLockTimeout). Exec and ExecNonTransactional return it before pinning the transaction or the
-// session, so a Migration built in Go with a bound Postgres cannot take is refused as Load refuses
-// one in a file (statementTimeoutDeclaration), and never runs under 0ms (no bound) or a rounded
-// bound.
 func (m Migration) statementTimeoutRefusal() error {
 	if pinnable(m.StatementTimeout) {
 		return nil
@@ -429,29 +372,6 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 	return nil
 }
 
-// ResetSession returns conn's session to the state a new pooled connection has, so a connection a
-// migration ran on goes back to the pool with nothing the migration's own text left on its
-// session. A migration's text can run a SET without LOCAL, and stored code can call
-// set_config(name, value, false). Either one leaves a run-time parameter, a SET ROLE, a temporary
-// table or a prepared statement on the session, which the next caller of that pooled connection
-// would then meet. DISCARD ALL gives all of that back at once. RESET ALL does not, so DISCARD ALL
-// is the one run here: it also drops temporary tables and deallocates prepared statements that
-// stored code left.
-//
-// DISCARD ALL runs outside a transaction block, so conn holds no open transaction when this runs.
-// DISCARD ALL also releases the session's advisory locks, so a caller that holds an advisory lock
-// on conn gives that lock back before this runs, never after.
-//
-// DeallocateAll follows because the pool runs its connections in cache-statement mode. DISCARD ALL
-// deallocates the server's prepared statements while pgx still names them in its own cache, so the
-// next cached query would fail with SQLSTATE 26000 ("prepared statement ... does not exist").
-// DeallocateAll clears pgx's statement and description caches, so the next query prepares again.
-// The pool's AfterConnect (scanTimestampsInUTC in internal/dispatch/store) registers type codecs
-// on the connection and sets nothing on the server. The connection's connect hook
-// (recordDefaultStatementTimeout in internal/dispatch/store) records the session's default
-// statement_timeout in dispatch.default_statement_timeout on the server; this reset clears that
-// placeholder, and LiftDefaultStatementTimeout then reads pg_settings for that connection's later
-// lock waits.
 func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)
@@ -466,62 +386,6 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 	return Locking{}.Exec(ctx, tx, migration, signIn)
 }
 
-// Exec is how a runner applies one migration's statements in tx. It first pins tx (Pin):
-// session_authorization, role and search_path at the values that RESET gives them
-// (resetSettings), so the migration resolves its names as it would on a new connection, then tx's
-// lock_timeout at l's Timeout and statement_timeout at MigrationStatementTimeout. The text
-// settings (textSettings) make Postgres read the migration's text as libpg_query reads it.
-// All eight settings are transaction-local: they end with tx, and they apply
-// whatever the connection's session carries, a setting an earlier migration left on a pooled
-// connection by a SET or through stored code that called set_config, a connection option or a
-// database default. A setting the migration's own statements change takes effect only after
-// Postgres has read the text, since Postgres reads a migration's whole text before it runs the
-// first statement.
-//
-// Before running the migration's own statements, Exec takes a first lock (takeFirstLocks): SHARE
-// UPDATE EXCLUSIVE on each table of FirstLockTables, under l's firstLockTimeout. Why that wait
-// outwaits a routine autovacuum, why no plain read or write can wait for it or deadlock with it,
-// and what it costs are FirstLockTimeout's doc. Exec then sets lock_timeout back to l's Timeout
-// and runs the migration's statements while a watch reads what tx's backend waits for, at the
-// ticks of l's Clock (watch). Once they have run without an error, Exec pins tx again. Stored code
-// that the migration ran can change a setting for the rest of tx, as set_config(name, value, true)
-// does, and the runner's next statements in tx, its insert of the migration's version among them,
-// must resolve the version table's name under the values that RESET gives. A runner calls Exec
-// once it holds its own advisory lock, never before: a second process's runner waiting for that
-// lock is waiting for the first to finish, which queues no read or write behind it, since nothing
-// but a runner takes that lock.
-//
-// A migration that declares its own statement bound (Migration.StatementTimeout) runs its
-// statements under that bound instead of MigrationStatementTimeout. Exec sets it transaction-local
-// after its first Pin and first lock, around the migration's statements alone. Its second Pin
-// restores MigrationStatementTimeout for the runner's statements after them. All these settings
-// end with tx, leaving the connection's session bound unchanged. A statement that outlasts the
-// bound in force fails the migration with Postgres's SQLSTATE 57014, prefixed with the migration's
-// file name.
-//
-// signIn is the BeforeConnect of the pool tx came from, nil when the pool has none: the watch's
-// own connection signs in as the pool's new connections do. A pool that signs in with a token
-// minted per connection needs it, because tx's connection may have signed in long before (up to
-// the pool's connection lifetime, an hour by default, plus however long the runner's advisory
-// lock and earlier migrations took), past a token's own life, so its configuration's password
-// cannot sign the watch in.
-//
-// Postgres cancels a statement whose lock wait outlasts lock_timeout saying only "canceling
-// statement due to lock timeout", so Exec reports that cancellation as a *LockTimeoutError naming
-// the migration, the bound that ran out (the first lock's timeout for the first lock, or l's
-// Timeout for the migration's statements), the lock it wanted and the sessions holding it, as the
-// watch last saw them. Where l is a run's (ForRun), the watch also cancels, from the attempt's cut
-// on (budgetCut: once the attempt would take the run past its retry budget) and while it can
-// read, each lock wait it sees that holds readers (cancelWaitQuery), and Exec reports that as a
-// *LockTimeoutError whose RunDeadline is true. The holders' diagnoses
-// are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
-// rolled back (watchExec says why). Any other error comes back prefixed with the migration's file
-// name, the refusal of a Timeout that Postgres cannot take among them: the first Pin returns it
-// before it sets anything, and a Migration.StatementTimeout that Postgres cannot take
-// (statementTimeoutRefusal) is refused before the first Pin as well, so Exec runs no statement of
-// the migration and starts no watch under either. It refuses a baseline, as it refuses a
-// non-transactional file, before it sends a statement: a runner that plans baselines runs one with
-// ExecBaseline, and one that plans none, the broker's, applies none.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)

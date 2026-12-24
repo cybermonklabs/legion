@@ -27,11 +27,6 @@ func frameAt(session string, seq uint64, storedS, recvS float64, id int64) relay
 	}
 }
 
-// TestRestartReportTimesEverySessionsBacklogFromTheRestartExec: a session's backlog is what the
-// stream stored while the listener was down, plus what was in flight at the kill; its time is its
-// last backlog frame counted from the exec of the listener that stayed up, and the report's
-// maximum is the run's "every session has its backlog" time. A frame stored and received before
-// the kill is no backlog.
 func TestRestartReportTimesEverySessionsBacklogFromTheRestartExec(t *testing.T) {
 	frames := []relayFrameRow{
 		frameAt("ses-lg-0000", 1, 90, 95, 11),
@@ -57,9 +52,6 @@ func TestRestartReportTimesEverySessionsBacklogFromTheRestartExec(t *testing.T) 
 	}
 }
 
-// TestRestartReportCountsEachBacklogEnvelopeOnceAndNamesTheMissing: every published envelope
-// should reach its session exactly once; one that reached none is missing and named, one that
-// reached two sessions is counted apart.
 func TestRestartReportCountsEachBacklogEnvelopeOnceAndNamesTheMissing(t *testing.T) {
 	frames := []relayFrameRow{
 		frameAt("ses-lg-0000", 1, 110, 133, 1000),
@@ -80,9 +72,6 @@ func TestRestartReportCountsEachBacklogEnvelopeOnceAndNamesTheMissing(t *testing
 	}
 }
 
-// TestRestartReportSaysTheLedgerHidesACopyOfAWrittenFrame: a copy of a stream sequence the session
-// received and answered done is one the plugin's ledger answers done without showing, and the
-// report says when it arrived.
 func TestRestartReportSaysTheLedgerHidesACopyOfAWrittenFrame(t *testing.T) {
 	first := frameAt("ses-lg-0000", 7, 90, 95, 21)
 	copied := frameAt("ses-lg-0000", 7, 90, 134, 21)
@@ -106,9 +95,6 @@ func TestRestartReportSaysTheLedgerHidesACopyOfAWrittenFrame(t *testing.T) {
 	}
 }
 
-// TestRestartReportSaysACopyOfAnUnwrittenFrameIsNotShownTwice: a copy of a frame the session never
-// answered done is a redelivery of a frame the plugin had not written, so the transcript holds it
-// once however often the relay sends it.
 func TestRestartReportSaysACopyOfAnUnwrittenFrameIsNotShownTwice(t *testing.T) {
 	first := frameAt("ses-lg-0000", 7, 90, 95, 21)
 	first.Done = false
@@ -128,9 +114,6 @@ func TestRestartReportSaysACopyOfAnUnwrittenFrameIsNotShownTwice(t *testing.T) {
 	}
 }
 
-// TestRestartReportCallsACopyWithoutADedupeIdentityADefect: a copy of a frame the session answered
-// done whose envelope carries neither event_id nor dedupe_key is one the plugin's ledger could not
-// recognise, so it would be written twice. The report calls it out.
 func TestRestartReportCallsACopyWithoutADedupeIdentityADefect(t *testing.T) {
 	first := frameAt("ses-lg-0000", 7, 90, 95, 21)
 	first.Identity = ""
@@ -145,9 +128,6 @@ func TestRestartReportCallsACopyWithoutADedupeIdentityADefect(t *testing.T) {
 	}
 }
 
-// TestRestartReportReadsTheRunsFilesByColumnName: the report reads relay-frames.csv by its column
-// names, so a column added or moved does not change what it reads; a file without the columns it
-// needs is refused by name.
 func TestRestartReportReadsTheRunsFilesByColumnName(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "relay-frames.csv")
@@ -174,8 +154,6 @@ func TestRestartReportReadsTheRunsFilesByColumnName(t *testing.T) {
 	}
 }
 
-// TestRestartTimesMustBeInOrder: a restart.json whose times are missing or out of order is refused,
-// so no report times a run against a half-written file.
 func TestRestartTimesMustBeInOrder(t *testing.T) {
 	if err := testRestartTimes().validate(); err != nil {
 		t.Errorf("the run's own times were refused: %v", err)
@@ -192,9 +170,6 @@ func TestRestartTimesMustBeInOrder(t *testing.T) {
 	}
 }
 
-// TestBacklogPlanGivesEverySessionItsShareInRounds: the publisher spreads its envelopes evenly
-// over the time it is given, in rounds, so every session has its first envelope before any has its
-// second, and the event ids run from the base in publish order.
 func TestBacklogPlanGivesEverySessionItsShareInRounds(t *testing.T) {
 	plans := planBacklog(3, 2, 10*time.Second, 900)
 	if len(plans) != 6 {

@@ -13,8 +13,6 @@ func testSettings() DeliverySettings {
 	}
 }
 
-// GitHub spells a pull request's repository as the repository does, and the settings hold the
-// deploy repository in lower case.
 func TestIsTaskPRReadsTheDeployRepositoryInAnyCase(t *testing.T) {
 	t.Parallel()
 	if got, err := IsTaskPR("Acme/Widgets", 7, []string{"task"}, testSettings()); err != nil || !got {

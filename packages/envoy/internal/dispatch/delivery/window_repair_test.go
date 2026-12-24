@@ -16,19 +16,6 @@ func windowGitHubReadsOf(fake *windowTestGitHub) windowGitHubReads {
 	return windowGitHubReads{lists: fake.listReads, queues: fake.queueReads, direct: fake.directReads}
 }
 
-// A repository's complete read happens at its cold start and then once an hour, never at each
-// period, while GitHub's events keep the window's state: over the hour after Run's first attempt,
-// which reads acme/widgets whole because no complete read of it is recorded, each period's repair
-// pass reads no list of open pull requests and no pull request either, since none owes a repair,
-// until the attempt an hour after the cold start, the slow reconcile, which reads it whole again
-// (windowColdReadPeriods): so no event lost without a trace leaves a pull request's state wrong
-// longer than an hour. The repair pass's one fixed read is the merge queue (which also answers the
-// default branch and its head, the one repair of a lost push to the base and of a lost queue
-// move): one a period. Today's Run reads the repository whole at its first attempt and at each of
-// the twelve periods after it. The test logs every request the hour made of GitHub, the figure
-// the pull request's body gives.
-//
-// Fails at the base: 13 list reads in the hour. Fails without the slow reconcile: 1.
 func TestARepositorysFullReadsAnHourFallToTheRepairPassBound(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -53,22 +40,6 @@ func TestARepositorysFullReadsAnHourFallToTheRepairPassBound(t *testing.T) {
 	t.Logf("GitHub requests of the hour, for one repository with nothing owed: %d in all, %+v", fake.requests.Load(), windowGitHubReadsOf(fake))
 }
 
-// A window event lost after the listener answered GitHub is caught at the first repair pass after
-// the evidence of it, by one read of the pull request it names, never by a read of everything: the
-// pass reads no list of open pull requests, and reads #7 alone, once, beside its one queue read.
-//
-//   - A lost synchronize, the head row having learned of #7's head-7b (a read of it through the
-//     App), while the window's facts still hold head-7, as no event moved them.
-//   - A lost synchronize no read has learned of: the head row and the facts both hold head-7, and a
-//     settlement of #7's checks at head-7b arrives, which no head the window holds explains.
-//   - A marker: the body of #7's synchronize was too large for one message, and the window owes the
-//     pull request one read for it.
-//
-// The repair pass comes one period after Run's first attempt, which reads acme/widgets whole as its
-// cold start, so a lost event is repaired within one period (WindowReconcileInterval). After the
-// read, the facts hold head-7b, and the next period reads #7 no more.
-//
-// Fails at the base: the period's pass reads the repository's list of open pull requests.
 func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -158,15 +129,6 @@ func windowMergeableOf(t *testing.T, r *WindowReconcile, number int) string {
 	return head
 }
 
-// A push to a pull request has its mergeable answer read for the new head at the next repair pass:
-// the merge bot takes a pull request only where GitHub reads it mergeable at its head
-// (mergebot.Ready), and no event carries that answer. #7 is read MERGEABLE at head-7; a
-// synchronize moves it to head-7b, which leaves no answer at the new head, and owes one read; the
-// next pass reads #7 alone (no list) and holds GitHub's MERGEABLE at head-7b. An UNKNOWN while
-// GitHub computes keeps the debt: the pass after reads #7 again, and the one after that, with
-// GitHub's answer in, reads nothing.
-//
-// Fails without the debt: the pass reads nothing, and #7 stays with no answer at head-7b.
 func TestAPushToAPullRequestHasItsMergeableReadAtTheNextRepairPass(t *testing.T) {
 	t.Parallel()
 	r, fake, in := windowRepairTestRig(t)
@@ -216,13 +178,6 @@ func TestAPushToAPullRequestHasItsMergeableReadAtTheNextRepairPass(t *testing.T)
 	pass("the pass after the answer", 0)
 }
 
-// A push to the base has every open pull request's mergeable read at the new base by the next
-// repair pass: the window keys an answer by head and base branch name, so each answer it holds was
-// GitHub's at the old base. A push event that moves the base owes the repository a complete read,
-// whose list answers each pull request's mergeable; a base the queue read finds moved with no push
-// event the window applied (a lost push) does the same in the pass that finds it.
-//
-// Fails without the base move's complete read: the passes read no list.
 func TestAPushToTheBaseHasEveryMergeableReadAtTheNextRepairPass(t *testing.T) {
 	t.Parallel()
 	r, fake, in := windowRepairTestRig(t)
@@ -262,12 +217,6 @@ func TestAPushToTheBaseHasEveryMergeableReadAtTheNextRepairPass(t *testing.T) {
 	}
 }
 
-// A repair read that moves a pull request's head forgets the change counts of the old head, which
-// key the head's files (windowFilesCounted): a body gave #7's counts at head-7; its synchronize is
-// lost, and a read through the App moves the head row to head-7b; the repair pass reads #7, and the
-// facts hold head-7b with no counts, so the files listed at head-7b count, whatever their counts.
-//
-// Fails where writePull keeps the counts: the facts hold head-7b with head-7's counts.
 func TestARepairReadThatMovesTheHeadForgetsTheOldCounts(t *testing.T) {
 	t.Parallel()
 	r, fake, in := windowRepairTestRig(t)
@@ -296,11 +245,6 @@ func TestARepairReadThatMovesTheHeadForgetsTheOldCounts(t *testing.T) {
 	}
 }
 
-// A repair read that an event fences off, the event reaching #7's facts while the read is in
-// flight, writes nothing, so it ends no debt: the marker's read stays owed for the next pass, which
-// reads #7 again and ends it.
-//
-// Fails where the event's write passes for the read's: the debt ends unread.
 func TestARepairReadAnEventFencedOffKeepsItsDebt(t *testing.T) {
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
@@ -357,15 +301,6 @@ func codeOwnersRepairRig(t *testing.T) (*WindowReconcile, *codeOwnersGitHub) {
 	return r, g
 }
 
-// A push to a pull request already approved, which the repair pass reads by name with no complete
-// read, has its changed files, and so its code owners, read at its new head in that same pass: the
-// pass reads files in one step for every pull request any of its reads read, a repair's among them.
-// #7 is approved at head-7 with its files read; its synchronize is lost, a read through the App
-// moves its head row to head-7b, and the repair pass reads #7 alone. Its files at head-7b are read
-// in that pass, once, and #8's not again.
-//
-// Fails where only a complete read's pull requests reach the file step: #7's files wait for the
-// next complete read, an hour away.
 func TestARepairedPushHasItsCodeOwnersReadInTheSamePass(t *testing.T) {
 	t.Parallel()
 	r, g := codeOwnersRepairRig(t)
@@ -396,13 +331,6 @@ func TestARepairedPushHasItsCodeOwnersReadInTheSamePass(t *testing.T) {
 	}
 }
 
-// A repair pass whose queue read finds the base moved with no push event the window applied reads
-// the repository whole, and the pass's file step reads the files of every pull request that read
-// recorded: #9, opened while no event reached the window, is recorded by that complete read, and
-// its files are read in the same pass.
-//
-// Fails where the read's promotion to a complete read stays inside it: the pass reads #9's files
-// at no point before the next complete read.
 func TestAPromotedCompleteReadReadsTheFiles(t *testing.T) {
 	t.Parallel()
 	r, g := codeOwnersRepairRig(t)
@@ -450,13 +378,6 @@ func fileReadsOf(g *codeOwnersGitHub, numbers ...int) []int {
 	return reads
 }
 
-// A file read that fails is read again by the next pass, quiet or not: the pass's file step reads
-// what the files' own state owes (passFileHeads), not what the pass's reads read. #7's push is
-// repaired and its file read at the new head fails once; the repair's debt has ended, so the next
-// pass owes #7 no read, and still reads its files, once. The pass after it reads them no more.
-//
-// Fails where the file step reads only what the pass read: the quiet pass reads #7's files at no
-// point before the next complete read.
 func TestAFailedFileReadIsReadAgainByTheNextQuietPass(t *testing.T) {
 	t.Parallel()
 	r, g := codeOwnersRepairRig(t)
@@ -492,13 +413,6 @@ func TestAFailedFileReadIsReadAgainByTheNextQuietPass(t *testing.T) {
 	}
 }
 
-// A files row a release before this one wrote, with no counts, is read again once a body gives the
-// pull request's counts at the same head, which is every pull request's first body after the
-// deploy: the files count as read only at the counts the facts hold (windowFilesCounted), and the
-// next pass reads them, though no repair owes the pull request a read and its head has not moved.
-// The read records the counts GitHub gives, so the pass after reads them no more.
-//
-// Fails where the file step reads only what the pass read: no pass reads #7's files.
 func TestAFilesRowWithNoCountsIsReadAgainOnceABodyGivesThem(t *testing.T) {
 	t.Parallel()
 	r, g := codeOwnersRepairRig(t)
@@ -541,12 +455,6 @@ func TestAFilesRowWithNoCountsIsReadAgainOnceABodyGivesThem(t *testing.T) {
 	}
 }
 
-// More pull requests owing a file read than one pass reads (windowFileReads) are read across the
-// passes that follow, quiet ones included: the cold start reads windowFileReads of the 102 pull
-// requests' files, and the next pass, which owes no pull request a read, reads the other two. The
-// pass after reads none.
-//
-// Fails where the file step reads only what the pass read: the quiet pass reads none.
 func TestAFileBacklogPastOnePassDrainsAcrossPasses(t *testing.T) {
 	t.Parallel()
 	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
@@ -590,15 +498,6 @@ func TestAFileBacklogPastOnePassDrainsAcrossPasses(t *testing.T) {
 	}
 }
 
-// A complete read owes another for an unknown mergeable answer only where it answered that pull
-// request itself: one the list records nothing of, unapproved in a repository that is not
-// WithEveryPullRequest's, keeps no answer however many complete reads come, so a base move costs
-// its own complete read and no more. #9 opens with no review and no event the list can answer; #7
-// is answered MERGEABLE; a push moves the base, the next pass reads acme/widgets whole, and the
-// pass after reads no list.
-//
-// Fails where every open pull request with no answer counts: the pass after the base move's read
-// reads the list again.
 func TestAnAnswerTheListCannotGiveOwesNoRetry(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})

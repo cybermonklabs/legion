@@ -18,8 +18,6 @@ func strongCore(core StrongAttrs) Mark {
 	return Mark{Type: "strong", Attrs: MarkAttrs{Core: core}}
 }
 
-// identityPairs is each equality sameMark makes between marks whose parts are written differently,
-// beside its near miss: two marks that differ in the same part where sameMark tells them apart.
 var identityPairs = []struct {
 	name            string
 	equal, nearMiss [2]Mark
@@ -41,9 +39,6 @@ var identityPairs = []struct {
 	{"a strike_through's values", [2]Mark{{Type: "strike_through", Attrs: MarkAttrs{carried: carriedAttrs{"x": int64(2)}}}, {Type: "strike_through", Attrs: MarkAttrs{carried: carriedAttrs{"x": 2.0}}}}, [2]Mark{{Type: "strike_through", Attrs: MarkAttrs{carried: carriedAttrs{"x": int64(2)}}}, {Type: "strike_through", Attrs: MarkAttrs{carried: carriedAttrs{"x": int64(3)}}}}},
 }
 
-// carriedValues is a value of each kind a reader gives, with values that sameMark finds equal
-// although they are written differently, and values that differ only in what one of its
-// comparisons reads.
 var carriedValues = []any{
 	nil, true, false, "", "a", "1", int64(1), 1.0, float32(1), 1, int32(1), int64(0), 0.0, math.Copysign(0, -1),
 	float32(math.Copysign(0, -1)), math.NaN(), math.Inf(-1), yencoding.BigInt(1), []byte(nil), []byte{},
@@ -56,9 +51,6 @@ var carriedValues = []any{
 	crdt.Attributes{"n": 1.0}, crdt.Attributes(nil), []any{map[string]any{"n": int64(1)}}, []any{map[string]any{"n": 1.0}},
 }
 
-// coreVariants is, for each mark type that has typed fields (markAttrCodecs), a mark with no core,
-// one with a zero core, and one for each field held with a value, held empty and set null, so
-// that a field added to a core is compared here without a change to this test.
 func coreVariants(t *testing.T) []Mark {
 	t.Helper()
 	types := make([]string, 0, len(markAttrCodecs))
@@ -94,12 +86,6 @@ func coreVariants(t *testing.T) []Mark {
 	return marks
 }
 
-// Two marks get one identity key exactly when sameMark finds them equal, for every pair of
-// generated marks: each equality sameMark makes beside its near miss, each typed field of each
-// mark type, and an unrecognized value of each kind a reader gives under a mark with typed fields,
-// one without and one the manifest does not name, under one name and under a second name beside
-// another value, and nested maps holding one value under two names. A lookup then answers
-// containsSameMark by keys alone.
 func TestMarkIdentityKeysEqualExactlyWhenSameMarkDoes(t *testing.T) {
 	t.Parallel()
 	for _, pair := range identityPairs {
@@ -158,9 +144,6 @@ func TestMarkIdentityKeysEqualExactlyWhenSameMarkDoes(t *testing.T) {
 	}
 }
 
-// A mark holding a value of a kind no reader gives, or of a named type that is not Yjs's BigInt,
-// or a core of another type than its mark type's codec decodes, has a key that is not exact, and a
-// lookup of a list holding such a mark, or one seeking it, answers as containsSameMark does.
 func TestMarkLookupScansWhereAKeyIsNotExact(t *testing.T) {
 	t.Parallel()
 	type local string

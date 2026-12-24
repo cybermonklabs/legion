@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Run is one check run at a head, as Dispatch's CI record keeps it (cievents.SelectionInput).
 type Run struct {
 	ID          int64
 	Name        string
@@ -26,26 +25,18 @@ type Run struct {
 	URL         string
 }
 
-// SuiteState is what the record holds of a GitHub Actions check suite.
 type SuiteState int
 
 const (
-	// SuiteMissing is a suite the record holds no facts of. A suite absent from Head.Suites is
-	// missing.
 	SuiteMissing SuiteState = iota
-	// SuiteKnown is a suite whose facts the record holds.
 	SuiteKnown
 )
 
-// Attempt is one attempt of a suite's workflow run: its number, from 1, and its run_started_at,
-// zero where none is recorded.
 type Attempt struct {
 	Number    int
 	StartedAt time.Time
 }
 
-// Suite is the facts of one GitHub Actions check suite. Path, Event, WorkflowRunID and Attempts are
-// read only where State is SuiteKnown.
 type Suite struct {
 	State         SuiteState
 	Path          string
@@ -54,7 +45,6 @@ type Suite struct {
 	Attempts      []Attempt
 }
 
-// Head is what Select reads at one head.
 type Head struct {
 	Map         Map
 	Runs        []Run
@@ -65,8 +55,6 @@ type Head struct {
 	Place       string
 }
 
-// The cases of an Answer that no run decides. CaseReadFailed is the state unread; every other
-// case is no_result.
 const (
 	CaseAmbiguous    = "ambiguous"
 	CaseNotCompleted = "not_completed"
@@ -74,7 +62,6 @@ const (
 	CaseReadFailed   = "read_failed"
 )
 
-// Answer is how Select decides one asked name at a head.
 type Answer struct {
 	Case               string
 	Detail             string
@@ -85,7 +72,6 @@ type Answer struct {
 	CIOKProvesNothing  bool
 }
 
-// Select decides each of names at head, by name.
 func Select(head Head, names []string) map[string]Answer {
 	s := selection{head: head, runs: make(map[string][]Run)}
 	for _, run := range head.Runs {

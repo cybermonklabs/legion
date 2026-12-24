@@ -13,8 +13,6 @@ import (
 
 var endpointRefused = errors.New("endpoint does not name an allowed push service")
 
-// AllowedEndpoint is shared by registration and delivery so removing an extra origin also stops
-// sends to subscriptions that were saved while it was allowed. Its error never names the endpoint.
 func AllowedEndpoint(endpoint string, extraOrigins []string) error {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.User != nil || strings.Contains(endpoint, "#") || strings.HasSuffix(u.Host, ":") {

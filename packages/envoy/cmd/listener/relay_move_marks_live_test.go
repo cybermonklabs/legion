@@ -99,13 +99,6 @@ func rollingDeploy(t *testing.T, uri, machine, elsewhere, sessionID string) (p1,
 	return p1, p2, publisher
 }
 
-// During a rolling deploy, a session whose entry names another machine
-// registers through P2, which does not hold the binding yet, while P1, which holds it, relays the
-// session. P2's relay loop is held at listener-before-ownership-drain from the registration's notice
-// until P1 has stopped and P2 has bound, so one pass of P2's takes the notice and the gain together.
-// P1 stays bound until the control stream reports P2 actually reading it as holder after the
-// registration's answer. That read advances P2's epoch past the mark's. P2's later relay start
-// counts binding and no machine move, since P1 relayed the session meanwhile.
 func TestAGainAfterAnotherProcessRelayedTheSessionCountsABindingMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -127,12 +120,6 @@ func TestAGainAfterAnotherProcessRelayedTheSessionCountsABindingMove(t *testing.
 	requireProcessMoves(t, p2, 0, 1)
 }
 
-// T5, a machine move during a rolling deploy. A session whose entry names another machine
-// registers through P2, which does not hold the binding yet, while P1 holds it. P1, which relays
-// the session, counts its machine move: its session cache applied P2's write, a change from the
-// other machine's entry to this machine's, which marked the session. P1 stays bound until the
-// control stream reports P2 reading it as holder after the registration's answer. P2's start of
-// the session, once P1 has stopped and P2 has bound, counts binding and no machine move.
 func TestTheProcessThatRelaysASessionCountsItsMachineMoveWhicheverProcessServedIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -151,12 +138,6 @@ func TestTheProcessThatRelaysASessionCountsItsMachineMoveWhicheverProcessServedI
 	requireProcessMoves(t, p2, 0, 1)
 }
 
-// T2, a crossing write. A registration of a session whose entry names another machine sets its
-// mark while the listener holds the binding, and registration-after-mark-before-entry-write holds
-// its entry write while the listener loses the binding, binds it again and its relay loop applies
-// that gain, which finds the session another machine's. Released, the write starts the session's
-// relay here, held at listener-before-ownership-drain until the registration has answered, and
-// that relay's start counts a machine move.
 func TestAnEntryWriteHeldAcrossALossAndAGainCountsAMachineMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -185,12 +166,6 @@ func TestAnEntryWriteHeldAcrossALossAndAGainCountsAMachineMove(t *testing.T) {
 	requireProcessMoves(t, listener, 1, 0)
 }
 
-// T3, the pre-write pass. registration-after-mark-before-entry-write holds a marked registration's
-// entry write on a listener that holds the binding, while a pass of its relay loop reads the
-// session's earlier entry, another machine's, which that machine writes again: the pass finds the
-// session not this listener's (relayCancelNotOurs). Released, the write starts the session's relay
-// here, held at listener-before-ownership-drain until the registration has answered, and that
-// relay's start counts a machine move.
 func TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -221,11 +196,6 @@ func TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove(t *test
 	requireProcessMoves(t, listener, 1, 0)
 }
 
-// T4, a departed session. A session whose entry names another machine registers through a listener
-// that holds the binding, which stamps its mark, while listener-before-ownership-drain holds the
-// relay loop, so its relay has not started. The session's clean stop (DELETE /v1/sessions/<id>)
-// takes its record out of the listener's cache, which drops the stamped mark. A fresh registration
-// of the session, whose previous entry is gone, starts a relay that counts no move.
 func TestADepartedSessionsMarkCountsNoMoveForItsNextRegistration(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -257,13 +227,6 @@ func TestADepartedSessionsMarkCountsNoMoveForItsNextRegistration(t *testing.T) {
 	requireProcessMoves(t, listener, 0, 0)
 }
 
-// F, a rebind of the same process. A session whose entry names another machine registers through a
-// listener that holds the binding, which stamps its mark, while listener-before-ownership-drain
-// holds the relay loop, so its relay has not started. The listener loses the binding and binds it
-// again itself, with no other process holding it between: the rebind read no other holder, so it
-// keeps the bind epoch the mark was stamped with. Released, the loop's gain starts the session's
-// relay, whose start counts a machine move: the mark still stands for a session no other process of
-// the machine relayed.
 func TestARebindOfTheSameProcessKeepsAMarkStampedBeforeIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -282,11 +245,6 @@ func TestARebindOfTheSameProcessKeepsAMarkStampedBeforeIt(t *testing.T) {
 	requireProcessMoves(t, listener, 1, 0)
 }
 
-// F2, a mark made while the listener does not hold the binding. A listener that held the binding
-// loses it, and listener-before-bind holds its rebuild's bind; meanwhile a session whose entry names
-// another machine registers through it, which stamps its mark with the bind epoch, which the loss
-// left as it was. Released, the rebind reads no other holder and keeps that epoch, and its gain's
-// start of the session counts a machine move.
 func TestARebindWithNoOtherHolderKeepsAMarkMadeWhileUnbound(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

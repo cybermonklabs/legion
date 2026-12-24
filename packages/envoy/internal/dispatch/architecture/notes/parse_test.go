@@ -198,9 +198,6 @@ func TestParseRejectsTheSetWholeNamingEveryProblem(t *testing.T) {
 	}
 }
 
-// depends_on maps each target's id to the kind of the edge, build or runtime, in a flow mapping on
-// one line. Parse answers the edges in id order with their kinds, and refuses every other form and
-// kind, each problem naming the note and, for a bad edge, the edge.
 func TestParseDependsOnKinds(t *testing.T) {
 	t.Parallel()
 	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
@@ -358,8 +355,6 @@ func TestParseDependsOnKinds(t *testing.T) {
 	}
 }
 
-// The one form of depends_on is a flow mapping on one line with its key: a flow mapping that a
-// note spreads over more than one line is refused as the block mapping is, naming the note.
 func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 	t.Parallel()
 	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }

@@ -1,10 +1,3 @@
-// Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared). No serving program makes these stores for itself but the
-// webhook listener, which creates the CI events stream and ClickHouse's durable when the hub lacks
-// them. Each call to Declared returns fresh values that callers may change.
-//
-// The hub grant is built from this table; keep the stream declarations independent of bus and
-// natsgrant.
 package topology
 
 import (
@@ -16,32 +9,17 @@ import (
 	"github.com/sjawhar/envoy/legiontasks"
 )
 
-// The names of the stores the table declares.
 const (
-	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
-	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
-	ListenerStateBucket = "envoy_listener"
-	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
+	ListenerStateBucket   = "envoy_listener"
 	PrivateProjectsBucket = "envoy_private_projects"
-	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
-	// publishes on.
-	MeasureStream = "ENVOY_MEASURE"
-	// CIEventsStream is the CI lane's stream: each GitHub workflow_job and workflow_run delivery,
-	// of every action, the webhook listener takes, GitHub's body whole in its envelope, on
-	// CIEventsSubjects. Until the provisioning Job applies this table, the webhook listener
-	// creates it when it is absent and never changes it (cmd/listener, ENVOY_CI_LANE).
-	CIEventsStream = "ENVOY_CI_EVENTS"
-	// CIEventsSubjects is CIEventsStream's one subject, the CI lane's family
-	// notifications.ci.<owner>.<repo>.<kind> (contracts.CITopicPrefix), which the notification
-	// stream does not capture.
-	CIEventsSubjects = "notifications.ci.>"
-	// ClickHouseCIDurable is ClickHouse's durable pull consumer of CIEventsStream, which the
-	// webhook listener creates when it is absent and never changes.
-	ClickHouseCIDurable = "clickhouse-ci"
-	CICopiesStream      = cievidence.CopiesStream
-	CICopiesSubjects    = cievidence.CopiesSubjects
-	CIReceiptsStream    = cievidence.ReceiptsStream
-	CIReceiptsSubjects  = cievidence.ReceiptsSubjects
+	MeasureStream         = "ENVOY_MEASURE"
+	CIEventsStream        = "ENVOY_CI_EVENTS"
+	CIEventsSubjects      = "notifications.ci.>"
+	ClickHouseCIDurable   = "clickhouse-ci"
+	CICopiesStream        = cievidence.CopiesStream
+	CICopiesSubjects      = cievidence.CopiesSubjects
+	CIReceiptsStream      = cievidence.ReceiptsStream
+	CIReceiptsSubjects    = cievidence.ReceiptsSubjects
 )
 
 const measureSubjects = "envoy-measure.>"
@@ -82,13 +60,9 @@ type Load struct {
 
 const (
 	FromPrometheus = "Managed Prometheus"
-	// FromBigQuery is BigQuery, read by a SQL query.
-	FromBigQuery = "BigQuery"
-	// FromLogs is a program's log lines, read by a log query.
-	FromLogs = "logs"
-	// FromModel is a model of a value no source holds yet, such as a test that stores an example
-	// as the deployed program would.
-	FromModel = "model"
+	FromBigQuery   = "BigQuery"
+	FromLogs       = "logs"
+	FromModel      = "model"
 )
 
 type Reading struct {

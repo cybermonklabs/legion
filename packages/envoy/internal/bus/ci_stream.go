@@ -121,9 +121,6 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 	return published, found, nil
 }
 
-// NotificationSequenceMissing asks the stream leader for exactly seq. Only
-// JetStream's MessageNotFound response is evidence of absence, not an
-// independent check of the broker's storage health.
 func (c *Client) NotificationSequenceMissing(ctx context.Context, seq uint64) (bool, error) {
 	request := strconv.AppendUint([]byte(`{"seq":`), seq, 10)
 	request = append(request, `,"no_hdr":true}`...)

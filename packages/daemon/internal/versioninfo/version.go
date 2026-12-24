@@ -1,4 +1,3 @@
-// Package versioninfo renders the version and contract shared by Legion's binaries.
 package versioninfo
 
 import (
@@ -9,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// Version prints the binary's linked build and plugin versions.
 func Version(w io.Writer, name, release, revision, piLegion, piEnvoy string) {
 	version := "(devel)"
 	if release != "" {
@@ -27,7 +25,6 @@ func Version(w io.Writer, name, release, revision, piLegion, piEnvoy string) {
 	}
 }
 
-// Contracts prints this build's daemon API contract and its numbered entries.
 func Contracts(w io.Writer) {
 	_, _ = fmt.Fprintf(w, "contract %d\n", api.DaemonAPIVersion())
 	order := "id"

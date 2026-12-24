@@ -183,25 +183,6 @@ func (s *rulesServer) requireStoredEventFed(t *testing.T, issue, head string, su
 	s.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: head, Check: "c1", Want: want})
 }
 
-// TestTheResultsCommandReadsCIFromTheEventFedRecord: the result of check c1 (ci_check unit-tests) at
-// the head of pull request #7 is GitHub Actions' failed run of unit-tests, fed whole through the CI
-// lane: its check_run delivery (output title "2 tests failed", completed at 2026-12-18T10:00:00Z,
-// suite 9001), the completed workflow_run of suite 9001 (event pull_request, attempt 1), then suite
-// 9001's completed check_suite counting one run. dispatch results --json, GET
-// /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks, each with the agent token, all
-// read c1 failed at that head, the result derived from run 7001 with the observed text "conclusion:
-// failure", the output's title and the run's URL, one line each, by the actor github_app
-// github-actions, made when the run completed; dispatch results' text holds the line and the
-// reading; and the settler stores the same state. At the head of pull request #8, where GitHub
-// holds a pass of unit-tests and no CI-lane message has come, every surface reads c1 unread for
-// read_failed, saying the record holds no row of the head, and the settler stores unknown: no
-// reader takes GitHub's pass. Once the pass's deliveries reach the record through the lane, every
-// surface reads the pass, which shows the reads of #8's head can see a pass. Last, the loopback
-// GitHub took requests, the architecture import's among them, and none of them read CI.
-//
-// Negative controls, each a planted fault in the server, the test unchanged: a GitHub fallback
-// where the record holds no row (the unread step fails, and the last); the run's output left out of
-// the record (the observed text fails); actor.id written as the App's number (the actor fails).
 func TestTheResultsCommandReadsCIFromTheEventFedRecord(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)

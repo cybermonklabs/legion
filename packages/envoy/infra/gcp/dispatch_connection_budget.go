@@ -27,7 +27,6 @@ func (t connectionTerm) held() *big.Int {
 	return new(big.Int).Mul(big.NewInt(int64(t.count)), big.NewInt(int64(t.connections)))
 }
 
-// String is the term as the account writes it: its kind, its count and its connections.
 func (t connectionTerm) String() string {
 	return fmt.Sprintf("%s %d × %d", t.kind, t.count, t.connections)
 }

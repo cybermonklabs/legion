@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each read of the object pass's rows - a batch of a kind's rows its marker does not mark
-// (readObjectNodes) and the count of those left (countUnmarked) - runs in the pipeline objectRead
-// builds, read-only under objectReadStatementTimeout rather than the role's default, which the
-// messages' read has run past. The messages' count, the read production measured longest, is sent
-// through objectRead with a read of the settings queued after it, in the same implicit
-// transaction, so they are read where the count ran. The pool's own are the role's default and
-// read-write after: the settings end with the pipeline's transaction.
 func TestTheObjectPassReadsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

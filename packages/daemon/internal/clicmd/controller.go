@@ -30,15 +30,6 @@ type BrokerTrade struct {
 	Identity cipherclient.Source
 }
 
-// MachineBrokerTrade makes the token client of a `dispatch_token_broker` route (admincmd's
-// controllerDispatchBroker, legion's reopenedReportBroker): this machine's identity, which getenv
-// names, the broker AGENT_SECRETS_URL names, a key of the run's own and the session name session,
-// which its caller makes new on every run so that the trade takes nothing from a session's own. It
-// declines the launcher credential (cipherclient.Config.NoLauncherCredential): the run enrols
-// nothing, and its key dies with it. uses and whose are the caller's words in its refusals: a
-// machine that proves no identity is refused as "dispatch_token_broker is set, so <uses>, and
-// AGENT_SECRETS_MACHINE_IDENTITY names none", and a key it cannot make as "make the key <whose>
-// trade is proved with".
 func MachineBrokerTrade(getenv func(string) string, session, uses, whose string) (BrokerTrade, error) {
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {

@@ -268,14 +268,6 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	}
 }
 
-// In the fresh mode each successful bind writes the record of its judgment from its read of the
-// physical current the durable's record names, as the fixed mode's bind does from its read of the
-// durable (TestEachSuccessfulBindWritesOneRecordOfItsJudgment): a first bind that created the
-// current names none and the time of a stream info answer read after it; one that found the
-// current unbound names none, that current's evidence and the time of its consumer info answer;
-// and one that first read another process holding the current and bound once it let go names
-// holder with that first read's evidence and time. A fresh bind that read nothing for its
-// acquisition writes a record with no read time, which requireBindRecord refuses.
 func TestEachFreshBindWritesOneRecordOfItsJudgmentFromTheCurrentsRead(t *testing.T) {
 	t.Parallel()
 	ack := func(msg *natsgo.Msg) { _ = msg.Ack() }

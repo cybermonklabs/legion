@@ -287,17 +287,6 @@ func (s *rulesServer) attemptsWatchStored(t *testing.T, issue, head, check strin
 	}
 }
 
-// The check c-attempts-surface, on Dispatch's CI record: every delivery reaches the record through
-// the listener's copy on GitHub's lane and Dispatch's CI-lane intake, whose post returns once the
-// intake has applied it, and the loopback GitHub holds each head's runs as the deliveries give
-// them, so a read that fell back to GitHub would find them. The test releases no CI reconcile
-// pass and runs no repair, so a head decides only from its deliveries.
-//
-// Mutants, each of which fails a subtest named here: the workflow_run handler keeping an
-// attempt's newest start rather than its first (the first subtest); one row a workflow run rather
-// than one an attempt (the second and third); a results read that lists a head's check runs at
-// GitHub where the record lacks a suite's facts (the writer's read of #99 and the last subtest);
-// and a head-wide gap rather than one that touches its suite's names (the shared head's c-lint).
 func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)

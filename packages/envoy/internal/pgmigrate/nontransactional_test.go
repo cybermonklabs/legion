@@ -198,13 +198,6 @@ func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
 	})
 }
 
-// A concurrent build runs with no statement bound (indexBuildSettings), so a build migration that
-// declares one (-- pgmigrate:statement-timeout) would read as bounded and run unbounded: Load
-// refuses the set, naming the file and the reason, and ExecNonTransactional refuses the migration
-// that LoadBuilt reads unchecked before anything of it runs, so nothing is built and the session
-// stays idle. The controls are the same build declaring nothing, which Load admits and
-// ExecNonTransactional builds; a drop that declares a bound loads with it
-// (TestAStatementTimeoutDeclarationIsReadAndAMalformedOneIsRefused).
 func TestABuildThatDeclaresAStatementBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	const build = "create index concurrently if not exists things_kind on things (kind)"

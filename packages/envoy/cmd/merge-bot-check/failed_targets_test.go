@@ -199,11 +199,6 @@ func rewrite(t *testing.T, name, old, replacement string) {
 	}
 }
 
-// A failed test that can read a state no input shows (one that runs outside Bazel's sandbox, by the
-// no-sandbox or local tag or the rule's local = True; one tagged requires-network; one tagged
-// external, whose result its inputs do not decide; one tagged job-service=<service>, a server the
-// job's tests share) keeps its target, so a member whose change reaches it still leaves, but the
-// file is not complete, so no group lands on it.
 func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.T) {
 	t.Parallel()
 	rule := func(attributes string) string {
@@ -246,9 +241,6 @@ func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.
 	}
 }
 
-// A failed target whose inputs did not all read would name a member alone where a second member's
-// change reaches it through what did not read: the file leaves the target out and is not complete,
-// so the group splits rather than removing the wrong member.
 func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -291,11 +283,6 @@ func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 	}
 }
 
-// Only a target the verdict shows failing goes into the file. A test that never ran (a run cut or
-// crashed before it) or a pass whose evidence is incomplete failed
-// nothing the file can show, so a member whose change reaches it caused nothing there: kept, it
-// would name that member alone beside the one that broke the build. The file leaves it out and is
-// not complete.
 func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 	t.Parallel()
 	const passed = `{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`
@@ -462,9 +449,6 @@ func TestFailedTargetsLimitedDropsOptionalEvidenceBeforeTargets(t *testing.T) {
 	}
 }
 
-// The reader refuses a file past mergebotgithub.FailedTargetsLimit and holds the run as a read error
-// it retries. Past the limit the file keeps whole the failed targets whose entries are smallest that
-// fit, as compact JSON, and is not complete: the reader still reads it, and no group lands on it.
 func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 	t.Parallel()
 	w := newLegWorkspace(t)
@@ -528,27 +512,6 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 	}
 }
 
-// A target that failed to build carries the verdict's failure class and log line into the file,
-// with whether its class is infrastructure: every class but the action's own error,
-// spawn.NON_ZERO_EXIT. That holds Bazel's exit-1 failures that are no action's own, such as a
-// persistent worker that gave no response or could not be borrowed or prepared, a lost input and a
-// Docker sandbox's failure, beside those of exits 34, 36 and 39, and a class Bazel 8.9.0 does not
-// name. Each is read with its log line kept, so a stderr that reads like an error still names no
-// member. A test that failed carries none. The reader names the member a compile error reaches.
-//
-// One rule decides an unknown cause for the whole verdict (legInfrastructure), and the table holds
-// every path by which a failure that names no member reaches the reader: an exit of none of 0, 1
-// and 3, an infrastructure class, no class, no log line, such a target that the writer leaves out
-// for inputs that did not read whole, one that the cut to the reader's size drops, a spawn a
-// signal ended (exit 128 or more), a run during which the kernel's out-of-memory killer ended a
-// process, on the machine's count or the job cgroup's, as when it kills the compiler that
-// rules_go's builder runs and the builder exits 1, and a run whose two counts did not read, or
-// whose counts' file is missing, so that such a kill cannot be ruled out. In each, a failed test
-// //b:b_test that #8 alone reaches stays in the file, and the cause is still unknown, for the group
-// and for #8 alone, so no member leaves. The controls, a compile error with its log line, with
-// the counts unchanged or with one of them unread and the other unchanged, and two failed tests
-// beside a kill or beside unread counts, which R5 leaves to the members they reach, name #7 and
-// #8, and the file records an unread count as null, never as 0.
 func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	t.Parallel()
 	const line = "a/a_test.sh:1: syntax error"

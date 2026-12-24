@@ -1,7 +1,3 @@
-/**
- *
- */
-
 import {
   type KeptRow,
   type RowDocument,
@@ -62,8 +58,6 @@ export async function keptInputSettled(login: string | undefined): Promise<void>
   }
 }
 
-/**
- *  input a page kept as it went, as signed in as `login` (`keptInputSettled`). */
 export async function loadKeptStore(login: string | undefined) {
   const [store] = await Promise.all([
     importWhenOnline(() => import("@legion/proof-editor/pending-store")),
@@ -132,8 +126,6 @@ export function recordedDocument(rows: readonly KeptRow[]): RowDocument | undefi
   return rows.find((row) => row.document !== undefined)?.document;
 }
 
-/**
- */
 export function entryChanges({
   alreadyHeld,
   changesFormatting,

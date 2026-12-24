@@ -81,11 +81,6 @@ func componentDependsKindDown(t *testing.T, store *Store) {
 	}
 }
 
-// On a database at the version before, with two sources and their edges, the migration keeps
-// every edge, each with a null kind. The release before still writes an edge with its three
-// columns, which holds a null kind; the kind is build or runtime,
-// and any other is refused. graph_edges gains dependency_kind as its eighth and last column: the
-// kind of each depends_on edge, null where the edge holds none.
 func TestTheComponentDependsKindMigrationKeepsEveryEdge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -132,9 +127,6 @@ func TestTheComponentDependsKindMigrationKeepsEveryEdge(t *testing.T) {
 	}
 }
 
-// The down migration, which an operator runs by hand, gives graph_edges back the definition
-// probeRestatement stated, seven columns, drops component_depends.kind and keeps every edge, and
-// deletes the migration's version row, so the next migrate applies it again.
 func TestTheComponentDependsKindDownMigrationKeepsEveryEdge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

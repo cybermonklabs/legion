@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A publish can be acknowledged before the stream notifies the consumer. Purging that
-// stored copy must record a gap even when the consumer reports no pending messages.
 func TestForcedOrderCIPurgeRecordsTheStoredCopyBeforeItsConsumerCountsIt(t *testing.T) {
 	for _, tc := range []struct{ name, cutoff string }{{"all", "--all"}, {"bounded", "--seq"}} {
 		t.Run(tc.name, func(t *testing.T) {

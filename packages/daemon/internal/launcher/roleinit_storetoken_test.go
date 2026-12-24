@@ -10,20 +10,8 @@ import (
 	"testing"
 )
 
-// storeTokenSecret is what the store-token case's files hold, as a warm pod's launcher writes the
-// git cache's token there at adoption.
 const storeTokenSecret = "store-token-secret"
 
-// A role of a warm pod cannot read the git cache's token its launcher wrote at adoption into the
-// store-token volume, which the pod's roles container mounts under the roles directory
-// (StoreTokenDirName) and role-init covers with the rest of that directory in every role's
-// namespace. The case runs in a microVM stage (microVMStageReport), which stands for the pod's
-// container and its launcher: it writes the token into <roles-dir>/.store-token, as the launcher
-// does, and into a provision directory beside the roles directory, which is the same volume
-// mounted without role-init's mask, where the vws sidecar mounts it in its own container. Role A's
-// agent reads neither from under the cover. The controls: the stage, as the launcher, reads the
-// token where it wrote it; and the agent reads the copy outside the cover, so the agent's read
-// does reach a file that is there.
 func TestRoleCannotReadTheStoreToken(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -40,7 +28,6 @@ func TestRoleCannotReadTheStoreToken(t *testing.T) {
 	}
 }
 
-// storeToken is the store-token case's stage (TestRoleCannotReadTheStoreToken).
 func (s *microVMStage) storeToken() error {
 	masked := filepath.Join(s.cover.RolesDir, StoreTokenDirName, "LEGION_PROVISION_TOKEN")
 	unmasked := filepath.Join(s.plan.Mount, "provision", "LEGION_PROVISION_TOKEN")
@@ -68,15 +55,11 @@ func (s *microVMStage) storeToken() error {
 	return nil
 }
 
-// readStoreToken is the store-token case's agent: it reads the plan's two files, the store token
-// under the cover and the same file outside it.
 func readStoreToken(plan microVMAgentPlan, say func(key, value string)) {
 	say("masked", readStoreTokenFile(plan.Files[0]))
 	say("unmasked", readStoreTokenFile(plan.Files[1]))
 }
 
-// readStoreTokenFile is `read` where path holds storeTokenSecret, and else the name of the errno
-// the read failed with, or `other` for a file that holds something else.
 func readStoreTokenFile(path string) string {
 	body, err := os.ReadFile(path)
 	switch {
