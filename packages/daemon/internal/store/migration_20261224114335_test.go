@@ -9,12 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const controllerProviderNoticesReroutedVersion = 20261224114335
+const controllerProviderNoticesDroppedVersion = 20261224114335
 
-func TestTheUpgradeReroutesEachQueuedControllerProviderNoticeToItsIssuesArchitect(t *testing.T) {
+func TestTheUpgradeDropsEachQueuedControllerProviderNotice(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, controllerProviderNoticesReroutedVersion-1)
+	migrateThrough(t, st, controllerProviderNoticesDroppedVersion-1)
 	implementer, err := claim.NewToken("legion", "LEGION-2", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -32,18 +32,13 @@ func TestTheUpgradeReroutesEachQueuedControllerProviderNoticeToItsIssuesArchitec
 		(3, 'controller_notice', 'LEGION', '{"kind":"memory-guard-kill","role":"controller","reason":"the pod ran out of memory"}', 0, now(), ''),
 		(4, 'notice', 'LEGION-2', '{"kind":"provider-errors","role":"implementer","reason":"five provider errors in a row"}', 0, now(), '')`, implementer, architect))
 
-	migrateThrough(t, st, controllerProviderNoticesReroutedVersion)
+	migrateThrough(t, st, controllerProviderNoticesDroppedVersion)
 
 	if got, want := rowsAsText(t, st, `select id::text || ' ' || kind from outbox order by id`), []string{
-		"1 notice", "3 controller_notice", "4 notice",
+		"3 controller_notice", "4 notice",
 	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the outbox after the upgrade holds %q, want %q: the child's provider notice rerouted to its architect, "+
-			"the tree architect's own gone, the other controller notice and the architect's notice as they were", got, want)
-	}
-	if got, want := rowsAsText(t, st, `select (payload->>'claim') || ' ' || (payload->>'reason') from outbox where id = 1`), []string{
-		string(implementer) + " five provider errors in a row",
-	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the rerouted notice reads %q, want %q: its payload as it was", got, want)
+		t.Fatalf("the outbox after the upgrade holds %q, want %q: both controller provider notices gone, "+
+			"the other controller notice and the architect's own notice of the run as they were", got, want)
 	}
 	rows, err := st.Pool().Query(t.Context(), `select id, kind, issue, payload from outbox order by id`)
 	if err != nil {
