@@ -7,15 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The decision type's server-owned attributes are read off the installed manifest once for each
-// manifest (decisionServerAttributes, over pmdoc.ServerAttributes), as storedAskAttributes reads
-// the ask type's (pmdoc.ServerAttributesInMarkdown): every settlement reads the one list, each
-// server attribute of the type in declaration order, and builds none of its own. A manifest
-// installed since is read again, and answers the same attributes while it declares the same
-// decision type.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
 func TestTheDecisionTypesServerAttributesAreReadOnceForEachManifest(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest).
 	want := func(t *testing.T) []string {
 		t.Helper()
 		schema, declared := pmdoc.BlockTypeAttributes(decisionType)

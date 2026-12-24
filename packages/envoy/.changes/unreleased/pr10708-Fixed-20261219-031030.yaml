@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    A merge of a pull request's own base branch carries a standing approval, and the owner's
+    acceptance, to the new head whatever tree the merge records: a clean merge, a merge that
+    resolves a conflict, or a merge that adds another edit. Both the merge window's approval carry
+    and the merge bot's acceptance read accept it. An ordinary commit, a merge of three or more
+    parents, a merge of a branch the base does not hold, a two-parent commit beside a base commit
+    the branch already holds that records an edit of its own, and a rebase or force-push that drops
+    the approved head still need an approval at the new head. The conflict worker's
+    `base_merges_only` is true for every two-parent merge of the base, and Dispatch's
+    `GET /api/v2/repositories/{owner}/{repo}/forward-merge` answers it beside `forward_merge_only`;
+    `forward_merge_only` and `conflict_merges` keep their meaning.
+time: 2026-12-19T03:10:30.907676749Z
+custom:
+    Issue: pr10708
