@@ -53,6 +53,7 @@ CRASH_TESTS = [
     "TestASuspectWaitsForAnUnmarkedSessionToMark",
     "TestPoisonDuringResumeIsStillSetAside",
     "TestSixBrownoutsUnderALiveDriverDoNotCount",
+    "TestSixProcessDeathsDuringASummaryDoNotCount",
     "TestSixProcessDeathsDoNotSetAsideAHealthySession",
     "TestTheMarkGapChargesAHealthySessionOnce",
 ]

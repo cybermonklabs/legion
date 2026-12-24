@@ -484,3 +484,63 @@ func TestASuspectWaitsForAnUnmarkedSessionToMark(t *testing.T) {
 			got, markedFirst.Load())
 	}
 }
+
+// A compaction takes the mark back, and its summary request marks the lease again once it is
+// built: a healthy session in a long summary call is on a driver process that dies six times, and
+// no death counts. The seventh driver finishes the compaction and the turn. Control: a summary
+// request that does not mark leaves each death charged, and the count rises.
+func TestSixProcessDeathsDuringASummaryDoNotCount(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Second})
+	const prompt = "You code."
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + prompt + "\n")
+	db := newCrashLog(t, r)
+	finish := new(atomic.Bool)
+	summarizing := make(chan struct{}, 16)
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		switch {
+		case req.system != prompt && finish.Load():
+			return say("SUMMARY"), nil
+		case req.system != prompt:
+			summarizing <- struct{}{}
+			<-ctx.Done()
+			return agentloop.CallResult{}, ctx.Err()
+		case len(req.results()) == 0:
+			// The first step leaves a window: a call and its result for the summary to cover.
+			return calls(toolCall{"c", "bash", `{"command":"printf ok"}`}), nil
+		}
+		return say("done"), nil
+	}
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "go", "go")
+	compactAlways := func(c *Config) { c.CompactAt = 1 }
+	for i := range 6 {
+		log := newDyingLog(r.log)
+		_, stop := r.start(fmt.Sprintf("driver-%d", i), func(c *Config) {
+			compactAlways(c)
+			c.Log = log
+		})
+		testwait.Receive(t, fmt.Sprintf("driver %d's summary call", i), summarizing)
+		if got := db.crashes(sid); got != 0 {
+			t.Fatalf("driver %d took the session with %d deaths charged, want 0", i, got)
+		}
+		// A mark lands with the next renewal, well within 10 s; without one the process dies
+		// unmarked, and the next driver's count shows it.
+		testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+			var marked bool
+			err := db.pool.QueryRow(testwait.Context(t), `select lease_resumed and lease_owner is not null from sessions where id = $1`, sid).Scan(&marked)
+			return err == nil && marked
+		})
+		log.dead.Store(true)
+		stop()
+	}
+	finish.Store(true)
+	r.start("driver-6", compactAlways)
+	r.await(sid, "the seventh driver's soft checkpoint", func(ev event.Event) bool {
+		return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method == event.MethodSoft
+	})
+	r.await(sid, "the turn to finish after the compaction", turnEnded(1))
+	if got, h := db.crashes(sid), r.head(sid); got != 0 || h.QuarantineReason != "" {
+		t.Fatalf("six deaths in a summary charged %d (reason %q), want 0", got, h.QuarantineReason)
+	}
+}
