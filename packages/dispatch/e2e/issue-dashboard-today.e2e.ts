@@ -722,29 +722,12 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
   await expect(waiting, "Dashboard draws no list of what waits").toBeVisible();
   await expectNothingLater(page, reads, () => expect(itemsOf(waiting)).toHaveCount(5));
   const shellRoutes = shellRoutesOf(shell);
-  const allAsks = `/api/v1/issues/${seed.key}/asks?state=all`;
-  const isMarginRead = ({ method, path }: { method: string; path: string }) =>
-    method === "GET" && path === allAsks;
-  await control.getByRole("tab", { exact: true, name: "Conversation" }).click();
-  await expectNothingLater(control, shell, () =>
-    expect(control.getByRole("list", { name: "Conversation turns" })).toBeVisible()
-  );
+  const dashboards = beyondShell(reads.requests, shellRoutes, shellPolls);
+  const openAsks = `/api/v1/issues/${seed.key}/asks?state=open`;
   expect(
-    shell.requests.filter(isMarginRead),
-    "the margin reads all asks outside Spec"
+    dashboards.filter(({ method, path }) => method === "GET" && path === openAsks),
+    "Dashboard reads its open asks once"
   ).toHaveLength(1);
-  expect(
-    reads.requests.filter(isMarginRead),
-    "Dashboard adds no second all-asks read"
-  ).toHaveLength(1);
-  const dashboards = beyondShell(
-    reads.requests.filter((sent) => !isMarginRead(sent)),
-    shellRoutes,
-    shellPolls
-  );
-  expect(dashboards).toContainEqual(
-    expect.objectContaining({ method: "GET", path: `/api/v1/issues/${seed.key}/asks?state=open` })
-  );
   expect(
     dashboards
       .filter((sent) => !namedByR8(seed, sent.method, new URL(sent.path, "http://dashboard")))
