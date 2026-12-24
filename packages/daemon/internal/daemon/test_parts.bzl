@@ -188,7 +188,6 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
         data = caps.data + native.glob(["testdata/**"]) + plugin_sources + [
             ":daemon_step_models_chain_test_inner",
             ":daemon_step_models_chain_plugins",
-            ":test_files",
             "//:go_work",
             "//packages/daemon/cmd/legion",
             "//packages/daemon/cmd/legiond",

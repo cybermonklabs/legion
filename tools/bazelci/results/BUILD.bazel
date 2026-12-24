@@ -23,6 +23,7 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:tools/bazelci/results/results_test.tsv",
     data = glob(["testdata/**"]) + [
+        "main_test.go",
         "//tools:bazelci_testdata",
     ],  # keep
     deps = [

@@ -480,7 +480,7 @@ go_test(
         "dispatch_test_shard_8": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_8.tsv",
         "dispatch_test_shard_9": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test_shard_9.tsv",
     },
-    data = _DISPATCH_TEST_DATA,  # keep
+    data = _DISPATCH_TEST_DATA + [":go_files"],  # keep
     deadline = 120,  # keep
     embed = [":dispatch_lib"],
     embedsrcs = ["ci-backfill-job.jq"],
