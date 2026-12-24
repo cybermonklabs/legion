@@ -40,9 +40,12 @@ import (
 // through the statement observer before the comment kind's meaning list, which drops a post of no
 // issue and no document whatever arm offers it, could hide one.
 //
-// Negative control: with the comment arms' filter (searchCommentOwned) answering true, the search
-// at a cut names the posts to alice. With the moved posts' arm's join of the issue removed, the
-// direct post's copy is among the arm's rows kinds holds.
+// Negative controls: with the comment arms' filter (searchCommentOwned) answering true, and the
+// page reading a hit's missing issue key as empty (scanSearchPage fails on a hit of no owner, which
+// no arm offers while the filter stands), the search at a cut names each post to every caller,
+// alice among them. With the moved posts' arm keeping a copy of a post of no issue (its join of the
+// issue a left join, and the reader's sight judged on the copy's project), the direct post's copy
+// is among the arm's rows kinds holds.
 func TestNoSearchFindsADirectPost(t *testing.T) {
 	t.Parallel()
 	embedder := &relatedWordsEmbedder{}
