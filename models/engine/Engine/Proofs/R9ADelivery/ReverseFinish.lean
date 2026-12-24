@@ -2309,7 +2309,8 @@ private theorem retryTimedSelects (merge : OpaqueMerge.State) (n : Nat) {part ac
   case worker =>
     cases ‹Fleet.Step _ _ _ _›
     cases ‹V7.Step _ _ _ _›
-    have saved : (world s).dispatch.work _ _ = some _ := by assumption
+    expose_names
+    have saved : (world s).dispatch.work key.issue request = some work := committed
     rw [dispatch] at saved
     cases saved
   case send =>
