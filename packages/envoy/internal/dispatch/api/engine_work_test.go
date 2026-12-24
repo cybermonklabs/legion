@@ -520,6 +520,38 @@ func TestAReportIsCreditedOnlyToTheSessionItsCredentialProves(t *testing.T) {
 	}
 }
 
+func TestACloseWhoseKeyARetryTookOverCommitsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newEngineRig(t, "a2")
+	ctx := context.Background()
+	rig.approveVerification(t)
+	if _, err := rig.database.Pool.Exec(ctx, `update issues set repo = 'acme/widgets' where key = $1`, rig.issue); err != nil {
+		t.Fatal(err)
+	}
+	rig.bindDeliverySet(t, 0, "repository", engineevent.EngineDeliveryPullRequest{Repo: "acme/widgets", Number: 7, TaskID: "t1"})
+	rig.mergePullRequest(t, 7, "main")
+	requireTaken(t, "set the protected bases", rig.asPerson(t, http.MethodPut, "/api/v2/repositories/acme/widgets/protected-bases",
+		map[string]any{"base_refs": []string{"main"}}), http.StatusOK)
+	key := uuid.NewString()
+	if _, err := rig.database.Pool.Exec(ctx, fmt.Sprintf(`
+		create function take_over_the_close() returns trigger language plpgsql as $$
+		begin
+			update request_keys set attempt = attempt + 1 where idempotency_key = %q;
+			return new;
+		end $$;
+		create trigger take_over_the_close after insert or update on issue_close_basis
+			for each row execute function take_over_the_close();`, key)); err != nil {
+		t.Fatal(err)
+	}
+	response := rig.send(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/work-record/decisions", engineArchitectToken, key, verifiedCloseDecision(1))
+	if response.Code == http.StatusOK {
+		t.Fatalf("a close whose key a retry took over answered %s, want no committed answer", response.Body.String())
+	}
+	if status := rig.status(t); status == "done" {
+		t.Fatal("a close whose key a retry took over closed the issue")
+	}
+}
+
 func TestAFinalizedPullRequestOfAnA2IssueOpensOneObligation(t *testing.T) {
 	t.Parallel()
 	rig := newEngineRig(t, "a2")
