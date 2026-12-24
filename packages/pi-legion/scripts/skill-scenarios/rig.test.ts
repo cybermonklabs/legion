@@ -561,6 +561,7 @@ test("services_down frees the NATS address lease after services_up returns", () 
   writeFileSync(
     path.join(bin, "docker"),
     `#!/bin/sh\ncase "$1" in\n` +
+      `  version) echo 29.1.0 ;;\n` +
       `  run) echo fixture-container ;;\n` +
       `  logs) printf '[INF] Listening for client connections on 127.66.10.11:%s\\n[INF] Server is ready\\n' "$$" ;;\n` +
       `  exec | rm) ;;\n` +
@@ -571,6 +572,7 @@ test("services_down frees the NATS address lease after services_up returns", () 
   const result = bash(
     `set -euo pipefail\n. "$1"\n` +
       `${fn("fail")}\n${fn("given_services")}\n${fn("owner_only")}\n` +
+      `${fn("docker_daemon")}\n${fn("bounded_call")}\n${fn("services_docker")}\n${fn("container_nats_ready")}\n` +
       `${fn("claim_rig_nats_host")}\n${fn("services_up")}\n${fn("services_down")}\n` +
       `connections_needed() { per_run=1; needs=32; }\n` +
       `until_true() { shift 2; "$@"; }\n` +
@@ -595,6 +597,89 @@ test("services_down frees the NATS address lease after services_up returns", () 
   );
   expect(result).toEqual({ code: 0, stdout: "127.66.10.11\n", stderr: "" });
   expect(existsSync(lease)).toBe(false);
+});
+
+// With neither SKILL_SCENARIOS_POSTGRES_URL nor SKILL_SCENARIOS_NATS_URL, the batch's Postgres and
+// NATS are containers: services_up starts them only where a Docker daemon answers, and services_down
+// removes only containers services_up started, saying which may be left when docker does not
+// confirm their removal.
+describe("a batch's own containers", () => {
+  function batch(client: string, timeout: string, body = "trap services_down EXIT\nservices_up") {
+    const dir = freshDir("services-no-daemon");
+    const bin = path.join(dir, "bin");
+    const calls = path.join(dir, "calls");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "docker"),
+      `#!/bin/sh\necho "docker $*" >>${JSON.stringify(calls)}\n${client}\n`,
+      { mode: 0o755 }
+    );
+    const started = performance.now();
+    const result = bash(
+      `set -euo pipefail\n${defs("fail", "given_services", "docker_daemon", "bounded_call", "services_docker", "services_up", "services_down")}\n` +
+        `connections_needed() { echo connections_needed >>"$S/calls"; per_run=1; needs=32; }\n` +
+        `stop_tree() { :; }\nrelease_nats_host() { echo released >>"$S/calls"; }\n` +
+        `unset SKILL_SCENARIOS_POSTGRES_URL SKILL_SCENARIOS_NATS_URL\n` +
+        `S=$1 tag=fixture pg_socket='' batch_containers='' services_env=$1/env services_postgres=$1/postgres-url\n` +
+        body,
+      [dir],
+      { PATH: `${bin}:${callerPath}`, SKILL_SCENARIOS_DOCKER_TIMEOUT: timeout }
+    );
+    const seen = existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : [];
+    return { result, seen, seconds: (performance.now() - started) / 1000 };
+  }
+
+  for (const [name, client] of [
+    ["refuses the connection", "echo 'Cannot connect to the Docker daemon' >&2; exit 1"],
+    ["never answers", "exec sleep 600"],
+  ]) {
+    test(`services_up refuses before any container when the Docker daemon ${name}`, () => {
+      const { result, seen, seconds } = batch(client, "1");
+      expect({
+        code: result.code,
+        withinBound: seconds < 4,
+        namesBothServiceURLs:
+          result.stderr.includes("SKILL_SCENARIOS_POSTGRES_URL") &&
+          result.stderr.includes("SKILL_SCENARIOS_NATS_URL"),
+        seen,
+      }).toEqual({
+        code: 1,
+        withinBound: true,
+        namesBothServiceURLs: true,
+        seen: ["docker version --format {{.Server.Version}}", "released"],
+      });
+    });
+  }
+
+  test("services_up refuses a SKILL_SCENARIOS_DOCKER_TIMEOUT that is no whole number of seconds, and asks docker nothing", () => {
+    const { result, seen } = batch("exit 0", "soon");
+    expect({
+      code: result.code,
+      namesIt: result.stderr.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
+      seen,
+    }).toEqual({ code: 1, namesIt: true, seen: ["released"] });
+  });
+
+  test("services_down names the batch's containers when docker does not confirm their removal, and goes on", () => {
+    const { result, seen, seconds } = batch(
+      "exec sleep 600",
+      "1",
+      'batch_containers=1\nservices_down\necho "services_down $?" >>"$S/calls"'
+    );
+    expect({
+      code: result.code,
+      withinBound: seconds < 4,
+      namesBoth: result.stderr
+        .split("\n")
+        .some((line) => line.includes("fixture-nats") && line.includes("fixture-pg")),
+      seen,
+    }).toEqual({
+      code: 0,
+      withinBound: true,
+      namesBoth: true,
+      seen: ["docker rm -fv fixture-nats fixture-pg", "released", "services_down 0"],
+    });
+  });
 });
 
 describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
@@ -2142,7 +2227,7 @@ describe("a batch's own Postgres container", () => {
     const socket = "/tmp/rig-pg.planted";
     const script = [
       "set -euo pipefail",
-      defs("fail", "note", "batch_pg_url", "own_dispatch"),
+      defs("fail", "note", "bounded_call", "services_docker", "batch_pg_url", "own_dispatch"),
       'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
       "root=$1 here=$1/packages/pi-legion/scripts/skill-scenarios calls=$2/calls tag=t",
       "services_postgres=$2/services/postgres-url R=$2/runs/0123456789abcdef pg_url=''",

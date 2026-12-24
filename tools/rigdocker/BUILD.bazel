@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "rigdocker_test",
+    size = "small",  # keep
+    srcs = ["rigdocker_test.go"],
+    data = [
+        "//packages/pi-legion:skill_scenario_shell",
+        "//scripts:e2e_files",
+        "//scripts/e2e/lib:all_files",
+    ],
+    package_test_files = False,
+    deps = ["@cc_mvdan_sh_v3//syntax"],
+)

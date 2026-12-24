@@ -426,6 +426,12 @@ filegroup(
 )
 
 filegroup(
+    name = "skill_scenario_shell",
+    srcs = glob(["scripts/skill-scenarios/*.sh"]),
+    visibility = ["//tools/rigdocker:__pkg__"],
+)
+
+filegroup(
     name = "reads_claude_envoy",
     srcs = glob(["agents/**"]),
     visibility = ["//packages/claude-envoy:__pkg__"],

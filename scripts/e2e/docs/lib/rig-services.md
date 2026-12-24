@@ -7,7 +7,16 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   Each `docker run` that starts one ends at this bound.
 
 - `rig_docker_wait`, 30: the seconds any other call to the Docker daemon may take, so a daemon that stops answering ends the call, not the run.
-  `rig_docker ARG...` runs `docker ARG...` under this bound.
+
+- `rig_build_wait`, 3600: the seconds `docker build` of an image may take, since a cold build from source runs far longer than a call the daemon answers at once.
+
+- `rig_docker [--within SECONDS] ARG...` is every Docker call of the rigs, the container starts included.
+  It runs `docker ARG...` only where the run chose Docker (`rig_backend`); otherwise it runs nothing, prints a line naming `choose_rig_backend` on stderr, and returns 2.
+  It ends the call at `SECONDS`, by default `rig_docker_wait`, and when that bound ends it, it prints `rig_docker: docker <command> did not end within <SECONDS> s` on stderr and returns 137.
+  `tools/rigdocker`'s test parses every shell file the rigs source and fails on a Docker call that does not go through it.
+
+- `rig_psql [-i] DATABASE PSQL_ARG...` runs `psql PSQL_ARG...` on the run's database `DATABASE`: in the Postgres container through `rig_docker`, with `-i` handing it stdin, or on `pg_url` where the run chose host services.
+  It is the one place a rig's query branches on `rig_backend`.
 
 - `docker_daemon SECONDS` succeeds when `docker version` reads a server version within `SECONDS`, that is when a Docker daemon answers.
   A docker client on `PATH` alone does not count: the team session image ships the client to sessions that run no daemon.

@@ -1518,6 +1518,16 @@ function dumpGivenPostgres(postgres: string, database: string, maxBuffer: number
   return result.stdout;
 }
 
+// One Docker call's bound: the rig's SKILL_SCENARIOS_DOCKER_TIMEOUT (rig.sh).
+function dockerTimeoutMs(): number {
+  const seconds = process.env.SKILL_SCENARIOS_DOCKER_TIMEOUT ?? "300";
+  if (!/^[1-9][0-9]*$/.test(seconds))
+    throw new Error(
+      `SKILL_SCENARIOS_DOCKER_TIMEOUT is '${seconds}', not a whole number of seconds`
+    );
+  return Number(seconds) * 1000;
+}
+
 function liveWorld(
   runDir: string,
   work: string,
@@ -1632,7 +1642,13 @@ function liveWorld(
           : execFileSync(
               "docker",
               ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
-              { encoding: "latin1", maxBuffer, stdio: ["ignore", "pipe", "ignore"] }
+              {
+                encoding: "latin1",
+                maxBuffer,
+                stdio: ["ignore", "pipe", "ignore"],
+                timeout: dockerTimeoutMs(),
+                killSignal: "SIGKILL",
+              }
             );
         searchDispatchDump(`database ${database}`, dump, terms);
         count("dispatch bytes", dump.length);

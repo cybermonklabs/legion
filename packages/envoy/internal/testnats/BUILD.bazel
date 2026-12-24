@@ -183,5 +183,6 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )

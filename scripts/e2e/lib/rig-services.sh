@@ -2,6 +2,7 @@
 
 rig_service_wait=300
 rig_docker_wait=30
+rig_build_wait=3600
 rig_backend=
 
 # A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
@@ -24,8 +25,46 @@ rig_on_docker() {
   fail "the run chose no backend for its Postgres and NATS (choose_rig_backend)"
 }
 
-# A daemon that stops answering ends the call at its bound, not the run.
-rig_docker() { timeout --foreground -s KILL "$rig_docker_wait" docker "$@"; }
+# Every Docker call of a rig: only on the backend the run chose, and always under a bound, so a
+# daemon that stops answering ends the call, not the run.
+rig_docker() {
+  local seconds=$rig_docker_wait started status=0 whole fraction
+  if [ "${1:-}" = --within ]; then
+    seconds=$2
+    shift 2
+  fi
+  if [ "$rig_backend" != docker ]; then
+    printf 'rig_docker: docker %s did not run: the run chose %s, not docker (choose_rig_backend)\n' "${1:-}" "${rig_backend:-no backend}" >&2
+    return 2
+  fi
+  started=${EPOCHREALTIME/./}
+  timeout --foreground -s KILL "$seconds" docker "$@" || status=$?
+  if [ "$status" = 137 ]; then
+    whole=${seconds%.*} fraction=${seconds#"${seconds%.*}"}
+    fraction=${fraction#.}000000
+    # A client something else killed before the bound did not time out.
+    ((${EPOCHREALTIME/./} - started < 10#$whole * 1000000 + 10#${fraction:0:6})) ||
+      printf 'rig_docker: docker %s did not end within %s s\n' "$1" "$seconds" >&2
+  fi
+  return "$status"
+}
+
+# The run's Postgres, in its container or on legion-testpg's cluster, as the run chose; -i hands
+# stdin to the container's psql.
+rig_psql() {
+  local stdin=() database=$1
+  if [ "$database" = -i ]; then
+    stdin=(-i)
+    database=$2
+    shift
+  fi
+  shift
+  if rig_on_docker; then
+    rig_docker exec "${stdin[@]}" "${rig_postgres_id:-$pg_container}" psql -U legion -d "$database" "$@"
+  else
+    psql "$@" "$pg_url/$database?sslmode=disable"
+  fi
+}
 
 session_environment_names() {
   local name
@@ -41,7 +80,7 @@ session_environment_names() {
 start_docker_postgres() {
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
   rig_postgres_creating=1
-  rig_postgres_id=$(timeout --foreground -s KILL "$rig_service_wait" docker run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
+  rig_postgres_id=$(rig_docker --within "$rig_service_wait" run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
     --env-file "$work/postgres.env" \
     -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 -c pg_textsearch.compress_segments=off) ||
     fail "docker could not start $pg_container within $rig_service_wait s"

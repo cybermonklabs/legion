@@ -36,7 +36,12 @@ refuse_leftovers() {
       while read -r name; do
         owner=${name##*-}
         case $owner in '' | *[!0-9]*) continue ;; esac
-        created=$(rig_docker inspect -f '{{.Created}}' "$name" 2>/dev/null) || continue
+        if ! created=$(rig_docker inspect -f '{{.Created}}' "$name" 2>&1); then
+          # Gone between the listing and its inspect: nothing left to refuse.
+          [[ ${created,,} == *"no such object"* || ${created,,} == *"no such container"* ]] && continue
+          fail "refuse_leftovers: docker inspect of $name failed (${created:-no output}), so whether an earlier $prefix run left it is unread"
+          return 2
+        fi
         since=$((($(date -d "$created" +%s) - boot) * ticks))
         leftover_owner "$owner" "$since" || leftover_list+=("container $name (docker rm -f -v $name)")
       done <<<"$containers"

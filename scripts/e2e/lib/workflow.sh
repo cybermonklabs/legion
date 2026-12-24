@@ -58,13 +58,7 @@ issue_worker_live() {
       and ($not_pane == "" or ($claim.locator.tmux.pane // "") != $not_pane)'
 }
 claim_token() { printf 'legion-%s-%s-%s' "${project,,}" "${1,,}" "$2"; }
-db_value() {
-  if rig_on_docker; then
-    rig_docker exec "$pg_container" psql -U legion -d legion -tAc "$1"
-  else
-    psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
-  fi
-}
+db_value() { rig_psql legion -X -w -tAq -c "$1"; }
 
 
 phase_seconds=600

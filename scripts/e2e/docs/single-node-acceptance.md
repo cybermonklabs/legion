@@ -31,6 +31,9 @@ The ports are picked free on that address just before compose binds them, since 
 Its Postgres is a docker container of its own ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_docker_postgres`), and its Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, every process carrying its mark (`LEGION_E2E_RUN`).
 Each container's name ends in the driver's pid, which [`lib/leftovers.sh`](lib/leftovers.md) reads its owner from.
 The run asks once whether a Docker daemon answers ([`choose_rig_backend`](lib/rig-services.md)) and refuses to start where none does within `rig_docker_wait`, since its Postgres, NATS and listener are containers.
+Each later Docker call goes through `rig_docker` and ends at its bound: the compose project's `up` at `rig_service_wait` plus `rig_docker_wait`, its `down` at `rig_service_wait`, the listener image's build at `rig_build_wait`, and every other call at `rig_docker_wait`.
+A compose `up` that its bound ends leaves whether docker still makes its containers unknown, and the teardown says so.
+The listener image is built only when docker answers that it has no such image; any other failure to read the image refuses the run.
 Nothing is shared with another run but the test repository, the secrets broker, and the operator's Rust toolchain and Cargo homes, which every pane gets as `RUSTUP_HOME` and `CARGO_HOME` (by default `~/.rustup` and `~/.cargo`, resolved before the daemon's `HOME` moves).
 
 The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.

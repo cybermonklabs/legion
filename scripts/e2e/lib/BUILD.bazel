@@ -31,6 +31,21 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_rig_services",
+    size = "small",
+    srcs = ["rig-services.test.ts"],
+    bun_args = ["scripts/e2e/lib/rig-services.test.ts"],
+    data = [
+        ":all_files",
+        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_session_model_proxy",
     size = "small",
     srcs = ["session-model-proxy.test.ts"],
