@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -285,5 +286,45 @@ func TestTheHeldRenderRollsThePods(t *testing.T) {
 			}
 			require.Equal(t, want, held, "the held render's annotations are not the release render's with its own")
 		})
+	}
+}
+
+// StaticPublishDeny reaches every user the render writes, in the release render and the held
+// render, with no step and at each layout step: each held grant keeps it, as it keeps every deny of
+// the grant it replaces. An entry that is no subject pattern is refused as an InputError naming
+// staticPublishDeny, as a user's own deny entry would be.
+func TestStaticPublishDenyReachesEveryUserOfEachRender(t *testing.T) {
+	t.Parallel()
+	const deny = "notifications.envoy.deliver.registered.*"
+	for _, step := range []natslayout.Step{natslayout.StepNone, natslayout.StepFirstHold, natslayout.StepContainment} {
+		for _, held := range []bool{false, true} {
+			t.Run("step="+string(step)+"/held="+strconv.FormatBool(held), func(t *testing.T) {
+				t.Parallel()
+				a := kindedRenderInput(t)
+				if step != natslayout.StepNone {
+					a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
+				}
+				a.Held = held
+				a.StaticPublishDeny = []string{deny}
+				text, err := a.Render(hubHeader)
+				require.NoError(t, err)
+				users, err := core.ConfUsers([]byte(text))
+				require.NoError(t, err)
+				require.NotEmpty(t, users)
+				for _, u := range users {
+					require.NotNil(t, u.Publish, "%s has no publish rules", u.Name)
+					require.Contains(t, u.Publish.Deny, deny, "%s in %q lacks the static publish deny", u.Name, u.Account)
+				}
+			})
+		}
+	}
+	for _, bad := range []string{"notifications..x", "notifications.a>", "notifications.x queue"} {
+		a := kindedRenderInput(t)
+		a.StaticPublishDeny = []string{"notifications.y", bad}
+		_, err := a.Render(hubHeader)
+		var refused *core.InputError
+		require.ErrorAs(t, err, &refused, "%q", bad)
+		require.Equal(t, "staticPublishDeny", refused.Input)
+		require.ErrorContains(t, err, "staticPublishDeny[1]")
 	}
 }

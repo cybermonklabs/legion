@@ -3,7 +3,7 @@
 # must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
-@@ -577,6 +577,11 @@
+@@ -413,6 +413,11 @@
  	if args.PrivateProjects && s.listener != nil && s.listener.natsAudience != "" && s.listener.credential == nil {
  		return clusteredHubSettings{}, openListenerBesidePrivateProjects()
  	}
@@ -12,6 +12,6 @@
 +			u.Permissions.Publish.Deny = append(u.Permissions.Publish.Deny, core.RequiredDenySubjects()...)
 +		}
 +	}
- 	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
+ 	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects, args.StaticPublishDeny)
  	if err != nil {
  		return clusteredHubSettings{}, err

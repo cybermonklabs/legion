@@ -112,6 +112,10 @@ type Authorization struct {
 	// grant for a hold's length (User.heldGrant) and writes HeldRenderMarker, so its pod template
 	// carries HeldRenderAnnotation. No aws:Authorization input and no start script sets it.
 	Held bool `json:"-"`
+	// StaticPublishDeny are publish denies the render adds to every user's rules that lacks them,
+	// after the held render gives its grants, so a held grant keeps them too (WithPublishDeny).
+	// No aws:Authorization input and no start script sets it.
+	StaticPublishDeny []string `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -155,6 +159,11 @@ func (a Authorization) validated() (Authorization, error) {
 			if u.NKey != "" && a.Users[j].NKey == u.NKey {
 				return Authorization{}, fmt.Errorf("%s %q: nkey repeats %s %q", u.label(i), u.Name, a.Users[j].label(j), a.Users[j].Name)
 			}
+		}
+	}
+	for i, subject := range a.StaticPublishDeny {
+		if !isSubjectPattern(subject) {
+			return Authorization{}, InputErrorf("staticPublishDeny", "staticPublishDeny[%d] %q is no subject pattern; a publish deny is a plain subject", i, subject)
 		}
 	}
 	if err := a.validateFallback(); err != nil {
@@ -342,6 +351,7 @@ func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []st
 	if err != nil {
 		return "", err
 	}
+	granted = granted.withStaticPublishDeny()
 	if err := checkHeader(header); err != nil {
 		return "", err
 	}
@@ -365,6 +375,34 @@ func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []st
 		return "", err
 	}
 	return granted.headerText(header) + text, nil
+}
+
+func (a Authorization) withStaticPublishDeny() Authorization {
+	if len(a.StaticPublishDeny) == 0 {
+		return a
+	}
+	users := slices.Clone(a.Users)
+	for i := range users {
+		users[i].Publish = WithPublishDeny(users[i].Publish, a.StaticPublishDeny)
+	}
+	a.Users = users
+	return a
+}
+
+// WithPublishDeny is a copy of publish with each subject of deny that its deny list lacks added
+// after it, in deny's order; publish itself is left as it was. The hub judges a user's rules for
+// the protected subjects with the render's StaticPublishDeny added this way.
+func WithPublishDeny(publish *Rules, deny []string) *Rules {
+	rules := Rules{}
+	if publish != nil {
+		rules = Rules{Allow: publish.Allow, Deny: slices.Clone(publish.Deny)}
+	}
+	for _, subject := range deny {
+		if !slices.Contains(rules.Deny, subject) {
+			rules.Deny = append(rules.Deny, subject)
+		}
+	}
+	return &rules
 }
 
 func checkHeader(header []string) error {

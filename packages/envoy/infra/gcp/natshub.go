@@ -243,7 +243,7 @@ func newSettings(args *NatsHubArgs) (settings, error) {
 	if args.Listener != nil {
 		hubListener = &listenerUser{path: "listener", machineID: args.Hostname, nkey: args.Listener.NKey}
 	}
-	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
+	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects, nil)
 	if err != nil {
 		return settings{}, err
 	}
@@ -471,7 +471,7 @@ type listenerUser struct {
 	byToken   bool
 }
 
-func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool) (core.Authorization, error) {
+func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool, staticPublishDeny []string) (core.Authorization, error) {
 	if len(users) == 0 && l == nil {
 		return core.Authorization{}, core.InputErrorf("users", "users: at least one user is required, or a listener")
 	}
@@ -538,7 +538,7 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 		})
 		auth.NoAuthUser = session.Name
 	}
-	auth.Callout, auth.PrivateProjects = callout.Core(), privateProjects
+	auth.Callout, auth.PrivateProjects, auth.StaticPublishDeny = callout.Core(), privateProjects, staticPublishDeny
 	if err := refuseProtectedSubjects(auth, l); err != nil {
 		return core.Authorization{}, err
 	}
@@ -548,14 +548,15 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 // refuseProtectedSubjects refuses the first keyed user of auth whose publish rules admit a subject
 // every static user of a hub must be refused (core.AdmittedRequiredDenySubjects): either stream
 // barrier, which only the held operator publishes, or either flow-control form of the context
-// records. A user that allows one passes only with an explicit deny of each it allows, so a render
-// a hub applies, and the one a failed reload leaves it on, refuse them all. The refusal is a
-// core.InputError naming the user's input path, users[<i>], the listener's path or sessionUser,
-// never its name, and each subject its rules admit. auth's users are users' in order, then the
-// seeded listener's and the session user's, each of those two labelled.
+// records. A user that allows one passes only with an explicit deny of each it allows, in its own
+// rules or the hub's staticPublishDeny (core.WithPublishDeny), so a render a hub applies, and the
+// one a failed reload leaves it on, refuse them all. The refusal is a core.InputError naming the
+// user's input path, users[<i>], the listener's path or sessionUser, never its name, and each
+// subject its rules admit. auth's users are users' in order, then the seeded listener's and the
+// session user's, each of those two labelled.
 func refuseProtectedSubjects(auth core.Authorization, l *listenerUser) error {
 	for i, u := range auth.Users {
-		admitted := core.AdmittedRequiredDenySubjects(u.Publish)
+		admitted := core.AdmittedRequiredDenySubjects(core.WithPublishDeny(u.Publish, auth.StaticPublishDeny))
 		if len(admitted) == 0 {
 			continue
 		}

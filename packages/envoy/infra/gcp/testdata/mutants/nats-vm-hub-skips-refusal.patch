@@ -3,7 +3,7 @@
 # must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm
 --- a/packages/envoy/infra/gcp/natshub.go
 +++ b/packages/envoy/infra/gcp/natshub.go
-@@ -319,6 +319,11 @@
+@@ -243,6 +243,11 @@
  	if args.Listener != nil {
  		hubListener = &listenerUser{path: "listener", machineID: args.Hostname, nkey: args.Listener.NKey}
  	}
@@ -12,6 +12,6 @@
 +			u.Permissions.Publish.Deny = append(u.Permissions.Publish.Deny, core.RequiredDenySubjects()...)
 +		}
 +	}
- 	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
+ 	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects, nil)
  	if err != nil {
  		return settings{}, err

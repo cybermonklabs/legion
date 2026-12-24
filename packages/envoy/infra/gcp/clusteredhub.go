@@ -6,7 +6,6 @@ import (
 	"math/big"
 	"net"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
@@ -414,7 +413,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if args.PrivateProjects && s.listener != nil && s.listener.natsAudience != "" && s.listener.credential == nil {
 		return clusteredHubSettings{}, openListenerBesidePrivateProjects()
 	}
-	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
+	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects, args.StaticPublishDeny)
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
@@ -424,18 +423,6 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
 	auth.StaticUsersTCPOnly = s.websocket != nil
-	if len(args.StaticPublishDeny) != 0 {
-		for i := range auth.Users {
-			publish := auth.Users[i].Publish
-			deny := slices.Clip(publish.Deny)
-			for _, subject := range args.StaticPublishDeny {
-				if !slices.Contains(deny, subject) {
-					deny = append(deny, subject)
-				}
-			}
-			publish.Deny = deny
-		}
-	}
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}

@@ -4,13 +4,13 @@
 # must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered/missing-first-form-deny
 --- a/packages/envoy/infra/gcp/natshub.go
 +++ b/packages/envoy/infra/gcp/natshub.go
-@@ -742,7 +742,12 @@
- // seeded listener's and the session user's, each of those two labelled.
+@@ -556,7 +556,12 @@
+ // session user's, each of those two labelled.
  func refuseProtectedSubjects(auth core.Authorization, l *listenerUser) error {
  	for i, u := range auth.Users {
--		admitted := core.AdmittedRequiredDenySubjects(u.Publish)
+-		admitted := core.AdmittedRequiredDenySubjects(core.WithPublishDeny(u.Publish, auth.StaticPublishDeny))
 +		var admitted []string
-+		for _, subject := range core.AdmittedRequiredDenySubjects(u.Publish) {
++		for _, subject := range core.AdmittedRequiredDenySubjects(core.WithPublishDeny(u.Publish, auth.StaticPublishDeny)) {
 +			if !strings.HasPrefix(subject, "$JS.FC.") {
 +				admitted = append(admitted, subject)
 +			}
