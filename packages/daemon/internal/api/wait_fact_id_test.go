@@ -7,6 +7,7 @@ import (
 )
 
 func TestAWaitNewsFactIDReadsBackToOneClaimAndOneID(t *testing.T) {
+	t.Parallel()
 	for _, pair := range []struct {
 		name        string
 		claimA, idA string

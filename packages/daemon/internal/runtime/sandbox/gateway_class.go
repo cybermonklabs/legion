@@ -439,7 +439,7 @@ func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayC
 	case target.Controller:
 		name = r.controllerSandboxName()
 	case target.Issue != "":
-		named, err := issueSandboxName(r.project, target.Issue)
+		named, err := r.issueSandbox(target.Issue)
 		if err != nil {
 			return runtime.GatewayClassWrite{}, fmt.Errorf("sandbox runtime: the Sandbox of %s: %w", target.Issue, err)
 		}

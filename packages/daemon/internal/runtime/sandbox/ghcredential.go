@@ -39,6 +39,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, tick clock.
 			r.refreshGitHubCredentials(ctx)
 			r.refreshCacheTokens(ctx)
 			r.readCacheHealth(ctx)
+			r.pushAdoptions(ctx)
 			tick.Reset(interval)
 		}
 	}
@@ -111,7 +112,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if !refreshable(pod) {
 			continue
 		}
-		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+		if issue, provisioned := podIssue(pod); provisioned {
 			issues = append(issues, issue)
 		}
 	}
@@ -548,7 +549,7 @@ func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey
 	holders := make(map[slotKey]slotHolder, len(claims))
 	for _, c := range claims {
 		if slot, ok := c.Token.Slot(); ok && c.Role != "" {
-			holders[slotKey{sandbox: SandboxName(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
+			holders[slotKey{sandbox: r.sandboxOf(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
 		}
 	}
 	return holders, nil

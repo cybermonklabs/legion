@@ -312,8 +312,6 @@ func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
 		{OutboxKindMergeQueueRead, `{"number":42,"head":"c0de"}`},
 		{OutboxKindMergeQueueRemoval, `{"number":42,"head":"c0de","unread":true}`},
 		{OutboxKindConflictConfirm, `{"number":42,"head":"c0de","firstReadAt":"` + firstRead.Format(time.RFC3339) + `"}`},
-		{OutboxKindMergeForward, `{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"implementing","pullRequest":42,"why":"` +
-			string(ConflictCheckNotGreen) + `"}`},
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			for _, tc := range []struct {

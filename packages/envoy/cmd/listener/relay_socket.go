@@ -487,9 +487,7 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	marked := &nats.Msg{Subject: msg.Reply, Header: nats.Header{}, Data: []byte(answer)}
 	marked.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
 	marked.Header.Set(relayHeaderAnswerReason, verdict.reason)
-	if answer == bus.RelayReplyDone {
-		marked.Header.Set(relayHeaderWithheld, "true")
-	}
+	marked.Header.Set(relayHeaderWithheld, "true")
 	if err := socket.sockets.client.Connection().PublishMsg(marked); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))

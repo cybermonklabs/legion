@@ -119,6 +119,16 @@ func newPatchFixture(t *testing.T, bin, intervening string, seeds ...func(t *tes
 	return patchFixture{dir: dir, base: base, first: first, preimage: preimage, diff: diff, m: m}
 }
 
+func (f patchFixture) cloneMove(t *testing.T) patchFixture {
+	t.Helper()
+	dir := t.TempDir()
+	testrepo.Git(t, dir, "clone", "-q", "--local", "--branch", "move", f.dir, ".")
+	testrepo.Git(t, dir, "branch", "main", "origin/main")
+	testrepo.Git(t, dir, "remote", "remove", "origin")
+	f.dir = dir
+	return f
+}
+
 func (f patchFixture) branch(t *testing.T, conflict bool) {
 	t.Helper()
 	testrepo.Git(t, f.dir, "checkout", "-q", "-b", "branch", f.base)
@@ -312,10 +322,11 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 func TestPatchConflictGit(t *testing.T) {
 	t.Parallel()
 	bin := testrepo.LegionCarry(t, ".")
+	prepared := newPatchFixture(t, bin, "")
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			c.check(t, c.carryGit(t, bin))
+			c.check(t, c.carryGit(t, bin, prepared))
 		})
 	}
 	for _, tc := range []struct {
@@ -327,7 +338,7 @@ func TestPatchConflictGit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newPatchFixture(t, bin, "")
+			f := prepared.cloneMove(t)
 			const destination = "renamed.go"
 			testrepo.Git(t, f.dir, "mv", patchFile, destination)
 			renamed := strings.Replace(testrepo.Read(t, f.dir, destination), "side-token: BASEONLY", "side-token: second-patch", 1)
@@ -411,7 +422,7 @@ func TestPatchConflictGit(t *testing.T) {
 	})
 	t.Run("target agrees with head probe", func(t *testing.T) {
 		t.Parallel()
-		f := newPatchFixture(t, bin, "")
+		f := prepared.cloneMove(t)
 		source := strings.Replace(testrepo.Read(t, f.dir, patchFile), "patch-line", "branch-line", 1)
 		source = strings.Replace(source, "main-slot: base", "main-slot: final-target", 1)
 		testrepo.Commit(t, f.dir, map[string]string{patchFile: source, "target.txt": "independent target\n"}, nil, "target agrees on conflicting line")
@@ -477,10 +488,11 @@ func TestPatchConflictJJ(t *testing.T) {
 	t.Parallel()
 	testrepo.RequireJJ(t)
 	bin := testrepo.LegionCarry(t, ".")
+	prepared := newPatchFixture(t, bin, "")
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			c.check(t, c.carryJJ(t, bin))
+			c.check(t, c.carryJJ(t, bin, prepared))
 		})
 	}
 	t.Run("settled real path keeps companion", func(t *testing.T) {
@@ -725,13 +737,14 @@ func (c patchCase) exit() int {
 	return 2
 }
 
-func (c patchCase) fixture(t *testing.T, bin string) patchFixture {
+func (c patchCase) fixture(t *testing.T, bin string, prepared patchFixture) patchFixture {
 	t.Helper()
-	var seeds []func(*testing.T, string)
-	if c.seed != nil {
-		seeds = append(seeds, c.seed)
+	var f patchFixture
+	if c.seed == nil {
+		f = prepared.cloneMove(t)
+	} else {
+		f = newPatchFixture(t, bin, "", c.seed)
 	}
-	f := newPatchFixture(t, bin, "", seeds...)
 	if c.target != nil {
 		c.target(t, &f)
 	}
@@ -742,9 +755,9 @@ func (c patchCase) fixture(t *testing.T, bin string) patchFixture {
 	return f
 }
 
-func (c patchCase) carryGit(t *testing.T, bin string) patchRun {
+func (c patchCase) carryGit(t *testing.T, bin string, prepared patchFixture) patchRun {
 	t.Helper()
-	origin := c.fixture(t, bin)
+	origin := c.fixture(t, bin, prepared)
 	clone := origin.fresh(t)
 	if c.checkout != nil {
 		c.checkout(t, clone.dir)
@@ -754,9 +767,9 @@ func (c patchCase) carryGit(t *testing.T, bin string) patchRun {
 	return r
 }
 
-func (c patchCase) carryJJ(t *testing.T, bin string) patchRun {
+func (c patchCase) carryJJ(t *testing.T, bin string, prepared patchFixture) patchRun {
 	t.Helper()
-	origin := c.fixture(t, bin)
+	origin := c.fixture(t, bin, prepared)
 	remote := testrepo.Git(t, origin.dir, "show-ref")
 	dir := filepath.Join(t.TempDir(), "jj")
 	testrepo.JJ(t, filepath.Dir(dir), "git", "clone", origin.dir, dir)

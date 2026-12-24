@@ -122,8 +122,8 @@ A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
 It then looks again, so two processes that start together make the template once.
 The process that makes it builds it under a temporary name, migrates it, closes it to connections and then renames it, so a database of the template's name is always complete.
-Each test process keeps one connection to the server's `postgres` database for its whole run (its `application_name` is `storetest template <pid>`).
-On that connection it keeps the hold: a shared advisory lock on the template it uses.
+Each test process keeps two connections to the server's `postgres` database for its whole run: its template connection (`application_name` `storetest template <pid>`) and its owner connection (`storetest owner <pid>`, below); and one more while the sweep it starts as it opens its admin pool runs (`storetest sweep <pid>`, below).
+On the template connection it keeps the hold: a shared advisory lock on the template it uses.
 
 A test process drops a server template in two places only, both around a build of its own.
 A process counts a template that a drop stopped before its end left invalid (`datconnlimit = -2` in `pg_database`) as missing, and drops it under the build lock before it builds the template again.
@@ -145,7 +145,20 @@ The template's name covers the text that the runner records as applied for each 
 After another change to the runner that leaves the migration files, `templateForm` and those recorded texts as they are, a run on a server that outlives runs finds the template that the old runner built, and uses it.
 On such a server, drop that template by hand when no run is going: `drop database <name> with (force)`, with the name in the binary's `found` line.
 The next run then makes it again with the new runner.
-Drop the `dispatch_template_…` and `dispatch_test_…` databases that a killed run left in the same way, when no run is going.
+Each private test database (`dispatch_test_run_<run>_<16 hex>`) and each template of a binary's own (`dispatch_template_run_<run>_<16 hex>`: `OpenFrom`'s, each `Filled`'s and each `Built`'s) that `storetest` makes carries its binary's 16-hex run.
+Before the first of them exists, the binary opens its owner connection to the server's `postgres` database and takes on it a session advisory lock keyed by the run (`claimRun`), which it holds while it runs.
+The owner connection sets its own `idle_session_timeout` and `idle_in_transaction_session_timeout` to 0 as it opens, so no idle timeout of the server, the login or the database ends it, however long the binary leaves it idle.
+The server lets the lock go once that session ends: when the binary's `Run` closes it, or when the binary is killed and the server reads its closed socket.
+When a binary opens its admin pool, it sweeps on a connection of its own (`storetest sweep <pid>`): it drops each `dispatch_test_run_…` and `dispatch_template_run_…` database of its login whose run's lock it takes without waiting, holds that lock through each drop of the run, and then lets it go (`sweepOrphans`).
+The lock is the server's, so the sweep reads it whatever machine, container or temporary directory each binary runs in, as each sandboxed test action of a Bazel run has a `TMPDIR` of its own.
+It drops plainly, never with force, so a database a session still uses stays for a later sweep: a process that a killed binary started, and that still uses one of its databases, keeps that database.
+A process that a binary started and that holds no session on a database keeps nothing once the binary has ended.
+A server restart, or a lost network, ends the owner session of a binary that still runs, and a later sweep may then drop its databases; it ends every other session of that binary too, whose run fails either way.
+It writes to stderr a line for each database it drops (`storetest: swept <name>, of run <run>, …`), for each it keeps because a session still uses it, and for each drop that fails, and one more as it ends (`storetest: the sweep of the databases that ended runs left ended (…): <n> dropped, <n> kept, <n> failed`).
+None of it changes the binary's exit code, since the databases are other binaries', and nothing waits for the sweep: where it has not ended once `Run`'s wait for the drops is over, `Run` writes a line that says so, and what it did not reach is the next sweep's.
+Drop a database that no sweep can drop, such as one of a login no binary runs as any longer, by hand when no run is going: `drop database <name>`.
+Single-segment `dispatch_template_<16 hex>` and `dispatch_test_<16 hex>` databases that a test creates directly, as `internal/dispatch/store`'s own tests do, are outside that sweep;
+drop any that a killed run left by hand when no run is going.
 
 `OpenFrom`, `Filled` and `Built` templates belong to the test binary, not the server.
 `storetest.Run` drops them when the run ends.

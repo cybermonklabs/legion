@@ -429,7 +429,11 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.SigningKey = testSigningKey
 	}
 	if built.People == nil {
-		built.People = peoplestore.NewPgPeopleStore(nil, built.SigningKey, nil)
+		database := built.Store
+		if database == nil {
+			database = storetest.Open(t)
+		}
+		built.People = peoplestore.NewPgPeopleStore(database.Pool, built.SigningKey, nil)
 	}
 	if built.Sessions == nil {
 		built.Sessions = currentSessions{}

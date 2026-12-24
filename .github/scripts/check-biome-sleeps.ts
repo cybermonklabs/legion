@@ -1,7 +1,6 @@
 // The sleep policy of .github/scripts/check-biome-sleeps.sh, which runs this file after its own run
 // of the plugin: what would keep the sleep rule, .github/biome/no-test-sleep.grit, from a test file
 // in scope, or let the Bun list, .github/biome/bun-sleep-allowlist.json, grow.
-// .github/ci-notes/ci-job-lint.md#the-sleep-rule-of-the-typescript-tests lists each check.
 //
 // Prints each problem as "check-biome-sleeps: <where>: <what>", then the configurations whose
 // canary the plugin reported, and then one line with the count of problems, or that the policy is

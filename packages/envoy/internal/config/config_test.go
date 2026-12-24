@@ -303,6 +303,26 @@ func TestLoadReadsTheProfilePortOnTheListenHost(t *testing.T) {
 	}
 }
 
+func TestLoadFromUsesItsOwnProfilePortAndRelayLogSettings(t *testing.T) {
+	t.Parallel()
+	settings := map[string]string{
+		"ENVOY_MACHINE_ID": "test-machine",
+		"NATS_URLS":        "nats://127.0.0.1:4222",
+		ProfilePortEnvVar:  "4321",
+		RelayLogEnvVar:     "1",
+	}
+	service, err := LoadFrom(9020, func(key string) (string, bool) {
+		value, ok := settings[key]
+		return value, ok
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service.ProfileAddress != "127.0.0.1:4321" || !service.RelayLog {
+		t.Fatalf("LoadFrom profile address %q, relay log %t; want 127.0.0.1:4321 and true", service.ProfileAddress, service.RelayLog)
+	}
+}
+
 func TestLoadNotificationRetention(t *testing.T) {
 	for _, tc := range []struct {
 		value    string

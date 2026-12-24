@@ -309,15 +309,6 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 	return pullRequestIssueScope(ctx, e.store, tx, pr)
 }
 
-func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (phase.Phase, *record.Hold, bool, []phase.Phase, bool, error) {
-	s, ok, err := pullRequestIssueScope(ctx, store, tx, pr)
-	if err != nil || !ok {
-		return "", nil, false, nil, false, err
-	}
-	at, hold := s.standing()
-	return at, hold, s.reviewerRunsAt(at), s.walk.Line, true, nil
-}
-
 func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (TaskScope, bool, error) {
 	issue, err := store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
@@ -451,6 +442,18 @@ func claimRunTask(ctx context.Context, store record.Store, tx pgx.Tx, issue reco
 		return "", false, err
 	}
 	return run.Ref.Task().String(), true, nil
+}
+
+func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token) (string, error) {
+	if stored == nil {
+		return "", nil
+	}
+	task, ran, err := claimRunTask(ctx, store, tx, issue, factClaim(issue, role, token))
+	if err != nil || ran {
+		return task, err
+	}
+	merging, _ := stored.MergingTask()
+	return merging, nil
 }
 
 func claimRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
@@ -611,6 +614,13 @@ func (e *Engine) ownAmong(ctx context.Context, tx pgx.Tx, s TaskScope, prs []rec
 		return &prs[at], nil
 	}
 	return nil, nil
+}
+
+func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequest {
+	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == task }); at >= 0 {
+		return &prs[at]
+	}
+	return nil
 }
 
 func (s TaskScope) pullRequestTask() string {

@@ -1,7 +1,6 @@
 # shellcheck shell=bash
 
 rpc_poll=10
-rpc_ready_bound=300
 rpc_cwd=''
 rpc_session=''
 rpc_sessions=''
@@ -84,14 +83,20 @@ rpc_settled() {
 }
 
 rpc_ready() {
-  local i
-  for ((i = 0; i < rpc_ready_bound * 2; i++)); do
+  local now left
+  [[ ${LEGION_PROOF_DEADLINE_MS:-} =~ ^[1-9][0-9]*$ ]] ||
+    fail "rpc_ready needs LEGION_PROOF_DEADLINE_MS, epoch milliseconds, not '${LEGION_PROOF_DEADLINE_MS:-}'"
+  while :; do
     [ -f "$evidence/daemon.log" ] &&
       jq -e -s 'any(.[]; .path == "/legion/v1/claims/ready" and .status < 300)' "$evidence/daemon.log" >/dev/null 2>&1 && return 0
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before its claim was ready; see $R/omp-stderr.txt"
-    sleep 0.5
+    now=$(rpc_now)
+    left=$((LEGION_PROOF_DEADLINE_MS - ${now#* }))
+    [ "$left" -gt 0 ] ||
+      fail "the session's claim was not ready by LEGION_PROOF_DEADLINE_MS ($LEGION_PROOF_DEADLINE_MS): $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
+    [ "$left" -lt 500 ] || left=500
+    sleep "$(printf '%d.%03d' "$((left / 1000))" "$((left % 1000))")"
   done
-  fail "the session's claim was not ready within ${rpc_ready_bound}s: $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
 }
 
 rpc_rest() {

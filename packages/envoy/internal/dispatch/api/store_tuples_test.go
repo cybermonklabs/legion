@@ -409,14 +409,16 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 
 var tupleUnderTheView = []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "legacy_source_seq"}
 
+var viewColumnsOverNoTuple = []string{"dependency_kind"}
+
 func requireViewColumnsOverTuples(t *testing.T, database *store.Store, comment string) {
 	t.Helper()
 	ctx := context.Background()
 	view := relationColumns(t, database, "graph_edges")
 	tuple := relationColumns(t, database, "graph_tuples")
-	if len(view) != len(tupleUnderTheView) {
-		t.Fatalf("graph_edges declares %v, and %v are the tuple columns under it: a column of the view has no column of the tuple under it",
-			view, tupleUnderTheView)
+	if len(view) != len(tupleUnderTheView)+len(viewColumnsOverNoTuple) || !slices.Equal(view[len(tupleUnderTheView):], viewColumnsOverNoTuple) {
+		t.Fatalf("graph_edges declares %v, and %v are the tuple columns under it, then %v, which the tuple arm renders null: a column of the view has no column of the tuple under it",
+			view, tupleUnderTheView, viewColumnsOverNoTuple)
 	}
 	for position, column := range tupleUnderTheView {
 		if !slices.Contains(tuple, column) {
@@ -445,10 +447,16 @@ func requireViewColumnsOverTuples(t *testing.T, database *store.Store, comment s
 		t.Fatalf("a row of graph_edges names its columns %v, and the view declares %v", names, view)
 	}
 	stated, _ := oneRow(t, tx, `select `+strings.Join(tupleUnderTheView, ", ")+` from graph_tuples where seq = $1`, seq)
-	for position, column := range view {
+	for position, column := range tupleUnderTheView {
 		if !sameColumnValue(rendered[position], stated[position]) {
 			t.Errorf("graph_edges' %s (column %d) renders %v, and the tuple's %s under it holds %v",
-				column, position+1, rendered[position], tupleUnderTheView[position], stated[position])
+				view[position], position+1, rendered[position], column, stated[position])
+		}
+	}
+	for offset, column := range viewColumnsOverNoTuple {
+		if position := len(tupleUnderTheView) + offset; rendered[position] != nil {
+			t.Errorf("graph_edges' %s (column %d) renders %v on the tuple arm, want null: no column of the tuple is under it",
+				column, position+1, rendered[position])
 		}
 	}
 }

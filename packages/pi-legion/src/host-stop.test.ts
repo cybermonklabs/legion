@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 
 const CHILD = path.join(import.meta.dir, "..", "test", "host-stop-pane.ts");
@@ -69,8 +71,9 @@ describe("a claim the daemon refuses while Oh My Pi's stop runs", () => {
   test.each(["pane", "controller"] as const)(
     "a %s exits only after pi-envoy's stop has sent its DELETE",
     async (kind) => {
+      useRowGuard(ROW_TIMEOUT_MS);
       const claim = startClaim(kind, "at-stop");
-      await claim.ready;
+      await settled("the claim process's first line", claim.ready);
       claim.child.kill("SIGTERM");
       const status = await ended(claim.child);
 

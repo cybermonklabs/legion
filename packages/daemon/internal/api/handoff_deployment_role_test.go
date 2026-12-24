@@ -61,6 +61,7 @@ func assertFailureText(t *testing.T, recorder *httptest.ResponseRecorder, status
 }
 
 func TestAPlanRoleReportsWithAVerdictAndACommit(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	one := 1
 	for _, tc := range []struct {

@@ -99,12 +99,8 @@ func removeCountedWalkBuild() {
 }
 
 func countedWalkGo(ctx context.Context, args ...string) error {
-	cmd := exec.CommandContext(ctx, "go", args...)
-	out, err := testgo.Output(cmd)
-	if ctx.Err() != nil {
-		if err == nil {
-			err = fmt.Errorf("%s exited 0; its standard output:\n%s", cmd, out)
-		}
+	_, ended, err := testgo.OutputWithin(ctx, exec.CommandContext(ctx, "go", args...))
+	if ended {
 		return fmt.Errorf("gave up at the shared wait's margin before the test binary's deadline (testwait.Context): %w\n%v", ctx.Err(), err)
 	}
 	return err

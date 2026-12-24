@@ -377,7 +377,7 @@ func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.A
 		return result, nil
 	}
 	judge := &specFormJudge{
-		form: f, q: q, lock: act == specform.ActApproval,
+		form: f, q: q, lock: act == specform.ActApproval || act == specform.ActParentApproval,
 		skip: map[string]bool{}, approved: map[string]approvedSpec{},
 		defined: map[string][]requestTerm{}, governing: map[string][]requestTerm{},
 	}
