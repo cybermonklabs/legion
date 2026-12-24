@@ -265,6 +265,20 @@ module follow_intent_core {
       .exists(t => lastOp(h, t) < through)
     (if (silent) Set("noSilentDrop") else Set()).union(if (returned) Set("noDroppedHostTopicReturns") else Set())
   }
+  // A committed host unfollow of a topic on a context, by any host, ends the context's owed obligations
+  // for that topic, as the writing host's own drop excuses its write in writeFailures. Checker state
+  // only: held obligations stay per host. A call commits its own operation; a full-set registration
+  // commits each unfollow it carries (the operations before through) that is the latest on its topic
+  // among them and whose topic its set leaves out.
+  def endObligations(c: int, topics: Set[str]): Set[Obligation] =
+    s.owed.filter(o => not(o.c == c and topics.contains(o.topic)))
+  def carriedUnfollows(i: int, topics: Set[str], through: int): Set[str] = {
+    val log = s.hosts.get(host(i)).log
+    TOPICS.exclude(topics).filter(t => {
+      val n = log.indices().filter(m => m < through and log[m].topic == t).fold(-1, (a, b) => if (b > a) b else a)
+      n >= 0 and not(log[n].add)
+    })
+  }
 
   action init = s' = {
     heads: CONTEXTS.mapBy(c => if (c == 0) EMPTY_HEAD else OLD_HEAD),
@@ -553,7 +567,9 @@ module follow_intent_core {
       else s' = norm({ ...s, heads: s.heads.set(ctx(i), result),
         before: if (activates) s.before.set(s.generation, s.heads) else s.before,
         latch: if (activates) s.generation else s.latch, key: if (activates) "activated" else s.key,
-        owed: s.owed.union(newOwed), acked: s.acked.union(carried),
+        owed: endObligations(ctx(i), if (activates or equal) Set() else carriedUnfollows(i, result.follows, l.requestedThrough))
+          .union(newOwed),
+        acked: s.acked.union(carried),
         failures: s.failures.union(writeFailures(i, old, result.follows, if (activates) effective else Set(), l.requestedThrough))
           .union(if (unread) Set("registrationReadWhatItReplaced") else Set()),
         // An activation's own answer gets the place checks: a place below the highest place the
@@ -646,6 +662,7 @@ module follow_intent_core {
       Set("run", "unknown").contains(l.phase), not(early),
       if (reversed) s' = norm({ ...s, calls: s.calls.exclude(Set(k)), lastEvent: "reversed change sends nothing" })
       else s' = norm({ ...s, heads: s.heads.set(ctx(i), { ...old, follows: topics, newest: id, rev: old.rev + 1 }),
+        owed: endObligations(ctx(i), if (op.add) Set() else Set(op.topic)),
         calls: s.calls.exclude(Set(k)).union(if (lost)
           Set({ ...k, attempt: id, retry: true, committedPair: old.registration }) else Set()),
         acked: if (lost) s.acked else s.acked.union(h.log.indices().filter(n => n <= k.n and h.log[n].topic == op.topic)

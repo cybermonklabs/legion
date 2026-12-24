@@ -5,7 +5,8 @@ set -u
 #  1. Budgets 0 upward: the combined invariants, until one does not finish within SWEEP_INV_CAP or an
 #     invariant is violated.
 #  2. At the largest budget that finished: each temporal property, capped at SWEEP_TEMPORAL_CAP.
-#  3. At that budget: faults 17 and 20 against unknownEventuallyResolves, capped at SWEEP_FAULT_CAP.
+#  3. At that budget: faults 17 and 20 against unknownEventuallyResolves, capped at SWEEP_FAULT_CAP; for a
+#     fault caught there, the same run at budgets 0 upward until one catches it, the smallest that does.
 # TLC exits 0 when the search completes, 12 on an invariant violation, 13 on a temporal one; timeout
 # exits 124.
 config=$1
@@ -159,9 +160,24 @@ d=$(tree "$largest") || exit 92
 for prop in $temporal; do
   label=b$largest.$prop tlc "$d" "t_$prop" 'PROPERTY q_temporalProps' "q_temporalProps == $prop" "${SWEEP_TEMPORAL_CAP:-1800}"
 done
+fault_run() {  # fault_run <budget> <fault>: unknownEventuallyResolves on the patched tree at that budget
+  local f
+  f=$(tree "$1" "$dir/faults/$2.patch") || return 1
+  label=b$1.fault-$2 tlc "$f" f_run 'PROPERTY q_temporalProps' 'q_temporalProps == unknownEventuallyResolves' "${SWEEP_FAULT_CAP:-1800}"
+}
 for fault in 17-waits-on-retired-missing-text 20-only-entry-settle-clears-unknown; do
-  f=$(tree "$largest" "$dir/faults/$fault.patch") || continue
-  label=b$largest.fault-$fault tlc "$f" f_run 'PROPERTY q_temporalProps' 'q_temporalProps == unknownEventuallyResolves' "${SWEEP_FAULT_CAP:-1800}"
+  fault_run "$largest" "$fault"
+  if [ "$?" != 13 ]; then
+    echo "fault $fault: not caught at budget $largest" | tee -a "$out/sweep.txt"
+    continue
+  fi
+  smallest=0
+  while [ "$smallest" -lt "$largest" ]; do
+    fault_run "$smallest" "$fault"
+    [ "$?" = 13 ] && break
+    smallest=$((smallest + 1))
+  done
+  echo "fault $fault: the smallest budget that catches it is $smallest" | tee -a "$out/sweep.txt"
 done
 echo '--- sweep.txt'
 cat "$out/sweep.txt"
