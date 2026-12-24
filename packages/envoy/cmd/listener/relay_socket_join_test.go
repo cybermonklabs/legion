@@ -15,11 +15,11 @@ func joinWorker(t *testing.T, what string, done <-chan struct{}) {
 	}
 	select {
 	case <-done:
-	case <-time.After(testwait.CleanupShare):
+	case <-time.After(testwait.CleanupShare()):
 		select {
 		case <-done:
 		default:
-			t.Errorf("gave up waiting for %s within %s, once the test had failed", what, testwait.CleanupShare)
+			t.Errorf("gave up waiting for %s within %s, once the test had failed", what, testwait.CleanupShare())
 		}
 	}
 }
