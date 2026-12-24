@@ -570,14 +570,46 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 			"Nothing was recorded; give the plan again once Dispatch is upgraded")
 	statuses.planErr = errors.New("connection reset")
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
+		"Dispatch read of "+planDoc+" at version 1 failed: connection reset; retry register_plan")
 	if _, statuses.planErr = servedVersion(t, "older-build-newer-content.json", http.StatusConflict, planDoc); statuses.planErr == nil {
 		t.Fatal("the real client read the older build's refusal as a version")
 	}
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
+		"Dispatch read of "+planDoc+" at version 1 failed: "+statuses.planErr.Error()+"; retry register_plan")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("unreadable documents recorded %#v, want nothing", got)
+	}
+}
+
+// A plan read that fails is logged with Dispatch's error and the time the read took, and the
+// answer names the error (INFRA-9925). BET-2724's register_plan answered only that the read of its
+// plan failed, and the daemon logged nothing, while each read had run into the client's 10-second
+// timeout: the error is what tells a read that ran out of time from a refused connection.
+func TestAFailedPlanReadIsLoggedWithItsErrorAndTheTimeItTook(t *testing.T) {
+	t.Parallel()
+	h, facts, statuses := planHarness(t)
+	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 288}
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	statuses.planErr = fmt.Errorf("call Dispatch GET /api/v1/artifacts/%s/versions/288?blocks=true&task-identities=true: %w", planDoc, context.DeadlineExceeded)
+	logged := h.serverLog.Len()
+	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 288), http.StatusBadGateway, "DISPATCH_FAILED",
+		"Dispatch read of "+planDoc+" at version 288 failed: "+statuses.planErr.Error()+"; retry register_plan")
+	var warnings []string
+	for line := range strings.Lines(h.serverLog.String()[logged:]) {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, "a Dispatch read failed") {
+			warnings = append(warnings, line)
+		}
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("logged %d warnings of the failed read, want 1; log:\n%s", len(warnings), h.serverLog.String()[logged:])
+	}
+	for _, want := range []string{"operation=register_plan", "issue=LEGION-208", "context deadline exceeded", "elapsed="} {
+		if !strings.Contains(warnings[0], want) {
+			t.Errorf("the warning %q does not hold %q", warnings[0], want)
+		}
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the failed read recorded %#v, want nothing", got)
 	}
 }
 

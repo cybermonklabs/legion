@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -335,5 +337,55 @@ func TestThePlanReadAsksForTaskIdentities(t *testing.T) {
 	}
 	if want := []string{"blocks=true&task-identities=true"}; !reflect.DeepEqual(*queries, want) {
 		t.Fatalf("the plan read asked %q, want %q", *queries, want)
+	}
+}
+
+// The plan read's version request waits planReadTimeout, where every other request waits
+// requestTimeout (INFRA-9925). Dispatch stores the task starts of each version it parses for this
+// read, so the first read of a long plan after it starts storing them parses the whole history once:
+// 8.3 s for 288 versions of 720 KB on 16 processors, against the 10 s of requestTimeout. The read of
+// the plan's artifact and the gate's version read keep requestTimeout, and the shared client's
+// timeout stays as it was.
+func TestThePlanReadWaitsLongerThanAnyOtherRead(t *testing.T) {
+	const markdown = ":::plan_task{#a steps=\"implementer\"}\nDo the change.\n:::\n"
+	deadlines := map[string]time.Duration{}
+	transport := BearerTransport(dispatchToken, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		assertBearer(t, r)
+		deadline, bounded := r.Context().Deadline()
+		if !bounded {
+			t.Fatalf("%s?%s carried no deadline", r.URL.Path, r.URL.RawQuery)
+		}
+		deadlines[r.URL.Path+"?"+r.URL.RawQuery] = time.Until(deadline)
+		answer := map[string]any{"id": "plan-1", "issue_key": "LEGION-12", "slug": "plan-md"}
+		if strings.HasSuffix(r.URL.Path, "/versions/1") {
+			answer = map[string]any{"markdown": markdown, "number": 1, "blocks": []map[string]any{
+				{"id": "a", "type": "plan_task", "from": 0, "to": len(markdown) - 1, "token": "sha256:a"},
+			}}
+		}
+		body, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
+	}))
+	client := New("http://dispatch.example", dispatchtest.Contract, transport)
+	if _, err := client.PlanDocument(context.Background(), "plan-1", 1); err != nil {
+		t.Fatalf("the plan read: %v", err)
+	}
+	if _, err := client.VersionBlocks(context.Background(), "plan-1", 1); err != nil {
+		t.Fatalf("the gate's version read: %v", err)
+	}
+	if client.timeout != requestTimeout {
+		t.Fatalf("the shared client's timeout is %v after the plan read, want %v", client.timeout, requestTimeout)
+	}
+	planWaits := deadlines["/api/v1/artifacts/plan-1/versions/1?blocks=true&task-identities=true"]
+	if planWaits <= requestTimeout+time.Second || planWaits > planReadTimeout {
+		t.Errorf("the plan read's version request waits %v, want about %v", planWaits, planReadTimeout)
+	}
+	for _, other := range []string{"/api/v1/artifacts/plan-1?", "/api/v1/artifacts/plan-1/versions/1?blocks=true"} {
+		if waits, read := deadlines[other]; !read || waits > requestTimeout {
+			t.Errorf("%s waits %v (sent: %t), want at most %v", other, waits, read, requestTimeout)
+		}
 	}
 }
