@@ -277,30 +277,18 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			return nil, err
 		}
 		dropped := supervise.DropStaleStartFailure(&c)
-		adopted := false
-		if s.findEngineLaunch != nil && c.Locator == nil && c.UnfinishedLaunch() {
-			reading, endReading := s.claimCall(ctx, "find unreceipted engine launch "+string(c.Token))
-			launch, found, err := s.findEngineLaunch(reading, c)
-			endReading()
-			if err != nil {
-				return nil, fmt.Errorf("recover engine launch for %s: %w", c.Token, err)
-			}
-			if found {
-				known := runtime.Known{Claim: c.Token, Locator: &launch.Locator}
-				if err := known.Validate(); err != nil {
-					return nil, err
-				}
-				c.Locator, c.WorkingRepository, c.State, adopted = &launch.Locator, &launch.Repository, supervise.StateLaunching, true
-			}
+		engine, repaired, err := s.restoreEngineClaim(ctx, &c)
+		if err != nil {
+			return nil, err
 		}
-		repaired := c.UnfinishedLaunch()
-		if repaired {
+		if !engine && c.UnfinishedLaunch() {
+			repaired = true
 			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launch_uncertain; no process is recorded for it",
 				"claim", c.Token, "stored", c.State, "generation", c.Generation)
 			c.State = supervise.StateLaunchUncertain
 		}
 		enrollment, normalized := supervise.NormalizeClaim(&c)
-		normalized = normalized || repaired || dropped || adopted
+		normalized = normalized || repaired || dropped
 		if normalized {
 			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
 			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
@@ -310,10 +298,13 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			}
 			claims[i] = c
 		}
+		if engine {
+			claims[i] = c
+		}
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		if c.State == supervise.StateLaunchUncertain {
+		if !engine && c.State == supervise.StateLaunchUncertain {
 			unfinished = append(unfinished, c.Token)
 		}
 		m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -325,6 +316,63 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		s.mu.Unlock()
 	}
 	return unfinished, nil
+}
+
+func (s *supervisor) restoreEngineClaim(ctx context.Context, c *supervise.Claim) (engine, changed bool, err error) {
+	if s.deps.ReadEngineClaim == nil || c.Issue == "" || c.Role == claim.RoleController {
+		return false, false, nil
+	}
+	reading, endReading := s.claimCall(ctx, "read engine claim "+string(c.Token))
+	defer endReading()
+	intent, err := s.deps.ReadEngineClaim(reading, *c)
+	if err != nil {
+		return true, false, fmt.Errorf("recover engine launch for %s: %w", c.Token, err)
+	}
+	if intent.Mode == "a1" && intent.AttemptID == "" {
+		return false, false, nil
+	}
+	c.EngineOwned = true
+	if intent.Matches(*c) || (c.Locator == nil && intent.Current && intent.Generation <= c.Generation) {
+		c.EngineAttemptID = intent.AttemptID
+	}
+	if c.Locator != nil {
+		return true, false, nil
+	}
+	switch c.State {
+	case supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching, supervise.StateShimConnected,
+		supervise.StateRegistered, supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
+	default:
+		return true, false, nil
+	}
+	if intent.Matches(*c) && s.findEngineLaunch != nil {
+		launch, found, err := s.findEngineLaunch(reading, *c)
+		if err != nil {
+			return true, false, fmt.Errorf("recover engine launch for %s: %w", c.Token, err)
+		}
+		if found {
+			known := runtime.Known{Claim: c.Token, Locator: &launch.Locator}
+			if err := known.Validate(); err != nil {
+				return true, false, err
+			}
+			c.Locator, c.WorkingRepository, c.State = &launch.Locator, &launch.Repository, supervise.StateLaunching
+			return true, true, nil
+		}
+	}
+	if c.EngineAttemptID != "" && intent.Open && s.deps.RestartEngineClaim != nil {
+		id, err := s.deps.RestartEngineClaim(reading, *c, intent)
+		if err != nil {
+			return true, false, err
+		}
+		c.EngineAttemptID = id
+	}
+	state := supervise.StateQueued
+	if intent.Mode != "a2" {
+		state = supervise.StateSuspended
+		c.SuspendedBy = supervise.SuspendedByDaemon
+	}
+	changed = c.State != state
+	c.State = state
+	return true, changed, nil
 }
 
 func (s *supervisor) add(token claim.Token, m *supervise.Machine) {

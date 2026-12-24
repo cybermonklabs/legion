@@ -109,6 +109,8 @@ type Claim struct {
 	Issue                        string
 	Role                         claim.Role
 	Generation                   uint64
+	EngineAttemptID              string `json:"-"`
+	EngineOwned                  bool   `json:"-"`
 	TreeEpoch                    uint64
 	WakePlace                    *wakepace.SavedPlace `json:"-"`
 	Session                      string
@@ -473,14 +475,59 @@ const (
 	ClaimEndStaleHandle
 )
 
+type EngineLaunchIntent uint8
+
+const (
+	EngineLaunchLegacy EngineLaunchIntent = iota
+	EngineLaunchCreate
+	EngineLaunchKeep
+	EngineLaunchReplace
+)
+
+type EngineClaim struct {
+	Mode, AttemptID, SessionID string
+	Generation                 uint64
+	Open, Current, Receipted   bool
+}
+
+func (a EngineClaim) Matches(c Claim) bool {
+	return a.Current && a.AttemptID != "" && a.Generation == c.Generation &&
+		a.SessionID != "" && (c.Session == "" || a.SessionID == c.Session)
+}
+
+func (c Claim) EngineLaunchIntent(attempt EngineClaim) (EngineLaunchIntent, error) {
+	if attempt.Mode != "a2" {
+		return EngineLaunchLegacy, nil
+	}
+	if !attempt.Open {
+		return EngineLaunchLegacy, ErrStartLeft
+	}
+	if attempt.AttemptID == "" {
+		if c.Role == claim.RoleArchitect {
+			return EngineLaunchCreate, nil
+		}
+		return EngineLaunchLegacy, ErrStartLeft
+	}
+	if !attempt.Current {
+		return EngineLaunchLegacy, ErrStartLeft
+	}
+	if attempt.Receipted && attempt.Generation < c.Generation {
+		return EngineLaunchReplace, nil
+	}
+	return EngineLaunchKeep, nil
+}
+
 type Deps struct {
 	Runtime                 runtime.Runtime
 	Conns                   runtime.Conns
 	Store                   Store
 	Specs                   Specs
 	PrepareEngineLaunch     func(context.Context, Claim) (runtime.SessionStart, error)
+	ReadEngineClaim         func(context.Context, Claim) (EngineClaim, error)
+	RestartEngineClaim      func(context.Context, Claim, EngineClaim) (string, error)
 	EngineSpecs             EngineSpecs
 	RecordEngineReceipt     func(context.Context, Claim) error
+	EngineAttemptDone       func(context.Context, Claim, string) (bool, error)
 	EngineOwnsIssue         func(context.Context, string) (bool, error)
 	RecordClaimEnd          func(context.Context, Claim, ClaimEndKind) error
 	Clock                   Clock
@@ -1096,7 +1143,7 @@ func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
-	if m.claim.State != StateLaunchUncertain || m.claim.Locator != nil {
+	if m.claim.EngineOwned || m.claim.State != StateLaunchUncertain || m.claim.Locator != nil {
 		return false, nil
 	}
 	if until, waits := m.writesWait(); waits {
@@ -1430,6 +1477,7 @@ func (m *Machine) current() Claim {
 func StoredClaim(c Claim) Claim {
 	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.SuspensionHeldStep, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
 		nil, false, "", false, false, false, nil, time.Time{}, RegisteredPods{}
+	c.EngineAttemptID, c.EngineOwned = "", false
 	return c
 }
 
@@ -1859,7 +1907,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 }
 
 func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again func(context.Context) error) (bool, error) {
-	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.claim.ReleasedLaunch()) {
+	if m.claim.EngineOwned || m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.claim.ReleasedLaunch()) {
 		return false, nil
 	}
 	start := m.claim.Start
@@ -1924,6 +1972,8 @@ type launchTry struct {
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
+
+var ErrEngineLaunchUnavailable = errors.New("the engine launch intent could not be recorded")
 
 var ErrNoReviewPullRequest = errors.New("a reviewer reviews only commits the record holds")
 
@@ -2040,6 +2090,17 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			}
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
+		}
+		if StartLeftAlone(err) {
+			var recorded error
+			if m.claim.EngineAttemptID != "" && m.deps.RecordClaimEnd != nil {
+				recorded = m.deps.RecordClaimEnd(ctx, m.current(), ClaimEndStopped)
+			}
+			return errors.Join(m.startLeft(ctx, err), recorded)
+		}
+		if errors.Is(err, ErrEngineLaunchUnavailable) {
+			m.relaunchAtProbe(l)
+			return errors.Join(err, m.stopPrevious(starting), m.persist(starting))
 		}
 		if errors.Is(err, errForgetUnwritten) {
 			return m.tryUnwritten(starting, l, err)
@@ -2500,6 +2561,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	var err error
 	if m.deps.PrepareEngineLaunch != nil {
 		start, err = m.deps.PrepareEngineLaunch(ctx, building)
+		if start.AttemptID != "" {
+			m.claim.EngineAttemptID, m.claim.EngineOwned = start.AttemptID, true
+		}
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("prepare the launch of %s: %w", m.claim.Token, err)
 		}

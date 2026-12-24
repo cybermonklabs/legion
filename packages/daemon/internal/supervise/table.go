@@ -234,12 +234,13 @@ type PodUpdateSignalled struct {
 }
 
 type RequestSpawn struct {
-	Claim       claim.Token
-	Exempt      bool
-	Start       StartWork
-	Readmission Readmission
-	Unfinished  bool
-	Place       *wakepace.Place
+	Claim           claim.Token
+	EngineAttemptID string
+	Exempt          bool
+	Start           StartWork
+	Readmission     Readmission
+	Unfinished      bool
+	Place           *wakepace.Place
 }
 
 type RequestRegister struct {
@@ -315,7 +316,10 @@ type RequestTreeClose struct {
 
 type RequestSpawnRetire struct{ Claim claim.Token }
 
-type RequestIssueClose struct{ Claim claim.Token }
+type RequestIssueClose struct {
+	Claim           claim.Token
+	EngineAttemptID string
+}
 
 type RequestOperatorClose struct{ Claim claim.Token }
 
@@ -1906,6 +1910,12 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
+	if spawn.EngineAttemptID != "" {
+		if m.claim.EngineAttemptID != "" && m.claim.EngineAttemptID != spawn.EngineAttemptID {
+			return ErrStartLeft
+		}
+		m.claim.EngineAttemptID, m.claim.EngineOwned = spawn.EngineAttemptID, true
+	}
 	return m.revive(ctx, "spawn", exemptWake(ev), true, spawn.Place, start, "", m.takingReadmission(spawn.Readmission))
 }
 
@@ -1969,6 +1979,11 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func ready(m *Machine, ctx context.Context, _ Event) error {
+	if m.held == nil && m.deps.RecordEngineReceipt != nil {
+		if err := m.deps.RecordEngineReceipt(ctx, m.current()); err != nil {
+			return err
+		}
+	}
 	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.WakePlace = nil
 	m.claim.State = StateReady
@@ -1992,11 +2007,6 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func finishReady(m *Machine, ctx context.Context) error {
-	if m.deps.RecordEngineReceipt != nil {
-		if err := m.deps.RecordEngineReceipt(ctx, m.current()); err != nil {
-			return err
-		}
-	}
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
 	}
@@ -2153,7 +2163,23 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 	return m.end(ctx, noEnd)
 }
 
-func issueClose(m *Machine, ctx context.Context, _ Event) error {
+func issueClose(m *Machine, ctx context.Context, ev Event) error {
+	close := ev.(RequestIssueClose)
+	if close.EngineAttemptID != "" {
+		if m.claim.EngineAttemptID != close.EngineAttemptID || m.deps.EngineAttemptDone == nil {
+			return nil
+		}
+		done, err := m.deps.EngineAttemptDone(ctx, m.current(), close.EngineAttemptID)
+		if err != nil || !done {
+			return err
+		}
+		if m.claim.Locator == nil {
+			if err := m.stopPrevious(ctx); err != nil {
+				return err
+			}
+			return m.retire(ctx, noEnd, releaseMade)
+		}
+	}
 	return m.end(ctx, noEnd)
 }
 

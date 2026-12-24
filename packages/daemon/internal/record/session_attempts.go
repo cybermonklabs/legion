@@ -32,10 +32,12 @@ const sessionAttemptColumns = `attempt_id::text, issue_key, revision, run_epoch,
 
 const liveSessionAttempt = `state in ('wanted', 'starting', 'running', 'waiting')`
 
+const sameEngineSessionRun = `i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
+	and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch`
+
 var closedEngineSessionStatuses = append([]string{""}, OutOfWorkflowStatuses...)
 
-const currentOpenEngineSessionRun = `i.issue_key = a.issue_key and i.project = $1 and i.mode = 'a2'
-	and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch and not (i.status = any($2))`
+const currentOpenEngineSessionRun = sameEngineSessionRun + ` and not (i.status = any($2))`
 
 func (i EngineIssue) OpenForEngineSession(project string) bool {
 	return i.Project == project && i.Mode == "a2" && !slices.Contains(closedEngineSessionStatuses, i.Status)
@@ -117,6 +119,12 @@ func StartSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation u
 		returning `+sessionAttemptColumns, id, generation, session))
 }
 
+func RequeueEngineLaunch(ctx context.Context, tx pgx.Tx, id string, generation uint64) error {
+	_, err := tx.Exec(ctx, `update session_attempts set state = 'wanted'
+		where attempt_id = $1 and launch_generation = $2 and state = 'starting' and receipt_at is null`, id, generation)
+	return err
+}
+
 func RunSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uint64, session string, at time.Time) (SessionAttempt, bool, error) {
 	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = 'running',
 		agent_key = coalesce(nullif(agent_key, ''), $5), receipt_at = $4
@@ -125,8 +133,19 @@ func RunSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uin
 }
 
 func FinishSessionAttempt(ctx context.Context, tx pgx.Tx, id string, generation uint64, state, cause string, at time.Time) (SessionAttempt, bool, error) {
-	return readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = $3, cause = $4, ended_at = $5
+	attempt, changed, err := readSessionAttempt(tx.QueryRow(ctx, `update session_attempts set state = $3, cause = $4, ended_at = $5
 		where attempt_id = $1 and launch_generation = $2 and `+liveSessionAttempt+` returning `+sessionAttemptColumns, id, generation, state, cause, at))
+	if err != nil || !changed {
+		return attempt, changed, err
+	}
+	if err := SupersedeEngineAttemptWaits(ctx, tx, attempt.ID); err != nil {
+		return attempt, true, err
+	}
+	row, err := NewOutboxRow(attempt.Issue, EngineSessionTerminal{AttemptID: attempt.ID}, at)
+	if err != nil {
+		return attempt, true, err
+	}
+	return attempt, true, NewStore().Enqueue(ctx, tx, row)
 }
 
 type EngineFirstTurn struct {
@@ -135,12 +154,32 @@ type EngineFirstTurn struct {
 
 type EngineRequestedStart struct {
 	ID, Issue, Role, Claim string
+	LaunchGeneration       uint64
+}
+
+func DoneEngineSessionAttempts(ctx context.Context, tx pgx.Tx, project string) ([]EngineRequestedStart, error) {
+	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.issue_key, a.role, a.claim_token, a.launch_generation
+		from session_attempts a join engine_issues i on `+sameEngineSessionRun+`
+		where i.status = 'done' and `+liveSessionAttempt+`
+		order by a.intent_at, a.attempt_id`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[EngineRequestedStart])
+}
+
+func EngineSessionAttemptDone(ctx context.Context, tx pgx.Tx, project, claim, attempt string, generation uint64) (bool, error) {
+	var done bool
+	err := tx.QueryRow(ctx, `select exists(select 1 from session_attempts a join engine_issues i on `+sameEngineSessionRun+`
+		where i.status = 'done' and a.claim_token = $2 and a.attempt_id = $3
+		and a.launch_generation <= $4 and `+liveSessionAttempt+`)`, project, claim, attempt, generation).Scan(&done)
+	return done, err
 }
 
 func PendingEngineRequestedStarts(ctx context.Context, tx pgx.Tx, project string) ([]EngineRequestedStart, error) {
-	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.issue_key, a.role, a.claim_token
+	rows, err := tx.Query(ctx, `select a.attempt_id::text, a.issue_key, a.role, a.claim_token, a.launch_generation
 		from session_attempts a join engine_issues i on `+currentOpenEngineSessionRun+`
-		where a.state = 'wanted' and a.request_id is not null and a.receipt_at is null
+		where a.state = 'wanted' and a.receipt_at is null and (a.request_id is not null or a.role = 'architect')
 		order by a.intent_at, a.attempt_id`, project, closedEngineSessionStatuses)
 	if err != nil {
 		return nil, err

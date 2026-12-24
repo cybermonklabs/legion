@@ -108,6 +108,7 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	if err != nil || start.AttemptID != wanted.ID || start.SessionID == "" {
 		t.Fatalf("prepared attempt: %+v, error %v", start, err)
 	}
+	c.EngineAttemptID = start.AttemptID
 	if len(facts) != 1 {
 		t.Fatalf("prepare wrote %d facts, want one starting fact", len(facts))
 	}
@@ -162,6 +163,9 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	if err := w.recordEngineEnd(ctx, c, record.SessionEnded, "voluntary"); err != nil {
 		t.Fatal(err)
 	}
+	if err := w.outbox.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if len(facts) != 1 {
 		t.Fatalf("repeated exit wrote %d facts, want one end fact", len(facts))
 	}
@@ -169,6 +173,401 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	if ended.State != "ended" || ended.Cause != "voluntary" || ended.SessionAttempt != wanted.ID ||
 		ended.SessionID == nil || *ended.SessionID != start.SessionID {
 		t.Fatalf("wrong terminal fact: %+v", ended)
+	}
+}
+
+func TestEngineProcessDoesNotBecomeReadyWithoutRecordedReceipt(t *testing.T) {
+	t.Parallel()
+	for _, loseReply := range []bool{false, true} {
+		name := "delivered"
+		if loseReply {
+			name = "lost_running_reply"
+		}
+		t.Run(name, func(t *testing.T) {
+			w, rt, request := newEngineRequestFixture(t)
+			ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+			sup := w.outbox.supervisor
+			clock := &heldClock{}
+			sup.deps.Clock = clock
+			facts := make(chan engineevent.EngineSessionFactRequest, 4)
+			var lose atomic.Bool
+			lose.Store(loseReply)
+			server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				var fact engineevent.EngineSessionFactRequest
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/"+request.IssueKey+"/session-facts" ||
+					json.NewDecoder(r.Body).Decode(&fact) != nil {
+					http.Error(rw, "invalid session fact request", http.StatusBadRequest)
+					return
+				}
+				facts <- fact
+				if fact.State == "running" && lose.Swap(false) {
+					rw.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				rw.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
+			}))
+			t.Cleanup(server.Close)
+			w.engineFacts = dispatch.New(server.URL, 1, nil)
+			if err := w.applyA2SessionRequest(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			startPendingRequests(t, w, ctx)
+			calls := rt.CallsOf("Spawn")
+			if len(calls) != 1 || len(facts) != 1 {
+				t.Fatalf("before connecting: %d spawned processes and %d facts, want one process and one starting fact", len(calls), len(facts))
+			}
+			spec := calls[0].Spec
+			starting := <-facts
+			if starting.State != "starting" || starting.SessionAttempt != spec.Session.AttemptID ||
+				starting.SessionID == nil || *starting.SessionID != spec.Session.SessionID {
+				t.Fatalf("starting fact %+v does not identify the spawned session %+v", starting, spec.Session)
+			}
+			m, ok := sup.Machine(spec.Claim)
+			if !ok {
+				t.Fatal("the launched process has no machine")
+			}
+			if err := m.Handle(ctx, supervise.RequestRegister{Claim: spec.Claim, Generation: spec.Generation,
+				Session: spec.Session.SessionID, SessionFile: t.TempDir() + "/session.jsonl", PluginContract: 24}); err != nil {
+				t.Fatal(err)
+			}
+			ready := supervise.RequestReady{Claim: spec.Claim, Generation: spec.Generation, Session: spec.Session.SessionID}
+			if loseReply {
+				if err := m.Handle(ctx, ready); err == nil {
+					t.Fatal("a lost running post was accepted")
+				}
+				if got, armed := m.View().State, clock.liveOfKind(supervise.TimerRegistration); got != supervise.StateRegistered || armed != 1 {
+					t.Errorf("lost running post: machine state %s, registration timers %d; want registered and one armed timer", got, armed)
+				}
+				if persisted, found, err := sup.deps.Store.ReadClaim(ctx, spec.Claim); err != nil || !found || persisted.State != supervise.StateRegistered {
+					t.Errorf("lost running post: stored claim %+v, found %t, error %v; want registered", persisted, found, err)
+				}
+				if a := readLifecycleAttempt(t, ctx, w, spec.Session.AttemptID); a.State != record.SessionStarting || a.ReceiptAt != nil {
+					t.Errorf("lost running post advanced the receipt: %+v", a)
+				}
+			}
+			if err := m.Handle(ctx, ready); err != nil {
+				t.Fatalf("deliver recorded receipt: %v", err)
+			}
+			if got, armed := m.View().State, clock.liveOfKind(supervise.TimerRegistration); got != supervise.StateReady || armed != 0 {
+				t.Fatalf("committed running post: machine state %s, registration timers %d; want ready and none", got, armed)
+			}
+			if a := readLifecycleAttempt(t, ctx, w, spec.Session.AttemptID); a.State != record.SessionRunning || a.ReceiptAt == nil {
+				t.Fatalf("ready without a stored receipt: %+v", a)
+			}
+			want := 1
+			if loseReply {
+				want = 2
+			}
+			if len(facts) != want {
+				t.Fatalf("got %d running posts, want %d", len(facts), want)
+			}
+			running := <-facts
+			if running.State != "running" || running.SessionAttempt != starting.SessionAttempt || running.SessionID == nil ||
+				*running.SessionID != spec.Session.SessionID || running.RequestID == starting.RequestID {
+				t.Fatalf("wrong running post: %+v", running)
+			}
+			if loseReply {
+				retried := <-facts
+				if retried.RequestID != running.RequestID || retried.ExpectedRevision != running.ExpectedRevision ||
+					retried.SessionAttempt != running.SessionAttempt || retried.State != running.State {
+					t.Fatalf("the retry did not replay the lost running post: first %+v, retry %+v", running, retried)
+				}
+			}
+		})
+	}
+}
+
+func TestEngineProcessThatNeverConnectsDoesNotRecordRunning(t *testing.T) {
+	t.Parallel()
+	w, rt, request := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	sup := w.outbox.supervisor
+	clock := &heldClock{}
+	sup.deps.Clock = clock
+	sup.deps.Limits.LaunchFailures = 1
+	var facts []engineevent.EngineSessionFactRequest
+	w.engineFacts = sessionFactWriter(func(_ context.Context, _ string, fact engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+		facts = append(facts, fact)
+		return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+	})
+	if err := w.applyA2SessionRequest(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	startPendingRequests(t, w, ctx)
+	calls := rt.CallsOf("Spawn")
+	if len(calls) != 1 || len(facts) != 1 || facts[0].State != "starting" {
+		t.Fatalf("before the deadline: %d processes, facts %+v", len(calls), facts)
+	}
+	m, ok := sup.Machine(calls[0].Spec.Claim)
+	if !ok || m.View().State != supervise.StateLaunching {
+		t.Fatalf("the process did not launch: found machine %t", ok)
+	}
+	if fired := clock.fireKind(supervise.TimerRegistration); fired != 1 {
+		t.Fatalf("ran %d registration deadlines, want one", fired)
+	}
+	if m.View().State != supervise.StateFailed {
+		t.Fatalf("nonconnecting claim state %s, want failed", m.View().State)
+	}
+	a := readLifecycleAttempt(t, ctx, w, calls[0].Spec.Session.AttemptID)
+	if a.State != record.SessionFailed || a.Cause != "start_timeout" || a.ReceiptAt != nil {
+		t.Fatalf("nonconnecting process left the wrong attempt: %+v", a)
+	}
+	if err := w.outbox.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 2 || facts[1].State != "failed" || facts[1].Cause != "start_timeout" || facts[1].SessionAttempt != a.ID {
+		t.Fatalf("nonconnecting process reported facts %+v; want only starting then failed/start_timeout for %s", facts, a.ID)
+	}
+}
+
+func readLifecycleAttempt(t *testing.T, ctx context.Context, w *workflowRuntime, id string) record.SessionAttempt {
+	t.Helper()
+	var attempt record.SessionAttempt
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		attempt, found, err = record.ReadSessionAttempt(ctx, tx, id)
+		if err == nil && !found {
+			return fmt.Errorf("no stored attempt %s", id)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return attempt
+}
+
+func TestEngineAttemptEndsLocallyWhenDispatchTerminalPostIsLost(t *testing.T) {
+	t.Parallel()
+	w, rt, requested := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	w.now = func() time.Time { return now }
+	var terminal []engineevent.EngineSessionFactRequest
+	var starting engineevent.EngineSessionFactRequest
+	w.engineFacts = sessionFactWriter(func(_ context.Context, _ string, fact engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+		if fact.State == "failed" {
+			terminal = append(terminal, fact)
+			if len(terminal) == 1 {
+				return engineevent.EngineHTTPAnswer{}, errors.New("lost terminal reply")
+			}
+			return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+		}
+		starting = fact
+		return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+	})
+	rt.ScriptSpawn(fake.SpawnResult{Err: runtime.ErrStaleHandle})
+	if err := w.applyA2SessionRequest(ctx, requested); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.startEngineRequests(ctx, make(map[string]int)); !errors.Is(err, runtime.ErrStaleHandle) {
+		t.Fatalf("the runtime refused the handle as %v, want stale_handle", err)
+	}
+	if starting.State != "starting" || starting.SessionAttempt == "" {
+		t.Fatalf("failed launch did not have an attempt: %+v", starting)
+	}
+	a := readLifecycleAttempt(t, ctx, w, starting.SessionAttempt)
+	if a.State != record.SessionFailed || a.EndedAt == nil || a.Cause != "stale_handle" {
+		t.Errorf("the claim stopped but its exact attempt stayed live after a lost terminal reply: %+v", a)
+	}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var rows int
+		err := tx.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'engine_session_terminal'`,
+			requested.IssueKey).Scan(&rows)
+		if err == nil && rows != 1 {
+			t.Errorf("the failed process has %d durable terminal retries, want one", rows)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if t.Failed() {
+		return
+	}
+	if err := w.outbox.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(terminal) != 1 {
+		t.Fatalf("outbox sent %d terminal facts before retry, want one", len(terminal))
+	}
+	const next = "00000000-0000-4000-8000-000000000019"
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		seed := record.SessionAttempt{ID: next, Issue: a.Issue, Revision: a.Revision,
+			Role: a.Role, RunEpoch: a.RunEpoch, ModeEpoch: a.ModeEpoch, Claim: a.Claim, IntentAt: now}
+		_, added, err := record.WantSessionAttempt(ctx, tx, seed)
+		if err == nil && !added {
+			t.Fatal("the old attempt did not free the claim for a new attempt")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m, found := w.outbox.supervisor.Machine(claim.Token(a.Claim))
+	if !found {
+		t.Fatal("the failed claim has no machine")
+	}
+	if err := w.recordClaimEnd(ctx, m.Claim(), supervise.ClaimEndStaleHandle); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := w.outbox.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(terminal) != 2 || terminal[0].RequestID != terminal[1].RequestID ||
+		terminal[0].SessionAttempt != a.ID || terminal[1].SessionAttempt != a.ID ||
+		terminal[0].Cause != a.Cause || terminal[1].Cause != a.Cause {
+		t.Fatalf("the outbox did not replay the exact terminal fact: %+v", terminal)
+	}
+	if newer := readLifecycleAttempt(t, ctx, w, next); newer.State != record.SessionWanted || newer.EndedAt != nil {
+		t.Fatalf("retrying the old terminal fact changed the newer attempt: %+v", newer)
+	}
+}
+
+func TestEngineLaunchTransportAndLeftRefusalsDoNotCharge(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"transport", "left"} {
+		t.Run(name, func(t *testing.T) {
+			w, rt, request := newEngineRequestFixture(t)
+			sup := w.outbox.supervisor
+			clock := &heldClock{}
+			sup.deps.Clock = clock
+			sup.deps.Limits.LaunchFailures = 1
+			ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+			lost := errors.New("Dispatch did not answer the starting post")
+			allow := false
+			w.engineFacts = sessionFactWriter(func(_ context.Context, _ string, fact engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
+				if fact.State == "starting" && !allow {
+					return engineevent.EngineHTTPAnswer{}, lost
+				}
+				return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
+			})
+			c := supervise.Claim{Token: "legion-test-test-215-architect", Project: "test", Tree: request.IssueKey,
+				Issue: request.IssueKey, Role: claim.RoleArchitect, State: supervise.StateQueued}
+			m, release, _, err := sup.Create(ctx, c, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			if name == "left" {
+				if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := record.ApplyEngineIssueStatus(ctx, tx, record.EngineIssue{
+						IssueKey: request.IssueKey, Project: request.Project, Status: "done", Revision: 11, AppliedEventSeq: 10,
+						Mode: request.Mode, RunEpoch: request.RunEpoch, ModeEpoch: request.ModeEpoch,
+					})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := lost
+			if name == "left" {
+				want = supervise.ErrStartLeft
+			}
+			if err := m.Handle(ctx, supervise.RequestSpawn{Claim: c.Token}); !errors.Is(err, want) {
+				t.Fatalf("start returned %v, want %v", err, want)
+			}
+			if got := m.Claim(); got.Budgets.LaunchFailures != 0 || got.State == supervise.StateFailed || len(rt.CallsOf("Spawn")) != 0 {
+				t.Errorf("no process was launched but the claim charged or failed: %+v", got)
+			}
+			if name == "transport" {
+				allow = true
+				if fired := clock.fireKind(supervise.TimerRelaunch); fired != 1 {
+					t.Fatalf("fired %d transport retry timers, want one", fired)
+				}
+				if calls := rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.Session.AttemptID == "" {
+					t.Fatalf("recovering Dispatch did not permit the one typed launch: %+v", calls)
+				}
+			}
+		})
+	}
+}
+
+func TestEngineClaimEndsItsWantedAttemptWhenTheRunLeavesDuringTheWrite(t *testing.T) {
+	t.Parallel()
+	w, rt, request := newEngineRequestFixture(t)
+	sup := w.outbox.supervisor
+	sup.deps.Limits.LaunchFailures = 1
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	if err := w.applyA2SessionRequest(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	var wanted record.EngineRequestedStart
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := record.PendingEngineRequestedStarts(ctx, tx, request.Project)
+		if err == nil && len(rows) != 1 {
+			t.Fatalf("expected one persisted wanted attempt, got %+v", rows)
+		}
+		if err == nil {
+			wanted = rows[0]
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var projected bool
+	sup.deps.Store.(*outboxClaimStore).afterPut(func(c supervise.Claim) {
+		if projected || c.State != supervise.StateLaunching || c.Generation == 0 {
+			return
+		}
+		projected = true
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := record.ApplyEngineIssueStatus(ctx, tx, record.EngineIssue{
+				IssueKey: request.IssueKey, Project: request.Project, Status: "icebox", Revision: 11, AppliedEventSeq: 10,
+				Mode: request.Mode, RunEpoch: request.RunEpoch, ModeEpoch: request.ModeEpoch,
+			})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := w.startEngineRequests(ctx, make(map[string]int)); !errors.Is(err, supervise.ErrStartLeft) {
+		t.Fatalf("left while committing the claim generation: err %v, want ErrStartLeft", err)
+	}
+	if !projected || len(rt.CallsOf("Spawn")) != 0 {
+		t.Fatalf("the issue did not leave during the claim write or a process started: projected %t", projected)
+	}
+	a := readLifecycleAttempt(t, ctx, w, wanted.ID)
+	if a.State != record.SessionEnded || a.Cause != "cancelled" || a.ReceiptAt != nil || a.EndedAt == nil {
+		t.Fatalf("the claim advanced while its wanted attempt was left live: %+v", a)
+	}
+}
+
+func TestBootDoesNotReleaseAnA2ClaimWithoutPersistedLaunchIdentity(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			w, rt, request := newEngineRequestFixture(t)
+			sup := w.outbox.supervisor
+			ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+			if mode == "a1" {
+				if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := record.ApplyEngineIssueStatus(ctx, tx, record.EngineIssue{IssueKey: request.IssueKey,
+						Project: request.Project, Status: "in_progress", Mode: mode, ModeEpoch: 2,
+						RunEpoch: request.RunEpoch, Revision: 11, AppliedEventSeq: 10})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := supervise.Claim{Token: "legion-test-test-215-architect", Project: "test", Tree: request.IssueKey,
+				Issue: request.IssueKey, Role: claim.RoleArchitect, Generation: 4, State: supervise.StateLaunching}
+			unfinished, err := sup.restore(ctx, []supervise.Claim{c})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, found := sup.Machine(c.Token)
+			if !found {
+				t.Fatal("boot did not restore the claim")
+			}
+			if mode == "a1" {
+				if len(unfinished) != 1 || unfinished[0] != c.Token || m.Claim().State != supervise.StateLaunchUncertain {
+					t.Fatalf("legacy boot lost its unfinished launch: %+v, %v", m.Claim(), unfinished)
+				}
+			} else if len(unfinished) != 0 || m.Claim().State == supervise.StateLaunchUncertain || len(rt.CallsOf("Spawn")) != 0 {
+				t.Fatalf("an A2 claim with no durable attempt or process was queued for legacy release: %+v, %v", m.Claim(), unfinished)
+			}
+		})
 	}
 }
 
@@ -215,8 +614,11 @@ func TestStaleHandleEndRecordsTheFailedAttempt(t *testing.T) {
 	if err := w.applyA2SessionRequest(ctx, requested); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.startEngineRequests(ctx); !errors.Is(err, runtime.ErrStaleHandle) {
+	if err := w.startEngineRequests(ctx, make(map[string]int)); !errors.Is(err, runtime.ErrStaleHandle) {
 		t.Fatalf("the runtime refused the handle as %v, want stale_handle", err)
+	}
+	if err := w.outbox.RunOnce(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if len(posted) != 2 || posted[0].State != "starting" || posted[1].State != "failed" ||
 		posted[1].Cause != "stale_handle" || posted[1].SessionAttempt != posted[0].SessionAttempt {
@@ -385,11 +787,27 @@ func TestBootRecoversTheVerifiedCheckoutAfterTmuxLosesItsLaunchReply(t *testing.
 			}
 			base, access := engineCheckoutHandle(t, checkout)
 			bin, recorded := tmuxWithLostCheckoutReply(t)
+			git := filepath.Join(t.TempDir(), "git")
+			if err := execfile.Write(git, []byte(`#!/bin/sh
+case " $* " in
+  *" init "*|*" fetch "*" HEAD "|*" ls-tree "*) ;;
+  *" rev-parse "*) printf '1111111111111111111111111111111111111111\n' ;;
+  *) exit 1 ;;
+esac
+`), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			opts := tmux.Options{
 				Project: spec.Project, StateDir: stateDir, StreamAddress: "unix:///fixture", DaemonURL: "http://127.0.0.1:1",
 				EnvoyURL: "http://127.0.0.1:2", Launchers: map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, "omp")},
 				StopGrace: time.Second, ProbeInterval: time.Second, Conns: fake.NewConns(), TmuxPath: bin,
 				DispatchURL: base, DispatchTokenFile: "/unused-pane-token", RuntimeTokenFile: access, PromptComposer: composer,
+				OverlayGit: git, OverlayReadToken: func(_ context.Context, repo ghrepo.Repository) (string, error) {
+					if repo != target {
+						return "", fmt.Errorf("read role from %s, want %s", repo, target)
+					}
+					return "fixture-read-lease", nil
+				},
 				PrepareEngineWorkspace: func(_ context.Context, issue string, repo ghrepo.Repository) (string, error) {
 					if issue != spec.Issue || repo != target {
 						t.Fatalf("prepare workspace for %s %s, want %s %s", issue, repo, spec.Issue, target)
@@ -624,10 +1042,20 @@ func TestEngineRelaunchFailsTheReceiptedArchitectAttempt(t *testing.T) {
 		resumes[0].Spec.ResumeSessionID != oldSession {
 		t.Fatalf("replacement did not reserve a new attempt in the resumed session: %+v", resumes[0].Spec)
 	}
-	if len(posted) != 2 {
-		t.Fatalf("relaunch posted %d facts, want failed then starting", len(posted))
+	if len(posted) != 1 {
+		t.Fatalf("the runtime start waited for terminal publication or recorded an extra fact: %d posts", len(posted))
 	}
-	lost, replacing := <-posted, <-posted
+	replacing := <-posted
+	if a := readLifecycleAttempt(t, ctx, w, old.ID); a.State != record.SessionFailed || a.Cause != "process_lost" {
+		t.Fatalf("the runtime started without settling the previous local attempt: %+v", a)
+	}
+	if err := w.outbox.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(posted) != 1 {
+		t.Fatalf("outbox posted %d prior terminal facts, want one", len(posted))
+	}
+	lost := <-posted
 	if lost.SessionAttempt != old.ID || lost.State != "failed" || lost.Cause != "process_lost" ||
 		lost.SessionID == nil || *lost.SessionID != oldSession || replacing.SessionAttempt != start.AttemptID || replacing.State != "starting" {
 		t.Fatalf("wrong replacement facts: lost %+v, replacement %+v", lost, replacing)

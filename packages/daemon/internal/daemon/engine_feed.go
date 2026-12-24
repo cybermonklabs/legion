@@ -146,6 +146,13 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 		return err
 	}
 	switch fact := event.Value.(type) {
+	case *engineevent.IssueStatusChangedEngine:
+		if fact.Payload.NewStatus == "done" {
+			select {
+			case w.engineStartChanged <- struct{}{}:
+			default:
+			}
+		}
 	case *engineevent.WorkObligationOpenedEngine:
 		w.signalEngineWait()
 	case *engineevent.WorkSessionRequestedEngine:

@@ -179,6 +179,10 @@ func (m *Machine) giveBackHeld() {
 }
 
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
+	row.EngineOwned = m.claim.EngineOwned
+	if row.Generation <= m.claim.Generation {
+		row.EngineAttemptID = m.claim.EngineAttemptID
+	}
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
 	m.keepRowsProcess(row)
 	if enrollment != nil && (row.Enrollment == nil || *row.Enrollment != *enrollment) {
@@ -195,7 +199,8 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 				"incarnation", process.Incarnation, "error", err)
 		}
 	}
-	if row.UnfinishedLaunch() {
+	engineUnfinished := row.EngineOwned && row.EngineAttemptID != "" && row.Locator == nil && row.State == StateLaunching
+	if engineUnfinished || (!row.EngineOwned && row.UnfinishedLaunch()) {
 		m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, m.launchFromTop(launchTry{}))
 		m.publish()
 	}

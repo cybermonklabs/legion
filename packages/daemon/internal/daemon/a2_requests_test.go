@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -21,6 +23,8 @@ func newEngineRequestFixture(t *testing.T) (*workflowRuntime, *fake.Runtime, *en
 	pool := isolatedOutboxPool(t)
 	sup, rt := newOutboxSupervisor(t, "test", t.TempDir())
 	w := &workflowRuntime{pool: pool, dispatchProject: "TEST", records: record.NewStore(), outbox: &outbox{supervisor: sup}, log: quietLogger()}
+	w.outbox.pool, w.outbox.records = pool, w.records
+	w.outbox.dispatchProject, w.outbox.log, w.outbox.now = w.dispatchProject, w.log, w.clockNow
 	w.engineFacts = sessionFactWriter(func(context.Context, string, engineevent.EngineSessionFactRequest) (engineevent.EngineHTTPAnswer, error) {
 		return engineevent.EngineHTTPAnswer{Answer: "committed"}, nil
 	})
@@ -41,48 +45,36 @@ func newEngineRequestFixture(t *testing.T) (*workflowRuntime, *fake.Runtime, *en
 	return w, rt, fact
 }
 
-func TestA2DropsAnOldRunRequest(t *testing.T) {
+func TestA2DropsOldRequests(t *testing.T) {
 	t.Parallel()
-	w, rt, fact := newEngineRequestFixture(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	old := *fact
-	old.RunEpoch--
-	if err := w.applyA2SessionRequest(ctx, &old); err != nil {
-		t.Fatal(err)
-	}
-	startPendingRequests(t, w, ctx)
-	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
-		t.Fatalf("an old-run request invoked %d launches", len(calls))
-	}
-	if err := w.applyA2SessionRequest(ctx, fact); err != nil {
-		t.Fatal(err)
-	}
-	startPendingRequests(t, w, ctx)
-	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
-		t.Fatalf("the current request invoked %d launches, want one", len(calls))
-	}
-}
-
-func TestA2DropsAnOldModeRequest(t *testing.T) {
-	t.Parallel()
-	w, rt, fact := newEngineRequestFixture(t)
-	ctx := t.Context()
-	old := *fact
-	old.ModeEpoch--
-	if err := w.applyA2SessionRequest(ctx, &old); err != nil {
-		t.Fatal(err)
-	}
-	startPendingRequests(t, w, ctx)
-	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
-		t.Fatalf("an old-mode request invoked %d launches", len(calls))
-	}
-	if err := w.applyA2SessionRequest(ctx, fact); err != nil {
-		t.Fatal(err)
-	}
-	startPendingRequests(t, w, ctx)
-	if calls := rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.Session.RequestID != fact.Payload.RequestID {
-		t.Fatalf("the current mode did not launch the request the old mode was refused: %+v", calls)
+	for _, row := range []struct {
+		name string
+		age  func(*engineevent.WorkSessionRequestedEngine)
+	}{
+		{"run", func(r *engineevent.WorkSessionRequestedEngine) { r.RunEpoch-- }},
+		{"mode", func(r *engineevent.WorkSessionRequestedEngine) { r.ModeEpoch-- }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w, rt, fact := newEngineRequestFixture(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			old := *fact
+			row.age(&old)
+			if err := w.applyA2SessionRequest(ctx, &old); err != nil {
+				t.Fatal(err)
+			}
+			startPendingRequests(t, w, ctx)
+			if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
+				t.Fatalf("an old-%s request invoked %d launches", row.name, len(calls))
+			}
+			if err := w.applyA2SessionRequest(ctx, fact); err != nil {
+				t.Fatal(err)
+			}
+			startPendingRequests(t, w, ctx)
+			if calls := rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.Session.RequestID != fact.Payload.RequestID {
+				t.Fatalf("the current %s did not launch the request the old %s was refused: %+v", row.name, row.name, calls)
+			}
+		})
 	}
 }
 
@@ -216,9 +208,130 @@ func TestEngineRequestIntakeDoesNotRunTheLaunch(t *testing.T) {
 	}
 }
 
+func TestEngineRequestedStartReportsClaimCreationExhaustion(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		failures int
+	}{
+		{"transient", 2},
+		{"exhausted", 4},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w, rt, request := newEngineRequestFixture(t)
+			ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+			claims := w.outbox.supervisor.deps.Store.(*outboxClaimStore)
+			refusal := errors.New("claim store cannot admit this request")
+			if err := w.applyA2SessionRequest(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			var attemptID string
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				attempts, err := record.PendingEngineRequestedStarts(ctx, tx, request.Project)
+				if err == nil && len(attempts) != 1 {
+					t.Fatalf("queued before claim creation: %+v", attempts)
+				}
+				if err == nil {
+					attemptID = attempts[0].ID
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			claims.refuse(refusal)
+			failures := make(map[string]int)
+			for range row.failures {
+				err := w.startEngineRequests(ctx, failures)
+				if err != nil && !errors.Is(err, refusal) {
+					t.Fatal(err)
+				}
+			}
+			claims.refuse(nil)
+			if err := w.startEngineRequests(ctx, failures); err != nil {
+				t.Fatal(err)
+			}
+			attempt := readLifecycleAttempt(t, ctx, w, attemptID)
+			if row.name == "transient" {
+				if spawned := rt.CallsOf("Spawn"); len(spawned) != 1 || spawned[0].Spec.Session.AttemptID != attemptID ||
+					attempt.State != record.SessionStarting {
+					t.Fatalf("a transient create error prevented the requested launch: calls %+v, attempt %+v", spawned, attempt)
+				}
+				return
+			}
+			if spawned := rt.CallsOf("Spawn"); len(spawned) != 0 || attempt.State != record.SessionFailed ||
+				attempt.Cause != "start_timeout" || attempt.RequestID != request.Payload.RequestID || attempt.EndedAt == nil {
+				t.Fatalf("repeated create errors did not end the exact request: calls %+v, attempt %+v", spawned, attempt)
+			}
+		})
+	}
+}
+
+func TestA2DoneStopsOnlySessionsFromTheCommittedModeAndRun(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, mode, status    string
+		runChange, modeChange int64
+		stop                  bool
+	}{
+		{name: "done", mode: "a2", status: "done", stop: true},
+		{name: "a1", mode: "a1", status: "done", modeChange: 1},
+		{name: "different_run", mode: "a2", status: "done", runChange: 1},
+		{name: "working", mode: "a2", status: "testing"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w, rt, request := newEngineRequestFixture(t)
+			ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+			if err := w.applyA2SessionRequest(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			startPendingRequests(t, w, ctx)
+			calls := rt.CallsOf("Spawn")
+			if len(calls) != 1 {
+				t.Fatalf("the request launched %d processes, want one", len(calls))
+			}
+			spec := calls[0].Spec
+			m, found := w.outbox.supervisor.Machine(spec.Claim)
+			if !found {
+				t.Fatal("the launched process has no machine")
+			}
+			loc := m.Claim().Locator
+			if loc == nil {
+				t.Fatal("the running process has no locator")
+			}
+			if err := m.Handle(ctx, supervise.RequestRegister{Claim: spec.Claim, Generation: spec.Generation,
+				Session: spec.Session.SessionID, SessionFile: t.TempDir() + "/session.jsonl", PluginContract: 24}); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Handle(ctx, supervise.RequestReady{Claim: spec.Claim, Generation: spec.Generation, Session: spec.Session.SessionID}); err != nil {
+				t.Fatal(err)
+			}
+			wire := fmt.Sprintf(`{"event_id":"closed","event_seq":11,"type":"issue.status_changed","issue_key":%q,"project":%q,"revision":11,"run_epoch":%d,"mode":%q,"mode_epoch":%d,"committed_at":%q,"payload":{"new_status":%q}}`,
+				request.IssueKey, request.Project, request.RunEpoch+row.runChange, row.mode, request.ModeEpoch+row.modeChange,
+				time.Now().UTC().Format(time.RFC3339Nano), row.status)
+			if err := w.applySequencedEngineEvent(ctx, []byte(wire)); err != nil {
+				t.Fatal(err)
+			}
+			startPendingRequests(t, w, ctx)
+			releases := rt.CallsOf("Release")
+			attempt := readLifecycleAttempt(t, ctx, w, spec.Session.AttemptID)
+			if !row.stop {
+				if len(releases) != 0 || m.Claim().State != supervise.StateReady || attempt.State != record.SessionRunning {
+					t.Fatalf("the status is not done in this process's mode/run: releases %+v, attempt %+v, claim %s", releases, attempt, m.Claim().State)
+				}
+				return
+			}
+			if len(releases) != 1 || releases[0].Released.Claim != spec.Claim || releases[0].Released.Locator == nil ||
+				releases[0].Released.Locator.Incarnation != loc.Incarnation || m.Claim().State != supervise.StateRetired ||
+				attempt.State != record.SessionEnded || attempt.Cause != "cancelled" {
+				t.Fatalf("done did not end the exact A2 process and attempt: releases %+v, attempt %+v, claim %s", releases, attempt, m.Claim().State)
+			}
+		})
+	}
+}
+
 func startPendingRequests(t *testing.T, w *workflowRuntime, ctx context.Context) {
 	t.Helper()
-	if err := w.startEngineRequests(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
+	if err := w.startEngineRequests(pg.Worker(ctx, pg.ClassSupervise), make(map[string]int)); err != nil {
 		t.Fatal(err)
 	}
 }

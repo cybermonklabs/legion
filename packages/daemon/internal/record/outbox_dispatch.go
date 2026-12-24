@@ -200,6 +200,12 @@ type CloseRead struct {
 
 func (CloseRead) OutboxKind() OutboxKind { return OutboxKindCloseRead }
 
+type EngineSessionTerminal struct {
+	AttemptID string `json:"attemptId"`
+}
+
+func (EngineSessionTerminal) OutboxKind() OutboxKind { return OutboxKindEngineSessionTerminal }
+
 type CloseWaitPublish struct {
 	Generation uint64 `json:"generation"`
 }

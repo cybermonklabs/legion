@@ -16,6 +16,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestEngineDoneProjectionWakesTheAttemptWorker(t *testing.T) {
+	t.Parallel()
+	w := &workflowRuntime{
+		pool: isolatedOutboxPool(t), dispatchProject: "TEST", engineStartChanged: make(chan struct{}, 1),
+	}
+	status := engineJournalFact(1, "issue.status_changed", `{"old_status":"building","new_status":"done","writer_kind":"architect","reason":"close","request_id":null,"previous_run_epoch":2}`)
+	if err := w.applySequencedEngineEvent(pg.Worker(t.Context(), pg.ClassFacts), status); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.engineStartChanged:
+	default:
+		t.Fatal("projected done without waking the engine attempt worker")
+	}
+}
+
 func TestEngineFeedProjectsTheCurrentStatus(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

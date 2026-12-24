@@ -82,6 +82,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Parent == "" || value.Tree == "" || value.Ran == "" {
 			return fmt.Errorf("a re-parent seed names the root's new parent, the live tree that parent is in and why the root stays a tree of its own")
 		}
+	case EngineSessionTerminal:
+		id, err := uuid.Parse(value.AttemptID)
+		if err != nil || id == uuid.Nil || id.String() != value.AttemptID {
+			return fmt.Errorf("an engine session terminal row requires a canonical attempt ID")
+		}
 	case CloseRead:
 		if value.Generation == 0 {
 			return fmt.Errorf("a read of the checks names the generation it was queued for")
