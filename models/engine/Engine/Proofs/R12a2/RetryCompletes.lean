@@ -286,7 +286,7 @@ theorem certifiedRetryCompletes : CertifiedOriginal Temporal (fun r _ => Contrac
         exact ⟨m + 1, by omega, reply, wrote⟩
     obtain ⟨answered, after, reply, wrote⟩ := existsReply
     have durable := replyPersists r answered id reply wrote
-    have receives : Services r .daemon (· = .request (.receive id)) := fair.2.2.1.1
+    have receives : Services r .daemon (· = .request (.receive id)) := fair.2.2.1.1 id
     have quietWire (j : Nat) (lower : n ≤ j) (d : Cursor) (found : (r.state j).request = some d)
         (wire : d.wire ≠ none) :
         ∃ m ≥ j, ∃ t, RuleRunner.Step (r.policy m) (r.state m) .daemon (.request (.receive id)) t ∧
@@ -322,16 +322,16 @@ theorem certifiedRetryCompletes : CertifiedOriginal Temporal (fun r _ => Contrac
       obtain ⟨d, payload, saved, wire⟩ := publishWritesWire r k id selected
       rw [empty (k + 1) (by omega) d saved] at wire
       cases wire
-    have publishes : Services r .dispatch (· = .request (.publish id)) := fair.2.2.1.2.1
+    have publishes : Services r .dispatch (· = .request (.publish id)) := fair.2.2.1.2.1 id
     have timedOutTail : ∃ lower ≥ cut, ∀ m ≥ lower, (r.state m).native.pendingInput = none →
         ∀ d, (r.state m).request = some d → d.timedOut = true := by
       apply Classical.byContradiction
-      intro none
+      intro noTimedOutTail
       have recur (k : Nat) (later : cut ≤ k) :
           ∃ m ≥ k, ∃ d, (r.state m).native.pendingInput = none ∧ (r.state m).request = some d ∧ d.timedOut = false := by
         apply Classical.byContradiction
         intro absent
-        exact none ⟨k, later, fun m bound quiet d found => by
+        exact noTimedOutTail ⟨k, later, fun m bound quiet d found => by
           cases value : d.timedOut
           · exact (absent ⟨m, bound, d, quiet, found, value⟩).elim
           · rfl⟩
@@ -348,15 +348,16 @@ theorem certifiedRetryCompletes : CertifiedOriginal Temporal (fun r _ => Contrac
         exact ⟨m, later, _, _, rfl, key ▸ write, quietPermits _ quiet _⟩)
       exact noPublish m later selected
     obtain ⟨last, lastAfter, expired⟩ := timedOutTail
-    have retries : Services r .daemon (· = .request (.retry id)) := fair.1.2.2.2.1
+    have retries : Services r .daemon (· = .request (.retry id)) := fair.1.2.2.2.1 id
     obtain ⟨m, later, _, selected⟩ := retries last (by
       intro k enough
       obtain ⟨m, after, quiet⟩ := R9.nextQuietSample r input.limits k config
       obtain ⟨d, found, key, openAt⟩ := cursors m (by omega)
       have lawful : d.retryValid id := ⟨openAt, expired m (by omega) quiet d found, key.symm⟩
       simp only [policy]
-      exact ⟨m, after, _, _, rfl, .request _ found (.retry d id duty (stored m (by omega))
-        (.inl ⟨lawful, by decide⟩)), quietPermits _ quiet _⟩)
+      exact ⟨m, Nat.le_trans enough after, _, _, rfl,
+        .request _ found (.retry d id duty (key.symm ▸ stored m (by omega))
+          (.inl ⟨lawful, by decide⟩)), quietPermits _ quiet _⟩)
     obtain ⟨d, found, untimed, quiet⟩ := retryClears r m id selected
     have expiredAgain := expired (m + 1) (by omega) (quiet.trans (requestQuiet r _ m _ (config m) selected)) d found
     rw [untimed] at expiredAgain
