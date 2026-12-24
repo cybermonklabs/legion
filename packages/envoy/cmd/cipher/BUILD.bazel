@@ -326,6 +326,7 @@ go_test(
         "airlock_redact_linux_test.go",
         "airlock_run_test.go",
         "airlock_test.go",
+        "airlock_tls_test.go",
         "airlock_vars_test.go",
         "answer_decoders_test.go",
         "answer_fields_line_test.go",

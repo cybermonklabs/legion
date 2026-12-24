@@ -77,6 +77,7 @@ func systemTrust() *x509.CertPool {
 type airlockFiles struct {
 	bundle string
 	wgetrc string
+	curlrc string
 }
 
 func envValue(environ []string, key string) string {
@@ -126,7 +127,7 @@ const airlockBuildPrefix = ".building-"
 
 const airlockBuildLifetime = time.Hour
 
-func writeProxyFiles(own, command []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
+func writeProxyFiles(own, command []string, release *AirlockRelease, grantID string, expiresAt *time.Time, direct bool) (airlockFiles, error) {
 	if grantID == "" || grantID == "." || grantID == ".." || grantID != filepath.Base(grantID) {
 		return airlockFiles{}, errors.New("the grant id the broker answered is not a single path element (not printed), so its airlock files have nowhere to go")
 	}
@@ -150,13 +151,23 @@ func writeProxyFiles(own, command []string, release *AirlockRelease, grantID str
 	}
 
 	bundle, wgetrcLines := trustBundle(command, release.CACertificate), commandWgetrcLines(command)
-	dir := filepath.Join(root, proxyTrustDirName(key, grantID, bundle, wgetrcLines))
+	var curlrcLines []byte
+	if direct {
+		curlrcLines = commandCurlrcLines(command)
+	}
+	dir := filepath.Join(root, proxyTrustDirName(key, grantID, bundle, wgetrcLines, curlrcLines))
 	files := airlockFiles{bundle: filepath.Join(dir, "ca-bundle.pem"), wgetrc: filepath.Join(dir, "wgetrc")}
 	if err := writeFileAtomic(filepath.Join(build, "ca-bundle.pem"), bundle); err != nil {
 		return airlockFiles{}, fmt.Errorf("write the trust bundle: %w", err)
 	}
 	if err := writeFileAtomic(filepath.Join(build, "wgetrc"), wgetrcFor(wgetrcLines, files.bundle)); err != nil {
 		return airlockFiles{}, fmt.Errorf("write the wgetrc: %w", err)
+	}
+	if curlrcLines != nil {
+		files.curlrc = filepath.Join(dir, curlrcName)
+		if err := writeFileAtomic(filepath.Join(build, curlrcName), curlrcFor(curlrcLines, files.bundle)); err != nil {
+			return airlockFiles{}, fmt.Errorf("write the curlrc: %w", err)
+		}
 	}
 	if err := writeFileAtomic(filepath.Join(build, "expires"), []byte(expiresText(expiresAt))); err != nil {
 		return airlockFiles{}, fmt.Errorf("write the airlock expiry: %w", err)
@@ -268,18 +279,23 @@ func trustBundle(environ []string, caPEM string) []byte {
 	return bundle
 }
 
-func proxyTrustDirName(key []byte, grantID string, bundle, wgetrcLines []byte) string {
+func proxyTrustDirName(key []byte, grantID string, bundle, wgetrcLines, curlrcLines []byte) string {
 	h := hmac.New(sha256.New, key)
-	writeProxyTrustDirInput(h, bundle, wgetrcLines)
+	writeProxyTrustDirInput(h, bundle, wgetrcLines, curlrcLines)
 	return grantID + "." + hex.EncodeToString(h.Sum(nil))[:proxyTrustDirHashLen]
 }
 
-func writeProxyTrustDirInput(w io.Writer, bundle, wgetrcLines []byte) {
-	var length [8]byte
-	binary.BigEndian.PutUint64(length[:], uint64(len(bundle)))
-	w.Write(length[:])
-	w.Write(bundle)
-	w.Write(wgetrcLines)
+func writeProxyTrustDirInput(w io.Writer, bundle, wgetrcLines, curlrcLines []byte) {
+	for _, part := range [][]byte{bundle, wgetrcLines} {
+		var length [8]byte
+		binary.BigEndian.PutUint64(length[:], uint64(len(part)))
+		w.Write(length[:])
+		w.Write(part)
+	}
+	if curlrcLines != nil {
+		w.Write([]byte{1})
+		w.Write(curlrcLines)
+	}
 }
 
 const (
@@ -377,7 +393,7 @@ func prepareProxyTrustForCommand(environ []string, released releasedEnv, release
 	if released.bundleClash != nil {
 		return airlockFiles{}, released.bundleClash
 	}
-	files, err := writeProxyFiles(environ, command, release, grantID, expiresAt)
+	files, err := writeProxyFiles(environ, command, release, grantID, expiresAt, released.tlsProxy != "")
 	if err != nil {
 		return files, err
 	}
@@ -436,6 +452,64 @@ func wgetrcFor(inherited []byte, bundle string) []byte {
 	return append(slices.Clone(inherited), "ca_certificate = "+bundle+"\n"...)
 }
 
+const curlrcName = ".curlrc"
+
+func commandCurlrcLines(environ []string) []byte {
+	path := curlrcFile(environ)
+	if path == "" {
+		return []byte{}
+	}
+	if !filepath.IsAbs(path) {
+		if dir, err := os.Getwd(); err == nil {
+			path = dir + "/" + path
+		}
+	}
+	return []byte("config = " + curlQuoted(path) + "\n")
+}
+
+func curlrcFile(environ []string) string {
+	curlHome, xdg, home := envValue(environ, curlHomeVar), envValue(environ, "XDG_CONFIG_HOME"), envValue(environ, "HOME")
+	candidates := []string{under(curlHome, ".curlrc"), under(xdg, "curlrc"), under(home, ".curlrc")}
+	if xdg == "" {
+		candidates = append(candidates, under(curlHome, ".config/curlrc"), under(home, ".config/curlrc"))
+	}
+	for _, path := range candidates {
+		if path != "" && opens(path) {
+			return path
+		}
+	}
+	if path := under(passwdHome(), ".curlrc"); path != "" && opens(path) {
+		return path
+	}
+	return ""
+}
+
+func under(dir, name string) string {
+	if dir == "" {
+		return ""
+	}
+	return dir + "/" + name
+}
+
+func opens(path string) bool {
+	f, _, _, err := openNoWait(path)
+	if err != nil {
+		return false
+	}
+	f.Close()
+	return true
+}
+
+var curlEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`, "\v", `\v`)
+
+func curlQuoted(s string) string {
+	return `"` + curlEscapes.Replace(s) + `"`
+}
+
+func curlrcFor(inherited []byte, bundle string) []byte {
+	return append(slices.Clone(inherited), "proxy-cacert = "+curlQuoted(bundle)+"\n"...)
+}
+
 var airlockBundleVars = []string{
 	"SSL_CERT_FILE",
 	"CURL_CA_BUNDLE",
@@ -445,6 +519,53 @@ var airlockBundleVars = []string{
 	"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE",
 	"AWS_CA_BUNDLE",
 	"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+}
+
+const airlockTLSURLVar = "CIPHER_AIRLOCK_TLS_URL"
+
+const (
+	gitProxyCAVar = "GIT_PROXY_SSL_CAINFO"
+	curlHomeVar   = "CURL_HOME"
+)
+
+var airlockTLSTrustVars = []string{gitProxyCAVar, curlHomeVar}
+
+func airlockTLSProxy(environ []string) (string, error) {
+	value := envValue(environ, airlockTLSURLVar)
+	if value == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme != "https" || "https://"+parsed.Host != value || !dnsName(parsed.Hostname()) || !originPort(parsed.Host) {
+		return "", refuseRelease("%s is not https://HOST or https://HOST:PORT, where HOST is a DNS name and PORT is 1 to 65535 (its value is not printed), so the command has no airlock proxy to use", airlockTLSURLVar)
+	}
+	return parsed.Host, nil
+}
+
+const dnsLabelBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+
+func dnsName(host string) bool {
+	if len(host) > 253 {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' || strings.Trim(label, dnsLabelBytes) != "" {
+			return false
+		}
+	}
+	last := strings.ToLower(labels[len(labels)-1])
+	digits, isHex := strings.CutPrefix(last, "0x")
+	return strings.Trim(last, "0123456789") != "" && !(isHex && strings.Trim(digits, "0123456789abcdef") == "")
+}
+
+func originPort(host string) bool {
+	_, port, found := strings.Cut(host, ":")
+	if !found {
+		return true
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
 }
 
 var airlockProxyVars = []airlockProxyVar{
@@ -473,12 +594,12 @@ func isAirlockProxyVar(variable string) bool {
 }
 
 func airlockVars(environ []string, released releasedEnv, release *AirlockRelease, files airlockFiles) (map[string]string, error) {
-	proxy, err := airlockProxyURL(release)
+	proxy, err := released.proxyURL(release)
 	if err != nil {
 		return nil, err
 	}
 	git := gitProxyPairs(released.gitPlan, released.inheritedGit, proxy)
-	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1+len(git))
+	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1+len(airlockTLSTrustVars)+len(git))
 	holds := [...]string{holdsProxy: proxy, holdsNoProxy: airlockNoProxy(environ, release), holdsNodeSwitch: "1"}
 	for _, v := range airlockProxyVars {
 		vars[v.name] = holds[v.holds]
@@ -488,6 +609,12 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 			vars[key] = files.bundle
 		}
 		vars["WGETRC"] = files.wgetrc
+	}
+	if released.tlsProxy != "" && files.bundle != "" {
+		vars[gitProxyCAVar] = files.bundle
+	}
+	if files.curlrc != "" {
+		vars[curlHomeVar] = filepath.Dir(files.curlrc)
 	}
 	maps.Copy(vars, git)
 	return vars, nil
@@ -503,6 +630,14 @@ func airlockProxyURL(release *AirlockRelease) (string, error) {
 	}
 	parsed.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)
 	return parsed.String(), nil
+}
+
+func (r releasedEnv) proxyURL(release *AirlockRelease) (string, error) {
+	if r.tlsProxy == "" {
+		return airlockProxyURL(release)
+	}
+	direct := url.URL{Scheme: "https", User: url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword), Host: r.tlsProxy}
+	return direct.String(), nil
 }
 
 const (
@@ -918,6 +1053,7 @@ type releasedEnv struct {
 	bundleClash  error
 	gitPlan      gitPlan
 	inheritedGit inheritedGitConfig
+	tlsProxy     string
 }
 
 func (r releasedEnv) command(environ []string) []string {
@@ -1148,7 +1284,12 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			return releasedEnv{}, refuseRelease("%s would change %s, which the run writes itself for git's credential helper", n.Name, variableWords(gitPlaceholderVar))
 		}
 	}
+	var tlsProxy string
 	if release != nil {
+		var err error
+		if tlsProxy, err = airlockTLSProxy(environ); err != nil {
+			return releasedEnv{}, err
+		}
 		pairs := plan.pairs()
 		for _, n := range names {
 			for _, f := range n.fills {
@@ -1182,11 +1323,12 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 				git.count, pairs, gitConfigMaxCount)
 		}
 	}
-	released := releasedEnv{set: make(map[string]string, len(filledBy)), drop: make(map[string]bool, len(filledBy)), gitPlan: plan, inheritedGit: git}
+	released := releasedEnv{set: make(map[string]string, len(filledBy)), drop: make(map[string]bool, len(filledBy)), gitPlan: plan, inheritedGit: git, tlsProxy: tlsProxy}
 	for _, n := range names {
 		for _, f := range n.fills {
 			released.set[f.variable] = f.holds
-			if release != nil && released.bundleClash == nil && (f.variable == "WGETRC" || slices.Contains(airlockBundleVars, f.variable)) {
+			pointed := f.variable == "WGETRC" || slices.Contains(airlockBundleVars, f.variable) || tlsProxy != "" && slices.Contains(airlockTLSTrustVars, f.variable)
+			if release != nil && released.bundleClash == nil && pointed {
 				released.bundleClash = refuseRelease("%s would go in %s, which the run points at the trust bundle it writes", n.Name, variableWords(f.variable))
 			}
 		}

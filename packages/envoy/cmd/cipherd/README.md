@@ -54,8 +54,11 @@ only hosts a grant binds, and only as tunnels: a `CONNECT` to any other host
 and every plain-HTTP request are refused 403 (`HOST_NOT_BOUND`, or
 `MINTED_GRANT_HOST_ONLY` for a minted capability's request to any host and port
 other than the ones its grant binds). The existing proxy URL stays unchanged.
-Clients reach this port directly, as a proxy they speak TLS to; a client that
-cannot use a TLS proxy, such as Python's `urllib`, cannot use it.
+Clients reach this port directly, as a proxy they speak TLS to: an Agent
+Substrate actor sets `CIPHER_AIRLOCK_TLS_URL` to its origin, and `agent-secrets`
+points a released command's `HTTPS_PROXY` there, trusting the airlock's root for
+it, so the port's certificate must chain to that root. A client that cannot use
+a TLS proxy, such as Python's `urllib` or GNU Wget, cannot use it.
 
 The NATS auth service also admits a standalone webhook receiver through
 `BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.

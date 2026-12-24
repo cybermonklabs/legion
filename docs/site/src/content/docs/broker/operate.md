@@ -2920,8 +2920,12 @@ tunnels: a `CONNECT` to a host no grant of the enrollment binds, and every plain
 refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request to any host
 and port other than the ones its grant binds), before anything is dialled. So the actor's egress policy
 stays its only allowlist, and a client that proxies through this port reaches through it only
-grant-bound hosts over HTTPS ([Concepts](/legion/broker/concepts/)). A client that cannot use a TLS
-proxy, such as Python's `urllib`, cannot use the port.
+grant-bound hosts over HTTPS ([Concepts](/legion/broker/concepts/)). An actor names the port to
+`agent-secrets` in `CIPHER_AIRLOCK_TLS_URL`: `https://`, the name the certificate carries, and the
+port. A command released behind the airlock then proxies through it directly and verifies its
+certificate by the airlock's root, which the release carries; so sign the certificate with the
+airlock's authority. A client that cannot use a TLS proxy, such as Python's `urllib` or GNU Wget,
+cannot use the port.
 
 ## The edge: device login from outside the private network
 

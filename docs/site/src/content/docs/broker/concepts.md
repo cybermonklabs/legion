@@ -2635,7 +2635,8 @@ inherited values of those variables and of each granted name. For a run naming a
 reads the broker's declared kinds from `GET /v1/settings` before asking for anything and refuses
 forms it cannot carry out (exit 2).
 
-The client points `HTTPS_PROXY` at the broker's proxy port with that grant's proxy password.
+The client points `HTTPS_PROXY` at the broker's proxy port with that grant's proxy password, or
+at the airlock's TLS port where `CIPHER_AIRLOCK_TLS_URL` names it (below).
 It appends `GIT_CONFIG_*` pairs after inherited pairs, giving git the run's proxy for bound hosts
 with `proxyAuthMethod` `basic`, so git sends the proxy password on its first `CONNECT` rather than
 probing without it, and, for a GitHub grant, a credential helper, without writing git config. The
@@ -2659,11 +2660,12 @@ direct. The environment it reads is the one the command will have, released valu
 included. A trust file or `WGETRC` named
 by a relative path is resolved from the directory the command starts in, and a line on stderr
 names that variable. Each trust a grant's commands name
-gets a directory of its own, named for the grant and a keyed hash of the bundle and wgetrc it
-holds, so a later command of the same grant never gets an earlier command's bundle; the key is a
-random file in the same private directory, so the name, which the command's variables carry,
-lets nobody test a guess of a password the wgetrc holds. A grant keeps one such directory per
-trust its commands named until it ends. It writes neither file and sets no trust variable, so
+gets a directory of its own, named for the grant and a keyed hash of the bundle, wgetrc and, on
+the TLS port, curlrc it holds, so a later command of the same grant never gets an earlier
+command's bundle; the key is a random file in the same private directory, so the name, which the
+command's variables carry, lets nobody test a guess of a password the wgetrc holds. A grant keeps
+one such directory per trust its commands named until it ends. It writes none of these files and
+sets no trust variable, so
 the command keeps the trust it has, only where all of these hold: the machine's own system trust
 bundle, read with no variable (`/etc/ssl/certs/ca-certificates.crt` on Debian), trusts every
 root the release carries; the command's environment carries the nine settings that make each
@@ -2696,13 +2698,28 @@ its only allowlist. The code is `HOST_NOT_BOUND`, except that a minted capabilit
 or plain, to any host and port other than the host and port its grant binds is refused
 `403 MINTED_GRANT_HOST_ONLY` first, as on the ordinary port: a plain request to the grant's own host
 on port 80 gets that code, and on port 443 gets `HOST_NOT_BOUND`. A client reaches that port
-directly, as a proxy it speaks TLS to. Through it, a command reaches only grant-bound hosts, and only
-over HTTPS: any other host is refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a
-minted capability's request outside its grant's host and port), such as `pip install` from a
-package index, `git clone` from a host no grant binds, and every `http://` URL. Through the ordinary
-port the same command tunnels to any public host, so a command moved to an actor loses that reach.
-A client that cannot use a TLS proxy, such as Python's `urllib`, cannot reach the airlock from an
-actor.
+directly, as a proxy it speaks TLS to. The actor's first process sets `CIPHER_AIRLOCK_TLS_URL` to
+the port's origin, `https://HOST` or `https://HOST:PORT`, where `HOST` is a DNS name. For a command
+released behind the airlock, `agent-secrets` then puts that origin, with the grant's proxy
+password, in `HTTPS_PROXY`, `https_proxy` and git's proxy pairs in place of the release's proxy
+URL. It leaves `HTTP_PROXY` as the command has it, since the port refuses plain HTTP. Any other
+value (another scheme, a user, a path, a query, an IP address, port 0) refuses the release with
+exit 2, and the run never falls back to the release's URL; a release of values alone runs as
+before. The port's certificate is signed by the airlock's authority, a root the release carries,
+so the trust bundle verifies it. Go's `net/http` reads the bundle through `SSL_CERT_FILE`, but git
+and curl verify a proxy by a setting of its own. So the run also sets `GIT_PROXY_SSL_CAINFO` to the
+bundle, and `CURL_HOME` to the grant's directory, whose `.curlrc` reads the curlrc that curl would
+have read and then names the bundle as `proxy-cacert`. A release that would fill either variable
+is refused, as one that would fill a bundle variable is. Where the command's own trust settings
+already hold every root, the run writes no bundle and sets neither variable. `curl -q` reads no
+`.curlrc`, so it does not trust the port. Through the port, a command reaches only grant-bound
+hosts, and only over HTTPS: any other host is refused 403 (`HOST_NOT_BOUND`, or
+`MINTED_GRANT_HOST_ONLY` for a minted capability's request outside its grant's host and port),
+such as `pip install` from a package index, `git clone` from a host no grant binds, and every
+`http://` URL. Through the ordinary port the same command tunnels to any public host, so a
+command moved to an actor loses that reach.
+A client that cannot use a TLS proxy, such as Python's `urllib` or GNU Wget, cannot reach the
+airlock from an actor.
 
 The proxy reads the grant behind the password on every connection, and the name's kind and
 profile decide each request (`packages/envoy/internal/cipher/proxy`). A command can hold
