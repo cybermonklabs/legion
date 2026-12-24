@@ -182,6 +182,14 @@ func OnWriterLane(cls Classification) bool {
 	return slices.Contains(writerLanes, cls.Family)
 }
 
+// ReadsHeaderBlock reports whether a source of cls reaches the core with its raw header block
+// (Source.HeaderBlock), which its reader reads again by its sequence: a writer's lane (OnWriterLane)
+// and an owner's mark (ClassMark), on each of whose subjects nats-server stores the answer to a
+// direct get that names it as the reply, which no grant refuses.
+func ReadsHeaderBlock(cls Classification) bool {
+	return OnWriterLane(cls) || cls.Class == ClassMark
+}
+
 // directGetHeaders are the headers nats-server writes on a direct get's answer, which no writer of
 // a lane sets.
 var directGetHeaders = []string{native.HeaderNatsStream, native.HeaderNatsSubject, native.HeaderNatsSequence, native.HeaderNatsTimeStamp}

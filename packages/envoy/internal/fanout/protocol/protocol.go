@@ -75,10 +75,11 @@ type Source struct {
 	// adapter read it; nil on every other subject, and for a message on a head subject that is no
 	// record. Its sequence and stored time are the source's.
 	Context *ContextRecord
-	// HeaderBlock is the raw header block the stream stores for a source on a writer's lane, as
-	// store.ReadLaneBlock read it again, empty for a message with no headers; nil where no reader
-	// read it, which copies such a source nowhere. Header is nats.go's decoding of the block, which
-	// stops at the block's first empty line.
+	// HeaderBlock is the raw header block the stream stores for a source the core reads with its
+	// block (ReadsHeaderBlock), a writer's lane or a mark, as store.ReadLaneBlock read it again,
+	// empty for a message with no headers; nil where no reader read it, which copies such a source
+	// nowhere and withholds a mark. Header is nats.go's decoding of the block, which stops at the
+	// block's first empty line.
 	HeaderBlock []byte
 }
 

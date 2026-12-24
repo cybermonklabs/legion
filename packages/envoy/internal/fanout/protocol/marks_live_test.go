@@ -52,14 +52,25 @@ func setMarked(t *testing.T, p *protocol.Partition, sid string, v protocol.MarkV
 	}
 }
 
-// markSource is markOwner's mark of sid stored at seq at storedAt.
+// markSource is markOwner's mark of sid stored at seq at storedAt, as its reader hands it to the
+// core: its body, its one header, Nats-Msg-Id naming the body's publication_id, and that stored
+// header block.
 func markSource(t *testing.T, seq uint64, sid string, storedAt time.Time) protocol.Source {
 	t.Helper()
 	subject, err := native.MarkSubject(markOwner, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return source(seq, subject, storedAt)
+	id := strings.Repeat("b", 32)
+	body, err := native.EncodeMarkSource(native.MarkSource{Owner: markOwner, Session: sid, PublicationID: id, Actor: "actor-1", N: 1, BindingGeneration: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := source(seq, subject, storedAt)
+	src.Header = map[string][]string{native.HeaderNatsMsgID: {id}}
+	src.HeaderBlock = []byte("NATS/1.0\r\n" + native.HeaderNatsMsgID + ": " + id + "\r\n\r\n")
+	src.Data = body
+	return src
 }
 
 // registeredAt is the registration of sid's context ctx at seq, stored at hour h, of INFRA's scope.
@@ -90,7 +101,9 @@ func retirementsOf(t *testing.T, h float64, writes []protocol.Write, names map[s
 
 // The mark subject's owner form is a ClassMark naming its owner and session, a project form and
 // every other shape under the mark prefix are copied nowhere, and the owner lane is fan-out's own
-// record, which no lane rule judges. A mark source decides one WriteMark at its own position.
+// record, which no lane rule judges. A mark source decides one WriteMark at its own position; one
+// whose block no reader read, whose block holds another key, or whose Nats-Msg-Id is not its body's
+// publication_id is withheld, with no write and its session's view left as it was.
 func TestClassifyNamesTheMarkSubject(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -122,7 +135,27 @@ func TestClassifyNamesTheMarkSubject(t *testing.T) {
 
 		p := onePartition(t, protocol.Config{})
 		step(t, p, registration(t, 1, "ses_a", ctxID(1), scope("INFRA")))
-		decided := step(t, p, source(2, mark, at(2)))
+		for _, forged := range []struct {
+			name  string
+			forge func(*protocol.Source)
+		}{
+			{"no block read", func(src *protocol.Source) { src.HeaderBlock = nil }},
+			{"a block with a direct get's headers", func(src *protocol.Source) {
+				src.HeaderBlock = []byte(strings.TrimSuffix(string(src.HeaderBlock), "\r\n") + "Nats-Stream: ENVOY_MAILBOXES\r\n\r\n")
+			}},
+			{"an id that is not the publication_id", func(src *protocol.Source) {
+				src.HeaderBlock = []byte("NATS/1.0\r\n" + native.HeaderNatsMsgID + ": " + strings.Repeat("c", 32) + "\r\n\r\n")
+			}},
+		} {
+			src := markSource(t, 2, "ses_a", at(2))
+			forged.forge(&src)
+			if withheld := step(t, p, src); len(withheld.Writes) != 0 || withheld.Unreadable == nil || p.MarkPending("ses_a") != (marks.NotPending{}) {
+				t.Errorf("a mark source with %s decides %+v (unreadable %v), pending %#v; want it withheld and the view unchanged", forged.name, withheld.Writes, withheld.Unreadable, p.MarkPending("ses_a"))
+			}
+			p = onePartition(t, protocol.Config{})
+			step(t, p, registration(t, 1, "ses_a", ctxID(1), scope("INFRA")))
+		}
+		decided := step(t, p, markSource(t, 2, "ses_a", at(2)))
 		want := []protocol.Write{{Kind: protocol.WriteMark, Session: "ses_a", Source: protocol.Position{StreamID: streamA, Seq: 2}, OriginSubject: mark}}
 		if decided.Class != protocol.ClassMark || !slices.EqualFunc(decided.Writes, want, writesEqual) {
 			t.Errorf("the mark source decides %s %+v, want %s %+v", decided.Class, decided.Writes, protocol.ClassMark, want)

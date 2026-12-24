@@ -1,12 +1,14 @@
 package protocol
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/fanout/marks"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -167,20 +169,62 @@ func (p *Partition) setView(sid string, v MarkView) {
 }
 
 // mark decides src, cls's mark source: one WriteMark at its position, and the session's view
-// pending on this process's own put, beside the record that stands meanwhile.
+// pending on this process's own put, beside the record that stands meanwhile, unless an own put
+// holds the view already, which answers nothing until its outcome and keeps the view. A source the
+// reader rule refuses (markRefusal) is withheld: settled with no answer, its view unchanged.
 func (p *Partition) mark(src Source, cls Classification, result Result) Result {
-	if p.sessionPartition(cls.Session) {
-		var prior SettledView
-		switch v := p.views[cls.Session].(type) {
-		case SettledView:
-			prior = v
-		case PendingView:
-			prior = v.Prior
-		}
-		owner := strings.TrimSuffix(cls.Key, "."+cls.Session)
-		p.setView(cls.Session, PendingView{Kind: marks.PendingOwnPut{}, Prior: prior, Owner: owner, P: src.Position()})
-		result.Writes = []Write{{Kind: WriteMark, Session: cls.Session, Source: src.Position(), OriginSubject: src.Subject}}
-	}
 	p.state.Applied = src.Position()
+	if !p.sessionPartition(cls.Session) {
+		return result
+	}
+	if err := markRefusal(src); err != nil {
+		result.Unreadable = err
+		return result
+	}
+	result.Writes = []Write{{Kind: WriteMark, Session: cls.Session, Source: src.Position(), OriginSubject: src.Subject}}
+	var prior SettledView
+	switch v := p.views[cls.Session].(type) {
+	case SettledView:
+		prior = v
+	case PendingView:
+		if _, own := v.Kind.(marks.PendingOwnPut); own {
+			return result
+		}
+		prior = v.Prior
+	}
+	owner := strings.TrimSuffix(cls.Key, "."+cls.Session)
+	p.setView(cls.Session, PendingView{Kind: marks.PendingOwnPut{}, Prior: prior, Owner: owner, P: src.Position()})
 	return result
+}
+
+// markReaderHeaders is the one key a mark source's stored header block may hold: the owner's
+// Nats-Msg-Id.
+var markReaderHeaders = []string{native.HeaderNatsMsgID}
+
+// markRefusal is why src, a mark source, is no owner's mark, and nil for one that is: no reader read
+// its raw header block; the block fails listenerwire.CheckStoredHeaderBlock with Nats-Msg-Id the
+// one key it may hold (a byte past its first empty line, any of the four headers of a direct get's
+// answer, any other key, a key twice); or its Nats-Msg-Id is absent or is not the body's
+// publication_id, which a direct get answer, stored with no header or with its own, never carries.
+// The body's other fields are the mark step's to decode, so a publication_id the decoder refuses
+// passes here where the header names it too.
+func markRefusal(src Source) error {
+	if src.HeaderBlock == nil {
+		return errors.New("protocol: no reader read the header block of a mark source")
+	}
+	header, err := listenerwire.CheckStoredHeaderBlock(src.HeaderBlock, markReaderHeaders)
+	if err != nil {
+		return fmt.Errorf("protocol: a mark source's stored header block is no owner's: %w", err)
+	}
+	var body struct {
+		PublicationID *string `json:"publication_id"`
+	}
+	if err := json.Unmarshal(src.Data, &body); err != nil {
+		return fmt.Errorf("protocol: a mark source's body is no JSON object: %w", err)
+	}
+	ids := header[native.HeaderNatsMsgID]
+	if len(ids) != 1 || body.PublicationID == nil || ids[0] != *body.PublicationID {
+		return fmt.Errorf("protocol: a mark source's Nats-Msg-Id %q is not its body's publication_id", ids)
+	}
+	return nil
 }
