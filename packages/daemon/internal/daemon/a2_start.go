@@ -71,12 +71,13 @@ func (r *outbox) startA2(ctx context.Context, row record.OutboxRow, issue record
 	} else if payload.Request != nil && machine.Claim().State != supervise.StateQueued {
 		return nil
 	}
+	var deliver *supervise.RequestDeliver
 	if task != "" {
-		deliver := &supervise.RequestDeliver{Claim: token, Task: task, Role: payload.Role, Generation: payload.Generation,
+		deliver = &supervise.RequestDeliver{Claim: token, Task: task, Role: payload.Role, Generation: payload.Generation,
 			ID: fmt.Sprintf("%s%d", outboxDeliveryPrefix, row.ID), Row: row.ID, WaitID: payload.WaitID}
-		if err := machine.StartedBy(ctx, row.ID, deliver, nil); err != nil {
-			return fmt.Errorf("record the start of claim %s: %w", token, err)
-		}
+	}
+	if err := machine.StartedBy(ctx, row.ID, deliver, nil); err != nil {
+		return fmt.Errorf("record the start of claim %s: %w", token, err)
 	}
 	work := supervise.StartWork{Generation: payload.Generation}
 	switch machine.Claim().State {
@@ -89,6 +90,11 @@ func (r *outbox) startA2(ctx context.Context, row record.OutboxRow, issue record
 	}
 	if err != nil {
 		return fmt.Errorf("start claim %s: %w", token, err)
+	}
+	if deliver != nil {
+		if err := machine.Handle(ctx, *deliver); err != nil {
+			return fmt.Errorf("deliver to claim %s: %w", token, err)
+		}
 	}
 	return nil
 }
