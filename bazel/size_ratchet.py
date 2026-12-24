@@ -1,10 +1,12 @@
 """Check exceptional Bazel test budgets against the graph and the change base."""
 
 import contextlib
+import json
 import os
 import re
 import shlex
 import subprocess
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,15 +15,20 @@ from bazel_patterns import QueryFailed, RuleGraph, values
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
 RC = Path(".bazelrc")
+CI_WORKFLOW = Path(".github/workflows/ci.yaml")
 TIMEOUTS = ("short", "moderate", "long", "eternal")
 SIZE_TIMEOUT = dict(zip(SIZES, TIMEOUTS))
 INTERNAL = {"ci-inner", "ci-service-inner"}
 SEED_COMMIT = "607d8300b40c2ad36fd842afed96257846ffc0b5"
 SEED_BLOB = "9efd4a811f7d05e89659c8e63db0dad21c999bea"
-IMAGE_TARGET = re.compile(r"([A-Z_]+_TARGET)=(//\S+)")
-TARGET_WORD = re.compile(r"\$\{?([A-Z_]+_TARGET)\}?")
-TIMEOUT_FLAG = re.compile(r"--test_timeout(\S*)")
-TIMEOUT_MENTION = re.compile(r"test_timeout(?!_filters=)")
+RUN_STEP = re.compile(r"""^ *(?:- +)?(?:run|'run'|"run"):\s*(.*)$""")
+BLOCK_SCALAR = re.compile(r":\s*([|>])(?:[-+][1-9]?|[1-9][-+]?)?(?:\s+#.*)?\s*$")
+BAZEL_TEST = re.compile(r"\bbazel(?:isk)?\s+test\b")
+TIMEOUT_MENTION = re.compile(r"--test_timeout(?!_filters\b)")
+HERE_DOC = re.compile(r"""(?<!<)<<(-?)(?!<)\s*(['"]?)([\w-]+)\2(?=\s|[;&|]|$)""")
+ASSIGNMENT = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*=.*")
+SHELL_PREFIXES = {"!", "if", "then", "elif", "else", "do", "{", "command", "exec", "env"}
+SHELL_TOKENS = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?P<separator>[;&|]+)""")
 
 
 @dataclass(frozen=True)
@@ -198,7 +205,7 @@ def rc_words(path):
             yield words
 
 
-def limits(path):
+def limits(path, *, required=True):
     flags = []
     for command, *args in rc_words(path):
         if command.startswith(("import", "try-import")):
@@ -208,16 +215,15 @@ def limits(path):
             for arg in args
             if arg == "--test_timeout" or arg.startswith("--test_timeout=")
         )
-    if (
-        len(flags) != 1
-        or flags[0][0] != "test:ci"
-        or not flags[0][1].startswith("--test_timeout=")
-    ):
-        raise ValueError(f"{path}: expected one test:ci --test_timeout= line")
-    numbers = flags[0][1].split("=", 1)[1].split(",")
-    if len(numbers) != len(TIMEOUTS):
-        raise ValueError(f"{path}: expected four CI timeout category values")
-    return dict(zip(TIMEOUTS, map(seconds, numbers)))
+    if not flags and not required:
+        return None
+    if len(flags) != 1 or flags[0][0] != "test:ci" or not flags[0][1].startswith("--test_timeout="):
+        count = "one" if required else "at most one"
+        raise ValueError(f"{path}: expected {count} test:ci --test_timeout= line")
+    try:
+        return dict(zip(TIMEOUTS, timeout_pin(flags[0][1].split("=", 1)[1], scalar=False)))
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from error
 
 
 def compare_budget(label, budget, old, caps, problems):
@@ -297,6 +303,7 @@ def files_at(base, scratch, extra_paths=()):
             str(scratch),
             str(EXCEPTIONS),
             str(RC),
+            str(CI_WORKFLOW),
             *extra_paths,
         ],
         capture_output=True,
@@ -484,73 +491,158 @@ def shell_comment_start(line):
 
 def shell_lines(text):
     """Read logical command lines, excluding comments and joining escaped newlines."""
-    lines, current = [], ""
-    for line in text.split("\n"):
+    current = ""
+    heredoc = None
+    for line in text.splitlines():
+        if heredoc:
+            delimiter, strip_tabs = heredoc
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                heredoc = None
+                continue
+            if not fixture and (TIMEOUT_MENTION.search(line) or BAZEL_TEST.search(line)):
+                raise ValueError("cannot read a --test_timeout inside an executable here-document")
+            continue
         current += line
         comment = shell_comment_start(current)
         if comment == len(current) and (len(current) - len(current.rstrip("\\"))) % 2:
             current = current[:-1]
             continue
-        lines.append(current[:comment])
-        current = ""
-    return lines
+        line, current = current[:comment], ""
+        if match := HERE_DOC.search(line):
+            heredoc = match[3], bool(match[1])
+            fixture = (
+                bool(match[2])
+                and re.fullmatch(r"\s*cat\s+>[^\s;&|]+\s*", line[:match.start()])
+                and not line[match.end():].strip()
+            )
+        yield line
+    if current or heredoc:
+        raise ValueError("incomplete shell line or here-document")
 
 
-def image_test_timeouts(path):
-    """{label: seconds} of each --test_timeout that ci-leg.sh passes, read from its words as Bash
-    reads them, each held to the one "$<NAME>_TARGET" its command runs. A flag of any other form,
-    or on a command that runs no such target or more than one, is refused rather than read."""
-    lines = shell_lines(path.read_text())
-    labels = dict(
-        match.groups()
-        for match in (IMAGE_TARGET.fullmatch(line.strip()) for line in lines)
-        if match
-    )
-    found = {}
-    for line in lines:
-        mentions = len(TIMEOUT_MENTION.findall(re.sub(r"[\"'\\]", "", line)))
-        if not mentions:
+def workflow_runs(text):
+    """Read the workflow's inline and literal run steps, not YAML data or descriptions."""
+    lines = iter(text.splitlines())
+    line = next(lines, None)
+    while line is not None:
+        run = RUN_STEP.fullmatch(line)
+        block = BLOCK_SCALAR.search(line)
+        if block is None:
+            if run:
+                script = run[1]
+                if script.startswith("'") and script.endswith("'"):
+                    script = script[1:-1].replace("''", "'")
+                elif script.startswith('"') and script.endswith('"'):
+                    script = json.loads(script)
+                yield script
+            line = next(lines, None)
             continue
-        try:
-            words = shlex.split(line)
-        except ValueError as error:
-            raise ValueError(
-                f"{path}: cannot read the words of {line.strip()!r}: {error}"
-            ) from error
-        values = []
-        for index, word in enumerate(words):
-            for flag in TIMEOUT_FLAG.finditer(word):
-                if flag.group(1).startswith("_filters="):
-                    continue
-                if word == "--test_timeout" and index + 1 < len(words):
-                    values.append(words[index + 1])
-                elif flag.start() == 0 and flag.group(1).startswith("="):
-                    values.append(flag.group(1)[1:])
-                else:
-                    raise ValueError(
-                        f"{path}: {word!r} is a --test_timeout form this check does not read"
-                    )
-        if len(values) != mentions:
-            raise ValueError(
-                f"{path}: {line.strip()!r} spells --test_timeout in a form this check does not read"
-            )
-        targets = {
-            labels.get(match.group(1))
-            for match in map(TARGET_WORD.fullmatch, words)
-            if match
+        indent = len(line) - len(line.lstrip(" ")) + (2 if line.lstrip().startswith("- ") else 0)
+        body = []
+        line = next(lines, None)
+        while line is not None and (not line.strip() or len(line) - len(line.lstrip(" ")) > indent):
+            body.append(line)
+            line = next(lines, None)
+        if run and block[1] == "|":
+            yield textwrap.dedent("\n".join(body))
+        elif run and any(TIMEOUT_MENTION.search(word) or BAZEL_TEST.search(word) for word in body):
+            raise ValueError("read the Bazel test timeout from an inline or literal YAML run step")
+
+
+def timeout_pin(value, *, scalar=True):
+    values = tuple(map(seconds, value.split(",")))
+    if scalar and len(values) == 1:
+        return values * len(TIMEOUTS)
+    if len(values) != len(TIMEOUTS):
+        raise ValueError("expected four CI timeout category values")
+    return values
+
+
+def shell_commands(line):
+    start = 0
+    for match in SHELL_TOKENS.finditer(line):
+        if match["separator"]:
+            yield line[start:match.start()]
+            start = match.end()
+    yield line[start:]
+
+
+def command_timeout_pins(line, *, required):
+    spelling = re.sub(r"[\"'\\]", "", line)
+    if not (BAZEL_TEST.search(spelling) or TIMEOUT_MENTION.search(spelling)):
+        return
+    for segment in shell_commands(line):
+        command = shlex.split(segment)
+        offset = 0
+        for arg in command:
+            if arg not in SHELL_PREFIXES and not ASSIGNMENT.fullmatch(arg):
+                break
+            if TIMEOUT_MENTION.search(arg):
+                raise ValueError("cannot read --test_timeout stored in a shell variable")
+            offset += 1
+        command = command[offset:]
+        if not command:
+            continue
+        if command[0] in {"echo", "printf"} and not any("$(" in word or "`" in word for word in command[1:]):
+            continue
+        if len(command) < 2 or Path(command[0]).name not in {"bazel", "bazelisk"} or command[1] != "test":
+            command_line = " ".join(command)
+            if TIMEOUT_MENTION.search(command_line) or BAZEL_TEST.search(command_line):
+                raise ValueError("cannot read --test_timeout outside a direct Bazel test command")
+            continue
+        args = command[2:]
+        indexes = [i for i, word in enumerate(args) if TIMEOUT_MENTION.search(word)]
+        if not indexes and not required:
+            continue
+        if len(indexes) != 1 or ("--" in args and indexes[0] > args.index("--")):
+            raise ValueError("each Bazel test command must pass exactly one literal --test_timeout")
+        index = indexes[0]
+        flag = args[index]
+        if flag.startswith("--test_timeout="):
+            value = flag.split("=", 1)[1]
+        elif flag == "--test_timeout" and index + 1 < len(args):
+            value = args[index + 1]
+        else:
+            raise ValueError(f"cannot read {flag!r} as a literal --test_timeout")
+        yield timeout_pin(value)
+
+
+def workflow_timeout_pins(path, *, required=True):
+    try:
+        pins = {
+            pin
+            for script in workflow_runs(path.read_text())
+            for line in shell_lines(script)
+            for pin in command_timeout_pins(line, required=required)
         }
-        if len(values) != 1 or len(targets) != 1 or None in targets:
-            raise ValueError(
-                f"{path}: {line.strip()!r} passes --test_timeout to no one image target that a <NAME>_TARGET= line names"
-            )
-        (label,) = targets
-        if label in found:
-            raise ValueError(f"{path}: {label} has more than one --test_timeout")
-        try:
-            found[label] = seconds(values[0])
-        except ValueError as error:
-            raise ValueError(f"{path}: {label}: {error}") from error
-    return found
+        if required and not pins:
+            raise ValueError("no Bazel test command with a literal --test_timeout")
+        return pins
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from error
+
+
+def timeout_caps(rc, pins):
+    limits = list(pins)
+    if rc is not None:
+        limits.append(tuple(rc.values()))
+    if not limits:
+        raise ValueError(f"{CI_WORKFLOW} and {RC}: neither declares the base CI timeout limits")
+    return dict(zip(TIMEOUTS, map(min, zip(*limits))))
+
+
+def compare_timeout_pins(rc, pins, old_rc, old_pins, problems):
+    caps = timeout_caps(old_rc, old_pins)
+    if rc is not None:
+        for category, value in rc.items():
+            if (old_rc is None or value != old_rc[category]) and value > caps[category]:
+                problems.append(f"{RC}: CI {category} timeout rose from {caps[category]} to {value}")
+    for pin in sorted(pins):
+        for index, (category, value) in enumerate(zip(TIMEOUTS, pin)):
+            if value > caps[category] and all(value != previous[index] for previous in old_pins):
+                problems.append(
+                    f"{CI_WORKFLOW}: --test_timeout={value} exceeds the base's {category} timeout ({caps[category]} s)"
+                )
 
 
 def earlier_state(base, before, caps, scratch):
@@ -574,7 +666,9 @@ def check(graph, scratch, *, check_cases=None):
     head = caps = None
     summary = None
     try:
-        caps = limits(RC)
+        rc = limits(RC, required=False)
+        pins = workflow_timeout_pins(CI_WORKFLOW)
+        caps = timeout_caps(rc, pins)
     except (OSError, ValueError) as error:
         problems.append(str(error))
     try:
@@ -593,12 +687,9 @@ def check(graph, scratch, *, check_cases=None):
             extra = ("bazel/casecap/graph.py",) if check_cases else ()
             files = files_at(base, scratch, extra)
         if base and head is not None and caps is not None:
-            old_caps = limits(files / RC)
-            for category in TIMEOUTS:
-                if caps[category] > old_caps[category]:
-                    relative.append(
-                        f"{RC}: CI {category} timeout rose from {old_caps[category]} to {caps[category]}"
-                    )
+            old_rc = limits(files / RC, required=False)
+            old_pins = workflow_timeout_pins(files / CI_WORKFLOW, required=False)
+            compare_timeout_pins(rc, pins, old_rc, old_pins, relative)
             before, source = base_exceptions(base, files)
             earlier = earlier_state(base, before, caps, scratch)
             compare(head, budgets, before, caps, relative, earlier.budgets)

@@ -14,11 +14,21 @@ import size_ratchet
 from bazel_patterns import RuleGraph
 
 RC = "test:ci --test_timeout=60,300,900,4200\n"
+WORKFLOW = Path(".github/workflows/ci.yaml")
+WORKFLOW_PIN = "60,300,900,4200"
 LABEL = "//pkg:budget_test"
 MOVED = "//pkg:moved_test"
 SHORT = "//pkg:short_deadline"
 SHARDED = "//pkg:sharded_test"
 BASE = "a" * 40
+
+
+def workflow(pin=WORKFLOW_PIN):
+    return (
+        "jobs:\n  ci:\n    steps:\n      - run: |\n"
+        "          bazel test --config=ci //pkg:all \\\n"
+        f"            --test_timeout={pin}\n"
+    )
 
 
 def row(
@@ -93,15 +103,23 @@ class SizeRatchetTest(unittest.TestCase):
         cls.base_list.parent.mkdir(parents=True)
         cls.base_list.write_text(row() + row(SHORT, deadline=30))
         (cls.base_files / size_ratchet.RC).write_text(RC)
+        (cls.base_files / WORKFLOW).parent.mkdir(parents=True)
         cls.head_list = cls.work / size_ratchet.EXCEPTIONS
         cls.head_list.parent.mkdir()
 
     def setUp(self):
         self.enterContext(contextlib.chdir(self.work))
         size_ratchet.RC.write_text(RC)
+        (self.base_files / size_ratchet.RC).write_text(RC)
+        (self.base_files / WORKFLOW).write_text(
+            "jobs:\n  ci:\n    steps:\n      - run: bazel test --config=ci //pkg:all\n"
+        )
+        WORKFLOW.parent.mkdir(parents=True, exist_ok=True)
+        WORKFLOW.write_text(workflow())
         self.enterContext(patch.dict(os.environ, {"LEGION_BASE_SHA": BASE}))
         os.environ.pop("CI_COMPARISON_KIND", None)
         os.environ.pop("GITHUB_ACTIONS", None)
+        self.read_base_files = size_ratchet.files_at
         self.enterContext(
             patch.object(size_ratchet, "files_at", return_value=self.base_files)
         )
@@ -422,81 +440,111 @@ class SizeRatchetTest(unittest.TestCase):
         self.check(head, rows, base=base, errors=(f"{SHORT}: stale exception",))
         self.check(head, base=base)
 
-    def test_image_test_timeouts_reads_shell_words(self):
-        leg = self.work / "image-steps.sh"
-        targets = "SMOKE_IMAGE_TARGET=//p:smoke\nHELD_PORT_IMAGE_TARGET=//p:held\n"
-        smoke = 'build_image A "a" "$r" \\\n  --test_timeout=1200 --test_env=A "$SMOKE_IMAGE_TARGET"\n'
-        held = 'build_image B "b" "$r" --test_timeout=900 "$HELD_PORT_IMAGE_TARGET"\n'
-        smoke_command = smoke.replace(" \\\n  ", " ").rstrip("\n")
-        with_hash = smoke_command.replace(
-            "--test_timeout", "--test_env=FOO=foo#bar --test_timeout"
-        ) + "\n"
-        for text, smoke_seconds in (
-            (smoke + held + "fast=(--test_timeout_filters=short,moderate)\n", 1200),
-            (smoke.replace("1200", "900") + held, 900),
-            (smoke + held.replace("=900", " 900"), 1200),
-            (with_hash.replace("1200", "3600") + held, 3600),
-            (with_hash.replace("--test_timeout=1200", "--test_time\\\nout=3600") + held, 3600),
-            (with_hash.rstrip("\n") + " # not a flag: --test_timeout=3600\n" + held, 1200),
-            (smoke.rstrip("\n") + " # not a flag: --test_timeout=3600\n" + held, 1200),
-            (with_hash.replace("foo#bar", "'foo #bar'") + held, 1200),
-            (with_hash.replace("foo#bar", "foo\\ #bar") + held, 1200),
-            (smoke.replace("=1200", " 3600") + held, 3600),
-            (smoke.replace("--test_timeout", '--test_"timeout"') + held, 1200),
+    def test_workflow_pin_is_judged_with_the_retired_script_present(self):
+        leg = Path(".github/scripts/ci-leg.sh")
+        leg.parent.mkdir(exist_ok=True)
+        leg.write_text("bazel test --test_timeout=$not_a_pin //pkg:all\n")
+        self.addCleanup(leg.unlink)
+        for pin, errors in (
+            ("60,300,1200,4200", ("--test_timeout=1200 exceeds the base's long timeout (900 s)",)),
+            (WORKFLOW_PIN, ()),
+            ("60,300,899,4200", ()),
+            ("61", ("--test_timeout=61 exceeds the base's short timeout (60 s)",)),
         ):
-            with self.subTest(text=text):
-                leg.write_text(targets + text)
-                self.assertEqual(
-                    size_ratchet.image_test_timeouts(leg),
-                    {"//p:smoke": smoke_seconds, "//p:held": 900},
+            with self.subTest(pin=pin):
+                WORKFLOW.write_text(workflow(pin))
+                self.check([rule(deadline=180)], row(), errors=errors)
+
+    def test_the_base_workflow_pin_ratchets_further_than_its_rc(self):
+        (self.base_files / WORKFLOW).write_text(workflow("60,300,600,4200"))
+        for pin, errors in (
+            ("60,300,900,4200", ("--test_timeout=900 exceeds the base's long timeout (600 s)",)),
+            ("60,300,600,4200", ()),
+            ("60,300,599,4200", ()),
+        ):
+            with self.subTest(pin=pin):
+                WORKFLOW.write_text(workflow(pin))
+                self.check([rule(deadline=180)], row(), errors=errors)
+
+        WORKFLOW.write_text(workflow("60,300,600,4200"))
+        size_ratchet.RC.write_text(RC.replace(",900,", ",901,"))
+        self.check(
+            [rule(deadline=180)], row(),
+            errors=("CI long timeout rose from 600 to 901",),
+        )
+
+    def test_reads_shell_words_in_real_workflow_commands_not_fixtures(self):
+        text = workflow().replace(
+            "            --test_timeout=60,300,900,4200\n",
+            "            --test_time\"out\" '60,300,900,4200' # --test_timeout=1200\n"
+            "          printf '%s\\n' ';' 'bazel test --test_timeout=1200 //pkg:all'\n"
+            "          cat >example.sh <<'FIXTURE'\n"
+            "          bazel test --test_timeout=1200 //pkg:all\n"
+            "          FIXTURE\n",
+        )
+        WORKFLOW.write_text(text)
+        self.check([rule(deadline=180)], row())
+        WORKFLOW.write_text(text + "          true && bazel test --test_timeout=60,300,1200,4200 //pkg:all\n")
+        self.check(
+            [rule(deadline=180)], row(),
+            errors=("--test_timeout=1200 exceeds the base's long timeout (900 s)",),
+        )
+
+    def test_refuses_missing_ambiguous_or_unreadable_workflow_pins(self):
+        for command in (
+            "bazel test --config=ci //pkg:all",
+            "echo 'bazel test --test_timeout=60,300,900,4200 //pkg:all'",
+            "bazel test --test_timeout= //pkg:all",
+            "bazel test --test_timeout=60,300,900 //pkg:all",
+            "bazel test --test_timeout=60,300,0,4200 //pkg:all",
+            'bazel test --test_timeout="$TIMEOUTS" //pkg:all',
+            'bazel test --test_timeout="60,300,900,4200 //pkg:all',
+            "bazel test --test_timeout=60,300,900,4200 --test_timeout=1200 //pkg:all",
+            'bash -c "bazel test --test_timeout=1200 //pkg:all"',
+            'bazel test -- --test_timeout=60,300,900,4200',
+        ):
+            with self.subTest(command=command):
+                WORKFLOW.write_text(f"jobs:\n  ci:\n    steps:\n      - run: {command}\n")
+                self.check(
+                    [rule(deadline=180)], row(),
+                    errors=(".github/workflows/ci.yaml:",),
                 )
 
-    def test_image_test_timeouts_refuses_ambiguous_shell_words(self):
-        leg = self.work / "image-steps.sh"
-        targets = "SMOKE_IMAGE_TARGET=//p:smoke\nHELD_PORT_IMAGE_TARGET=//p:held\n"
-        smoke = 'build_image A "a" "$r" \\\n  --test_timeout=1200 --test_env=A "$SMOKE_IMAGE_TARGET"\n'
-        held = 'build_image B "b" "$r" --test_timeout=900 "$HELD_PORT_IMAGE_TARGET"\n'
-        mangled = "--test_time\\\\out"
-        smoke_command = smoke.replace(" \\\n  ", " ").rstrip("\n")
-        for text, diagnostic in (
-            (
-                smoke + held + "bazel test --test_timeout=60,300 //x\n",
-                "passes --test_timeout to no one image target",
-            ),
-            (
-                smoke.replace("1200", '"$t"') + held,
-                "//p:smoke: expected positive whole seconds, got '$t'",
-            ),
-            (
-                smoke + held + "t=--test_timeout=3600\n",
-                "'t=--test_timeout=3600' is a --test_timeout form this check does not read",
-            ),
-            (
-                smoke + "# a note that ends in a backslash \\\n" + smoke.replace("1200", "3600") + held,
-                "//p:smoke has more than one --test_timeout",
-            ),
-            (
-                smoke + "# an unmatched ' in a comment ending in a backslash \\\n" + smoke.replace("1200", "3600") + held,
-                "//p:smoke has more than one --test_timeout",
-            ),
-            (
-                smoke + smoke.replace("--test_timeout=1200", "--test_time\\\nout=3600") + held,
-                "//p:smoke has more than one --test_timeout",
-            ),
-            (
-                smoke + held + f"x {mangled}\n",
-                "spells --test_timeout in a form this check does not read",
-            ),
-            (
-                f"{smoke_command} {mangled}\n" + held,
-                "spells --test_timeout in a form this check does not read",
-            ),
-        ):
-            with self.subTest(text=text):
-                leg.write_text(targets + text)
-                with self.assertRaises(ValueError) as raised:
-                    size_ratchet.image_test_timeouts(leg)
-                self.assertIn(diagnostic, str(raised.exception))
+    def test_refuses_an_executable_here_document_even_with_a_valid_pin_elsewhere(self):
+        WORKFLOW.write_text(
+            workflow()
+            + "          cat <<'SCRIPT' | bash\n"
+            + "          bazel test --test_timeout=1200 //pkg:all\n"
+            + "          SCRIPT\n"
+        )
+        self.check(
+            [rule(deadline=180)], row(),
+            errors=("cannot read a --test_timeout inside an executable here-document",),
+        )
+
+    def test_an_unreadable_base_workflow_pin_does_not_fall_back_to_rc(self):
+        (self.base_files / WORKFLOW).write_text(workflow("$TIMEOUTS"))
+        self.check(
+            [rule(deadline=180)], row(),
+            errors=("comparison UNKNOWN:",),
+        )
+
+    def test_timeout_inputs_come_from_the_staged_base_not_the_worktree(self):
+        stage = Path(__file__).with_name("change-base.sh").read_bytes()
+        with tempfile.TemporaryDirectory(dir=self.work) as directory, contextlib.chdir(directory):
+            WORKFLOW.parent.mkdir(parents=True)
+            WORKFLOW.write_text(workflow("60,300,700,4200"))
+            size_ratchet.RC.write_text(RC)
+            git("init", "-q")
+            git("add", "-A")
+            git("commit", "-qm", "base pins")
+            base = git("rev-parse", "HEAD")
+            WORKFLOW.write_text(workflow("60,300,800,4200"))
+            Path("bazel").mkdir()
+            Path("bazel/change-base.sh").write_bytes(stage)
+            files = self.read_base_files(base, Path(directory) / "stage")
+            self.assertEqual((files / WORKFLOW).read_text(), workflow("60,300,700,4200"))
+            self.assertEqual((files / size_ratchet.RC).read_text(), RC)
 
     def test_empty_base_graph_is_unknown(self):
         self.check(
@@ -532,23 +580,23 @@ class SizeRatchetTest(unittest.TestCase):
             errors=(f"{unrelated}: from {LABEL}: source already moved to {MOVED}",),
         )
 
-    def test_ci_timeout_flags_must_exist_once_and_never_increase(self):
-        for text, diagnostic in (
-            ("", "expected one test:ci --test_timeout= line"),
-            (RC + RC, "expected one test:ci --test_timeout= line"),
-            (RC.replace("=60,", "=61,"), "CI short timeout rose from 60 to 61"),
-            (RC.replace(",300,", ",301,"), "CI moderate timeout rose from 300 to 301"),
-            (RC.replace(",900,", ",901,"), "CI long timeout rose from 900 to 901"),
-            (RC.replace(",4200", ",4201"), "CI eternal timeout rose from 4200 to 4201"),
+    def test_ci_rc_pins_are_optional_but_may_not_increase(self):
+        for text, errors in (
+            ("", ()),
+            (RC + RC, ("expected at most one test:ci --test_timeout= line",)),
+            (RC.replace("=60,", "=61,"), ("CI short timeout rose from 60 to 61",)),
+            (RC.replace(",300,", ",301,"), ("CI moderate timeout rose from 300 to 301",)),
+            (RC.replace(",900,", ",901,"), ("CI long timeout rose from 900 to 901",)),
+            (RC.replace(",4200", ",4201"), ("CI eternal timeout rose from 4200 to 4201",)),
             (
                 RC + "test:ci --config=ratchet_probe\n"
                 "test:ratchet_probe --test_timeout=600,600,900,4200\n",
-                "expected one test:ci --test_timeout= line",
+                ("expected at most one test:ci --test_timeout= line",),
             ),
         ):
             with self.subTest(text=text):
                 size_ratchet.RC.write_text(text)
-                self.check([rule(deadline=180)], row(), errors=(diagnostic,))
+                self.check([rule(deadline=180)], row(), errors=errors)
 
     def test_ci_timeout_parser_rejects_rc_import_directives(self):
         for directive in (
@@ -585,7 +633,9 @@ class SizeRatchetTest(unittest.TestCase):
                 "t.sh": "",
                 str(size_ratchet.RC): RC,
                 str(size_ratchet.EXCEPTIONS): "",
+                str(WORKFLOW): workflow(),
             }
+            WORKFLOW.parent.mkdir(parents=True)
             for path, content in files.items():
                 Path(path).write_text(content)
             git("init", "-q")

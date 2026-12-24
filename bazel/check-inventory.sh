@@ -15,8 +15,12 @@ export BAZEL=$bazel
 scratch=$(mktemp -d)
 candidate_scratch=
 own_trees=()
+replay_pids=()
 cleanup() {
-  local tree
+  local pid tree
+  for pid in "${replay_pids[@]}"; do
+    wait "$pid" || true
+  done
   for tree in "${own_trees[@]}"; do
     (cd "$tree" && "$bazel" clean --expunge) > /dev/null 2>&1 || true
     git worktree remove --force "$tree" > /dev/null 2>&1 || true
@@ -104,11 +108,11 @@ PY
 }
 
 run_inventory() {
-  local tree=$1 where=$2 name=$3 format=$4 result_dir=$5 status=0
+  local tree=$1 where=$2 name=$3 format=$4 result_dir=$5 status=0 started=$SECONDS
   local log=$result_dir/$name.log records=$result_dir/$name.jsonl
   (cd "$tree" && TMPDIR=$result_dir LEGION_INVENTORY_FINDINGS=$records PYTHONSAFEPATH=1 \
     timeout --kill-after=10s 360 bash bazel/test-inventory.sh) > "$log" 2>&1 || status=$?
-  printf '::group::Test inventory on %s, exit %s\n' "$where" "$status"
+  printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"
   if [[ $name == head ]]; then
     cat "$log"
   else
@@ -194,8 +198,19 @@ readonly checker_changed
 
 new_findings=
 if [[ $checker_changed == true ]]; then
-  run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$base_format" "$scratch"
-  run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$base_format" "$scratch"
+  run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$base_format" "$scratch" \
+    > "$scratch/base-checker-tree.output" 2>&1 &
+  replay_pids+=("$!")
+  run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$base_format" "$scratch" \
+    > "$scratch/base-checker-base.output" 2>&1 &
+  replay_pids+=("$!")
+  replay_failed=0
+  for pid in "${replay_pids[@]}"; do
+    wait "$pid" || replay_failed=1
+  done
+  replay_pids=()
+  cat "$scratch/base-checker-tree.output" "$scratch/base-checker-base.output"
+  ((replay_failed == 0)) || exit 1
   new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
 fi
 readonly new_findings
