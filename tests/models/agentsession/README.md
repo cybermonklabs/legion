@@ -175,8 +175,8 @@ Run that pair again after any change to either step.
 
 ## Where each check runs
 
-At the `ci` depth: `typecheck`; the scripted runs and their four fault patches; `inductive`, which decides the 9 holds; and `simulate` in `agentsessionSim`, which checks the 8 witnesses and 10 holds and searches for the 10 search faults.
-At the `deep` depth: the same, with an inductive check of each fault on one of the 9 holds, `Agrees` and the search for `summary-drifts` in `agentsession`, and TLC in `agentsessionTlc` with `VIEW ViewSym` searching each witness and any of the ten protocol search faults that sampling misses.
+At the `ci` depth: `typecheck`; the scripted runs and their four fault patches; `inductive`, which decides the 9 holds; and `simulate` in `agentsessionSim`, which checks seven witnesses and 10 holds and searches for the 10 search faults. The eighth witness, `attachedWhileStarting`, is required by `heldToolwrapNeverStartsTest`: driver 2 acquires the lease, then reconciles driver 1's still-starting call. The test checks that acquiring alone does not satisfy the witness and that reconciling does, in both the protocol and log models. Random sampling is not required to find this rare state in CI.
+At the `deep` depth: the same, with all eight witnesses sampled, an inductive check of each fault on one of the 9 holds, `Agrees` and the search for `summary-drifts` in `agentsession`, and TLC in `agentsessionTlc` with `VIEW ViewSym` searching each witness and any of the ten protocol search faults that sampling misses.
 
 Random runs stay because the inductive check cannot show that a state is reachable.
 They show that the properties are not vacuous (the witnesses), that a planted fault breaks its property and not only the invariant, that the summary agrees with the log (`Agrees`), and they check the holds on a second engine.

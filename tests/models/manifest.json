@@ -164,7 +164,7 @@
         { "name": "mayHaveRunMarked", "kind": "witness" },
         { "name": "checkpointCoversCall", "kind": "witness" },
         { "name": "cancelKilledRunning", "kind": "witness" },
-        { "name": "attachedWhileStarting", "kind": "witness" },
+        { "name": "attachedWhileStarting", "kind": "witness", "depths": ["deep"] },
         { "name": "notStartedReported", "kind": "witness" }
       ],
       "faults": [
@@ -336,7 +336,7 @@
             {
               "name": "witness-one",
               "part": "witness",
-              "members": ["attachedWhileStarting", "duplicateAcknowledged"]
+              "members": ["duplicateAcknowledged"]
             },
             {
               "name": "witness-two",
