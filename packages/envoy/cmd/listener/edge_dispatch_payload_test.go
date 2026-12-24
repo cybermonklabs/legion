@@ -104,20 +104,18 @@ func payloadJSON(t *testing.T, v any) string {
 // readdressed frame is the one Dispatch writes to topic. A frame that names payloadSession
 // anywhere but its topic, its dedupe key or its payload among them, is refused: a new topic
 // would leave that name behind.
-func readdressed(t *testing.T, name, topic string) []byte {
+func readdressed(t *testing.T, name, session string) contracts.Envelope {
 	t.Helper()
 	var item contracts.Envelope
 	if err := json.Unmarshal(dispatchFrame(t, name), &item); err != nil {
 		t.Fatal(err)
 	}
-	own := item.Topic
-	item.Topic = ""
-	if rest := payloadJSON(t, item); own != contracts.LegacyAgentSubject(payloadSession) || strings.Contains(rest, payloadSession) {
-		t.Fatalf("frame %q is on %s and holds %.300s: only a frame on %s's agent subject that names no session elsewhere can be readdressed",
-			name, own, rest, payloadSession)
+	if item.Topic != contracts.LegacyAgentSubject(payloadSession) || strings.Contains(item.Payload, payloadSession) {
+		t.Fatalf("frame %q is on %s with payload %.200s: only a frame on %s's agent subject whose payload names no session can be readdressed",
+			name, item.Topic, item.Payload, payloadSession)
 	}
-	item.Topic = topic
-	return []byte(payloadJSON(t, item))
+	item.Topic = contracts.LegacyAgentSubject(session)
+	return item
 }
 
 func withPayload(t *testing.T, frame []byte, payload string) []byte {

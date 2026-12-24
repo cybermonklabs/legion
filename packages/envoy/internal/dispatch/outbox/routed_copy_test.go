@@ -11,9 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The copies one event's scan sends to two sessions differ in their topic alone. The listener's
-// tests rest on that: they move a frame Dispatch wrote for one session to another session's
-// subject or to a role's lane by its topic (readdressed in
+// The listener's tests rest on this test: they move a frame Dispatch wrote for one session to
+// another session's subject by its topic (readdressed in
 // cmd/listener/edge_dispatch_payload_test.go). A person's comment on an issue routed to one
 // session and claimed by another reaches both sessions' agent subjects through the batch's own
 // sends (sendChains).
