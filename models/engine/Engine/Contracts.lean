@@ -3562,13 +3562,28 @@ def r12_14_unsolicitedWorker : Prop :=
     (fun r _ n w => Seen r n (.worker w.1 w.2) ∧ ∃ m ≥ n,
       (world (r.state (m + 1))).daemon.attempts w.2 = some ⟨w.1, .worker, .running⟩)
 
+/-- A historical request row is not by itself an outstanding reply obligation. -/
+def ReplyDischarged {rules : Rules} (r : Runner rules) (n m : Nat) : RequestRef → Prop
+  | .work id =>
+    (∃ report authored, (fleet (r.state n)).workRequests id = some (.deliver report) ∧
+      (world (r.state n)).agents.reports report = some authored ∧ IssueReplaced r m authored.key) ∨
+    (∃ owed decision, (fleet (r.state n)).workRequests id = some (.commit owed decision) ∧
+      IssueReplaced r m decision.key)
+  | .grant id =>
+    ∃ res, (fleet (r.state n)).grants id = some res ∧
+      (res.route = .alreadyWorking ∨ res ∉ (fleet (r.state m)).occupied ∨ IssueReplaced r m res.key)
+  | .terminal id =>
+    ∃ request, (fleet (r.state n)).finalRequests id = some request ∧ IssueReplaced r m request.key
+  | .parent key => IssueReplaced r m key.parent ∨ IssueReplaced r m key.child
+
 def AllReplyTransport {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n req reply, b.senderReceipt n req = some reply → DurableReply (r.state n) req = some reply) ∧
   (∀ n req, b.retrySent n req → ∃ expired < n, (b.lostReply expired req ∨ b.replySilence expired req) ∧
     ∀ m ≤ n, b.senderReceipt m req = none) ∧
   (∀ n req, b.lostReply n req ∨ b.replySilence n req → RequestRecorded (r.state n) req →
     (∀ m < n, b.senderReceipt m req = none) →
-    ∃ k ≥ n, ∃ reply, b.senderReceipt k req = some reply ∧ DurableReply (r.state k) req = some reply)
+    ∃ k ≥ n, (∃ reply, b.senderReceipt k req = some reply ∧ DurableReply (r.state k) req = some reply) ∨
+      ReplyDischarged r n k req)
 
 def Requests {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   r9A r b ∧ r9C r ∧ RetrySafe r ∧ RetryCompletes r ∧ AllReplyTransport r b ∧ OncePerAction r b
