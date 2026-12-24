@@ -153,7 +153,7 @@ The test changes a fact that the entry reads twice while the write waits for its
   It decides that again under the dependency locks, which a PATCH that writes a priority or a parent takes first (`decidePatchP0` in `writeIssueAttempt`, which `writeIssue` runs).
   Any other close makes no first read of what the issue passes down.
 
-- An ask, a comment, an upload, a version or a review decides the owner's state under the owner's lock, through `lockOwnerForWrite` (`requireOpenOwnerStatus` or `lockCommentOwner`), which refuses a deleted document 410 `ARTIFACT_DELETED`, and a closed issue where the write says so (`closedWrite`).
+- An ask, a comment, an upload, a version or a review decides the owner's state under the owner's lock, through `lockOwnerForWrite` (`requireOpenOwnerStatus` or `lockCommentOwner`), which refuses a deleted project document 410 `ARTIFACT_DELETED`, and a closed issue where the write says so (`closedWrite`).
   A claim, a PATCH, a check result and a document rebuild read the owner's row for themselves under its lock, and refuse on their own.
   A comment on a document reads whether the document is deleted on the pool, and is refused under the lock when a delete commits while it waits.
   A suggestion comment that mentions someone reads whether its issue is open on the pool (`refuseOwnerBeforeResolving`), and an upload to an issue reads that on the pool before it reads the body (`refuseUploadToAClosedIssue`).
@@ -184,7 +184,7 @@ The test changes a fact that the entry reads twice while the write waits for its
 The approve-only ask-answer gate reads its fact twice and has no race test, because no write can change that fact between the two reads.
 It reads the ask's kind on the pool (`askKind` in `gateApproveOnlyAskAnswer`), and checks it again under the ask's owner lock (`approveOnlyAnswerRefusal`).
 `PUT /api/v2/asks/{id}/state` reads the same kind on the pool, and checks it again under that lock (`recordAnswer`).
-No server write changes an ask's kind; only migration `0035_drop_action_asks` ever did.
+No server write changes an ask's kind; of the server and its migrations, only migration `0035_drop_action_asks` ever did.
 
 These writes read an access fact before their locks and stand on that read, each for the reason it gives:
 
