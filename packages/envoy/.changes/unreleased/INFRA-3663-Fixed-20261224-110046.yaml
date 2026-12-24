@@ -10,16 +10,20 @@ body: |-
   - A pass walks only what the stream stored since the last completed pass read through, and
     carries in memory the copies that pass walked from where the walk is held, so a copy that waits
     inside its hour no longer makes each pass read that hour of the stream again.
-    `envoy_role_kept_sweep_walked_total` counts only the copies a pass reads.
-  - A listener's first pass, and a pass after the stream was created again, its sequences went
-    back or it ends before the sequence the last pass read through, walks the kept copies stored
-    within four hours of the stream's newest message (the three-hour longest keep and an hour), not
-    every kept copy of the stream. A copy older than that which no lane's cursor has passed is no
-    longer ended by that listener's sweep. This first walk is the one remaining read that can cross
-    up to four hours of the stream.
+  - Each completed pass records where the next walk starts on `notifications.envoy.kept.sweep`
+    (`bus.KeptSweepStart`: the stream's identity, the start and the message the walk rests on),
+    and a listener's first pass, or a pass after the stream's sequences went back, reads it and
+    starts there when the stream still holds that message. The bound is soft: a copy no lane's
+    cursor has passed holds the start back, as it does today, so every copy still ends with its
+    dead letter or expiry notice. Only the first pass on a stream that holds no record, the first
+    deploy among them, walks every kept copy once, as every first pass does today.
   - A drain, and the scan that decides whether a lane's copies wake its role, read the lane's copies
-    at the sequences the last pass found them at, and past where it read through; until a
-    listener's first pass completes they read no further back than its first walk.
+    at the sequences the last pass found them at, and past where it read through, while the stream
+    has the identity that pass read and reaches the sequence it read through; before a listener's
+    first pass completes they read from no further back than the recorded start. A copy the pass
+    found that the stream no longer answers inside its range fails the read rather than being
+    passed over, and so does a walk that the stream answers with no message before its last kept
+    message.
   - The read-back of the sequence the walk rests on, and a kept copy's read at a known sequence,
     name that sequence alone.
 time: 2026-12-24T11:00:46Z
