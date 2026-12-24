@@ -3865,14 +3865,37 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		}
 		return sent == attempts
 	})
+	type owedRead struct {
+		ID       string
+		States   []string
+		Receipts int
+	}
+	rows, err = pair.database.Pool.Query(ctx, `
+		with receipts as (
+			select payload ->> 'message_id' as id, count(*) as n from events
+			where type = 'message.delivery' and (payload ->> 'attempt')::int = 1 and payload ->> 'message_id' = any($1::text[])
+			group by 1
+		)
+		select m.id,
+		       array(select d.attempt::text || ':' || d.state from message_deliveries d where d.message_id = m.id::uuid order by d.attempt),
+		       coalesce(r.n, 0)::int
+		from unnest($1::text[]) as m(id) left join receipts r on r.id = m.id
+	`, ids)
+	if err != nil {
+		t.Fatalf("read the owed attempts: %v", err)
+	}
+	reads, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedRead])
+	if err != nil || len(reads) != attempts {
+		t.Fatalf("read %d owed attempts, want %d: %v", len(reads), attempts, err)
+	}
 	repeats := 0
-	for _, id := range ids {
-		delivery := messageDelivery("owed message "+id, id+":steer")
-		if states := delivery.attempts(t, pair.database); !slices.Equal(states, []string{"1:sent"}) {
-			t.Errorf("%s reads %v; want attempt 1 alone, sent", delivery.what, states)
+	for _, read := range reads {
+		delivery := messageDelivery("owed message "+read.ID, read.ID+":steer")
+		if !slices.Equal(read.States, []string{"1:sent"}) {
+			t.Errorf("%s reads %v; want attempt 1 alone, sent", delivery.what, read.States)
 		}
-		if receipts := delivery.receipts(t, pair.database); receipts != 1 {
-			t.Errorf("%s: attempt 1 has %d delivery receipts, want one", delivery.what, receipts)
+		if read.Receipts != 1 {
+			t.Errorf("%s: attempt 1 has %d delivery receipts, want one", delivery.what, read.Receipts)
 		}
 		fresh := 0
 		for _, send := range listener.sendsUnder(delivery.key) {
