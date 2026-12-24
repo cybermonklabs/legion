@@ -85,7 +85,6 @@ const (
 	joinKey
 	needsItself
 	roleFile
-	unattested
 	causes
 )
 
@@ -123,7 +122,6 @@ var causeWords = [causes]string{
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 	roleFile:               "role files of the issue's repository that define no role",
-	unattested:             "tasks with a step of the type implementation that no step attests",
 }
 
 type reasons struct {
@@ -270,16 +268,6 @@ func Validate(p Plan, d Deployment) []Refusal {
 		found.add(needsItself, cycle[0], func() string {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
-	}
-	return found.refusals()
-}
-
-func Unattested(p Plan, d Deployment) []Refusal { return UnattestedKept(p, d, nil) }
-
-func UnattestedKept(p Plan, d Deployment, kept StepTypes) []Refusal {
-	var found reasons
-	for _, task := range unattestedTasks(p, RolesOf(p, d), kept) {
-		task.add(p, &found)
 	}
 	return found.refusals()
 }

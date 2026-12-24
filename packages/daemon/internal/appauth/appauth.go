@@ -352,7 +352,7 @@ func (m *Manager) lease(ctx context.Context, request mintRequest) (Lease, error)
 				}
 				return waiting.lease, waiting.err
 			case <-ctx.Done():
-				return Lease{}, ctx.Err()
+				return Lease{}, waitEnded(ctx, "the mint another caller of the scope started")
 			}
 		}
 		waiting := &pendingLease{done: make(chan struct{})}
@@ -384,6 +384,13 @@ func (m *Manager) lease(ctx context.Context, request mintRequest) (Lease, error)
 		}
 		return lease, err
 	}
+}
+
+func waitEnded(ctx context.Context, what string) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return &TransientError{Err: fmt.Errorf("%s did not end within the caller's deadline: %w", what, ctx.Err())}
+	}
+	return ctx.Err()
 }
 
 func NarrowingRefused(err error) bool {
@@ -544,7 +551,7 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 	case <-read.done:
 		return slices.Clone(read.owners), read.err
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, waitEnded(ctx, fmt.Sprintf("the read of the %s App's installations", role))
 	}
 }
 
@@ -812,7 +819,7 @@ func (m *Manager) identity(ctx context.Context, appID string, fetch func(context
 		case <-waiting.done:
 			return waiting.identity, waiting.err
 		case <-ctx.Done():
-			return GitIdentity{}, ctx.Err()
+			return GitIdentity{}, waitEnded(ctx, "the read of the App's bot identity another caller started")
 		}
 	}
 	waiting := &pendingIdentity{done: make(chan struct{})}

@@ -34,12 +34,13 @@ var _ = declareRoute(routeDecl{
 		"update gives 413 CAP_EXCEEDED with the item count.\n\n" +
 		"A refusal or failed rebuild leaves the document unchanged. The report's source_version identifies " +
 		"the latest saved version or the new version created from the supplied Markdown.",
-	Handler:     (*server).rebuildArtifact,
-	GoingExempt: goingWriteNoToolYet,
-	Successor:   successorIs(http.MethodPost, "/artifacts/{id}/rebuilds"),
-	WriteClass:  scopeProject,
-	ID:          &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	OAuthScopes: routeScopeSet{model.ScopePerson},
+	Handler:       (*server).rebuildArtifact,
+	GoingExempt:   goingWriteNoToolYet,
+	Successor:     successorIs(http.MethodPost, "/artifacts/{id}/rebuilds"),
+	WriteClass:    scopeProject,
+	WritesContent: true,
+	ID:            &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	OAuthScopes:   routeScopeSet{model.ScopePerson},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: docs.RebuildReport{}, Request: rebuildArtifactInput{},
 	},

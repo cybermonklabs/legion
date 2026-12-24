@@ -151,9 +151,8 @@ func (route apiRoute) decoded() bool {
 }
 
 type v2Decoder struct {
-	route apiRoute
-	query QuerySchema
-	// tooLarge is the route's answer to a JSON body past its BodyLimit.
+	route    apiRoute
+	query    QuerySchema
 	tooLarge *apiError
 }
 

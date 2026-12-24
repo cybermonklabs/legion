@@ -3,6 +3,7 @@ package tmux
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -347,11 +348,30 @@ func TestSpawnWritesTheClaimsGhBundleAndNamesItOnThePane(t *testing.T) {
 	if want := "spawn " + string(spec.Claim) + ": write the github credential: no installation token: GitHub is down"; err == nil || err.Error() != want {
 		t.Fatalf("Spawn with a failing mint = %v, want %q", err, want)
 	}
+	if errors.As(err, new(*runtime.CredentialRefused)) || errors.As(err, new(*runtime.CredentialWaits)) {
+		t.Errorf("Spawn with a failing mint = %v, want neither GitHub's refusal nor its trouble", err)
+	}
 	if len(refused.argvs) != 0 {
 		t.Errorf("the refused launch ran tmux: %q", refused.argvs)
 	}
 	if _, err := os.Stat(runtime.GHConfigDir(refused.stateDir, spec.Claim)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the refused launch left a gh directory (%v)", err)
+	}
+
+	for _, tc := range []struct {
+		mint           error
+		refused, waits bool
+	}{
+		{mint: fmt.Errorf("mint the implement App lease for implementer on acme: %w", appauth.ErrNotInstalled), refused: true},
+		{mint: &appauth.TransientError{Err: errors.New("GitHub App token exchange failed (502)")}, waits: true},
+	} {
+		failing := newFakeServerRuntime(t, func(context.Context, string, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
+			return ghconfig.Bundle{}, tc.mint
+		}, nil)
+		_, err := failing.Spawn(context.Background(), failing.spec(t, claim.RoleImplementer))
+		if errors.As(err, new(*runtime.CredentialRefused)) != tc.refused || errors.As(err, new(*runtime.CredentialWaits)) != tc.waits {
+			t.Errorf("Spawn with the mint failing %v = %v, want refused %v and waits %v", tc.mint, err, tc.refused, tc.waits)
+		}
 	}
 }
 
@@ -1062,5 +1082,18 @@ func TestAWalkBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 		if claim := string(token("LEGION-43", pane)); !strings.Contains(logs.String(), "claim="+claim) {
 			t.Errorf("the runtime logged %q, want the failure of %s named", logs.String(), claim)
 		}
+	}
+}
+
+func TestSpawnUsesTheDaemonSuppliedLegion(t *testing.T) {
+	t.Parallel()
+	f := newFakeServerRuntimeWith(t, nil, nil, func(o *Options) {
+		o.Executable = func() (string, error) { return "/opt/legion/bin/legion", nil }
+	})
+	if _, err := f.Spawn(context.Background(), f.spec(t, claim.RoleTester)); err != nil {
+		t.Fatal(err)
+	}
+	if command := f.paneCommand(t); !strings.Contains(command, "/opt/legion/bin/legion worker-shim") {
+		t.Fatalf("pane command = %q, want legion worker-shim", command)
 	}
 }

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Check result events can omit the recording issue when the reader cannot see it. Comment reply events can record which projects a reader must see to read the quoted text.
+time: 2026-12-23T02:29:12Z
+custom:
+    Issue: pr12454

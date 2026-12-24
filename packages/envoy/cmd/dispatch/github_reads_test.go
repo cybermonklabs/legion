@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -28,6 +29,7 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
+	cieventstest.ServeForTest(t, database.Pool)
 	_, natsURL := testnats.Start(t)
 	withoutApp := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SigningKey: gitHubReadsSigningKey,
@@ -78,10 +80,13 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 		t.Fatalf("cause %q is %d bytes, valid UTF-8 %t; want at most %d bytes of valid UTF-8 starting %q and ending %q",
 			cause, len(cause), utf8.ValidString(cause), githubreads.CauseLimit, prefix, marker)
 	}
-	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile, githubreads.CIReconcile} {
+	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile} {
 		if entry := failed.reads[string(read)]; entry.State != "no_attempt" || entry.At != nil || entry.Cause != nil {
 			t.Errorf("%s of a read that sent nothing is not no_attempt with at and cause null: %s", read, failed.body)
 		}
+	}
+	if entry := failed.reads[string(githubreads.CIReconcile)]; entry.State != "off" {
+		t.Errorf("%s, which is disabled in event serving, is not off: %s", githubreads.CIReconcile, failed.body)
 	}
 
 	failure.Store(nil)
@@ -111,7 +116,7 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedCIReconcileHead(t, database)
+	cieventstest.ServeForTest(t, database.Pool)
 	seedDeliverySettings(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');
@@ -121,7 +126,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	makeCIStateBucket(t, natsURL)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, `{"message":"Service Unavailable"}`)
@@ -130,8 +134,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
-	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
-	env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
@@ -140,6 +142,12 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	answer := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
 		var missing []string
 		for _, read := range githubreads.Reads() {
+			if read == githubreads.CIReconcile {
+				if entry := answer.reads[string(read)]; entry.State != "off" {
+					missing = append(missing, fmt.Sprintf("%s is %q, not off", read, entry.State))
+				}
+				continue
+			}
 			if lack := failedOn503(answer, read); lack != "" {
 				missing = append(missing, lack)
 			}
@@ -166,13 +174,12 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	names := map[githubreads.Read][]string{
 		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
 		githubreads.ArchitectureImport: {"acme/arch", "/app/installations/1/access_tokens"},
-		githubreads.DeliveryReconcile:  {"acme/deploy"},
-		githubreads.CIReconcile:        {ciReconcileRepository},
+		githubreads.DeliveryReconcile:  {"acme/deploy", "/app/installations"},
 	}
-	for _, read := range githubreads.Reads() {
+	for read, want := range names {
 		cause := *answer.reads[string(read)].Cause
-		if !slices.ContainsFunc(names[read], func(name string) bool { return strings.Contains(strings.ToLower(cause), strings.ToLower(name)) }) {
-			t.Errorf("%s's cause names no request of its own loop, want one naming any of %q: %s", read, names[read], cause)
+		if !slices.ContainsFunc(want, func(name string) bool { return strings.Contains(strings.ToLower(cause), strings.ToLower(name)) }) {
+			t.Errorf("%s's cause names no request of its own loop, want one naming any of %q: %s", read, want, cause)
 		}
 	}
 }

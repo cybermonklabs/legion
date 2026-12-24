@@ -21,12 +21,10 @@ var _ = declareRoute(routeDecl{
 		"COMMENT_NOT_FOUND.",
 		contracts.PostHistoryPageLimit,
 	),
-	Handler:   (*server).getCommentHistory,
-	Successor: successorIs(http.MethodGet, "/comments/{id}/corrections"),
-	ID:        &idRoute{Kind: "comment", NotFound: apicode.NotFound},
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfPostHistoryAtACut("comment")},
-	Shape:     routeShape{Status: http.StatusOK, Response: postHistoryRead{}, Params: postHistoryQuery{}},
-	// A post gives no ask's wording: a comment gives only the id of the ask whose thread holds it,
-	// and the text of the block that a reply names, a part of an ask too, is left out at every cut.
+	Handler:      (*server).getCommentHistory,
+	Successor:    successorIs(http.MethodGet, "/comments/{id}/corrections"),
+	ID:           &idRoute{Kind: "comment", NotFound: apicode.NotFound},
+	Read:         readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfPostHistoryAtACut("comment")},
+	Shape:        routeShape{Status: http.StatusOK, Response: postHistoryRead{}, Params: postHistoryQuery{}},
 	AbsentFields: []asof.AbsentField{},
 })

@@ -220,7 +220,7 @@ func reconnectLiveStore(t *testing.T, uri string) *liveStore {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,9 +286,9 @@ func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEv
 				t.Fatal(err)
 			}
 			held := r.heldConsumer(t, sel.Record.Current, seqs)
-			floor, err := names.Delete(ctx, "ses-delete", nil)
-			if err != nil || floor != seqs[protocolAcked] {
-				t.Fatalf("Delete = %d, %v; want the floor %d", floor, err, seqs[protocolAcked])
+			deleted, err := names.Delete(ctx, "ses-delete", nil)
+			if err != nil || deleted.Floor != seqs[protocolAcked] {
+				t.Fatalf("Delete = %+v, %v; want the floor %d", deleted, err, seqs[protocolAcked])
 			}
 			r.AwaitEveryCopyStored(t, r.live.conn, testStream)
 			mark := r.Hooks.Mark()

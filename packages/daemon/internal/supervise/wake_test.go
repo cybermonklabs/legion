@@ -241,7 +241,7 @@ func TestAWakeRunsAtItsTurnWhenTheClockMovesBeforeItsTimerIsArmed(t *testing.T) 
 	h = pacedHarness(t, wakeRate, func(d *Deps) {
 		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
-			if at.After(clock.Now()) && pacerMethod() == "(*Pacer).join" {
+			if at.After(clock.Now()) {
 				h.clock.Advance(moved)
 			}
 			clock.At(at, f)

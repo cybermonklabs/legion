@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  A keyword search scores a long item from its stored word counts and no longer reads and parses
+  its text. Dispatch keeps, for each search item over 4,096 bytes, each word's count in its text,
+  written with the text and filled once for the items written before. The score from them is the
+  score from the text within its float rounding: on production, the same sum over counts taken
+  from each candidate's text, with an earlier probe, was within 1e-4 of the text score relatively
+  for each of 16,867 candidates of 113 searches, and each kind's first ten results were the same.
+  Scored the same way from the stored search vectors, an earlier form, candidates took 0.33 ms
+  against 2.1 ms from the text at the median. An item without counts yet is scored from its text,
+  as before. The counts take about 1.7 GB, against the 2,410 MB of the unread per-chunk counts
+  legion-envoy-v40.10.1 removed. Counting takes about 0.5 ms a KB of production's text, so the
+  search items worker spends about 0.5 s more on a write of a 1 MiB item.
+time: 2026-12-18T16:30:43Z
+custom:
+  Issue: INFRA-8556

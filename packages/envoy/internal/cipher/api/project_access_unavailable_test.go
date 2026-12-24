@@ -28,12 +28,6 @@ func projectsDownDispatch(t *testing.T) *projectaccesstest.Server {
 	return down
 }
 
-// TestAnUnansweredProjectNamesNoProjectToTheSession: while Dispatch cannot answer for a project,
-// a request for PRIV_KEY, tagged with the private project PRIV, and a release of a grant of
-// PUB_KEY, tagged with the public project PUB, each answer 503 PROJECT_ACCESS_UNAVAILABLE with the
-// same fixed sentence, which names neither project; what Dispatch answered goes to the broker's
-// log.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).

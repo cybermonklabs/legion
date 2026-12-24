@@ -281,17 +281,24 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		readsOnce(t, "tester's pass", reads, lastStart(t, pool, root.Key, claim.RoleReviewer), 42)
 	})
 
-	t.Run("the retry of a held phase of an issue with no plan rows", func(t *testing.T) {
+	t.Run("the operator's retry of a textless implementing entry", func(t *testing.T) {
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Implementing)
-		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Implementing}
-		seedAt(t, pool, root, phase.Held)
+		seedAt(t, pool, root, phase.Implementing)
+		run := seedStandingEntry(t, pool, root.Key, claim.RoleImplementer, record.RunEntry{Entry: 1}, engine.now())
+		if run.Claim == "" || run.Entry.Entry != 1 || run.Entry.Task != "" {
+			t.Fatalf("want an entered implementer without stored task text, got %+v", run)
+		}
 		reads := countsPullReads(engine, root.Key)
 
-		mustTake(t, "the retry", applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision,
-			Reason: "the claim failed"}))
+		mustTake(t, "the operator's retry", applyFacts(t, pool, engine)("retry",
+			intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, Claim: run.Claim}))
 
-		readsOnce(t, "retry", reads, lastStart(t, pool, root.Key, claim.RoleImplementer), 42)
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+		if len(starts) != 1 || starts[0].Entry != run.Entry.Entry || !starts[0].ResendEntry {
+			t.Fatalf("retry queued %+v, want one resend of entry %d", starts, run.Entry.Entry)
+		}
+		readsOnce(t, "retry", reads, starts[0].Task, 42)
 	})
 
 	t.Run("the restart of the stopped task of a plan of one", func(t *testing.T) {
@@ -306,40 +313,5 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 			t.Fatalf("the implementer's start = %q, want the restart's, holding %q", implementer, restartedBy)
 		}
 		readsOnce(t, "todo's restart", reads, implementer, 42)
-	})
-
-	t.Run("the release of a held retro of the task that merges", func(t *testing.T) {
-		pool, engine := migratedPool(t), textEngine()
-		root := seedExamplePlan(t, pool, phase.Admitted, map[string]exampleStand{"a": done(2), "b": done(3), "c": done(2), "d": done(2),
-			"e": {state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}}})
-		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			if err := records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "e"), record.HoldForChildren); err != nil {
-				return err
-			}
-			_, err := tx.Exec(t.Context(), `update issues set phase = 'held', held_from = 'retro', hold_reason = 'children' where key = $1`, root.Key)
-			return err
-		})
-		reads := countsPullReads(engine, root.Key)
-
-		var started bool
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			issue, err := engine.store.Issue(ctx, tx, root.Key)
-			if err != nil {
-				return err
-			}
-			started, err = engine.StartHeldRetro(ctx, tx, *issue)
-			return err
-		})
-
-		if !started {
-			t.Fatalf("StartHeldRetro(%s) = false, want true: e's held retro is released, nothing holding it", root.Key)
-		}
-		retro := lastStart(t, pool, root.Key, claim.RoleImplementer)
-		if !strings.Contains(retro, " Phase: retro. Task: e.") {
-			t.Fatalf("the implementer's start = %q, want e's retro", retro)
-		}
-		readsOnce(t, "release of e's held retro", reads, retro, 5)
 	})
 }

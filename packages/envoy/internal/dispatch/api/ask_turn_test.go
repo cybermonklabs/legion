@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -295,7 +297,12 @@ func TestCommentTurnRequiresAnAskReply(t *testing.T) {
 
 func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	t.Helper()
-	callStore, pid := oneConnectionStore(t, deps)
+	return oneConnectionHandlerOn(t, deps, deps.Store.Pool.Config())
+}
+
+func oneConnectionHandlerOn(t *testing.T, deps Deps, config *pgxpool.Config) (http.Handler, uint32) {
+	t.Helper()
+	callStore, pid := oneConnectionStoreOn(t, config)
 	callDeps := deps
 	callDeps.Store = callStore
 	callDeps.Notices = nil

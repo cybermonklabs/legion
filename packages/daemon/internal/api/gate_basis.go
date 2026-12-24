@@ -61,7 +61,7 @@ func (s *server) refuseBasisInput(w http.ResponseWriter, r *http.Request, req Ga
 	}
 	if over := dispatchbody.Check(req.Reason); dispatchbody.IsDecisionBlock(over) {
 		s.writeFailure(w, r, http.StatusBadRequest, "REASON_HOLDS_DECISION_BLOCK", fmt.Sprintf(
-			"the reason holds a decision block, and the daemon posts the reason on the issue as a message, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
+			"the reason holds a decision block, and the daemon posts the reason on the issue as a comment, where nobody can answer one: %s; nothing was recorded, so register again with a reason that states the decision rather than asking for it",
 			over))
 		return true
 	}

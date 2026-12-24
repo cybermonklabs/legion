@@ -46,8 +46,6 @@ func TestServicesCommandMatchesPythonStdout(t *testing.T) {
 	}
 }
 
-// browser prints what services prints for the maps runtimeinputs.BrowserService returns, from the
-// shard job's environment.
 func TestBrowserCommandPrintsTheServicesIdentitiesOfItsMaps(t *testing.T) {
 	images := map[string]any{"dispatch-browser": "example/browser@sha256:aaaa"}
 	settings := map[string]any{"dispatch-browser": map[string]any{
@@ -167,7 +165,6 @@ func TestCommandUsageErrors(t *testing.T) {
 	}
 }
 
-// A word after browser is refused as a usage error, which names the kinds, rather than read.
 func TestBrowserCommandTakesNoArgument(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"browser", "full"}, &stdout, &stderr)
@@ -294,8 +291,6 @@ func TestBrowserCommandReadsItsEnvironment(t *testing.T) {
 	}
 }
 
-// The file `bazel --bazelrc=PATH test --config=ci` reads: exactly the two service identities, each
-// as a test:ci line, since a plain test line loses to the --config=ci expansion of .bazelrc.
 func TestServicesBazelrcLines(t *testing.T) {
 	dockerFixture(t)
 	path := filepath.Join(t.TempDir(), "runtime.bazelrc")

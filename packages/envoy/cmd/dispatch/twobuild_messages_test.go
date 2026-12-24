@@ -290,7 +290,7 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 		SourceEventID: delivery,
 		Topic:         contracts.GithubResourceSubject("acme", "deploy", "pr", strconv.Itoa(number)),
 		DedupeKey:     delivery,
-		IssuedAt:      time.Now().Unix(),
+		IssuedAt:      time.Now().UnixMilli(),
 		Payload:       string(payload),
 		TraceID:       delivery,
 	}
@@ -646,7 +646,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		previousEnv["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
 		holdTTL /= 2
 	}
-	js, err := testnats.Connect(t, builds.nats).JetStream()
+	js, err := testnats.Connect(t, builds.nats).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}

@@ -31,9 +31,10 @@ type (
 )
 
 const (
-	authPublic = AuthPublic
-	authAny    = AuthAny
-	authBearer = AuthBearer
+	authPublic  = AuthPublic
+	authAny     = AuthAny
+	authBearer  = AuthBearer
+	authBrowser = AuthBrowser
 
 	scopeProject       = ScopeProject
 	scopeSession       = ScopeSession

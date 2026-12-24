@@ -148,7 +148,7 @@ def _bun_install_impl(rctx):
     rctx.delete(home)
 
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
-    rctx.file("BUILD.bazel", """exports_files(["package.json", "workspaces.txt"], visibility = ["//visibility:public"])
+    rctx.file("BUILD.bazel", """exports_files(["package.json"], visibility = ["//visibility:public"])
 """)
 
 def _normalize(path):

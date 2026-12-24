@@ -1,0 +1,4 @@
+kind: Fixed
+body: The v1 and v2 message acceptance routes take an optional first-handling receipt. Dispatch checks it only when an ordinary Send or Aside is too old to accept without one.
+custom:
+    Issue: INFRA-6722

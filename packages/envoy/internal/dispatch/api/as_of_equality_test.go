@@ -565,6 +565,9 @@ func (r *asOfRig) read(t *testing.T, caller asOfReader, target string, counted b
 		request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
 	}
 	response := r.serve(request)
+	if counted {
+		awaitBackgroundWrites(t, r.served)
+	}
 	return asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
 }
 
@@ -631,10 +634,8 @@ func withAsOfValue(t *testing.T, target, value string) string {
 	return parsed.RequestURI()
 }
 
-// everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk over table, the composed routes
-// with their test hooks in, and is the check t-routes: each route of kind answers, read with as_of
-// at the cut, answers exactly what it answered at the cut, and
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the check t-routes: each route of
+// kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
 // nothing written after it, for each of four callers. Every read at the cut is made first, once
 // the world has settled and the event horizon has reached it; the cut is the database's clock
 // after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
@@ -651,9 +652,8 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
 // (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
 //
-// Each read at the cut must reach the row's own route (the GET rows of table route it to its
-// pattern, getRowsOf) and be served: 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED
-// for a caller without person on a
+// Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
+// 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
 // person route, which the as_of read must then be refused alike, and 404 for a read of what only
 // the writes after the cut made. And the writes after the cut must change what each row reads at
 // the present, for one caller at least, so no row passes because nothing it reads moved.

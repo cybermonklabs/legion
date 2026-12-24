@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,9 +18,6 @@ import (
 
 const trainHead = "0123456789abcdef0123456789abcdef01234567"
 
-// TestScanTrainLinesRefusesEveryLineOutsideItsForms: a reduced train file passes only in the line
-// forms the private adapter writes. A line with any other text, an issue key, a Dispatch link, a
-// hostname or a session id among it, is refused for its form; none is refused for naming one.
 func TestScanTrainLinesRefusesEveryLineOutsideItsForms(t *testing.T) {
 	t.Parallel()
 	valid := "READY #12 " + trainHead + " 2026-12-08T15:08:03Z\nSTACKED #13 " + trainHead + " 2026-12-08T15:09:00Z\nWITHDRAW #12 2026-12-08T16:00:00Z\n"
@@ -391,10 +389,6 @@ func realPrivateNamesScript(t *testing.T) string {
 	return script
 }
 
-// TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost: a reading whose report prints an
-// issue key, a Dispatch link and a session id is published with them, and one whose report prints
-// a private internal host is refused by the repository's own check-private-names.sh, the control
-// that the summary is scanned at all.
 func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
 	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH.
 	real := realPrivateNamesScript(t)
@@ -452,5 +446,35 @@ func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
 				t.Errorf("report.txt = %q, %v; want it to hold %q", report, readErr, c.line)
 			}
 		})
+	}
+}
+
+func TestGroupGoneDoesNotWaitForReaping(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "read value || :")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = input.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	group := -cmd.Process.Pid
+	if groupGone(group, 3*groupScanEvery) {
+		t.Fatal("groupGone accepted a group with a member still reading its pipe")
+	}
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !groupGone(group, 5*time.Second) {
+		t.Fatal("groupGone waited for the exited process to be reaped")
+	}
+	if err := syscall.Kill(group, 0); err != nil {
+		t.Fatalf("the unreaped child must still answer signal zero: %v", err)
 	}
 }

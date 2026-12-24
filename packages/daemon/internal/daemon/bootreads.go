@@ -39,7 +39,7 @@ type bootReads struct {
 	warnings               []string
 }
 
-const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
+const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
 
 type variantInstructions struct {
 	experiment string
@@ -47,7 +47,7 @@ type variantInstructions struct {
 	contents   []byte
 }
 
-func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
+func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, paneLegion string, log *slog.Logger) (bootReads, error) {
 	var r bootReads
 	var err error
 	lookup := environLookup(environ)
@@ -149,7 +149,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	}
 	switch cfg.Runtime.Name {
 	case "tmux":
-		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, log)
+		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, paneLegion, log)
 	case "kubernetes":
 		r.sandbox, err = readSandbox(cfg, r.project, credential, r.paneNatsUser, lookup, log)
 		if ca := r.secrets[workspace.GitOriginCASecret]; ca != "" {
@@ -208,7 +208,7 @@ type tmuxReads struct {
 	unproven *launchProbe
 }
 
-func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (tmuxReads, error) {
+func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, paneLegion string, log *slog.Logger) (tmuxReads, error) {
 	r := tmuxReads{environ: environ}
 	var err error
 	lookup := environLookup(environ)
@@ -243,7 +243,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	for _, key := range cfg.ProviderKeys {
 		providerKeys = append(providerKeys, key.Env)
 	}
-	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
+	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != "", cfg.DispatchTokenBroker); err != nil {
 		return tmuxReads{}, err
 	}
 	if r.launches, err = resolveLaunchers(cfg, lookup, getenv, hostOMP); err != nil {
@@ -263,7 +263,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 	}
 	if paneUser != "" {
-		read, err := host.deployment(cfg, environ, lookup, account, sudo)
+		read, err := host.deployment(cfg, environ, lookup, account, sudo, paneLegion)
 		if err != nil {
 			return tmuxReads{}, err
 		}
@@ -320,12 +320,13 @@ type CheckedNATS struct {
 	PaneUser, DaemonUser, DaemonServiceAccount string
 }
 
-func CheckStart(cfg config.Config, environ []string) (CheckedNATS, []string, error) {
-	return checkStartWith(cfg, environ, os.Getenv, thisHost())
+// Where a separate tmux pane user is configured, paneLegion is the legion its sudo rule permits.
+func CheckStart(cfg config.Config, environ []string, paneLegion string) (CheckedNATS, []string, error) {
+	return checkStartWith(cfg, environ, os.Getenv, thisHost(), paneLegion)
 }
 
-func checkStartWith(cfg config.Config, environ []string, getenv func(string) string, host paneUserHost) (CheckedNATS, []string, error) {
-	r, err := readBoot(cfg, environ, getenv, true, host, slog.New(slog.DiscardHandler))
+func checkStartWith(cfg config.Config, environ []string, getenv func(string) string, host paneUserHost, paneLegion string) (CheckedNATS, []string, error) {
+	r, err := readBoot(cfg, environ, getenv, true, host, paneLegion, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return CheckedNATS{}, nil, err
 	}

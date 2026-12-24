@@ -9,7 +9,11 @@ import (
 
 func reconcileBlockIndexPass(t *testing.T, deps Deps) docs.BlockIndexTick {
 	t.Helper()
-	tick, err := deps.Docs.(*docs.Service).ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
+	service, ok := documentServiceOf(deps.Docs)
+	if !ok {
+		t.Fatalf("document service is %T, want *docs.Service", deps.Docs)
+	}
+	tick, err := service.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
 	if err != nil {
 		t.Fatalf("one pass of the block-index reconciliation: %v", err)
 	}

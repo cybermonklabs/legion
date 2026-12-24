@@ -15,6 +15,8 @@ paths:
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
+  - packages/envoy/internal/dispatch/safedeletehooks
+  - packages/envoy/internal/dispatch/webcaps
   - packages/envoy/internal/dispatch/benchtime
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport

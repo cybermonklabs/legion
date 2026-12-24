@@ -438,9 +438,6 @@ func (f *fakeGitHub) legReport(run gh.Run, attempt int, legs string, ids ...int6
 	return map[string][]byte{reportFile: data, rowsFile: buf.Bytes()}
 }
 
-// A report published after midnight carries its rows into its own day's collection, while its leg
-// is read from its original in the day the leg was published. The 7-day join keeps one copy of
-// each row, aged by its leg.
 func TestALateReportCarriesItsRowsIntoItsOwnDayAndTheJoinKeepsOneCopy(t *testing.T) {
 	t.Parallel()
 	f, client := newFake(t)
@@ -603,9 +600,6 @@ func TestAReportIsHeldToGitHubsAPIAndItsSourceInventory(t *testing.T) {
 	}
 }
 
-// A late report of any attempt GitHub allows is the day's only source of its run, whose leg came the
-// day before: discovery lists ci-results-1 to ci-results-51 by name, and finds it. A run of a later
-// attempt than GitHub's limit of 50 re-runs allows fails closed.
 func TestAReportOfAnyAttemptGitHubAllowsIsFound(t *testing.T) {
 	t.Parallel()
 	midnight := cutoff.Add(-24 * time.Hour)
@@ -642,9 +636,6 @@ func TestARunReRunWithoutItsFirstLegsIsFound(t *testing.T) {
 	}
 }
 
-// A leg that a re-run did not run again keeps its attempt and its job when it is read from its
-// original. A leg job whose artifact a later attempt replaced, and that no report holds, is unread
-// for good; one whose tests never ran (its setup failed, and a re-run ran it again) is owed nothing.
 func TestALegKeptFromAnEarlierAttemptIsReadAsThatAttempts(t *testing.T) {
 	t.Parallel()
 	for name, leg2 := range map[string]string{"its-tests-never-ran": "skipped", "replaced": "failure"} {
@@ -672,8 +663,6 @@ func TestALegKeptFromAnEarlierAttemptIsReadAsThatAttempts(t *testing.T) {
 	}
 }
 
-// A corrupt report of two legs, one of which a later attempt replaced: the leg left is read from its
-// original, and the replaced one, which nothing holds now, leaves the day incomplete.
 func TestACorruptReportWhoseLegALaterAttemptReplacedLeavesTheDayIncomplete(t *testing.T) {
 	t.Parallel()
 	f, client := newFake(t)
@@ -727,8 +716,6 @@ func TestARunWithoutItsReportIsReadFromItsLegArtifactsWhateverItsAge(t *testing.
 	}
 }
 
-// A leg whose every invocation left build events and no compact execution log is no proof the
-// leg owed nothing: each such invocation is unread, and the day incomplete.
 func TestALegWithNoCompactLogLeavesTheDayIncomplete(t *testing.T) {
 	t.Parallel()
 	f, client := newFake(t)
@@ -798,9 +785,6 @@ func TestAReadingCutAtItsDeadlinePublishesItsProgressAndTheNextReadsOnlyWhatItLe
 	}
 }
 
-// Discovery catalogs each source as its listing finds it: a listing refused after the first keeps
-// the sources found before it, which the reading reads, and leaves discovery, and so the day,
-// unfinished.
 func TestDiscoveryKeepsTheSourcesItFoundBeforeAListingFails(t *testing.T) {
 	t.Parallel()
 	f, client := newFake(t)
@@ -817,8 +801,6 @@ func TestDiscoveryKeepsTheSourcesItFoundBeforeAListingFails(t *testing.T) {
 	}
 }
 
-// Rows name no path of the reading's own: two readings of the same answers write the same bytes,
-// and a leg read from its original gives the rows its report would hold.
 func TestRowsAreTheSameBytesWhereverTheyAreRead(t *testing.T) {
 	t.Parallel()
 	f, client := newFake(t)
@@ -991,8 +973,6 @@ func TestAMergedReportIsReadOnePartPerLeg(t *testing.T) {
 	}
 }
 
-// A run whose job list ends short of what GitHub counts is unread, with its sources: which legs it
-// owes is unknown.
 func TestAShortJobListLeavesTheRunUnread(t *testing.T) {
 	t.Parallel()
 	for _, extra := range []int{0, 1} {
@@ -1012,8 +992,6 @@ func TestAShortJobListLeavesTheRunUnread(t *testing.T) {
 	}
 }
 
-// A leg job that ran steps under names the reader does not know owes its leg, so the day fails
-// closed; one whose ordinary step GitHub lists as skipped, or that started no step, owes none.
 func TestALegJobWhoseStepsTheReaderDoesNotKnowOwesItsLeg(t *testing.T) {
 	t.Parallel()
 	setUp := gh.Step{Number: 1, Name: "Set up job", Status: "completed", Conclusion: "success"}
@@ -1039,7 +1017,6 @@ func TestALegJobWhoseStepsTheReaderDoesNotKnowOwesItsLeg(t *testing.T) {
 	}
 }
 
-// A name listing that ends short of what GitHub counts stops discovery: the day is incomplete.
 func TestANameListingShortOfWhatGitHubCountsLeavesTheDayIncomplete(t *testing.T) {
 	t.Parallel()
 	f, client := newFake(t)
@@ -1054,10 +1031,6 @@ func TestANameListingShortOfWhatGitHubCountsLeavesTheDayIncomplete(t *testing.T)
 	}
 }
 
-// GitHub lists by id, so a report of the day can sit on the page after a page that reaches before
-// the day's start: discovery reads on until a whole page is older than the start by
-// github.ListingMargin, and finds it. A day whose listings gave an artifact more than
-// github.ListingDisorderLimit newer than one on an earlier page is incomplete.
 func TestAReportOfTheDayAfterAPageOlderThanItsStartIsFound(t *testing.T) {
 	t.Parallel()
 	since := cutoff.Add(-24 * time.Hour)
@@ -1090,10 +1063,6 @@ func TestAReportOfTheDayAfterAPageOlderThanItsStartIsFound(t *testing.T) {
 	}
 }
 
-// A run whose only report of a replaced leg the reading cannot read yet is not settled: when the
-// report's download fails, or a listing fails before discovery reaches the report's name, the
-// run's owed legs wait, unread and not for good, for the reading that reads the report, which
-// settles the run complete.
 func TestARunWaitsToSettleUntilItsReportsAreRead(t *testing.T) {
 	t.Parallel()
 	for name, block := range map[string]func(f *fakeGitHub){
@@ -1127,8 +1096,6 @@ func TestARunWaitsToSettleUntilItsReportsAreRead(t *testing.T) {
 	}
 }
 
-// A leg counts as held only by a report the interval read: a held entry of any other report is a
-// fault, and holds nothing.
 func TestALegIsHeldOnlyByAReportTheIntervalRead(t *testing.T) {
 	t.Parallel()
 	iv := newInterval(repo, cutoff.Add(-24*time.Hour), cutoff)
@@ -1150,8 +1117,6 @@ func TestALegIsHeldOnlyByAReportTheIntervalRead(t *testing.T) {
 	}
 }
 
-// A pull request's run names its branch: the interval's rows keep it as the run's ref, and its
-// catalog, which keeps each report and leg artifact, does not.
 func TestTheCatalogNamesNoBranchOfTheRunsItFound(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/ACME-1.secret-branch"
@@ -1204,9 +1169,6 @@ func holding(upload map[string][]byte, s string) []string {
 	return names
 }
 
-// The merge bot's staging runs are pushes of automation/merge-bot/<staging>/<n>: the reading reads
-// them, and their executions count at their key as a merge group's do. Only the row and its
-// witness keep the run's ref.
 func TestAStagingPushIsReadAndItsExecutionsCountAtTheirKey(t *testing.T) {
 	t.Parallel()
 	const staging = "automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
@@ -1243,9 +1205,6 @@ func TestAStagingPushIsReadAndItsExecutionsCountAtTheirKey(t *testing.T) {
 	}
 }
 
-// ci.yaml runs on a push of the merge bot's branches alone: a push run of any other branch, main
-// included, is outside the reading's population, and no file the job uploads names its branch. A
-// branch that holds automation/merge-bot/ past its start is another branch.
 func TestAPushOfAnyOtherBranchIsNotRead(t *testing.T) {
 	t.Parallel()
 	const branch, lookalike = "legion/ACME-2.secret-branch", "legion/automation/merge-bot/x"
@@ -1268,8 +1227,6 @@ func TestAPushOfAnyOtherBranchIsNotRead(t *testing.T) {
 	}
 }
 
-// A staging push whose head GitHub's run names in another repository is a fork's: the run's own
-// repository check excludes it, though its artifacts list it as this repository's.
 func TestAStagingPushFromAForkIsNotRead(t *testing.T) {
 	t.Parallel()
 	const staging = "automation/merge-bot/019404f0-0000-7000-8000-000000000002/1"
@@ -1287,8 +1244,6 @@ func TestAStagingPushFromAForkIsNotRead(t *testing.T) {
 	}
 }
 
-// A staging push's report whose branch GitHub's API contradicts is set aside with its reason, and
-// the reason, which interval.json and the reading's manifest keep, names neither branch.
 func TestAReportSetAsideForAnotherBranchNamesNeitherBranch(t *testing.T) {
 	t.Parallel()
 	const staging, reported = "automation/merge-bot/019404f0-0000-7000-8000-000000000003/1", "legion/ACME-3.report-branch"
@@ -1309,8 +1264,6 @@ func TestAReportSetAsideForAnotherBranchNamesNeitherBranch(t *testing.T) {
 	}
 }
 
-// The reading records its token's hourly limit and what remained of it from GitHub's first
-// answer, in collection.json and the reading's manifest.
 func TestTheReadingRecordsItsTokensFirstRateHeaders(t *testing.T) {
 	t.Parallel()
 	_, client := newFake(t)

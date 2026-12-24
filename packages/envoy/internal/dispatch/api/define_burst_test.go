@@ -190,7 +190,7 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("a Define answered %d %s, want 201", response.Code, response.Body.String())
 		}
-		if defined := decodeBody[definitionRead](t, response); defined.Failure != "" || len(defined.Definitions) != 1 {
+		if defined := rig.completedDefinition("alice", decodeBody[definitionRead](t, response)); defined.Failure != "" || len(defined.Definitions) != 1 {
 			t.Fatalf("a Define answered %+v, want the stand-in's one definition", defined)
 		}
 	}

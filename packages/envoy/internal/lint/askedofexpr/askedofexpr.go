@@ -2,19 +2,15 @@
 // in one spelling: AskedOfPersonExpression (internal/dispatch/inbox/inboxsql/asks.go).
 //
 // An ask waits on the person it was handed to, else the assignee of its issue, else the default
-// assignee of the project reached through either owner. Every read that names that person - the
-// seven reads that reads lists, in package api and in package inboxsql - names the constant
-// instead of spelling the rule again, and the rule's opening and the join that reaches the project
-// through either owner are spelled once in the module's Go, in inboxsql's asks.go. A read with its
-// own copy of the rule answers a different person: the two-step spelling that stops at the
-// assignee sends a question standing on an issue nobody holds to nobody.
+// assignee of the project reached through either owner. Each of the nine reads names the constant,
+// and the rule and its join are spelled once, in inboxsql's asks.go. The two-step spelling
+// that stops at the assignee would send an unassigned issue's question to nobody.
 //
 // The rule reads each non-test file of the module as written, its comments included, for the
 // rule's opening in each spelling SQL's lexical rules give it (RuleNeedle) and for the join; and
-// it reads the declarations of packages api and inboxsql for the seven reads. The opening is the
-// needle rather than the whole expression, because a read that reintroduced the two-step
-// spelling, under any alias, is what the count exists to catch, and the whole expression would
-// count it zero times. Test files and .sql files are outside this Go analyzer's scope.
+// it checks that all nine reads in packages api and inboxsql use the shared expression.
+// Matching the opening catches copies that omit the project default. Test files and .sql files
+// are outside this Go analyzer's scope.
 package askedofexpr
 
 import (
@@ -30,9 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports each spelling of the rule for which person an ask waits on outside RuleFile,
-// RuleFile spelling it other than once, and a read of the seven that no longer names
-// AskedOfPersonExpression.
+// Analyzer reports spellings of the rule outside RuleFile, a RuleFile that spells it other than
+// once, and each listed read that no longer names AskedOfPersonExpression.
 var Analyzer = &analysis.Analyzer{
 	Name: "askedofexpr",
 	Doc:  "reports a spelling of the rule for which person an ask waits on, or of the join it reads, in a non-test file other than internal/dispatch/inbox/inboxsql/asks.go, and a read of an ask's person in package api or inboxsql that does not name AskedOfPersonExpression",
@@ -52,6 +47,7 @@ var reads = map[string][]string{
 	routes.APIPackage: {
 		"readInboxAsks's query", "listOpenAsks's query",
 		"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
+		"WaitingPairs's query", "AskWaitsOn's query",
 	},
 	RulePackage: {"AskReadColumns", "myRepliesNotOpenAsk"},
 }

@@ -56,7 +56,6 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
           cleanup: false
           # provenance-add-gha=false keeps GitHub's event payload out of any BuildKit provenance
           # predicate. image= is the driver's own default BuildKit image: the copy of

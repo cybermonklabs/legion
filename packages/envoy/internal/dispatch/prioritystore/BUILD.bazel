@@ -23,6 +23,7 @@ go_test(
     name = "prioritystore_test",
     srcs = [
         "attributes_test.go",
+        "lock_waits_test.go",
         "prioritystore_test.go",
     ],
     embed = [":prioritystore"],

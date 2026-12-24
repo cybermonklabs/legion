@@ -152,29 +152,36 @@ func tasksIn(stored *record.StoredPlan) map[string]record.PlanTask {
 	return tasks
 }
 
-func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsFailedClaim(t *testing.T) {
+// The fault it catches is a retry that delivers the old task text or that reads a different
+// task's text instead of the task identifier in the queued start.
+func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsOpenEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
+	beforeA, beforeB := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b")
+	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
+	holdsText(t, "original implementer of a", held, aWas, aNow)
 	retextA(t, pool, engine, root, 2)
-	apply := applyFacts(t, pool, engine)
-	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer").Claim)
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "a", stepPlace(1), "")
-	assertRuns(t, tasks, "b", stepPlace(1))
+	token := agentClaim(t, root.Key, "implementer")
 
-	mustTake(t, "the operator's retry of a's implementer", apply("retry-implementer",
-		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "implementer"), Reason: "try a again"}))
+	mustTake(t, "the operator's retry of a's implementer", applyFacts(t, pool, engine)("retry-implementer",
+		intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, Claim: token}))
 
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
-	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
-	at := slices.IndexFunc(starts, func(start record.SuperviseRequest) bool { return start.ResendEntry })
-	if at < 0 {
-		t.Fatalf("the implementer's starts of %s in implementing = %+v, want the retry's", root.Key, starts)
+	if a, b := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b"); !reflect.DeepEqual(a, beforeA) || !reflect.DeepEqual(b, beforeB) {
+		t.Fatalf("the retry changed the tasks: a = %+v, want %+v; b = %+v, want %+v", a, beforeA, b, beforeB)
 	}
-	holdsText(t, "retried implementer of a", starts[at].Task, aNow, aWas)
+	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
+	if len(starts) != 1 || !starts[0].ResendEntry || starts[0].Entry != beforeA.entry || startClaim(t, root.Key, starts[0]) != token {
+		t.Fatalf("the implementer's starts of %s = %+v, want only its retry of entry %d on %s", root.Key, starts, beforeA.entry, token)
+	}
+	assertStartOf(t, starts[0], "a")
+	if got := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer); got != held {
+		t.Fatalf("the retry rewrote the stored entry work: got %q, want %q", got, held)
+	}
+	sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, starts[0].Task)
+	holdsText(t, "retried implementer of a", sent, aNow, aWas)
 }
 
 func TestTheNewTextOfOneOfTwoTasksReachesTheResumeOfItsClaim(t *testing.T) {

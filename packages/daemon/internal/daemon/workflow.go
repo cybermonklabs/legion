@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -173,6 +174,9 @@ type workflowRuntime struct {
 	permissionTTL                                                      time.Duration
 	limitedUntil                                                       time.Time
 	failed                                                             chan error
+	life                                                               context.Context
+	endLife                                                            context.CancelFunc
+	leftFacts                                                          unappliedFacts
 	readied                                                            *wakeSet[claim.Token]
 	handedOff                                                          *wakeSet[taskRead]
 	mergeStates                                                        *wakeSet[pullRead]
@@ -264,6 +268,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,
 	}
+	w.life, w.endLife = context.WithCancel(context.Background())
 	w.defaultBranches.onHold = w.heldThroughLimit
 	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, clock, log)
 	alerts, err := alertRouteFromEnvironment(ctx, log, cfg.Project)
@@ -399,6 +404,31 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 		return open.Role, nil
 	}
 	return "", nil
+}
+
+func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim) (bool, error) {
+	waits := false
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil || !issue.WaitsOnChildren() {
+			return err
+		}
+		if len(issue.Running) == 0 {
+			waits = true
+			return nil
+		}
+		runs, err := w.records.Runs(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		waits = !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
+			return workflow.WorksItsRolesStep(c, *issue, step, runs)
+		})
+		return nil
+	}); err != nil {
+		return false, fmt.Errorf("read %s for its wait on its open children: %w", c.Issue, err)
+	}
+	return waits, nil
 }
 
 func (w *workflowRuntime) reconcile(ctx context.Context) error {

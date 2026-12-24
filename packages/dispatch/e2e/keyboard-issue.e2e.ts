@@ -90,7 +90,6 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       });
     await focusThePage(page);
 
-    // global shortcut on its own (the create dialog), and completing the chord is not it. The
     await page.keyboard.press("t");
     const indicator = page.getByTestId("chord-indicator");
     await expect(indicator).toHaveText(/t/);

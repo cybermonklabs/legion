@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -87,5 +88,66 @@ func TestIntrospectionBoundsValidityByStoredExpiry(t *testing.T) {
 	answer := f.introspected(t, token)
 	if !answer.Active || answer.ExpiresAt != expires.Unix() || answer.ValidFor == nil || *answer.ValidFor > 5 {
 		t.Fatalf("the token expiring in seven seconds = %+v, want active, its stored exp and valid_for at most 5", answer)
+	}
+}
+
+func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
+	t.Parallel()
+	d := newHoldDispatch(t, nil, person, servedBob)
+	moment := time.Now().Add(time.Hour).Truncate(time.Second).Add(500 * time.Millisecond)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		d.configure(c)
+		c.IntrospectionNow = func() time.Time { return moment }
+	})
+	d.standIn.SetNotHeldUntil(person, moment.Add(2800*time.Millisecond))
+	ada := f.devBoxToken(t, newKey(t), person)
+	expiring := f.devBoxToken(t, newKey(t), servedBob)
+	capped := f.devBoxToken(t, newKey(t), servedBob)
+	for token, expires := range map[string]time.Time{
+		ada: moment.Add(time.Hour), expiring: moment.Add(5600 * time.Millisecond), capped: moment.Add(time.Hour),
+	} {
+		_, signature, _ := strings.Cut(token, ".")
+		if tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
+			request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($2::timestamptz))
+			where signature = $1`, signature, expires); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set the token's stored expiry: %v, want its one row updated", err)
+		}
+	}
+	rows := []struct {
+		name, token, validFor string
+	}{
+		{"ada, served until 2.8 s on", ada, "2"},
+		{"bob's token expiring 5.6 s on", expiring, "4"},
+		{"bob's token expiring an hour on", capped, "8"},
+		{"ada again", ada, "2"},
+		{"a token the broker never issued", "not-issued", "none"},
+	}
+	tokens := make([]string, len(rows))
+	for i, row := range rows {
+		tokens[i] = row.token
+	}
+	results, err := f.provider.IntrospectBatch(t.Context(), tokens, batchReader)
+	if err != nil || len(results) != len(rows) {
+		t.Fatalf("IntrospectBatch = %d results, %v; want %d", len(results), err, len(rows))
+	}
+	count := func(answer oauthwire.Introspection) string {
+		if answer.ValidFor == nil {
+			return "none"
+		}
+		return strconv.FormatInt(*answer.ValidFor, 10)
+	}
+	for i, row := range rows {
+		single, err := f.provider.IntrospectAs(t.Context(), row.token, batchReader)
+		if err != nil || results[i].Err != nil {
+			t.Fatalf("%s: Introspect failed with %v and the batch with %v, want both to answer", row.name, err, results[i].Err)
+		}
+		got := results[i].Answer
+		if !reflect.DeepEqual(got, single) {
+			t.Errorf("%s: the batch answers valid_for %s at position %d and Introspect %s at the same moment (batch %+v, Introspect %+v)",
+				row.name, count(got), i, count(single), got, single)
+		}
+		if count(got) != row.validFor {
+			t.Errorf("%s: the batch answers valid_for %s, want %s", row.name, count(got), row.validFor)
+		}
 	}
 }

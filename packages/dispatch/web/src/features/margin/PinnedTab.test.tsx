@@ -404,7 +404,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       },
     }),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listComments").mockImplementation(refusing([pinnedComment])),
+    spyOn(api, "getComment").mockImplementation(refusing({ comment: pinnedComment, replies: [] })),
     spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
     spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
   ];
@@ -467,14 +467,14 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
     );
     tab.fail();
 
-    await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comments"]]);
+    await tab.deliver(correction("comment", PINNED_COMMENT, true), [["comment", PINNED_COMMENT]]);
     await tab.deliver(correction("message", PINNED_MESSAGE, true), [["issue-messages"]]);
     expect(tab.cards()).toEqual([
       expect.stringMatching(/^Hold the deploy\.alice · .+ · edited$/),
       expect.stringMatching(/^Ship on Friday\.alice · .+ · edited$/),
     ]);
 
-    await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comments"]]);
+    await tab.deliver(correction("comment", PINNED_COMMENT, false), [["comment", PINNED_COMMENT]]);
     await tab.deliver(correction("message", PINNED_MESSAGE, false), [["issue-messages"]]);
     await waitFor(() =>
       expect(tab.cards()).toEqual([

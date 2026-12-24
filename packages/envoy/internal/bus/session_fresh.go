@@ -55,7 +55,7 @@ func (v sessionNamesServer) Info(ctx context.Context, name string) (*jetstream.C
 	return info, err
 }
 
-func (v sessionNamesServer) Delete(ctx context.Context, name string) error {
+func (v sessionNamesServer) Delete(ctx context.Context, name string) (bool, error) {
 	return v.s.delete(ctx, name)
 }
 
@@ -247,7 +247,8 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.String("stream_id", bound.id),
 				slog.Uint64("consumer_start", startSeq))
 		}
-		*result = SessionConsumerStart{Created: true, Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1}
+		*result = SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1,
+			LastSeq: bound.lastSeq, CreatedAt: info.Created}
 		return info, nil
 	}
 }
@@ -330,7 +331,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 		return s.published(ctx, sel, result, filters)
 	}
 	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return SessionConsumerStart{Name: sel.Record.Current, CreatedAt: sel.Info.Created, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed}, err
+	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
 }
 
 func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (consumernames.Selection, error) {
@@ -390,6 +391,13 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // predecessor's delete did after. A replace that failed before its publish reports nothing, since
 // the predecessor is still the current, and a round the record's conflict sends back counts again
 // from the info that round reads, so one restart reports once.
+//
+// Its answer carries what the fixed mode's restart reports. A kept current's is keepAtFloor's. A
+// replacement's names the predecessor, as info read it before the replace, as its prior consumer
+// (SessionConsumerStart.PriorDelivered), and reports Redeliver where that predecessor had delivered
+// messages awaiting an acknowledgement, which the replacement delivers again. A current Step 0
+// published for an open operation is the fixed mode's create at the start a failed restart left
+// pending: no prior consumer and no Redeliver.
 func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
@@ -437,7 +445,12 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, err
 		}
 		s.reportNarrowed(sessionID, passedOver)
-		return s.published(ctx, replaced, result, filters)
+		start, err := s.published(ctx, replaced, result, filters)
+		if err != nil {
+			return start, err
+		}
+		start.Redeliver = info.NumAckPending > 0
+		return start.withPrior(info), nil
 	}
 }
 
@@ -470,15 +483,19 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if startSeq > state.lastSeq+1 {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{Name: info.Name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
+	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, CreatedAt: info.Created}.withPrior(info), true, nil
 }
 
-func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (uint64, error) {
+func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (SessionConsumerDelete, error) {
 	if consumernames.CheckKey(sessionID) != nil {
-		return 0, nil
+		return SessionConsumerDelete{}, nil
 	}
-	floor, err := s.fresh.names.Delete(ctx, sessionID, listed)
-	return floor, s.freshAnswer(sessionID, err)
+	deleted, err := s.fresh.names.Delete(ctx, sessionID, listed)
+	answer := SessionConsumerDelete{Floor: deleted.Floor, Deleted: deleted.Deleted}
+	if deleted.Deleted && deleted.Info != nil {
+		answer.Owed = deleted.Info.NumPending + uint64(deleted.Info.NumAckPending)
+	}
+	return answer, s.freshAnswer(sessionID, err)
 }
 
 func (s *SessionConsumers) RecordLastFloor(ctx context.Context, sessionID, name string, floor uint64, streamID string) error {

@@ -97,6 +97,8 @@ func TestRepositoryCorrectionOpensAnUpdateRoundNamingBothRepositories(t *testing
 	}
 }
 
+var roundTestRepository = ghrepo.MustParse(podUpdateRepo)
+
 func TestRepositoryCorrectionReplacesThePodAndRelaunchesEveryRoleOnItsSession(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -550,6 +552,7 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	t.Parallel()
 	const held = "no branch or tag of the repository `" + podUpdateRepo + "` holds"
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt, ready: map[ghrepo.Repository]bool{roundTestRepository: true}}
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	rig.drifts(roundBreakingDrift)
 
@@ -557,7 +560,10 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RolePlanner, podUpdateRound)
 	rig.s.plan.recordedRepository = func(context.Context, string) (string, error) {
-		return "", errors.New("the store did not answer")
+		if len(rig.replacements()) > 0 {
+			return "", errors.New("the store did not answer")
+		}
+		return podUpdateRepo, nil
 	}
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.settleAll()

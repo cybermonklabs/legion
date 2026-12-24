@@ -21,10 +21,8 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// SchemaVersion is the version of manifest.json this package reads.
 const SchemaVersion = 1
 
-// Manifest is results/manifest.json.
 type Manifest struct {
 	SchemaVersion int             `json:"schema_version"`
 	Origin        Origin          `json:"origin"`
@@ -32,8 +30,6 @@ type Manifest struct {
 	Results       []ResultReports `json:"results"`
 }
 
-// Origin records where the captured invocation ran. BazelUUID is its BuildStarted.uuid.
-// These fields do not authenticate the repository, run or attempt.
 type Origin struct {
 	Repository   string `json:"repository"`
 	HeadSHA      string `json:"head_sha"`
@@ -47,14 +43,11 @@ type Origin struct {
 	BazelUUID    string `json:"bazel_uuid"`
 }
 
-// OutputRef names one testActionOutput reference: the ordinal of its event in bep.json and its
-// ordinal among the event's references, each from 0.
 type OutputRef struct {
 	Event  int `json:"bep_event"`
 	Output int `json:"output"`
 }
 
-// Member is one file or symlink of a copied directory; Path is artifact-relative.
 type Member struct {
 	Path          string `json:"path"`
 	SHA256        string `json:"sha256,omitempty"`
@@ -62,10 +55,6 @@ type Member struct {
 	SymlinkTarget string `json:"symlink_target,omitempty"`
 }
 
-// Directory is one testlogs/dNNNNNN directory: the copy of Source, a testlogs directory that a
-// test.log names (or the directory of references that lie in no such directory), with paths
-// kept within it. Origins are the references it was copied for; its other members keep their
-// association to it.
 type Directory struct {
 	Path    string      `json:"path"`
 	Source  string      `json:"source"`
@@ -73,14 +62,12 @@ type Directory struct {
 	Members []Member    `json:"members"`
 }
 
-// ResultReports is one TestResult and the association of each of its references.
 type ResultReports struct {
 	Result  ResultID `json:"result"`
 	Event   int      `json:"bep_event"`
 	Reports []Report `json:"reports"`
 }
 
-// Report associates one reference with its copy.
 type Report struct {
 	Output        int      `json:"output"`
 	Reference     File     `json:"reference"`
@@ -92,9 +79,6 @@ type Report struct {
 	Members       []Member `json:"members,omitempty"`
 }
 
-// Artifact is an invocation directory that ReadArtifact or ReadInvocation validated: a results
-// directory, or, from ReadInvocation alone, the invocation's two native files as Bazel left them
-// on the runner.
 type Artifact struct {
 	Dir      string
 	Manifest *Manifest
@@ -102,15 +86,6 @@ type Artifact struct {
 	Log      *execlog.Log
 }
 
-// ReadNative decodes only the supplied BEP and compact execution-log streams. It requires a
-// whole compact log, lower-case hex SHA-256 action digests, and nonempty, matching
-// BuildStarted.uuid and Invocation.id values. It does not require a whole event stream: Read
-// returns no error at a clean end of input after any whole line, so a bep.json cut after a whole
-// event reads with LastMessage false, with Finished nil where the cut precedes BuildFinished, and
-// with no TestResult from after the cut. It never opens a URI or path named by either stream and
-// does not verify copied reports. The caller must require LastMessage and BuildFinished
-// (Finished), authenticate CI identity, and separately validate any supplied copied report
-// against its native output digest.
 func ReadNative(events, compact io.Reader) (*Stream, *execlog.Log, error) {
 	stream, err := Read(events)
 	if err != nil {
@@ -129,12 +104,6 @@ func ReadNative(events, compact io.Reader) (*Stream, *execlog.Log, error) {
 	return stream, log, nil
 }
 
-// ReadArtifact reads the results directory dir and validates it: the schema and origin; a compact
-// log that is whole and whose every action digest is a lower-case hex SHA-256; one Bazel UUID
-// across bep.json's BuildStarted, the compact log's Invocation and the manifest; one association
-// per reference of each TestResult, each naming that exact event, result identity, reference
-// ordinal and reference; and each copy inside the artifact, with the digest and length the
-// manifest records, every file of a copied directory listed.
 func ReadArtifact(dir string) (*Artifact, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
@@ -176,13 +145,6 @@ func ReadArtifact(dir string) (*Artifact, error) {
 	return a, nil
 }
 
-// ReadInvocation reads the invocation directory dir: a results directory, which ReadArtifact
-// validates, where dir holds manifest.json, and otherwise the invocation's two native files alone,
-// bep.json and execution-log.binpb.zst, as Bazel left them on the runner. Either way the compact
-// log must be whole, its action digests lower-case hex SHA-256, and its invocation the one the
-// build events start. A program that reads a run's artifacts with a credential uses ReadArtifact
-// for a results directory or ReadNative for native streams, never this function's raw fallback:
-// the fallback's ReadReport follows report paths on the runner that made them.
 func ReadInvocation(dir string) (*Artifact, error) {
 	if _, err := os.Lstat(filepath.Join(dir, "manifest.json")); err == nil {
 		return ReadArtifact(dir)
@@ -215,9 +177,6 @@ func readPair(root, manifestUUID string) (*Stream, *execlog.Log, error) {
 	return stream, log, nil
 }
 
-// ReadReport reads the reference output of the TestResult r: in a results directory the copy the
-// manifest associates with it, and otherwise the file its file:// URI names, or its inline
-// contents. A symlink reference names no bytes to read.
 func (a *Artifact) ReadReport(r TestResult, output int) ([]byte, error) {
 	if output < 0 || output >= len(r.Outputs) {
 		return nil, fmt.Errorf("%s has no reference %d", describe(r), output)
@@ -424,7 +383,6 @@ func (v *validator) check(rel, sha string, size int64, symlink string) error {
 	return nil
 }
 
-// FileDigest is the lower-case hex SHA-256 of the file at path, and its length.
 func FileDigest(path string) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -563,8 +521,6 @@ func sourcePath(uri string) (string, error) {
 	return filepath.FromSlash(path.Clean(u.Path)), nil
 }
 
-// LocalPath is the local path a file:// reference names, or why the reference names no file on the
-// runner (another URI, inline contents or a symlink's target).
 func (f File) LocalPath() (string, error) {
 	if f.Kind != FileURI {
 		return "", fmt.Errorf("the reference %q holds no URI", f.Name)

@@ -27,7 +27,6 @@ func merge(maps ...map[string]string) map[string]string {
 	return out
 }
 
-// Steps follows the `run:` text of each step of a workflow or an action.
 func (w *Walk) Steps(src string) {
 	d := w.g.Doc(src)
 	lines := w.g.runLines(src)
@@ -130,7 +129,6 @@ func legText(t string, leg map[string]any) string {
 	})
 }
 
-// HoldsExpr says whether a YAML value holds ${{ }} anywhere in it.
 func HoldsExpr(v any) bool {
 	switch x := v.(type) {
 	case string:
@@ -151,9 +149,6 @@ func HoldsExpr(v any) bool {
 	return false
 }
 
-// MatrixLegs gives the legs of a literal matrix, each as its values, as GitHub expands it: each
-// combination of its axes but those an exclude entry matches, with each include entry added. ok is
-// false where include or exclude is not a list of objects.
 func MatrixLegs(axes map[string]any) (legs []map[string]any, ok bool) {
 	entries := func(key string) ([]map[string]any, bool) {
 		v, has := axes[key]
@@ -248,7 +243,6 @@ func at(list []int, i int) int {
 	return 0
 }
 
-// Followed says whether the walk followed a file as a script.
 func (w *Walk) Followed(file string) bool {
 	for k := range w.seen {
 		if strings.HasPrefix(k, "script\x00"+file+"\x00") {
@@ -258,12 +252,10 @@ func (w *Walk) Followed(file string) bool {
 	return false
 }
 
-// Add follows a file for the reason given.
 func (w *Walk) Add(file, why string) {
 	w.add(file, frame{why: why}, nil)
 }
 
-// Command follows one command as a step would run it in directory cwd: a test target's command.
 func (w *Walk) Command(argv []string, cwd string, env map[string]string, where, why string) {
 	if env == nil {
 		env = map[string]string{}

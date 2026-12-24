@@ -110,6 +110,13 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.TellCloseHolds(ctx, tx, issue)
 	}},
+	workflow.EffectRecordDefect: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.RecordDefect(ctx, tx, issue, claim.Role(f.Defect.Role), f.Defect.Head, f.Defect.Why)
+	}},
 }
 
 func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
@@ -194,7 +201,7 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	if err != nil {
 		return err
 	}
-	s, err := c.owedStart(ctx, tx, subject, f, on, identity, claimMove(ctx, o.Task, o.Place), claimRelease(ctx, o.Task, o.Place))
+	s, err := c.owedStart(ctx, tx, subject, f, on, identity, claimMove(ctx, o.Task, o.Place))
 	if err != nil {
 		return err
 	}
@@ -205,10 +212,10 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	return c.start(ctx, tx, s)
 }
 
-func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, on owed, identity owedIdentity, enters, release bool) (start, error) {
+func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, on owed, identity owedIdentity, enters bool) (start, error) {
 	o := f.Owe
-	s := start{subject: subject, owe: f, on: on, identity: identity, enters: enters, release: release, waited: o.FromAgentWait}
-	if s.waited || s.release {
+	s := start{subject: subject, owe: f, on: on, identity: identity, enters: enters, waited: o.FromAgentWait}
+	if s.waited {
 		return s, nil
 	}
 	reported := on
@@ -300,7 +307,6 @@ type start struct {
 	reason   string
 	identity owedIdentity
 	enters   bool
-	release  bool
 	waited   bool
 }
 
@@ -318,8 +324,6 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	switch {
 	case s.enters:
 		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation, since)
-	case s.release:
-		err = c.flow.ReleaseHeldStep(ctx, tx, issue, o.Task, identity.ref, identity.generation, since)
 	case s.waited:
 		if _, handed := handedOff(ctx, s.subject, o); handed {
 			err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
@@ -348,7 +352,7 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 	if err != nil {
 		return err
 	}
-	s := start{subject: subject, owe: f, on: on, enters: claimMove(ctx, f.Step.Task, f.Step.Place), release: claimRelease(ctx, f.Step.Task, f.Step.Place)}
+	s := start{subject: subject, owe: f, on: on, enters: claimMove(ctx, f.Step.Task, f.Step.Place)}
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
 		q.queued = append(q.queued, queued{subject: subject, start: &s})
 		return nil
@@ -357,9 +361,6 @@ func (c Core) queueTakeMerge(ctx context.Context, tx pgx.Tx, subject string, f w
 }
 
 func (c Core) takeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, s start) error {
-	if s.release {
-		return c.flow.ReleaseHeldStep(ctx, tx, issue, s.owe.Step.Task, record.ObligationRef{}, 0, time.Time{})
-	}
 	if !s.enters {
 		return fmt.Errorf("take the merge of %s#%d for task %s of %s: the step moved the task into its merge place in no move Save left",
 			s.owe.Merge.Repo, s.owe.Merge.Number, s.owe.Step.Task, issue.Key)
@@ -579,7 +580,7 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 		if r.on.issue, err = e.core.issue(ctx, tx, issue); err != nil {
 			return err
 		}
-		s, err := e.core.owedStart(ctx, tx, issue, r.owe, r.on, r.identity, false, false)
+		s, err := e.core.owedStart(ctx, tx, issue, r.owe, r.on, r.identity, false)
 		if err != nil {
 			return err
 		}
@@ -874,7 +875,6 @@ type deferred struct {
 	from    int64
 	at      int64
 	state   workflow.TaskState
-	release bool
 }
 
 func withStarts(ctx context.Context, owns bool) context.Context {
@@ -882,14 +882,6 @@ func withStarts(ctx context.Context, owns bool) context.Context {
 }
 
 func deferMove(ctx context.Context, subject string, l line, from, at int64, state workflow.TaskState) bool {
-	return deferTask(ctx, deferred{subject: subject, line: l, from: from, at: at, state: state})
-}
-
-func deferRelease(ctx context.Context, subject string, l line, at int64, state workflow.TaskState) bool {
-	return deferTask(ctx, deferred{subject: subject, line: l, from: at, at: at, state: state, release: true})
-}
-
-func deferTask(ctx context.Context, d deferred) bool {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return false
@@ -897,25 +889,17 @@ func deferTask(ctx context.Context, d deferred) bool {
 	if q.moves == nil {
 		q.moves = map[string]deferred{}
 	}
-	q.moves[d.line.task.Task] = d
+	q.moves[l.task.Task] = deferred{subject: subject, line: l, from: from, at: at, state: state}
 	return true
 }
 
 func claimMove(ctx context.Context, task string, place int64) bool {
-	return claimDeferred(ctx, task, place, false)
-}
-
-func claimRelease(ctx context.Context, task string, place int64) bool {
-	return claimDeferred(ctx, task, place, true)
-}
-
-func claimDeferred(ctx context.Context, task string, place int64, release bool) bool {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return false
 	}
 	move, ok := q.moves[task]
-	if !ok || move.at != place || move.release != release {
+	if !ok || move.at != place {
 		return false
 	}
 	delete(q.moves, task)
@@ -960,15 +944,12 @@ func (c Core) runReady(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
-	if !m.release && m.state != workflow.TaskRunning {
+	if m.state != workflow.TaskRunning {
 		return fmt.Errorf("write deferred move of task %s of %s: state %q cannot enter a running step", m.line.task.Task, m.subject, m.state)
 	}
 	issue, err := c.issue(ctx, tx, m.subject)
 	if err != nil {
 		return err
-	}
-	if m.release {
-		return c.flow.ReleaseHeldStep(ctx, tx, issue, m.line.task.Task, record.ObligationRef{}, 0, time.Time{})
 	}
 	report, err := c.lastReport(ctx, tx, issue.Key, m.line, m.from)
 	if err != nil {

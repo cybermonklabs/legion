@@ -60,6 +60,10 @@ func searchBM25ReadParams(window searchWindow) searchBM25Params {
 }
 
 func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+	return searchBM25FiltersOn(projects, kinds, p, "s.search")
+}
+
+func searchBM25FiltersOn(projects searchProjectScope, kinds searchKinds, p searchBM25Params, vector string) string {
 	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
 	filter := `
      and ` + searchBM25OwnerFilter(projects, searchParam(p.viewer)) + searchBM25KindFilter(kinds) + `
@@ -70,9 +74,11 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 		filter += `
      and ($` + strconv.Itoa(p.until) + `::timestamptz is null or ` + written + ` < $` + strconv.Itoa(p.until) + `)`
 	}
-	return filter + `
-     and ($` + strconv.Itoa(p.must) + ` = '' or s.search @@ $` + strconv.Itoa(p.must) + `::tsquery)
-     and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+	if vector != "" {
+		must := searchParam(p.must)
+		filter += "\n     and (" + must + " = '' or " + vector + " @@ " + must + "::tsquery)"
+	}
+	return filter + "\n     and " + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
 }
 
 func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
@@ -118,6 +124,8 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
+	viewer := searchParam(p.viewer)
+	rawComment := " and not " + searchBM25StatusComment(viewer)
 	filters, unkinded := searchBM25Filters(projects, kinds, p), searchBM25Filters(projects, 0, p)
 	label := searchBM25Label(projects)
 	anyWord := label + ` and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
@@ -129,11 +137,16 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		if body, ok := searchBM25BodyScan(kind, anyWord, filters, path, missing, depths.rescore); ok {
+		bodyFilters, conditionFilters := filters, unkinded
+		if kind == "comment" {
+			bodyFilters += rawComment
+			conditionFilters += rawComment
+		}
+		if body, ok := searchBM25BodyScan(kind, anyWord, bodyFilters, path, missing, depths.rescore); ok {
 			scored = append(scored, kind)
 			if searchBM25ReadsKindIndex(path, missing) && !missing.Has(searchBM25CountIndex) {
 				var condition string
-				condition, body = searchBM25ConditionFirst(kind, anyWord, unkinded, searchParam(p.must), body, depths)
+				condition, body = searchBM25ConditionFirst(kind, anyWord, conditionFilters, searchParam(p.must), body, depths)
 				conditions = append(conditions, condition)
 			}
 			scans = append(scans, body)
@@ -146,11 +159,13 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	if len(named) > 0 {
 		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, unkinded, nameQuery, few))
 	}
-	var lists []string
+	var lists, ctes []string
 	if len(scans) > 0 {
-		score := "coalesce(c.score, " + searchBM25TextScore(searchBM25Index) + ")"
+		score := "coalesce(c.score, " + searchBM25TermsScore("c.kind", "c.id") + ", " + searchBM25TextScore(searchBM25Index) + ")"
 		if allKindMissing {
 			score = "coalesce(c.score, " + searchBM25KindScore(scored) + ")"
+		} else {
+			ctes = append(ctes, searchBM25Probe())
 		}
 		title := ""
 		if titles {
@@ -170,21 +185,35 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
                               where c.body%[4]s) v`,
 			strings.Join(scans, "\nunion all\n"), score, store.QuoteLiteral(searchListKeyword), title))
 	}
+	if kinds&(1<<searchCommentKind) == 0 {
+		index := searchBM25Index
+		if allKindMissing {
+			index = searchBM25KindIndex("comment")
+		}
+		if !missing.Has(index) {
+			lists = append(lists, searchBM25RankProjectedComments(projects, p, index))
+		}
+	}
 	if !missing.Has(searchBM25NewestIndex) {
-		lists = append(lists, searchBM25NewestSQL(kinds, label, filters))
+		lists = append(lists, searchBM25NewestSQL(kinds, label, filters,
+			searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))))
 	}
 	if len(lists) == 0 {
 		return "", false
 	}
-	with := ""
 	if len(conditions) > 0 {
-		conditions = append([]string{searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)}, conditions...)
-		with = "with " + strings.Join(conditions, ",\n     ") + "\n"
+		ctes = append(append(ctes, searchBM25ConditionCandidates(searchParam(p.must), depths.candidates)), conditions...)
+	}
+	with := ""
+	if len(ctes) > 0 {
+		with = "with " + strings.Join(ctes, ",\n     ") + "\n"
 	}
 	return with + `select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
- order by list, first, second, written_at desc, kind, id`, titles && len(scans) > 0
+ ` + searchBM25ReadOrder, titles && len(scans) > 0
 }
+
+const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"
 
 func searchBM25Label(projects searchProjectScope) string {
 	return "(" + projects.of("s.project_key") + ") is true"
@@ -324,10 +353,10 @@ func searchBM25RescoredScan(scan string, depth int) string {
 	return fmt.Sprintf(`(select c.kind, c.id, c.written_at, c.item, c.name, c.body, c.score
    from (select b.kind, b.id, b.written_at, b.item, b.name, b.body,
                 case when row_number() over (order by b.score, b.written_at desc, b.id) <= %[2]d
-                     then %[3]s else b.score end as score
+                     then coalesce(%[3]s, %[4]s) else b.score end as score
            from (%[1]s) b) c
   order by c.score, c.written_at desc, c.id
-  limit %[4]d)`, scan, depth, searchBM25TextScoreOf("b.text", searchBM25Index), contracts.SearchKindDepth)
+  limit %[5]d)`, scan, depth, searchBM25TermsScore("b.kind", "b.id"), searchBM25TextScoreOf("b.text", searchBM25Index), contracts.SearchKindDepth)
 }
 
 func searchBM25KindScore(scored []string) string {
@@ -351,6 +380,79 @@ func searchBM25TextScore(index string) string {
 
 func searchBM25TextScoreOf(text, index string) string {
 	return `bm25_text_bm25query_score(` + text + `, to_bm25query($1, ` + store.QuoteLiteral(index) + `))`
+}
+
+const searchBM25ProbeName = "bm25_probe"
+
+func searchBM25Probe() string {
+	index := store.QuoteLiteral(searchBM25Index)
+	score := func(text, query string) string {
+		return `abs(bm25_text_bm25query_score(` + text + `, to_bm25query(` + query + `, ` + index + `)))`
+	}
+	factor := func(tf, length string) string { return searchBM25TermWeight(tf, length, "probe_avgdl.avgdl") }
+	return fmt.Sprintf(`%[1]s as materialized (
+  with probe_config as (select search_items_bm25_config() as config),
+       probe_indexed as (select probe_option.option_value::regconfig as config
+                           from pg_catalog.pg_class probe_class
+                          cross join lateral pg_catalog.pg_options_to_table(probe_class.reloptions) probe_option
+                          where probe_class.oid = pg_catalog.to_regclass(%[7]s) and probe_option.option_name = 'text_config'),
+       probe_words as (select probe_word.lexeme, coalesce(array_length(probe_word.positions, 1), 1) as qf
+                         from probe_config cross join lateral unnest(to_tsvector(probe_config.config, $1)) probe_word),
+       probe_tokens as (select distinct on (probe_debug.lexemes[1]) probe_debug.lexemes[1] as lexeme, probe_debug.token,
+                               probe_parts.parts, probe_parts.length, %[2]s as s
+                          from probe_config cross join lateral ts_debug(probe_config.config, $1) probe_debug
+                         cross join lateral (select array_agg(probe_part.lexeme) as parts,
+                                                    sum(coalesce(array_length(probe_part.positions, 1), 1)) as length
+                                               from unnest(to_tsvector(probe_config.config, probe_debug.token)) probe_part) probe_parts
+                         where array_length(probe_debug.lexemes, 1) = 1 and probe_debug.lexemes[1] in (select lexeme from probe_words)
+                         order by probe_debug.lexemes[1], length(probe_debug.token)),
+       probe_average as (select 0.9 * (40 / nullif(probe_pair.s1, 0) - 1 / nullif(probe_pair.s2, 0))
+                                / nullif(1.3 * (1 / nullif(probe_pair.s2, 0) - 1 / nullif(probe_pair.s1, 0)), 0) as avgdl
+                           from (select probe_token.s as s1, %[3]s as s2
+                                   from probe_tokens probe_token
+                                  where probe_token.parts = array[probe_token.lexeme] and probe_token.s > 0
+                                  order by probe_token.s desc limit 1) probe_pair),
+       probe_avgdl as (select (select avgdl from probe_average) as avgdl),
+       probe_single as (select probe_token.lexeme, probe_token.s / %[4]s as idf
+                          from probe_tokens probe_token cross join probe_avgdl
+                         where probe_token.parts = array[probe_token.lexeme]),
+       probe_solved as (select probe_token.lexeme,
+                               coalesce(probe_known.idf,
+                                        (probe_token.s - (select coalesce(sum(probe_other.idf * %[5]s * probe_piece.n), 0)
+                                                            from (select probe_vector.lexeme, coalesce(array_length(probe_vector.positions, 1), 1) as n
+                                                                    from probe_config cross join lateral unnest(to_tsvector(probe_config.config, probe_token.token)) probe_vector) probe_piece
+                                                            join probe_single probe_other on probe_other.lexeme = probe_piece.lexeme
+                                                           where probe_piece.lexeme <> probe_token.lexeme))
+                                        / nullif(%[6]s * probe_own.n, 0)) as idf
+                          from probe_tokens probe_token cross join probe_avgdl
+                          left join probe_single probe_known on probe_known.lexeme = probe_token.lexeme
+                         cross join lateral (select coalesce(array_length(probe_vector.positions, 1), 1) as n
+                                               from probe_config cross join lateral unnest(to_tsvector(probe_config.config, probe_token.token)) probe_vector
+                                              where probe_vector.lexeme = probe_token.lexeme) probe_own)
+  select probe_query.lexeme, probe_query.qf, probe_solved.idf, probe_avgdl.avgdl,
+         (select case when (select probe_index.config from probe_indexed probe_index) = probe_config.config then search_items_bm25_fingerprint(probe_config.config) end
+            from probe_config) as stamp
+    from probe_words probe_query cross join probe_avgdl left join probe_solved on probe_solved.lexeme = probe_query.lexeme)`,
+		searchBM25ProbeName, score("probe_debug.token", "probe_debug.token"),
+		score("probe_token.token || repeat(' zzqxzz', 39)", "probe_token.token"),
+		factor("1", "1"), factor("probe_piece.n", "probe_token.length"), factor("probe_own.n", "probe_token.length"),
+		store.QuoteLiteral("public."+searchBM25Index))
+}
+
+func searchBM25TermsScore(kind, id string) string {
+	return fmt.Sprintf(`(select -coalesce((select sum(probe_stat.idf * %[4]s * probe_stat.qf)
+                             from %[3]s probe_stat
+                            cross join lateral (select stored_terms.counts[array_position(stored_terms.lexemes, probe_stat.lexeme)] as n) stored_count
+                            where stored_count.n is not null), 0)
+   from search_items_bm25_terms stored_terms
+  where stored_terms.kind = %[1]s and stored_terms.id = %[2]s
+    and stored_terms.stamp = (select probe_stamp.stamp from %[3]s probe_stamp limit 1)
+    and (select bool_and(probe_solved_all.idf is not null and probe_solved_all.avgdl is not null) from %[3]s probe_solved_all))`,
+		kind, id, searchBM25ProbeName, searchBM25TermWeight("stored_count.n", "stored_terms.length", "probe_stat.avgdl"))
+}
+
+func searchBM25TermWeight(tf, dl, avgdl string) string {
+	return `(` + tf + ` * 2.2 / (` + tf + ` + 1.2 * (0.25 + 0.75 * (` + dl + `) / ` + avgdl + `)))`
 }
 
 func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked string) string {
@@ -413,17 +515,21 @@ func searchBM25EveryWordNames(nameQuery, column string) string {
                 limit %[3]d`, column, nameQuery, contracts.SearchKindDepth+1)
 }
 
-func searchBM25NewestSQL(kinds searchKinds, label, filters string) string {
+func searchBM25NewestSQL(kinds searchKinds, label, filters, commentFilters string) string {
 	var reads []string
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
+		kindFilters := filters
+		if kind == "comment" {
+			kindFilters = commentFilters
+		}
 		reads = append(reads, fmt.Sprintf(`(select %[1]s as list, s.kind, s.id, s.written_at, null::float8 as first, null::float8 as second
    from search_items s
   where s.kind = %[2]s and %[5]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s
   order by s.written_at desc, s.id
-  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth, label))
+  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), kindFilters, contracts.SearchKindDepth, label))
 	}
 	return strings.Join(reads, "\nunion all\n")
 }
@@ -539,12 +645,13 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	count := searchParam(p.count) + `::bigint`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused f
-    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
+    where f.kind = 'comment' or exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	unmatched := `(select count(*) from fused f
-    where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
+    where f.kind <> 'comment'
+      and not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
   select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,
@@ -555,9 +662,13 @@ totals as (
 }
 
 func searchBM25Matches(p searchBM25Params) string {
+	return searchBM25MatchesOn(p, "s.search")
+}
+
+func searchBM25MatchesOn(p searchBM25Params, vector string) string {
 	words, must := searchParam(p.words), searchParam(p.must)
-	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
-          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
+	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and ` + vector + ` @@ ` + searchBM25AnyWord(words) + `
+          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and ` + vector + ` @@ ` + must + `::tsquery)`
 }
 
 func searchBM25Counted(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
@@ -565,8 +676,14 @@ func searchBM25Counted(projects searchProjectScope, kinds searchKinds, p searchB
 }
 
 func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
-	return `select count(*) from (select 1 from search_items s
-   where ` + searchBM25Counted(projects, kinds, p) + `
+	matches := `select 1 from search_items s where ` + searchBM25Counted(projects, kinds, p)
+	if kinds&(1<<searchCommentKind) == 0 {
+		matches += ` and not (s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)
+  union all
+  select 1 ` + searchBM25ProjectedComments(projects, p, "true") + `
+   where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p)
+	}
+	return `select count(*) from (` + matches + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched`
 }
 

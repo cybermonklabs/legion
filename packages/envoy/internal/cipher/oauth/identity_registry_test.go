@@ -119,7 +119,7 @@ func TestTheExchangeClientPermitsEveryRegisteredType(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	store := oauthstore.New(f.pool)
 	if _, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		ProofSkew: time.Second, Exchange: oauth.ExchangeConfig{Registry: identities{}.registry(t)},
 	}, store); err != nil {
 		t.Fatalf("oauth.New: %v", err)
@@ -133,7 +133,7 @@ func TestTheExchangeClientPermitsEveryRegisteredType(t *testing.T) {
 	want := slices.Sorted(slices.Values([]string{
 		oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeGitHub,
 		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson,
-		oauthwire.SubjectTokenTypeAccessToken, oauthwire.SubjectTokenTypeRegisteredSession,
+		oauthwire.SubjectTokenTypeAccessToken, oauthwire.SubjectTokenTypeRegisteredSession, oauthwire.SubjectTokenTypePaneSession,
 	}))
 	if !slices.Equal(subject, want) {
 		t.Errorf("subject token types = %v, want %v", subject, want)

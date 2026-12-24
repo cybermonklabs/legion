@@ -19,8 +19,6 @@ var (
 	notTagChar  = regexp.MustCompile(`[^[:alnum:]_.]`)
 )
 
-// TaggedFilter preserves the native tagged-only invocation: only tests of files constrained by
-// the exact bare tag contribute, and unfamiliar constraints that mention it are refused.
 func TaggedFilter(root, tag string, inputs []string) (string, error) {
 	var dirs, parts []string
 	for _, input := range inputs {

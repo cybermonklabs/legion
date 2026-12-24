@@ -489,6 +489,7 @@ func sandboxPodStatus(podSpec map[string]any) map[string]any {
 	}
 	if running != nil {
 		status["containerStatuses"] = running
+		status["conditions"] = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
 	}
 	return status
 }

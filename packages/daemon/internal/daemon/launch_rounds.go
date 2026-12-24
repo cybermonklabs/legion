@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -19,11 +20,11 @@ func (l *launchRounds) bind(read runtime.RoundPodEnds, record runtime.LaunchTake
 	l.read, l.record, l.tell, l.covers, l.keep = read, record, tell, covers, keep
 }
 
-func (l *launchRounds) ends(ctx context.Context, token claim.Token, podUID string) (bool, error) {
+func (l *launchRounds) ends(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error) {
 	if l.read == nil {
 		return false, nil
 	}
-	return l.read(ctx, token, podUID)
+	return l.read(ctx, token, podUID, repo)
 }
 
 func (l *launchRounds) takes(ctx context.Context, taken runtime.TakenPod) error {

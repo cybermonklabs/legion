@@ -64,8 +64,24 @@ func templateDigest() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256([]byte(migrations + "\x00" + templateForm))
+	recorded, err := recordedTexts()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(migrations + "\x00" + templateForm + "\x00" + recorded))
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func recordedTexts() (string, error) {
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		return "", err
+	}
+	var lines strings.Builder
+	for _, m := range set {
+		fmt.Fprintf(&lines, "%d %s\n", m.Version, m.AppliedChecksum())
+	}
+	return lines.String(), nil
 }
 
 func loginKey(login string) string {
@@ -106,20 +122,7 @@ func openTemplateConn(server url.URL, end time.Time, bounded bool) (*templateCon
 }
 
 func connectTemplate(server url.URL, end time.Time, bounded bool) (*pgx.Conn, error) {
-	connect, err := testdb.WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
-	if err != nil {
-		return nil, err
-	}
-	config, err := pgx.ParseConfig(connect)
-	if err != nil {
-		return nil, fmt.Errorf("parse the template connection's URL: %w", err)
-	}
-	config.RuntimeParams["application_name"] = templateApplicationName(os.Getpid())
-	conn, err := pgx.ConnectConfig(context.Background(), config)
-	if err != nil {
-		return nil, fmt.Errorf("open the template connection: %w", err)
-	}
-	return conn, nil
+	return connectPostgres(server, templateApplicationName(os.Getpid()), "template", end, bounded)
 }
 
 func templateApplicationName(pid int) string {
@@ -139,9 +142,7 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 		if err == nil {
 			return nil
 		}
-		closing, cancelClose := context.WithTimeout(context.Background(), time.Second)
-		_ = c.conn.Close(closing)
-		cancelClose()
+		closeWithin(c.conn)
 	}
 	conn, err := connectTemplate(c.server, end, bounded)
 	if err != nil {

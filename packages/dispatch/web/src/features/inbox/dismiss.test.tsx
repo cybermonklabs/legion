@@ -100,9 +100,9 @@ test("the body names either the rows with what the page drew in each or the list
     dismiss_through: AS_OF,
     kind: ["reply", "agent"],
   });
-  expect(inboxDismissBody({ filters: { type: ["comment"] }, through: AS_OF })).toEqual({
+  expect(inboxDismissBody({ filters: { type: ["reply"] }, through: AS_OF })).toEqual({
     dismiss_through: AS_OF,
-    type: ["comment"],
+    type: ["comment", "message", "agent"],
   });
 });
 
@@ -159,7 +159,6 @@ test.each([
   const thread = replyRow("c1");
   const client = seeded(restore ? [] : [thread]);
 
-  // Keep the control mounted to test its hold separately from the list's optimistic removal.
   function RowControl(): ReactNode {
     const dismiss = useInboxDismiss();
     return (
@@ -206,7 +205,6 @@ test.each([
     const rows = [replyRow("c1"), replyRow("c9")];
     const client = seeded(restore ? [] : rows);
     if (restore) {
-      // Done lists its threads newest dismissal first, so c1 is dismissed after c9.
       client.setQueryData(dismissedThreadsQuery().queryKey, {
         pageParams: [undefined],
         pages: [
@@ -292,7 +290,7 @@ test("Dismiss on a Comment row and on an approval's thread row sends each row's 
       .querySelector(`[data-inbox-row="${id}"] [data-inbox-kind]`)
       ?.getAttribute("aria-label");
   expect(kindOf("reply:a1")).toBe("Approval");
-  expect(kindOf("reply:c1")).toBe("Comment");
+  expect(kindOf("reply:c1")).toBe("Threads");
   await user.click(dismissOf("reply:c1"));
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   await user.click(dismissOf("reply:a1"));
@@ -791,10 +789,8 @@ test.each([
     const row = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
     if (row === null) throw new Error("no row reply:c1");
     const list = screen.getByTestId("inbox-list");
-    // The bar's last control, the nearest the walk back from the row's place reaches.
     const newMessage = screen.getByRole("button", { name: "New message" });
     if (scrollerOutOfSight) {
-      // The empty list starts below the viewport after its last row leaves.
       list.getBoundingClientRect = () =>
         row.isConnected ? new DOMRect() : new DOMRect(0, window.innerHeight + 1, 200, 40);
     }
@@ -906,8 +902,6 @@ test("Dismiss selected threads hands the focus on at its press", async () => {
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
     expect(button).not.toBeInTheDocument();
-    // The press empties the list: the selection bar's landing hands the focus to the list's empty
-    // message once the list draws it (`returnFocus`).
     const empty = await screen.findByRole("region", { name: "Inbox empty state" });
     await waitFor(() => expect(empty).toHaveFocus());
   } finally {
@@ -1014,19 +1008,12 @@ async function moveAllToInbox(
 
 test.each([
   ["Type = Question", "/?show=done&type=question", ["reply:ask-1"], ["question"]],
-  ["Type = Comment", "/?show=done&type=comment", ["reply:c1"], ["comment"]],
-  ["the legacy Reply address", "/?show=done&type=reply", ["reply:c1"], ["comment", "message"]],
+  ["Type = Threads", "/?show=done&type=reply", ["reply:c1"], ["comment", "message", "agent"]],
   [
-    "Type = Question and Comment",
-    "/?show=done&type=question,comment",
-    ["reply:c1", "reply:ask-1"],
-    ["question", "comment"],
-  ],
-  [
-    "the legacy Question and Reply address",
+    "Type = Question and Threads",
     "/?show=done&type=question,reply",
     ["reply:c1", "reply:ask-1"],
-    ["question", "comment", "message"],
+    ["question", "comment", "message", "agent"],
   ],
 ] as const)(
   "Select all in Done under %s moves only the drawn types back",
@@ -1075,7 +1062,7 @@ test.each([
   }
 );
 
-test("Select all in Done under Comment sends the narrowing by type", async () => {
+test("Select all in Done under Threads sends all three server types", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
   const byType = answerInboxDismissesByType();
@@ -1091,7 +1078,7 @@ test("Select all in Done under Comment sends the narrowing by type", async () =>
       ]),
     ],
   });
-  renderInbox(client, "/?show=done&type=comment");
+  renderInbox(client, "/?show=done&type=reply");
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
@@ -1103,7 +1090,7 @@ test("Select all in Done under Comment sends the narrowing by type", async () =>
   expect(byType.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
     restore: true,
-    type: ["comment"],
+    type: ["comment", "message", "agent"],
   });
   expect(byKind).not.toHaveBeenCalled();
 });
@@ -1128,7 +1115,7 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
       ]),
     ],
   });
-  renderInbox(client, "/?show=done&type=comment");
+  renderInbox(client, "/?show=done&type=reply");
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);

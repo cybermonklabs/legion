@@ -100,8 +100,9 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 		"BROKER_VM_SERVICES":          "example-fleet=" + exampleVMAccount + " example-fleet=" + otherAccount,
 		"BROKER_VM_EXCHANGE_ACCOUNTS": exampleVMAccount + "=ACME=ada@example.com",
 	})
-	if dispatch := judgeDispatch(cfg); dispatch != nil {
-		t.Fatalf("judgeDispatch = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", dispatch)
+	off, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil)
+	if err != nil || off != nil {
+		t.Fatalf("judgeDispatch = %#v, %v with no BROKER_JUDGE_DISPATCH_URL; want none", off, err)
 	}
 	policy := openIdentities(t, cfg).Policy()
 	for account, want := range map[string]string{exampleVMAccount: "ada@example.com", otherAccount: ""} {
@@ -109,16 +110,19 @@ func TestTheRequestMachineCarriesWhoIsResponsible(t *testing.T) {
 			t.Fatalf("the policy's person of %s = %q, want %q", account, person, want)
 		}
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, judgeDispatch(cfg), nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, off, nil)
 	if m.Assignees != nil {
 		t.Fatalf("request Machine's Assignees = %#v with no BROKER_JUDGE_DISPATCH_URL; want none", m.Assignees)
 	}
 
 	cfg.JudgeDispatchURL = "https://dispatch.internal.example"
-	cfg.JudgeDispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
-	dispatch := judgeDispatch(cfg)
-	if dispatch == nil || dispatch.BaseURL != cfg.JudgeDispatchURL || dispatch.Account == nil {
-		t.Fatalf("judgeDispatch = %#v; want a read of Dispatch at %s", dispatch, cfg.JudgeDispatchURL)
+	cfg.JudgeDispatchExchangeTokenFile = filepath.Join(t.TempDir(), "exchange-token")
+	if failed, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, nil); err == nil || failed != nil {
+		t.Fatalf("judgeDispatch with no local exchange = %#v, %v; want refusal", failed, err)
+	}
+	dispatch, err := judgeDispatch(cfg.JudgeDispatchSettings, cfg.PublicURL, localJudgeExchange{handler: http.NewServeMux()})
+	if err != nil || dispatch == nil || dispatch.BaseURL != cfg.JudgeDispatchURL || dispatch.HTTP == nil {
+		t.Fatalf("judgeDispatch = %#v, %v; want a read of Dispatch at %s", dispatch, err, cfg.JudgeDispatchURL)
 	}
 	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, dispatch, nil)
 	if got, ok := m.Assignees.(*judge.Dispatch); !ok || got != dispatch {

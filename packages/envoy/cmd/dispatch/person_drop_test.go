@@ -73,7 +73,7 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 	const token = "a-broker-token-scoped-to-alice"
 	broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: personDropSession, Person: dispatchTestLogin, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID,
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID,
 		Thumbprint: caller.JKT(),
 	})
 	path := "/api/v1/artifacts/" + specA + "/edits"

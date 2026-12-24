@@ -38,6 +38,7 @@ type AgentNameProps = AgentSubject &
     author?: boolean;
     className?: string;
     inline?: boolean;
+    state?: AgentState | undefined;
     stateWords?: AgentStateWords;
   };
 
@@ -85,6 +86,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
       <SessionAgentName
         className={props.className}
         inline={props.inline}
+        state={props.state}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
         variant={props}
@@ -102,6 +104,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
     <SessionAgentName
       className={props.className}
       inline={props.inline}
+      state={props.state}
       stateWords={props.stateWords}
       subject={{ actor }}
       variant={props}

@@ -512,7 +512,7 @@ From this directory:
 ```sh
 bun run test
 bun run test:main extensions/envoy.test.ts -t "<name>"   # one test, under the scripts' guard
-bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
+bun run typecheck
 bun run lint
 bun run build
 ```
@@ -524,19 +524,24 @@ the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an
 old form). It resolves a bare command name on the caller's PATH, or a relative path against the
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
 Actions they never skip. `bun run test:omp` runs them in one process, under the one
-`--timeout 50000` and the row-deadline preload:
+`--timeout 50000` and the row-deadline preload, all but the long-session case
+(`extensions/live-stop-long-session-omp.test.ts`), which sends for 90 s and runs alone under
+`--timeout 266000` (`bun run test:omp-long`):
 
 ```sh
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:omp-long
 ```
 
 Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for example
 `//packages/pi-envoy:bun_test_session_answers_omp`), and needs none of the three variables: each
 target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
 starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
-(the `tmux` tool, which sets `LEGION_TEST_TMUX`). Bazel declares the `omp` tool for linux x86_64
-alone (the pinned release's only Linux archive is linux-x64), so Bazel skips these targets on
-another machine. `extensions/envoy.test.ts` runs in three targets, each a part of its rows by name:
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`). Every such target is `small` but the long-session
+case's, `bun_test_live_stop_long_session_omp`, which is `medium` with its own `--timeout 266000`.
+Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
+linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
+three targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package
@@ -802,6 +807,9 @@ stores a file. The answer names the kind Dispatch stored: `a document (kind doc;
 
 An upload over a document the owner already holds under that name replaces every word of it, so it names the token of the version it replaces.
 That token is the one `dispatch doc-read` prints as `Document token: sha256:…`, and it travels in `--precondition-json '{"document":"sha256:…"}'`, beside the `--force` that asks the command for the document's next version.
+The same read prints `Delete count: <n>` under the token; the upload sends it as `--delete-count <n>`, so Dispatch refuses it `409 DOCUMENT_DELETED_SINCE_READ` if the document was deleted since that read.
+`--precondition-json` holds no count: a `delete_count` inside it is refused before anything is sent.
+An upload that names no count reads the document's text just before it writes and sends that read's count.
 A token behind the live document is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token the document carries now, and to upload again naming that token.
 An upload that names no token is taken for now, unchecked, since older `dispatch` commands cannot name one; Dispatch will refuse it `400 PRECONDITION_REQUIRED` again once every deployed command sends one, so name the token.
 A first upload of a name replaces no version, so it names no token.

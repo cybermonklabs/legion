@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
@@ -15,7 +15,15 @@ import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { settingsSectionGap } from "./classes";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
+import { MembersSection } from "./MembersSection";
 import { ProjectsSection } from "./ProjectsSection";
+
+const PhoneNotifications = lazy(() =>
+  import("../push/PhoneNotifications").then(
+    ({ PhoneNotifications }) => ({ default: PhoneNotifications }),
+    () => ({ default: () => null })
+  )
+);
 
 function fragmentId(hash: string): string | undefined {
   if (hash.length <= 1) return undefined;
@@ -76,6 +84,7 @@ export function SettingsPage(): ReactNode {
       </header>
       <div className={settingsSectionGap}>
         <ProjectsSection />
+        <MembersSection />
         <GitHubAccountSection />
         <AgentTokensSection />
         {credentialsAvailable.isPending || credentialsAvailable.data === null ? null : (
@@ -100,6 +109,9 @@ export function SettingsPage(): ReactNode {
         </section>
         <IssuePagePreference />
         <LegionDaemonsSection />
+        <Suspense fallback={null}>
+          <PhoneNotifications />
+        </Suspense>
       </div>
     </section>
   );

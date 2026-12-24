@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// ShellCheckImage is the copy of the actionlint image that .github/ci-images.yaml pins, which
-// holds ShellCheck 0.11.0 for linux/amd64 and linux/arm64. The report runs it when docker is on
-// PATH, so CI runs the release that the error gate, //.github/scripts:shellcheck_tree, runs from
-// the shellcheck row of .github/ci-tools.yaml.
 const ShellCheckImage = "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
 
 const shellcheckVersion = "0.11.0"
@@ -32,20 +28,16 @@ const shellcheckLoop = `s=$1; shift; for f; do shellcheck --norc --severity="$s"
 
 type shellcheckTool struct{}
 
-// NewShellCheck returns the ShellCheck adapter.
 func NewShellCheck() run.Tool { return shellcheckTool{} }
 
 func (shellcheckTool) Name() string       { return census.ShellCheck }
 func (shellcheckTool) Triggers() []string { return nil }
 func (shellcheckTool) Configs() []string  { return nil }
 
-// Plan has no units: ShellCheck reads each side's changed files alone.
 func (shellcheckTool) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan, error) {
 	return run.Plan{Pin: shellcheckVersion}, nil
 }
 
-// Run reads the version, then runs ShellCheck at style severity, every finding, over the side's
-// files. Inputs is the file count. Execute holds the version to the plan's pin.
 func (shellcheckTool) Run(ctx context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
 	docker := onPath("docker")
 	version, err := shellcheckVersionAt(ctx, side.Root, docker)
@@ -59,14 +51,6 @@ func (shellcheckTool) Run(ctx context.Context, _ run.Env, side run.Side, _ run.P
 	return run.Result{Version: version, Inputs: len(side.Files), Findings: findings}, nil
 }
 
-// ShellCheck runs ShellCheck over files, paths relative to root, at severity (error, warning, info
-// or style), with no .shellcheckrc, one process for each file (shellcheckLoop): in one container
-// of ShellCheckImage, of shellcheckCPUs and shellcheckMemory, when docker is on PATH, else with
-// the shellcheck on PATH, which it first holds to shellcheckVersion (the image is pinned by its
-// digest). Its findings carry no anchor. A version off the pin, a file whose process exited other
-// than 0 or 1 (137 named as the memory cap), and an output that does not parse or holds no
-// comments list, are each a *run.Unreadable; a failure of one file's process names that file. The
-// replay of the error gate runs it.
 func ShellCheck(ctx context.Context, root string, files []string, severity string) ([]diag.Finding, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {

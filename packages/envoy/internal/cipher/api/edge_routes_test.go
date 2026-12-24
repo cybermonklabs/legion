@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -52,7 +53,7 @@ func newTestEdgeMuxClocked(t *testing.T, ping func(context.Context) error, now f
 func newTestEdgeMuxOn(t *testing.T, ping func(context.Context) error, now func() time.Time, clk clock.Clock, pingTimeout time.Duration) *http.ServeMux {
 	t.Helper()
 	provider, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.internal.example/credentials/machine", ProofSkew: time.Minute,
 	}, nil)
 	if err != nil {
@@ -154,21 +155,6 @@ func driveHungEdgePing(t *testing.T, mux *http.ServeMux, fake *clocktest.Fake, e
 	}
 }
 
-// TestTheEdgesHealthWritesOneLineAPing: anyone on the internet can call the edge's GET /healthz,
-// so no caller writes a log line of its own, and each ping that fails writes one. While the
-// database hangs, five callers that give up after 20ms each get 503, and the one ping they share,
-// which runs on a context of its own until its own timeout (armed on the server's clock at
-// healthPingTimeout, read from the fake and moved past only after the caller's own context ended),
-// writes one ERROR line. In the next cache window, with the database failing, fifty callers all
-// get 503 DATABASE_UNAVAILABLE, and the one ping they share writes one more. Each line names
-// port=edge. The cache's clock moves only when the test moves it, so no load makes the checks
-// cross a window.
-//
-// The named reverts: ping on the caller's context and keep or log the result only while that
-// context has not ended, as before, and the hung database writes no line; log every failed check
-// through writeUnavailable at the edge too, and the callers write fifty-five lines, none naming a
-// port.
-//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 	log := &logtest.Recorder{}
@@ -236,14 +222,6 @@ func TestAnEdgesOwnPingTimeoutBoundsItsHungPing(t *testing.T) {
 	driveHungEdgePing(t, mux, fake, entered, edgeTestPingTimeout, "the edge's GET /healthz")
 }
 
-// TestTheEdgesDefaultPingIsBoundedAndLogsOnceAWindow holds the deployment's default wiring (nil
-// Deps.Clock, zero Edge.PingTimeout) on the wall clock without waiting for any deadline: five
-// checks in one cache window each answer 503 DATABASE_UNAVAILABLE, enter the ping once with a
-// context deadline no more than healthPingTimeout off, and write one ERROR line naming port=edge.
-//
-// The named revert: leave cachedPing's timeout unarmed when Deps.Clock is nil, and the ping sees
-// no deadline on its context.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -336,14 +314,14 @@ func TestTheEdgeAnswersOnlyPostOnItsLoginPaths(t *testing.T) {
 func TestTheEdgeRefusesADepsItCannotServe(t *testing.T) {
 	t.Parallel()
 	provider, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.internal.example/credentials/machine", ProofSkew: time.Minute,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	noDeviceGrant, err := oauth.New(oauth.Config{
-		Secret: make([]byte, 32), DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour, ProofSkew: time.Minute,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour, ProofSkew: time.Minute,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -409,6 +387,15 @@ func TestTheEdgesTokenHooksServeAPersonOutsideTheWorkspaceAlone(t *testing.T) {
 	}
 	if err := hooks.Before(context.Background(), oauth2.GrantTypeRefreshToken, map[string]any{"operator": "outside@outside.example"}); err != nil || ran != 1 {
 		t.Fatalf("a refresh of an outside person's login = %v with the broker's own Before run %d times, want it run once", err, ran)
+	}
+	broker := edgeTokenHooks((&machine.Service{}).TokenHooks(), []string{"example.com", "second.example"})
+	for _, grant := range []oauth2.GrantType{oauth2.GrantTypeRefreshToken, oauth2.GrantTypeDeviceCode} {
+		err := broker.Before(context.Background(), grant, map[string]any{oauthwire.ClaimOperator: "outside@outside.example", oauthwire.ClaimCredentialID: 42.0})
+		if !errors.Is(err, oauth.ErrLoginEnded) {
+			t.Errorf("%s of an outside person's login whose credential_id is a number = %v, want oauth.ErrLoginEnded, which the provider answers invalid_grant", grant, err)
+		}
+		refusedAs(t, fmt.Sprintf("%s of a login whose operator is a number", grant),
+			broker.Before(context.Background(), grant, map[string]any{oauthwire.ClaimOperator: 42.0, oauthwire.ClaimCredentialID: "c1"}), "invalid_grant", "EDGE_WORKSPACE_LOGIN")
 	}
 	for _, row := range []struct {
 		what    string

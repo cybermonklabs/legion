@@ -126,15 +126,6 @@ func (ts *testServer) endedCounted(t *testing.T, callerClass, cancelledLabels st
 
 const heldLoginValue = `{"type":"authorized_user","client_id":"client","client_secret":"secret","refresh_token":"refresh"}`
 
-// TestAReleaseWhoseRequestEndedIsNoFailure: a release whose caller goes away while the broker reads
-// the stored value, or while its minter waits on Google, failed on the request's end and not on
-// the store, the upstream or the broker: it is counted cancelled under the 503 REQUEST_ENDED, and
-// writes neither "broker: read grant values failed" nor "broker: mint failed", as a reread and a
-// held read whose caller went away write nothing.
-//
-// The named revert: answer a release's error as before, whatever the request's context, and the
-// value read writes "broker: read grant values failed" and the mint "broker: mint failed".
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -153,12 +144,12 @@ func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
 				t.Fatalf("reread HELD_LOGIN = %d %s", status, body)
 			}
 		}, func(ts *testServer, entered chan<- struct{}) {
-			ts.machine.Minters = map[string]requests.Minter{
-				policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
+			ts.machine.Minters = map[string]requests.TypeMinter{
+				policy.TypeGoogleLogin: {Mint: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
 					entered <- struct{}{}
 					<-ctx.Done()
 					return secrets.Minted{}, fmt.Errorf("%w: Google was cancelled before it answered", secrets.ErrMintUpstream)
-				},
+				}},
 			}
 		}},
 	} {
@@ -184,11 +175,6 @@ func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
 	}
 }
 
-// TestAReleaseWhoseStoreFailsWhileItsRequestLivesIsAFailure: a release whose read of the stored
-// value fails while its caller still waits is the store's failure: 500 INTERNAL with its
-// "broker: read grant values failed" line at ERROR. TestAFailedMintIs502MintFailed holds the same
-// of a mint that fails while its release lives.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -207,13 +193,6 @@ func TestAReleaseWhoseStoreFailsWhileItsRequestLivesIsAFailure(t *testing.T) {
 	}
 }
 
-// TestAPendingListWhoseRequestEndedIsNoFailure: a read of the pending list whose caller goes away
-// while the store holds the read is counted cancelled under the 503 REQUEST_ENDED and writes no
-// "broker: list pending requests failed", while a read the store fails for a caller still waiting
-// is that 500 INTERNAL and that line.
-//
-// The named revert: answer every failed read as before, and the ended read writes the line.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).

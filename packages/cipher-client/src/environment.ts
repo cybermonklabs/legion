@@ -13,6 +13,7 @@ import {
 } from "./github-actions-identity";
 import { MACHINE_AUDIENCE_VAR } from "./machine-audience";
 import { METADATA_HOST_VAR, metadataIdentity } from "./metadata-identity";
+import { paneIdentity } from "./pane-identity";
 import { personIdentity } from "./person-identity";
 import { poolIdentity } from "./pool-identity";
 import { projectedToken } from "./projected-token";
@@ -57,6 +58,8 @@ export const IDENTITY_METADATA = "metadata";
 export const IDENTITY_POOL = "pool";
 export const IDENTITY_GITHUB_ACTIONS = "github-actions";
 export const IDENTITY_DEVICE_LOGIN = "device-login";
+export const IDENTITY_PANE = "pane";
+export const PANE_REGISTRAR_VAR = "AGENT_SECRETS_PANE_REGISTRAR";
 
 export const BROKER_VARIABLES = [
   BROKER_URL_VAR,
@@ -64,6 +67,7 @@ export const BROKER_VARIABLES = [
   TOKEN_FILE_VAR,
   MACHINE_TOKEN_FILE_VAR,
   KEY_DIR_VAR,
+  PANE_REGISTRAR_VAR,
   ENROLL_WAIT_VAR,
   MACHINE_AUDIENCE_VAR,
   METADATA_HOST_VAR,
@@ -131,9 +135,11 @@ export function machineIdentity(env: BrokerEnvironment): TokenSource | undefined
       const brokerUrl = required(env, BROKER_URL_VAR, kind);
       return new DeviceLoginIdentity({ path: deviceLoginFile(env), brokerUrl });
     }
+    case IDENTITY_PANE:
+      return paneIdentity(required(env, PANE_REGISTRAR_VAR, kind), PANE_REGISTRAR_VAR);
     default:
       throw new Error(
-        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS} or ${IDENTITY_DEVICE_LOGIN}`
+        `${IDENTITY_VAR} names no identity this machine can prove; it takes ${IDENTITY_KUBERNETES}, ${IDENTITY_METADATA}, ${IDENTITY_POOL}, ${IDENTITY_GITHUB_ACTIONS}, ${IDENTITY_DEVICE_LOGIN} or ${IDENTITY_PANE}`
       );
   }
 }
@@ -192,7 +198,8 @@ export async function tokenFileClient(
 async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
   if (boxKey !== undefined) return boxKey;
   const dir = value(env, KEY_DIR_VAR);
-  if (dir !== "" && value(env, IDENTITY_VAR) === IDENTITY_KUBERNETES) {
+  const identity = value(env, IDENTITY_VAR);
+  if (dir !== "" && (identity === IDENTITY_KUBERNETES || identity === IDENTITY_PANE)) {
     return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED);
   }
   return await newDpopKey();

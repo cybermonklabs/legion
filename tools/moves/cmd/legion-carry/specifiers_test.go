@@ -21,7 +21,7 @@ var update = flag.Bool("update", false, "rewrite "+specifiersExpected+" with wha
 
 func TestSpecifiersPrintsTheFixturesResolutions(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 	fixture := os.DirFS(specifiersFixture)
 	files := map[string]string{}
 	err := fs.WalkDir(fixture, ".", func(p string, d fs.DirEntry, err error) error {
@@ -71,7 +71,7 @@ func TestSpecifiersPrintsTheFixturesResolutions(t *testing.T) {
 
 func TestSpecifiersPrintsAFileTypeScriptCannotParseAndExits1(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 	dir := testrepo.Init(t, map[string]string{
 		"app/bad.ts":  "import { from \"../lib/lib\";\n",
 		"app/main.ts": "import { x } from \"../lib/lib\";\n",
@@ -94,7 +94,7 @@ func TestSpecifiersPrintsAFileTypeScriptCannotParseAndExits1(t *testing.T) {
 
 func TestSpecifiersPrintsAFileThePassRefusesAndExits1(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 	const importer = "import { x } from \"../lib/lib\";\n"
 	dir := testrepo.Init(t, map[string]string{
 		"app/bom.ts":     "\xff\xfe" + importer,
@@ -117,7 +117,6 @@ func TestSpecifiersPrintsAFileThePassRefusesAndExits1(t *testing.T) {
 }
 
 func TestSpecifiersWithNoBunIsARefusal(t *testing.T) {
-	testrepo.Isolate(t)
 	dir := testrepo.Init(t, map[string]string{"main.ts": "import \"./lib\";\n", "lib.ts": ""})
 	git, err := exec.LookPath("git")
 	if err != nil {

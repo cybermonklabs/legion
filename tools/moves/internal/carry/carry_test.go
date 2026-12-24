@@ -3,6 +3,7 @@ package carry_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,7 +16,6 @@ import (
 )
 
 func TestCarryIgnoresTheCallersGitEnvironment(t *testing.T) {
-	testrepo.Isolate(t)
 	h := newRename(t, branchWork())
 	for name, value := range map[string]string{
 		"GIT_LITERAL_PATHSPECS": "1",
@@ -37,7 +37,6 @@ func TestCarryIgnoresTheCallersGitEnvironment(t *testing.T) {
 }
 
 func TestCarryIgnoresTheCallersGitConfig(t *testing.T) {
-	testrepo.Isolate(t)
 	history := func(t *testing.T) rename {
 		dir := testrepo.Init(t, map[string]string{".gitattributes": "f.txt merge=evil\n", "f.txt": "a\nb\nc\nd\ne\n"})
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -59,14 +58,15 @@ func TestCarryIgnoresTheCallersGitConfig(t *testing.T) {
 	})
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", "")
 	if err := os.Unsetenv("GIT_CONFIG_GLOBAL"); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := testrepo.Try(hostile.dir, "git", "merge-tree", "--write-tree", hostile.head, hostile.upstream); err == nil {
+	if out, err := callerMergeTree(hostile.dir, hostile.head, hostile.upstream); err == nil {
 		t.Fatalf("plain git merge-tree merged clean under the hostile configuration, so it changes nothing here:\n%s", out)
 	}
-	o := runCarry(t, carry.Options{Dir: hostile.dir, Target: "main"})
+	o := runCarryContext(t, testrepo.WithGitIdentity(t.Context()), carry.Options{Dir: hostile.dir, Target: "main"})
 	if o.err != nil || o.code != 0 {
 		t.Fatalf("the carry under a hostile global git configuration did not carry clean:\n%s", o)
 	}
@@ -79,7 +79,6 @@ func TestCarryIgnoresTheCallersGitConfig(t *testing.T) {
 }
 
 func TestCarryIgnoresTheCallersGlobalAttributes(t *testing.T) {
-	testrepo.Isolate(t)
 	dir := testrepo.Init(t, map[string]string{"f.txt": "a\nb\nc\nd\ne\n"})
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	testrepo.Commit(t, dir, map[string]string{"f.txt": "A\nb\nc\nd\ne\n"}, nil, "main edits line 1")
@@ -89,16 +88,24 @@ func TestCarryIgnoresTheCallersGlobalAttributes(t *testing.T) {
 	testrepo.Write(t, home, map[string]string{".config/git/attributes": "* merge=binary\n"})
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	if out, err := testrepo.Try(dir, "git", "merge-tree", "--write-tree", "branch", "main"); err == nil {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	if out, err := callerMergeTree(dir, "branch", "main"); err == nil {
 		t.Fatalf("plain git merge-tree merged clean under the default-location attributes file, so it changes nothing here:\n%s", out)
 	}
-	o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+	o := runCarryContext(t, testrepo.WithGitIdentity(t.Context()), carry.Options{Dir: dir, Target: "main"})
 	if o.err != nil || o.code != 0 {
 		t.Fatalf("the carry under a default-location global attributes file did not carry clean:\n%s", o)
 	}
 	if content := testrepo.Show(t, dir, "HEAD", "f.txt"); content != "A\nb\nc\nd\nE" {
 		t.Fatalf("f.txt is %q, want both edits", content)
 	}
+}
+
+func callerMergeTree(dir, head, target string) (string, error) {
+	cmd := exec.Command("git", "merge-tree", "--write-tree", head, target)
+	cmd.Dir = dir
+	return testrepo.TryCommand(cmd)
 }
 
 func checkCarried(t *testing.T, dir, rev string) {
@@ -130,7 +137,7 @@ func checkCarried(t *testing.T, dir, rev string) {
 }
 
 func TestTransformedBaseCarryRename(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	h := newRename(t, branchWork())
 	o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 	if o.err != nil || o.code != 0 {
@@ -159,8 +166,8 @@ func TestTransformedBaseCarryRename(t *testing.T) {
 }
 
 func TestTransformedBaseCarryTwoMoveComposition(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(t.Context())
 	dir := testrepo.Init(t, map[string]string{"one/f.txt": "l1\nl2\nl3\n", "one/keep.txt": "k\n", "docs/where.md": "Files live in one/f.txt.\n"})
 	h := rename{dir: dir, base: testrepo.Git(t, dir, "rev-parse", "HEAD")}
 	r := openRepo(t, dir)
@@ -214,7 +221,7 @@ func TestTransformedBaseCarryTwoMoveComposition(t *testing.T) {
 
 func TestTransformedBaseCarryJJWorkspace(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 	h := newRename(t, branchWork())
 	gitClone := t.TempDir()
 	testrepo.Git(t, gitClone, "clone", "-q", "--no-local", h.dir, ".")
@@ -226,6 +233,7 @@ func TestTransformedBaseCarryJJWorkspace(t *testing.T) {
 
 	for _, mode := range []string{"--colocate", "--no-colocate"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			ws := filepath.Join(t.TempDir(), "ws")
 			testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, h.dir, ws)
 			testrepo.JJ(t, ws, "new", h.head)
@@ -251,7 +259,7 @@ func TestTransformedBaseCarryJJWorkspace(t *testing.T) {
 }
 
 func TestCarryReportsConflictedPathsAsASCIILiterals(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	const conflicted = "conflicts/name with café.txt"
 	dir := testrepo.Init(t, map[string]string{conflicted: "base\n"})
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")

@@ -257,9 +257,6 @@ func TestEachWitnessKeepsItsIdentity(t *testing.T) {
 	}
 }
 
-// The 7-day join keeps one copy of each row by its original source identity, as a late report and
-// its leg's original, in two days' collections, hold it. GitHub's run_attempt and Bazel's attempt
-// are part of that identity: a re-run leg and a retry within one attempt are rows of their own.
 func TestTheJoinKeepsOneCopyOfEachRowByItsSourceIdentity(t *testing.T) {
 	t.Parallel()
 	failed := mk("//:t", keyA, "FAILED", 1)

@@ -1,6 +1,9 @@
 package api
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	KeySetAccount      = "account"
@@ -26,6 +29,16 @@ func KeySetRoutes() []KeySetRoute {
 	for _, route := range routes() {
 		if class, ok := keySetClasses[route.Handler.auth]; ok {
 			rows = append(rows, KeySetRoute{Method: route.Method, Pattern: route.Pattern, Class: class, Bound: route.Handler.bound})
+		}
+	}
+	return rows
+}
+
+func BucketIsolationRoutes() []KeySetRoute {
+	rows := KeySetRoutes()
+	for _, route := range routes() {
+		if route.Handler.auth == authSignIn || route.Handler.auth == authNone && strings.HasPrefix(route.Pattern, signInRoutes) {
+			rows = append(rows, KeySetRoute{Method: route.Method, Pattern: route.Pattern})
 		}
 	}
 	return rows

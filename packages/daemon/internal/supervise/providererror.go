@@ -41,17 +41,30 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
 	beforeClean := m.cleanTurnAfter(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence})
-	_, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
+	turn := providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code, beforeCleanTurn: beforeClean,
 		line:  "supervise: a turn that ran no prompt of the daemon's ended in a provider error",
 		attrs: []any{"generation", r.Generation, "sequence", r.Sequence, "code", r.Code},
 		turn:  "a turn this claim's agent ran with no prompt of the daemon's",
 		next: "the last of them ran no prompt of the daemon's (a phase reminder, an Envoy message or a " +
 			"background job's result), so the daemon sends no task again for it",
-	})
+	}
+	back := askBackNone
+	if !beforeClean {
+		back = m.askTakeBack(r)
+	}
+	if back != askBackNone {
+		turn.line = "supervise: a turn that carried a task the plugin was answered ended in a provider error; the task is kept and sent again"
+		turn.next = fmt.Sprintf("the last of them carried a task its plugin was answered, which the daemon keeps and sends again every %s at most", promptRetryMax)
+		turn.before = func(ctx context.Context) error { return m.takeBackAsked(ctx, back) }
+	}
+	cause, failed, err := m.providerErrorTurnEnded(ctx, turn)
 	m.turnOutcomeFailed = failed
 	if err != nil || failed {
 		return err
+	}
+	if back != askBackNone {
+		return m.providerErrorClears(ctx, cause)
 	}
 	return m.persist(ctx)
 }

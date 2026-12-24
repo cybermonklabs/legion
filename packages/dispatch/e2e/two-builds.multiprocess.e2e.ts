@@ -524,6 +524,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
+      route: "/projects/:key/access",
+      shows: (page) => [
+        page
+          .getByRole("heading", { exact: true, name: "People on the access list" })
+          .or(heading(page, "Page not found")),
+      ],
+      url: "/projects/CORE/access",
+    },
+    {
       route: "/projects/:key/documents",
       shows: (page) => [
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),
@@ -794,8 +803,6 @@ async function walk(
         }
       } catch (error) {
         for (const locator of shows) {
-          // The visit has already failed, so this reads once which landmarks are missing at the
-          // failure, for its message: a wait here would only add a timeout to a failed visit.
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
         if (problems.length === 0) problems.push(String(error));
@@ -1126,8 +1133,6 @@ async function roll(
           .toBe(true);
       } catch (error) {
         for (const locator of shows) {
-          // The visit has already failed, so this reads once which landmarks are missing at the
-          // failure, for its message: a wait here would only add a timeout to a failed visit.
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
         }
         if (problems.length === 0) problems.push(String(error));

@@ -92,7 +92,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec, err = s.workerSpawnSpec(ctx, c)
 	}
 	if err != nil {
-		return runtime.SpawnSpec{}, err
+		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
 	passthrough(spec.Env, stallLimitVariables...)
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile

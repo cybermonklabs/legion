@@ -6,7 +6,6 @@ scratch=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/go-caches.XXXXXXXX")
 scratch=$(cd -- "$scratch" && pwd -P)
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/bin" "$scratch/home" "$scratch/host build" "$scratch/host modules" "$scratch/retained"
-# Tool discovery needs paths, not the tools themselves: the tests stop before a build starts.
 for tool in bun bunx python3; do ln -s "$(type -P true)" "$scratch/bin/$tool"; done
 export PATH="$scratch/bin:$PATH"
 
@@ -20,7 +19,6 @@ expect() {
   fi
 }
 
-# Observe the exported values at the first mkdir after live-stop enters its private HOME.
 cat >"$scratch/observe-setup" <<'BASH'
 mkdir() {
   if [[ -n ${LEGION_E2E_RUN:-} && $HOME = "$LEGION_E2E_RUN/home" ]]; then

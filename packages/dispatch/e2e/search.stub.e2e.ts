@@ -13,8 +13,16 @@ import { expect } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
-import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
+import {
+  openSearchFromRail,
+  searchable,
+  searchSession,
+  searchTerm,
+  seedSearchFixture,
+} from "./search";
 import { stubbed } from "./stub/stub-test";
+
+const ownerSearchTerm = "conversation";
 
 const test = stubbed(async () => ({
   ...(await seedSearchFixture()),
@@ -43,6 +51,7 @@ const phoneTest = stubbed(async () => {
 const groupTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Conversation view" });
+  await searchable(ownerSearchTerm, "issue", issue.key);
   return { issue: issue.key };
 });
 
@@ -125,7 +134,7 @@ groupTest("each palette group is named by its owner row", async ({ page, scene }
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press(`${await modKey(page)}+k`);
-  await page.getByRole("combobox", { name: "Search" }).fill("conversation");
+  await page.getByRole("combobox", { name: "Search" }).fill(ownerSearchTerm);
   const group = page.getByRole("group", { name: new RegExp(`^${scene.issue}: `) });
   await expect(group).toBeVisible();
   await expect(group.getByRole("option").first()).toBeVisible();

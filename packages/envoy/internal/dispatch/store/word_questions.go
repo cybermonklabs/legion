@@ -52,6 +52,11 @@ func (s *Store) RecordDefineUse(ctx context.Context, q DefineUseWriter, use Defi
 	return nil
 }
 
+func (s *Store) UpdateDefineUseModel(ctx context.Context, q DefineUseWriter, id, served string) error {
+	_, err := q.Exec(ctx, `update word_questions set model = $2 where text_key = 'define:' || $1`, id, served)
+	return err
+}
+
 type ReaderWord struct {
 	Word  string    `json:"word"`
 	Times int       `json:"times"`

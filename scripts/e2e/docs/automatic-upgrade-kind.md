@@ -61,9 +61,9 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`part2-the-task-resumes-in-its-session-with-its-work`|the implementer's first turn in the replacement pod, which the task the replacement cut off opens when the daemon sends it again, carries its session's turns, the daemon lists the same session, and the pod's workspace holds work 1 and work 2; the task and the question are kept|
 |`no-controller-took-a-turn`|the project's controller sent no model request and was never launched|
 
-The driver gives version 2 as `register_plan` does once it has read the document (`nameSecondImplementer`): the plan's checks (`plan.Refusals`), then `intake.PlanGiven` under the route's own id, with version 1 as the plan in force the route read, applied through the workflow, which judges the version's attestation against the stored plan in force (`plan.UnattestedSince`) while it applies it.
+The driver gives version 2 as `register_plan` does once it has read the document (`nameSecondImplementer`): it runs the plan's checks (`plan.Refusals`) and gives the workflow `intake.PlanGiven` under the route's own id, with version 1 as the plan in force the route read.
 The workflow takes it because it changes only waiting task `b`, adds waiting task `c` and keeps running task `a`, its step and its agent; its naming of agents keeps `a`'s implementer, gives the key `followup` the agent `implementer-2`, and gives `c`'s reviewer the name `reviewer` that `b`'s reviewer had (`record.NameAgents`).
-Task `c`'s reviewer attests the work of `a` and `b`, which `register_plan` asks of a task whose steps a version changes, as `b`'s, and of a task whose attester it takes away, as `a`'s, which `b`'s reviewer attested in version 1.
+Task `c`'s reviewer attests the work of `a` and `b`; in version 1, `b`'s reviewer attests `a`'s work.
 The plan's agents include those of waiting tasks, so the pod lacks a slot while `b` cannot start yet; the drift, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
 Where no turn of the implementer opens on its own where the driver waits for one (the refusal's message, or the resume after the second round), the driver delivers a task through the operator's API and `report.json` records it as a person's act.
 

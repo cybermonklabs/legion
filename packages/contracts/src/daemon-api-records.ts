@@ -505,9 +505,10 @@ export interface DaemonApiRecords {
   readonly enumeratedFields: readonly EnumeratedFieldRow[];
 }
 
-export function daemonApiRecords(fixtureDir: string): DaemonApiRecords {
-  const read = (name: string): unknown =>
-    JSON.parse(readFileSync(path.join(fixtureDir, name), "utf8"));
+export function daemonApiRecords(
+  fixtureDir: string,
+  read = (name: string): unknown => JSON.parse(readFileSync(path.join(fixtureDir, name), "utf8"))
+): DaemonApiRecords {
   const released = z
     .array(z.number().int().positive())
     .min(1)

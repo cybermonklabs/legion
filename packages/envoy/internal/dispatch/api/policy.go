@@ -37,6 +37,8 @@ type Policy struct {
 	DelegationState         string
 	DelegationRead          bool
 	ResultsScope            bool
+	Judge                   *JudgeAdmission
+	PublisherReads          bool
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -63,10 +65,9 @@ type Policy struct {
 	Deadline                Deadline
 	StatusChangeForm        bool
 	AnswersLatency          bool
-	// past answer (refuseLimitedToken).
-	RefusesCut         bool
-	RefusesClosedOwner bool
-	AbsentFields       []asof.AbsentField
+	RefusesCut              bool
+	RefusesClosedOwner      bool
+	AbsentFields            []asof.AbsentField
 }
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
@@ -74,6 +75,14 @@ type Freshness int
 
 // Deadline is how long a route's request may run. Its zero value is every route's today.
 type Deadline int
+
+// JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
+// project-free credential calls only the GET routes that state one, and the limited-token gate
+// answers it 401 on every other route.
+type JudgeAdmission struct {
+	// Slug, when set, admits the judge only where the request's {slug} is Slug.
+	Slug string
+}
 
 // WithDefaults is p with each field it leaves at its zero value taken from defaults.
 func (p Policy) WithDefaults(defaults Policy) Policy {
@@ -89,6 +98,7 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 
 var operationOnlyFields = []string{
 	"Auth", "Sight", "AdminsReach", "AccessAccountsReach", "OAuthScopes", "OAuthAlternative", "Read", "Scope", "CallerIntrospection", "ResultsScope",
+	"Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
 	"Delegation", "DelegationState", "DelegationRead",
 }
@@ -124,6 +134,7 @@ func (row routeRow) policy() Policy {
 		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
+		Judge: row.Judge, PublisherReads: row.PublisherReads,
 	}
 }
 
@@ -141,6 +152,7 @@ func (declaration routeDecl) policy() Policy {
 		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
 		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
 		AbsentFields: declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
+		Judge: declaration.Judge,
 	}
 	if strings.Contains(declaration.Pattern, "{session_id}") {
 		policy.SessionPath = "session_id"
@@ -168,6 +180,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
+		Judge: p.Judge, PublisherReads: p.PublisherReads,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -95,6 +96,7 @@ type serverChangeSoak struct {
 	gates   []*testnats.Gate
 	standIn *natsgo.Conn
 	js      natsgo.JetStreamContext
+	streams natsgo.JetStreamContext
 	client  *http.Client
 	stopped chan struct{}
 
@@ -139,7 +141,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	urls := cluster.URLs()
 	env := []string{"ENVOY_NATS_REPLICAS=" + strconv.Itoa(serverChangeReplicas)}
 	holderURLs := strings.Join(urls, ",")
-	provisionListenerServer(t, holderURLs, env)
+	listenertest.Provision(t, holderURLs, env)
 	holder := startListenerProcessAsIs(t, binary, holderURLs, "holder-host", env...)
 	sender := startListenerProcessAsIs(t, binary, strings.Join([]string{urls[2], urls[0], urls[1]}, ","), "sender-host", env...)
 	holder.waitHealthy(t)
@@ -158,6 +160,10 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	if err != nil {
 		t.Fatalf("open JetStream on the test's own client: %v", err)
 	}
+	streams, err := checks.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the streams on the test's own client: %v", err)
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 64
 	s := &serverChangeSoak{
@@ -166,6 +172,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		sender:      sender,
 		via:         via,
 		js:          js,
+		streams:     streams,
 		client:      &http.Client{Transport: transport},
 		stopped:     make(chan struct{}),
 		dropped:     make(chan time.Time, 1),
@@ -282,7 +289,7 @@ func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path st
 		if err == nil && status == http.StatusOK {
 			return
 		}
-		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+deliveryReasonConsumerError+`"`)) {
+		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+string(refusedConsumerError)+`"`)) {
 			t.Fatalf("%s: status %d: %s %v", path, status, answer, err)
 		}
 		if time.Now().Add(serverChangeReconnectWait).After(deadline) {
@@ -319,7 +326,7 @@ func (s *serverChangeSoak) awaitStandInSeenBySenders(t *testing.T) {
 func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 	if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 		if msg.Reply != "" {
-			_ = msg.Respond([]byte(relayReplyDone))
+			_ = msg.Respond([]byte(bus.RelayReplyDone))
 		}
 		return
 	}
@@ -332,7 +339,7 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		s.mu.Unlock()
 		return
 	}
-	for _, reply := range []string{relayReplyReceived, relayReplyDone} {
+	for _, reply := range []string{bus.RelayReplyReceived, bus.RelayReplyDone} {
 		if err := msg.Respond([]byte(reply)); err != nil {
 			s.mu.Lock()
 			s.replyFailures = append(s.replyFailures, fmt.Sprintf("%s to %s on %s: %v", reply, envelope.EventID, subject, err))
@@ -619,7 +626,7 @@ func drain[T any](signal chan T) {
 func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
 	t.Helper()
 	names := []string{bus.Stream}
-	for name := range s.js.StreamNames() {
+	for name := range s.streams.StreamNames() {
 		if strings.HasPrefix(name, "KV_") {
 			names = append(names, name)
 		}
@@ -630,7 +637,7 @@ func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
 		}
 	}
 	for _, name := range names {
-		testnats.AwaitStreamCopies(t, s.js, name, serverChangeReplicas)
+		testnats.AwaitStreamCopies(t, s.streams, name, serverChangeReplicas)
 	}
 }
 

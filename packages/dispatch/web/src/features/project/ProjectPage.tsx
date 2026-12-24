@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -31,15 +31,22 @@ import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildProjectPath, type ProjectTab, parseProjectPath } from "../refs/page-routes";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
+import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
-import { IssuesTable } from "./IssuesTable";
+import { ProjectAccessPanel } from "./ProjectAccessPanel";
 import { ProjectDeliveryTab } from "./ProjectDeliveryTab";
 import { ProjectPipelineTab } from "./ProjectPipelineTab";
+
+const IssuesTable = lazy(() =>
+  importWhenOnline(() => import("./IssuesTable")).then((module) => ({
+    default: module.IssuesTable,
+  }))
+);
 
 const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: "Architecture" };
 const tabs: readonly TabDefinition<ProjectTab>[] = [
@@ -47,6 +54,7 @@ const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "documents", label: "Documents" },
   { id: "delivery", label: "Delivery" },
   { id: "pipeline", label: "Pipeline" },
+  { id: "access", label: "Access" },
 ];
 
 type IssueView = "list" | "board";
@@ -107,10 +115,12 @@ export function ProjectPage(): ReactNode {
       when: () => route?.kind === "issues",
     },
   ]);
+  const standaloneAccess = route?.kind === "access" && project === undefined && !projects.isPending;
   useDocumentTitle(
     project === undefined || route === undefined
       ? "Not found · Dispatch"
-      : `${route.project} · ${project.name} · Dispatch`
+      : `${route.project} · ${project.name} · Dispatch`,
+    !standaloneAccess
   );
   if (route === undefined || route.kind === "document") {
     return <NotFoundPage />;
@@ -122,6 +132,9 @@ export function ProjectPage(): ReactNode {
       retrying={sources.isFetching}
     />
   );
+  if (standaloneAccess) {
+    return <ProjectAccessPanel key={route.project} project={route.project} standalone />;
+  }
   if (projects.isPending) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
@@ -284,7 +297,9 @@ export function ProjectPage(): ReactNode {
       >
         {activeTab === "issues" ? (
           issueView === "list" ? (
-            <IssuesTable key={route.project} listing={{ project: route.project }} />
+            <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
+              <IssuesTable key={route.project} listing={{ project: route.project }} />
+            </Suspense>
           ) : (
             <IssueBoard
               key={route.project}
@@ -304,6 +319,18 @@ export function ProjectPage(): ReactNode {
         role="tabpanel"
       >
         {activeTab === "documents" ? <DocumentList project={route.project} /> : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "access"}
+        aria-labelledby="project-access-tab"
+        className="mt-3"
+        hidden={activeTab !== "access"}
+        id="project-access-panel"
+        role="tabpanel"
+      >
+        {activeTab === "access" ? (
+          <ProjectAccessPanel key={route.project} project={route.project} />
+        ) : null}
       </div>
       <div
         aria-hidden={activeTab !== "delivery"}

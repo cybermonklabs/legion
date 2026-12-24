@@ -110,6 +110,8 @@ func OwedMergeForward(pr PullRequest, issue Issue, runs []Run, at phase.Phase) (
 	return asked, open && MergeForwardOwedAt(asked, issue, runs, pr.Task, at)
 }
 
+// the hold of each worker a move, a retry, a launch's ready or admission's owed-entry send
+// starts (workflow's heldWorker, holdStartedWorker);
 func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase, role claim.Role) bool {
 	if pr == nil {
 		return false

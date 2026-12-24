@@ -30,14 +30,15 @@ import (
 )
 
 type tourStep struct {
-	Method       string
-	Pattern      string
-	Name         string
-	Setup        func(t *testing.T, tour *routeTour) tourRequest
-	Status       int
-	Missing      []tourMissing
-	NoCredential apicode.Code
-	ReplayMoves  []string
+	Method            string
+	Pattern           string
+	Name              string
+	Setup             func(t *testing.T, tour *routeTour) tourRequest
+	Status            int
+	Missing           []tourMissing
+	NoCredential      apicode.Code
+	ReplayMoves       []string
+	RefusesUndeclared bool
 }
 
 type tourRequest struct {
@@ -101,9 +102,8 @@ func tourSteps() []tourStep {
 	return steps
 }
 
-// v2RouteTour is TestV2RouteTour's walk of table, the composed routes with their test hooks in: it
-// walks every /api/v2 route of table the rules of /api/v2 bind, one step at least each, and holds
-// each step to what every route answers alike:
+// TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
+// and holds each step to what every route answers alike:
 //
 //   - contract: each step answers with the expected status. The same response must match the
 //     committed /api/v2 document for that operation and status: required members, declared
@@ -125,11 +125,6 @@ func tourSteps() []tourStep {
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
-//
-// Each subtest runs beside the others, on a tour of its own (newRouteTour) that walks table
-// (routeTour.walking), with steps of its own (tourSteps): unknown-keys fingerprints the whole
-// database around each write step and replays counts the whole event log, so a write a subtest
-// beside them made on a shared tour would read as the step's own.
 func v2RouteTour(t *testing.T, table []apiRoute) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
@@ -207,6 +202,19 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 					body = map[string]any{}
 				}
 				request.Body = withUndeclaredMember(t, body)
+				if step.RefusesUndeclared {
+					awaitBackgroundWrites(t, tour.served)
+					before := databaseFingerprint(t, tour.database)
+					response := tour.send(t, route, request, "")
+					if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_JSON" ||
+						!strings.Contains(text, "zz_undeclared") {
+						t.Fatalf("with a member the route does not declare: answered %d %s, want 400 INVALID_JSON naming zz_undeclared",
+							response.Code, response.Body.String())
+					}
+					awaitBackgroundWrites(t, tour.served)
+					assertUnchanged(t, step.name()+" with an undeclared member", before, databaseFingerprint(t, tour.database))
+					return
+				}
 				if response := tour.send(t, route, request, ""); response.Code != step.Status {
 					t.Fatalf("with a member the route does not declare: answered %d %s, want %d as without it",
 						response.Code, response.Body.String(), step.Status)

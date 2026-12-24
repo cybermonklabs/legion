@@ -63,7 +63,7 @@ import (
 // (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
 // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
 // its own; the head row now carries the new rule, so nothing reads it again.
-const AttributionRuleVersion = 16
+const AttributionRuleVersion = 18
 
 type attributionSource string
 
@@ -80,6 +80,7 @@ const (
 	rankExternalLink = iota
 	rankCitedIssue
 	rankBranch
+	rankSingleTitle
 	rankBodyTrailer
 	rankCommitTrailer
 	rankTitleBodyMention
@@ -89,9 +90,6 @@ const (
 // AttributionInputs is what the attribution reads from GitHub, as stored on the pull request's
 // row: the issue keys its title and body name, the GitHub issue URLs its body cites, the keys its
 // head branch names and the keys its commit messages name, each deduplicated in first-seen order,
-// and of those the keys the body's and the commits' `Dispatch:` trailer lines name
-// (dispatchTrailer). Nil on a DeliveryPullRequest means they have not been read; a row stored
-// before the trailer keys were holds nil trailer keys, which the attribution reads as no trailer.
 //
 // HeadRepo is the repository GitHub named for the head branch at the same read, "" where it named
 // none (a deleted fork), and nil where it was not read: attributionInputsFrom leaves it nil, and
@@ -100,6 +98,7 @@ const (
 // another repository to nobody by it, as a read of GitHub does (headInOwnRepository,
 // AttributePullRequests).
 type AttributionInputs struct {
+	TitleOnlyKeys     []string
 	TitleKeys         []string
 	CitedIssues       []string
 	BranchKeys        []string
@@ -187,8 +186,13 @@ func isHostByte(b byte) bool {
 }
 
 func attributionInputsFrom(facts attributionFacts) AttributionInputs {
+	titleAndBody := distinct.New()
+	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Title, -1)...)
+	titleOnly := titleAndBody.List()
+	titleAndBody.Add(issueKeyCandidate.FindAllString(facts.Body, -1)...)
 	return AttributionInputs{
-		TitleKeys:         uniqueKeys(facts.Title, facts.Body),
+		TitleOnlyKeys:     titleOnly,
+		TitleKeys:         titleAndBody.List(),
 		CitedIssues:       citedIssues(facts.Repo, citebody.New(facts.Body, nil)),
 		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
 		CommitKeys:        uniqueKeys(facts.CommitMessages...),
@@ -231,6 +235,7 @@ func citedIssues(repo string, body citebody.Body) []string {
 
 type attributionColumns struct {
 	URL, TitleKeys, CitedIssues, BranchKeys, CommitKeys, BodyTrailerKeys, CommitTrailerKeys string
+	TitleOnlyKeys                                                                           string
 
 	Repo, Number, From, CitedKeys, CitedNs, HeldKeys string
 }
@@ -248,6 +253,10 @@ func attributionCandidates(c attributionColumns) string {
 		union all
 		select b.key, '` + string(sourceBranch) + `', ` + strconv.Itoa(rankBranch) + `, b.n
 			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) where b.key = any(` + c.HeldKeys + `)
+		union all
+		select min(t.key), '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankSingleTitle) + `, 1
+			from unnest(` + c.TitleOnlyKeys + `) t(key) where t.key = any(` + c.HeldKeys + `)
+			having count(*) = 1
 		union all
 		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankBodyTrailer) + `, t.n
 			from unnest(` + c.BodyTrailerKeys + `) with ordinality t(key, n)
@@ -307,7 +316,8 @@ var attributionOneColumns = attributionColumns{
 	URL: "$1", TitleKeys: "$2::text[]", CitedIssues: "$3::text[]",
 	BranchKeys: "$4::text[]", CommitKeys: "$5::text[]",
 	BodyTrailerKeys: "$7::text[]", CommitTrailerKeys: "$8::text[]",
-	Repo: attributionOneRepo, Number: "0",
+	TitleOnlyKeys: "$9::text[]",
+	Repo:          attributionOneRepo, Number: "0",
 	CitedKeys: "(select h.keys from cited_held h)", CitedNs: "(select h.ns from cited_held h)",
 	HeldKeys: "(select k.keys from keys_held k)::text[]",
 }
@@ -333,7 +343,8 @@ var attributionRowColumns = attributionColumns{
 	URL: "src.url", TitleKeys: "src.attribution_title_keys", CitedIssues: "src.attribution_cited_issues",
 	BranchKeys: "src.attribution_branch_keys", CommitKeys: "src.attribution_commit_keys",
 	BodyTrailerKeys: "src.attribution_body_trailer_keys", CommitTrailerKeys: "src.attribution_commit_trailer_keys",
-	Repo: "src.repo", Number: "src.number", From: "batch src cross join lateral",
+	TitleOnlyKeys: "src.attribution_title_only_keys",
+	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
 	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
 }
 
@@ -352,7 +363,7 @@ func attributionBatchQuery() string {
 		with recursive batch as (
 			select repo, number, url, issue_key, updated_at, attribution_title_keys, attribution_cited_issues,
 				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-				attribution_commit_trailer_keys, attribution_head_repo, ` + attributionInputsUnread + ` as unread
+				attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys, ` + attributionInputsUnread + ` as unread
 			from delivery_pull_requests
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
@@ -391,7 +402,8 @@ func spellingOrder(column, anchor string) string {
 
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
-				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete from pull_request_heads h
+				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at
+				from pull_request_heads h
 				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
 				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1
 			) h on true`
@@ -411,7 +423,7 @@ func resolvedCandidatesQuery() string {
 		with recursive batch as (
 			select pr.repo, pr.number, pr.url, pr.attribution_title_keys, pr.attribution_cited_issues,
 				pr.attribution_branch_keys, pr.attribution_commit_keys, pr.attribution_body_trailer_keys,
-				pr.attribution_commit_trailer_keys
+				pr.attribution_commit_trailer_keys, pr.attribution_title_only_keys
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
 			where pr.attribution_title_keys is not null
@@ -524,7 +536,7 @@ type attributionCandidate struct {
 func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
 	rows, err := db.Query(ctx, a.candidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
-		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys)
+		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 	}

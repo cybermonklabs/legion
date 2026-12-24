@@ -75,13 +75,13 @@ type settlementFixture struct {
 	Statuses     []fixtureCommitStatus        `json:"statuses"`
 	Settlement   struct {
 		CheckRuns      []fixtureRun          `json:"check_runs"`
+		CheckRunsByApp []fixtureRun          `json:"check_runs_by_app"`
 		Failed         []fixtureName         `json:"failed"`
 		Cancelled      []fixtureName         `json:"cancelled"`
 		Skipped        []fixtureName         `json:"skipped"`
 		Passed         *[]fixtureName        `json:"passed"`
 		Statuses       []fixtureStatus       `json:"statuses"`
 		ConcludedRuns  []fixtureConcludedRun `json:"concluded_runs"`
-		CheckRunsByApp []fixtureRun          `json:"check_runs_by_app"`
 	} `json:"settlement"`
 }
 
@@ -138,11 +138,6 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		return out
 	}
 	wantRuns := fixture.Settlement.CheckRuns
-	for k := 1; k < len(wantRuns); k++ {
-		if wantRuns[k].Name == wantRuns[k-1].Name {
-			t.Fatalf("the fixture's check_runs name %s twice, which the Legion daemon's decoder refuses: %+v", wantRuns[k].Name, wantRuns)
-		}
-	}
 	wantFailed, wantCancelled := names(fixture.Settlement.Failed), names(fixture.Settlement.Cancelled)
 	wantSkipped := names(fixture.Settlement.Skipped)
 	var wantPassed []string
@@ -162,7 +157,7 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	}
 	defer client.Close()
 	c := newLoopClock()
-	store := openListener(t, client.Conn, c.options()...)
+	store := openListener(t, client.Conn, append(c.options(), cistore.WithVerdictApp(fixture.VerdictAppID))...)
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("reconcile"), cistore.NewVerifyWatch(logging.New("reconcile")), cistore.WithWriterClock(c.fake))
 	if err != nil {
 		t.Fatalf("open the reconcile's writer: %v", err)
@@ -239,21 +234,22 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	}
 	var settled struct {
 		CheckRuns      []fixtureRun          `json:"check_runs"`
+		CheckRunsByApp []fixtureRun          `json:"check_runs_by_app"`
 		Statuses       []fixtureStatus       `json:"statuses"`
 		ConcludedRuns  []fixtureConcludedRun `json:"concluded_runs"`
-		CheckRunsByApp []fixtureRun          `json:"check_runs_by_app"`
 	}
 	if err := json.Unmarshal([]byte(env.Payload), &settled); err != nil {
 		t.Fatalf("checks payload not JSON: %v\n%s", err, env.Payload)
 	}
-	wantConcluded, wantByApp := fixture.Settlement.ConcludedRuns, fixture.Settlement.CheckRunsByApp
+	wantConcluded := fixture.Settlement.ConcludedRuns
 	passedDiffers := fixture.Settlement.Passed != nil && !slices.Equal(last.Passed.Checks, wantPassed)
-	if !slices.Equal(settled.CheckRuns, wantRuns) || !slices.Equal(last.Failed.Checks, wantFailed) || !slices.Equal(last.Cancelled.Checks, wantCancelled) ||
+	if !slices.Equal(settled.CheckRuns, wantRuns) || !slices.Equal(settled.CheckRunsByApp, fixture.Settlement.CheckRunsByApp) ||
+		!slices.Equal(last.Failed.Checks, wantFailed) || !slices.Equal(last.Cancelled.Checks, wantCancelled) ||
 		!slices.Equal(last.Skipped.Checks, wantSkipped) || passedDiffers || !slices.Equal(settled.Statuses, wantStatuses) ||
-		!slices.Equal(settled.ConcludedRuns, wantConcluded) || !slices.Equal(settled.CheckRunsByApp, wantByApp) {
-		t.Fatalf("the listener's settlement\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\nconcluded runs %v\nruns by App %v\n"+
-			"want the fixture's\nruns %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v\nconcluded runs %v\nruns by App %v",
-			settled.CheckRuns, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses, settled.ConcludedRuns, settled.CheckRunsByApp,
-			wantRuns, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses, wantConcluded, wantByApp)
+		!slices.Equal(settled.ConcludedRuns, wantConcluded) {
+		t.Fatalf("the listener's settlement\nruns %v\nruns by App %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\nconcluded runs %v\n"+
+			"want the fixture's\nruns %v\nruns by App %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v\nconcluded runs %v",
+			settled.CheckRuns, settled.CheckRunsByApp, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses, settled.ConcludedRuns,
+			wantRuns, fixture.Settlement.CheckRunsByApp, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses, wantConcluded)
 	}
 }

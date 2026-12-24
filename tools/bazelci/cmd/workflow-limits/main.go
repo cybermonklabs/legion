@@ -1,22 +1,3 @@
-// Command workflow-limits refuses each workflow file of a directory that GitHub could refuse.
-//
-//	workflow-limits <directory>
-//
-// GitHub starts no run for a workflow file above 500,000 bytes or one that calls more than 50
-// unique reusable workflows, and shows no job and no error for it; it refuses as well a file that
-// is not one valid YAML document, writes a mapping key as an alias, or holds two keys of a mapping
-// equal when upper-cased. This check refuses each of those, and holds the size to 64,000 bytes and
-// the calls to 45 workflows, so that no one edit crosses GitHub's limits unseen. A refusal past
-// one of GitHub's own limits names that limit too.
-//
-// The workflow files are the directory's .yaml and .yml files. A file's calls are its jobs' uses:
-// and, nested, those of each local workflow they call; a value written as an alias (*name) is read
-// as the value it names, as GitHub reads it. A local call (./.github/workflows/x.yaml) names its
-// file from the repository root, two directories above the directory; another repository's
-// workflow counts as one call.
-//
-// Exit codes: 0 no refusal, 1 a refusal, 2 a usage error or a write to standard output or standard
-// error that fails. Each refusal is a line of standard output that names its file.
 package main
 
 import (

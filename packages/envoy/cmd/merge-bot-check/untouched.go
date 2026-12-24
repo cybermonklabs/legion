@@ -56,6 +56,14 @@ func (j runJob) checkRunID() int64 {
 	return id
 }
 
+func (j runJob) fetched() delivery.FetchedJob {
+	job := delivery.FetchedJob{CheckRunID: j.checkRunID(), Name: j.Name, Status: j.Status, Conclusion: j.Conclusion}
+	for _, step := range j.Steps {
+		job.Steps = append(job.Steps, delivery.FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion})
+	}
+	return job
+}
+
 func collectUntouched(ctx context.Context, c *apiClient, o options, r *untouchedRecord) error {
 	r.Repo, r.Run, r.Self, r.Staging = o.repo, o.run, o.self, o.staging
 	change, err := diffChange(checkoutDir(), o.base, o.head)
@@ -148,11 +156,7 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 			self = true
 			continue
 		}
-		job := delivery.FetchedJob{CheckRunID: id, Name: j.Name, Status: j.Status, Conclusion: j.Conclusion}
-		for _, s := range j.Steps {
-			job.Steps = append(job.Steps, delivery.FetchedStep{Name: s.Name, Status: s.Status, Conclusion: s.Conclusion})
-		}
-		jobs = append(jobs, job)
+		jobs = append(jobs, j.fetched())
 	}
 	if !self {
 		out.unread("ci-ok's own job, check run %d, is not among run %d's jobs", r.Self, r.Run)

@@ -168,6 +168,7 @@ const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
 
 const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agent-artifacts": "a session's files and their names",
+  "agent-pods": "the pods sessions run in: states, use against limits, last model calls and spend",
   "agent-states":
     "the state rows of the sessions and roles a page draws: titles, places, roles and capabilities",
   "agent-tokens": "the reader's agent tokens: names, scopes and times",
@@ -225,9 +226,12 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "legion-issue":
     "an issue's Legion state: its phase, its roles' claims and the daemon's last read",
   "machine-logins": "the reader's machine logins",
+  me: "the signed-in person's identity, member kind and scopes",
+  members: "the administrator's list of people and their member kinds",
   "me agreements": "the reader's Agree marks: ask ids, answer event ids and times",
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
+  "project-access": "a project's owner, visibility and access list",
   "new-issue-settings": "the label and session a new issue from the bar takes",
   priorities: "the priorities and the work under them",
   "priorities full": "the priorities and the work under them",
@@ -245,7 +249,6 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "user-state": "the reader's read, pin and dismiss marks per issue",
   users: "everyone who has signed in",
   whoami: "the signed-in principal",
-  "whoami-scopes": "the scopes the signed-in person's own credential holds (GET /api/v1/whoami)",
 };
 
 export function markCorrectedPost(

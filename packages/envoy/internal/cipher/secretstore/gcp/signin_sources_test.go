@@ -223,11 +223,6 @@ func TestWithNoSourceTheRefusalNamesEverySource(t *testing.T) {
 	}
 }
 
-// TestAPresentButBrokenSourceStopsTheSignIn: a source that is present but fails stops the sign-in
-// with its own error, and never falls through to a later source; a store refusal under the first
-// source is never retried under another. The metadata server is there in every row, through
-// Google's own reads, so a fall through would show as a token it was asked for.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (gcptest.StartMetadataServer's, gcptest.UseGcloudConfigurations' and useOrderSources' t.Setenv, and its own).
