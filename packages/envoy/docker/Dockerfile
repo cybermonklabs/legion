@@ -1,4 +1,4 @@
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS web
+FROM docker.io/oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS web
 
 WORKDIR /repo
 
@@ -7,7 +7,7 @@ RUN set -eu; \
     pinned="$(tr -d '[:space:]' < .bun-version)"; \
     running="$(bun --version)"; \
     if [ "$running" != "$pinned" ]; then \
-      echo "This stage runs Bun $running, and .bun-version pins $pinned. The row this stage's FROM names is labelled with one Bun and carries another, so that row's label and its bytes disagree. Read the oven/bun row of .github/ci-images.yaml, then write the digest of the Bun the pin names." >&2; \
+      echo "The web stage runs Bun $running, but .bun-version requires $pinned. Update the oven/bun reference to the required version and digest." >&2; \
       exit 1; \
     fi
 
@@ -52,7 +52,7 @@ RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 # gosrc: the Go module source with the freshly generated contracts, shared by the build stage (the
 # listener binaries and the image notices) and loadgen-build (the loadtest image's loadgen), so
 # neither stage compiles what only the other ships.
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS gosrc
+FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS gosrc
 
 WORKDIR /src
 
@@ -131,7 +131,7 @@ ENTRYPOINT ["/out/dispatchd-test"]
 # of the listener.
 # loadtest-image.yaml, which every run of release-envoy-listener.yaml calls, builds and smoke-tests
 # it one leg per platform (loadtest_docker) and publishes it beside envoy as loadtest:<sha>.
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS loadtest
+FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS loadtest
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
@@ -185,7 +185,7 @@ ENV LOADTEST_CLUSTER_COMMIT=${LEGION_COMMIT}
 
 USER loadtest
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 

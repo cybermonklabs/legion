@@ -28,6 +28,9 @@ func TestCommitTriggerExtractsTheFirstCompleteMarker(t *testing.T) {
 		create table public.doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, primary key (artifact_id, version))`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := conn.Exec(ctx, `create table public.doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, primary key (artifact_id, version))`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := conn.Exec(ctx, commitTriggerSQL); err != nil {
 		t.Fatal(err)
 	}
