@@ -244,6 +244,31 @@ theorem reopenedParentFollowsActualConclusion (r : Runner Original) (input : Inp
 
 #print axioms reopenedParentFollowsActualConclusion
 
+/-- A fence that captures no open parent duty cannot reopen it itself.
+The last opening is an actual later edge and retains the original clock
+through conclusion, not just through the observation. -/
+theorem parentLastOpeningAfterA2Fence (r : Runner Original) (boot : Boots r)
+    {n fence settled old : Nat} {parent : ParentDutyKey}
+    (afterFence : fence < n) (beforeInstall : n ≤ settled)
+    (fenced : IssueFenceAt r parent.parent.issue old fence .a2 .a1)
+    (closed : ¬ DutyOpen (r.state fence) parent.parent (.parent parent))
+    (staysOpen : ∀ k, n ≤ k → k ≤ settled + 1 → DutyOpen (r.state k) parent.parent (.parent parent)) :
+    ∃ opened debt, fence < opened ∧ opened < n ∧
+      LastDutyOpening r opened (settled + 1) parent.parent (.parent parent) debt := by
+  have closedAfter := actualFenceDoesNotOpenParent r fenced closed
+  have openAtQuery := staysOpen n (Nat.le_refl _) (by omega)
+  obtain ⟨opening, after, debt, atQuery⟩ := dutyHasLastOpeningAfterClosedCut r boot
+    (show fence + 1 ≤ n by omega) closedAfter openAtQuery
+  have openedBefore := atQuery.1
+  refine ⟨opening, debt, by omega, openedBefore,
+    lastDutyOpeningOfForwardRun r boot (by omega) atQuery.2.1 atQuery.2.2.1 atQuery.2.2.2.1 ?_⟩
+  intro k lo hi
+  by_cases query : n ≤ k
+  · exact staysOpen k query hi
+  · exact (atQuery.2.2.2.2 k lo (by omega)).1
+
+#print axioms parentLastOpeningAfterA2Fence
+
 /-- The caller supplies real openness from the observation forward, not
 a historical assumption that an existing parent source was always open. -/
 theorem closedFenceParentFollowsActualConclusion (r : Runner Original) (input : InputTrace)
@@ -270,18 +295,10 @@ theorem closedFenceParentFollowsActualConclusion (r : Runner Original) (input : 
     if abort then DeliveryOutcome r b n key (.parent parent) ∨
       ∃ debt, InstalledNativeDutySettlement r b (settled + 1) key (.parent parent) (old + 2) res debt
     else LegacyOwnsDeliveryDuty r b n key (.parent parent) := by
-  have closedAfter := actualFenceDoesNotOpenParent r fenced closed
-  have openAtQuery := staysOpen n (Nat.le_refl _) (by omega)
-  obtain ⟨opening, after, debt, atQuery⟩ := dutyHasLastOpeningAfterClosedCut r boot
-    (show fence + 1 ≤ n by omega) closedAfter openAtQuery
-  have through := lastDutyOpeningOfForwardRun r boot (show opening < settled + 1 by have := atQuery.1; omega)
-    atQuery.2.1 atQuery.2.2.1 atQuery.2.2.2.1 (by
-      intro k lo hi
-      by_cases query : n ≤ k
-      · exact staysOpen k query hi
-      · exact (atQuery.2.2.2.2 k lo (by omega)).1)
-  have follows := reopenedParentFollowsActualConclusion r input boot causal temporal coverage (by omega : fence < opening)
-    atQuery.1 beforeInstall fenced before (closedParentIsIneligible _ parent closed) reader through
+  obtain ⟨opening, debt, openedLater, beforeQuery, through⟩ :=
+    parentLastOpeningAfterA2Fence r boot afterFence beforeInstall fenced closed staysOpen
+  have follows := reopenedParentFollowsActualConclusion r input boot causal temporal coverage openedLater
+    beforeQuery beforeInstall fenced before (closedParentIsIneligible _ parent closed) reader through
     during cutover installed current grant
   cases abort
   · exact follows
