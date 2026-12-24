@@ -1,3 +1,5 @@
+//go:build natslive
+
 package realhub_test
 
 import (
@@ -29,6 +31,10 @@ var madeLines = []string{
 	"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 	"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 	"made stream OBJ_envoy_intake_bodies",
+	"made stream ENVOY_CI_COPIES",
+	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
+	"made stream ENVOY_CI_RECEIPTS",
+	"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
 }
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
@@ -208,6 +214,24 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Zero(t, got.MaxAge)
 			require.EqualValues(t, 3181<<20, got.MaxBytes)
 		}},
+		{"ENVOY_CI_COPIES", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"envoy.ci.copies.>"}, got.Subjects, "subjects")
+			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.Equal(t, 12*time.Hour, got.MaxAge, "age limit")
+			require.Equal(t, 12*time.Hour, got.Duplicates, "duplicate window")
+			require.EqualValues(t, 1_002_000_000_000, got.MaxBytes, "byte limit")
+			require.True(t, got.DenyDelete, "deny delete")
+		}},
+		{"ENVOY_CI_RECEIPTS", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"envoy.ci.receipts.>"}, got.Subjects, "subjects")
+			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age limit")
+			require.Equal(t, 72*time.Hour, got.Duplicates, "duplicate window")
+			require.EqualValues(t, 303_000_000_000, got.MaxBytes, "byte limit")
+			require.True(t, got.DenyDelete, "deny delete")
+		}},
 	}
 	var names []string
 	for _, stream := range streams {
@@ -215,8 +239,10 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	}
 	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
 	require.Equal(t, map[string][]string{
-		"ENVOY_CI_EVENTS": {"clickhouse-ci"},
-		intakeStream:      {githubDurable, slackDurable},
+		"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
+		intakeStream:        {githubDurable, slackDurable},
+		"ENVOY_CI_COPIES":   {"dispatch-ci"},
+		"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
 	}, durables, "the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))

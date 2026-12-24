@@ -139,9 +139,12 @@ func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T)
 // The instance's budget holds six pods with the lock watch's 1 and the census Job's 2 in every row.
 func TestTheConnectionBudgetCountsTheMigrateJobInTheRoll(t *testing.T) {
 	t.Parallel()
-	otherDatabases := 800 - 3 - (6*perPod + 3)
+	const maxConnections = 1000
+	otherDatabases := maxConnections - 3 - (6*perPod + 3)
 	args := func(migrateStep bool, server int) *gcp.DispatchArgs {
-		args := connectionBudgetArgs(2, false, exampleConnectionBudget(server, otherDatabases))
+		budget := exampleConnectionBudget(server, otherDatabases)
+		budget.MaxConnections = maxConnections
+		args := connectionBudgetArgs(2, false, budget)
 		args.MigrateStep = migrateStep
 		return args
 	}
