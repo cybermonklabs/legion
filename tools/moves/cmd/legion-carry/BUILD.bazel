@@ -2,7 +2,7 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
-load(":native_clock.bzl", "native_clock_carried")
+load(":native_clock.bzl", "NATIVE_CLOCK_BUILD", "native_clock_carried")
 load(":native_clock_targets.bzl", "NATIVE_CLOCK_TARGETS")
 
 go_library(
@@ -189,5 +189,5 @@ go_test_part(
 build_test(
     name = "native_clock_build_test",
     size = "small",
-    targets = NATIVE_CLOCK_TARGETS,
+    targets = sorted({target.partition(":")[0] + ":" + NATIVE_CLOCK_BUILD: None for target in NATIVE_CLOCK_TARGETS}),
 )

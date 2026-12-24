@@ -193,7 +193,21 @@ def _native_clock_carried_tree_impl(rctx):
     rctx.file(".native-clock-pin/files.txt", listing, executable = False)
     rctx.file(".native-clock-pin/pin.txt", "commit %s\nbase_tree %s\nhead_tree %s\n" % (_CARRIED_COMMIT, _CARRIED_BASE_TREE, _CARRIED_TREE), executable = False)
     rctx.file(".native-clock-pin/BUILD.bazel", 'exports_files(["files.txt", "pin.txt"], visibility = ["//visibility:public"])\n', executable = False)
+
+    by_package = {}
+    for label in rctx.read(Label("//tools/moves/cmd/legion-carry:native_clock_targets.bzl")).split('"'):
+        if label.startswith("@native_clock_carried//"):
+            package, _, name = label.removeprefix("@native_clock_carried//").partition(":")
+            by_package.setdefault(package, []).append(name)
+    for package, names in by_package.items():
+        build = rctx.path(package + "/BUILD.bazel" if package else "BUILD.bazel")
+        if not build.exists:
+            fail("%s: the derived targets name package //%s, which has no BUILD.bazel" % (what, package))
+        srcs = "".join(['        ":%s",\n' % name for name in sorted(names)])
+        rctx.file(build, rctx.read(build) + '\nfilegroup(\n    name = "%s",\n    testonly = True,\n    srcs = [\n%s    ],\n    visibility = ["//visibility:public"],\n)\n' % (NATIVE_CLOCK_BUILD, srcs), executable = False)
     return rctx.repo_metadata(reproducible = True)
+
+NATIVE_CLOCK_BUILD = "native_clock_build"
 
 native_clock_carried_tree = repository_rule(
     implementation = _native_clock_carried_tree_impl,
