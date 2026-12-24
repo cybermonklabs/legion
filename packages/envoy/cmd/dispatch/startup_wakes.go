@@ -30,7 +30,7 @@ func (state *startupState) configureWakes() {
 	appCfg, mergeWindow := state.appCfg, state.mergeWindow
 	listenerHub := state.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	var gitHubAuthorityWake, privateProjectsWake <-chan struct{}
+	var gitHubAuthorityWake, privateProjectsWake, eventStoreWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
@@ -58,6 +58,9 @@ func (state *startupState) configureWakes() {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 		gitHubAuthorityWake = listenerHub.Wake(store.GitHubAuthorityChannel)
 	}
+	if state.boot.ClickHouse.Enabled() {
+		eventStoreWake = listenerHub.Wake(api.EventsChannel)
+	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
 		listenerHub.Handle(goingrun.RunsChannel, goingRunEvents.NotifyRunChanged)
@@ -76,6 +79,11 @@ func (state *startupState) configureWakes() {
 	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	var pushEvents, pushReleased <-chan struct{}
+	if state.boot.Push.key != nil {
+		pushEvents = listenerHub.Wake(api.EventsChannel)
+		pushReleased = listenerHub.Wake(duty.HoldReleasedChannel)
+	}
 	searchItemsEventsWake := listenerHub.Wake(api.EventsChannel)
 	taskProgressOwedWake := listenerHub.Wake(docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := listenerHub.Wake(processes.MembershipChannel)
@@ -105,12 +113,15 @@ func (state *startupState) configureWakes() {
 		deployFanOut:           deployFanOutWake,
 		textVersionsEvents:     textVersionsEventsWake,
 		textVersionsReleased:   textVersionsReleasedWake,
+		pushEvents:             pushEvents,
+		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,
 		announcerAnnounced:     announcerAnnouncedWake,
 		privateProjects:        privateProjectsWake,
+		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
 	}
 }

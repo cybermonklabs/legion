@@ -491,6 +491,7 @@ func TestATestersReportOfAnEarlierStepOfItsTaskIsRefusedUnspent(t *testing.T) {
 }
 
 func TestATestersReportOfAnEarlierStepWhoseRunTheCoreDoesNotHoldIsRefusedUnspent(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-305"
 	f := routeBuild(t, key, phase.Testing, []string{"alpha"}, []routeTask{
 		{id: "a", line: []routeStep{{"tester", "tester"}, {"alpha", "alpha"}, {"tester", "tester"}}, at: 3},
@@ -516,6 +517,7 @@ func TestATestersReportOfAnEarlierStepWhoseRunTheCoreDoesNotHoldIsRefusedUnspent
 }
 
 func TestATestersReportOfAnEarlierStepWhoseClaimServesEntryZeroIsJudgedAtThatStep(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-306"
 	f := routeBuild(t, key, phase.Testing, []string{"alpha"}, []routeTask{
 		{id: "a", line: []routeStep{{"tester", "tester"}, {"alpha", "alpha"}, {"tester", "tester-2"}}, at: 3},

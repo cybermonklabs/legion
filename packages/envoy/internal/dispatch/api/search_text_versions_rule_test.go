@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -246,7 +246,7 @@ func (w *r3World) writeSpecVersion(t *testing.T, n, version int) {
 	if version == issue.halved {
 		markdown = textversionstest.HalvedSpec()
 	}
-	awaitDocumentSettled(t, w.database, w.specs[n])
+	awaitOwingNothingOn(t, w.database, w.specs[n])
 	written := textversionstest.WrittenIssue{N: n + 1, Key: w.keys[n], Title: issue.title, Artifact: w.specs[n]}
 	textversionstest.Commit(t, w.database, func(tx pgx.Tx) {
 		event := written.InsertVersion(t, tx, version, markdown)
@@ -405,7 +405,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, d)},
 	}
 	for _, database := range databases {
-		if _, err := database.world.database.Pool.Exec(ctx, "analyze"); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.world.database.Pool, "analyze"); err != nil {
 			t.Fatalf("analyze %s: %v", database.name, err)
 		}
 	}
@@ -753,12 +753,4 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = asOfReachMargin
 	return database
-}
-
-func awaitDocumentSettled(t *testing.T, database *store.Store, artifactID string) {
-	t.Helper()
-	testwait.Until(t, "the pending settlement of "+artifactID+" to be gone (owed at the last read)", func() (bool, bool) {
-		owed := documentOwesSettlement(t, database, artifactID)
-		return owed, !owed
-	})
 }
