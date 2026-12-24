@@ -158,6 +158,8 @@ export const MULTI_WORD_COMMANDS: Readonly<Record<string, string>> = {
   dispatch_work_delivery_set: "work delivery-set",
   dispatch_work_report: "work report",
   dispatch_work_close: "work close",
+  dispatch_defect_report: "defect report",
+  dispatch_defect_withdraw: "defect withdraw",
   dispatch_engine_events: "engine events",
 };
 

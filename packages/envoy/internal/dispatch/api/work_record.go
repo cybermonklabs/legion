@@ -202,7 +202,7 @@ func readWorkTasks(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWor
 }
 
 func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
-	rows, err := tx.Query(ctx, `select request_id::text, task_id, role, state, current_attempt::text, session_id, runtime_handle, agent_key, run_epoch, mode_epoch
+	rows, err := tx.Query(ctx, `select request_id::text, task_id, role, state, current_attempt::text, session_id, runtime_handle, agent_key, run_epoch, mode_epoch, post_plan_role is not null
 		from work_session_requests where issue_key = $1 order by request_id`, record.IssueKey)
 	if err != nil {
 		return err
@@ -229,14 +229,23 @@ func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.Engine
 	}
 	for rows.Next() {
 		var item engineevent.EngineWorkSessionRequest
+		var postPlan bool
 		if err := rows.Scan(&item.RequestID, &item.TaskID, &item.Role, &item.State, &item.CurrentAttempt,
-			&item.SessionID, &item.RuntimeHandle, &item.AgentKey, &item.RunEpoch, &item.ModeEpoch); err != nil {
+			&item.SessionID, &item.RuntimeHandle, &item.AgentKey, &item.RunEpoch, &item.ModeEpoch, &postPlan); err != nil {
 			return err
 		}
 		item.State = workRequestState(item.State, item.RunEpoch == record.RunEpoch && item.ModeEpoch == record.ModeEpoch)
 		record.SessionRequests = append(record.SessionRequests, item)
 		task := tasks[item.TaskID]
 		if task == nil {
+			continue
+		}
+		if item.State == "open" {
+			task.OpenRequests = append(task.OpenRequests, engineevent.EngineWorkOpenRequest{
+				RequestID: item.RequestID, Role: item.Role, State: item.State, CurrentAttempt: item.CurrentAttempt, SessionID: item.SessionID,
+			})
+		}
+		if postPlan {
 			continue
 		}
 		step := engineevent.EngineWorkStep{Role: item.Role, AgentKey: item.AgentKey, RequestID: item.RequestID, RequestState: item.State, CurrentAttempt: item.CurrentAttempt}
@@ -249,11 +258,6 @@ func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.Engine
 			step.LastReport = &engineevent.EngineWorkLastReport{ReportID: report.ReportID, Outcome: report.Outcome, Late: report.Late, RecordedAt: report.RecordedAt}
 		}
 		task.Steps = append(task.Steps, step)
-		if item.State == "open" {
-			task.OpenRequests = append(task.OpenRequests, engineevent.EngineWorkOpenRequest{
-				RequestID: item.RequestID, Role: item.Role, State: item.State, CurrentAttempt: item.CurrentAttempt, SessionID: item.SessionID,
-			})
-		}
 	}
 	return rows.Err()
 }

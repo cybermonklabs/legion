@@ -25,6 +25,7 @@ type engineRequest struct {
 	ClosePlacement                        map[string]*closeCheckPlacement
 	PublishEngineAnswer                   bool
 	DeliveryBindings                      []engineevent.EngineDeliveryPullRequest
+	DefectID                              string
 }
 
 type engineIssue struct {
@@ -83,6 +84,13 @@ func (s *server) commitEngineRequest(
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	if (req.Kind == defectKind || req.Kind == defectWithdrawKind) && defectPerson(actor) {
+		var permitted bool
+		actor, permitted = s.actingPersonWithCredential(w, r)
+		if !permitted {
+			return
+		}
+	}
 	if !actor.Proven || actor.ID == "" {
 		writeError(w, r, apicode.StatusWriteNotPermitted, "this request needs an authenticated requester")
 		return
@@ -93,6 +101,12 @@ func (s *server) commitEngineRequest(
 	defer closeWork.closes.Discard()
 	ctx = context.WithValue(ctx, engineCloseRequestKey{}, &closeWork)
 	digest := sha256.Sum256(v2BodyBytes(r))
+	if req.DefectID != "" {
+		h := sha256.New()
+		h.Write([]byte(req.DefectID))
+		h.Write(v2BodyBytes(r))
+		h.Sum(digest[:0])
+	}
 	answer, committedNow, err := s.storeEngineRequest(ctx, key, req, actor, digest[:], authorize, apply)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -188,8 +202,14 @@ func (s *server) storeEngineRequest(
 			}
 		}
 	}
+	isDefect := req.Kind == defectKind || req.Kind == defectWithdrawKind
 	if req.Kind == "delivery_set" {
 		if err := delivery.LockDeliverySet(ctx, tx, key, req.DeliveryBindings); err != nil {
+			return answer, false, err
+		}
+	} else if isDefect {
+		projects, err = lockDefectOwners(ctx, tx, key, req.DefectID)
+		if err != nil {
 			return answer, false, err
 		}
 	} else if err := store.LockOwners(ctx, tx, owners...); err != nil {
@@ -225,7 +245,7 @@ func (s *server) storeEngineRequest(
 	}
 
 	var reason string
-	volatileHolder := req.Kind == "report" || req.Kind == "session_fact" || req.Kind == "obligation"
+	volatileHolder := req.Kind == "report" || req.Kind == "session_fact" || req.Kind == "obligation" || isDefect
 	if volatileHolder && authorize != nil {
 		reason, err = authorize(ctx, tx, issue, actor)
 		if err != nil {

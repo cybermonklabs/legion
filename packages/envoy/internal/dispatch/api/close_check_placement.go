@@ -26,6 +26,7 @@ type closeCheckPlacement struct {
 	members              []engineevent.EngineDeliveryPullRequest
 	merges               []closeMerge
 	unread               map[string]bool
+	documentCheck        string
 	defaults             map[string]defaultBranchAnswer
 }
 
@@ -66,6 +67,14 @@ func (s *server) preloadEngineCloseChecks(ctx context.Context, key string) (*clo
 	if err != nil || len(checks) == 0 {
 		return p, err
 	}
+	set, _, _, err := readCloseDeliverySet(ctx, q, key)
+	if err != nil {
+		return nil, err
+	}
+	p.members, p.documentCheck = set.PullRequests, set.documentCheck
+	if set.Delivers == "no_repository_change" && len(checks) == 1 && checks[0].BlockID == set.documentCheck {
+		return p, nil
+	}
 	if s.deps.GitHub != nil {
 		if err := s.takeResultsRead(ctx); err != nil {
 			return nil, err
@@ -91,11 +100,6 @@ func (s *server) preloadEngineCloseChecks(ctx context.Context, key string) (*clo
 		return nil, err
 	}
 	p.heads = closeHeadSubjects(heads)
-	set, _, _, err := readCloseDeliverySet(ctx, q, key)
-	if err != nil {
-		return nil, err
-	}
-	p.members = set.PullRequests
 	p.merges, err = readCloseMerges(ctx, q, key, p.members)
 	if err != nil {
 		return nil, err
@@ -191,15 +195,26 @@ func readCloseChecks(ctx context.Context, q queryer, artifact model.Artifact, ve
 }
 
 func (s *server) checkEngineCloseBasis(ctx context.Context, tx pgx.Tx, artifact model.Artifact, key string, version int, reviewID string,
-	set engineevent.EngineWorkDeliverySet, merges []closeMerge, p *closeCheckPlacement, basis *engineCloseBasis) error {
+	set closeDeliverySet, merges []closeMerge, p *closeCheckPlacement, basis *engineCloseBasis) error {
 	checks, err := readCloseChecks(ctx, tx, artifact, version)
 	if err != nil {
 		return err
 	}
-	if len(checks) == 0 {
-		if set.Delivers == "no_repository_change" {
-			basis.miss("delivery", key)
+	if set.Delivers == "no_repository_change" {
+		check := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == set.documentCheck })
+		ref := set.documentCheck
+		if ref == "" {
+			ref = key
 		}
+		moved := p != nil && (p.artifactID != artifact.ID || p.reviewID != reviewID || p.version != version || p.documentCheck != set.documentCheck)
+		if moved || check == -1 || !documentDeliveryStands(checks[check]) {
+			basis.miss("delivery", ref)
+		}
+		if check != -1 {
+			checks = slices.Delete(checks, check, check+1)
+		}
+	}
+	if len(checks) == 0 {
 		return nil
 	}
 	repo := ""
@@ -242,6 +257,16 @@ func (s *server) checkEngineCloseBasis(ctx context.Context, tx pgx.Tx, artifact 
 		}
 	}
 	return nil
+}
+
+func documentDeliveryStands(check displaymodel.CheckBlock) bool {
+	for _, result := range check.Results {
+		if result.Retracted == nil && result.CheckVersion == check.Version && result.CheckSHA256 == check.SHA256 &&
+			result.CheckWordsMoved != nil && !*result.CheckWordsMoved {
+			return result.Verdict == "pass"
+		}
+	}
+	return false
 }
 
 func closeDiscoveryFailed(p *closeCheckPlacement, scope string) bool {

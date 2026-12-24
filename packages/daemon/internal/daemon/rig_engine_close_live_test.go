@@ -203,6 +203,36 @@ func testEngineCloseBasis(t *testing.T) {
 	if len(holds) < 3 || !holds[len(holds)-1] || slices.Contains(holds[:len(holds)-1], true) {
 		t.Fatalf("close basis events before the status change: %v", holds)
 	}
+
+	a1 := createScratchDispatchIssue(t, d.base)
+	var a1Verification struct {
+		Artifact struct{ ID string }    `json:"artifact"`
+		Version  struct{ Number int64 } `json:"version"`
+	}
+	decode(request(http.MethodPost, "/api/v1/issues/"+a1+"/artifacts",
+		map[string]string{"name": "verification.md", "content": "Confirm delivery from the protected merge.\n"}, signedInAsThePerson, http.StatusCreated), &a1Verification)
+	for _, statement := range []string{
+		`update issues set mode='a1', status='in_progress' where key=$1`,
+		`insert into work_records(issue_key,record_revision) values ($1,1)`,
+		`insert into work_pr_finalized(issue_key,repo,number,task_id,outcome,merged_commit,base_ref,protected_base)
+		 values ($1,'example/repo',11,'ship','merged',repeat('a',40),'main',true)`,
+	} {
+		if _, err := db.Exec(t.Context(), statement, a1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(t.Context(), `insert into work_delivery_sets(issue_key,record_revision,verification_version,delivers,pull_requests)
+		values ($1,1,$2,'repository','[{"repo":"example/repo","number":11,"task_id":"ship","carrier_issue":""}]')`, a1, a1Verification.Version.Number); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodPost, "/api/v1/artifacts/"+a1Verification.Artifact.ID+"/reviews",
+		map[string]string{"state": "approved"}, signedInAsThePerson, http.StatusCreated)
+	a1Basis := tap.await("notifications.dispatch.engine.LEGION."+a1+".issue.close_basis", "")
+	var a1Fact engineevent.IssueCloseBasisEngine
+	decode(a1Basis.Payload, &a1Fact.Payload)
+	if !a1Fact.Payload.Holds || a1Fact.Payload.VerificationVersion == nil || *a1Fact.Payload.VerificationVersion != a1Verification.Version.Number {
+		t.Fatalf("A1 close basis: %s", a1Basis.Payload)
+	}
 }
 
 func engineArchitectCLI(r *engineContractRig, session string) func(int, ...string) []byte {

@@ -208,10 +208,14 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 		if err := moveWorkTask(ctx, tx, issue.Key, action.TaskID); err != nil {
 			return result, "", err
 		}
+		var postPlanRole *string
+		if action.Role == "retro" || action.Role == "merger" {
+			postPlanRole = &action.Role
+		}
 		if _, err := tx.Exec(ctx, `insert into work_session_requests
-			(request_id, issue_key, task_id, action_id, role, model, work_label, agent_key, run_epoch, mode_epoch, runtime_handle, brief, checkout, inputs)
-			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, requestID, issue.Key, action.TaskID, id,
-			action.Role, action.Model, action.WorkLabel, action.AgentKey, issue.RunEpoch, issue.ModeEpoch, handle, action.Brief, action.Checkout, workList(action.Inputs)); err != nil {
+			(request_id, issue_key, task_id, action_id, role, model, work_label, agent_key, run_epoch, mode_epoch, runtime_handle, brief, checkout, inputs, post_plan_role)
+			values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`, requestID, issue.Key, action.TaskID, id,
+			action.Role, action.Model, action.WorkLabel, action.AgentKey, issue.RunEpoch, issue.ModeEpoch, handle, action.Brief, action.Checkout, workList(action.Inputs), postPlanRole); err != nil {
 			return result, "", err
 		}
 		if _, err := tx.Exec(ctx, `update work_delivery_sets set invalidated_at_revision = $3

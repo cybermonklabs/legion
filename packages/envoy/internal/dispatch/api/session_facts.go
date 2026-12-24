@@ -117,7 +117,7 @@ func bindRunningWorkAttempt(ctx context.Context, tx pgx.Tx, issue engineIssue, i
 		        and nullif(f.payload->>'session_id', '') is not null
 		      order by f.recorded_at, f.fact_id
 		      limit 1
-		  ), $4) = $4
+		  ), case when r.post_plan_role is null then $4::text end) = $4
 		  and ((r.current_attempt = $3::text::uuid and r.session_id = $4) or
 		       ((r.current_attempt is null or r.current_attempt <> $3::text::uuid) and not exists (
 		           select 1 from issue_session_facts f

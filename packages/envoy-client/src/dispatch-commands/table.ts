@@ -30,6 +30,7 @@ import {
   suggestCommand,
   unfollowCommand,
 } from "./conversation";
+import { defectReportCommand, defectWithdrawCommand } from "./defects";
 import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
 import { artifactDeleteCommand, artifactRestoreCommand } from "./document-delete";
@@ -157,6 +158,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_work_delivery_set: acting(workDeliverySetCommand),
   dispatch_work_report: acting(workReportCommand),
   dispatch_work_close: acting(workCloseCommand),
+  dispatch_defect_report: acting(defectReportCommand),
+  dispatch_defect_withdraw: acting(defectWithdrawCommand),
   dispatch_engine_events: { ...acting(engineEventsCommand), hostless: "any session" },
   dispatch_priorities: acting(prioritiesCommand),
   dispatch_architecture_sync: acting(architectureSyncCommand),

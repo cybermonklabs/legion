@@ -963,6 +963,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	if err := queueIssueEngineEvents(ledger, call.writer, engineController, before, after, changedFields, call.writeID, closeFact); err != nil {
 		return issueWriteResult{}, err
 	}
+	if reopening && call.writer.credential.IsPerson() {
+		if err := s.queueRetainedDefects(ctx, tx, ledger, key, actor, &appended); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if previousClaim != nil {
 		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {

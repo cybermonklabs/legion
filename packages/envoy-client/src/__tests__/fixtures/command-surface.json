@@ -851,6 +851,97 @@
       ]
     },
     {
+      "tool": "dispatch_defect_report",
+      "call": "valid",
+      "args": {
+        "file": "defect.json",
+        "issue": "CORE-1"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/CORE-1/defects",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "request_id": "<id>"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"request_id\": \"<id>\",",
+        "  \"request_kind\": \"defect\",",
+        "  \"answer\": \"committed\",",
+        "  \"reason\": null,",
+        "  \"current_revision\": 5,",
+        "  \"result\": {",
+        "    \"defect_id\": \"<id>\",",
+        "    \"obligation_id\": null",
+        "  }",
+        "}"
+      ]
+    },
+    {
+      "tool": "dispatch_defect_withdraw",
+      "call": "valid",
+      "args": {
+        "defect": "<id>",
+        "issue": "CORE-1",
+        "reason": "fixed"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/CORE-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/CORE-1/defects/00000000-0000-4000-8000-000000000001/withdraw",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "authority_epoch": null,
+            "expected_revision": 4,
+            "mode_epoch": 3,
+            "reason": "fixed",
+            "request_id": "<id>",
+            "run_epoch": 2
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"request_id\": \"<id>\",",
+        "  \"request_kind\": \"defect_withdraw\",",
+        "  \"answer\": \"committed\",",
+        "  \"reason\": null,",
+        "  \"current_revision\": 5,",
+        "  \"result\": {",
+        "    \"state\": \"withdrawn\"",
+        "  }",
+        "}"
+      ]
+    },
+    {
       "tool": "dispatch_delete_comment",
       "call": "valid",
       "args": {

@@ -3339,6 +3339,27 @@ export const dispatchToolSpecs = [
     strict: true,
   },
   {
+    name: "dispatch_defect_report",
+    example: { issue: "CORE-1", file: "defect.json" },
+    description: "Record a defect and link its evidence.",
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key."),
+      file: z.string().describe("Path to the defect request JSON, or - for stdin."),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_defect_withdraw",
+    example: { issue: "CORE-1", defect: "00000000-0000-4000-8000-000000000001", reason: "fixed" },
+    description: "Withdraw a defect and keep its original evidence.",
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key."),
+      defect: z.string().describe("Defect ID from the report answer."),
+      reason: z.enum(["fixed", "invalid", "duplicate"]).describe("Reason for withdrawal."),
+    }),
+    strict: true,
+  },
+  {
     name: "dispatch_project",
     example: { key: "CORE", name: "Core" },
     description:

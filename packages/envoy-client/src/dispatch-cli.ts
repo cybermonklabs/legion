@@ -139,6 +139,8 @@ const WHOLE_JSON_TOOLS: ReadonlySet<string> = new Set([
   "dispatch_work_delivery_set",
   "dispatch_work_report",
   "dispatch_work_close",
+  "dispatch_defect_report",
+  "dispatch_defect_withdraw",
 ]);
 
 const TOKEN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1_000;

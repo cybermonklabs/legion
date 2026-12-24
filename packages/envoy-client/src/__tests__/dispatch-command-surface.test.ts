@@ -69,11 +69,15 @@ const config = { url: "http://dispatch.test", credential: bearerCredential("secr
 const makeWorkDirectory = temporaryDirectories("dispatch-work-surface");
 const WORK_ISSUE = "CORE-1";
 const WORK_PATH = `/api/v2/issues/${WORK_ISSUE}/work-record`;
+const DEFECT_PATH = `/api/v2/issues/${WORK_ISSUE}/defects`;
+const DEFECT_ID = "00000000-0000-4000-8000-000000000001";
 
 function workFixture(tool: string) {
-  if (!tool.startsWith("dispatch_work_")) return { cwd: "/workspace", env: {} };
+  if (!tool.startsWith("dispatch_work_") && !tool.startsWith("dispatch_defect_")) {
+    return { cwd: "/workspace", env: {} };
+  }
   const cwd = makeWorkDirectory();
-  for (const file of ["decision.json", "delivery.json", "report.json"]) {
+  for (const file of ["decision.json", "delivery.json", "report.json", "defect.json"]) {
     writeFileSync(path.join(cwd, file), JSON.stringify({ request_id: UUID }));
   }
   return { cwd, env: { DISPATCH_STATE_DIR: cwd } };
@@ -175,6 +179,22 @@ function answerFor(
       return response({ run_epoch: 1, mode_epoch: 1, authority_epoch: 1, record_revision: 4 });
     case `GET /api/v1/issues/${WORK_ISSUE}`:
       return response({ ...issueBody(WORK_ISSUE), last_seq: 4 });
+    case `GET /api/v2/issues/${WORK_ISSUE}`:
+      return response({ ...issueBody(WORK_ISSUE), last_seq: 4, run_epoch: 2, mode_epoch: 3 });
+    case `POST ${DEFECT_PATH}`:
+    case `POST ${DEFECT_PATH}/${DEFECT_ID}/withdraw`: {
+      if (typeof body !== "string") throw new Error(`expected a JSON body: ${route}`);
+      const { request_id } = JSON.parse(body);
+      const withdrawal = pathname.endsWith("/withdraw");
+      return response({
+        request_id,
+        request_kind: withdrawal ? "defect_withdraw" : "defect",
+        answer: "committed",
+        reason: null,
+        current_revision: 5,
+        result: withdrawal ? { state: "withdrawn" } : { defect_id: DEFECT_ID, obligation_id: null },
+      });
+    }
     case `POST ${WORK_PATH}/decisions`:
     case `PUT ${WORK_PATH}/delivery-set`:
     case `POST ${WORK_PATH}/reports`: {
@@ -677,6 +697,7 @@ test("every write reports recipients", async () => {
           !pathname.includes("/markdown/") &&
           !pathname.endsWith("/related") &&
           !pathname.startsWith(`${WORK_PATH}/`) &&
+          !pathname.startsWith(DEFECT_PATH) &&
           !pathname.endsWith("/delivery-rank") &&
           !pathname.endsWith("/dry-run");
         if (!records) return answer;
@@ -754,7 +775,10 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     (result) => ({ outcome: "result" as const, text: result.text }),
     (error: Error) => ({ outcome: "error" as const, text: error.message })
   );
-  const text = tool.startsWith("dispatch_work_") ? run.text.replace(UUID_PATTERN, "<id>") : run.text;
+  const text =
+    tool.startsWith("dispatch_work_") || tool.startsWith("dispatch_defect_")
+      ? run.text.replace(UUID_PATTERN, "<id>")
+      : run.text;
   const recorded: RecordedRun = {
     tool,
     call,
