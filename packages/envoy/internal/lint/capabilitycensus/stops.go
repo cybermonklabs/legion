@@ -258,11 +258,50 @@ type Census struct {
 	// hands it over (run.callees, walk.storedFor); a store into any other value, a field of another
 	// type or a package-level variable, is entered at every call through it, on every walk. Every
 	// package's pass reports a place a value of such a type can outlive its run (scopedEscapes), and
-	// an entry that names no type of its package.
+	// an entry that names no type of its package. An entry may name a context key instead
+	// ("store.beforeRequestWriteCommitKey"): package api's pass holds each call of a setter that
+	// stores under it to a route's request path, and follows the context the call answers through
+	// package api's code (scopedSetterFaults), each place it can leave its run being a fault unless
+	// ScopedContexts holds it.
 	RequestScoped map[string]string
 	// Admission is why the walk of routeLayers that answers a covered route whose declaration
 	// names no controller rule leaves out routeLayers' installers (Admission).
 	Admission Admission
+	// ScopedContexts are the places where a context that a setter answers under a context key of
+	// RequestScoped, a value derived from it, or a function literal that captures one, leaves its
+	// run as the census follows it, each with why the work it reaches there stays that run's own:
+	// by site (the function whose own body holds the place, the form, and the place's ordinal among
+	// that function's places of that form), with the code it pins (CarryEntry). The follow starts
+	// at each such call on a route's request path, goes up to the callers of each function that
+	// returns the context, and down into each function of package api it is handed to, on the walks
+	// of the routes that install it, covered by the capability check or not: a call through a
+	// handler from a layer on routeLayers' walk runs the layers routeLayerTable puts inside that
+	// layer, and the handlers of the routes that name the controller rule where the setter's call is
+	// on routeLayers' walk, or of every route where it is not. A struct value holds the context only
+	// in the fields it was stored in, and (*net/http.Request).WithContext and Clone answer a request
+	// that holds the context, which the follow goes on with as with any value derived from it. A
+	// place is an assignment to anything but a local of the function whose body the follow reads,
+	// a field of a struct value such a local holds, or a field of a value of a RequestScoped type
+	// ("<target> ="); a send ("<channel> <-"); a go statement ("go <call>"); a panic ("panic") or
+	// a copy into anything but such a local ("copy"); a call of context.WithoutCancel, of a
+	// function of another package of the module, whose code the program summaries do not follow a
+	// context through, of a function outside the module ContextLocal does not name, or of a func
+	// value or a method of an interface of the module the census cannot resolve (the function the
+	// call names, as funcName or outsideCall names it, or its function expression); a return to a
+	// function outside package api, or from a function literal or a function the program takes as
+	// a value ("return"); a method value bound to it of a method outside package api, and any other
+	// expression the follow cannot read (its text). An entry whose function the program does not
+	// hold, whose place the follow does not meet, or whose function's code hashes otherwise than
+	// its pin, is a fault.
+	ScopedContexts map[SiteKey]CarryEntry
+	// ContextLocal are the functions and methods outside the module the follow of ScopedContexts
+	// hands a context to, by name as outsideCall names one ("net/http.Request.Context",
+	// "context.WithValue"), each with why it keeps the context only for its own call: a result of
+	// such a call is followed only where it is a context.Context or a *net/http.Request, a context
+	// derived from the one it is handed. A call of an interface's method also runs each method of
+	// the module that implements it, which the follow enters as it enters any other.
+	// context.WithoutCancel is never one, and (*net/http.Request).WithContext and Clone need none.
+	ContextLocal map[string]string
 	// Resolution is the caller resolution's list of writes: each statement site the walk from the
 	// capability route's handler admits, but no judge reaches, with the table and the columns
 	// its write writes, or no table for a statement that writes none, and each lock, notify,

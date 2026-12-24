@@ -3106,6 +3106,10 @@ unread var context.Canceled	api.server.writeUnrecordedImport var context.Cancele
 unread var github.com/reearth/ygo/provider/websocket.ErrInjectRefused	docs.Service.readFork var github.com/reearth/ygo/provider/websocket.ErrInjectRefused	17
 unread var github.com/reearth/ygo/provider/websocket.ErrNoChanges	docs.Service.applyLiveOperation var github.com/reearth/ygo/provider/websocket.ErrNoChanges	13
 unread var github.com/reearth/ygo/provider/websocket.ErrNoChanges	docs.mergeUpdates var github.com/reearth/ygo/provider/websocket.ErrNoChanges	17
+value bus.severableConn.Read	bus.severableConn.Read calls net.Conn.Read	1
+value bus.severableConn.Read	bus.severableConn.Read runs bus.severableConn.Read	1
+value bus.severableConn.Read	bus.severableConn.Read runs docs.awarenessLimitConn.Read	1
+value bus.severableConn.Read	bus.severableConn.Read runs the methods encoding/json runs	1
 value bus.severableConn.Write	bus.severableConn.Write calls net.Conn.Write	1
 value bus.severableConn.Write	bus.severableConn.Write runs bus.severableConn.Write	1
 value bus.severableConn.Write	bus.severableConn.Write runs docs.processHeaderConn.Write	1
@@ -3338,6 +3342,7 @@ walk api.server.optionalActor	caller api.server.pathDocument	1
 walk api.server.optionalActor	caller api.server.postDeliveryRank	1
 walk api.server.optionalActor	caller api.server.postDeliveryRankOrder	1
 walk api.server.optionalActor	caller api.server.postPushSubscription	1
+walk api.server.optionalActor	caller api.server.privacyStoreOf	1
 walk api.server.optionalActor	caller api.server.readMyReplies	1
 walk api.server.optionalActor	caller api.server.readPriorityReferences	1
 walk api.server.optionalActor	caller api.server.readableMessageThread	1
@@ -3556,6 +3561,8 @@ writer api.server.writeBrokerLookupError	api.relayBrokerRefusalV2 a code it cann
 writer api.server.writeHandlerError	api.decisionsAreNodes 409 DECISIONS_ARE_NODES	1
 writer api.server.writeHandlerError	api.retiredDocumentRefusal 409 DOCUMENT_RETIRED	1
 writer api.server.writeHandlerError	api.server.uploadRefusal 413 REQUEST_TOO_LARGE	1
+writer api.server.writeHandlerError	api.server.visibleLostEdit 404 (api.viewerReads)	1
+writer api.server.writeHandlerError	api.server.visibleLostEdit 409 EDIT_LOST_TO_CONCURRENT_CHANGE	6
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 ASK_BLOCK_TEXT	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 FIND_CROSSES_SPAN	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 INSERT_DOES_NOT_FIT	1

@@ -569,11 +569,12 @@ var builtStops = map[string]map[string]string{
 	"access.RecordedViewer": {"0ae3e990f5b6c325": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
 		"joined to a lateral select whose WITH reads one viewer row from selects with no FROM, and whose select over viewer, left-joined to " +
 		"projects, groups by viewer's columns alone, so it answers one row"},
-	"api.server.openAsk": {"a7e49ec2694235f1": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
+	"api.server.openAsk": {"fc7fb0fd1d3ca254": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
-	"api.deferredCarryViewer": {"a2d13e596cd1efb7": "carryContributorsSQL selects two array(…) subselects, the limited authors among the carried " +
-		"version's and the projects each of them sees, with no FROM at its top, so it answers one row; the read before it, of the carried version's " +
-		"authors in artifact_versions, answers pgx.ErrNoRows as no authors (errors.Is), never as an error"},
+	"api.deferredCarryViewer": {"35c7828e8f3d5a18": "carryContributorsSQL selects two array(…) subselects, the limited people among the carried " +
+		"version's authors and the actors its copy carries, and the projects every one of them sees, with no FROM at its top, so it answers one " +
+		"row; the read before it, of the carried version's authors in artifact_versions where the ledger has not queued that version " +
+		"(docs.QueuedVersionAuthors), answers pgx.ErrNoRows as no authors (errors.Is), never as an error"},
 	"docs.rewriteApprovalAsk": {"452ec0a571b1df72": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
 	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
 	"refs.IssueAncestors":     {"8263502b9f7c66dd": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},

@@ -120,18 +120,9 @@ func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.
 	}
 }
 
-<<<<<<< 2d7c93ed8d2e4d01ef411170c42fc480bc54944a
-// SpaceFailuresOn makes the wait between two failed reads of the issuer's discovery document
-// (discoveryRetrySpacing), and the rate of the lines that say so, run on c rather than the wall
-// clock, for a test that moves c past that wait. Call it before the flow's first use; a flow it
-// is never called on keeps the wall clock. The field holds a literal rather than the method value
-// c.Now, so a judge's walk of the capability census can name what it runs.
 func (f *CodeFlow) SpaceFailuresOn(c clock.Clock) {
 	f.discovery.now = func() time.Time { return c.Now() }
 }
-=======
-func (f *CodeFlow) SpaceFailuresOn(c clock.Clock) { f.discovery.now = c.Now }
->>>>>>> e36c277a255e2c2fb0c60a9d8b67c30dd76f796e
 
 func discoverCodeFlow(ctx context.Context, issuer, clientID, clientSecret string, arm WaitArm) (*codeFlowIssuer, error) {
 	provider, err := gooidc.NewProvider(ctx, issuer)

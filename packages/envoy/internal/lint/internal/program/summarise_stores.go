@@ -32,7 +32,7 @@ func (b *builder) recordStores() {
 		}
 	}
 	for _, decl := range declarations {
-		b.readStoreEscapes(parentsIn(decl), table)
+		b.readStoreEscapes(ParentsIn(decl), table)
 	}
 	slices.Sort(table.keys)
 	for _, key := range table.keys {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 func (s *server) handleShared(w http.ResponseWriter, r *http.Request) {
@@ -13,6 +14,7 @@ func (s *server) handleShared(w http.ResponseWriter, r *http.Request) {
 	_ = watchersLabel(r.Method)
 	_ = heldWatchersLabel(r.Method)
 	_ = describedWatchersLabel(r.Method)
+	_ = valuedWatchersLabel(r.Method)
 	for _, err := range []error{
 		sharedConditional(r.Method),
 		followerRefusal(r.Method),
@@ -30,6 +32,7 @@ func (s *server) judgeShared(input string) (*ruleAtCall, error) {
 	_ = watchersLabel(input)
 	_ = heldWatchersLabel(input)
 	_ = describedWatchersLabel(input)
+	_ = valuedWatchersLabel(input)
 	if err := sharedConditional(input); err != nil {
 		return nil, err
 	}
@@ -55,7 +58,7 @@ func watchRefusal(state string) error {
 func watchersLabel(state string) string {
 	label, err := labelWatchers(state)
 	if err != nil {
-		slog.Warn("the watchers' label was not read", "err", loggedValue(err))
+		slog.Warn("the watchers' label was not read", "err", docs.LoggedError(err))
 		return ""
 	}
 	return label
@@ -65,7 +68,7 @@ func watchersLabel(state string) string {
 func heldWatchersLabel(state string) string {
 	label, err := labelWatchers(state)
 	if err != nil {
-		slog.Warn("the watchers' label was not read", "err", loggedValue(err))
+		slog.Warn("the watchers' label was not read", "err", docs.LoggedError(err))
 		return "muted"
 	}
 	return label
@@ -76,6 +79,16 @@ func describedWatchersLabel(state string) string {
 	label, err := labelWatchers(state)
 	if err != nil {
 		slog.Warn("the watchers' label was not read", "err", describedError(err))
+	}
+	return label
+}
+
+// corpus: judgecarry/shared-drop-logged-through-an-unnamed-value
+func valuedWatchersLabel(state string) string {
+	label, err := labelWatchers(state)
+	if err != nil {
+		slog.Warn("the watchers' label was not read", "err", loggedValue(err))
+		return ""
 	}
 	return label
 }

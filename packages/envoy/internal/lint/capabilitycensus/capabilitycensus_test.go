@@ -502,12 +502,12 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 	census.Implementers = map[string][]string{"plantinert.Pinger": {"plantinert.ghost"}, "plantinert.Unmet": nil}
 	plant := "internal/dispatch/plantinert/inert.go"
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(census), linttest.Unmatched, apiTree),
-		slices.Concat(inertReports[:23],
+		slices.Concat(inertReports[:24],
 			[]string{reported(plant, 330, checkUnread, "plantinert.Pinged", "it calls plantinert.Pinger.Ping, whose implementers in Census.Implementers include "+
 				"plantinert.ghost, which package api's program does not hold")},
-			inertReports[23:25],
+			inertReports[24:26],
 			[]string{reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it")},
-			inertReports[25:])...,
+			inertReports[26:])...,
 	)
 }
 
@@ -521,8 +521,8 @@ func TestAnAdmissionEntryFaultsOnChangedCodeNoFunctionOrAnUnpinnedGate(t *testin
 	want := append(slices.Clone(inertReports),
 		reported(controllerFile, 11, checkStop, "api.server.gateControllerRule", "routeLayers' walk enters it, and it calls the installer "+
 			"api.server.withControllerAdmission, whose install Census.Admission holds to the routes that name a controller rule, and the entry pins no code of it"),
-		reported(controllerFile, 20, checkStop, "api.admitsController", "the entry of Census.Admission pins its code as 0123456789abcdef, and that code "+
-			"now hashes to "+inertAdmission["api.admitsController"]),
+		reported(controllerFile, 20, checkStop, "api.admitsController", "the entry of Census.Admission pins the code of api.admitsController as "+
+			"0123456789abcdef, and that code now hashes to "+inertAdmission["api.admitsController"]),
 		reported("internal/dispatch/api/census.go", 4, checkStop, "api.server.gateGone", "Census.Admission pins its code, and the program holds no such function"))
 	slices.Sort(want)
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(census), linttest.Unmatched, apiTree), want...)
@@ -567,7 +567,7 @@ func everyRouteAdmits(extra ...string) []string {
 	want := slices.DeleteFunc(slices.Clone(inertReports), func(line string) bool {
 		return strings.Contains(line, controllerFile+":32: ") || strings.Contains(line, controllerFile+":40: ")
 	})
-	want = append(want, extra...)
+	want = append(append(want, extra...), everyHandlerHandsTheContextOn...)
 	want = append(want,
 		reported(controllerFile, 32, checkRule, "api.server.withControllerAdmission", "each covered route: api.server.withControllerAdmission "+
 			"(internal/dispatch/api/controller.go:32) 403 OAUTH_SCOPE_REQUIRED, from routeLayers, is not reached from judgeStep"),
@@ -583,6 +583,24 @@ var inertAdmission = map[string]string{
 	"api.server.gateControllerRule":      "667a0102d461e8a2",
 	"api.admitsController":               "c1d214db15ab8556",
 	"api.server.withControllerAdmission": "d0da91c4aab12247",
+}
+
+var inertScopedContexts = map[SiteKey]CarryEntry{
+	{Function: "api.server.handleInertInstalls", Form: "plantcommit.WithStep", Ordinal: 2}: {Reason: "WithStep chains the step onto those the context " +
+		"holds and answers the context context.WithValue derives, keeping the one it is handed nowhere", Code: "3d93f4499ee3b1ec"},
+	{Function: "api.server.handleInertInstalls", Form: "plantcommit.Begin", Ordinal: 1}: {Reason: "Begin reads the steps the context holds into the " +
+		"transaction it answers and keeps the context nowhere", Code: "3d93f4499ee3b1ec"},
+	{Function: "api.server.handleInertInstalls", Form: "plantcommit.Tx.Commit", Ordinal: 1}: {Reason: "Commit runs the transaction's steps on the " +
+		"context within its call", Code: "3d93f4499ee3b1ec"},
+	{Function: "api.server.handleInertAudited", Form: "plantcommit.Audit", Ordinal: 1}: {Reason: "Audit runs the audit the context holds within its " +
+		"call", Code: "77bf91cfb670e885"},
+	{Function: "api.stampAdmitted", Form: "plantcommit.WithStep", Ordinal: 1}: {Reason: "WithStep chains the step onto those the context holds and " +
+		"answers the context context.WithValue derives, keeping the one it is handed nowhere", Code: "413a5bfadf27474e"},
+}
+
+var inertContextLocal = map[string]string{
+	"net/http.Request.Context": "it answers the context the request holds",
+	"context.WithValue":        "it answers a context whose parent is the one it is handed",
 }
 
 func inertCensus(t *testing.T) Census {
@@ -615,6 +633,8 @@ func inertCensus(t *testing.T) Census {
 			"only where admitsController holds for the route, which is where its OAuthAlternative or an authority's Alternative is controllerRule",
 		Code: maps.Clone(inertAdmission),
 	}
+	census.ScopedContexts = maps.Clone(inertScopedContexts)
+	census.ContextLocal = maps.Clone(inertContextLocal)
 	return census
 }
 
@@ -626,6 +646,9 @@ var inertReports = []string{
 		"(internal/dispatch/api/commits.go:45) 409 ISSUE_CLOSED, from its handler, is not reached from its judge"),
 	reported("internal/dispatch/api/commits.go", 61, checkStop, "plantcommit.stepKey", "a context plantcommit.WithStep stores a value under it on "+
 		"can outlive the run that makes it here, assigned to parked.ctx"),
+	reported("internal/dispatch/api/commits.go", 61, checkStop, "plantcommit.stepKey", "a context plantcommit.WithStep stores a value under it on "+
+		"can outlive the run that makes it here, handed to plantcommit.WithStep, a function of package plantcommit, whose code the census follows "+
+		"a context into only in package api"),
 	reported("internal/dispatch/api/commits.go", 66, checkStop, "plantcommit.stepKey", "it stores a value under it in api.server.startCommits, "+
 		"which no route's handler or route layer reaches on its request path"),
 	reported(controllerFile, 32, checkRule, "api.server.withControllerAdmission", "POST /api/v2/inert/admitted: api.server.withControllerAdmission "+

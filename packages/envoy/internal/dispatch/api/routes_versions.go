@@ -217,23 +217,13 @@ type routeRow struct {
 	ProjectOf               projectPath
 	AdminsReach             bool
 	AccessAccountsReach     bool
-<<<<<<< 2d7c93ed8d2e4d01ef411170c42fc480bc54944a
+	PrivacyStoresReach      bool
 	SessionPath             string
 	IDs                     *idRoute
 	HidesRow                func(id string) error
 	Read                    readEntry
 	CallerIntrospection     bool
 	DelegationRead          bool
-=======
-	PrivacyStoresReach       bool
-	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
-	SessionPath string
-	IDs         *idRoute
-	Read        readEntry
-	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
-	CallerIntrospection bool
-	DelegationRead      bool
->>>>>>> e36c277a255e2c2fb0c60a9d8b67c30dd76f796e
 
 	CLI        []cliBinding
 	NoCommand  string

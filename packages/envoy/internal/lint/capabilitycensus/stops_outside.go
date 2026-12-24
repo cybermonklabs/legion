@@ -239,6 +239,11 @@ var resultOnly = map[string]string{
 }
 
 var valueMethods = map[string]string{
+	"bus.severableConn.Read": "it reads the NATS connection's socket through its embedded net.Conn, the socket the dialer dialed, which the census " +
+		"reads as any net.Conn of the module, this entry and docs.awarenessLimitConn.Read among them, each held by its own entry; and it keeps the " +
+		"server's first INFO line, which firstLine.add decodes with encoding/json into serverINFO's three strings, in the connection's own memory " +
+		"(firstLine, info): a severableConn is the net.Conn the bus's dialer (severableDialer.Dial, sever.go) makes for nats.go, at the listener's " +
+		"start, and only nats.go reads it, so no value the capability route's walk holds is one",
 	"bus.severableConn.Write": "it writes to the NATS connection's socket: a severableConn is the net.Conn the bus's dialer (severableDialer.Dial, sever.go) " +
 		"makes for nats.go, at the listener's start, and only nats.go writes to it, so no value the capability route's walk holds is one",
 	"docs.processHeaderConn.Write": "it writes to a document socket's hijacked connection: processHeaderWriter.Hijack (socket_admission.go) makes it for the " +

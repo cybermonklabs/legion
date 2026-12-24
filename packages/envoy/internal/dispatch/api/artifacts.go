@@ -194,10 +194,13 @@ func (body jsonAgentArtifactUpload) upload() jsonArtifactUpload {
 }
 
 func uploadBodyOf(arm any) jsonArtifactUpload {
-	if agent, ok := arm.(jsonAgentArtifactUpload); ok {
-		return agent.upload()
+	switch body := arm.(type) {
+	case jsonAgentArtifactUpload:
+		return body.upload()
+	case jsonArtifactUpload:
+		return body
 	}
-	return arm.(jsonArtifactUpload)
+	panic(fmt.Sprintf("an upload's body was decoded as %T, which no upload route declares", arm))
 }
 
 func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
