@@ -1,0 +1,346 @@
+// -*- mode: Bluespec; -*-
+/// INFRA-3570's engine design: one issue whose plan is A and B (implement, in parallel), J (join,
+/// needs A and B), T and R (test and review, each needs J), and M (merge, needs T and R). The
+/// daemon owns task status and its agents; agents report to Dispatch; the daemon reads the current
+/// plan and reports from Dispatch and starts the agents that should exist. README.md names each
+/// rule (R1-R7), fault and property (P1-P4). RULES holds the rules in force: a mutant leaves one out.
+module task_graph {
+  const RULES: Set[str]
+  const MAX_FAULTS: int
+
+  def on(rule: str): bool = RULES.contains(rule)
+
+  pure val TASK_LIST = ["A", "B", "J", "T", "R", "M"]
+  pure val ALL_TASKS = Set("A", "B", "J", "T", "R", "M")
+  pure val IMPLS = Set("A", "B")
+  pure val CHECKS = Set("T", "R")
+  pure val NO_TASKS: Set[str] = Set()
+
+  /// Plan version 1, and the two edits of the fault "a plan edit removes a waiting task" (R).
+  pure val PLAN1: str -> Set[str] = Map("A" -> NO_TASKS, "B" -> NO_TASKS, "J" -> Set("A", "B"),
+    "T" -> Set("J"), "R" -> Set("J"), "M" -> Set("T", "R"))
+  /// Version 2 states its own needs: M needs T alone.
+  pure val PLAN2: str -> Set[str] = Map("A" -> NO_TASKS, "B" -> NO_TASKS, "J" -> Set("A", "B"),
+    "T" -> Set("J"), "M" -> Set("T"))
+  /// An invalid version 2: M still needs R, which is no task of the plan.
+  pure val PLAN_BAD: str -> Set[str] = Map("A" -> NO_TASKS, "B" -> NO_TASKS, "J" -> Set("A", "B"),
+    "T" -> Set("J"), "M" -> Set("T", "R"))
+
+  type Key = (str, int)
+  /// R1: a report names its task and round.
+  type Report = { task: str, round: int, pass: bool, names: Set[str] }
+  type Proc = { task: str, round: int, id: int }
+
+  type State = {
+    // Dispatch
+    needs: str -> Set[str],        // the current plan version: its tasks and their needs
+    version: int,
+    reports: Set[Report],          // the reports Dispatch keeps readable
+    voided: Set[Key],              // passes Dispatch says no longer count (R4)
+    // daemon
+    up: bool,
+    round: str -> int,             // each task's current round
+    saved: Key -> (str -> int),    // durable starts, with the rounds of the upstream tasks they began on
+    inflight: Set[Key],            // R2 removed only: started, not saved yet (memory)
+    settled: Set[Key],             // check rounds whose failure the daemon has handled
+    briefs: Key -> Set[Report],    // failures a task's round has been given
+    applied: Set[Report],          // reports the daemon has read into task status
+    // processes
+    procs: Set[Proc],
+    nextId: int,
+    // ghosts
+    began: Key -> (str -> int),    // the true upstream rounds at each start
+    sent: Set[Report],             // every report any agent sent
+    accepted: Set[Report],         // reports Dispatch accepted for a current round of a planned task
+    merged: bool,
+    mergeOk: bool,                 // at the merge, R6 held in its true sense
+    faults: int,
+  }
+
+  var s: State
+
+  pure def getOr(m: a -> b, k: a, d: b): b = if (m.keys().contains(k)) m.get(k) else d
+  pure def inPlan(st: State, t: str): bool = st.needs.keys().contains(t)
+  pure def needsOf(st: State, t: str): Set[str] = getOr(st.needs, t, NO_TASKS)
+  /// The tasks upstream of t, to depth 3 (M -> T,R -> J -> A,B).
+  pure def ups(st: State, t: str): Set[str] = {
+    val n1 = needsOf(st, t)
+    val n2 = n1.union(n1.map(u => needsOf(st, u)).flatten())
+    n2.union(n2.map(u => needsOf(st, u)).flatten())
+  }
+  pure def rnd(st: State, t: str): int = getOr(st.round, t, 0)
+  pure def cur(st: State, t: str): Key = (t, rnd(st, t))
+  pure def snapshot(st: State, t: str): str -> int = ups(st, t).mapBy(u => rnd(st, u))
+  pure def procsOf(st: State, t: str): Set[Proc] = st.procs.filter(p => p.task == t)
+  pure def liveKey(st: State, k: Key): bool = st.procs.exists(p => p.task == k._1 and p.round == k._2)
+  pure def pick(ps: Set[Proc]): Proc =
+    ps.fold({ task: "", round: -1, id: -1 }, (a, p) => if (a.id < 0 or p.id < a.id) p else a)
+
+  // ---- the daemon's reading of Dispatch ----
+
+  /// R1: the daemon counts only reports for the task's current round. Without R1 a report carries
+  /// no round, Dispatch keeps the latest per task, and the daemon reads it as current.
+  def seen(st: State, t: str): Set[Report] =
+    st.reports.filter(r => r.task == t and (not(on("R1")) or r.round == rnd(st, t)))
+  def reported(st: State, t: str): bool = seen(st, t) != Set()
+  /// Whether the agent the daemon started under key k has reported. The daemon knows which start
+  /// each of its processes ran, so this reads the round even without R1.
+  def finishedKey(st: State, k: Key): bool =
+    st.sent.exists(r => r.task == k._1 and r.round == k._2)
+  def voidedNow(st: State, t: str): bool = st.voided.contains(cur(st, t))
+  /// R4: a pass Dispatch has voided does not count.
+  def passedD(st: State, t: str): bool =
+    seen(st, t).exists(r => r.pass) and not(on("R4") and voidedNow(st, t))
+  def staleD(st: State, t: str): bool =
+    st.saved.keys().contains(cur(st, t)) and
+    ups(st, t).exists(u => getOr(st.saved.get(cur(st, t)), u, -1) != rnd(st, u))
+  def doneD(st: State, t: str): bool = passedD(st, t) and not(staleD(st, t))
+  /// R5: every need must name a task of the plan. R6: M starts only on fresh passes of T and R
+  /// (each began on the current rounds upstream); without R6 a pass of the latest round suffices.
+  def readyD(st: State, t: str): bool =
+    needsOf(st, t).forall(n => inPlan(st, n) and
+      (if (not(on("R6")) and t == "M") passedD(st, n) else doneD(st, n)))
+
+  // ---- truth ----
+
+  pure def truePass(st: State, t: str): bool =
+    st.sent.exists(r => r.task == t and r.round == rnd(st, t) and r.pass) and
+    not(st.voided.contains(cur(st, t)))
+  pure def trueFresh(st: State, t: str): bool =
+    st.began.keys().contains(cur(st, t)) and
+    ups(st, t).forall(u => getOr(st.began.get(cur(st, t)), u, -1) == rnd(st, u))
+  /// R6 in its true sense: every task M needs, directly or not, passed its current round, which
+  /// began after the current rounds upstream ended.
+  pure def mergeIsSound(st: State): bool =
+    st.needs.keys().exclude(Set("M")).forall(t => truePass(st, t) and trueFresh(st, t))
+
+  /// Dispatch stores a report. Without R1 it keeps one per task, the latest.
+  def store(rs: Set[Report], r: Report): Set[Report] =
+    if (on("R1")) rs.union(Set(r)) else rs.filter(x => x.task != r.task).union(Set(r))
+
+  def finish(st: State, p: Proc, pass: bool, names: Set[str]): State = {
+    val r = { task: p.task, round: p.round, pass: pass, names: names }
+    val counts = inPlan(st, p.task) and p.round == rnd(st, p.task)
+    val merging = p.task == "M" and pass and counts and not(st.merged)
+    { ...st,
+      procs: st.procs.exclude(Set(p)),
+      reports: store(st.reports, r),
+      sent: st.sent.union(Set(r)),
+      accepted: if (counts) st.accepted.union(Set(r)) else st.accepted,
+      merged: st.merged or merging,
+      mergeOk: if (merging) mergeIsSound(st) else st.mergeOk,
+    }
+  }
+
+  // ---- the daemon's and agents' own steps (no fault) ----
+
+  type Move = { kind: str, task: str }
+  pure val KINDS = Set("boot", "read", "settle", "save", "saveAfter", "launch", "pass", "advance")
+
+  def startable(st: State, t: str): bool =
+    st.up and inPlan(st, t) and not(t == "M" and st.merged) and readyD(st, t) and
+    not(st.saved.keys().contains(cur(st, t))) and not(st.inflight.contains(cur(st, t)))
+
+  def fresh(st: State): Set[Report] =
+    st.reports.filter(r => inPlan(st, r.task) and r.round == rnd(st, r.task)).exclude(st.applied)
+
+  /// The failures of check c's current round the daemon has not handled yet.
+  def failsOf(st: State, c: str): Set[Report] = seen(st, c).filter(r => not(r.pass))
+
+  def canMove(st: State, mv: Move): bool = {
+    val t = mv.task
+    if (mv.kind == "boot") not(st.up) and t == "A"
+    else if (mv.kind == "read") st.up and t == "A" and fresh(st) != Set()
+    else if (mv.kind == "settle")
+      st.up and CHECKS.contains(t) and inPlan(st, t) and failsOf(st, t) != Set() and
+      not(st.settled.contains(cur(st, t)))
+    else if (mv.kind == "save") startable(st, t)
+    else if (mv.kind == "saveAfter") st.up and not(on("R2")) and st.inflight.contains(cur(st, t))
+    else if (mv.kind == "launch")
+      // R2: a saved start with no live process and no report is started (again).
+      st.up and on("R2") and inPlan(st, t) and st.saved.keys().contains(cur(st, t)) and
+      not(liveKey(st, cur(st, t))) and not(finishedKey(st, cur(st, t)))
+    else if (mv.kind == "pass") procsOf(st, t) != Set()
+    else if (mv.kind == "advance")
+      st.up and inPlan(st, t) and t != "M" and reported(st, t) and
+      (staleD(st, t) or (on("R4") and voidedNow(st, t)))
+    else false
+  }
+
+  /// R3: the first failure of a check round that names a task reopens it at once; a later failure
+  /// of the same T/R round naming the same task goes to that task's reopened round and does not
+  /// reopen it again. Without R3 every failure reopens what it names.
+  /// R7: a dependent already started when its input reopens keeps running; it runs again later
+  /// because its saved start no longer matches the upstream rounds. Without R7 the daemon tells it
+  /// of the new round by moving its saved start onto the new rounds.
+  def settle(st: State, c: str): State = {
+    val fs = failsOf(st, c)
+    val base = getOr(st.saved, cur(st, c), Map())
+    val named = fs.map(f => f.names).flatten()
+    val reopen = named.filter(x => not(on("R3")) or rnd(st, x) == getOr(base, x, -1))
+    val told = named.exclude(reopen)
+    val round2 = reopen.fold(st.round, (m, x) => m.set(x, m.get(x) + 1))
+    val briefs1 = reopen.fold(st.briefs, (m, x) => m.put((x, rnd(st, x) + 1), fs))
+    val briefs2 = told.fold(briefs1, (m, x) => {
+      val k = (x, getOr(base, x, -1) + 1)
+      m.put(k, getOr(m, k, Set()).union(fs))
+    })
+    val st1 = { ...st, round: round2, briefs: briefs2, settled: st.settled.union(Set(cur(st, c))) }
+    if (on("R7")) st1
+    else {
+      ...st1,
+      saved: st1.needs.keys().fold(st1.saved, (m, t) =>
+        if (m.keys().contains(cur(st1, t)) and not(reported(st1, t)))
+          m.set(cur(st1, t), snapshot(st1, t))
+        else m),
+    }
+  }
+
+  def applyMove(st: State, mv: Move): State = {
+    val t = mv.task
+    if (mv.kind == "boot") { ...st, up: true }
+    else if (mv.kind == "read") { ...st, applied: st.applied.union(fresh(st)) }
+    else if (mv.kind == "settle") settle(st, t)
+    else if (mv.kind == "save")
+      if (on("R2"))
+        { ...st, saved: st.saved.put(cur(st, t), snapshot(st, t)), began: st.began.put(cur(st, t), snapshot(st, t)) }
+      else
+        // R2 removed: the process starts before its start is saved.
+        { ...st, procs: st.procs.union(Set({ task: t, round: rnd(st, t), id: st.nextId })),
+          nextId: st.nextId + 1, inflight: st.inflight.union(Set(cur(st, t))) }
+    else if (mv.kind == "saveAfter")
+      { ...st, saved: st.saved.put(cur(st, t), snapshot(st, t)), began: st.began.put(cur(st, t), snapshot(st, t)),
+        inflight: st.inflight.exclude(Set(cur(st, t))) }
+    else if (mv.kind == "launch")
+      { ...st, procs: st.procs.union(Set({ task: t, round: rnd(st, t), id: st.nextId })), nextId: st.nextId + 1 }
+    else if (mv.kind == "pass") finish(st, pick(procsOf(st, t)), true, NO_TASKS)
+    else if (mv.kind == "advance") { ...st, round: st.round.set(t, rnd(st, t) + 1) }
+    else st
+  }
+
+  // ---- P3: a pure bounded run with no more faults ----
+
+  pure val MOVE_LIST: List[Move] =
+    [{ kind: "boot", task: "A" }, { kind: "read", task: "A" },
+     { kind: "settle", task: "T" }, { kind: "settle", task: "R" }]
+      .concat(TASK_LIST.foldl([], (acc, t) => acc.concat([
+        { kind: "advance", task: t }, { kind: "saveAfter", task: t }, { kind: "save", task: t },
+        { kind: "launch", task: t }, { kind: "pass", task: t }])))
+  pure val FINISH_STEPS = 60
+
+  /// The first enabled move of MOVE_LIST; the state unchanged when none is.
+  def nextNoFault(st: State): State =
+    MOVE_LIST.foldl((false, st), (acc, mv) =>
+      if (acc._1) acc else if (canMove(st, mv)) (true, applyMove(st, mv)) else acc)._2
+  def finishes(st: State): bool =
+    range(0, FINISH_STEPS).foldl(st, (x, i) => nextNoFault(x)).merged
+
+  // ---- faults ----
+
+  pure def oldest(rs: Set[Report]): Report =
+    rs.fold({ task: "", round: -1, pass: false, names: NO_TASKS },
+      (a, r) => if (a.round < 0 or r.round < a.round) r else a)
+
+  action crashDaemon = all { s.up, s' = { ...s, up: false, inflight: Set(), faults: s.faults + 1 } }
+
+  action crashAgent = {
+    nondet t = ALL_TASKS.oneOf()
+    all { procsOf(s, t) != Set(), s' = { ...s, procs: s.procs.exclude(Set(pick(procsOf(s, t)))), faults: s.faults + 1 } }
+  }
+
+  /// T or R fails, naming A, B or both.
+  action failCheck = {
+    nondet c = CHECKS.oneOf()
+    nondet names = Set(Set("A"), Set("B"), Set("A", "B")).oneOf()
+    all { procsOf(s, c) != Set(), s' = { ...finish(s, pick(procsOf(s, c)), false, names), faults: s.faults + 1 } }
+  }
+
+  /// Dispatch voids a pass of T or R while M waits (M not started).
+  action voidPass = {
+    nondet c = CHECKS.oneOf()
+    all {
+      inPlan(s, c), s.sent.exists(r => r.task == c and r.round == rnd(s, c) and r.pass),
+      not(s.voided.contains(cur(s, c))), not(s.saved.keys().contains(cur(s, "M"))),
+      s' = { ...s, voided: s.voided.union(Set(cur(s, c))), faults: s.faults + 1 },
+    }
+  }
+
+  /// A report arrives again: a duplicate, or late from a replaced agent (the oldest one sent).
+  action redeliver = {
+    nondet t = ALL_TASKS.oneOf()
+    val rs = s.sent.filter(r => r.task == t)
+    all { rs != Set(), s' = { ...s, reports: store(s.reports, oldest(rs)), faults: s.faults + 1 } }
+  }
+
+  /// R5: a plan edit removes the waiting task R. A version whose need names no task is rejected;
+  /// without R5 it is accepted. The removed task's agent ends.
+  action editPlan = {
+    nondet bad = Set(false, true).oneOf()
+    all {
+      s.version == 1, not(s.merged), not(bad and on("R5")),
+      s' = { ...s, needs: if (bad) PLAN_BAD else PLAN2, version: 2,
+             procs: s.procs.filter(p => p.task != "R"), faults: s.faults + 1 },
+    }
+  }
+
+  pure val INIT: State = {
+    needs: PLAN1, version: 1, reports: Set(), voided: Set(),
+    up: true, round: ALL_TASKS.mapBy(t => 0), saved: Map(), inflight: Set(), settled: Set(),
+    briefs: Map(), applied: Set(), procs: Set(), nextId: 0,
+    began: Map(), sent: Set(), accepted: Set(), merged: false, mergeOk: true, faults: 0,
+  }
+
+  action init = s' = INIT
+
+  action step = any {
+    {
+      nondet k = KINDS.oneOf()
+      nondet t = ALL_TASKS.oneOf()
+      all { canMove(s, { kind: k, task: t }), s' = applyMove(s, { kind: k, task: t }) }
+    },
+    all { s.faults < MAX_FAULTS, any { crashDaemon, crashAgent, failCheck, voidPass, redeliver, editPlan } },
+  }
+
+  // ---- named steps for the scripted runs in task_graph_test.qnt ----
+
+  action mv(k: str, t: str): bool = all { canMove(s, { kind: k, task: t }), s' = applyMove(s, { kind: k, task: t }) }
+  action failAs(c: str, names: Set[str]): bool = all {
+    procsOf(s, c) != Set(), s' = { ...finish(s, pick(procsOf(s, c)), false, names), faults: s.faults + 1 },
+  }
+  action voidAs(c: str): bool = all {
+    inPlan(s, c), s.sent.exists(r => r.task == c and r.round == rnd(s, c) and r.pass),
+    not(s.voided.contains(cur(s, c))), not(s.saved.keys().contains(cur(s, "M"))),
+    s' = { ...s, voided: s.voided.union(Set(cur(s, c))), faults: s.faults + 1 },
+  }
+  action redeliverAs(t: str): bool = {
+    val rs = s.sent.filter(r => r.task == t)
+    all { rs != Set(), s' = { ...s, reports: store(s.reports, oldest(rs)), faults: s.faults + 1 } }
+  }
+
+  // ---- properties ----
+
+  /// P1: no (task, round) ever has two live agents.
+  val p1 = s.procs.forall(p => s.procs.forall(q =>
+    (p.task == q.task and p.round == q.round) implies p.id == q.id))
+
+  /// P2: M never merges work whose current rounds have not all passed in R6's sense.
+  val p2 = s.mergeOk
+
+  /// P3: from this state, the fixed fault-free schedule MOVE_LIST reaches the merge within
+  /// FINISH_STEPS steps.
+  val p3 = finishes(s)
+
+  /// P4: (a) a report Dispatch accepted for a current round stays readable or is in task status;
+  /// (b) every counted failure that reopened, or would have reopened, a task reaches the round that
+  /// reopen made.
+  val p4 =
+    s.accepted.forall(r => (inPlan(s, r.task) and r.round == rnd(s, r.task)) implies
+      (s.reports.contains(r) or s.applied.contains(r))) and
+    s.accepted.forall(f => not(f.pass) implies f.names.forall(x => {
+      val b = getOr(getOr(s.began, (f.task, f.round), Map()), x, -1)
+      rnd(s, x) > b implies getOr(s.briefs, (x, b + 1), Set()).contains(f)
+    }))
+
+  /// A witness that the model can merge at all.
+  val mergedWitness = not(s.merged)
+}
