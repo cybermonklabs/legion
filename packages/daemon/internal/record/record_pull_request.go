@@ -8,37 +8,37 @@ import (
 )
 
 type PullRequest struct {
-	Issue          string
-	Task           string
-	Linked         bool
-	Repo           string
-	Number         int
-	Branch         string
-	Base           string
-	BaseMoved      string
-	HeadSHA        string
-	HeadUpdatedAt  time.Time
-	Draft          bool
-	DraftAt        time.Time
-	DraftChangedAt time.Time
-	CheckedHead    string
-	Failing        []string
-	Cancelled      []string
-	CheckRuns      []AttemptRun
-	Generation     int64
-	Snapshot       string
-	Statuses       []CommitStatus
-	SettledHeads   []Settlement
-	readBy         string
-	Pushes         []ClassifiedPush
-	Moves          []Move
-	Run            *HeadRun
-	ReviewDecision *ReviewDecision
-	State          PullRequestState
-	Mergeability   Mergeability
-	MergeState     MergeState
-	ReviewsRequested *int
-	HeadChecks       HeadChecks
+	Issue              string
+	Task               string
+	Linked             bool
+	Repo               string
+	Number             int
+	Branch             string
+	Base               string
+	BaseMoved          string
+	HeadSHA            string
+	HeadUpdatedAt      time.Time
+	Draft              bool
+	DraftAt            time.Time
+	DraftChangedAt     time.Time
+	CheckedHead        string
+	Failing            []string
+	Cancelled          []string
+	CheckRuns          []AttemptRun
+	Generation         int64
+	Snapshot           string
+	Statuses           []CommitStatus
+	SettledHeads       []Settlement
+	readBy             string
+	Pushes             []ClassifiedPush
+	Moves              []Move
+	Run                *HeadRun
+	ReviewDecision     *ReviewDecision
+	State              PullRequestState
+	Mergeability       Mergeability
+	MergeState         MergeState
+	ReviewsRequested   *int
+	HeadChecks         HeadChecks
 	NullMergeableReads int
 	NullMergeableSince time.Time
 	EvidenceReadAt     time.Time

@@ -153,31 +153,31 @@ type ReturnCounts struct {
 }
 
 type PlanTask struct {
-	ID                TaskID
-	Issue             string
-	Generation        uint64
-	Task              string
-	BlockID           string
-	PlanVersion       int
-	BlockText         string
-	Needs             []string
-	Merges            bool
-	StepsByDefault    bool
-	State             TaskState
-	StoppedReason     string
-	Place             TaskPlace
-	Counts            ReturnCounts
-	Branch            string
-	JoinConflicts     []string
-	JoinUnmerged      bool
-	JoinAttempt       int
-	HoldReason        HoldReason
-	HoldOriginUnknown bool
-	StepWait          StepWait
-	StepWaitSince     *time.Time
+	ID                   TaskID
+	Issue                string
+	Generation           uint64
+	Task                 string
+	BlockID              string
+	PlanVersion          int
+	BlockText            string
+	Needs                []string
+	Merges               bool
+	StepsByDefault       bool
+	State                TaskState
+	StoppedReason        string
+	Place                TaskPlace
+	Counts               ReturnCounts
+	Branch               string
+	JoinConflicts        []string
+	JoinUnmerged         bool
+	JoinAttempt          int
+	HoldReason           HoldReason
+	HoldOriginUnknown    bool
+	StepWait             StepWait
+	StepWaitSince        *time.Time
 	ReviewRoundStartedAt *time.Time
 	ReviewRoundHeld      HeldReviewApproval
-	AgentWaitEffect     int64
+	AgentWaitEffect      int64
 	WaitedStart
 	PassedHead   string
 	JoinedHead   string
