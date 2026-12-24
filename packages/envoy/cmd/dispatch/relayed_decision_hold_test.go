@@ -23,7 +23,7 @@ func TestBrokerChecksRelayedDecisionsAfterDispatchLetsThemGo(t *testing.T) {
 					t.Parallel()
 					r := newApprovalCredentialsRig(t)
 					a := r.signIn(rigAda)
-					r.mintMachineLogin(a) // Warm the broker's cache with the approver not held.
+					r.mintMachineLogin(a)
 					var code string
 					var scopes string
 					if resource == "box-approve" {

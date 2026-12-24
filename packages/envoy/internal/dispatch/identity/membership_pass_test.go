@@ -104,7 +104,7 @@ func TestMembershipPassDoesNotStartWorkAfterASlowClaim(t *testing.T) {
 				if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 					t.Error("the claim's context still stood at its phase cutoff")
 				}
-				return true // A claim can succeed just as its window ends.
+				return true
 			}
 			pass := MembershipPass{Clock: c}
 			pass.People = delayedPassClaims{}

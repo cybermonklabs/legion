@@ -175,7 +175,6 @@ type bootConfig struct {
 	ClickHouse                telemetry.Config
 	PodView                   podview.Config
 
-	// HoldTimingScale comes from the in-process fixture, not the server's settings.
 	HoldTimingScale             clock.DurationScale
 	maintenanceSweepTimingScale clock.DurationScale
 }

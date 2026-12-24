@@ -12,7 +12,6 @@ import (
 const testHoldSweepDivisorSetting = "DISPATCH_TEST_HOLD_BOUND_DIVISOR"
 
 var _ = declareSettingGroup(settingGroup{
-	// Read after the local group, which supplies DISPATCH_TEST_HOOKS.
 	Order: 121,
 	Settings: []setting{
 		{Name: testHoldSweepDivisorSetting, Required: "no",

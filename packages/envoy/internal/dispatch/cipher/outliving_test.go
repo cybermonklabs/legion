@@ -153,9 +153,9 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 		person string
 		has    bool
 		failed bool
-		status int  // the broker's status the error carries; 0 for an error that is not the broker's
-		gaveUp bool // the error is the client giving up at the end of CallTimeout
-		asked  bool // the broker is asked about the person
+		status int
+		gaveUp bool
+		asked  bool
 	}{
 		{name: "an unrevoked personal token, its owner stored in another spelling", client: answering, person: "ada@example.com", has: true},
 		{name: "an unrevoked read-only personal token", client: answering, person: "rita@example.com", has: true},

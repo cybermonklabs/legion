@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Check the five wall-clock cases selected by dispatch_hold_bounds_test, not the broader c-bound run.
 awk '
 BEGIN {
     want["TestAHoldIsAppliedWithinTheBound/slow"] = 1

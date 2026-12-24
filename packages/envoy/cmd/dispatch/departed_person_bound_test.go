@@ -33,7 +33,6 @@ import (
 
 const holdBoundDivisorEnv = "DISPATCH_TEST_HOLD_BOUND_DIVISOR"
 
-// Only the short Bazel target links a divisor into this test binary.
 var holdBoundDivisorBuild string
 
 func holdBoundScale(t *testing.T) clock.DurationScale {
@@ -96,7 +95,6 @@ func TestHoldBoundDefaultSweepKeepsTheDeployedInterval(t *testing.T) {
 func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 	scale := holdBoundScale(t)
 	if scale != 0 {
-		// Leave the tight membership schedule and the compiled boot the first serial slots.
 		t.Parallel()
 	}
 	for _, tc := range []struct {
@@ -219,14 +217,6 @@ func testHoldBoundWorstSchedule(t *testing.T, scale clock.DurationScale) {
 	arrivals := make(chan time.Time, 32)
 	issuerWait := time.Second
 	if scale != 0 {
-		// At divisor 16, 17 waits of 750ms/16 leave about 453ms of the 1.25s
-		// start window for real PostgreSQL work. The measured gaps between
-		// claims were 50–53ms (47ms issuer wait plus about 3–6ms for the rest).
-		// The measured run claimed Ada with about 380ms to spare.
-		// These short rows check for regressions on each PR, not as a substitute
-		// for real-clock c-bound. The shorter waits give the 17 refreshes about
-		// 4.25s of extra room at real scale. A 16s cutoff can therefore pass here,
-		// although the real row's 17 one-second waits cannot fit in 16s.
 		issuerWait = 750 * time.Millisecond
 	}
 	r.google.DelayTokenOn(boundIssuerClock{Clock: clock.Real(), arrivals: arrivals}, scale.Duration(issuerWait))
