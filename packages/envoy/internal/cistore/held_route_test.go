@@ -92,9 +92,6 @@ func unread(t *testing.T, s *Store) {
 	s.mu.Unlock()
 }
 
-// endsAtRecordWait runs call, whose one wait on fake is RecordHeld's RecordWait for the copy's
-// first read, and moves fake to that RecordWait: armed alone, still pending a nanosecond before
-// it, and ended by it.
 func endsAtRecordWait[T any](t *testing.T, fake *clocktest.Fake, what string, call func() T) T {
 	t.Helper()
 	want := []time.Time{fake.Now().Add(RecordWait)}
@@ -169,8 +166,6 @@ func TestRecordHeldUnderAnEndedContextRefusesAtOnce(t *testing.T) {
 		done <- answer{heads, err}
 	}()
 	var got answer
-	// The test never moves fake: a call that waits for the copy's first read past its caller's end
-	// arms that wait on the store's clock and never answers, so the armed wait is what fails it.
 	waiting := testwait.Until(t, "RecordHeld under an ended context to answer, or to arm a wait on the store's clock", func() ([]time.Time, bool) {
 		select {
 		case got = <-done:
