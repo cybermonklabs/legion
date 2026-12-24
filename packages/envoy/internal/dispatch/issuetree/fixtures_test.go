@@ -107,6 +107,11 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 					frame := displaymodel.IssueTreeRead{Issue: at.ID}
 					var top *displaymodel.IssueTreeNode
 					if pass == 0 {
+						window, err := source.LoadCommentWindow(ctx)
+						if err != nil {
+							t.Fatal(err)
+						}
+						source.UseCommentWindow(window)
 						frame.Documents, frame.DocumentNodes, err = source.Documents(ctx)
 						if err != nil {
 							t.Fatal(err)

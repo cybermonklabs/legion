@@ -36,6 +36,7 @@ type treeQuery struct {
 
 type treeCursor struct {
 	Issue, Branch, Kind, Reader, Source, Before string
+	Window                                      *issuetree.CommentWindow `json:",omitempty"`
 }
 
 func (c treeCursor) encode() *string {
@@ -93,6 +94,26 @@ func parseIssueTreeQuery(values url.Values, who model.Actor, projectScope string
 	return asked, nil
 }
 
+func validCommentWindow(window *issuetree.CommentWindow, before *treeCommentPosition) bool {
+	if window == nil {
+		return false
+	}
+	first, last := window.Oldest, window.Newest
+	if first == nil || last == nil {
+		return first == nil && last == nil && !window.HasOlder && before == nil
+	}
+	for _, pos := range []*issuetree.CommentPosition{first, last} {
+		id, err := uuid.Parse(pos.ID)
+		if pos.MadeAt.IsZero() || err != nil || id.String() != pos.ID {
+			return false
+		}
+	}
+	if first.MadeAt.After(last.MadeAt) || first.MadeAt.Equal(last.MadeAt) && first.ID > last.ID {
+		return false
+	}
+	return before == nil || last.MadeAt.Before(before.madeAt) || last.MadeAt.Equal(before.madeAt) && last.ID < before.id
+}
+
 type treeCommentPosition struct {
 	madeAt time.Time
 	id     string
@@ -148,10 +169,35 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	if asked.before != nil {
 		source.Before(asked.before.madeAt, asked.before.id)
 	}
-	cursor := func(p issuetree.Position) *string {
-		return (treeCursor{Issue: key, Branch: p.ID, Reader: asked.reader, Source: p.After, Before: before}).encode()
-	}
 	answer := displaymodel.IssueTreeRead{Issue: key, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}}
+	var window *issuetree.CommentWindow
+	if position.Kind == "issue" && position.ID == key {
+		if asked.cursor == nil {
+			window, err = source.LoadCommentWindow(ctx)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		} else {
+			window = asked.cursor.Window
+		}
+		if !validCommentWindow(window, asked.before) {
+			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "the comment window does not match this request"))
+			return
+		}
+		source.UseCommentWindow(window)
+	}
+	cursor := func(p issuetree.Position) *string {
+		c := treeCursor{Issue: key, Branch: p.ID, Reader: asked.reader, Source: p.After}
+		if p.Kind == "issue" && p.ID == key {
+			c.Before, c.Window = before, window
+		}
+		return c.encode()
+	}
+	if window != nil && window.HasOlder {
+		value := window.Oldest.MadeAt.UTC().Format(threadActivityTime) + "," + window.Oldest.ID
+		answer.CommentsBefore = &value
+	}
 	var root *displaymodel.IssueTreeNode
 	if asked.branch == "" && asked.cursor == nil && asked.before == nil {
 		var title string

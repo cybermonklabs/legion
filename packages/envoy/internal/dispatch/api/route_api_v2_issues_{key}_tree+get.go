@@ -18,7 +18,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"Send that cursor beside the same branch to read its next children. " +
 			"The page's cursor and remaining describe its requested branch. kind=issue reads at most 20 " +
 			"direct child issues with status, claim holder and direct-child counts. " +
-			"comments_before reads comments older than the named position and cannot go with branch. " +
+			"The first comment window contains the newest 200 visible root comments in tree order. " +
+			"Use the response's comments_before to request the next older window. " +
+			"To continue paging within that window, send its cursor and the same comments_before. " +
+			"Do not send comments_before with branch. " +
 			"An invisible node answers as missing.",
 		Handler:  s.getIssueTreeV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
