@@ -31,6 +31,11 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		return nil, nil
 	}
 	heads, headsErr := s.deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{})
+	// A head at sha that names the result's repository places it there; else the head at sha of the
+	// lowest number (delivery.AttributedHeadAt) names the repository it is read in.
+	if slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha && head.Names(*repo) }) {
+		return nil, nil
+	}
 	if head, at := delivery.AttributedHeadAt(heads, sha); at {
 		return headRepositoryOther(head, *repo), nil
 	}

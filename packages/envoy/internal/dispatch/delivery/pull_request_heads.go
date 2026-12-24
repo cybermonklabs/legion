@@ -2106,13 +2106,15 @@ func storedAtAnswers(commits string) string {
 // storedHistory is what one pull request's stored row, with the answers storedHistoryKeys takes
 // laid on, says of its whole history: its base branch, the rule that judged it, whether its credit
 // is proven (complete, with the marker), and the commit keys it holds, with the head they were
-// read at, nil where it holds none.
+// read at, nil where it holds none; and head, what a writer reads of the row before it attributes
+// (storedHead, as storedHeadOf reads it), so a commit's read takes both in one statement.
 type storedHistory struct {
 	baseRef  string
 	rule     int
 	proven   bool
 	keys     *commitKeys
 	keysHead string
+	head     storedHead
 }
 
 // keysFor is the keys that stand in for the history of payload, GitHub's answer for the pull request
@@ -2153,7 +2155,11 @@ const (
 // the marker (attribution_whole_read; not headProven, which also trusts the safe sources) and the
 // commit keys it holds (history_keys).
 var storedHistoryKeysQuery = `
-	select h.number, h.base_ref, h.attribution_rule, h.attribution_whole_read, k.trailer_keys, k.mention_keys, k.keys_head
+	select h.number, h.base_ref, h.attribution_rule, h.attribution_whole_read, k.trailer_keys, k.mention_keys, k.keys_head,
+		coalesce(nullif(h.head_repo, ''), nullif(h.read_via, ''), ''), coalesce(h.read_via, ''), coalesce(h.head_repo_id, 0),
+		coalesce(h.issue_key, ''),
+		coalesce((select pull_request_heads_moves_to(p.repo, p.number, p.url, h.read_via) from public.pull_request_heads p
+			where p.repo = h.repo and p.number = h.number), '')
 	from pull_request_heads h
 	left join history_keys k on k.repo = h.repo and k.number = h.number
 	where lower(h.repo) = lower($1) and h.number = any($2::integer[]) and ` + HeadWinsItsSpellings
@@ -2189,7 +2195,8 @@ func storedHistoryKeys(ctx context.Context, q store.Queryer, repoFull string, nu
 			var row storedHistory
 			var trailers, mentions []string
 			var keysHead *string
-			if err := rows.Scan(&number, &row.baseRef, &row.rule, &row.proven, &trailers, &mentions, &keysHead); err != nil {
+			if err := rows.Scan(&number, &row.baseRef, &row.rule, &row.proven, &trailers, &mentions, &keysHead,
+				&row.head.name, &row.head.readVia, &row.head.id, &row.head.issueKey, &row.head.own); err != nil {
 				return nil, failed(err)
 			}
 			if keysHead != nil {
@@ -3861,11 +3868,8 @@ func (a *Attributor) readCommitPulls(
 	reads := make([]payloadAttribution, len(kept))
 	for index, payload := range kept {
 		key := keys[index]
-		row, err := storedHeadOf(ctx, pool, key.repo, payload.Number, answers)
-		if err != nil {
-			return CommitPulls{}, err
-		}
-		reads[index] = payloadRead(key.repo, row, payload, stored[key.repo][payload.Number].keysFor(payload),
+		history := stored[key.repo][payload.Number]
+		reads[index] = payloadRead(key.repo, history.head, payload, history.keysFor(payload),
 			messages == nil, writer, messages.logger())
 		reads[index].token = tokenFor(ctx, client, repoFull)
 		if keyToken := key.token; keyToken != "" {

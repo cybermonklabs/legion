@@ -180,7 +180,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		}
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(p.heads))
 		for _, head := range ciHeadsChosen(p.heads, p.scope) {
-			key := ciHeadKeyOf(head.HeadSHA)
+			key := ciHeadKeyAt(head)
 			if gate != nil && gate.skips(reader.at, head) {
 				continue
 			}
@@ -275,17 +275,18 @@ func recordSubject(head delivery.NewestHead, repo string) string {
 // current, proven heads first, then the lowest number. Commits keep their first order in heads.
 func ciHeadsChosen(heads []delivery.NewestHead, scope string) []delivery.NewestHead {
 	var chosen []delivery.NewestHead
-	seen := map[string]bool{}
+	seen := map[ciHeadKey]bool{}
 	all := func(delivery.NewestHead) bool { return true }
 	proven := func(head delivery.NewestHead) bool { return head.Proven }
 	for _, head := range heads {
-		if seen[head.HeadSHA] {
+		key := ciHeadKeyAt(head)
+		if seen[key] {
 			continue
 		}
-		seen[head.HeadSHA] = true
+		seen[key] = true
 		var atCommit []delivery.NewestHead
 		for _, other := range heads {
-			if other.HeadSHA == head.HeadSHA {
+			if ciHeadKeyAt(other) == key {
 				atCommit = append(atCommit, other)
 			}
 		}
@@ -513,11 +514,11 @@ func ciInRepo(repo string) string {
 
 func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.NewestHead, atHead map[ciHeadKey]*model.CheckCI, words lineWords) *model.CheckCI {
 	if at == noCommitNamed {
-		return atHead[ciHeadKeyOf(heads[0].HeadSHA)]
+		return atHead[ciHeadKeyAt(heads[0])]
 	}
 	for _, head := range heads {
 		if head.HeadSHA == at {
-			return atHead[ciHeadKeyOf(head.HeadSHA)]
+			return atHead[ciHeadKeyAt(head)]
 		}
 	}
 	derivedAt := make([]string, len(heads))
@@ -530,12 +531,29 @@ func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.Newes
 	return ci
 }
 
-// ciHeadKey is a check's one CI answer at a commit (delivery.CIHeadFor chooses the head).
+// ciHeadKey is a check's one CI answer at a commit of one head repository (delivery.CIHeadFor chooses
+// the head among the pull requests whose head is that repository's commit).
 type ciHeadKey struct {
-	commit string
+	headRepo string
+	commit   string
 }
 
-func ciHeadKeyOf(commit string) ciHeadKey { return ciHeadKey{commit: commit} }
+// ciHeadKeyOf is the one key constructor: the repository of the head's commit (headRepo, lower-cased)
+// and the commit. A parent's pull request and its fork's own one at a commit share it, so a check takes
+// one answer there (delivery.CIHeadFor); two repositories' own pull requests at one commit keep two.
+func ciHeadKeyOf(headRepo, commit string) ciHeadKey {
+	return ciHeadKey{headRepo: strings.ToLower(headRepo), commit: commit}
+}
+
+// ciHeadKeyAt is head's key: its head commit's repository, else its own (Repo).
+func ciHeadKeyAt(head delivery.NewestHead) ciHeadKey {
+	return ciHeadKeyOf(cmp.Or(head.HeadRepo, head.Repo), head.HeadSHA)
+}
+
+// ciHeadKeyOfSubject is a subject's key, as ciHeadKeyAt is a head's.
+func ciHeadKeyOfSubject(subject headSubject) ciHeadKey {
+	return ciHeadKeyOf(cmp.Or(subject.headRepo, subject.repo), subject.basis.Commit)
+}
 
 func ciHeadsOf(subjects []headSubject) []delivery.NewestHead {
 	heads := make([]delivery.NewestHead, 0, len(subjects))
@@ -636,11 +654,14 @@ func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.Att
 }
 
 // withCIHead adds head to heads once by its own row (Repo, Number) and commit; the choice among the
-// heads of one commit is each check's (ciHeadsChosen).
+// heads of one commit is each check's (ciHeadsChosen). A row met twice (the gate's claimed head and
+// the attributed one) is proven where either says so, and keeps the head repository either names.
 func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []delivery.NewestHead {
-	if slices.ContainsFunc(heads, func(held delivery.NewestHead) bool {
+	if at := slices.IndexFunc(heads, func(held delivery.NewestHead) bool {
 		return held.Number == head.Number && strings.EqualFold(held.Repo, head.Repo) && held.HeadSHA == head.HeadSHA
-	}) {
+	}); at >= 0 {
+		heads[at].Proven = heads[at].Proven || head.Proven
+		heads[at].HeadRepo = cmp.Or(heads[at].HeadRepo, head.HeadRepo)
 		return heads
 	}
 	return append(heads, head)

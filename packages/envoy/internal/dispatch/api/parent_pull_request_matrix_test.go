@@ -99,11 +99,17 @@ var matrixScopes = []matrixScope{
 
 func matrixCheckID(result matrixResult, scope matrixScope) string { return result.id + scope.id }
 
-// matrixVerification is one check for each result and scope.
-func matrixVerification() string {
+// matrixScopeGroups splits the scopes into the documents a rig holds: a check with branches whose
+// entry counts as named at the head keeps every check with none off it (Table B: W applies exactly
+// where "counts" is no), so the checks with no branches are read in a document of their own, where
+// each case is its own.
+var matrixScopeGroups = [][]matrixScope{matrixScopes[:3], matrixScopes[3:]}
+
+// matrixVerification is one check for each result and each of scopes.
+func matrixVerification(scopes []matrixScope) string {
 	var blocks []string
 	for _, result := range matrixResults {
-		for _, scope := range matrixScopes {
+		for _, scope := range scopes {
 			attributes := ciCheckOrdinary + scope.attributes
 			if result.ci {
 				attributes += ` ci_check="` + checkStatesJob + `"`
@@ -255,13 +261,13 @@ func (r *parentMatrixRig) seedCI(shape matrixShape) {
 	r.ci.webhook(matrixFork, eachHeadH1, checkStatesJob, 902, "completed", "success", ciRunCompletedAt)
 }
 
-func (r *parentMatrixRig) seedResults(t *testing.T) {
+func (r *parentMatrixRig) seedResults(t *testing.T, scopes []matrixScope) {
 	t.Helper()
 	for _, result := range matrixResults {
 		if result.ci {
 			continue
 		}
-		for _, scope := range matrixScopes {
+		for _, scope := range scopes {
 			storedResult(t, r.checkStatesRig, matrixCheckID(result, scope), "tester", "pass", eachHeadH1, result.commitRepo)
 		}
 	}
@@ -275,53 +281,55 @@ func (r *parentMatrixRig) settle(t *testing.T) {
 
 // TestEveryReaderAgreesAtAParentPullRequestsHead: 3 parents × 4 holders × 4 results × 6 scopes × 2
 // in_repo shapes, 576 cases, each read from the results route, the settler and the gate, which must
-// each answer the case's want (matrixWant). One rig holds the 24 checks of a parent, holder and
-// in_repo shape. The two cases planB.md names as the controls that fail at the base are
+// each answer the case's want (matrixWant). One rig holds the 12 checks of a parent, holder, in_repo
+// shape and scope group (matrixScopeGroups). The two cases planB.md names as the controls that fail at the base are
 // "installed/attributed, issue in the fork/rnsn/fork head, no claim" and
 // "installed/linked, issue in a third repository/rfbf/fork head, no claim".
 func TestEveryReaderAgreesAtAParentPullRequestsHead(t *testing.T) {
 	t.Parallel()
-	verification := matrixVerification()
-	for _, shape := range matrixShapes {
-		for _, holder := range matrixHolders {
-			for _, claim := range []bool{false, true} {
-				inRepo := "fork head, no claim"
-				if claim {
-					inRepo = "claim false"
-				}
-				t.Run(shape.name+"/"+holder.name+"/"+inRepo, func(t *testing.T) {
-					t.Parallel()
-					rig := newParentMatrixRig(t, verification)
-					rig.seedParentHead(t, shape, holder)
+	for group, scopes := range matrixScopeGroups {
+		verification := matrixVerification(scopes)
+		for _, shape := range matrixShapes {
+			for _, holder := range matrixHolders {
+				for _, claim := range []bool{false, true} {
+					inRepo := "fork head, no claim"
 					if claim {
-						rig.exec(t, `insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-							values ($1, 70, $2, now(), '', false)`, matrixParent, eachHeadH1)
+						inRepo = "claim false"
 					}
-					rig.seedCI(shape)
-					rig.seedResults(t)
-					rig.settle(t)
-					answers := rig.readAll(t)
-					for _, result := range matrixResults {
-						for _, scope := range matrixScopes {
-							check := matrixCheckID(result, scope)
-							want := matrixWant(shape, holder, result, scope)
-							got, read := answers[check]
-							if !read {
-								t.Errorf("%s (%s, %s): the results route holds no check %s", check, result.name, scope.name, check)
-								continue
-							}
-							for _, reader := range []struct{ name, got, want string }{
-								{"the results route", got.route, want.route},
-								{"the settler", got.settler, want.settler},
-								{"the gate", got.gate, want.gate},
-							} {
-								if reader.got != reader.want {
-									t.Errorf("%s (%s, %s): %s answers %q, want %q", check, result.name, scope.name, reader.name, reader.got, reader.want)
+					t.Run(fmt.Sprintf("%s/%s/%s/scopes %d", shape.name, holder.name, inRepo, group), func(t *testing.T) {
+						t.Parallel()
+						rig := newParentMatrixRig(t, verification)
+						rig.seedParentHead(t, shape, holder)
+						if claim {
+							rig.exec(t, `insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+							values ($1, 70, $2, now(), '', false)`, matrixParent, eachHeadH1)
+						}
+						rig.seedCI(shape)
+						rig.seedResults(t, scopes)
+						rig.settle(t)
+						answers := rig.readAll(t)
+						for _, result := range matrixResults {
+							for _, scope := range scopes {
+								check := matrixCheckID(result, scope)
+								want := matrixWant(shape, holder, result, scope)
+								got, read := answers[check]
+								if !read {
+									t.Errorf("%s (%s, %s): the results route holds no check %s", check, result.name, scope.name, check)
+									continue
+								}
+								for _, reader := range []struct{ name, got, want string }{
+									{"the results route", got.route, want.route},
+									{"the settler", got.settler, want.settler},
+									{"the gate", got.gate, want.gate},
+								} {
+									if reader.got != reader.want {
+										t.Errorf("%s (%s, %s): %s answers %q, want %q", check, result.name, scope.name, reader.name, reader.got, reader.want)
+									}
 								}
 							}
 						}
-					}
-				})
+					})
+				}
 			}
 		}
 	}
@@ -387,7 +395,10 @@ func TestEveryReaderAgreesAtAParentPullRequestsHeadInItsOtherShapes(t *testing.T
 	})
 	t.Run("the check applies to the higher number only", func(t *testing.T) {
 		t.Parallel()
-		rig := newParentMatrixRig(t, checkStatesBlock("k3", ciCheck+` branches="`+matrixParent+`:fix"`, "CI builds the server."))
+		// Table B B12: the fork-qualified entry takes #70's head branch at its fork head; at #5, the
+		// fork's own pull request on branch other, it matches nothing. (A parent-qualified entry
+		// never takes a fork head's branch, B22.)
+		rig := newParentMatrixRig(t, checkStatesBlock("k3", ciCheck+` branches="`+matrixFork+`:fix"`, "CI builds the server."))
 		seedTwo(t, rig, 5, "other", "fix", true)
 		everyReader(t, rig, "k3", success, matrixParent)
 		if _, held := publishedRow(t, rig.database, rig.issue, matrixFork, eachHeadH1, "k3"); held {

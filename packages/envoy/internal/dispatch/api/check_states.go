@@ -589,9 +589,10 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	}
 	derived := map[string]map[string][]displaymodel.CheckResult{}
+	records := map[[2]string]*checkStateRecord{}
 	for index, subject := range subjects {
 		head := checkStateHead{repo: subject.repo, headRepo: subject.headRepo, sha: subject.head, checks: reads[index].ciChecks,
-			pullRequests: subject.pullRequests, ciMaps: ciMaps, mapFailed: mapFailed}
+			pullRequests: subject.pullRequests, ciMaps: ciMaps, mapFailed: mapFailed, records: records}
 		var cis map[string]checkStateCI
 		var err error
 		if event || modeErr != nil {
@@ -608,26 +609,28 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 		reads[index].cis = cis
 	}
-	// One CI answer for each check at each commit: among the subjects at the commit the check
-	// applies to, the one delivery.CIHeadFor chooses (current before former, proven first, then the
-	// lowest number) answers it for every subject there.
+	// One CI answer for each check at each commit of one head repository (ciHeadKey): among the
+	// subjects there the check applies to, the one delivery.CIHeadFor chooses (current before former,
+	// proven first, then the lowest number) answers it for every subject there.
 	for _, check := range checks {
-		bySubject := map[string][]int{}
-		var commits []string
+		bySubject := map[ciHeadKey][]int{}
+		var keys []ciHeadKey
 		for index, subject := range subjects {
 			if _, read := reads[index].cis[check.BlockID]; !read {
 				continue
 			}
-			if _, met := bySubject[subject.head]; !met {
-				commits = append(commits, subject.head)
+			key := ciHeadKeyOf(cmp.Or(subject.headRepo, subject.repo), subject.head)
+			if _, met := bySubject[key]; !met {
+				keys = append(keys, key)
 			}
-			bySubject[subject.head] = append(bySubject[subject.head], index)
+			bySubject[key] = append(bySubject[key], index)
 		}
-		for _, sha := range commits {
+		for _, key := range keys {
+			sha := key.commit
 			var candidates []delivery.NewestHead
 			owner := map[delivery.NewestHead]int{}
 			current := map[delivery.NewestHead]bool{}
-			for _, index := range bySubject[sha] {
+			for _, index := range bySubject[key] {
 				subject := subjects[index]
 				for _, pr := range subject.pullRequests {
 					candidate := delivery.NewestHead{Repo: subject.repo, HeadRepo: cmp.Or(subject.headRepo, subject.repo), Number: pr.number,
@@ -645,7 +648,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				continue
 			}
 			answer := reads[owner[chosen]].cis[check.BlockID]
-			for _, index := range bySubject[sha] {
+			for _, index := range bySubject[key] {
 				reads[index].cis[check.BlockID] = answer
 			}
 			if answer.result != nil {

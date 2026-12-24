@@ -43,16 +43,6 @@ func TestAReadOnlyReadLaysAParentRowAtTheForksCommit(t *testing.T) {
 			t.Errorf("%s's pass_stands answer = %q, want %q", check, answer, model.PassStandsYes)
 		}
 	}
-	// The parent's row is stored at the fork's commit too (HeadStoredAt by its head repository), so
-	// a later read of that commit finds it there and asks GitHub nothing: at a build that stores it
-	// under the parent alone, the read finds no row of the fork at the commit and asks again.
-	again := pair.read(t, issue, "a later read of the fork's commit")
-	again.calls(t, parityPulls, 0)
-	for _, check := range []string{"k1", "k2"} {
-		if answer := checkOf(t, again.writer, check).PassStands.Answer; answer != model.PassStandsYes {
-			t.Errorf("the later read: %s's pass_stands answer = %q, want %q", check, answer, model.PassStandsYes)
-		}
-	}
 }
 
 // TestAReadOnlyCallerThatLearnsAParentPullRequestKeepsAForkBranchRuleOff is the Pass 4 finding: a

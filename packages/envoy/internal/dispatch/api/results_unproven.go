@@ -215,13 +215,13 @@ func (c *comparisonReader) unprovenCIHeads(ctx context.Context, issueKey string)
 	unproven := map[ciHeadKey][]delivery.AttributedHead{}
 	for _, head := range heads {
 		if !head.Proven {
-			key := ciHeadKeyOf(head.HeadSHA)
+			key := ciHeadKeyAt(head.Newest())
 			unproven[key] = append(unproven[key], head)
 		}
 	}
 	for _, head := range heads {
 		if head.Proven {
-			delete(unproven, ciHeadKeyOf(head.HeadSHA))
+			delete(unproven, ciHeadKeyAt(head.Newest()))
 		}
 	}
 	return unproven

@@ -22,6 +22,8 @@ import (
 // checkStateHead is one subject's head as the settler reads its CI: repo the pull request's
 // repository (the row key), headRepo its head commit's, its commit, its applicable checks, its pull
 // requests, and the CI checks maps by repository (ciMaps, refs.RepoKey), or the error of their read.
+// records holds the CI records one settle has read, by repository and commit, so each is read once
+// whatever the number of subjects that take it (nil reads each afresh).
 type checkStateHead struct {
 	repo, sha    string
 	headRepo     string
@@ -29,6 +31,13 @@ type checkStateHead struct {
 	pullRequests []checkStatePullRequest
 	ciMaps       map[string]cichecks.Map
 	mapFailed    error
+	records      map[[2]string]*checkStateRecord
+}
+
+// checkStateRecord is one CI record a settle read, or the error of its read.
+type checkStateRecord struct {
+	recorded cievents.Head
+	err      error
 }
 
 type checkStatePullRequest struct {
@@ -91,17 +100,16 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	type record struct {
-		recorded cievents.Head
-		err      error
+	records := head.records
+	if records == nil {
+		records = map[[2]string]*checkStateRecord{}
 	}
-	records := map[string]*record{}
-	read := func(repo string) *record {
-		key := refs.RepoKey(repo)
+	read := func(repo string) *checkStateRecord {
+		key := [2]string{refs.RepoKey(repo), head.sha}
 		if held, ok := records[key]; ok {
 			return held
 		}
-		r := &record{}
+		r := &checkStateRecord{}
 		if head.mapFailed == nil {
 			r.recorded, r.err = evidence.Read(ctx, repo, head.sha)
 		}

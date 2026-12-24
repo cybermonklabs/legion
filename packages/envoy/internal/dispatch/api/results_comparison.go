@@ -881,7 +881,7 @@ func (c *comparisonReader) commitStands(
 
 func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis {
 	for _, subject := range c.subjects {
-		if read := c.ci[ciHeadKeyOf(subject.basis.Commit)]; read != nil && read.Result != "" && read.Result == result.ID {
+		if read := c.ci[ciHeadKeyOfSubject(subject)]; read != nil && read.Result != "" && read.Result == result.ID {
 			basis := subject.basis
 			return &basis
 		}
