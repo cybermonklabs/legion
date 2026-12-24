@@ -24,7 +24,7 @@ BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
 SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 MODULE_INPUT = re.compile(r"\.(?:[cm]?[jt]sx?|json|toml)$")
-MOCK_SYNTAX = re.compile(r"\b(?:mock|jest|vi)\b|\\u")
+MOCK_SYNTAX = re.compile(r"""\b(?:mock|jest|vi|plugin)\b|["']bun["']|\bBun\s*(?:\[|\?\.)|\\u""")
 BINDING_PATTERN = re.compile(r"\b(?:const|let|var)\s*[\[{]")
 IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
 REGISTRATION = re.compile(
@@ -143,7 +143,7 @@ def workspace_exports(files):
     return exports
 
 
-def preload_paths(directory, words, files, exports):
+def preload_paths(directory, words, files, tree):
     config = str(PurePosixPath(directory) / "bunfig.toml")
     declared = tomllib.loads(files.get(config, "")).get("test", {}).get("preload", [])
     if isinstance(declared, str):
@@ -152,12 +152,13 @@ def preload_paths(directory, words, files, exports):
         raise ValueError(f"{config}: Bun test preload must name source files")
     paths = []
     for name in (*declared, *track_words(words)[2]):
-        if name in exports:
-            if exports[name] is None:
-                raise ValueError(f"{config}: UNKNOWN: no file of preload {name} is exported for Bun")
-            paths.append(exports[name])
-        elif SOURCE.search(name) and not name.startswith(("@", "/")):
-            paths.append(posixpath.normpath(posixpath.join(directory, name)))
+        specifier = name
+        if name not in tree.exports and SOURCE.search(name) and not name.startswith((".", "@", "/")):
+            specifier = f"./{name}"
+        path = tree.resolve(config, specifier)
+        if path is None or not SOURCE.search(path):
+            raise ValueError(f"{config}: UNKNOWN: Bun preload {name!r} does not name one tracked source")
+        paths.append(path)
     return tuple(dict.fromkeys(paths))
 
 
@@ -382,10 +383,13 @@ def command_mock_inputs(trees, commands):
     return result
 
 
-def command_mocks(trees, commands, mock_inputs, parsed, ids, changed):
+def command_mocks(trees, commands, mock_inputs, parsed, ids, changed, problems):
     replaced, changes = defaultdict(set), defaultdict(dict)
     for target, *_, members, old_preloads, new_preloads in commands:
         old, new = (mock_inputs[rev, target] for rev in ("base", "head"))
+        for path in sorted(new):
+            if parsed[ids["head"][path]]["transformsModules"]:
+                problems.append(f"{target}: Bun module loader in {path} is UNKNOWN")
         touched = ((old | new) & changed) | (old ^ new)
         for rev, files, preloads in (("base", old, old_preloads), ("head", new, new_preloads)):
             by_mock = {path: mocked_modules(trees[rev], {path: parsed[ids[rev][path]]}) for path in files}
@@ -1064,7 +1068,6 @@ def check(graph, scratch, base):
         problems = []
         current_commands = bun_commands(graph, head, problems)
         old_commands = source_commands(old)
-        old_exports, head_exports = base_tree.exports, head_tree.exports
         preload_sources = set()
         file_commands = []
         for target, directory, words in current_commands:
@@ -1075,8 +1078,8 @@ def check(graph, scratch, base):
                 problems.append(f"{target}: --timeout rose from {before} to {after} ms")
             held = graph.sources(graph.deps([target]))
             members = {label[2:].replace(":", "/", 1).lstrip("/") for label in held if SOURCE.search(label)}
-            old_preloads = preload_paths(before_dir, before_words, old, old_exports)
-            new_preloads = preload_paths(directory, words, head, head_exports)
+            old_preloads = preload_paths(before_dir, before_words, old, base_tree)
+            new_preloads = preload_paths(directory, words, head, head_tree)
             preload_sources.update(old_preloads + new_preloads)
             file_commands.append((target, directory, words, before_dir, before_words, before, after, members, old_preloads, new_preloads))
         affected_commands = file_commands
@@ -1121,7 +1124,7 @@ def check(graph, scratch, base):
             for path in members:
                 preloads["base"][path].update(old_preloads)
                 preloads["head"][path].update(new_preloads)
-        mocked, mock_changes = command_mocks(trees, affected_commands, mock_inputs, parsed, ids, changed)
+        mocked, mock_changes = command_mocks(trees, affected_commands, mock_inputs, parsed, ids, changed, problems)
         for rev, tree in trees.items():
             for path, key in ids[rev].items():
                 mocked[rev, path].update(mocked_modules(tree, {path: parsed[key]}))

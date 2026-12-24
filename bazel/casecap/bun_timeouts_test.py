@@ -794,7 +794,10 @@ class BunTimeoutTest(TestCase):
 
     def test_worker_default_from_command_preloads(self):
         config = {f"{WORKER_DIRECTORY}/bunfig.toml": '[test]\npreload=["./worker-clock.ts"]'}
-        paths = preload_paths(WORKER_DIRECTORY, ["--parallel=4", "--preload=./extra.ts"], config, {})
+        tree = tree_of({**config, f"{WORKER_DIRECTORY}/worker-clock.ts": "", f"{WORKER_DIRECTORY}/extra.ts": ""})
+        paths = preload_paths(WORKER_DIRECTORY, ["--parallel=4", "--preload=./extra"], config, tree)
+        with self.assertRaisesRegex(ValueError, "UNKNOWN: Bun preload"):
+            preload_paths(WORKER_DIRECTORY, ["--preload=untracked-loader"], config, tree)
         self.assertEqual(paths, (f"{WORKER_DIRECTORY}/worker-clock.ts", f"{WORKER_DIRECTORY}/extra.ts"))
         ids = {paths[0]: "worker"}
         self.assertEqual(inherited_default(["--parallel=4"], 5_000, paths, ids, self.scans), 60_000)
@@ -937,6 +940,15 @@ class BunTimeoutTest(TestCase):
         self.assertIn(f"{FILE}:5: Bun row", err)
         self.assertIn("timeout is UNKNOWN: LIMIT", err)
         self.assertIn("timeout is UNKNOWN: IMPORTED", err)
+
+        literal = {FILE: IMP + 'test("literal", () => {}, 30_000);'}
+        err, _, _ = self.check_change(literal, {
+            "test/bunfig.toml": '[test]\npreload = ["./plugin.ts"]\n',
+            "test/plugin.ts": 'import { plugin as install } from "bun";\n'
+                              'install({ name: "remap", setup(build) { build.onLoad({ filter: /control/ }, () => ({'
+                              'contents: \'test("literal", () => {}, 600_000);\', loader: "ts" })); } });',
+        }, [(FILE,)])
+        self.assertIn("Bun module loader in test/plugin.ts is UNKNOWN", err)
 
     def test_registration_scan_scope(self):
         changed = {"web/list.test.ts", "docs/notes.md"}
