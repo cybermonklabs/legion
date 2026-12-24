@@ -8,7 +8,7 @@ noncomputable section
 
 private abbrev parentKey : EscalationKey := ⟨0, 0⟩
 private abbrev childKey : EscalationKey := ⟨1, 0⟩
-private abbrev due : ParentDutyKey := ⟨parentKey, childKey, .childOverdue, 0⟩
+private abbrev due : ParentDutyKey := ⟨parentKey, childKey, .childOverdue, 0, 0⟩
 private abbrev debt : NativeDutyDrain.Debt := ⟨parentKey, 0, 1, none⟩
 private def parent : Issue := { row := ⟨.in_progress, true, ⟨1, 0⟩⟩ }
 private def child : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
@@ -201,17 +201,17 @@ theorem refusedChildReservationReopensUntabledParentDuty (merge : OpaqueMerge.St
   refine ⟨beforeReserve merge, reserved merge, rejectedEligibility merge, parentFenced merge,
     refusedChild merge, releasedChild merge, reserveChild merge, recheckChild merge, fenceParent merge,
     refuseChild merge, releaseChild merge, ?_, ?_, ?_, rfl, rfl, rfl, ?_, rfl⟩
-  · exact ⟨rfl, ⟨rfl, parent, child, rfl, rfl, rfl, rfl, Or.inl rfl, (by intro _ h; cases h)⟩, ⟨_, rfl⟩, rfl, rfl⟩
+  · exact ⟨rfl, ⟨rfl, parent, child, rfl, rfl, rfl, rfl, Or.inl rfl, (by intro _ h; cases h), rfl⟩, ⟨_, rfl⟩, rfl, rfl⟩
   · intro opened
-    obtain ⟨_, _, _, _, _, _, _, _, unadmitted⟩ := opened.2.1
+    obtain ⟨_, _, _, _, _, _, _, _, unadmitted, _⟩ := opened.2.1
     exact unadmitted rfl (List.mem_cons_self ..)
-  · exact ⟨rfl, ⟨rfl, _, child, rfl, rfl, rfl, rfl, Or.inl rfl, (by intro _ h; cases h)⟩, ⟨_, rfl⟩, rfl, rfl⟩
+  · exact ⟨rfl, ⟨rfl, _, child, rfl, rfl, rfl, rfl, Or.inl rfl, (by intro _ h; cases h), rfl⟩, ⟨_, rfl⟩, rfl, rfl⟩
   · change (NativeDutyDrain.eligible (rejectedEligibility merge).fleet 0 (.parent due)).orElse (fun _ => none) = none
     cases eligible : NativeDutyDrain.eligible (rejectedEligibility merge).fleet 0 (.parent due) with
     | none => rfl
     | some saved =>
       have opened := (NativeDutyDrain.eligibleSource eligible).2.2.2
-      obtain ⟨_, _, _, _, _, _, _, _, unadmitted⟩ := opened.2.1
+      obtain ⟨_, _, _, _, _, _, _, _, unadmitted, _⟩ := opened.2.1
       exact (unadmitted rfl (List.mem_cons_self ..)).elim
 
 #print axioms refusedChildReservationReopensUntabledParentDuty
