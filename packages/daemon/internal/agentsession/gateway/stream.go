@@ -165,6 +165,13 @@ func (s *stream) refreshQuarantine(ctx context.Context) {
 		}
 		return
 	}
+	if reason != "" {
+		// A turn could have ended before quarantine but its commit notice and
+		// the state notice can be coalesced. Give committed ends priority.
+		if err := s.drain(ctx); err != nil && ctx.Err() == nil {
+			s.c.g.opts.Logger.Warn("gateway: read events before quarantine", "session", s.sid, "error", err)
+		}
+	}
 	s.mu.Lock()
 	changed := s.quarantine != reason
 	s.quarantine = reason
