@@ -412,7 +412,7 @@ theorem bootToParentEnvelopeCurrentAfterRefusal (merge : OpaqueMerge.State) :
   have toRelease := Fleet.Path.next (.next (.next (.next (.next (.next toEnqueue childVerdict)
     (childReserveStep merge)) (staleReplyStep merge)) blocked) (childAnswerStep merge)) (releaseStep merge)
   exact ⟨toRelease, staleWhenHeld merge, ⟨rfl, working, todo, rfl, rfl, rfl, rfl, Or.inl rfl,
-    (fun _ => by change 1 ∉ ([0] : List Nat); decide)⟩, Or.inl rfl, rfl, rfl, rfl, rfl⟩
+    (fun _ => by change 1 ∉ ([0] : List Nat); decide), rfl⟩, Or.inl rfl, rfl, rfl, rfl, rfl⟩
 
 
 private abbrev originalRequest : RuleRunner.RequestRef := .parent pendingKey
