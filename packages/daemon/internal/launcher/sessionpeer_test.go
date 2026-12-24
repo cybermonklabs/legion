@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -663,15 +664,17 @@ func TestSessionPeerStandInHelper(t *testing.T) {
 	}
 	guard := waitBound(t)
 	if which == "child" {
+		release, err := heldFIFO(filepath.Join("/tmp", peerRelease))
+		if err != nil {
+			fail(err)
+		}
 		if err := sayInTmp(peerChildSaw, "connect="+peerConnect(socket, guard)); err != nil {
 			fail(err)
 		}
-		for {
-			if _, err := os.Stat(filepath.Join("/tmp", peerRelease)); err == nil {
-				exitHelper(t)
-			}
-			time.Sleep(20 * time.Millisecond)
+		if err := awaitFIFO(release); err != nil {
+			fail(err)
 		}
+		exitHelper(t)
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -746,6 +749,36 @@ func sayInTmp(name, text string) error {
 	return os.Rename(path+".tmp", path)
 }
 
+// heldFIFO makes a FIFO at path and opens it for reading and writing, so the open returns at once
+// and, as this process holds a writer itself, a read waits for another process's write instead of
+// ending at EOF.
+func heldFIFO(path string) (*os.File, error) {
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path, os.O_RDWR, 0)
+}
+
+// awaitFIFO waits for the first write to a FIFO that heldFIFO opened.
+func awaitFIFO(fifo *os.File) error {
+	_, err := fifo.Read(make([]byte, 1))
+	return errors.Join(err, fifo.Close())
+}
+
+// writeFIFO writes line to the FIFO at path. A FIFO whose reader is gone refuses the open with
+// ENXIO: no process is left to release.
+func writeFIFO(path, line string) error {
+	fifo, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|syscall.O_NONBLOCK, 0o644)
+	if errors.Is(err, syscall.ENXIO) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fifo.WriteString(line)
+	return errors.Join(err, fifo.Close())
+}
+
 type peerGeneration struct {
 	t *testing.T
 	*writerRig
@@ -808,7 +841,7 @@ func (g *peerGeneration) said(name string) string {
 }
 
 func (g *peerGeneration) release() {
-	if err := os.WriteFile(g.roleTmp(peerRelease), nil, 0o644); err != nil {
+	if err := writeFIFO(g.roleTmp(peerRelease), "release\n"); err != nil {
 		g.t.Error(err)
 	}
 }

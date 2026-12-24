@@ -3284,7 +3284,7 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 			return "", fmt.Sprintf("%s own namespace PID %q differs from the agent's start record %q: %v", name, own, started, err)
 		}
 		commands = append(commands, issueLiveCommand{pid: pid, name: name})
-		if err := controllerLiveWrite(filepath.Join(dir, name+".go"), "hold\n"); err != nil {
+		if err := writeFIFO(filepath.Join(dir, name+".go"), "hold\n"); err != nil {
 			return "", err.Error()
 		}
 		r.out.printf("command start name=%s pid=%d bytes=%d hold=%s", name, pid, issueLiveCommandBytes, issueLiveCommandFor)
@@ -3583,14 +3583,15 @@ func issueLiveWarmUpAgent() error {
 
 func issueLiveWarmUpCommand() error {
 	dir, name := os.Getenv(issueLiveDirEnv), os.Args[1]
+	release, err := heldFIFO(filepath.Join(dir, name+".go"))
+	if err != nil {
+		return err
+	}
 	if err := issueLiveOwnPID(dir, name); err != nil {
 		return err
 	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, name+".go")); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := awaitFIFO(release); err != nil {
+		return err
 	}
 	held, err := holdAnonymous(issueLiveCommandBytes)
 	if err != nil {

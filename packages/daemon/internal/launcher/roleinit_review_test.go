@@ -670,7 +670,7 @@ const (
 	setupProbeFailure   = "the setup's git probe fails the setup's first fetch"
 )
 
-const setupChildScript = `echo $$ >"$1"; exec /bin/sleep 600`
+const setupChildScript = `echo $$ >"$1"; exec /bin/sleep 600 >/dev/null`
 
 const setupChildWait = 30 * time.Second
 
@@ -727,20 +727,33 @@ func startSetupChild(dir string, ignoreTerm bool) error {
 	if ignoreTerm {
 		signal.Ignore(syscall.SIGTERM)
 	}
-	child := exec.Command("/bin/sh", "-c", setupChildScript, "sh", pidFile)
-	child.Dir = "/"
-	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := child.Start(); err != nil {
+	written, wrote, err := os.Pipe()
+	if err != nil {
 		return err
 	}
-	deadline := time.Now().Add(setupChildWait)
-	for {
-		if written, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(written), "\n") {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("it wrote no pid in %s within %s", pidFile, setupChildWait)
-		}
-		time.Sleep(10 * time.Millisecond)
+	child := exec.Command("/bin/sh", "-c", setupChildScript, "sh", pidFile)
+	child.Dir = "/"
+	child.Stdout = wrote
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	err = child.Start()
+	_ = wrote.Close()
+	if err != nil {
+		_ = written.Close()
+		return err
 	}
+	// The script's stdout reaches EOF once it has written the pid and execs sleep on /dev/null.
+	read := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, written)
+		_ = written.Close()
+		close(read)
+	}()
+	select {
+	case <-read:
+	case <-time.After(setupChildWait):
+	}
+	if pid, err := os.ReadFile(pidFile); err != nil || !strings.HasSuffix(string(pid), "\n") {
+		return fmt.Errorf("it wrote no pid in %s within %s", pidFile, setupChildWait)
+	}
+	return nil
 }
