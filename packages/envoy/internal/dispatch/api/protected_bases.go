@@ -1,7 +1,6 @@
 package api
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -77,17 +76,11 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo = strings.ToLower(repo)
-	requester, err := engineRequestIdentity(caller)
+	ledger, err := beginEngineRequestLedger(ctx, tx, input.RequestID, "protected_bases", "", repo, caller, v2BodyBytes(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := lockEngineRequestID(ctx, tx, input.RequestID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	digest := sha256.Sum256(v2BodyBytes(r))
-	ledger := engineRequestLedger{id: input.RequestID, kind: "protected_bases", repository: repo, requester: requester, digest: digest[:]}
 	previous, found, err := ledger.read(ctx, tx, 0)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

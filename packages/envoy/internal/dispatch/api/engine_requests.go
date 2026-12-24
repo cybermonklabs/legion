@@ -92,8 +92,7 @@ func (s *server) commitEngineRequest(
 	closeWork := engineCloseRequestContext{placement: req.ClosePlacement}
 	defer closeWork.closes.Discard()
 	ctx = context.WithValue(ctx, engineCloseRequestKey{}, &closeWork)
-	digest := sha256.Sum256(v2BodyBytes(r))
-	answer, committedNow, err := s.storeEngineRequest(ctx, key, req, actor, digest[:], authorize, apply)
+	answer, committedNow, err := s.storeEngineRequest(ctx, key, req, actor, v2BodyBytes(r), authorize, apply)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -117,11 +116,6 @@ func writeEngineAnswer(w http.ResponseWriter, answer engineevent.EngineHTTPAnswe
 	WriteJSON(w, status, answer)
 }
 
-func lockEngineRequestID(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || lower($1), 0))`, id)
-	return err
-}
-
 func engineRequestIdentity(actor model.Actor) (json.RawMessage, error) {
 	var principal string
 	if actor.Credential != nil {
@@ -136,7 +130,18 @@ func engineRequestIdentity(actor model.Actor) (json.RawMessage, error) {
 type engineRequestLedger struct {
 	id, kind, issue, repository string
 	requester                   json.RawMessage
-	digest                      []byte
+	digest                      [sha256.Size]byte
+}
+
+func beginEngineRequestLedger(ctx context.Context, tx pgx.Tx, id, kind, issue, repository string, actor model.Actor, body []byte) (engineRequestLedger, error) {
+	requester, err := engineRequestIdentity(actor)
+	if err != nil {
+		return engineRequestLedger{}, err
+	}
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || lower($1), 0))`, id); err != nil {
+		return engineRequestLedger{}, err
+	}
+	return engineRequestLedger{id: id, kind: kind, issue: issue, repository: repository, requester: requester, digest: sha256.Sum256(body)}, nil
 }
 
 func (l engineRequestLedger) read(ctx context.Context, tx pgx.Tx, revision int64) (engineevent.EngineHTTPAnswer, bool, error) {
@@ -149,7 +154,7 @@ func (l engineRequestLedger) read(ctx context.Context, tx pgx.Tx, revision int64
 				and kind = $5 and payload_digest = $6 as same_request,
 			answer, reason, current_revision, result
 			from engine_requests where request_id = $1) recorded`,
-		l.id, l.requester, l.issue, l.repository, l.kind, l.digest).
+		l.id, l.requester, l.issue, l.repository, l.kind, l.digest[:]).
 		Scan(&sameRequester, &sameRequest, &answer.Answer, &answer.Reason, &answer.CurrentRevision, &answer.Result)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return engineevent.EngineHTTPAnswer{}, false, nil
@@ -174,12 +179,12 @@ func (l engineRequestLedger) record(ctx context.Context, tx pgx.Tx, answer *engi
 	return tx.QueryRow(ctx, `insert into engine_requests
 		(request_id, issue_key, repository, kind, requester, payload_digest, answer, reason, current_revision, result)
 		values ($1,nullif($2,''),nullif($3,''),$4,$5,$6,$7,$8,$9,$10) returning result`,
-		l.id, l.issue, l.repository, l.kind, l.requester, l.digest,
+		l.id, l.issue, l.repository, l.kind, l.requester, l.digest[:],
 		answer.Answer, answer.Reason, answer.CurrentRevision, answer.Result).Scan(&answer.Result)
 }
 
 func (s *server) storeEngineRequest(
-	ctx context.Context, key string, req engineRequest, actor model.Actor, digest []byte,
+	ctx context.Context, key string, req engineRequest, actor model.Actor, body []byte,
 	authorize func(context.Context, pgx.Tx, engineIssue, model.Actor) (string, error),
 	apply func(context.Context, pgx.Tx, engineIssue, model.Actor) (engineevent.EngineHTTPAnswer, error),
 ) (engineevent.EngineHTTPAnswer, bool, error) {
@@ -189,7 +194,8 @@ func (s *server) storeEngineRequest(
 		return answer, false, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockEngineRequestID(ctx, tx, req.ID); err != nil {
+	ledger, err := beginEngineRequestLedger(ctx, tx, req.ID, req.Kind, key, "", actor, body)
+	if err != nil {
 		return answer, false, err
 	}
 	owners := []store.Owner{store.IssueOwner(key)}
@@ -251,11 +257,6 @@ func (s *server) storeEngineRequest(
 	if actor.Project != nil && *actor.Project != issue.Project {
 		return answer, false, errorf(apicode.IssueNotFound, "issue not found")
 	}
-	requester, err := engineRequestIdentity(actor)
-	if err != nil {
-		return answer, false, err
-	}
-	ledger := engineRequestLedger{id: req.ID, kind: req.Kind, issue: key, requester: requester, digest: digest}
 	if previous, found, err := ledger.read(ctx, tx, issue.Revision); err != nil || found {
 		return previous, false, err
 	}
