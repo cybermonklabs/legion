@@ -12,7 +12,7 @@ See [CI intake](/legion/dispatch/server/ci-intake/) for records built from event
 ## When it runs
 
 - Each pass of the delivery reconcile runs one pass of the repair, under the `delivery-reconcile` lease, after the pass refreshes the pull request heads and runs its close step, and before it reads the delivery settings, so it runs where no delivery is configured (`delivery.Reconcile.WithCIResults`).
-  The delivery reconcile runs every 5 minutes in a process that holds the GitHub App's private key, with or without NATS.
+  The delivery reconcile runs every 5 minutes in a process whose roles include `worker` and that holds the GitHub App's private key, with or without NATS.
   Where NATS is configured, the CI repair runs next in the same pass.
 
 - A pass's bound is the delivery reconcile's interval, 5 minutes in a deployment (`delivery.Reconcile.PassTimeout`), and the repair may spend one fifth of it from the pass's start (`delivery.CIResultsShare`), a minute.
