@@ -58,13 +58,21 @@ type actorLease struct {
 	active     bool
 }
 
+func (l *actorLease) held() bool {
+	if !l.active {
+		return false
+	}
+	select {
+	case <-l.canceled:
+		return false
+	default:
+		return true
+	}
+}
+
 func (l *actorLease) acquire(ctx context.Context) (uint64, error) {
-	if l.active {
-		select {
-		case <-l.canceled:
-		default:
-			return 0, status.Error(codes.Aborted, "another operation is in progress for this actor")
-		}
+	if l.held() {
+		return 0, status.Error(codes.Aborted, "another operation is in progress for this actor")
 	}
 	l.generation++
 	l.canceled, l.active = ctx.Done(), true
@@ -109,9 +117,31 @@ func lifecycle[T any](ctx context.Context, s *Server, method string, id actorID,
 }
 
 func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) (*ateapi.ResumeActorResponse, error) {
+	var slot *worker
 	return lifecycle(ctx, s, "ResumeActor", refID(r.GetActor()), r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
-		if (a.record.Status.State == suspended || a.record.Status.State == resuming) && s.chooseWorker(a) == nil {
-			return status.Error(codes.ResourceExhausted, "no active worker matches both selectors")
+		st := a.record.Status
+		switch st.State {
+		case suspended:
+			slot = s.chooseWorker(a)
+			if slot == nil {
+				return status.Error(codes.ResourceExhausted, "no active worker matches both selectors")
+			}
+			if err := s.detachFromNode(ctx, a, slot.record.NodeName); err != nil {
+				return err
+			}
+			w := slot.record
+			st.AssignedNode = w.NodeName
+			st.WorkerAssignment = &ateapi.WorkerAssignment{
+				Worker: &ateapi.ObjectRef{Name: w.Metadata.Name}, NodeName: w.NodeName,
+				WorkerPool: w.WorkerPool, WorkerNamespace: w.WorkerNamespace, WorkerPod: w.WorkerPod,
+				WorkerPodUid: w.WorkerPodUid,
+			}
+			a.setState(resuming)
+			return nil
+		case resuming:
+			var err error
+			slot, err = s.validateAssignedWorker(a)
+			return err
 		}
 		return a.begin(suspended, resuming, running)
 	}, func(a *localActor) (*ateapi.ResumeActorResponse, error) {
@@ -119,12 +149,7 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 		if st.State == running {
 			return &ateapi.ResumeActorResponse{Actor: proto.CloneOf(a.record)}, nil
 		}
-		slot := s.chooseWorker(a)
-		if slot == nil {
-			a.setState(suspended)
-			return nil, status.Error(codes.ResourceExhausted, "no active worker matches both selectors")
-		}
-		if err := s.prepareResumeOnNode(ctx, a, slot.record.NodeName); err != nil {
+		if err := s.nodes[slot.record.NodeName].dialError(); err != nil {
 			return nil, err
 		}
 		activation := newUID()
@@ -151,13 +176,7 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 		} else if err := a.proc.freeze(ctx, false); err != nil {
 			return nil, processError(ctx, err)
 		}
-		w := slot.record
-		st.AssignedNode = w.NodeName
-		st.WorkerAssignment = &ateapi.WorkerAssignment{
-			Worker: &ateapi.ObjectRef{Name: w.Metadata.Name}, NodeName: w.NodeName,
-			WorkerPool: w.WorkerPool, WorkerNamespace: w.WorkerNamespace, WorkerPod: w.WorkerPod,
-			WorkerPodUid: w.WorkerPodUid, WorkerEpoch: 1, ActorActivationUid: activation,
-		}
+		st.WorkerAssignment.WorkerEpoch, st.WorkerAssignment.ActorActivationUid = 1, activation
 		if len(st.ExternalVolumes) == 0 {
 			st.ExternalVolumes = []*ateapi.ActorExternalVolume{{Name: "volume", ExternalVolume: &ateapi.ObjectRef{Atespace: a.record.Metadata.Atespace, Name: a.record.Metadata.Uid}}}
 		}
@@ -166,25 +185,46 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 	})
 }
 
-func (s *Server) prepareResumeOnNode(ctx context.Context, a *localActor, target string) error {
-	st := a.record.Status
-	if prior := st.AssignedNode; prior != "" && prior != target {
-		node := s.nodes[prior]
-		snapshot := latestLocal(st)
-		switch {
-		case node.gone && snapshot != nil && !isDurable(snapshot):
-			if err := a.stop(); err != nil {
-				return status.Error(codes.Internal, err.Error())
-			}
-			st.AssignedNode = ""
-			a.markCrashed("local snapshot node gone")
-			return status.Error(codes.FailedPrecondition, "local snapshot unavailable after node loss")
-		case node.err != nil && !canDetachWithoutWorker(ctx, st, node.err):
-			a.setState(suspended)
-			return node.err
-		}
+// validateAssignedWorker matches the fork's re-entry check of a RESUMING
+// actor's assignment:
+// https://github.com/sjawhar/substrate/blob/ef10c1dfc027/cmd/ateapi/internal/controlapi/workflow_resume.go#L383-L433
+func (s *Server) validateAssignedWorker(a *localActor) (*worker, error) {
+	name := a.record.Status.GetWorkerAssignment().GetWorker().GetName()
+	w := s.workers[name]
+	if w == nil {
+		return nil, status.Errorf(codes.Aborted, "worker %s of actor %s is gone", name, a.record.Metadata.Name)
 	}
-	return s.nodes[target].dialError()
+	if w.record.Status.State == ateapi.WorkerState_WORKER_STATE_DRAINING {
+		a.markCrashed("resume failed: assigned worker is draining")
+		return nil, status.Errorf(codes.Aborted, "actor %s crashed", a.record.Metadata.Name)
+	}
+	if !s.eligible(w, a) {
+		a.markCrashed("resume failed: assigned worker no longer satisfies the actor's placement constraints")
+		return nil, status.Errorf(codes.Aborted, "actor %s crashed", a.record.Metadata.Name)
+	}
+	return w, nil
+}
+
+func (s *Server) detachFromNode(ctx context.Context, a *localActor, target string) error {
+	st := a.record.Status
+	prior := st.AssignedNode
+	if prior == "" || prior == target {
+		return nil
+	}
+	node := s.nodes[prior]
+	snapshot := latestLocal(st)
+	switch {
+	case node.gone && snapshot != nil && !isDurable(snapshot):
+		if err := a.stop(); err != nil {
+			return status.Error(codes.Internal, err.Error())
+		}
+		st.AssignedNode = ""
+		a.markCrashed("local snapshot node gone")
+		return status.Error(codes.FailedPrecondition, "local snapshot unavailable after node loss")
+	case node.err != nil && !canDetachWithoutWorker(ctx, st, node.err):
+		return node.err
+	}
+	return nil
 }
 
 func (s *Server) SuspendActor(ctx context.Context, r *ateapi.SuspendActorRequest) (*ateapi.SuspendActorResponse, error) {

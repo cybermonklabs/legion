@@ -148,27 +148,36 @@ func TestRevertUnreachableAssignedWorker(t *testing.T) {
 }
 
 func TestWarmResumeKeepsMemory(t *testing.T) {
-	s, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{"sh", "-c", `n=0; while :; do n=$((n+1)); printf '%s %s\n' "$$" "$n" >> "$ATEFAKE_VOLUME/counter"; sleep 0.02; done`}}}})
+	s, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{"sh", "-c", `sh -c 'm=0; while :; do m=$((m+1)); printf "%s %s\n" "$$" "$m" >> "$ATEFAKE_VOLUME/child"; sleep 0.02; done' & n=0; while :; do n=$((n+1)); printf '%s %s\n' "$$" "$n" >> "$ATEFAKE_VOLUME/counter"; sleep 0.02; done`}}}})
 	ref, uid := actor(t, c, nil)
 	_, err := resume(t.Context(), c, ref, uid)
 	must(t, err)
 	paths, err := s.Paths(ref)
 	must(t, err)
-	counter := filepath.Join(paths.Volume, "counter")
+	counter, child := filepath.Join(paths.Volume, "counter"), filepath.Join(paths.Volume, "child")
 	pid, _ := waitCounter(t, counter, 3)
+	childPID, _ := waitCounter(t, child, 3)
+	if childPID == pid {
+		t.Fatalf("descendant shares PID 1's process ID %d", pid)
+	}
 	_, err = suspend(t.Context(), c, ref, uid)
 	must(t, err)
 	_, frozen := waitCounter(t, counter, 3)
+	_, childFrozen := waitCounter(t, child, 3)
 	time.Sleep(80 * time.Millisecond)
 	_, still := waitCounter(t, counter, 3)
-	if still != frozen {
-		t.Fatalf("counter advanced during suspend: %d -> %d", frozen, still)
+	_, childStill := waitCounter(t, child, 3)
+	if still != frozen || childStill != childFrozen {
+		t.Fatalf("counters advanced during suspend: PID 1 %d -> %d, descendant %d -> %d", frozen, still, childFrozen, childStill)
 	}
 	_, err = resume(t.Context(), c, ref, uid)
 	must(t, err)
 	after, value := waitCounter(t, counter, frozen+1)
 	if after != pid || value < frozen+1 {
 		t.Fatalf("lost memory: pid/value %d/%d -> %d/%d", pid, frozen, after, value)
+	}
+	if after, _ := waitCounter(t, child, childFrozen+1); after != childPID {
+		t.Fatalf("descendant process changed across resume: %d -> %d", childPID, after)
 	}
 }
 
@@ -221,6 +230,49 @@ func TestCanceledTransitionCanBeRetried(t *testing.T) {
 			must(t, call(t.Context()))
 			if got := readActor(t, c, ref).GetStatus().GetState(); got != final {
 				t.Fatalf("retry left %s, want %s", got, final)
+			}
+		})
+	}
+}
+
+func TestRetriedResumeChecksItsAssignment(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		change func(*Server, ateapi.ControlClient) error
+	}{
+		{"draining", func(_ *Server, c ateapi.ControlClient) error {
+			_, err := c.DrainWorker(t.Context(), &ateapi.DrainWorkerRequest{Worker: &ateapi.ObjectRef{Name: "a"}})
+			return err
+		}},
+		{"ineligible", func(s *Server, _ ateapi.ControlClient) error {
+			return s.SetWorkerLabels("a", map[string]string{"pool": "other"})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ready := map[string]string{"pool": "ready"}
+			s, c := fixture(t, Config{Workers: map[string]map[string]string{"a": ready, "b": ready}})
+			ref, uid := actor(t, c, ready)
+			gate := s.Hold("ResumeActor")
+			defer gate.Release()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { _, err := resume(ctx, c, ref, uid); done <- err }()
+			select {
+			case <-gate.Entered():
+			case <-time.After(3 * time.Second):
+				t.Fatal("resume did not reach gate")
+			}
+			cancel()
+			code(t, <-done, codes.Canceled)
+			if st := readActor(t, c, ref).GetStatus(); st.GetState() != resuming || st.GetWorkerAssignment().GetWorker().GetName() != "a" {
+				t.Fatalf("canceled resume left no assignment to a: %s", st)
+			}
+			must(t, row.change(s, c))
+			_, err := resume(t.Context(), c, ref, uid)
+			code(t, err, codes.Aborted)
+			if st := readActor(t, c, ref).GetStatus(); st.GetState() != crashed || st.GetCrash() == nil || st.GetWorkerAssignment() != nil {
+				t.Fatalf("retried resume did not crash the actor off its assignment: %s", st)
 			}
 		})
 	}
@@ -485,6 +537,77 @@ func TestDeleteUnreachableWorkerDoesNotEndActor(t *testing.T) {
 	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
 	must(t, err)
 	assertWriterStopped(t, filepath.Join(paths.Volume, writer))
+}
+
+func TestDeleteWorkerLeavesActorWithHeldSuspend(t *testing.T) {
+	s, c, ref, uid, paths := runningWriter(t)
+	old := waitWriters(t, paths.Volume, 1, nil)
+	gate := s.Hold("SuspendActor")
+	defer gate.Release()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := suspend(ctx, c, ref, uid); done <- err }()
+	select {
+	case <-gate.Entered():
+	case <-time.After(3 * time.Second):
+		t.Fatal("suspend did not reach gate")
+	}
+	worker := &ateapi.ObjectRef{Name: "a"}
+	_, err := c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: worker})
+	code(t, err, codes.Aborted)
+	if st := readActor(t, c, ref).GetStatus(); st.GetState() != suspending || st.GetWorkerAssignment().GetWorker().GetName() != "a" {
+		t.Fatalf("refused worker deletion changed the actor: %s", st)
+	}
+	listed, err := c.ListWorkers(t.Context(), &ateapi.ListWorkersRequest{})
+	must(t, err)
+	if list := listed.GetWorkers(); len(list) != 2 || list[0].GetMetadata().GetName() != "a" || list[0].GetStatus().GetState() != ateapi.WorkerState_WORKER_STATE_DRAINING {
+		t.Fatalf("refused worker deletion did not keep a draining record: %s", listed)
+	}
+	waitWriters(t, paths.Volume, 1, old)
+	cancel()
+	code(t, <-done, codes.Canceled)
+	_, err = c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: worker})
+	must(t, err)
+	if st := readActor(t, c, ref).GetStatus(); st.GetState() != crashed || st.GetWorkerAssignment() != nil {
+		t.Fatalf("worker deletion after the suspend ended did not crash the actor: %s", st)
+	}
+	assertWriterStopped(t, filepath.Join(paths.Volume, old[0]))
+}
+
+func TestTerminationStopsProcessOfDeletedWorker(t *testing.T) {
+	s, c := fixture(t, Config{
+		TerminationBudget: 200 * time.Millisecond,
+		Templates: map[string]Template{"test": {Command: []string{
+			"sh", "-c", `trap '' TERM; n=0; while :; do n=$((n+1)); printf '%s %s\n' "$$" "$n" >> "$ATEFAKE_VOLUME/writer-$$"; sleep .02; done`,
+		}}},
+	})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	paths, err := s.Paths(ref)
+	must(t, err)
+	old := waitWriters(t, paths.Volume, 1, nil)
+	_, err = s.TerminateWorker("local")
+	must(t, err)
+	must(t, s.SetNodeError("local", status.Error(codes.Unavailable, "node stopped answering")))
+	_, err = c.DeleteWorker(t.Context(), &ateapi.DeleteWorkerRequest{Worker: &ateapi.ObjectRef{Name: "local"}})
+	must(t, err)
+	waitWriters(t, paths.Volume, 1, old)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		s.mu.Lock()
+		stopped := s.actors[refID(ref)].proc == nil
+		s.mu.Unlock()
+		if stopped {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("termination budget ended without stopping the deleted worker's process")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	assertWriterStopped(t, filepath.Join(paths.Volume, old[0]))
 }
 
 func TestMissingNodeObjectDoesNotEndOldExecution(t *testing.T) {

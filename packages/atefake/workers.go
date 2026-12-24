@@ -36,12 +36,15 @@ func (n nodeState) dialError() error {
 	return n.err
 }
 
-func (s *Server) chooseWorker(a *localActor) *worker {
+func (s *Server) eligible(w *worker, a *localActor) bool {
 	tmpl, _ := s.template(a.record.ActorTemplate)
+	return labelsMatch(w.record.Labels, tmpl.WorkerSelector) && labelsMatch(w.record.Labels, a.record.GetWorkerSelector().GetMatchLabels())
+}
+
+func (s *Server) chooseWorker(a *localActor) *worker {
 	var chosen *worker
 	for name, w := range s.workers {
-		if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_ACTIVE || s.nodes[w.record.NodeName].gone ||
-			!labelsMatch(w.record.Labels, tmpl.WorkerSelector) || !labelsMatch(w.record.Labels, a.record.GetWorkerSelector().GetMatchLabels()) {
+		if w.record.Status.State != ateapi.WorkerState_WORKER_STATE_ACTIVE || s.nodes[w.record.NodeName].gone || !s.eligible(w, a) {
 			continue
 		}
 		if name == a.record.Status.AssignedNode {
@@ -166,6 +169,7 @@ func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
 		return nil, err
 	}
 	if !w.terminating {
+		w.signaled = make(map[*process]*localActor)
 		for _, a := range s.actors {
 			if !a.assignedTo(w) || a.proc == nil {
 				continue
@@ -173,6 +177,7 @@ func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
 			if err := a.proc.signalLeader(syscall.SIGTERM); err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}
+			w.signaled[a.proc] = a
 		}
 		markDraining(w)
 		w.terminating = true
@@ -181,6 +186,8 @@ func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
 	return proto.CloneOf(w.record), nil
 }
 
+// finishTermination models the kubelet killing the pod at the end of its
+// grace period, which happens whether or not the Worker record still exists.
 func (s *Server) finishTermination(w *worker) {
 	timer := time.NewTimer(s.cfg.TerminationBudget)
 	defer timer.Stop()
@@ -192,30 +199,36 @@ func (s *Server) finishTermination(w *worker) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.workers[w.record.Metadata.Name] == w {
-		_ = s.crashAssignedActors(w, true)
+		for _, a := range s.actors {
+			if a.assignedTo(w) {
+				_ = a.release(true)
+			}
+		}
+	}
+	for p, a := range w.signaled {
+		if a.proc == p && (a.record.Status.State == crashed || a.record.Status.State == deleting) {
+			_ = a.stop()
+		}
 	}
 }
 
-func (s *Server) crashAssignedActors(w *worker, terminate bool) error {
-	for _, a := range s.actors {
-		if !a.assignedTo(w) {
-			continue
+func (a *localActor) release(terminate bool) error {
+	if terminate {
+		if err := a.stop(); err != nil {
+			return status.Error(codes.Internal, err.Error())
 		}
-		if terminate {
-			if err := a.stop(); err != nil {
-				return status.Error(codes.Internal, err.Error())
-			}
-		}
-		if a.record.Status.State == deleting {
-			a.record.Status.WorkerAssignment = nil
-			bump(a.record.Metadata)
-		} else {
-			a.markCrashed("worker stopped")
-		}
+	}
+	if a.record.Status.State == deleting {
+		a.record.Status.WorkerAssignment = nil
+		bump(a.record.Metadata)
+	} else {
+		a.markCrashed("worker stopped")
 	}
 	return nil
 }
 
+// DeleteWorker matches the fork's release of each actor under its lease:
+// https://github.com/sjawhar/substrate/blob/ef10c1dfc027/cmd/ateapi/internal/controlapi/workflow_worker_delete.go#L93-L226
 func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest) (*ateapi.Worker, error) {
 	return call(ctx, s, "DeleteWorker", nil, func() (*ateapi.Worker, error) {
 		w, err := s.getWorker(r.GetWorker())
@@ -225,8 +238,23 @@ func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest
 		if err := guard(w.record.Metadata, r.GetOptions().GetUid(), r.GetOptions().GetVersion()); err != nil {
 			return nil, err
 		}
-		if err := s.crashAssignedActors(w, s.nodes[w.record.NodeName].answering()); err != nil {
-			return nil, err
+		markDraining(w)
+		terminate := s.nodes[w.record.NodeName].answering()
+		busy := 0
+		for _, a := range s.actors {
+			if !a.assignedTo(w) {
+				continue
+			}
+			if a.lease.held() {
+				busy++
+				continue
+			}
+			if err := a.release(terminate); err != nil {
+				return nil, err
+			}
+		}
+		if busy > 0 {
+			return nil, status.Errorf(codes.Aborted, "%d actors on worker %s have an operation in progress; left for a retry", busy, w.record.Metadata.Name)
 		}
 		delete(s.workers, w.record.Metadata.Name)
 		return proto.CloneOf(w.record), nil

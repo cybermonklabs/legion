@@ -55,6 +55,7 @@ type localActor struct {
 type worker struct {
 	record      *ateapi.Worker
 	terminating bool
+	signaled    map[*process]*localActor
 }
 
 type Server struct {
