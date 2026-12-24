@@ -586,7 +586,7 @@ func (f visibilityFieldsFixture) writeBehindAStateWrite(t *testing.T, step, key 
 	ctx := context.Background()
 	hold := lockstep.HoldRow(t, f.database, &lockstep.Hold{Name: key + "'s state row"},
 		`select 1 from project_visibility_states where project_key = $1 for update`, key)
-	floor := f.floorAboveTheClock(t, key)
+	floor := f.floorAboveTheClock(t, f.served, key)
 	what := write.Method + " " + write.URL.Path + " as the owner"
 	answered := startResultRequest(f.handler, write)
 	storetest.WaitForLockWaiters(t, hold.Tx, 1)

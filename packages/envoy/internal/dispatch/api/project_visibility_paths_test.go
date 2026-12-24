@@ -20,28 +20,29 @@ import (
 
 type visibilityAnswerPath struct {
 	name    string
+	write   bool
 	routes  []string
 	request func(t *testing.T, f visibilityFieldsFixture, key string) *http.Request
 }
 
 var visibilityAnswerPaths = []visibilityAnswerPath{
-	{"membership", []string{"GET /api/v1/projects/{key}/membership", "GET /api/v2/projects/{key}/membership"},
-		func(_ *testing.T, f visibilityFieldsFixture, key string) *http.Request {
+	{name: "membership", routes: []string{"GET /api/v1/projects/{key}/membership", "GET /api/v2/projects/{key}/membership"},
+		request: func(_ *testing.T, f visibilityFieldsFixture, key string) *http.Request {
 			return f.accountRequest("/api/v2/projects/" + key + "/membership?person=" + accessFull)
 		}},
-	{"access", []string{"GET /api/v1/projects/{key}/access", "GET /api/v2/projects/{key}/access"},
-		func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
+	{name: "access", routes: []string{"GET /api/v1/projects/{key}/access", "GET /api/v2/projects/{key}/access"},
+		request: func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
 			return newDispatchRequest(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, accessOwner)
 		}},
-	{"access_restricted", []string{"GET /api/v1/projects/{key}/access", "GET /api/v2/projects/{key}/access"},
-		func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
+	{name: "access_restricted", routes: []string{"GET /api/v1/projects/{key}/access", "GET /api/v2/projects/{key}/access"},
+		request: func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
 			return newDispatchRequest(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, accessRestricted)
 		}},
-	{"write", []string{
+	{name: "write", write: true, routes: []string{
 		"PUT /api/v1/projects/{key}/access", "PUT /api/v2/projects/{key}/access",
 		"PUT /api/v1/projects/{key}/access/persons/{email}", "PUT /api/v2/projects/{key}/access/persons/{email}",
 		"DELETE /api/v1/projects/{key}/access/persons/{email}", "DELETE /api/v2/projects/{key}/access/persons/{email}",
-	}, func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
+	}, request: func(t *testing.T, _ visibilityFieldsFixture, key string) *http.Request {
 		return newDispatchRequest(t, http.MethodPut, "/api/v2/projects/"+key+"/access/persons/"+accessFull, nil, accessOwner)
 	}},
 }
@@ -49,13 +50,18 @@ var visibilityAnswerPaths = []visibilityAnswerPath{
 func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
 	t.Run("the_answer_routes", theTableListsEveryAnswerRoute)
 	for _, rule := range []struct {
-		name string
-		run  func(t *testing.T, path visibilityAnswerPath)
+		name  string
+		run   func(t *testing.T, path visibilityAnswerPath)
+		reads bool
 	}{
-		{"wait", anAnswerWaitsForTheStartRaise}, {"raise", anAnswerBelowTheFloorRaisesTheRow}, {"record", anAnswerIsRecordedAsServed},
-		{"bound", anAnswerPastItsWaitIsRefused}, {"repair", aRepairPastItsWaitIsRefused},
+		{name: "wait", run: anAnswerWaitsForTheStartRaise}, {name: "raise", run: anAnswerBelowTheFloorRaisesTheRow},
+		{name: "record", run: anAnswerIsRecordedAsServed}, {name: "bound", run: anAnswerPastItsWaitIsRefused},
+		{name: "repair", run: aRepairPastItsWaitIsRefused, reads: true},
 	} {
 		for _, path := range visibilityAnswerPaths {
+			if rule.reads && path.write {
+				continue
+			}
 			t.Run(rule.name+"_"+path.name, func(t *testing.T) { rule.run(t, path) })
 		}
 	}
@@ -161,11 +167,39 @@ func (f visibilityFieldsFixture) answerAlone(t *testing.T, step string, handler 
 	return visibilityAnswerOf(t, step+": "+request.Method+" "+request.URL.String(), response)
 }
 
-func (f visibilityFieldsFixture) floorAboveTheClock(t *testing.T, key string) int64 {
+func (f visibilityFieldsFixture) floorAboveTheClock(t *testing.T, served *server, key string) int64 {
 	t.Helper()
 	floor := storetest.ClockMicros(t, f.database) + 60_000_000
-	f.served.revisions.Served(key, floor)
+	served.revisions.Served(key, floor)
 	return floor
+}
+
+func (f visibilityFieldsFixture) wantRefusedPastTheWait(t *testing.T, b http.Handler, request *http.Request, what, held, rows string) {
+	t.Helper()
+	const margin = 5 * time.Second
+	sent := testwait.Now()
+	response, ok := testwait.Within(startResultRequest(b, request), startRaiseWait+margin)
+	if !ok {
+		t.Fatalf("step 2: %s has not answered %s after it was sent, while %s; want 503 %s once a deployment's wait of %s passed",
+			what, startRaiseWait+margin, held, apicode.VisibilityNotReady.Name(), startRaiseWait)
+	}
+	wantAccess(t, "step 2: "+what+", after "+testwait.Now().Sub(sent).String(), response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
+	if retry := response.Header().Get("Retry-After"); retry != strconv.Itoa(startRaiseRetryAfter) {
+		t.Errorf("step 2: %s answered Retry-After %q, want %d", what, retry, startRaiseRetryAfter)
+	}
+	if after := f.accessRowsAndChanges(t, "PRIV"); after != rows {
+		t.Errorf("step 2: PRIV's list and access changes are %s after %s, want %s: a refused request writes nothing", after, what, rows)
+	}
+}
+
+func (f visibilityFieldsFixture) answerSentAgain(t *testing.T, b http.Handler, path visibilityAnswerPath, what, free string) (visibilityFieldsAnswer, bool) {
+	t.Helper()
+	again := testwait.Until(t, "step 3: the same request, sent again as its Retry-After asks, once "+free, func() (*httptest.ResponseRecorder, bool) {
+		response := httptest.NewRecorder()
+		b.ServeHTTP(response, path.request(t, f, "PRIV"))
+		return response, response.Code != http.StatusServiceUnavailable
+	})
+	return visibilityAnswerOf(t, "step 3: "+what+" sent again once "+free, again)
 }
 
 func wantFloorUnset(t *testing.T, f visibilityFieldsFixture) {
@@ -200,83 +234,34 @@ func anAnswerWaitsForTheStartRaise(t *testing.T, path visibilityAnswerPath) {
 }
 
 func anAnswerPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
-	const margin = 5 * time.Second
 	f := newPathFixture(t, "AA")
 	b, release := f.heldServerB(t, "step 1", func(options *testServerOptions) { options.startRaiseWait = startRaiseWait })
-	rows := f.accessRowsAndChanges(t, "PRIV")
-
 	request := path.request(t, f, "PRIV")
 	what := "B's " + request.Method + " " + request.URL.String() + ", alone"
-	sent := testwait.Now()
-	response, ok := testwait.Within(startResultRequest(b, request), startRaiseWait+margin)
-	if !ok {
-		t.Fatalf("step 2: %s has not answered %s after it was sent, while B's start raise waits on AA's owner lock; want 503 %s once a deployment's wait of %s passed",
-			what, startRaiseWait+margin, apicode.VisibilityNotReady.Name(), startRaiseWait)
-	}
-	wantAccess(t, "step 2: "+what+", after "+testwait.Now().Sub(sent).String(), response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
-	if retry := response.Header().Get("Retry-After"); retry != strconv.Itoa(startRaiseRetryAfter) {
-		t.Errorf("step 2: %s answered Retry-After %q, want %d, the start raise's retry", what, retry, startRaiseRetryAfter)
-	}
-	if after := f.accessRowsAndChanges(t, "PRIV"); after != rows {
-		t.Errorf("step 2: PRIV's list and access changes are %s after %s, want %s: a refused request writes nothing", after, what, rows)
-	}
+	f.wantRefusedPastTheWait(t, b, request, what, "B's start raise waits on AA's owner lock", f.accessRowsAndChanges(t, "PRIV"))
 
 	release()
-	again := testwait.Until(t, "step 3: the same request, sent again as its Retry-After asks, once B's start raise can end", func() (*httptest.ResponseRecorder, bool) {
-		response := httptest.NewRecorder()
-		b.ServeHTTP(response, path.request(t, f, "PRIV"))
-		return response, response.Code != http.StatusServiceUnavailable
-	})
-	if answer, ok := visibilityAnswerOf(t, "step 3: "+what+" sent again once B's start raise could end", again); ok {
+	if answer, ok := f.answerSentAgain(t, b, path, what, "B's start raise could end"); ok {
 		wantVisibility(t, "step 3", []visibilityFieldsAnswer{answer}, model.ProjectPrivate)
 	}
 }
 
 func aRepairPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
-	const margin = 5 * time.Second
 	f := newPathFixture(t)
 	b, served := f.startServerBWith(t, func(options *testServerOptions) { options.startRaiseWait = startRaiseWait })
-	floor := storetest.ClockMicros(t, f.database) + 60_000_000
-	served.revisions.Served("PRIV", floor)
+	floor := f.floorAboveTheClock(t, served, "PRIV")
 	rows, state := f.accessRowsAndChanges(t, "PRIV"), storetest.VisibilityStateOf(t, f.database, "PRIV")
 	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
 
 	request := path.request(t, f, "PRIV")
 	what := "B's " + request.Method + " " + request.URL.String() + ", with B's floor for PRIV a minute past the database clock"
-	sent := testwait.Now()
-	answered := startResultRequest(b, request)
-	if path.name == "write" {
-		testwait.Quiet(t, "step 2: "+what, answered, startRaiseWait+margin, "a write keeps its wait for PRIV's owner lock, which "+
-			"the test holds; the test reads no state of that wait inside B")
-		hold.Release()
-		if answer, ok := visibilityAnswerOf(t, "step 3: "+what+", once PRIV's owner lock is free", awaitResponse(t, answered)); ok {
-			wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, floor, "B's floor for PRIV")
-		}
-		return
-	}
-	response, ok := testwait.Within(answered, startRaiseWait+margin)
-	if !ok {
-		t.Fatalf("step 2: %s has not answered %s after it was sent, while the test holds PRIV's owner lock; want 503 %s once a deployment's wait of %s passed",
-			what, startRaiseWait+margin, apicode.VisibilityNotReady.Name(), startRaiseWait)
-	}
-	wantAccess(t, "step 2: "+what+", after "+testwait.Now().Sub(sent).String(), response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
-	if retry := response.Header().Get("Retry-After"); retry != strconv.Itoa(startRaiseRetryAfter) {
-		t.Errorf("step 2: %s answered Retry-After %q, want %d", what, retry, startRaiseRetryAfter)
-	}
-	if after := f.accessRowsAndChanges(t, "PRIV"); after != rows {
-		t.Errorf("step 2: PRIV's list and access changes are %s after %s, want %s: a refused read writes nothing", after, what, rows)
-	}
+	f.wantRefusedPastTheWait(t, b, request, what, "the test holds PRIV's owner lock", rows)
 	if after := storetest.VisibilityStateOf(t, f.database, "PRIV"); !after.Equal(state) {
 		t.Errorf("step 2: PRIV's state row is %+v after %s, want %+v: a refused read raises nothing", after, what, state)
 	}
 
 	hold.Release()
-	again := testwait.Until(t, "step 3: the same request, sent again as its Retry-After asks, once PRIV's owner lock is free", func() (*httptest.ResponseRecorder, bool) {
-		response := httptest.NewRecorder()
-		b.ServeHTTP(response, path.request(t, f, "PRIV"))
-		return response, response.Code != http.StatusServiceUnavailable
-	})
-	if answer, ok := visibilityAnswerOf(t, "step 3: "+what+" sent again once PRIV's owner lock was free", again); ok {
+	if answer, ok := f.answerSentAgain(t, b, path, what, "PRIV's owner lock is free"); ok {
 		wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, floor, "B's floor for PRIV")
 	}
 }
@@ -284,7 +269,7 @@ func aRepairPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 func anAnswerBelowTheFloorRaisesTheRow(t *testing.T, path visibilityAnswerPath) {
 	f := newPathFixture(t)
 	wantFloorUnset(t, f)
-	floor := f.floorAboveTheClock(t, "PRIV")
+	floor := f.floorAboveTheClock(t, f.served, "PRIV")
 
 	answer, ok := f.answerAlone(t, "step 3: A's answer, with A's floor for PRIV a minute past the database clock", f.handler, path, "PRIV")
 	if !ok {

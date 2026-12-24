@@ -30,12 +30,14 @@ func (c visibilityStateColumns) into(key string, closing *bool, revision *int64)
 	return nil
 }
 
-func raiseWithin(ctx context.Context, tx pgx.Tx, key string, above int64, lockBound time.Duration) error {
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", max(lockBound.Milliseconds(), 1))); err != nil {
-		return fmt.Errorf("bound the lock waits of project %s's raise: %w", key, err)
-	}
-	_, err := raiseVisibilityRevision(ctx, tx, key, above)
-	return err
+func raiseWithin(ctx context.Context, pool *store.Pool, key string, above int64, lockBound time.Duration) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, fmt.Sprintf("%dms", max(lockBound.Milliseconds(), 1))); err != nil {
+			return fmt.Errorf("bound the lock waits of project %s's raise: %w", key, err)
+		}
+		_, err := raiseVisibilityRevision(ctx, tx, key, above)
+		return err
+	})
 }
 
 func raiseVisibilityRevision(ctx context.Context, tx pgx.Tx, key string, above int64) (int64, error) {
@@ -116,9 +118,7 @@ func RaiseEveryVisibilityRevision(ctx context.Context, pool *store.Pool, lockBou
 }
 
 func raiseOne(ctx context.Context, pool *store.Pool, key string, lockBound time.Duration) error {
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return raiseWithin(ctx, tx, key, 0, lockBound)
-	})
+	err := raiseWithin(ctx, pool, key, 0, lockBound)
 	switch {
 	case errors.Is(err, ErrProjectNotFound):
 		return nil
@@ -135,9 +135,9 @@ var ErrStartRaiseEnded = errors.New("the start raise of every project's visibili
 
 // ErrRaisePending answers a request that waited its bound for a raise of a visibility revision:
 // the start raise (ServedRevisions.Ready), or a read's raise of a row below the floor, which waits
-// for the project's owner lock (ReadAtServedRevision). A request waits no longer than that, since a
-// credential checked at its start, which can end during an unbounded wait, would otherwise be served
-// past its end.
+// for the project's owner lock and its state row (ReadAtServedRevision). A request waits no longer
+// than that, since a credential checked at its start, which can end during an unbounded wait, would
+// otherwise be served past its end.
 var ErrRaisePending = errors.New("this process has not raised the project's visibility revision within the request's wait; try again")
 
 // ServedRevisions is one process's memory of the highest visibility revision it answered for each
@@ -154,8 +154,9 @@ type ServedRevisions struct {
 	highest    map[string]int64
 }
 
-// NewServedRevisions remembers no revision yet, and Ready holds a request at most wait for the start
-// raise.
+// NewServedRevisions remembers no revision yet. Ready holds a request at most wait for the start
+// raise, and ReadAtServedRevision's raise of a row below the floor waits at most wait for the
+// project's locks.
 func NewServedRevisions(wait time.Duration) *ServedRevisions {
 	return &ServedRevisions{settled: make(chan struct{}), wait: wait, highest: map[string]int64{}}
 }
@@ -220,10 +221,10 @@ func (s *ServedRevisions) Served(key string, revision int64) {
 // ReadAtServedRevision answers read's answer for project key once served's start raise is done
 // (Ready, so ErrRaisePending past the request's wait), at a revision no lower than the highest this
 // process answered for key: where read answers below it, it raises key's row above it in a
-// transaction of its own and reads again. That raise waits for the project's owner lock no longer
-// than the same wait, and answers ErrRaisePending past it. It records the answer as served. A
-// restore can put a row below a revision a reader already holds, and an answer below it would read
-// as a visibility older than one the reader has.
+// transaction of its own and reads again. That raise waits for the project's owner lock and its
+// state row no longer than the same wait, and answers ErrRaisePending past it. It records the answer
+// as served. A restore can put a row below a revision a reader already holds, and an answer below it
+// would read as a visibility older than one the reader has.
 func ReadAtServedRevision[T any](ctx context.Context, served *ServedRevisions, pool *store.Pool, key string, revision func(T) int64, read func(context.Context) (T, error)) (T, error) {
 	var none T
 	if err := served.Ready(ctx); err != nil {
@@ -234,11 +235,9 @@ func ReadAtServedRevision[T any](ctx context.Context, served *ServedRevisions, p
 		return none, err
 	}
 	if floor := served.Floor(key); revision(answer) < floor {
-		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return raiseWithin(ctx, tx, key, floor, served.wait)
-		}); err != nil {
+		if err := raiseWithin(ctx, pool, key, floor, served.wait); err != nil {
 			if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-				return none, fmt.Errorf("%w: project %s's owner lock was held for longer", ErrRaisePending, key)
+				return none, fmt.Errorf("%w: project %s's owner lock or state row was held past it", ErrRaisePending, key)
 			}
 			return none, err
 		}

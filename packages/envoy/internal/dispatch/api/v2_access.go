@@ -28,7 +28,7 @@ var (
 
 var visibilityNotReadyNote = fmt.Sprintf("While this process has not yet raised every project's visibility revision at its start, the "+
 	"request waits for that raise at most %s, and a read that raises the project's row above what this process answered before "+
-	"waits as long at most for the project's owner lock; past that it is 503 VISIBILITY_NOT_READY with Retry-After: %d, and a "+
+	"waits as long at most for the project's owner lock and its state row; past that it is 503 VISIBILITY_NOT_READY with Retry-After: %d, and a "+
 	"write writes nothing.", secondsDescription(startRaiseWait), startRaiseRetryAfter)
 
 func projectAccessWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
