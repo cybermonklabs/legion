@@ -36,10 +36,14 @@ create table independent_pass (
 
 create function check_states_owe_pr_contributor_sources() returns trigger language plpgsql as $$
 begin
-    perform check_states_owe(source_issue)
+    perform check_states_owe(issue_key)
     from (
-        select distinct source_issue from work_pr_contributors
-        where repo=lower(new.repo) and number=new.number and source_issue<>issue_key
+        select t.source_issue as issue_key from work_pr_implementation_tasks t
+        where t.repo=lower(new.repo) and t.number=new.number and t.source_issue<>t.issue_key
+        union
+        select r.issue_key from work_pr_implementation_tasks t
+        join work_session_requests r on r.owning_issue=t.source_issue and r.task_id=t.task_id
+        where t.repo=lower(new.repo) and t.number=new.number and r.issue_key<>t.issue_key
     ) sources;
     return null;
 end $$;

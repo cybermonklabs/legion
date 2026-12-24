@@ -267,12 +267,16 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 	`, issue.Key, report.ReportID, *report, report.RequestID, report.TaskID, report.Outcome == "pass"); err != nil {
 		return err
 	}
-	counted, err := s.creditReviewReceipt(ctx, tx, issue, actor, *report, revision)
+	sourceIssue := issue.Key
+	if taskIssue != nil {
+		sourceIssue = *taskIssue
+	}
+	counted, err := s.creditReviewReceipt(ctx, tx, issue, actor, *report, revision, sourceIssue)
 	if err != nil {
 		return err
 	}
 	if counted {
-		if err := s.creditReportEvidence(ctx, tx, issue, actor, *report, revision); err != nil {
+		if err := s.creditReportEvidence(ctx, tx, issue, actor, *report, revision, sourceIssue); err != nil {
 			return err
 		}
 	}
@@ -282,12 +286,12 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 	if err := s.recomputeIndependentPass(ctx, tx, issue, actor); err != nil {
 		return err
 	}
-	if err := oweIndependentDeliveryOwners(ctx, tx, issue.Key, report.TaskID); err != nil {
+	if err := oweIndependentDeliveryOwners(ctx, tx, issue.Key, sourceIssue, report.TaskID); err != nil {
 		return err
 	}
 	for _, task := range report.Attests {
 		if task != report.TaskID {
-			if err := oweIndependentDeliveryOwners(ctx, tx, issue.Key, task); err != nil {
+			if err := oweIndependentDeliveryOwners(ctx, tx, issue.Key, issue.Key, task); err != nil {
 				return err
 			}
 		}

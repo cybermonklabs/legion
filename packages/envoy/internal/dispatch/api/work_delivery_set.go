@@ -191,6 +191,23 @@ func bindPlannedPullRequests(ctx context.Context, tx pgx.Tx, issue string, bindi
 		if err != nil || tag.RowsAffected() == 0 {
 			return false, err
 		}
+		if binding.ContributingTasks != nil {
+			var explicit bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from work_delivery_sets ds,
+				jsonb_to_recordset(ds.pull_requests) pr(repo text,number bigint)
+				where ds.issue_key=$1 and pr.repo=$2 and pr.number=$3)`, issue, binding.Repo, binding.Number).Scan(&explicit); err != nil {
+				return false, err
+			}
+			if !explicit {
+				resolved, err := storeWorkPRContributors(ctx, tx, issue, binding)
+				if err != nil {
+					return false, err
+				}
+				if !resolved {
+					return false, planActionRefusal("unresolved_contributing_task")
+				}
+			}
+		}
 	}
 	return true, nil
 }

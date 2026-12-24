@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -102,6 +103,7 @@ func TestPlanUpdatesItsContributorsWithoutRewritingAnExplicitDeliverySet(t *test
 	}
 	planWith("extra-a", 0)
 	wantContributors("extra-a", "primary")
+	independentTestGate(t, rig, key, head, number, true)
 	planWith("extra-b", 1)
 	wantContributors("extra-b", "primary")
 	delivery := map[string]any{
@@ -218,8 +220,8 @@ func TestAnAdoptedImplementationAuthorCannotPassTheOriginalContributor(t *testin
 	report := func(role, session, author string, attests []any) {
 		t.Helper()
 		answer := sendDecision(map[string]any{"kind": "session_request", "task_id": "original", "task_issue_key": source,
-			"role": role, "brief": "Work on the original task", "model": nil, "work_label": nil, "agent_key": nil, "inputs": []any{},
-			"checkout": map[string]any{"repo": independentTestRepo, "commit": head}})
+			"role": role, "brief": "Work on the original task", "model": nil, "work_label": "Original work", "agent_key": nil, "inputs": []any{},
+			"checkout": engineevent.EngineCheckout{Repo: independentTestRepo, Ref: "main", Commit: &head}})
 		var decided engineevent.EngineRequestWorkDecisionResult
 		if err := json.Unmarshal(answer.Result, &decided); err != nil || len(decided.Actions) != 1 || decided.Actions[0].RequestID == nil {
 			t.Fatalf("no owned request for original work: %s (%v)", answer.Result, err)
@@ -241,4 +243,88 @@ func TestAnAdoptedImplementationAuthorCannotPassTheOriginalContributor(t *testin
 	independentTestGate(t, r.brokerTokenRig, key, head, number, true)
 	report("tester", "adopted-fresh-pass", "fresh-author", []any{"original"})
 	independentTestGate(t, r.brokerTokenRig, key, head, number, false)
+}
+
+func TestFirstSessionRequestOwesAnAlreadyOpenUnboundPullRequest(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, revision := newWorkLedgerRig(t)
+	head := strings.Repeat("f", 40)
+	const number = 85
+	independentTestHead(t, rig, key, number, head)
+	independentTestSettle(t, rig, key)
+	count := func(want int) {
+		t.Helper()
+		var n int
+		err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from work_obligations
+			where addressed_issue=$1 and kind='pull_request_unbound' and state='open' and source_id=$2`,
+			key, key+":"+independentTestRepo+"#85").Scan(&n)
+		if err != nil || n != want {
+			t.Errorf("open unbound obligations = %d, want %d (%v)", n, want, err)
+		}
+	}
+	count(0)
+	body := workLedgerBody(revision)
+	body["actions"] = []any{map[string]any{"action_id": uuid.NewString(), "kind": "session_request", "task_id": "implementation",
+		"role": "implementer", "brief": "Implement the work", "model": nil, "work_label": "Implementation", "agent_key": nil, "inputs": []any{},
+		"checkout": engineevent.EngineCheckout{Repo: independentTestRepo, Ref: "main"}}}
+	reply := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+key+"/work-record/decisions", "architect", body))
+	requireWorkEngineStatus(t, reply, http.StatusOK)
+	count(1)
+}
+
+func TestABindingDecisionResolvesOnlyTheUnboundObligationItCancelled(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, revision := newWorkLedgerRig(t)
+	head := strings.Repeat("a", 40)
+	const number = 86
+	selectDeliveryPlan(t, rig, caller, key, revision, 0, nil)
+	independentTestHead(t, rig, key, number, head)
+	independentTestSettle(t, rig, key)
+	var obligation string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select obligation_id::text from work_obligations
+		where addressed_issue=$1 and kind='pull_request_unbound' and source_id=$2`,
+		key, key+":"+independentTestRepo+"#86").Scan(&obligation); err != nil {
+		t.Fatal(err)
+	}
+	bindingDecision := func(expected int) map[string]any {
+		body := workLedgerBody(revision)
+		body["expected_record_revision"], body["obligation_ids"] = expected, []string{obligation}
+		body["actions"] = []any{engineevent.EnginePlanSelectAction{
+			ActionID: uuid.NewString(), Kind: "plan_select", Source: "architect", PlanRevision: int64(expected + 1),
+			Tasks: []engineevent.EnginePlanSelectionTask{{TaskID: "primary", Text: "Deliver", Merges: true,
+				Needs: []engineevent.EnginePlanNeed{}, Steps: []engineevent.EnginePlanSelectionStep{},
+				PullRequests: []engineevent.EnginePlanPullRequest{{Repo: independentTestRepo, Number: number}}}},
+			Roles: []engineevent.EnginePlanRole{}, Dispositions: []engineevent.EnginePlanDisposition{},
+		}}
+		return body
+	}
+	path := "/api/v2/issues/" + key + "/work-record/decisions"
+	first := bindingDecision(1)
+	write := func(body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.serve(caller.presenting(t, http.MethodPost, path, "architect", body))
+	}
+	committed := write(first)
+	requireWorkEngineStatus(t, committed, http.StatusOK)
+	replay := write(first)
+	requireSameWorkAnswer(t, committed, replay)
+	stale := write(bindingDecision(2))
+	requireWorkEngineStatus(t, stale, http.StatusBadRequest)
+	var state, reason, task string
+	var cancelled, decided, decisions, recordRevision, cancelledAt int64
+	err := rig.database.Pool.QueryRow(t.Context(), `select o.state,o.cancel_reason,o.record_revision,
+		(select task_id from work_pr_bindings where issue_key=$1 and repo=$2 and number=$3),
+		(select count(*) from events where issue_key=$1 and type='work.obligation_cancelled'
+			and payload->'payload'->>'obligation_id'=$4),
+		(select count(*) from events where issue_key=$1 and type='work.obligation_decided'
+			and payload->'payload'->>'obligation_id'=$4),
+		(select count(*) from work_decisions where issue_key=$1),
+		(select record_revision from work_records where issue_key=$1)
+		from work_obligations o where o.obligation_id=$4::text::uuid`, key, independentTestRepo, number, obligation).
+		Scan(&state, &reason, &cancelledAt, &task, &cancelled, &decided, &decisions, &recordRevision)
+	if err != nil || state != "cancelled" || reason != "premise_stale" || cancelledAt != 2 || task != "primary" ||
+		cancelled != 1 || decided != 0 || decisions != 2 || recordRevision != 2 {
+		t.Errorf("binding/cancellation/replay: state=%s/%s at %d task=%s cancelled=%d decided=%d decisions=%d revision=%d (%v)",
+			state, reason, cancelledAt, task, cancelled, decided, decisions, recordRevision, err)
+	}
 }

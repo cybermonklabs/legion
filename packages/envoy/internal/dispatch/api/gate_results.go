@@ -91,8 +91,11 @@ func (g *GateReader) attachGateRefusals(ctx context.Context, issue string, body 
 				refusal := mergebot.CheckRefusal{CheckID: check.BlockID, Reason: pass.Reason}
 				if !strings.Contains(pass.TaskID, ":") {
 					refusal.TaskID = pass.TaskID
-					if pass.State == "failed" && pass.SelfRequest != "" && pass.SelfSession != "" {
-						refusal.RequestID, refusal.SessionID = pass.SelfRequest, pass.SelfSession
+				}
+				if pass.State == "failed" && pass.SelfRequest != "" && pass.SelfSession != "" {
+					refusal.RequestID, refusal.SessionID = pass.SelfRequest, pass.SelfSession
+					if _, task, qualified := strings.Cut(pass.TaskID, ":"); qualified {
+						refusal.TaskID = task
 					}
 				}
 				results.Refusals = append(results.Refusals, refusal)

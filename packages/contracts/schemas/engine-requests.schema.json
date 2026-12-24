@@ -321,6 +321,21 @@
       "required": ["child_issue"],
       "properties": { "child_issue": { "$ref": "engine-events.schema.json#/$defs/IssueKey" } }
     },
+    "EnginePlanPullRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repo", "number"],
+      "properties": {
+        "repo": { "$ref": "engine-events.schema.json#/$defs/RepositoryKey" },
+        "number": { "type": "integer", "minimum": 1 },
+        "contributing_tasks": {
+          "description": "Additional implementation tasks whose work this pull request delivers. An issue_key of null names a task of this issue.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/EnginePlanNeed" }
+        }
+      }
+    },
     "EnginePlanSelectionTask": {
       "type": "object",
       "additionalProperties": false,
@@ -343,7 +358,7 @@
         "checkout": { "anyOf": [{ "$ref": "#/$defs/EngineCheckout" }, { "type": "null" }] },
         "pull_requests": {
           "type": "array",
-          "items": { "$ref": "engine-events.schema.json#/$defs/EngineEventPullRequest" }
+          "items": { "$ref": "#/$defs/EnginePlanPullRequest" }
         },
         "steps": { "type": "array", "items": { "$ref": "#/$defs/EnginePlanSelectionStep" } }
       }

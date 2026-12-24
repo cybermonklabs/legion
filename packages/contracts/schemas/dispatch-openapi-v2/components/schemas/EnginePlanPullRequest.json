@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "contributing_tasks": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePlanNeed"
+      },
+      "type": "array"
+    },
+    "number": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "number"
+  ],
+  "type": "object"
+}

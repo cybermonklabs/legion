@@ -15,16 +15,20 @@ type reportStandingRow struct {
 	check                     engineevent.EngineWorkCheck
 	head, base, standingHead  *string
 	active, revoked, gateOnly bool
+	sourceIssue               string
 	number                    int64
 }
 
 func reportStandingRows(ctx context.Context, q queryer, issue string) ([]reportStandingRow, error) {
 	rows, err := q.Query(ctx, `select e.evidence_id::text,e.task_id,e.work_round,e.repo,e.number,e.commit_sha,e.standing,e.receipt_revision,
-		h.head_sha,h.base_ref,e.run_epoch=i.run_epoch and e.mode_epoch=i.mode_epoch,e.revoked,e.gate_only,e.standing_head
+		h.head_sha,h.base_ref,e.run_epoch=i.run_epoch and e.mode_epoch=i.mode_epoch,e.revoked,e.gate_only,e.standing_head,
+		coalesce(case when e.task_id=r.task_id then r.task_issue_key end,r.issue_key) as source_issue
 		from work_report_evidence e join issues i on i.key=e.issue_key
+		join work_reports r on r.issue_key=e.issue_key and r.report_id=e.report_id
 		left join lateral (select head_sha,base_ref from pull_request_heads h where lower(h.repo)=e.repo and h.number=e.number
 			and h.read_via is null and h.state in ('open','merged') and exists (
-				select 1 from work_pr_implementation_tasks b where b.source_issue=e.issue_key
+				select 1 from work_pr_implementation_tasks b
+				where b.source_issue=coalesce(case when e.task_id=r.task_id then r.task_issue_key end,r.issue_key)
 				and b.repo=e.repo and b.number=e.number and b.task_id=e.task_id)
 			order by (h.repo=e.repo) desc,h.repo limit 1) h on true
 		where e.issue_key=$1 order by e.task_id,e.repo,e.number,e.receipt_revision,e.evidence_id`, issue)
@@ -35,7 +39,7 @@ func reportStandingRows(ctx context.Context, q queryer, issue string) ([]reportS
 		var r reportStandingRow
 		e := &r.check
 		err := row.Scan(&e.EvidenceID, &e.TaskID, &e.WorkRound, &e.Repo, &r.number, &e.Commit, &e.Standing, &e.ReceiptRevision,
-			&r.head, &r.base, &r.active, &r.revoked, &r.gateOnly, &r.standingHead)
+			&r.head, &r.base, &r.active, &r.revoked, &r.gateOnly, &r.standingHead, &r.sourceIssue)
 		e.State, e.CheckID = "yes", e.EvidenceID
 		e.PullRequest = &r.number
 		return r, err
@@ -97,17 +101,17 @@ func prepareReportStanding(ctx context.Context, c *checkStatesSettler, key strin
 				and array[$6::text,$7::text] = coalesce((select array[h.head_sha,h.base_ref]
 					from pull_request_heads h where lower(h.repo)=e.repo and h.number=e.number
 					and h.read_via is null and h.state in ('open','merged') and exists (
-						select 1 from work_pr_implementation_tasks b where b.source_issue=e.issue_key
+						select 1 from work_pr_implementation_tasks b where b.source_issue=$9
 						and b.task_id=e.task_id and b.repo=e.repo and b.number=e.number)
 					order by (h.repo=e.repo) desc,h.repo limit 1),array[null::text,null::text])`,
-				e.EvidenceID, move.next, e.Standing, issue.RunEpoch, issue.ModeEpoch, r.head, r.base, r.standingHead)
+				e.EvidenceID, move.next, e.Standing, issue.RunEpoch, issue.ModeEpoch, r.head, r.base, r.standingHead, r.sourceIssue)
 			if err != nil {
 				return nil, err
 			}
 			if changed.RowsAffected() == 0 {
 				continue
 			}
-			if err := oweIndependentDeliveryOwners(ctx, tx, issue.Key, e.TaskID); err != nil {
+			if err := oweIndependentDeliveryOwners(ctx, tx, issue.Key, r.sourceIssue, e.TaskID); err != nil {
 				return nil, err
 			}
 			if r.gateOnly || move.next == e.Standing {

@@ -470,6 +470,10 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		if err != nil {
 			return issueCheckResults{}, nil, 0, err
 		}
+		rows, err = requiredIndependentPasses(ctx, s.deps.Store.Pool, issueKey, rows)
+		if err != nil {
+			return issueCheckResults{}, nil, 0, err
+		}
 		independent = independentPassChecks(issueKey, rows)
 		if claims != nil {
 			body.independentPasses = rows

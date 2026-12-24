@@ -26,7 +26,7 @@ func saveIssueExperiment(ctx context.Context, tx pgx.Tx, key, experiment, arm st
 	return err
 }
 
-func readIssueAdmissionExperiment(ctx context.Context, tx pgx.Tx, key string) (*engineevent.EngineAdmissionExperiment, error) {
+func readIssueAdmissionExperiment(ctx context.Context, tx queryer, key string) (*engineevent.EngineAdmissionExperiment, error) {
 	var assignment engineevent.EngineAdmissionExperiment
 	err := tx.QueryRow(ctx, `select experiment_id, case arm when 'a' then 1 when 'b' then 2 when 'c' then 3 else arm::int end
 		from issue_experiment_assignments where issue_key=$1

@@ -31,7 +31,8 @@ func (s *server) reconcileUnboundPullRequests(ctx context.Context, tx pgx.Tx, is
 			}
 		}
 	}
-	rows, err := tx.Query(ctx, `update work_obligations set state='cancelled',cancel_reason='premise_stale'
+	rows, err := tx.Query(ctx, `update work_obligations set state='cancelled',cancel_reason='premise_stale',
+		record_revision=coalesce((select record_revision from work_records where issue_key=$1),record_revision)
 		where addressed_issue=$1 and kind=$2 and state='open' and not (source_id=any($3::text[]))
 		returning obligation_id::text`, issue.Key, kind, workList(sources))
 	if err != nil {

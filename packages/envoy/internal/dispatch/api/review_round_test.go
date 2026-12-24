@@ -189,8 +189,18 @@ func proveReviewRound(t *testing.T, implementer string, independent bool, scenar
 		t.Fatal(err)
 	}
 	changed, err := settler.publish(t.Context(), key, nil, 0, computed)
-	if err != nil || len(changed) != 3 {
-		t.Fatalf("moved review emitted %d change events (%v), want superseded, stale and pending", len(changed), err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := make(map[string]int)
+	for _, event := range changed {
+		counts[event.Type]++
+	}
+	if len(changed) != 6 || counts[engineevent.EngineEventReviewReadyChanged] != 2 ||
+		counts[engineevent.EngineEventEvidenceStandingChanged] != 1 ||
+		counts[engineevent.EngineEventPullRequestIndependentPassChanged] != 2 ||
+		counts[engineevent.EngineEventWorkObligationOpened] != 1 {
+		t.Fatalf("moved review events: got %v; want two review transitions, one evidence transition, two independent-pass transitions and one unbound obligation", counts)
 	}
 	standing = rig.serve(caller.presenting(t, http.MethodGet, path+"/review-standing", "architect", nil))
 	requireWorkEngineStatus(t, standing, http.StatusOK)

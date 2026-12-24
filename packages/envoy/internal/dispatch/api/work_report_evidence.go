@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) creditReportEvidence(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report engineevent.EngineWorkReport, revision int64) error {
+func (s *server) creditReportEvidence(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report engineevent.EngineWorkReport, revision int64, sourceIssue string) error {
 	if report.Outcome != "pass" && report.Outcome != "fail" {
 		return nil
 	}
@@ -21,7 +21,7 @@ func (s *server) creditReportEvidence(ctx context.Context, tx pgx.Tx, issue engi
 	attester := role == "tester" || role == "reviewer" || role == "attester"
 	if report.Outcome == "fail" {
 		if attester {
-			return s.revokeReportEvidence(ctx, tx, issue, actor, report)
+			return s.revokeReportEvidence(ctx, tx, issue, actor, report, sourceIssue)
 		}
 		return nil
 	}
@@ -29,15 +29,16 @@ func (s *server) creditReportEvidence(ctx context.Context, tx pgx.Tx, issue engi
 		return nil
 	}
 	if role == "implementer" || len(report.Attests) == 0 {
-		return s.captureReportStanding(ctx, tx, issue, actor, &report, revision, []string{report.TaskID}, true)
+		return s.captureReportStanding(ctx, tx, issue, actor, &report, revision, sourceIssue, []string{report.TaskID}, true)
 	}
-	return s.captureReportStanding(ctx, tx, issue, actor, &report, revision, report.Attests, false)
+	return s.captureReportStanding(ctx, tx, issue, actor, &report, revision, sourceIssue, report.Attests, false)
 }
 
-func (s *server) captureReportStanding(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report *engineevent.EngineWorkReport, revision int64, tasks []string, receiptOnly bool) error {
+func (s *server) captureReportStanding(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report *engineevent.EngineWorkReport, revision int64, sourceIssue string, tasks []string, receiptOnly bool) error {
 	settle := false
 	for _, task := range tasks {
-		independent, err := independentOfImplementation(ctx, tx, issue.Key, task, report.Author.AgentKey)
+		taskIssue := reportEvidenceIssue(issue.Key, sourceIssue, report.TaskID, task)
+		independent, err := independentOfImplementation(ctx, tx, taskIssue, task, report.Author.AgentKey)
 		if err != nil {
 			return err
 		}
@@ -46,7 +47,7 @@ func (s *server) captureReportStanding(ctx context.Context, tx pgx.Tx, issue eng
 			if err := tx.QueryRow(ctx, `select exists(select 1 from pull_request_heads h
 				where lower(h.repo)=$3 and h.number=$4 and h.head_sha=$5 and h.state in ('open','merged') and h.read_via is null),
 				exists(select 1 from work_pr_implementation_tasks where source_issue=$1 and task_id=$2 and repo=$3 and number=$4)`,
-				issue.Key, task, pr.Repo, pr.Number, pr.Head).Scan(&current, &bound); err != nil {
+				taskIssue, task, pr.Repo, pr.Number, pr.Head).Scan(&current, &bound); err != nil {
 				return err
 			}
 			id, standing := uuid.NewString(), "unread"
@@ -82,12 +83,13 @@ func (s *server) captureReportStanding(ctx context.Context, tx pgx.Tx, issue eng
 	return nil
 }
 
-func (s *server) revokeReportEvidence(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report engineevent.EngineWorkReport) error {
+func (s *server) revokeReportEvidence(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, report engineevent.EngineWorkReport, sourceIssue string) error {
 	for _, task := range report.FailedTasks {
 		if !slices.Contains(report.Attests, task) {
 			continue
 		}
-		independent, err := independentOfImplementation(ctx, tx, issue.Key, task, report.Author.AgentKey)
+		taskIssue := reportEvidenceIssue(issue.Key, sourceIssue, report.TaskID, task)
+		independent, err := independentOfImplementation(ctx, tx, taskIssue, task, report.Author.AgentKey)
 		if err != nil {
 			return err
 		}
@@ -99,15 +101,15 @@ func (s *server) revokeReportEvidence(ctx context.Context, tx pgx.Tx, issue engi
 			work_session_requests failed
 			where e.issue_key=$1 and e.task_id=$2 and e.run_epoch=$3 and e.mode_epoch=$4 and not e.revoked
 			  and r.issue_key=e.issue_key and r.report_id=e.report_id and failed.request_id=$5
-			  and source.task_id=failed.task_id and source.role=failed.role
+			  and source.owning_issue=failed.owning_issue and source.task_id=failed.task_id and source.role=failed.role
 			  and (jsonb_array_length($6::jsonb)=0 or exists (
 			    select 1 from jsonb_to_recordset($6::jsonb) as pr(repo text,number bigint,head text)
 			    where pr.repo=e.repo and pr.number=e.number and (pr.head=e.commit_sha or exists (
 			      select 1 from work_pr_implementation_tasks b join pull_request_heads h on lower(h.repo)=b.repo and h.number=b.number
-			      where b.source_issue=e.issue_key and b.task_id=e.task_id and b.repo=e.repo and b.number=e.number
+			      where b.source_issue=$7 and b.task_id=e.task_id and b.repo=e.repo and b.number=e.number
 			        and h.head_sha=pr.head and h.state in ('open','merged') and h.read_via is null))))
 			returning e.evidence_id::text,e.repo,e.commit_sha,e.work_round,e.receipt_revision`,
-			issue.Key, task, issue.RunEpoch, issue.ModeEpoch, report.RequestID, workList(report.Evidence.PullRequests))
+			issue.Key, task, issue.RunEpoch, issue.ModeEpoch, report.RequestID, workList(report.Evidence.PullRequests), taskIssue)
 		if err != nil {
 			return err
 		}
@@ -118,7 +120,7 @@ func (s *server) revokeReportEvidence(ctx context.Context, tx pgx.Tx, issue engi
 		if err != nil {
 			return err
 		}
-		if err := oweIndependentDeliveryOwners(ctx, tx, issue.Key, task); err != nil {
+		if err := oweIndependentDeliveryOwners(ctx, tx, issue.Key, taskIssue, task); err != nil {
 			return err
 		}
 		for _, item := range revoked {
@@ -131,10 +133,17 @@ func (s *server) revokeReportEvidence(ctx context.Context, tx pgx.Tx, issue engi
 	return nil
 }
 
+func reportEvidenceIssue(issuingIssue, sourceIssue, assignedTask, attestedTask string) string {
+	if attestedTask == assignedTask {
+		return sourceIssue
+	}
+	return issuingIssue
+}
+
 func independentOfImplementation(ctx context.Context, tx pgx.Tx, issue, task, agent string) (bool, error) {
 	var independent bool
 	err := tx.QueryRow(ctx, `select not exists(select 1 from work_session_requests w
-		where w.issue_key=$1 and w.task_id=$2 and w.role='implementer' and (
+		where w.owning_issue=$1 and w.task_id=$2 and w.role='implementer' and (
 		  (w.agent_key=$3 and w.current_attempt is not null) or exists (
 		    select 1 from issue_session_facts f where f.issue_key=w.issue_key and f.payload->>'request_id'=w.request_id::text
 		      and f.proves_running and f.agent_key=$3) or exists (

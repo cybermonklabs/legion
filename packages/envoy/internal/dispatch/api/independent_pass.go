@@ -16,7 +16,7 @@ import (
 
 const independentPassPrefix = "independent_pass:"
 
-const independentPassCheckDescription = "For work with a selected plan or a session request, each open or merged pull request of the issue also has one required before_merge check, independent_pass:<repo>#<number>. It compares with that pull request's current head and has no recorded results. It reads no/no_result when independent evidence is missing. With at, it appears only if that is the current head. The check does not require a Verification document. "
+const independentPassCheckDescription = "For work with a selected plan or a session request, each open or merged pull request of the issue also has one required before_merge check, independent_pass:<repo>#<number>, unless the issue is assigned to the solo experiment arm. It compares with that pull request's current head and has no recorded results. It reads no/no_result when independent evidence is missing. With at, it appears only if that is the current head. The check does not require a Verification document. "
 const engineRunWorkRecord = `select record_revision from work_records w where w.issue_key=$1 and (
 	exists (select 1 from work_session_requests s where s.issue_key=w.issue_key)
 	or exists (select 1 from work_actions a where a.issue_key=w.issue_key and a.kind='plan_select')
@@ -53,17 +53,17 @@ func readIndependentPasses(ctx context.Context, q queryer, issue, repo string, n
 	from pull_keys b cross join engine_record w
 	join lateral (`+workAcceptanceHead+`) h on true
 	left join work_pr_implementation_tasks t on t.issue_key=$1 and t.repo=b.repo and t.number=b.number
-	left join issues i on i.key=t.source_issue
 	left join lateral (
 		select bool_or(standing='holds' and not made_work) as independent,
 			bool_or(standing='holds' and made_work) as self_pass,
 			bool_or(standing='unread' and not made_work) as unread,
 			array_agg(jsonb_build_array(request_id,session_id) order by recorded_at desc nulls last,report_id desc)
-				filter (where standing='holds' and made_work and t.source_issue=$1) as rejected
+				filter (where standing='holds' and made_work and session_id is not null) as rejected
 		from (
 			select exists (select 1 from work_reports implementation
 				join work_session_requests request on request.request_id=implementation.session_request_id
-				where implementation.issue_key=t.source_issue and implementation.task_id=t.task_id
+				where request.owning_issue=t.source_issue and implementation.task_id=t.task_id
+				and coalesce(implementation.task_issue_key,implementation.issue_key)=t.source_issue
 				and implementation.state='credited' and request.role='implementer'
 				and coalesce(nullif(implementation.payload->'author'->>'agent_key',''),implementation.session_request_id::text)=proof.author
 			) as made_work, proof.standing, proof.request_id, proof.session_id, proof.recorded_at, proof.report_id
@@ -71,22 +71,28 @@ func readIndependentPasses(ctx context.Context, q queryer, issue, repo string, n
 				select coalesce(nullif(r.payload->'author'->>'agent_key',''),r.session_request_id::text) as author,
 					case when e.commit_sha=h.head_sha then 'holds'
 					when e.standing_head=h.head_sha then e.standing else 'unread' end as standing,
-					r.session_request_id::text as request_id,r.payload->'author'->>'session' as session_id,
+					r.session_request_id::text as request_id,
+					case when r.issue_key=$1 then r.payload->'author'->>'session' end as session_id,
 					(r.payload->>'recorded_at')::timestamptz as recorded_at,r.report_id
 				from work_report_evidence e join work_reports r on r.issue_key=e.issue_key and r.report_id=e.report_id
-				where e.issue_key=t.source_issue and e.task_id=t.task_id and e.repo=b.repo and e.number=b.number and not e.revoked
-				and e.run_epoch=i.run_epoch and e.mode_epoch=i.mode_epoch and r.state='credited'
+				join issues reporting on reporting.key=e.issue_key
+				where (r.issue_key=t.source_issue or r.task_issue_key=t.source_issue)
+				and coalesce(case when e.task_id=r.task_id then r.task_issue_key end,r.issue_key)=t.source_issue
+				and e.task_id=t.task_id and e.repo=b.repo and e.number=b.number and not e.revoked
+				and e.run_epoch=reporting.run_epoch and e.mode_epoch=reporting.mode_epoch and r.state='credited'
 				and ((r.payload->'attests') ? e.task_id
 					or (r.review_round_id is null and e.gate_only and r.task_id=e.task_id)
 					or exists (select 1 from work_review_rounds v
 					where v.round_id=r.review_round_id and v.verdict='approve' and v.state<>'superseded' and v.standing<>'stale'))
 				union all
 				select coalesce(nullif(r.payload->'author'->>'agent_key',''),r.session_request_id::text), 'holds',
-					r.session_request_id::text,r.payload->'author'->>'session',(r.payload->>'recorded_at')::timestamptz,r.report_id
+					r.session_request_id::text,case when r.issue_key=$1 then r.payload->'author'->>'session' end,
+					(r.payload->>'recorded_at')::timestamptz,r.report_id
 				from work_review_rounds v join work_reports r on r.issue_key=v.issue_key and r.report_id=v.report_id
-				where v.issue_key=t.source_issue and v.task_id=t.task_id and v.verdict='approve'
+				join issues reporting on reporting.key=v.issue_key
+				where coalesce(r.task_issue_key,r.issue_key)=t.source_issue and v.task_id=t.task_id and v.verdict='approve'
 				and v.state<>'superseded' and v.standing<>'stale' and r.state='credited'
-				and v.run_epoch=i.run_epoch and v.mode_epoch=i.mode_epoch
+				and v.run_epoch=reporting.run_epoch and v.mode_epoch=reporting.mode_epoch
 				and exists (select 1 from jsonb_to_recordset(v.pull_requests) as pr(repo text,number bigint,head text)
 					where pr.repo=b.repo and pr.number=b.number and pr.head=h.head_sha)
 			) proof
@@ -98,6 +104,20 @@ func readIndependentPasses(ctx context.Context, q queryer, issue, repo string, n
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[independentPass])
+}
+
+func requiredIndependentPasses(ctx context.Context, q queryer, issue string, rows []independentPass) ([]independentPass, error) {
+	if len(rows) == 0 {
+		return rows, nil
+	}
+	assignment, err := readIssueAdmissionExperiment(ctx, q, issue)
+	if err != nil {
+		return nil, err
+	}
+	if assignment != nil && assignment.Group == 3 {
+		return nil, nil
+	}
+	return rows, nil
 }
 
 func independentPassChecks(issue string, rows []independentPass) []displaymodel.CheckBlock {
@@ -141,6 +161,10 @@ func (s *server) recomputeIndependentPass(ctx context.Context, tx pgx.Tx, issue 
 		return err
 	}
 	if err := s.reconcileUnboundPullRequests(ctx, tx, issue, actor, rows); err != nil {
+		return err
+	}
+	rows, err = requiredIndependentPasses(ctx, tx, issue.Key, rows)
+	if err != nil {
 		return err
 	}
 	changes, err := tx.Query(ctx, `with now as (select * from jsonb_to_recordset($2::jsonb)
@@ -206,10 +230,10 @@ func independentPassCause(reason string) string {
 	}
 }
 
-func oweIndependentDeliveryOwners(ctx context.Context, tx pgx.Tx, sourceIssue, sourceTask string) error {
+func oweIndependentDeliveryOwners(ctx context.Context, tx pgx.Tx, applyingIssue, sourceIssue, sourceTask string) error {
 	_, err := tx.Exec(ctx, `select check_states_owe(owners.issue_key) from (
-		select distinct issue_key from work_pr_contributors where source_issue=$1 and task_id=$2 and issue_key<>$1
-	) owners`, sourceIssue, sourceTask)
+		select distinct issue_key from work_pr_implementation_tasks where source_issue=$1 and task_id=$2 and issue_key<>$3
+	) owners`, sourceIssue, sourceTask, applyingIssue)
 	return err
 }
 

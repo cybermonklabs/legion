@@ -49,14 +49,17 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 		}
 		for _, pr := range task.PullRequests {
 			pr.Repo = strings.ToLower(pr.Repo)
-			if previous, exists := seen[pr]; exists {
+			key := engineevent.EngineEventPullRequest{Repo: pr.Repo, Number: pr.Number}
+			if previous, exists := seen[key]; exists {
 				if previous != task.TaskID {
 					return planActionRefusal("pull_request_bound_twice")
 				}
 				continue
 			}
-			seen[pr] = task.TaskID
-			bindings = append(bindings, engineevent.EngineDeliveryPullRequest{Repo: pr.Repo, Number: pr.Number, TaskID: task.TaskID, CarrierIssue: issue.Key})
+			seen[key] = task.TaskID
+			bindings = append(bindings, engineevent.EngineDeliveryPullRequest{
+				Repo: pr.Repo, Number: pr.Number, TaskID: task.TaskID, CarrierIssue: issue.Key, ContributingTasks: pr.ContributingTasks,
+			})
 		}
 		if task.SubOwner == nil {
 			continue
@@ -124,7 +127,7 @@ func (s *server) selectA2WorkPlan(ctx context.Context, tx pgx.Tx, issue engineIs
 			return err
 		}
 	}
-	return nil
+	return s.runBindingHooks(ctx, tx, issue, actor)
 }
 
 func requestChildWork(ctx context.Context, tx pgx.Tx, issue engineIssue, task engineevent.EnginePlanSelectionTask) (string, error) {
