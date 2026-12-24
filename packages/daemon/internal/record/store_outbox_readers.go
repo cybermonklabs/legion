@@ -60,10 +60,12 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 
 func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $2
+		and ((kind = $1 and payload->>'kind' = $3) or (kind = $8 and payload->>'op' = 'start'))
 		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
 		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7)`,
-		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts).Scan(&pending); err != nil {
+		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts,
+		string(OutboxKindSupervise)).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}
 	return pending, nil
@@ -76,16 +78,6 @@ func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue s
 		return false, fmt.Errorf("read whether %s has a person's handover pending: %w", issue, err)
 	}
 	return pending, nil
-}
-
-func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
-		and payload->>'step' = $3 and payload->>'role' = $4 and payload->>'head' = $5)`,
-		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(role), head).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read the queued merge-forward asks of %s: %w", issue, err)
-	}
-	return queued, nil
 }
 
 func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error) {
@@ -390,7 +382,7 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage:
 		token, err := rowClaimOf(project, row.Issue, claim.Role(role), named)
 		if err != nil {
 			return ""

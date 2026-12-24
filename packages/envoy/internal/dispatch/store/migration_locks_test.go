@@ -28,10 +28,7 @@ import (
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
 // that long reads hold. The held list is this test's own rule. Each of this change's migrations
 // has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check. The three
-// restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held list admits it,
-// because a sample of the production database's locks found graph_edges with no holder in 66.5% of
-// samples, with gaps up to 9.2 s.
+// selected set without an edit to this test and is held to the held-list check.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -142,7 +139,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		storeClassLastRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		lastRestatement: {
+		probeRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
 		"20261206140000_refs_store_forms_owed": {},
@@ -161,6 +158,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261211023000_refs_result_forms_owed": {},
 		"20261211023100_refs_forms_result_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
+		"20261224033128_refs_one_source_owed": {},
+		"20261224033129_refs_forms_one_source_relay_trigger": {
+			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
+		// The seed's cursor: one new table and its four rows. It reads no source table; the forms
+		// duty seeds in batches of its own (refs.SeedOneSourceBatch).
+		"20261224033130_refs_one_source_seed_cursor": {},
+		// The ask block trigger: create trigger on document_blocks, three times.
+		"20261224033131_document_blocks_asks_refs_forms_trigger": {
+			"document_blocks": {"ShareRowExclusiveLock"},
 		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
@@ -208,6 +216,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261223003600_github_rate_limits_shared_started_at": {
 			"github_rate_limits": {"AccessExclusiveLock"},
+		},
+		"20261224024523_file_text": {
+			"artifacts": {"ShareRowExclusiveLock"},
+		},
+		"20261224024627_artifact_versions_file_text_trigger": {
+			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
 	}
 

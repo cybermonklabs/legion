@@ -147,10 +147,6 @@ func pullRequestNotes(at phase.Phase, pr *record.PullRequest) string {
 	if at == phase.Retro && record.IssueMerged(pr) {
 		text += openMergedFindingsClause
 	}
-	if at == phase.Merging && mergedForwardHead(*pr) {
-		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
-			record.MergedHeadApproval("head "+pr.HeadSHA)
-	}
 	return text
 }
 
@@ -209,6 +205,8 @@ func resumeText(issue record.Issue, at Standing) string {
 	return taskOpening(issue, at) + at.lines + at.pull + " Resume the existing phase work." + at.owners
 }
 
+// boot's start of a phase owner the project release stopped (startStoppedClaim), the merger
+// cutover repair and the ready catch-up.
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
 	return e.resumeTaskFrom(ctx, tx, s, nil)
 }

@@ -110,7 +110,7 @@ go_test(
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
     ],
     embed = [":cistore"],
-    shards = 2,  # keep
+    shards = 4,  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/internal/bodybudget",
@@ -152,6 +152,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
