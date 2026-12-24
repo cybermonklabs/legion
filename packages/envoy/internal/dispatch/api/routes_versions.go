@@ -261,18 +261,21 @@ type routeRow struct {
 	Resumes              bool
 	RefuseKey            func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	KeyedFor             func(*http.Request) (keyedRoute, bool)
-	AnswerHoldsSecret    bool
-	DocumentOwner        documentOwnerKind
-	StatusChangeForm     bool
-	AnswersLatency       bool
-	RefusesCut           bool
-	SeenTarget           SeenTarget
-	DocumentPath         DocumentPath
-	AbsentFields         []asof.AbsentField
-	Freshness            Freshness
-	Deadline             Deadline
-	DecisionBlockExempt  string
-	GoingExempt          string
+	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key never
+	// keeps (keyedWrites): request_keys would hold the plaintext for contracts.IdempotencyKeyTTL
+	// where the route's own table holds only its hash.
+	AnswerHoldsSecret   bool
+	DocumentOwner       documentOwnerKind
+	StatusChangeForm    bool
+	AnswersLatency      bool
+	RefusesCut          bool
+	SeenTarget          SeenTarget
+	DocumentPath        DocumentPath
+	AbsentFields        []asof.AbsentField
+	Freshness           Freshness
+	Deadline            Deadline
+	DecisionBlockExempt string
+	GoingExempt         string
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {

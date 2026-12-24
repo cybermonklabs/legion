@@ -38,7 +38,8 @@ Run each command from `packages/envoy`, unless it names another directory.
 
 - A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
 
-- A Dispatch route whose answer holds a credential states `AnswerHoldsSecret` on its declaration (`internal/dispatch/api/routes_table.go`), or the keyed-write layer persists the credential in its cached answer.
+- A Dispatch route whose answer holds a credential states `AnswerHoldsSecret`, or the keyed-write layer persists the credential in its cached answer.
+  A declaration states it on `routeDecl` (`internal/dispatch/api/routes_table.go`) and a row on `routeRow` (`internal/dispatch/api/routes_versions.go`), and the two meet in the route's `Policy` (`internal/dispatch/api/policy.go`).
 
 - Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database.
   Their `Store.Migrate` implementations are in `internal/dispatch/store/store.go` and `internal/cipher/store/store.go`.
