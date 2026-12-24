@@ -509,9 +509,14 @@ func (k *madeKeys) add(oids []uint32, statement string) {
 	}
 }
 
+// before reads the keys and tables standing before a top-level create table, the one statement
+// whose keys after reads.
 func (k *madeKeys) before(ctx context.Context, q pgmigrate.Querier, migration pgmigrate.Migration, piece int) error {
 	if err := k.baseline(ctx, q); err != nil {
 		return err
+	}
+	if !createsTable(migration.SQL, piece) {
+		return nil
 	}
 	if err := q.QueryRow(ctx, `select array(select oid from pg_constraint where contype in ('p', 'u')),
 			array(select oid from pg_class where relkind in ('r', 'p'))`, pgx.QueryExecModeSimpleProtocol).
