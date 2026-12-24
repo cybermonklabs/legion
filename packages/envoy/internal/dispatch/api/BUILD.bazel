@@ -592,28 +592,6 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "api_issue_list_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "api_norace_test",
-    args = [
-        "-test.run",
-        anchored(ISSUE_LIST_CORPORA),
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 300,
-    env = dict(
-        _API_ENV,
-        DISPATCH_API_ISSUE_LIST_CORPORA = "1",
-    ),
-    shared = True,
-    tags = [
-        "resources:memory:9600",
-    ],
-)
-
-# keep
-go_test_part(
     name = "api_no_database_test",
     size = "medium",
     of = "api_test",
@@ -653,6 +631,28 @@ go_test_part(
     deadline = 300,
     shared_inner = True,
     tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_LIST_CORPORA),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    env = dict(
+        _API_ENV,
+        DISPATCH_API_ISSUE_LIST_CORPORA = "1",
+    ),
+    shared = True,
+    tags = [
+        "resources:memory:9600",
+    ],
 )
 
 # keep
