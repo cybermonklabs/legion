@@ -26,3 +26,4 @@ import Engine.Proofs.R9ADelivery.FenceLink
 import Engine.Proofs.R9ADelivery.AlreadyDraining
 import Engine.Proofs.R9ADelivery.LegacyOwnerControl
 import Engine.Proofs.R9ADelivery.LegacyOwnership
+import Engine.Proofs.R9ADelivery.ObservationLift
