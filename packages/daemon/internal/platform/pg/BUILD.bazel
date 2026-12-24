@@ -30,11 +30,11 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/treelock",
+        "//packages/envoy/clock",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -75,10 +75,10 @@ go_test(
         "-test.skip",
         anchored(_GATE_WALK),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
     embed = [":pg"],
     services = ["postgres"],
     deps = [
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/platform/pg/gatewalk",
         "//packages/daemon/internal/store/migrations",
@@ -86,6 +86,7 @@ go_test(
         "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
@@ -96,7 +97,6 @@ go_test(
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/packages",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
 )
 
 # keep
