@@ -66,7 +66,7 @@ function heldParts(
     height += each.height;
     return (
       <TurnPart index={index} key={index}>
-        {each.node}
+        {each.children}
       </TurnPart>
     );
   });
@@ -205,7 +205,7 @@ function HeldEventTurn({
   const held = data === undefined ? null : heldEvent(data, within(width, CARD_INSET.across));
   return (
     <EventFrame continued={continued} held={box(held?.height ?? 0)} kind={kind} turn={turn}>
-      {held?.node}
+      {held?.children}
     </EventFrame>
   );
 }

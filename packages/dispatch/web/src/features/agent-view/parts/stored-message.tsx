@@ -73,13 +73,13 @@ export function heldStored(data: DispatchMessageData, words: string, width: numb
   const body =
     data.deleted === undefined
       ? heldText(words, width)
-      : { height: XS_LINE_PX, node: <DeletedBody deleted={data.deleted} /> };
+      : { children: <DeletedBody deleted={data.deleted} />, height: XS_LINE_PX };
   return {
     height: (data.sender === undefined ? 0 : XS_LINE_PX) + body.height,
-    node: (
+    children: (
       <>
         <SenderLine data={data} held />
-        {body.node}
+        {body.children}
       </>
     ),
   };

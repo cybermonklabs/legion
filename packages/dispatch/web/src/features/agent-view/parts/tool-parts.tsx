@@ -111,7 +111,7 @@ export function heldCall(
   const view = runs.view(callMember(part.toolCallId));
   const line = view?.first === true ? HELD_RUN_LINE.down : 0;
   const own = view?.open === false ? 0 : HELD_CALL_LINE.down + XS_LINE_PX;
-  return { height: line + own, node: <HeldToolPart {...part} /> };
+  return { children: <HeldToolPart {...part} />, height: line + own };
 }
 
 interface CallProps {

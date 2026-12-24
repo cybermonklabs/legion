@@ -117,7 +117,7 @@ function heldDelivered(
       CARD_INSET.down +
       XS_LINE_PX +
       (code ? heldLines(words, width) * XS_LINE_PX : smLines(words, width) * SM_LINE_PX),
-    node: (
+    children: (
       <>
         <p className={SENDER_LINE}>{source}</p>
         {body === "" ? null : (
@@ -176,7 +176,7 @@ function NoticeLine({ data }: { data: AgentEventData }): ReactNode {
 function heldNotice({ source }: AgentEventData, words: string): Held {
   return {
     height: XS_LINE_PX,
-    node: (
+    children: (
       <div className={NOTICE_LINE}>
         <span className={NOTICE_SOURCE}>{source}</span>
         <TruncatedText className="min-w-0 flex-1" title={words}>
@@ -229,7 +229,7 @@ function CompactionEvent({ data: { body, source } }: { data: AgentEventData }): 
 function heldCompaction({ source }: AgentEventData): Held {
   return {
     height: XS_LINE_PX,
-    node: (
+    children: (
       <div className={DIVIDER}>
         <span aria-hidden="true" className={`flex-1 border-t ${borderDefault}`} />
         <span className={DIVIDER_SOURCE}>{source}</span>
@@ -244,16 +244,14 @@ const EVENT_ROWS: Readonly<
     AgentEventKind,
     {
       readonly words: (body: string) => string;
-      readonly Row: (props: { data: AgentEventData }) => ReactNode;
       readonly held: (data: AgentEventData, words: string, width: number | null) => Held;
     }
   >
 > = {
-  compaction: { held: heldCompaction, Row: CompactionEvent, words: () => "" },
-  delivered: { held: heldDelivered, Row: FoldedEvent, words: previewWords },
+  compaction: { held: heldCompaction, words: () => "" },
+  delivered: { held: heldDelivered, words: previewWords },
   notice: {
     held: heldNotice,
-    Row: NoticeLine,
     words: (body) => body.split("\n").find((line) => line.trim() !== "") ?? "",
   },
 };
@@ -263,9 +261,14 @@ export function heldEvent(data: AgentEventData, width: number | null): Held {
 }
 
 const EventPart: DataMessagePartComponent<AgentEventData> = ({ data }) => {
-  const kind: AgentEventKind = data.kind;
-  const { Row } = EVENT_ROWS[kind];
-  return <Row data={data} />;
+  switch (data.kind) {
+    case "compaction":
+      return <CompactionEvent data={data} />;
+    case "delivered":
+      return <FoldedEvent data={data} />;
+    case "notice":
+      return <NoticeLine data={data} />;
+  }
 };
 
 const EVENT_PARTS = {

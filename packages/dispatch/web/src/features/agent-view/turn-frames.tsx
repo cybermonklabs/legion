@@ -93,7 +93,7 @@ export function heldLines(text: string, width: number | null): number {
 
 export interface Held {
   readonly height: number;
-  readonly node: ReactNode;
+  readonly children: ReactNode;
 }
 
 export const HELD_TEXT = "whitespace-pre-wrap [overflow-wrap:anywhere]";

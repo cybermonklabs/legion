@@ -59,7 +59,7 @@ export function heldReasoning(
     height:
       REASONING_ROOT.down +
       XS_LINE_PX * (1 + heldLines(words, within(width, REASONING_BAR.across))),
-    node: (
+    children: (
       <div className={REASONING_ROOT.className}>
         <p className="font-medium">{REASONING_LABEL}</p>
         <div

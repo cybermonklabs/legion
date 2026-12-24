@@ -55,7 +55,7 @@ export function heldShellOutput(data: ShellOutputData, width: number | null): He
   });
   return {
     height: SHELL_OUTPUT_GAP.down + heldLines(words, width) * XS_LINE_PX,
-    node: (
+    children: (
       <pre className={`${SHELL_OUTPUT_GAP.className} font-mono text-xs ${HELD_TEXT}`}>{words}</pre>
     ),
   };

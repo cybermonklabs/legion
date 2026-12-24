@@ -74,28 +74,39 @@ function CallRowRoot({
   );
 }
 
-function useResultFold(call: CallProps): { toggle: ReactNode; opened: ReactNode } {
+interface ResultFold {
+  readonly flip: () => void;
+  readonly id: string;
+  readonly open: boolean;
+}
+
+function useResultFold(): ResultFold {
   const [open, setOpen] = useState(false);
   const id = useId();
-  return {
-    opened: open ? (
-      <ToolFallbackOpened argsText={call.argsText} artifact={call.artifact} id={id} />
-    ) : null,
-    toggle: (
-      <DisclosureToggle
-        controls={open ? id : undefined}
-        expanded={open}
-        label="result"
-        onToggle={() => setOpen((shown) => !shown)}
-        testId="agent-tool-result-toggle"
-      />
-    ),
-  };
+  return { flip: () => setOpen((shown) => !shown), id, open };
+}
+
+function ResultToggle({ fold }: { fold: ResultFold }): ReactNode {
+  return (
+    <DisclosureToggle
+      controls={fold.open ? fold.id : undefined}
+      expanded={fold.open}
+      label="result"
+      onToggle={fold.flip}
+      testId="agent-tool-result-toggle"
+    />
+  );
+}
+
+function OpenedResult({ call, fold }: { call: CallProps; fold: ResultFold }): ReactNode {
+  return fold.open ? (
+    <ToolFallbackOpened argsText={call.argsText} artifact={call.artifact} id={fold.id} />
+  ) : null;
 }
 
 export function PlanRow(call: CallProps): ReactNode {
   const { artifact, toolCallId } = call;
-  const fold = useResultFold(call);
+  const fold = useResultFold();
   const words = planRowWords(artifact);
   return (
     <CallRowRoot artifact={artifact} toolCallId={toolCallId}>
@@ -110,7 +121,7 @@ export function PlanRow(call: CallProps): ReactNode {
         {artifact.status === "failed" ? (
           <>
             <span className={`shrink-0 ${dangerText}`}>{TOOL_STATUS_WORDS.failed}</span>{" "}
-            {fold.toggle}
+            <ResultToggle fold={fold} />
           </>
         ) : (
           <TruncatedText className="min-w-0 flex-1" title={words}>
@@ -118,7 +129,7 @@ export function PlanRow(call: CallProps): ReactNode {
           </TruncatedText>
         )}
       </div>
-      {fold.opened}
+      <OpenedResult call={call} fold={fold} />
     </CallRowRoot>
   );
 }
@@ -310,7 +321,7 @@ export function SubagentCall({
   toolName: string;
 }): ReactNode {
   const { artifact, toolCallId } = call;
-  const fold = useResultFold(call);
+  const fold = useResultFold();
   const rows = listed.length;
   const row = (after: ReactNode) => (key: string, each: CallChild | AskedTask) =>
     "id" in each ? (
@@ -326,8 +337,8 @@ export function SubagentCall({
   if (only !== undefined && rows === 1 && omitted === 0) {
     return (
       <CallRowRoot artifact={artifact} toolCallId={toolCallId}>
-        {row(fold.toggle)(...only)}
-        {fold.opened}
+        {row(<ResultToggle fold={fold} />)(...only)}
+        <OpenedResult call={call} fold={fold} />
       </CallRowRoot>
     );
   }
@@ -348,9 +359,9 @@ export function SubagentCall({
             <span className={`shrink-0 ${dangerText}`}>{TOOL_STATUS_WORDS.failed}</span>{" "}
           </>
         ) : null}
-        {fold.toggle}
+        <ResultToggle fold={fold} />
       </div>
-      {fold.opened}
+      <OpenedResult call={call} fold={fold} />
       <div className={`flex flex-col ${ROW_WORDS_INDENT}`}>
         {listed.map((entry) => row(undefined)(...entry))}
         <LeftOut count={omitted} item={rowItem(asked)} />

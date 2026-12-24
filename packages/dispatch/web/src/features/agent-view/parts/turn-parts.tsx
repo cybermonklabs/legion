@@ -64,7 +64,7 @@ function HeldTextWords({ words }: { words: string }): ReactNode {
 }
 
 export function heldText(words: string, width: number | null): Held {
-  return { height: smLines(words, width) * SM_LINE_PX, node: <HeldTextWords words={words} /> };
+  return { children: <HeldTextWords words={words} />, height: smLines(words, width) * SM_LINE_PX };
 }
 
 function useThoughtSeconds(thinking: boolean): number | undefined {
