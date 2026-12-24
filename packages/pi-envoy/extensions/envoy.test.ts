@@ -7165,24 +7165,28 @@ describe("envoy OMP extension", () => {
     };
   };
 
-  test("a resumed controller unregisters the stale GitHub topics it did not subscribe to before it restores the rest", async () => {
-    const resumed = await resumeController("watched-retired", true);
+  test("a resumed controller unregisters the stale GitHub and Slack mention topics it did not subscribe to before it restores the rest", async () => {
+    const storedSlackMessages = "notifications.slack.T00000000.C00000000.message";
+    const resumed = await resumeController("watched-retired", true, [storedSlackMessages]);
 
     expect(resumed.unregistered.map((topics) => [...topics].sort())).toEqual([
-      [watchedTopic, "notifications.github.acme.widgets.issue.91", storedIssueTopic].sort(),
+      [
+        watchedTopic,
+        storedSlackTopic,
+        "notifications.github.acme.widgets.issue.91",
+        storedIssueTopic,
+      ].sort(),
     ]);
-    for (const topics of resumed.registeredBeforeRemoval) {
-      expect(topics).not.toContain(storedSlackTopic);
-    }
     for (const topics of resumed.registered) {
       expect(topics).not.toContain(watchedTopic);
+      expect(topics).not.toContain(storedSlackTopic);
       expect(topics).not.toContain(storedIssueTopic);
     }
     const followed = await resumed.followed();
     expect(followed).not.toContain(watchedTopic);
+    expect(followed).not.toContain(storedSlackTopic);
     expect(followed).not.toContain(storedIssueTopic);
-    expect(followed).toContain(storedSlackTopic);
-    expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining([storedSlackTopic]));
+    expect(followed).toContain(storedSlackMessages);
   });
 
   test("Pi resume ignores a short GitHub registry key and saved short lanes", async () => {
@@ -7210,7 +7214,7 @@ describe("envoy OMP extension", () => {
     expect(await resumed.followed()).toContain(full);
   });
 
-  test("a resumed controller keeps and follows the GitHub topics it subscribed to itself, and retires a stale one", async () => {
+  test("a resumed controller keeps and follows the GitHub and Slack mention topics it subscribed to itself, and retires a stale one of each", async () => {
     const ownIssue = "notifications.github.acme.widgets.issue.7.>";
     const ownWorkflow = githubDefaultBranchWorkflowSubject(
       "acme",
@@ -7220,8 +7224,9 @@ describe("envoy OMP extension", () => {
       "push"
     );
     const ownPush = "notifications.github.acme.widgets.push.branch.spec-locks";
+    const ownSlack = "notifications.slack.T00000000.C11111111.mention";
     const stalePush = "notifications.github.acme.widgets.push.branch.old-locks";
-    const kept = [ownIssue, ownWorkflow, ownPush];
+    const kept = [ownIssue, ownWorkflow, ownPush, ownSlack];
     const resumed = await resumeController(
       "own-topics-kept",
       true,
@@ -7232,19 +7237,20 @@ describe("envoy OMP extension", () => {
     expect(resumed.unregistered.flat().sort()).toEqual(
       [
         watchedTopic,
+        storedSlackTopic,
         "notifications.github.acme.widgets.issue.91",
         storedIssueTopic,
         stalePush,
       ].sort()
     );
     for (const topics of resumed.registered) {
-      for (const stale of [watchedTopic, storedIssueTopic, stalePush]) {
+      for (const stale of [watchedTopic, storedSlackTopic, storedIssueTopic, stalePush]) {
         expect(topics).not.toContain(stale);
       }
     }
     const followed = await resumed.followed();
-    expect(followed).toEqual(expect.arrayContaining([...kept, storedSlackTopic]));
-    for (const stale of [watchedTopic, storedIssueTopic, stalePush]) {
+    expect(followed).toEqual(expect.arrayContaining(kept));
+    for (const stale of [watchedTopic, storedSlackTopic, storedIssueTopic, stalePush]) {
       expect(followed).not.toContain(stale);
     }
     expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining(kept));

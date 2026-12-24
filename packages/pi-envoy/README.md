@@ -154,8 +154,8 @@ session id (another process's claim, standing until its live window ends) keeps 
 post sent meanwhile is shown once the claim lands; a claim refused naming another holder closes
 them. Once after a resume, the pass reads the session's row and takes out every role topic nothing
 follows, reading again on a later pass if the read fails. A resumed Legion controller, which
-unregisters every GitHub topic an earlier session registered and its transcript does not remember
-as its own, keeps the role's by the same rule.
+unregisters every GitHub topic and every Slack channel's mention topic an earlier session registered
+and its transcript does not remember as its own, keeps the role's by the same rule.
 
 A role name is read as the listener reads a claim's. If both spellings of a role are configured,
 their topics are combined. Each topic must be one the notification stream stores and no subject

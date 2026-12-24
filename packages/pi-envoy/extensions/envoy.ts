@@ -40,6 +40,7 @@ import {
   parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
+  slackTopicChannel,
   topicForms,
   topicNamesGithubKind,
   zodSchemaApi,
@@ -776,6 +777,13 @@ const busUnansweredRemoval = (what: string): string =>
   `envoy: the listener's message bus did not answer a request to take ${what} out of the registry. ` +
   "The registry may already be without them. " +
   "The session's next registration sets its consumer's filter to the topics the registry holds.";
+
+const controllerSlackMention = (topic: string): boolean => {
+  const segments = topic.split(".");
+  return (
+    segments.length === 5 && segments[4] === "mention" && slackTopicChannel(topic) !== undefined
+  );
+};
 
 function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise<unknown>): void {
   const settled = pending.then(
@@ -5164,7 +5172,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
     const registry = await handle.readInterest(sessionID);
-    const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
+    const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
     );
@@ -5183,7 +5191,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? "follow"
           : roleTopics.names(topic)
             ? "role"
-            : githubRetired && topic.startsWith(GITHUB_TOPIC_PREFIX)
+            : controllerRetires &&
+                (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
               ? "retired"
               : "follow";
     const fates = new Map(
