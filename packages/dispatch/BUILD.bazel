@@ -5,7 +5,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
 load(":e2e/import-closure.bzl", "e2e_import_closure")
-load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
+load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e/spec-targets.bzl", "E2E_SPEC_PARTS", "spec_id", "spec_targets")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
@@ -1329,6 +1329,25 @@ test_suite(
         1,
         _LAYOUT_SHARDS + 1,
     )],
+)
+
+e2e_population(
+    name = "e2e_population",
+    on_demand = {
+        "e2e/rewrite-instructions-pictures.e2e.ts": "it compares Rewrite's screens with the approved preview file that DISPATCH_E2E_REWRITE_INSTRUCTIONS_PREVIEW names, and each row skips without it (#10360)",
+    },
+    specs = glob(["e2e/**/*.e2e.ts"]),
+)
+
+bun_test(
+    name = "spec_targets_test",
+    size = "small",
+    srcs = ["e2e/spec-targets.test.ts"],
+    bun_args = ["e2e/spec-targets.test.ts"],
+    data = [":e2e_population"],
+    install = False,
+    script = None,
+    tools = ["tar"],
 )
 
 filegroup(

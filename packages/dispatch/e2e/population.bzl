@@ -1,4 +1,199 @@
+"""The index of every target of this package that runs a browser spec, and of every spec file.
+
+`e2e_population()` reads the rules the BUILD file has already made (`native.existing_rules()`), so
+a target's entry is the target: its spec files are the ones its own data and args name. It writes
+`<name>.json`:
+
+    {"targets": [{"label", "tags", "stack", "projects", "specs"}],
+     "specs":   [{"spec", "targets", "reason"}]}
+
+`tags` are the identity tags (`e2e-lane:`, `e2e-shard:`, `e2e-project:`); `stack` is `real` or
+`stub`; `projects` are the Playwright projects the target's command selects; `specs` and `spec`
+are paths under this package. A spec file that no target runs carries the reason, and no target.
+`spec_targets_test` fails on a spec with neither, so a spec dropped from every target is named.
+"""
+
+_BROWSER_DATA = [
+    "e2e_group_command",
+    "e2e_harness_data",
+    "e2e_stub_command",
+]
+
+_REAL_STACK_DATA = [
+    "dispatch_e2e_binaries",
+    "dispatch_e2e_verified_github_binaries",
+]
+
+_IDENTITY_TAGS = [
+    "e2e-lane:",
+    "e2e-project:",
+    "e2e-shard:",
+]
+
 FULL_STUB_PROJECTS = [
     "stub",
     "stub-phone",
 ]
+
+_LANE_PROJECTS = {
+    "full": {
+        "real": [
+            "chromium",
+            "iphone",
+            "webkit",
+            "webkit-iphone",
+            "firefox",
+            "firefox-download-navigation",
+            "chromium-plain-http",
+            "chromium-plain-http-sign-out",
+        ],
+        "stub": FULL_STUB_PROJECTS,
+    },
+}
+
+_RUNNER_PROJECTS = {
+    "e2e/cross-build-run.sh": ["chromium"],
+    "e2e/multiprocess-run.sh": ["chromium"],
+    "e2e/multiprocess-witness-run.sh": ["chromium"],
+    "e2e/sealed-browser-run.sh": ["chromium"],
+    "e2e/verified-github-run.sh": ["chromium"],
+    "e2e/visual-sandbox.sh": [
+        "visual",
+        "visual-phone",
+    ],
+}
+
+_SEQUENCES = [
+    "list",
+    "tuple",
+]
+
+def _name(label):
+    return str(label).split(":")[-1]
+
+def _words(args):
+    """Every word of args, each shell quote dropped."""
+    words = []
+    for arg in args:
+        for word in arg.replace("'", " ").replace("\"", " ").split(" "):
+            if word:
+                words.append(word)
+    return words
+
+def _index_file_impl(ctx):
+    out = ctx.actions.declare_file(ctx.label.name + ".json")
+    ctx.actions.write(out, ctx.attr.index + "\n")
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
+
+_index_file = rule(
+    implementation = _index_file_impl,
+    attrs = {"index": attr.string(mandatory = True)},
+    doc = "Writes the population index that e2e_population computed at load time.",
+)
+
+def _projects_of(name, tags, words):
+    """The Playwright projects the target's command selects: its `e2e-project:` tag, the lane of
+    its `e2e-lane:` tag with the stack its command names, the `--project=` words of its command, or
+    its runner's entry in _RUNNER_PROJECTS. A target that none of these gives fails loading."""
+    for tag in tags:
+        if tag.startswith("e2e-project:"):
+            return [tag[len("e2e-project:"):]]
+    lanes = [tag[len("e2e-lane:"):] for tag in tags if tag.startswith("e2e-lane:")]
+    stacks = [word for word in words if word in ["real", "stub"]]
+    if lanes and stacks:
+        if lanes[0] not in _LANE_PROJECTS:
+            fail("//%s:%s carries e2e-lane:%s, a lane _LANE_PROJECTS in e2e/population.bzl does not hold" %
+                 (native.package_name(), name, lanes[0]))
+        return _LANE_PROJECTS[lanes[0]][stacks[0]]
+    named = [word[len("--project="):] for word in words if word.startswith("--project=")]
+    if named:
+        return list({project: True for project in named}.keys())
+    for word in words:
+        if word in _RUNNER_PROJECTS:
+            return _RUNNER_PROJECTS[word]
+    fail(("//%s:%s runs browser specs and names no Playwright project: give it an e2e-project: " +
+          "tag, or add its runner to _RUNNER_PROJECTS in e2e/population.bzl") %
+         (native.package_name(), name))
+
+def _entry(name, attributes):
+    data = attributes.get("data")
+    if data == None:
+        return None
+    if type(data) not in _SEQUENCES:
+        if [entry for entry in _BROWSER_DATA if entry in str(data)]:
+            fail("//%s:%s takes its browser data inside a select(), where the population index cannot read it" %
+                 (native.package_name(), name))
+        return None
+    names = [_name(entry) for entry in data]
+    if not [entry for entry in names if entry in _BROWSER_DATA]:
+        return None
+    args = attributes.get("args") or []
+    if type(args) not in _SEQUENCES:
+        fail("//%s:%s runs browser specs with its args inside a select(), where the population index cannot read them" %
+             (native.package_name(), name))
+    words = _words(args)
+    specs = {entry: True for entry in names + words if entry.endswith(".e2e.ts")}
+    tags = [
+        tag
+        for tag in (attributes.get("tags") or [])
+        if [prefix for prefix in _IDENTITY_TAGS if tag.startswith(prefix)]
+    ]
+    return {
+        "label": "//%s:%s" % (native.package_name(), name),
+        "projects": _projects_of(name, tags, words),
+        "specs": sorted(specs.keys()),
+        "stack": "real" if [entry for entry in names if entry in _REAL_STACK_DATA] else "stub",
+        "tags": sorted(tags),
+    }
+
+def e2e_population(name, specs, on_demand):
+    """The population index of this package, and :e2e_all over every target in it.
+
+    Call it after every browser target of the package: it reads the rules made so far.
+
+    Args:
+      name: the index target; it writes <name>.json.
+      specs: every browser spec file of the package, as paths under it.
+      on_demand: for each spec file no target runs, the reason it runs on demand.
+    """
+    entries = []
+    for target, attributes in native.existing_rules().items():
+        entry = _entry(target, attributes)
+        if entry:
+            entries.append(entry)
+    entries = sorted(entries, key = lambda entry: entry["label"])
+    targets_of = {spec: [] for spec in specs}
+    for entry in entries:
+        for spec in entry["specs"]:
+            if spec not in targets_of:
+                fail("%s runs %s, which is no spec file of //%s" % (entry["label"], spec, native.package_name()))
+            targets_of[spec].append(entry["label"])
+    for spec in on_demand:
+        if spec not in targets_of:
+            fail("e2e_population names %s on demand, which is no spec file of //%s" % (spec, native.package_name()))
+        if targets_of[spec]:
+            fail("%s runs in %s and e2e_population also names it on demand: drop its reason" %
+                 (spec, ", ".join(targets_of[spec])))
+    _index_file(
+        name = name,
+        index = json.encode_indent(
+            {
+                "specs": [
+                    {
+                        "reason": on_demand.get(spec),
+                        "spec": spec,
+                        "targets": targets_of[spec],
+                    }
+                    for spec in sorted(specs)
+                ],
+                "targets": entries,
+            },
+            indent = "  ",
+        ),
+        testonly = True,
+        visibility = ["//visibility:public"],
+    )
+    native.test_suite(
+        name = "e2e_all",
+        tests = [entry["label"] for entry in entries],
+    )
