@@ -737,18 +737,27 @@ export function refreshQueries(
       reached.set(query, true);
     }
   } else {
+    const matches = new Map<string, Query[]>();
     for (const target of targets) {
       // Each check is handed this client, whenever it runs: at once below, or on the response of
       // a fetch out, which the cache's subscription judges it by.
       const { when } = target;
       const check: RefreshCheck | undefined =
         when === undefined ? undefined : (data, query) => when(data, query, queryClient);
-      for (const query of cache.findAll({ exact: target.exact, queryKey: target.queryKey })) {
+      const filterKey = `${target.exact === true} ${hashKey(target.queryKey)}`;
+      let queries = matches.get(filterKey);
+      if (queries === undefined) {
+        queries = cache.findAll({ exact: target.exact, queryKey: target.queryKey });
+        matches.set(filterKey, queries);
+      }
+      for (const query of queries) {
         const current = reached.get(query);
         if (current === true) {
           continue;
         }
-        reached.set(query, check === undefined ? true : [...(current ?? []), check]);
+        if (check === undefined) reached.set(query, true);
+        else if (current === undefined) reached.set(query, [check]);
+        else current.push(check);
       }
     }
   }
