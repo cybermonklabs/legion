@@ -9,7 +9,7 @@
 
 - **Architecture records:** An `ARCHITECTURE.md` documents what code cannot show: purpose, boundaries and what crosses them, invariants and the decisions behind them, and how to build and run the component.
   - When a task changes any of these, use that task to update the package's `ARCHITECTURE.md`.
-  - When a task changes a component's code layout or dependencies, update its `.dispatch/architecture/<id>.md` front matter (`paths`, `parent`, `depends_on`) in that task.
+  - When a task changes a component's code layout or dependencies, update its `.dispatch/architecture/<id>.md` front matter (`paths`, `parent`, `depends_on`) in that task. The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
 
 - **Daemon API change:** Include a task that adds one contract entry. Give it `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`. Leave contract numbers unchanged.
 

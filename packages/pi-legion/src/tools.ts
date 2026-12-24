@@ -916,9 +916,11 @@ export function createLegionTool(deps: {
         "  - For a custom role the plan does not define, use `.legion/roles/<role>.md` in the issue repository. " +
         "Legion reads these files at one commit of the default branch and stores their definitions with this plan version. " +
         "Only files for built-in roles can set `mode: overlay` or `mode: replace`. They change the built-in role's text, not its definition.\n" +
-        "  - Include `implementer` in a task with no `needs` or with an implementation step. " +
-        "Place other implementation steps before `implementer`. Place `tester`, `reviewer` and `acceptance:owner` after it. " +
-        "A task with dependencies and no implementation can omit `implementer`. A test or review task reads the pull request from those dependencies' combined work.\n" +
+        "  - Each `tester`, `reviewer` or `acceptance:owner` step follows the built-in `implementer`, which opens its pull request. " +
+        "If a task has no implementation step but needs a pull request, add `implementer` before the first step that needs it and assign only preparation. " +
+        "The task that merges and any task that joins several inputs include the built-in `implementer`. " +
+        "A task with no needs or with any implementation step also includes an `implementer`. Other implementation roles come before it. " +
+        "A non-merging task with one input may omit the implementer if its steps need no pull request.\n" +
         "  - Add an optional identity key after the role, as in `planner:k implementer:k tester reviewer`. " +
         "Use lowercase letters, digits and hyphens, starting with a letter. Use at most 32 bytes. Use `owner` for acceptance. " +
         "Reuse a key to keep an agent identity, not to share a session across roles. Assign independent checks to a different agent from the implementer.\n" +
@@ -927,7 +929,7 @@ export function createLegionTool(deps: {
         "Steps without keys have separate agents.\n" +
         "  - List dependencies in `needs` using the plan's document slug: `dispatch://<KEY>/artifact/<slug>#b-<id>`. " +
         "For example, use `plan-md` for `plan.md`. For a primary document you can use `dispatch://<KEY>/spec#b-<id>`.\n" +
-        "A task starts from the combined work after its dependencies pass their steps. Their pass does not permit a merge by itself. " +
+        "A task starts after its dependencies pass their own steps. Its implementer merges the needed revisions. Their pass does not permit a merge by itself. " +
         "Independent tasks can run together. Leave one task that no other task needs. Only that task merges the issue's work and runs its retro. " +
         "If it has no implementation step, its owner reports the retro with `handoff_complete`, `plan_rating` and `plan_reason`.\n" +
         "  - Change only the text of a running task, or stop it first to change its steps, dependencies or roles. " +
@@ -961,7 +963,7 @@ export function createLegionTool(deps: {
         "An automatic retry after a daemon restart does not send a second notice.\n" +
         "\n#### Acceptance and close\n\n" +
         "- `sign_off (issue, task?)`: Accept a task in `accepting` on an issue you own. " +
-        "Wait for the work of its dependencies to join before accepting (`SIGNOFF_JOIN_WAITING`). " +
+        "Wait for the task's first step to start before accepting (`SIGNOFF_JOIN_WAITING`). " +
         "Acceptance advances the task. A non-merging task can finish its steps as `passed`, not `done`, and can still be sent back. " +
         "The merging task can wait for proof about its joined commits before entering `merging`. " +
         "New runs open the retro on first entering `merging`. Runs that kept a separate `retro` phase can complete it before merging. " +

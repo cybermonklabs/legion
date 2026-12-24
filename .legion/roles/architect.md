@@ -14,6 +14,7 @@
   - If the design changes any of these, require the same pull request to update the package's `ARCHITECTURE.md`. Put the requirement in the spec.
   - If the design changes a component's code layout or dependencies, require a `.dispatch/architecture/<id>.md` update in the spec.
     The same pull request updates the affected front matter fields (`paths`, `parent`, `depends_on`).
+    The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
   - If the design changes the repository's design principles, require an update to the root `ARCHITECTURE.md` in the spec.
 
 - **Daemon API change** (`packages/daemon/internal/api`): Name the required contract entry by ID in the spec (`CONTRIBUTING.md`). Give it a task in the plan.

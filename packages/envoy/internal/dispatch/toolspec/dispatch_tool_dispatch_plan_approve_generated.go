@@ -6,7 +6,7 @@ package toolspec
 import "encoding/json"
 
 var tool_dispatch_plan_approve = dispatchToolEntry{
-	next: &tool_dispatch_review,
+	next: &tool_dispatch_parent_approve,
 	tool: DispatchTool{
 		Name:        "dispatch_plan_approve",
 		Description: "Record the plan review's approval of an issue's plan at the version it reviewed. Use this command instead of asking a person to approve the plan. Dispatch refuses request-approval on a plan with PLAN_APPROVED_BY_REVIEW. A later plan version makes this approval stale. Read `Approval:` with dispatch doc-read. Run the plan review again if the current plan lacks approval. In Legion, skill://legion-plan-review says which reviewers to call. On NOT_PLAN_DOCUMENT, select the issue's Plan document. On INVALID_REVIEW, check that the version exists and matches the review. For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link.",

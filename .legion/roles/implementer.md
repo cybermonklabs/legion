@@ -39,6 +39,6 @@ Test prompt, skill and task-agent behavior, not their wording.
 
 - **Architecture records:** purpose, boundaries and what crosses them, invariants and the decisions behind them, and how to build and run the component.
   - If the change alters any of these, update the package's `ARCHITECTURE.md` in the same pull request.
-  - If the component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request.
+  - If the component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request. The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
 
 - **Base merge across a structural move:** Use `legion-carry` if the base adds a move map under `tools/moves/`.

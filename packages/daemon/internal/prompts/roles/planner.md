@@ -22,4 +22,7 @@ After three returns from the tester or reviewer, follow “Three rounds, then a 
 
 In `plan.md`, link to the spec version you used.
 
+- **Input revisions.** Inspect the listed commits in the issue's existing working copy. Leave task branch creation, merges and pushes to the implementer.
+- **A task that needs its own pull request but has no implementation step.** Ask the architect to add `implementer` before the original steps and assign it only pull request preparation. Your blocks cannot set the task's `steps`.
+
 Ask the architect before crossing a Design boundary or changing scope.
