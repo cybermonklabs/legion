@@ -415,9 +415,53 @@ func TestAnOlderRunReplayedWithNoAppKeepsItsAppAndTheHeadSettles(t *testing.T) {
 	recordAll(t, s, replayed)
 	st, _ := recordRunsStored(t, s)
 	if kept := st.Runs["lint"]; len(kept) != 1 || kept[0].CheckRunID != 100 || kept[0].AppID != app {
-		t.Fatalf("run 100 replayed with no App is kept as %+v, want App %s", kept, app)
+		t.Errorf("run 100 replayed with no App is kept as %+v, want App %s", kept, app)
 	}
 	if !SettlementReady(st) {
 		t.Fatalf("after run 100 is replayed with no App the record is held for suite gaps %+v, want it ready", suiteGaps(st, ""))
+	}
+}
+
+func TestAnOlderCopyThatNamesTheAppFillsARunStoredWithNone(t *testing.T) {
+	const app = "9000"
+	for _, row := range []struct {
+		name      string
+		withApp   uint64
+		withNone  uint64
+		noneSuite string
+	}{
+		{name: "an older run", withApp: 200, withNone: 100, noneSuite: "500"},
+		{name: "the newest run", withApp: 100, withNone: 200, noneSuite: "501"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s := openStore(t, conn)
+			other := recordRunsCheck("lint", row.withApp, "completed", "success", "2026-12-24T00:02:00Z")
+			other.AppID, other.SuiteID = app, map[uint64]string{100: "500", 200: "501"}[row.withApp]
+			none := recordRunsCheck("lint", row.withNone, "completed", "failure", "2026-12-24T00:05:00Z")
+			none.SuiteID = row.noneSuite
+			recordAll(t, s, other, none)
+			before, _ := recordRunsStored(t, s)
+			if SettlementReady(before) {
+				t.Fatalf("run %d stored with no App leaves the record ready to settle, want it held for suite %s", row.withNone, row.noneSuite)
+			}
+			named := none
+			named.AppID, named.ObservedAt = app, "2026-12-24T00:01:00Z"
+			recordAll(t, s, named)
+			st, _ := recordRunsStored(t, s)
+			var got Check
+			for run := range st.eachRun() {
+				if run.CheckRunID == checkRunID(row.withNone) {
+					got = run
+				}
+			}
+			if got.AppID != app || got.ObservedAt != none.ObservedAt || got.Conclusion != "failure" {
+				t.Errorf("run %d after an older copy that names App %s is %+v, want the stored copy with App %s", row.withNone, app, got, app)
+			}
+			if !SettlementReady(st) {
+				t.Errorf("run %d's older copy names App %s and the record is still held for suite gaps %+v, want it ready", row.withNone, app, suiteGaps(st, ""))
+			}
+		})
 	}
 }
