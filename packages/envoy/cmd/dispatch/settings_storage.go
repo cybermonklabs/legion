@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const largeFileStorageVariable = "DISPATCH_LARGE_FILE_STORAGE"
@@ -15,6 +17,10 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Postgres connection string. `migrate` migrates this database before a step-on server serves; a step-off server migrates it at boot. `migrate wait`, `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `restore-answered-asks`, `convert-decisions`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `lens-kind-add`, `premortem-convert`, `keyword-versions-restore`, `stored-order`, `load-card-corpus`, `delivery-audit`, `project-owner`, `issue-records`, `merge-window-tail`, `ci-purge` and `ci-backfill` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written." +
 				" Dispatch fixes the shared pool size in code. See the operating limits at " +
 				"https://cybermonklabs.github.io/legion/dispatch/reference/limits/."},
+		{Name: "DISPATCH_CONNECTION_BUDGET", Required: "no",
+			Description: "The most connections to Postgres that every server process of the deployment may hold together, a positive integer; it needs `DISPATCH_CONNECTION_PROCESSES`, and is set with it. Before it opens any connection, the server multiplies those processes by the most connections one process opens (`store.ConnectionsPerProcess`, " + strconv.Itoa(store.ConnectionsPerProcess) + " in this build) and refuses to start when the product is above the budget, naming the budget, the processes, the connections of one process and the product; at or below it, it starts and logs one `dispatch: connection budget` line naming the four. With neither set nothing is checked, and the server logs `dispatch: no connection budget is set` once. Set without `DISPATCH_CONNECTION_PROCESSES`, or set to a value that is not a positive integer, it refuses startup; empty is unset."},
+		{Name: "DISPATCH_CONNECTION_PROCESSES", Required: "no",
+			Description: "The most server processes of the deployment that can hold connections to Postgres at one time, a positive integer: during a rolling update, the new replicas, the surge pods and the old pods still in their grace period, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them. It needs `DISPATCH_CONNECTION_BUDGET`, and is set with it: the server refuses to start when these processes, at `store.ConnectionsPerProcess` connections each, pass that budget. Set without `DISPATCH_CONNECTION_BUDGET`, or set to a value that is not a positive integer, it refuses startup; empty is unset."},
 		{Name: "DISPATCH_MIGRATE_STEP", Default: "`off`", Required: "no",
 			Description: "`on` starts the listener immediately and waits for `envoy-dispatch migrate` to complete this build's release prerequisites. The process registers before opening application routes. `off` runs migrations and release passes in the server before listening."},
 		{Name: "DISPATCH_NATIVE_REMOVAL_STEP", Required: "no",
