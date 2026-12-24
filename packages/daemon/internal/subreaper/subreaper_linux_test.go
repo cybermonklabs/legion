@@ -1,6 +1,7 @@
 package subreaper
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -73,6 +74,10 @@ func runHelper(helper string) int {
 		err = h.noSpin()
 	case "retry":
 		err = h.retry()
+	case "drain-reparented":
+		err = h.drainReparented()
+	case "drain-past-a-stuck-entry":
+		err = h.drainPastAStuckEntry()
 	default:
 		err = fmt.Errorf("no helper case %q", helper)
 	}
@@ -418,6 +423,77 @@ func (h *helperRun) retry() error {
 	return nil
 }
 
+func (h *helperRun) drainReparented() error {
+	if err := h.serve(); err != nil {
+		return err
+	}
+	cmd := exec.Command("/bin/sh", "-c", `setsid /bin/sleep 61 </dev/null >/dev/null 2>&1 & echo $!; exec /bin/sleep 60`)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	pid, err := h.guard.Start(cmd)
+	if err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(out).ReadString('\n')
+	go func() {
+		_ = cmd.Wait()
+		h.guard.Done(pid)
+	}()
+	if err != nil {
+		return fmt.Errorf("read the detached grandchild's pid: %w", err)
+	}
+	grandchild, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		return fmt.Errorf("the shell printed %q, not the detached grandchild's pid", line)
+	}
+	parent, _, _, err := statOf(grandchild)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), h.share())
+	defer cancel()
+	drained := h.guard.KillChildren(ctx)
+	fmt.Printf("grandchild-parent-was-self=%t drain-failed=%t grandchild=%s\n", parent == os.Getpid(), drained != nil, awaitGone(grandchild, 0))
+	return drained
+}
+
+func (h *helperRun) drainPastAStuckEntry() error {
+	tasks := h.dir + "/proc/" + strconv.Itoa(os.Getpid()) + "/task"
+	if err := os.MkdirAll(tasks+"/1/children", 0o700); err != nil {
+		return err
+	}
+	hidden, writer := exec.Command("/bin/sleep", "60"), exec.Command("/bin/sleep", "60")
+	defer func() {
+		for _, cmd := range []*exec.Cmd{hidden, writer} {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		}
+	}()
+	for _, cmd := range []*exec.Cmd{hidden, writer} {
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		go func() { _ = cmd.Wait() }()
+	}
+	if err := os.MkdirAll(tasks+"/2", 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(tasks+"/2/children", []byte(strconv.Itoa(writer.Process.Pid)+" "), 0o600); err != nil {
+		return err
+	}
+	h.guard.proc = h.dir + "/proc"
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	drained := h.guard.KillChildren(ctx)
+	fmt.Printf("stuck-writer=%s stuck-hidden=%s stuck-unreadable-reported=%t stuck-bound-reported=%t\n",
+		awaitGone(writer.Process.Pid, time.Second), awaitGone(hidden.Process.Pid, 0),
+		errors.Is(drained, syscall.EISDIR), errors.Is(drained, context.DeadlineExceeded))
+	return nil
+}
+
 func forwardChildSignals(exits chan<- os.Signal) func() int {
 	raw := make(chan os.Signal, 1)
 	signal.Notify(raw, syscall.SIGCHLD)
@@ -636,6 +712,31 @@ func TestAFailedPassIsTriedAgainWithNoFurtherEvent(t *testing.T) {
 	t.Logf("orphan-wake=%s\n%s", report["orphan-wake"], out)
 	if !strings.Contains(out, "trying again in") {
 		t.Errorf("no pass failed, so the case shows nothing of the retry\n%s", out)
+	}
+}
+
+func TestTheDrainKillsADetachedGrandchildThatComesToTheGuard(t *testing.T) {
+	report, out := runCase(t, "drain-reparented")
+	if report["grandchild-parent-was-self"] != "false" {
+		t.Errorf("the grandchild was the guard's child before the drain, so the case shows nothing of a reparenting\n%s", out)
+	}
+	if report["drain-failed"] != "false" || report["grandchild"] != "reaped" {
+		t.Errorf("the drain failed %q and left the detached grandchild %q, want no failure and the grandchild killed and reaped\n%s",
+			report["drain-failed"], report["grandchild"], out)
+	}
+}
+
+func TestTheDrainGoesOnPastAnEntryItCannotStopAndReportsIt(t *testing.T) {
+	report, out := runCase(t, "drain-past-a-stuck-entry")
+	if report["stuck-writer"] != "reaped" {
+		t.Errorf("the writer listed after an unreadable entry is %q, want killed and reaped\n%s", report["stuck-writer"], out)
+	}
+	if report["stuck-hidden"] != "running" {
+		t.Errorf("the child the listing hides is %q, want running, so the drain ran on to its bound\n%s", report["stuck-hidden"], out)
+	}
+	if report["stuck-unreadable-reported"] != "true" || report["stuck-bound-reported"] != "true" {
+		t.Errorf("the drain's error names the unreadable entry %q and its bound %q, want both\n%s",
+			report["stuck-unreadable-reported"], report["stuck-bound-reported"], out)
 	}
 }
 

@@ -707,7 +707,7 @@ func (s *shim) terminate(reason string) bool {
 
 	s.stopWarm()
 	s.endCommands()
-	if s.cfg.FreezeWriters && writerFreeze != "omit" {
+	if s.freezes() {
 		s.log.Printf("[worker-shim] %s: stopping the worker's process tree", reason)
 		if s.freezeWriters() == nil {
 			return true
@@ -729,12 +729,18 @@ func (s *shim) terminate(reason string) bool {
 
 var writerFreeze = "on"
 
+const writerFreezeBound = 2 * time.Second
+
+func (s *shim) freezes() bool {
+	return s.cfg.FreezeWriters && writerFreeze != "omit"
+}
+
 func (s *shim) freezeWriters() error {
-	if !s.cfg.FreezeWriters || writerFreeze == "omit" {
+	if !s.freezes() {
 		return nil
 	}
 	s.freezeOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), writerFreezeBound)
 		defer cancel()
 		if err := s.children.KillChildren(ctx); err != nil {
 			s.freezeErr = fmt.Errorf("stop the worker's writer processes: %w", err)

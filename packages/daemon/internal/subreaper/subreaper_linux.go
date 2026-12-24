@@ -98,49 +98,59 @@ func (g *Guard) pass() ([]int, error) {
 }
 
 func (g *Guard) KillChildren(ctx context.Context) error {
-	g.mu.Lock()
-	g.closing = true
-	g.mu.Unlock()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	tasks := g.proc + "/" + strconv.Itoa(os.Getpid()) + "/task"
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
+	var failed []error
+	seen := map[string]bool{}
+	fail := func(err error) {
+		if !seen[err.Error()] {
+			seen[err.Error()] = true
+			failed = append(failed, err)
 		}
+	}
+	for {
 		err := unix.Waitid(unix.P_ALL, 0, nil, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
 		if errors.Is(err, unix.ECHILD) {
-			return nil
+			return errors.Join(failed...)
 		}
 		if err != nil && !errors.Is(err, unix.EINTR) {
-			return err
+			fail(err)
 		}
-		threads, err := os.ReadDir(tasks)
-		if err != nil {
-			return err
-		}
-		for _, thread := range threads {
-			children, err := os.ReadFile(tasks + "/" + thread.Name() + "/children")
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			for _, word := range strings.Fields(string(children)) {
-				pid, err := strconv.Atoi(word)
-				if err != nil {
-					return err
-				}
-				if err := killChild(pid); err != nil {
-					return fmt.Errorf("kill worker child %d: %w", pid, err)
-				}
-			}
-		}
+		killEachChild(tasks, fail)
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			fail(ctx.Err())
+			return errors.Join(failed...)
 		case <-tick.C:
+		}
+	}
+}
+
+func killEachChild(tasks string, fail func(error)) {
+	threads, err := os.ReadDir(tasks)
+	if err != nil {
+		fail(err)
+		return
+	}
+	for _, thread := range threads {
+		children, err := os.ReadFile(tasks + "/" + thread.Name() + "/children")
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			fail(err)
+			continue
+		}
+		for _, word := range strings.Fields(string(children)) {
+			pid, err := strconv.Atoi(word)
+			if err != nil {
+				fail(err)
+				continue
+			}
+			if err := killChild(pid); err != nil {
+				fail(fmt.Errorf("kill worker child %d: %w", pid, err))
+			}
 		}
 	}
 }
@@ -154,12 +164,16 @@ func killChild(pid int) error {
 		return err
 	}
 	defer unix.Close(fd)
-	err = unix.Waitid(unix.P_PIDFD, fd, nil, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+	var exited unix.Siginfo
+	err = unix.Waitid(unix.P_PIDFD, fd, &exited, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
 	if errors.Is(err, unix.ECHILD) || errors.Is(err, unix.ESRCH) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if exited.Signo == int32(unix.SIGCHLD) {
+		return nil
 	}
 	err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
 	if errors.Is(err, unix.ESRCH) {
