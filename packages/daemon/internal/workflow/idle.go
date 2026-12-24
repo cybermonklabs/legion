@@ -27,6 +27,8 @@ const (
 	IdleHoldDelivery
 	IdleHoldBackgroundWork
 	IdleHoldUnreported
+	// comes to it: its timer asks the owed route and sends nothing on that answer. A reported
+	// wake should not hold such a pod until the issue leaves the phase.
 	IdleHoldReminder
 	IdleHoldNotIdle
 	IdleHoldNoPod

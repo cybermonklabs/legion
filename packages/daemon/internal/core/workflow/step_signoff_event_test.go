@@ -129,15 +129,6 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 				return strings.HasPrefix(w, "LEG-7 is not accepted while these issues beneath it are still in the workflow: LEG-9, LEG-10. ") &&
 					strings.Contains(w, "the start it held, a held acceptance as reviewing; otherwise sign off again. ")
 			}},
-		{"a root resting on the issue's approval", "", signOffRestingRoot,
-			with(accepting(), func(s *State) {
-				s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}}
-			}),
-			func(w string) bool {
-				return w == "LEG-7 is not accepted while these roots that rest on its approval are still in the workflow: LEG-20 (its spec step, in implementing). "+
-					"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. "+
-					"Sign off again once each one is done or out of the workflow"
-			}},
 		{"an open Dispatch child, the held acceptance going back as reviewing", "", signOffChildOpen,
 			with(accepting(), openChildren(child)),
 			func(w string) bool {

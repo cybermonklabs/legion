@@ -87,6 +87,11 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err := e.passOverPlans(ctx, tx, issue.Key, choice.passed); err != nil {
 		return err
 	}
+	for _, version := range choice.refused {
+		e.logOnCommit(ctx, "workflow: the first step copies no plan of an earlier generation of which no one task takes the issue's merge",
+			"issue", issue.Key, "generation", version.Generation, "version", version.Version)
+	}
+	told := append(slices.Clip(choice.passed), choice.refused...)
 	if len(choice.kept) != 0 {
 		if choice.current != nil && choice.current.Version.Generation != choice.plan.Version.Generation &&
 			!slices.ContainsFunc(choice.passed, func(version record.PlanVersion) bool { return version.Generation == issue.Generation }) {
@@ -94,7 +99,7 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 				return err
 			}
 		}
-		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
+		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.refused); err != nil {
 			return err
 		}
 		reasons := make([]string, 0, len(choice.kept))
@@ -118,9 +123,9 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
 			return err
 		}
-		return e.tellNotTaken(ctx, tx, issue, choice.group, choice.passed)
+		return e.tellNotTaken(ctx, tx, issue, choice.group, told)
 	}
-	return e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.passed)
+	return e.takeFirstPlan(ctx, tx, issue, choice.plan, told)
 }
 
 func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, error) {
@@ -303,26 +308,7 @@ func (e *Engine) rateRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 }
 
 func planHold(s TaskScope) bool {
-	if !s.walk.Stored {
-		return false
-	}
-	at, hold := s.standing()
-	return record.HeldForOf(at, hold, record.HoldTaskStopped) || record.HeldForOf(at, hold, record.HoldForChildren)
-}
-
-func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
-	issue, w := s.issue, s.walk
-	if !planHold(s) {
-		return nil, nil
-	}
-	if s.heldFor(record.HoldForChildren) {
-		wait, err := e.heldParentWaitOf(ctx, tx, issue, s.placedAt())
-		if err != nil {
-			return nil, err
-		}
-		return wait.refusal(), nil
-	}
-	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
+	return s.walk.Stored && s.walk.State == record.TaskStopped
 }
 
 func beforeItsWork(issue record.Issue) bool {

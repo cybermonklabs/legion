@@ -5,9 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	goruntime "runtime"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -164,31 +162,28 @@ func (h *harness) owedStopsNow() []PauseStop {
 }
 
 func countedPacer(clock Clock, limiter *wakepace.Limiter, read func()) (*wakepace.Pacer, func() int) {
-	var joins atomic.Int64
+	var mu sync.Mutex
+	reads, turns := 0, 0
 	pacer := wakepace.NewPacer(limiter, func() time.Time {
 		if read != nil {
 			read()
 		}
-		if pacerMethod() == "(*Pacer).join" {
-			joins.Add(1)
-		}
+		mu.Lock()
+		reads++
+		mu.Unlock()
 		return clock.Now()
-	}, func(at time.Time, f func()) { clock.At(at, f) })
-	return pacer, func() int { return int(joins.Load()) }
-}
-
-func pacerMethod() string {
-	const pkg = "/internal/wakepace."
-	pcs := make([]uintptr, 16)
-	frames := goruntime.CallersFrames(pcs[:goruntime.Callers(2, pcs)])
-	for {
-		frame, more := frames.Next()
-		if i := strings.LastIndex(frame.Function, pkg); i >= 0 {
-			return frame.Function[i+len(pkg):]
-		}
-		if !more {
-			return ""
-		}
+	}, func(at time.Time, f func()) {
+		clock.At(at, func() {
+			mu.Lock()
+			turns++
+			mu.Unlock()
+			f()
+		})
+	})
+	return pacer, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return reads - turns
 	}
 }
 

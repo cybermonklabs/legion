@@ -741,24 +741,37 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 	}
 }
 
+var fullMarginLastBuilds = []string{"hard breaks of a backslash", "footnote references", "empty quotes"}
+
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, 0)
+	requireFullMarginMemoryBound(t, 0, false)
 }
 
 func TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireFullMarginMemoryBound(t, 1)
+	requireFullMarginMemoryBound(t, 1, false)
 }
 
-func requireFullMarginMemoryBound(t *testing.T, part int) {
+func TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireFullMarginMemoryBound(t, 1, true)
+}
+
+func requireFullMarginMemoryBound(t *testing.T, part int, last bool) {
 	t.Helper()
+	var builds []admittedBuild
+	for index, build := range heaviestAdmittedBuilds() {
+		if index%2 == part && slices.Contains(fullMarginLastBuilds, build.name) == last {
+			builds = append(builds, build)
+		}
+	}
+	if last && len(builds) != len(fullMarginLastBuilds) {
+		t.Fatalf("part %d of heaviestAdmittedBuilds holds %d of %q", part, len(builds), fullMarginLastBuilds)
+	}
 	replacement := strings.Repeat("a", 255_000)
 	edit := map[string]any{"op": "replace", "find": "word", "with": "wore", "occurrence": 0}
-	for index, build := range heaviestAdmittedBuilds() {
-		if index%2 != part {
-			continue
-		}
+	for _, build := range builds {
 		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
 			markdown, units, err := heaviestAdmitted(build)

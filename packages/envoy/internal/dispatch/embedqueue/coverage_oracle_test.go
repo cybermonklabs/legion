@@ -391,7 +391,7 @@ func TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes(t *testing.T) {
 		{"analyzed", "analyze embeddings"},
 	} {
 		if statistics.statement != "" {
-			mustExec(t, database.Pool, statistics.statement)
+			mustMaintain(t, database.Pool, statistics.statement)
 		}
 		for _, profile := range coverageCostProfiles {
 			stage := statistics.name + ", " + profile.name
@@ -427,7 +427,7 @@ func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedEveryCoverageState(t, database)
-	mustExec(t, database.Pool, `analyze embeddings`)
+	mustMaintain(t, database.Pool, `analyze embeddings`)
 	for _, profile := range coverageCostProfiles {
 		plan := func() json.RawMessage {
 			tx, err := database.Pool.Begin(ctx)

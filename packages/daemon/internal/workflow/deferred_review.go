@@ -182,7 +182,11 @@ func dueWaits(ctx context.Context, tx pgx.Tx, records record.Store, project stri
 
 func (w *dueWait) heldForRound() bool {
 	s := w.scope
-	return w.found && s.at() == phase.Held && (s.placedAt() == phase.Reviewing || s.joinsReview(s.placedAt()))
+	if !w.found || s.at() != phase.Held {
+		return false
+	}
+	at := s.standsAt()
+	return at == phase.Reviewing || s.joinsReview(at)
 }
 
 func (w *dueWait) acts(ctx context.Context, tx pgx.Tx, records record.Store) (bool, error) {

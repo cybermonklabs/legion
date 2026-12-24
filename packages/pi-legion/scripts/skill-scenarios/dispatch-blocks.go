@@ -73,14 +73,14 @@ type listedBlock struct {
 }
 
 type block struct {
-	ID          string                      `json:"id"`
-	Type        string                      `json:"type"`
-	From        int                         `json:"from"`
-	To          int                         `json:"to"`
-	Markdown    string                      `json:"markdown"`
-	Attributes  []model.BlockAttributeValue `json:"attributes,omitempty"`
-	Table       *model.BlockTable           `json:"table,omitempty"`
-	Descendants []string                    `json:"descendants,omitempty"`
+	ID          string            `json:"id"`
+	Type        string            `json:"type"`
+	From        int               `json:"from"`
+	To          int               `json:"to"`
+	Markdown    string            `json:"markdown"`
+	Attributes  any               `json:"attributes,omitempty"`
+	Table       *model.BlockTable `json:"table,omitempty"`
+	Descendants []string          `json:"descendants,omitempty"`
 }
 
 type text struct {
@@ -284,8 +284,11 @@ func renderedBlocks(markdown string, listed []model.ArtifactBlock) []block {
 	for index, entry := range listed {
 		blocks[index] = block{
 			ID: entry.ID, Type: entry.Type, From: entry.From, To: entry.To,
-			Markdown: markdown[entry.From:entry.To], Attributes: entry.Attributes,
-			Table: entry.Table, Descendants: entry.DescendantIDs,
+			Markdown: markdown[entry.From:entry.To],
+			Table:    entry.Table, Descendants: entry.DescendantIDs,
+		}
+		if len(entry.Attributes) != 0 {
+			blocks[index].Attributes = entry.Attributes
 		}
 	}
 	return blocks

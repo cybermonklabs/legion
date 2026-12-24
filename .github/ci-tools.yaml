@@ -30,6 +30,12 @@
 # docker provider plugin the envoy-infra live tests install,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
+# the `packages/envoy/alerts/test-rules.sh#PROMTOOL_VERSION=` and
+# `packages/envoy/alerts/test-rules.sh#PROMTOOL_SHA256=` lines for promtool, whose alert rules'
+# checks refuse a promtool that answers another version, the one Bazel fetches from the promtool row
+# among them, and off Bazel fetch the archive that digest pins where no installed promtool
+# answers that version; those checks, not .github/scripts/check-ci-tools.sh, hold the row's
+# version to that line, and nothing holds the row's digest to the other,
 # .bun-version for the three bun rows,
 # .bazelversion and `packages/daemon/docker/worker.Dockerfile#ARG BAZEL_VERSION` for the two
 # bazel rows, which .github/actions/setup-bazel hands to bazelisk,
@@ -70,7 +76,7 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, gotestsum, jj and watchman publish the exact bytes nowhere but GitHub release
+# crane, changie, gotestsum, jj, promtool and watchman publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
@@ -296,34 +302,34 @@ tools:
   # to one literal; `mirror_from` is the same asset, and `mirror_member` is the binary inside it,
   # which is what the copy holds.
   - name: jj
-    version: 0.46.0-sami.20261221-085801
-    digest: 3ebc3b88c1e06dcf84a347036cead0391599d07c6a48d9c0c18b1d445231ea05
-    digest_of: the jj binary itself, the 26439104-byte `./jj` member of the release tarball
+    version: 0.48.0-sami.20261222-110855
+    digest: 02edb411aecc1f6886a1708be65cdf864185a5a03f395da2f7ff42f7b91e321f
+    digest_of: the jj binary itself, the 29635304-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-x86_64-unknown-linux-musl.tar.gz
-    primary_digest: 50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
-    primary_digest_of: the release tarball jj-v0.46.0-sami.20261221-085801-x86_64-unknown-linux-musl.tar.gz, whole
+    primary: https://github.com/sjawhar/jj/releases/download/v0.48.0-sami.20261222-110855/jj-v0.48.0-sami.20261222-110855-x86_64-unknown-linux-musl.tar.gz
+    primary_digest: 2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
+    primary_digest_of: the release tarball jj-v0.48.0-sami.20261222-110855-x86_64-unknown-linux-musl.tar.gz, whole
     primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-x86_64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.48.0-sami.20261222-110855/jj-v0.48.0-sami.20261222-110855-x86_64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # jj for an arm64 runner: the same fork release, the aarch64 musl build. As on the row above, the
   # digest is of the `./jj` member of the tarball `primary` names; `primary_digest` is the
   # release's own asset digest for that tarball, which this one was read out of.
   - name: jj-aarch64
-    version: 0.46.0-sami.20261221-085801
-    digest: 5262607a3c1b2d42ac7f121aecee260205628ccb43d96bc8c913d1d2e2326d5e
-    digest_of: the jj binary itself, the 22533792-byte `./jj` member of the release tarball
+    version: 0.48.0-sami.20261222-110855
+    digest: 89fc80ade7004a1805b4621d2b783ad61abf36cabe05cd376c5d5f3c08a83653
+    digest_of: the jj binary itself, the 25349944-byte `./jj` member of the release tarball
     primary_source: github-release
-    primary: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-aarch64-unknown-linux-musl.tar.gz
-    primary_digest: 8cb87df1a6081ae59e2f091ed72dc369ca75db214cc4cab091522aa5cca0802b
-    primary_digest_of: the release tarball jj-v0.46.0-sami.20261221-085801-aarch64-unknown-linux-musl.tar.gz, whole
+    primary: https://github.com/sjawhar/jj/releases/download/v0.48.0-sami.20261222-110855/jj-v0.48.0-sami.20261222-110855-aarch64-unknown-linux-musl.tar.gz
+    primary_digest: e7d9bfb6f2dc83f31a3acbab56781cb0d407bde8995abcee14b2b2814f97beaf
+    primary_digest_of: the release tarball jj-v0.48.0-sami.20261222-110855-aarch64-unknown-linux-musl.tar.gz, whole
     primary_member: ./jj
     second_source: ghcr-mirror
     max_time: 60
-    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261221-085801/jj-v0.46.0-sami.20261221-085801-aarch64-unknown-linux-musl.tar.gz
+    mirror_from: https://github.com/sjawhar/jj/releases/download/v0.48.0-sami.20261222-110855/jj-v0.48.0-sami.20261222-110855-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ./jj
 
   # watchman, which the worker image ships as jj's filesystem monitor, pinned by
@@ -737,6 +743,30 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://get.helm.sh/helm-v3.20.2-linux-arm64.tar.gz
+    mirror_member: ""
+
+  # promtool, with which the alert rules harness, packages/envoy/alerts/test-rules.sh
+  # (//packages/envoy/alerts:test_rules, tagged x86_64 so it runs on an x86_64 test leg), checks
+  # and tests the alert rules. bazel/ci_tools.bzl's ci_tools_archive reads this row for the
+  # repository promtool_linux_amd64 that MODULE.bazel names it to, which that test takes as data
+  # and the script runs, refusing it at another version than its PROMTOOL_VERSION= line names. Off
+  # Bazel the script runs an installed promtool only where it answers that version, and fetches
+  # this archive and holds it to its PROMTOOL_SHA256= line otherwise, so this row's version and
+  # digest are those two lines'. The digest is the one the release's sha256sums.txt gives for this
+  # tarball, which holds the binary beside the prometheus server, in the directory the tarball is
+  # named for. That test runs on x86_64 machines alone, so this row has no -aarch64 row beside it.
+  - name: promtool
+    version: 3.16.0
+    digest: 68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34
+    digest_of: the release tarball prometheus-3.16.0.linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/prometheus/prometheus/releases/download/v3.16.0/prometheus-3.16.0.linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/prometheus/prometheus/releases/download/v3.16.0/prometheus-3.16.0.linux-amd64.tar.gz
     mirror_member: ""
 
   # bazelisk, which .github/actions/setup-bazel puts on PATH as `bazel`: it reads .bazelversion

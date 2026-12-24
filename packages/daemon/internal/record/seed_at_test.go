@@ -190,15 +190,15 @@ func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
 		if issue.Hold == nil {
 			return seedStanding{}, errors.New("it names no hold (Hold)")
 		}
+		if issue.Hold.Reason == HoldForChildren {
+			return seedStanding{}, errors.New("it is held for its children (record.HoldForChildren), a hold only an earlier release wrote, which store migration 20261223231252_obsolete_holds releases")
+		}
 		if issue.Hold.From == phase.Admitted && issue.Hold.Reason == HoldTaskStopped {
 			return seedStanding{state: TaskStopped, run: seedNoRun, own: IssueAdmitted, hold: issue.Hold, planned: true}, nil
 		}
 		s = seedStanding{from: issue.Hold.From, state: TaskHeld, reason: issue.Hold.Reason, run: seedOpenRun, hold: issue.Hold, planned: true}
-		switch issue.Hold.Reason {
-		case HoldTaskStopped:
+		if issue.Hold.Reason == HoldTaskStopped {
 			s.state, s.reason, s.run = TaskStopped, "", seedEndedRun
-		case HoldForChildren:
-			s.run = seedNoRun
 		}
 	case phase.AwaitingChildren:
 		if issue.ChildrenWait == nil {
@@ -316,7 +316,7 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 	}
 	switch s.state {
 	case TaskHeld:
-		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
+		if err := seedHeldTask(ctx, tx, task.ID, s.reason); err != nil {
 			return err
 		}
 	case TaskStopped:

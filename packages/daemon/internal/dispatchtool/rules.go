@@ -19,14 +19,11 @@ var ReadCommands = []string{
 	"answers", "whoami", "limits", "handoff-read", "steps", "plans", "results", "inbox",
 }
 
-var WriteCommands = []string{"comment", "message", "send-to-agent", "resolve-comment"}
-
-var marked = []string{"comment", "message", "send-to-agent"}
+var WriteCommands = []string{"comment", "resolve-comment"}
 
 type Place struct {
 	Ask      string
 	Comments []string
-	Message  string
 	Session  string
 }
 
@@ -122,9 +119,7 @@ func (p Place) aimedBy(command, field, value string) string {
 				return "in the thread of comment " + comment
 			}
 		}
-	case (command == "message" || command == "send-to-agent") && field == "--in-reply-to" && namesID(itemID(value, "message"), p.Message, false):
-		return "under message " + p.Message
-	case command == "send-to-agent" && field == "--session" && p.Session != "" && value == p.Session:
+	case command == "comment" && field == "--session" && p.Session != "" && value == p.Session:
 		return "to session " + p.Session
 	}
 	return ""
@@ -185,7 +180,7 @@ func Mark(question string, seq int) string {
 }
 
 func withMark(argv []string, stdin, mark string) ([]string, string, int) {
-	if !slices.Contains(marked, argv[0]) {
+	if argv[0] != "comment" {
 		return argv, stdin, 0
 	}
 	run, longest, markUnits := slices.Clone(argv), 0, Units16(mark)

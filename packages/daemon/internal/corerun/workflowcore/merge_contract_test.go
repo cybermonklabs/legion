@@ -2,7 +2,6 @@ package workflowcore_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -216,7 +214,7 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error { return putContractPlan(ctx, tx, tc.attests, tc.tasks...) })
 			for _, st := range tc.stages {
 				r.write(st.write)
@@ -232,51 +230,11 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 	}
 }
 
-func TestTheLoaderRefusesAPlanOfTwoSinks(t *testing.T) {
-	t.Parallel()
-	pair := []string{"implementer", "reviewer"}
-	r := newRig(t, phase.Admitted, nil)
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return putContractPlan(ctx, tx, false, contractTask{id: "a", roles: pair}, contractTask{id: "b", roles: pair})
-	})
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskRunning); err != nil {
-			return err
-		}
-		return standTask(ctx, tx, "b", contractStep(2), record.TaskRunning)
-	})
-	issue, refused := r.loadRefused(workflow.Event{})
-	var held *corerun.HeldSubject
-	if !errors.As(refused, &held) || !strings.Contains(held.Words, "Version 1 of the plan of "+issueKey) {
-		t.Fatalf("the load of a plan of two tasks with no needs recorded = %v, want the hold's words naming version 1", refused)
-	}
-	if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks || issue.Hold.From != phase.Reviewing {
-		t.Fatalf("the issue after the refused load stands %s (hold %+v), want held from reviewing for its plan", issue.Phase, issue.Hold)
-	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if err := standTask(ctx, tx, "a", contractStep(2), record.TaskDone); err != nil {
-			return err
-		}
-		return standTask(ctx, tx, "b", contractStep(2), record.TaskDone)
-	})
-	issue, refused = r.loadRefused(workflow.Event{})
-	if !errors.As(refused, &held) || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks ||
-		issue.Hold.From != phase.Merging {
-		t.Fatalf("the load of the plan with every task done and no merge taken = %v, the issue %s (hold %+v), want it refused, held from merging",
-			refused, issue.Phase, issue.Hold)
-	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		stood, err := record.NewStore().Issue(ctx, tx, issueKey)
-		if err != nil || stood == nil {
-			return fmt.Errorf("read %s: %v", issueKey, err)
-		}
-		return record.NewStore().PutStanding(ctx, tx, *stood, record.PhaseCopy{Phase: phase.Done})
-	})
-	if issue, refused := r.loadRefused(workflow.Event{}); refused != nil || issue.Phase != phase.Done || issue.Hold != nil {
-		t.Fatalf("the load of the plan of an issue its record puts at done = %v, the issue %s (hold %+v), want it loaded at done", refused, issue.Phase, issue.Hold)
-	}
-}
-
+// A plan with a stored need is loaded, whatever number of its tasks no task needs. The case is a
+// plan of three tasks, a needing c, b needing nothing, and c done, so a and b are two tasks that no
+// task needs; intake refuses it today (plan.Supported), so it is written to its rows directly, as
+// the work that makes several such tasks legal will store one. A plan of one task, which needs
+// none, is loaded too: the control.
 func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 	t.Parallel()
 	pair := []string{"implementer", "reviewer"}
@@ -294,7 +252,7 @@ func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				return putContractPlan(ctx, tx, false, tc.tasks...)
 			})
@@ -307,7 +265,7 @@ func TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded(t *testing.T) {
 				return nil
 			})
 			issue, refused := r.loadRefused(workflow.Event{})
-			if refused != nil || issue.Hold != nil && issue.Hold.Reason == record.HoldPlanSinks {
+			if refused != nil || issue.Hold != nil {
 				t.Fatalf("the load of %s = %v, the issue %s (hold %+v), want it loaded and not held", tc.name, refused, issue.Phase, issue.Hold)
 			}
 		})
@@ -352,7 +310,7 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Admitted, nil)
+			r := newRig(t, phase.Admitted)
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				if err := putContractPlan(ctx, tx, true, contractTask{id: "a", roles: pair}, contractTask{id: "b", needs: []string{"a"}, roles: pair}); err != nil {
 					return err
@@ -385,42 +343,5 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 				t.Errorf("the refused event was spent (%d events), want none", n)
 			}
 		})
-	}
-}
-
-func TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough(t *testing.T) {
-	t.Parallel()
-	r, report := planned(t)
-	owe := workflowEffects(r.apply(report.Key, workflow.NewReport(0, report)).Effects)[0]
-	want := []workflow.Owed{{Effect: owe.ID, Claim: owe.Owe.Claim, Task: "default", Place: 2, Role: "implementer", Entry: 1}}
-	if owed := r.load(workflow.Event{}).Owed; !reflect.DeepEqual(owed, want) || liveOf(r, workflow.ObligationStep) != 1 {
-		t.Fatalf("before the hold the issue owes %+v with %d live step obligations, want %+v and one: the case's premise",
-			owed, liveOf(r, workflow.ObligationStep), want)
-	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
-			select issue, generation, 'z', plan_version, 'Do z.', 'waiting' from plan_tasks
-			where issue = $1 and generation = 7 and task = 'default'`, issueKey); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type)
-			values ($1, 7, 'z', 1, 'implementer', 'implementation')`, issueKey)
-		return err
-	})
-	issue, refused := r.loadRefused(workflow.NewReport(0, report))
-	var held *corerun.HeldSubject
-	if !errors.As(refused, &held) || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldPlanSinks {
-		t.Fatalf("the load of a report = %v, the issue %s (hold %+v), want it refused for the plan's tasks that no task needs",
-			refused, issue.Phase, issue.Hold)
-	}
-	if result := r.apply(workflowcore.DeliveredKey(owe.ID), workflow.NewDelivered(0, owe.ID)); result.Held != "" {
-		t.Fatalf("the delivered of the owe was refused %q, want it applied through the hold", result.Held)
-	}
-	if live, kept := liveOf(r, workflow.ObligationStep), r.keptIDs(); live != 0 || len(kept) != 0 {
-		t.Fatalf("after the delivery %s has %d live step obligations and keeps %v, want none of either: the owe stays open and a later start of the implementer is lost",
-			issueKey, live, kept)
-	}
-	if owed := r.load(workflow.NewDelivered(0, owe.ID)).Owed; owed != nil {
-		t.Fatalf("after the delivery the issue owes %+v, want nothing", owed)
 	}
 }

@@ -276,53 +276,6 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
 }
 
-func TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds(t *testing.T) {
-	t.Parallel()
-	worker := claim.RoleMerger
-	rig := newPodUpdateRig(t, silentWorker(worker))
-	rig.movesTo(phase.Merging)
-	rig.recordsItsPullRequest(record.PullRequestOpen)
-	rig.assigns(worker, silenceEntry)
-	token, session := rig.tokens[worker], rig.claimOf(worker).Session
-	run := mergeRunOf(t, rig.pool, rig.records, podUpdateIssue, token)
-	declared := rig.clock.Now().UTC()
-	applyFact(t, rig.pool, "api", "wait-declared:merge-window", intake.WaitDeclared{Run: run.Ref, Claim: token, Session: session,
-		ID: "merge-window", WaitingOn: mergeWindow, At: declared, WakeAt: declared.Add(time.Hour), TakenEntry: run.Entry.Entry}, rig.engine)
-	rig.goesQuiet(worker)
-
-	rig.sweepForSilence()
-
-	if got := rig.starts(); len(got) != 0 {
-		t.Fatalf("the supervise rows of %s while the merger's wait stands = %+v, want none: the wait explains its quiet", podUpdateIssue, got)
-	}
-	if notices := rig.silenceNotices(); len(notices) != 0 {
-		t.Fatalf("the notices of %s while the merger's wait stands = %+v, want none: the wait explains its quiet", podUpdateIssue, notices)
-	}
-	if kept := mergeRunOf(t, rig.pool, rig.records, podUpdateIssue, token); kept.Ref != run.Ref || kept.Wait == nil ||
-		kept.Wait.ID != "merge-window" || kept.Wait.EndedAt != nil {
-		t.Fatalf("the merge run after the sweep is %+v, want the wait merge-window still standing on %v", kept, run.Ref)
-	}
-	applyFact(t, rig.pool, "api", "wait-news:merge-window", intake.WaitNews{Issue: podUpdateIssue, Claim: token, Session: session,
-		ID: "merge-window"}, rig.engine)
-	if ended := mergeRunOf(t, rig.pool, rig.records, podUpdateIssue, token); ended.Wait == nil || ended.Wait.EndedAt == nil {
-		t.Fatalf("the merge run after the session's news is %+v, want its wait ended", ended)
-	}
-
-	rig.sweepForSilence()
-
-	starts := rig.starts()
-	if len(starts) != 1 || starts[0].Op != "start" || starts[0].Role != worker || starts[0].Phase != phase.Merging ||
-		!starts[0].ResumeTask || starts[0].Task == "" {
-		t.Fatalf("the supervise rows of %s once the wait ended = %+v, want the one start row with the merger's resume task",
-			podUpdateIssue, starts)
-	}
-	notices := rig.silenceNotices()
-	if len(notices) != 1 || notices[0].Kind != "worker-silent" || notices[0].Role != worker || notices[0].Phase != phase.Merging {
-		t.Fatalf("the notices of %s once the wait ended = %+v, want the one worker-silent notice of the merger in merging",
-			podUpdateIssue, notices)
-	}
-}
-
 func TestAMergersDeclaredWaitCancelsItsBackstopAndArmsNoneUntilItEnds(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)

@@ -42,19 +42,11 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
 	read := e.core.pullRequestOf(stood, stored)
-	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
-		Tells: tells})))
-	if err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
+		Tells: tells}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
-	return heldApply(result, fmt.Sprintf("apply the pull request event of %s#%d to %s", pr.Repo, pr.Number, issue))
-}
-
-func heldApply(result corerun.Result[composed.WorkflowEffect], what string) error {
-	if result.Held == "" {
-		return nil
-	}
-	return fmt.Errorf("%s: %w: %s", what, corerun.ErrSubjectHeld, result.Held)
+	return nil
 }
 
 func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error {
@@ -99,11 +91,10 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 	if err != nil || stood == nil {
 		return err
 	}
-	result, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(TimeOf(e.core.flow.Now()))))
-	if err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(TimeOf(e.core.flow.Now())))); err != nil {
 		return fmt.Errorf("settle %s: %w", issue, err)
 	}
-	return heldApply(result, "settle "+issue)
+	return nil
 }
 
 func (e Events) AgentAvailable(ctx context.Context, tx pgx.Tx, issue, key string) error {
@@ -114,12 +105,11 @@ func (e Events) AgentAvailable(ctx context.Context, tx pgx.Tx, issue, key string
 	if err != nil || stood == nil {
 		return err
 	}
-	result, err := e.runner.ApplyIn(ctx, tx, issue, key+":agent_available",
-		Event(issue, workflow.NewAgentAvailable(TimeOf(e.core.flow.Now()), int64(stood.Generation))))
-	if err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":agent_available",
+		Event(issue, workflow.NewAgentAvailable(TimeOf(e.core.flow.Now()), int64(stood.Generation)))); err != nil {
 		return fmt.Errorf("hand on the agents %s's fact freed: %w", issue, err)
 	}
-	return heldApply(result, "hand on the agents "+issue+"'s fact freed")
+	return nil
 }
 
 func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, entry int64, role string) error {
@@ -139,11 +129,10 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 	if ok {
 		at, name = l.place(place), l.task.Task
 	}
-	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStartAgain(TimeOf(e.core.flow.Now()), name, at, entry, role)))
-	if err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStartAgain(TimeOf(e.core.flow.Now()), name, at, entry, role))); err != nil {
 		return fmt.Errorf("settle %s before the start of task %s: %w", issue, task, err)
 	}
-	return heldApply(result, fmt.Sprintf("settle %s before the start of task %s", issue, task))
+	return nil
 }
 
 // SignOff applies the owner's sign-off of task of issue, "" where the call names none, under key,
@@ -155,9 +144,6 @@ func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string)
 	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
 	if err != nil {
 		return nil, fmt.Errorf("apply the sign-off of %s: %w", issue, err)
-	}
-	if err := heldApply(result, "apply the sign-off of "+issue); err != nil {
-		return nil, err
 	}
 	for _, effect := range result.Effects {
 		if effect.Part == composed.PartWorkflow && effect.Workflow.Kind == workflow.EffectRefuse {
@@ -196,11 +182,10 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 	if !claim.IsIssueKey(issue) {
 		return nil
 	}
-	result, err := e.runner.ApplyIn(ctx, tx, issue, DeliveredKey(id), Event(issue, workflow.NewDelivered(TimeOf(e.core.flow.Now()), id)))
-	if err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, DeliveredKey(id), Event(issue, workflow.NewDelivered(TimeOf(e.core.flow.Now()), id))); err != nil {
 		return fmt.Errorf("tell the workflow core that the start effect %d of %s owed is finished: %w", id, issue, err)
 	}
-	return heldApply(result, fmt.Sprintf("tell the workflow core that the start effect %d of %s owed is finished", id, issue))
+	return nil
 }
 
 func (e Events) Request(ctx context.Context, tx pgx.Tx, issue, key string, r workflow.Event) (intake.Result, error) {
@@ -217,9 +202,6 @@ func (e Events) Request(ctx context.Context, tx pgx.Tx, issue, key string, r wor
 	}
 	if result.Repeat {
 		return intake.Result{Duplicate: true}, nil
-	}
-	if err := heldApply(result, fmt.Sprintf("apply the %s request to %s", r.Kind, issue)); err != nil {
-		return intake.Result{}, err
 	}
 	if refusal := AnswerOf(result).Refusal; refusal != nil {
 		return intake.Result{Refusal: &intake.Refusal{Status: int(refusal.Status), Code: refusal.Code, Message: refusal.Words},
@@ -255,9 +237,6 @@ func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, p
 	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewAwaitAgent(TimeOf(e.core.flow.Now()), start)))
 	if err != nil {
 		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
-	}
-	if err := heldApply(result, fmt.Sprintf("hand the start of task %s of %s to the workflow core", task, issue)); err != nil {
-		return record.StartNothing, err
 	}
 	for _, f := range result.Effects {
 		if f.Workflow.Owe.Task != task || f.Workflow.Owe.Place != start.Place {

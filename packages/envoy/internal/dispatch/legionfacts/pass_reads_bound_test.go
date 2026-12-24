@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const baseObservationsStatement = `
@@ -551,7 +552,9 @@ func TestEachGrowingTableReadOfAPassStaysWithinItsBound(t *testing.T) {
 	if changed := run.pass(t); len(changed) == 0 {
 		t.Fatalf("the whole read of every project changed no row")
 	}
-	run.exec(t, "analyze the database", `analyze`)
+	if err := testdb.ExecSetupMaintenance(t.Context(), run.database.Pool, `analyze`); err != nil {
+		t.Fatalf("analyze the database: %v", err)
+	}
 
 	run.at = run.at.Add(time.Minute)
 	before := run.head(t, `select coalesce(max(id), 0) from events`)

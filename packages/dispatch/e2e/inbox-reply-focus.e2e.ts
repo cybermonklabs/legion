@@ -40,8 +40,6 @@ async function selectWithKeys(page: Page, id: string): Promise<void> {
   const ids = await inboxList(page)
     .locator("[data-inbox-row]")
     .evaluateAll((rows) => rows.map((drawn) => drawn.getAttribute("data-inbox-row")));
-  // The selection is settled on one row, and no write or live event changes the seeded Inbox
-  // before these keys, so this read is the row their moves start from.
   const from = ids.indexOf(await selectedRow(page).getAttribute("data-inbox-row"));
   const to = ids.indexOf(id);
   expect(from).toBeGreaterThanOrEqual(0);

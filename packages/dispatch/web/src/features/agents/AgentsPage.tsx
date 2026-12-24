@@ -16,7 +16,13 @@ import { api } from "../../api/client";
 import { agentMessagesQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "../../api/types";
+import type {
+  Agent,
+  AgentPodRow,
+  MessageDeliveryMode,
+  MessageRead,
+  MessageWithTrees,
+} from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
 import { ControlRow } from "../../components/ControlRow";
 import { CopyButton } from "../../components/CopyButton";
@@ -87,6 +93,7 @@ import { quoteInto } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
+import { AgentPodLine } from "./AgentPodLine";
 import {
   AGENT_GROUP_LABELS,
   AGENT_GROUPS,
@@ -116,6 +123,7 @@ import { matchingSelection, selectionSummary, toggleMatching } from "./selection
 import { BroadcastFoot } from "./ui/BroadcastFoot";
 import { GroupHeading } from "./ui/GroupHeading";
 import { storeAgentState, unreadRepliesLabel, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
+import { useAgentPods } from "./useAgentPods";
 
 /** Who a row's messages go to, as the delivery lines draw it: the row's own session, through
  *  `AgentName`, which names it by its current registry title. */
@@ -561,6 +569,7 @@ function AgentRow({
   opened,
   onRolesOpen,
   pinned,
+  pod,
   rolesOpen,
   section,
   selected,
@@ -601,6 +610,7 @@ function AgentRow({
   /** The group the row is listed under, which `keyboard.ts` reads to find that group's
    *  heading (`data-agent-section`). */
   section: AgentGroup;
+  pod: AgentPodRow | undefined;
   selected: boolean;
   /** Replies to this session the reader has not read, from the viewer's agent state. The page
    *  reads that state once for its grouping and hands each row its own number: a query of the
@@ -798,6 +808,7 @@ function AgentRow({
           </span>
         </div>
       </div>
+      {pod === undefined ? null : <AgentPodLine pod={pod} />}
       {opened ? (
         <AgentRowDetails
           agent={agent}
@@ -1413,6 +1424,8 @@ export function AgentsPage(): ReactNode {
   // row: it decides what each row's directory shows, and a list of two hundred rows is two
   // hundred listeners otherwise.
   const mdViewport = useMediaQuery(MD_VIEWPORT_QUERY);
+  const sessions = useMemo(() => agents.map((agent) => agent.session_id), [agents]);
+  const pods = useAgentPods(sessions);
   // The page reads the fetch state of the two reads that place a row in its group for its hold
   // alone (`firstFetchOut`), and TanStack draws a caller again whenever a property it has read
   // changes, for as long as it stays mounted. So once the hold has ended (`holdEnded`) the page
@@ -1687,6 +1700,7 @@ export function AgentsPage(): ReactNode {
       rolesOpen={openedRoles.stateFor(agent.session_id).open}
       section={group}
       selected={selected.has(agent.session_id)}
+      pod={pods.rows.get(agent.session_id)}
       unreadReplies={agentStates[agent.session_id]?.unread_replies ?? 0}
       waitingOnAgent={waitingOnAgentBySession.get(agent.session_id) ?? 0}
     />
@@ -1762,6 +1776,12 @@ export function AgentsPage(): ReactNode {
           Could not refresh agents: {error}
         </p>
       ) : null}
+      {pods.error === undefined ? null : (
+        <p className={`mb-3 text-sm ${dangerText}`} data-testid="agent-pods-error" role="alert">
+          Could not read the pods' state, use, spend and logs: {pods.error}
+          {pods.rows.size === 0 ? "" : " The pod lines below are from an earlier read."}
+        </p>
+      )}
       {/* Only a current list says nobody is connected: one that failed or is refilling keeps
           the rows it had, and an empty one it had says nothing about now. */}
       {agents.length === 0 ? (

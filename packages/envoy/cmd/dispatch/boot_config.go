@@ -14,7 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -23,6 +25,7 @@ import (
 
 type bootConfig struct {
 	DatabaseURL                   string
+	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
 	AgentTokens                   *auth.SharedAgentTokens
 	ProjectOwnerFallback          string
@@ -87,6 +90,7 @@ type bootConfig struct {
 	DeliveryStandbyReports        bool
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
+	SafeDeleteHooks               *safedeletehooks.Switches
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
 	MaintenanceSweepInterval      time.Duration
@@ -167,6 +171,7 @@ type bootConfig struct {
 	Decision                  decisionConfig
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
+	PodView                   podview.Config
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

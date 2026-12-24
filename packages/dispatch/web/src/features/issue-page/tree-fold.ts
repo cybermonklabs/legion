@@ -50,6 +50,8 @@ function unanswered(node: TreeNode): boolean {
     case "callout":
     case "child_issue":
     case "comment":
+    case "component":
+    case "conclusion":
     case "document":
     case "handoff":
     case "image":

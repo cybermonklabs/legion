@@ -109,12 +109,12 @@ test("a claimed issue names its holder and releases the claim from the header", 
   }
 });
 
-test("a holder the registry no longer lists reads as not running", async () => {
+test("a holder confirmed gone by the issue read has a takeable claim", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-two", title: "Someone else" })])
   );
-  const view = header({ ...base, claim });
+  const view = header({ ...base, claim }, { holder_state: "gone" });
   try {
     expect(await screen.findByText("not running")).toBeDefined();
     expect(screen.getByTitle(/no longer running, so anyone may claim it/)).toBeDefined();
@@ -355,7 +355,7 @@ test("claimIsTakeable follows the server's refusal: held inside the grace, takea
     )
   ).toBe(true);
   expect(claimIsTakeable(claim, stalledRegistry("session-one", undefined), now)).toBe(false);
-  expect(claimIsTakeable(claim, stalledRegistry("session-two", now), now)).toBe(true);
+  expect(claimIsTakeable(claim, stalledRegistry("session-two", now), now)).toBe(false);
   expect(
     claimIsTakeable(
       { actor: { id: "alice", kind: "user" }, at: claim.at },

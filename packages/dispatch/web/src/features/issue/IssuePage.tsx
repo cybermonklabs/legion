@@ -390,13 +390,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       when: () => usableControl(PIN_TOGGLE) !== null && outsideInputsAndAskCards(),
     },
     {
-      // `s` and `p` put the focus on an option list's trigger, the status's or the priority's.
-      // There every single-key binding is suspended, and the next keystroke is the control's own:
-      // the list's search, which a character typed on its closed trigger opens. So `t` opens the
-      // list with `t` in its text box rather than start the tab chord. Escape is the way back
-      // out, as it is on the Inbox rows, the board's cards and the architecture rows. Each
-      // trigger keeps the focus while it is held (`aria-disabled`), so Escape leaves it then too.
-      // The blur takes the focus off the control and back to the page, which moves the reader.
       effect: "moves the reader",
       id: "back",
       inEditable: true,

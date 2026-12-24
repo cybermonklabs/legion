@@ -24,12 +24,13 @@ type SentStatements struct {
 }
 
 type SentStatement struct {
-	SQL         string
-	Failed      bool
-	Code        string
-	ResultBytes int
-	formats     []int16
-	values      [][]byte
+	SQL             string
+	Failed          bool
+	Code            string
+	ResultBytes     int
+	ConnectionFirst bool
+	formats         []int16
+	values          [][]byte
 }
 
 func (s SentStatement) Text(index int) (string, bool) {
@@ -145,6 +146,7 @@ type sendingConn struct {
 	started    bool
 	greeted    bool
 	lost       bool
+	ran        bool
 	waiting    []sent
 	discarding bool
 	copying    bool
@@ -154,6 +156,12 @@ type sendingConn struct {
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
 	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]string{}, portals: map[string]SentStatement{}}
+}
+
+func (c *sendingConn) record(statement SentStatement) {
+	statement.ConnectionFirst = !c.ran
+	c.ran = true
+	c.recorder.record(statement)
 }
 
 func (c *sendingConn) Write(p []byte) (int, error) {
@@ -390,13 +398,13 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			return
 		}
 		portal.ResultBytes = head.resultBytes
-		c.recorder.record(portal)
+		c.record(portal)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
-		c.recorder.record(SentStatement{SQL: head.query, ResultBytes: head.resultBytes})
+		c.record(SentStatement{SQL: head.query, ResultBytes: head.resultBytes})
 		head.resultBytes = 0
 	case kind == 'V' && head.kind == 'F':
-		c.recorder.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function)})
+		c.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function)})
 	case kind == 'G' && (head.kind == 'E' || head.kind == 'Q'):
 		c.copyIn()
 	case kind == 'D' && (head.kind == 'E' || head.kind == 'Q'):
@@ -468,10 +476,10 @@ func (c *sendingConn) refused(body []byte) {
 		head := &c.waiting[0]
 		switch head.kind {
 		case 'Q':
-			c.recorder.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code, ResultBytes: head.resultBytes})
+			c.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code, ResultBytes: head.resultBytes})
 			head.refused = true
 		case 'F':
-			c.recorder.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function), Failed: true, Code: refusal.Code})
+			c.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function), Failed: true, Code: refusal.Code})
 			head.refused = true
 		case 'E':
 			statement, bound := c.portals[head.name]
@@ -479,7 +487,7 @@ func (c *sendingConn) refused(body []byte) {
 				statement = SentStatement{SQL: fmt.Sprintf("the portal %q, which the server never acknowledged binding", head.name)}
 			}
 			statement.Failed, statement.Code, statement.ResultBytes = true, refusal.Code, head.resultBytes
-			c.recorder.record(statement)
+			c.record(statement)
 		}
 	}
 	if ends {

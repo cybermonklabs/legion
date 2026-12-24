@@ -354,7 +354,7 @@ type headWritten struct {
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, head.Repo, head.Number); err != nil {
+	if err := lockHeadLinkReadOf(ctx, tx, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
@@ -457,7 +457,15 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
-	if applied && head.AttributionComplete {
+	if head.Reopened && head.EventAt != nil {
+		if _, err := tx.Exec(ctx, `
+			delete from delivery_pull_requests
+			where lower(repo) = lower($1) and number = $2
+				and coalesce(merge_event_at, merged_at) < $3
+		`, head.Repo, head.Number, head.EventAt); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	} else if applied && head.AttributionComplete {
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -517,7 +525,10 @@ const endHeadLifetime = `
 				else h.closed_at end,
 			opened_at = case when $4::boolean
 				then greatest(coalesce(h.opened_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
-				else h.opened_at end
+				else h.opened_at end,
+			reopen_event_at = case when $4::boolean
+				then greatest(h.reopen_event_at, $5::timestamptz)
+				else h.reopen_event_at end
 		where h.repo = $1 and h.number = $2
 		returning greatest(h.closed_at, h.opened_at) as cutoff
 	)
@@ -755,10 +766,14 @@ const insertHeadForAttribution = `
 // it, so either that writer's read and write come before the move or the move comes before its
 // read.
 func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, repo, number); err != nil {
+	if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)
 	}
 	return nil
+}
+
+func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadLock, repo, number)
 }
 
 const linkReadHeadState = `h.state in ('open', 'merged')`
@@ -815,7 +830,7 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 }
 
 func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int, writes *string) ([]model.Event, error) {
-	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, survivingRepo, number); err != nil {
+	if err := lockHeadLinkReadOf(ctx, tx, survivingRepo, number); err != nil {
 		return nil, err
 	}
 	var moved []model.Event
@@ -2566,13 +2581,13 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 	return false
 }
 
-func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
 	repoFull := payload["repo"]
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return nil, err
 	}
-	if written, err := effectClaimed(ctx, in.pool, effectPullRequestHead); err != nil {
+	if written, err := effectClaimed(ctx, w.pool, effectPullRequestHead); err != nil {
 		return nil, markHeadNotStored(fmt.Errorf("read whether the delivery wrote the head of %s#%d: %w", repoFull, number, err))
 	} else if written {
 		return nil, nil
@@ -2586,19 +2601,23 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	if payload["body_truncated"] == "true" {
 		attributed.complete = headRepo != "" && !headInOwnRepository(repoFull, headRepo)
 	} else {
-		attributed, err = in.attributor.attributeHead(ctx, in.clock, in.tuning.log, in.pool, in.github,
-			func() (string, error) { return in.github.RepositoryToken(ctx, owner, repo) },
-			in.headCommits.commitReads(repoFull, number, payload), facts, headRepo, facts.Repo, number)
+		var commitReads *CommitMessageReads
+		if w.headCommits != nil {
+			commitReads = w.headCommits.commitReads(repoFull, number, payload)
+		}
+		attributed, err = w.attributor.attributeHead(ctx, w.clock, w.log, w.pool, w.github,
+			func() (string, error) { return w.github.RepositoryToken(ctx, owner, repo) },
+			commitReads, facts, headRepo, facts.Repo, number)
 		if limited, ok := githubapp.AsRateLimit(err); ok {
-			in.tuning.log.Warn("dispatch delivery: a pull request head is written without its commit messages: rate limit",
+			w.log.Warn("dispatch delivery: a pull request head is written without its commit messages: rate limit",
 				"repo", repoFull, "number", number, "error", limited)
 			attributed, err = headAttributionResult{source: string(sourceNone)}, nil
 		}
 		if err != nil {
 			return nil, markHeadNotStored(err)
 		}
-		if attributed.messages != nil && payload["head_sha"] != "" {
-			in.headCommits.keep(repoFull, number, payload["head_sha"], payload["base_ref"], attributed.messages)
+		if w.headCommits != nil && attributed.messages != nil && payload["head_sha"] != "" {
+			w.headCommits.keep(repoFull, number, payload["head_sha"], payload["base_ref"], attributed.messages)
 		}
 	}
 	state, stated := envelopeHeadState(payload)
@@ -2610,20 +2629,20 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	var check *headAttributionCheck
 	if attributed.complete {
 		facts.CommitMessages = attributed.messages
-		check = &headAttributionCheck{attributor: in.attributor, facts: facts, headRepo: headRepo}
+		check = &headAttributionCheck{attributor: w.attributor, facts: facts, headRepo: headRepo}
 	}
 	before, reopened := envelopeHeadMove(payload)
 	var claim string
-	claimRead := state == "open" && payload["body_truncated"] != "true" && headRepo != "" && in.attributor.readsMergeBotClaims(repoFull)
+	claimRead := state == "open" && payload["body_truncated"] != "true" && headRepo != "" && w.attributor.readsMergeBotClaims(repoFull)
 	if claimRead {
 		claim = dispatchClaimKey(facts.Body)
 	}
-	return attributed.messages, UpsertPullRequestHead(ctx, in.pool, in.events, PullRequestHead{
+	return attributed.messages, UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
-		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
+		EventAt: envelopeEventTime(payload["updated_at"], receivedAt(ctx)), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
@@ -2639,4 +2658,30 @@ func envelopeTime(value string) *time.Time {
 		return nil
 	}
 	return &at
+}
+
+const envelopeClockLead = 5 * time.Minute
+
+func envelopeEventTime(value string, received time.Time) *time.Time {
+	at := envelopeTime(value)
+	if at != nil && at.After(received.Add(envelopeClockLead)) {
+		return &received
+	}
+	return at
+}
+
+type receivedAtKey struct{}
+
+func withReceivedAt(ctx context.Context, at time.Time) context.Context {
+	if at.IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, receivedAtKey{}, at)
+}
+
+func receivedAt(ctx context.Context) time.Time {
+	if at, ok := ctx.Value(receivedAtKey{}).(time.Time); ok {
+		return at
+	}
+	return time.Now()
 }

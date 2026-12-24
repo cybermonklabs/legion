@@ -54,7 +54,7 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		v, tasks, steps = checkerPlan(held.Key, held.Generation, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		stepRun(t, tx, held.Key, held.Generation, "a", atStep, "checker")
-		must(t, records.HoldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, "a").ID, held.Hold.Reason))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, "a").ID, held.Hold.Reason))
 		v, tasks, steps = checkerPlan(earlier.Key, earlier.Generation-1, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		v, tasks, steps = checkerPlan(stopped.Key, stopped.Generation, TaskRunning, atStep)

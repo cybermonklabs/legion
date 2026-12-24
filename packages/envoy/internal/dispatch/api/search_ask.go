@@ -87,7 +87,8 @@ func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.Se
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select 'comment', id::text, author from comments where id = any($1::uuid[])
+		select 'comment', id::text, author
+		from comments where id = any($1::uuid[])
 		union all
 		select 'message', id::text, author from messages where id = any($2::uuid[])
 	`, commentIDs, messageIDs)
@@ -101,7 +102,8 @@ func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.Se
 		if err := rows.Scan(&kind, &id, &author); err != nil {
 			return fmt.Errorf("scan search hit author: %w", err)
 		}
-		results[indexByItem[[2]string{kind, id}]].Author = &author
+		result := &results[indexByItem[[2]string{kind, id}]]
+		result.Author = &author
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)

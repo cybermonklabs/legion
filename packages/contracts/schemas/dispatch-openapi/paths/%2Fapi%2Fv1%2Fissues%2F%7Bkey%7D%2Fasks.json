@@ -60,6 +60,23 @@
         }
       },
       {
+        "name": "document",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "include_issue_open",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "1"
+          ],
+          "type": "string"
+        }
+      },
+      {
         "name": "as_of",
         "in": "query",
         "schema": {

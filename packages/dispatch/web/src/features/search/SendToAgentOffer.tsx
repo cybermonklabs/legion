@@ -32,7 +32,7 @@ type OfferState =
 
 function liveHolderOf(
   issue: IssueDetails | undefined,
-  registry: Pick<AgentRegistry, "state" | "titles">
+  registry: Pick<AgentRegistry, "lastSeen" | "state" | "titles">
 ): string | undefined {
   if (issue === undefined) {
     return undefined;

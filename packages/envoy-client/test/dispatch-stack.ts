@@ -3,16 +3,18 @@ import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
 import { type DispatchIdentity, dispatchServerEnvironment } from "./dispatch-child-environment";
 import {
-  awaitReady,
   buildGoBinaries,
   checkoutBinaries,
   type PortChosen,
-  type ReadyBudget,
+  reportStartFailure,
+  type StartFailureReporter,
   startOnHeldPort,
   stopProcess,
+  untilServing,
   untilStopped,
 } from "./envoy-stack";
 
@@ -54,9 +56,8 @@ export interface DispatchStackOptions {
   readonly signal?: AbortSignal;
   readonly env?: Readonly<Record<string, string>> | undefined;
   readonly portChosen?: PortChosen;
+  readonly reportStartFailure?: StartFailureReporter;
 }
-
-const DISPATCH_READY: ReadyBudget = { timeoutMs: 120_000, tailLines: 20 };
 
 export function testDatabaseServer(): string {
   if (DISPATCH_TEST_DATABASE_URL === undefined || DISPATCH_TEST_DATABASE_URL === "") {
@@ -119,6 +120,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     );
   }
   const prebuilt = options.server === undefined ? undefined : prebuiltServer(options.server);
+  timeLeft();
   options.signal?.throwIfAborted();
   const acquiring = ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
   let database: Awaited<typeof acquiring>;
@@ -190,13 +192,9 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     child = started.child;
     const url = `http://127.0.0.1:${started.port}`;
     await untilStopped(options.signal, () =>
-      awaitReady("Dispatch", started.child, log, DISPATCH_READY, async (spent) => {
+      untilServing("Dispatch", started.child, log, options.signal, async (signal) => {
         const response = await fetch(`${url}/api/v1`, {
-          signal: AbortSignal.any([
-            spent,
-            AbortSignal.timeout(2_000),
-            ...(options.signal === undefined ? [] : [options.signal]),
-          ]),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
         });
         return response.ok;
       })
@@ -215,6 +213,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       stop,
     };
   } catch (error) {
+    reportStartFailure("Dispatch stack", error, options.reportStartFailure);
     await stop();
     throw error;
   }

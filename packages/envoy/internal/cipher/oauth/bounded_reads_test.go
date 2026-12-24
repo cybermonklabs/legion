@@ -73,17 +73,6 @@ func expectMintedInBound(t *testing.T, what string, status int, body map[string]
 	}
 }
 
-// TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs: a dev box session's trade of its
-// machine login's token, on the token route's bound (wire.OAuthDeadline), while Dispatch takes the
-// broker's calls and answers none, is answered 200 from the approver's kept full member kind
-// within the bound, writing no failure line. The approver's member-kind read ends at its own limit
-// (exchangeReadLimit), so the hold check, the holder check and the transaction have their time;
-// the hold's ask finds the person's call to Dispatch already running past failureTTL and reads the
-// kept row at once. The machine login is made on a broker with no Dispatch, so the trade's read is
-// the first of the person, as on a broker that has not asked about them within the hour.
-//
-// Control: approverKind's read on the request's context, and the trade is 500 server_error.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -105,15 +94,6 @@ func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 	expectMintedInBound(t, "the machine login's trade while Dispatch hangs", status, body, time.Since(start), capture)
 }
 
-// TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs: a pod whose operator's entry
-// names a person and no project (the shared public-session account's) trades, on the token
-// route's bound, while Dispatch takes the broker's calls and answers none, and is answered 200 from
-// the person's kept full member kind within the bound, writing no failure line. The hold's ask
-// takes its own 3 seconds; the empty list's member-kind read (projectaccess.ListAllowed) then ends
-// at the route's bound less exchangeReadReserve, so the transaction has its time.
-//
-// Control: ListAllowed's read on the request's context, and the trade is 500 server_error.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -172,15 +152,6 @@ func newHangingKeySet(t *testing.T, issuer string) *hangingKeySet {
 	return set
 }
 
-// TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs: a GitHub workflow run's trade, on the
-// token route's bound, whose issuer's key set the broker read last longer ago than its Lifetime and
-// MinRefresh, while the issuer's key endpoint takes the read and answers none, is answered 200
-// within the bound from the set the broker cached, writing no failure line: the key lookup runs on
-// the request's context with a keys deadline inside the bound (exchangeKeysContext), not on a
-// context of its own that only the key source's ten-second FetchTimeout ends.
-//
-// Control: the key lookup on context.Background(), and the trade waits FetchTimeout, past the bound.
-//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	capture := &logtest.Recorder{}

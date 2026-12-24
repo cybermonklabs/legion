@@ -35,9 +35,6 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		if err != nil {
 			return 0, err
 		}
-		if _, held := record.SinksHold(issue, stored); held {
-			continue
-		}
 		var drawn *record.StepExperiment
 		drawnRead := false
 		for _, s := range scopesOn(issue, stored) {

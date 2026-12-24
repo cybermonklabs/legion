@@ -69,6 +69,11 @@ export interface ProbeHandshake {
   readonly statusText: string;
 }
 
+export interface ProbeReceipt {
+  readonly at: number | undefined;
+  readonly bytes: Uint8Array;
+}
+
 export interface RoomProbe {
   readonly process: DispatchProcess;
   readonly context: BrowserContext;
@@ -76,6 +81,7 @@ export interface RoomProbe {
   readonly sent: readonly ProbeFrame[];
   readonly closes: readonly WireClose[];
   readonly handshakes: readonly ProbeHandshake[];
+  readonly received: readonly ProbeReceipt[];
   scope(): string | undefined;
   failure(): string | undefined;
   synced(): boolean;
@@ -97,15 +103,18 @@ export function frameOf(
   return Array.from(toUint8Array(encoder));
 }
 
+/**
+ *  closed before the failure is thrown. */
 export async function openRoomProbe(
   browser: Browser,
   process: DispatchProcess,
   artifactId: string,
-  login: string
+  login: string,
+  query: Readonly<Record<string, string>> = {}
 ): Promise<RoomProbe> {
   const context = await browser.newContext();
   try {
-    return await probeIn(context, process, artifactId, login);
+    return await probeIn(context, process, artifactId, login, query);
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
@@ -116,7 +125,8 @@ async function probeIn(
   context: BrowserContext,
   process: DispatchProcess,
   artifactId: string,
-  login: string
+  login: string,
+  extra: Readonly<Record<string, string>>
 ): Promise<RoomProbe> {
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, login);
@@ -178,6 +188,25 @@ async function probeIn(
   devtools.on("Network.webSocketHandshakeResponseReceived", ({ response }) => {
     handshakes.push({ at: Date.now(), status: response.status, statusText: response.statusText });
   });
+  const receipts: ProbeReceipt[] = [];
+  let socketRequest: string | undefined;
+  let clock: { readonly monotonic: number; readonly wall: number } | undefined;
+  devtools.on("Network.webSocketCreated", ({ requestId, url }) => {
+    if (new URL(url).pathname.startsWith("/ws/doc/")) socketRequest ??= requestId;
+  });
+  devtools.on("Network.webSocketWillSendHandshakeRequest", ({ requestId, timestamp, wallTime }) => {
+    if (requestId === socketRequest) clock ??= { monotonic: timestamp, wall: wallTime };
+  });
+  devtools.on("Network.webSocketFrameReceived", ({ requestId, timestamp, response }) => {
+    if (requestId !== socketRequest) return;
+    receipts.push({
+      at: clock === undefined ? undefined : (clock.wall + timestamp - clock.monotonic) * 1000,
+      bytes:
+        response.opcode === 1
+          ? new TextEncoder().encode(response.payloadData)
+          : new Uint8Array(Buffer.from(response.payloadData, "base64")),
+    });
+  });
   await devtools.send("Network.enable");
   await page.exposeBinding(
     "witnessRoomProbeClosed",
@@ -206,6 +235,7 @@ async function probeIn(
   await page.goto(PROBE_PAGE);
   const manifest = manifestOf(process);
   const query = schemaQuery(manifest);
+  for (const [name, value] of Object.entries(extra)) query.set(name, value);
   const socketPath = `/ws/doc/${encodeURIComponent(artifactId)}?${query}`;
   const token = frameOf(artifactId, MessageType.Auth, (encoder) => {
     writeVarUint(encoder, 0);
@@ -242,6 +272,7 @@ async function probeIn(
     handshakes,
     holds: (update) => containsUpdate(doc, update),
     process,
+    received: receipts,
     scope: () => scope,
     sent,
     state: () => Y.encodeStateAsUpdate(doc),

@@ -539,6 +539,7 @@ export function retiredLine(resolved: ResolvedArtifact): string {
 export interface LiveBlocks {
   readonly bytes: Uint8Array;
   readonly token: string | undefined;
+  readonly deleteCount: number | undefined;
   readonly version: number | null;
   readonly blocks: ArtifactBlock[];
 }
@@ -557,6 +558,7 @@ export async function liveBlocks(
   return {
     bytes: new TextEncoder().encode(text.markdown),
     token: text.token,
+    deleteCount: typeof text.delete_count === "number" ? text.delete_count : undefined,
     version: text.version ?? null,
     blocks: text.blocks,
   };

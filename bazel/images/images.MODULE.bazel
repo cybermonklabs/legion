@@ -36,6 +36,33 @@ oci.pull(
     ],
 )
 oci.pull(
+    name = "ci_dispatch_aws_cli",
+    digest = "sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+oci.pull(
+    name = "ci_dispatch_pgvector",
+    digest = "sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+oci.pull(
+    name = "ci_dispatch_postgres_client",
+    digest = "sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+oci.pull(
     name = "ci_nats_2_10",
     digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
     image = "ghcr.io/cybermonklabs/legion/ci",
@@ -112,6 +139,15 @@ use_repo(
     "ci_clickhouse_server",
     "ci_clickhouse_server_linux_amd64",
     "ci_clickhouse_server_linux_arm64",
+    "ci_dispatch_aws_cli",
+    "ci_dispatch_aws_cli_linux_amd64",
+    "ci_dispatch_aws_cli_linux_arm64",
+    "ci_dispatch_pgvector",
+    "ci_dispatch_pgvector_linux_amd64",
+    "ci_dispatch_pgvector_linux_arm64",
+    "ci_dispatch_postgres_client",
+    "ci_dispatch_postgres_client_linux_amd64",
+    "ci_dispatch_postgres_client_linux_arm64_v8",
     "ci_nats_2_10",
     "ci_nats_2_10_linux_amd64",
     "ci_nats_2_10_linux_arm64_v8",

@@ -64,12 +64,6 @@ func TestSetDefaultLeavesTheLogPackageAloneForSlogsOwnHandler(t *testing.T) {
 	}
 }
 
-// TestSetDefaultPointsTheLogPackageAtTheHandler: given any other handler, SetDefault makes it the
-// default logger's and points the log package at it with no flags through StandardLog. slog's own
-// writer for the log package, which slog.SetDefault alone installs, writes each write as one INFO
-// line of the same handler too, so the rows read what only StandardLog does: the bytes a line
-// quotes from a peer hidden, a first line cut to answer.FieldBytes, and the rest of a write its
-// stack, each with no date of the log package's own before its text.
 func TestSetDefaultPointsTheLogPackageAtTheHandler(t *testing.T) {
 	keepTheDefaults(t)
 	var out logtest.Buffer

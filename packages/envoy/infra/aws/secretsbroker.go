@@ -44,10 +44,10 @@ type SecretsBrokerArgs struct {
 	KeyUserAccessTag       *SecretsBrokerAccessTagArgs `pulumi:"keyUserAccessTag,optional"`
 	SecretPolicies         pulumi.StringArrayInput     `pulumi:"secretPolicies,optional"`
 
-	VpcId     pulumi.StringInput      `pulumi:"vpcId,optional"`
-	SubnetIds pulumi.StringArrayInput `pulumi:"subnetIds,optional"`
-	VpcCidr   pulumi.StringInput      `pulumi:"vpcCidr,optional"`
-	Peers     []DispatchPeerArgs      `pulumi:"peers,optional"`
+	VpcId     pulumi.StringInput   `pulumi:"vpcId,optional"`
+	SubnetIds []pulumi.StringInput `pulumi:"subnetIds,optional"`
+	VpcCidr   pulumi.StringInput   `pulumi:"vpcCidr,optional"`
+	Peers     []DispatchPeerArgs   `pulumi:"peers,optional"`
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
@@ -234,14 +234,14 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 			return fail("tailnet.dnsName", "tailnet.dnsName %q is not tailnet.hostname %q's MagicDNS name, <hostname>.<tailnet>.ts.net", t.DnsName, t.Hostname)
 		}
 	}
+	if args.SubnetIds != nil && len(args.SubnetIds) == 0 {
+		return fail("subnetIds", "subnetIds names no subnet: give one entry per subnet with vpcId, or leave both unset for the component's own network")
+	}
 	if args.SubnetIds == nil && args.VpcId != nil {
 		return fail("subnetIds", "vpcId is given without subnetIds: give both, or neither for the component's own network")
 	}
-	if args.SubnetIds != nil && args.VpcId == nil {
+	if len(args.SubnetIds) > 0 && args.VpcId == nil {
 		return fail("vpcId", "subnetIds is given without vpcId: give both, or neither for the component's own network")
-	}
-	if args.Tailnet != nil && args.SubnetIds != nil {
-		return fail("tailnet", "tailnet keeps its node's state on EFS, with a mount target in each subnet, and subnetIds is a list the component cannot count before it resolves: serve on the tailnet from the component's own network (leave vpcId and subnetIds unset), or use certificateArn")
 	}
 	seen := map[string]bool{}
 	for i, p := range args.Peers {
@@ -281,13 +281,13 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 			return fail("existingDatabase.masterUsername", "existingDatabase.masterUsername %q is not a PostgreSQL role name", e.MasterUsername)
 		}
 	}
-	if args.SubnetIds == nil {
+	if len(args.SubnetIds) == 0 {
 		for _, in := range []struct {
 			input string
 			set   bool
 		}{{"existingDatabase", args.ExistingDatabase != nil}, {"peers", len(args.Peers) > 0}} {
 			if in.set {
-				return fail(in.input, "%s names a security group in your VPC, and without vpcId and subnetIds the component makes a VPC of its own, which no rule can reach it from: give vpcId and subnetIds, which certificateArn serves on", in.input)
+				return fail(in.input, "%s names a security group in your VPC, and without vpcId and subnetIds the component makes a VPC of its own, which no rule can reach it from: give vpcId and subnetIds", in.input)
 			}
 		}
 	}

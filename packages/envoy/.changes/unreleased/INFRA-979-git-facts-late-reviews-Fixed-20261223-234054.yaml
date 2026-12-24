@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The git-facts job reads a pull request again, keeping the state and `state_at` of its newest
+  `events.git_pr_runs` row, when a stored `review` item counts toward its return fixes and the
+  store holds no fact of it: an approving or changes-requested review of a commit by a
+  `legion-reviewer` login, with no `events.git_return_fixes` or `events.git_approvals` row of its
+  review ID. Before, a run read only open pull requests and those a newer `pr` item changed, so a
+  review delivered after a closed pull request's last run never got its `events.git_return_fixes`
+  row, and an approval delivered then never ended the fix before it. A changes-requested review
+  whose commit the remote lacks gets no return fix, so its pull request is read at every run.
+time: 2026-12-23T23:40:54Z
+custom:
+  Issue: INFRA-979

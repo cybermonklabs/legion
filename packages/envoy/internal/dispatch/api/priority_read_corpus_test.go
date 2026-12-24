@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
@@ -113,7 +114,10 @@ func buildPrioritiesReadCorpus(t *testing.T, ctx context.Context, database *stor
 		connection.Release()
 		return fmt.Errorf("configure the priorities corpus: %w", err)
 	}
-	if _, err := connection.Exec(ctx, prioritiesReadCorpusSQL); err != nil {
+	if err := storetest.WithoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, prioritiesReadCorpusSQL)
+		return err
+	}); err != nil {
 		connection.Release()
 		return fmt.Errorf("write the corpus (testdata/priorities-read-corpus.sql): %w", err)
 	}

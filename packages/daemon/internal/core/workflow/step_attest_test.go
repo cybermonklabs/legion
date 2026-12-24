@@ -988,7 +988,7 @@ func TestOneFailureSharesOneInputAndReturnsAnother(t *testing.T) {
 func TestFailureSharesHeldRework(t *testing.T) {
 	t.Parallel()
 	s := attesting()
-	s.Tasks[0].State, s.Tasks[0].Pass = TaskHeld, 1
+	s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
 	s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", bothInputs
 	r := cReport(func(r *Report) {
 		cFail(r)

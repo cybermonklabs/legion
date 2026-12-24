@@ -423,7 +423,7 @@ func TestAReadEntrysPodNamingAnotherSessionIsRefused(t *testing.T) {
 // entry's person and project, as a pod entry's does; and each fixed-session
 func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	t.Parallel()
-	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	f := newNarrowingFixture(t, func(c *oauth.Config) { c.AccessLifetime = noScopeLifetime })
 	named := oauthwire.Introspection{Active: true, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID}
 	today := map[string]oauthwire.Introspection{
 		"pod-entry":           named,
@@ -444,8 +444,11 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	for _, kind := range slices.Sorted(maps.Keys(narrowingRows)) {
 		t.Run(kind, func(t *testing.T) {
 			tr := narrowingRows[kind].trade(t, f)
+			before := time.Now()
 			status, body := f.send(t, tr, "", "")
+			after := time.Now()
 			answer := f.introspected(t, accessTokenOf(t, status, body))
+			lifetimeHolds(t, answer.ExpiresAt, before, after)
 			want := today[kind]
 			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
 			withRecordedAccount(t, f, kind, answer, &want)
@@ -459,7 +462,8 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		claims["workflow_ref"] = repository + "/" + deployWorkflow + "@" + ref
 		claims["job_workflow_ref"] = claims["workflow_ref"]
 	}
-	for _, c := range []struct {
+	before := time.Now()
+	cases := []struct {
 		name  string
 		token string
 		want  oauthwire.Introspection
@@ -470,14 +474,28 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 		{name: "a run of a fixed-session workflow",
 			token: f.exchanged(t, exchangeForm(f.workflowToken(t, "4242", deploy), oauthwire.SubjectTokenTypeGitHub, deploySession), key),
 			want:  oauthwire.Introspection{Active: true, Session: deploySession, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key)}},
-	} {
+	}
+	after := time.Now()
+	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			answer := f.introspected(t, c.token)
+			lifetimeHolds(t, answer.ExpiresAt, before, after)
 			c.want.ExpiresAt, c.want.ValidFor = answer.ExpiresAt, answer.ValidFor
 			if !reflect.DeepEqual(answer, c.want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, c.want)
 			}
 		})
+	}
+}
+
+const noScopeLifetime = 10 * time.Minute
+
+func lifetimeHolds(t *testing.T, exp int64, before, after time.Time) {
+	t.Helper()
+	low, high := before.Add(noScopeLifetime-time.Second).Unix(), after.Add(noScopeLifetime+time.Second).Unix()
+	if exp < low || exp > high {
+		t.Errorf("the token expires %s after its trade began, want %s: exp %d, want %d to %d",
+			time.Unix(exp, 0).Sub(before).Round(time.Second), noScopeLifetime, exp, low, high)
 	}
 }
 

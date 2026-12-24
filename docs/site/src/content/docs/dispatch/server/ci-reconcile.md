@@ -428,8 +428,11 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - Verify retirement and reactivation need no change to the listener and no rollout order of their own.
   A listener that mints no claim ID keeps the running-suite hold for all its requests; a listener that mints IDs gets retirement.
   A writer that drops the three stop fields only makes a head ask again sooner.
-  Rolling Dispatch back leaves existing stops in place: a stop with a retry time waits for it, and a stop with no retry time stays until a new observation changes the snapshot, a guarded clear succeeds, or the record expires.
-  A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger installed. Run the down SQL only after every Dispatch instance runs a build that does not use the columns. The version remains recorded; reapply the up SQL before upgrading again.
+  Rolling Dispatch back leaves existing stops in place:
+  a stop with a retry time waits for it, and a stop with no retry time stays until a new observation changes the snapshot, a guarded clear succeeds, or the record expires.
+  A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger installed.
+  Run the down SQL only after every Dispatch instance runs a build that does not use the columns.
+  The version remains recorded; reapply the up SQL before upgrading again.
   The record-field rollout gates above (Deploy Dispatch before this listener release) still apply to the listener's claim-ID and verified-snapshot behavior.
 
 - A read takes the commit statuses of a head only where the App's token for that repository holds Commit statuses at read (`githubapp.Client.RepositoryTokenWithStatuses`).
@@ -449,7 +452,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Dispatch reads commit statuses when the reconcile pass reads an unread head or the verify loop answers the listener's request.
   Keep `ENVOY_CI_VERIFY=on` wherever legacy settlement needs that verification until the guarded listener is ready for the [CI lane switch](/legion/dispatch/server/ci-lane/#recovery).
 
-- The shared GitHub rate limits in `github_rate_limits` are read before the pass and before each head it reads from GitHub. The first limit in force ends the pass, leaving unreached heads for the next pass.
+- The shared GitHub rate limits in `github_rate_limits` are read before the pass and before each head it reads from GitHub.
+  The first limit in force ends the pass, leaving unreached heads for the next pass.
   Reads are held under the App's scope and the installation's.
   The pass records no limit of its own beyond that: the App client records GitHub's own answer, as every process's App call does.
 

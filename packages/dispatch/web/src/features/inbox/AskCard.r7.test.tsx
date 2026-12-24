@@ -9,12 +9,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type {
-  AnswerAskInput,
-  Ask,
-  Comment,
-  CreateCommentInput,
-} from "../../api/types";
+import type { AnswerAskInput, Ask, Comment, CreateCommentInput } from "../../api/types";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

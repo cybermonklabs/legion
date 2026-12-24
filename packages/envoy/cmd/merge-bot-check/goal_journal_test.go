@@ -117,10 +117,7 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			r.Landed = nil
 		}, fixtureCase{"not on history", 3, "is not on main's first-parent history at origin/main"}},
 		{"a staging pushed twice reads its last push's run", nil, func(t *testing.T, r *goalRecord) {
-			r.Stagings[0].Pushes = append([]struct {
-				N   int   `json:"n"`
-				Run int64 `json:"run"`
-			}{{0, 199}}, r.Stagings[0].Pushes...)
+			r.Stagings[0].Pushes = append([]stagingPushRead{{N: 0, Run: 199}}, r.Stagings[0].Pushes...)
 		}, fixtureCase{"week", 0, ""}},
 		{"the evidence rule fails through the receipt", goalFailedTest, func(*testing.T, *goalRecord) {},
 			fixtureCase{"failed test", 1, "landed commit landed-c, the last merge of staging " + staging + " (#1, #2, #3), added failed target //tests:new"}},

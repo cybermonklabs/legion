@@ -47,10 +47,6 @@ func stallScrape(t *testing.T, server *testnats.Server, url string, registry *me
 	stalled.awaitHeld(t, "the decision counter's series in the scrape")
 }
 
-// At the deployed slot count, a stalled scrape must not prevent requests from finishing.
-// More than concurrentDecisions refusals would fill every slot if each kept its slot while
-// recording its decision.
-//
 //nolint:paralleltest // the hub must read each refusal and the live admission within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestAStalledScrapeHoldsNoneOfTheDeployedSlots(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)

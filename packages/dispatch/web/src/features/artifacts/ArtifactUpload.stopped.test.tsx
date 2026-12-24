@@ -45,12 +45,14 @@ test("a second attempt under one key sends the base the first did and takes the 
   const user = userOnFakeClock();
   const ownerArtifactText = spyOn(api, "ownerArtifactText")
     .mockResolvedValueOnce({
+      delete_count: 1,
       markdown: "# Notes\n",
       token: "sha256:chosen",
       version: 1,
       unsettled: false,
     })
     .mockResolvedValue({
+      delete_count: 2,
       markdown: "# Notes\n",
       token: "sha256:moved-on",
       version: 2,
@@ -76,6 +78,7 @@ test("a second attempt under one key sends the base the first did and takes the 
     const [first, second] = uploadArtifact.mock.calls;
     expect(first?.[1].precondition).toEqual({ document: "sha256:chosen" });
     expect(second?.[1].precondition).toEqual({ document: "sha256:chosen" });
+    expect([first?.[1].delete_count, second?.[1].delete_count]).toEqual([1, 1]);
     expect(second?.[2].key).toBe(first?.[2].key);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText("notes.md")).not.toBeInTheDocument();
@@ -91,12 +94,14 @@ test("pressing Upload again after a refusal reads the base again, under a key of
   const user = userEvent.setup();
   const ownerArtifactText = spyOn(api, "ownerArtifactText")
     .mockResolvedValueOnce({
+      delete_count: 1,
       markdown: "# Notes\n",
       token: "sha256:stale",
       version: 1,
       unsettled: false,
     })
     .mockResolvedValue({
+      delete_count: 2,
       markdown: "# Notes\n",
       token: "sha256:now",
       version: 2,
@@ -123,6 +128,7 @@ test("pressing Upload again after a refusal reads the base again, under a key of
     const [first, second] = uploadArtifact.mock.calls;
     expect(first?.[1].precondition).toEqual({ document: "sha256:stale" });
     expect(second?.[1].precondition).toEqual({ document: "sha256:now" });
+    expect([first?.[1].delete_count, second?.[1].delete_count]).toEqual([1, 2]);
     expect(second?.[2].key).not.toBe(first?.[2].key);
   } finally {
     view.unmount();
@@ -145,6 +151,7 @@ function expectTheStoppedPressAgain(
   const first = uploadArtifact.mock.calls[0];
   const again = uploadArtifact.mock.calls.at(-1);
   expect(again?.[1].precondition).toEqual({ document: "sha256:chosen" });
+  expect(again?.[1].delete_count).toBe(1);
   expect(again?.[2].key).toBe(first?.[2].key);
   expect(ownerArtifactText).toHaveBeenCalledTimes(1);
 }
@@ -154,12 +161,14 @@ test("pressing Upload again after a stopped press sends that press's base under 
   const user = userOnFakeClock();
   const ownerArtifactText = spyOn(api, "ownerArtifactText")
     .mockResolvedValueOnce({
+      delete_count: 1,
       markdown: "# Notes\n",
       token: "sha256:chosen",
       version: 1,
       unsettled: false,
     })
     .mockResolvedValue({
+      delete_count: 2,
       markdown: "# Notes\n",
       token: "sha256:stored",
       version: 2,
@@ -498,12 +507,14 @@ test("a draft's Retry after a stopped upload sends that press's base under its k
   const user = userOnFakeClock();
   const ownerArtifactText = spyOn(api, "ownerArtifactText")
     .mockResolvedValueOnce({
+      delete_count: 1,
       markdown: "# Notes\n",
       token: "sha256:chosen",
       version: 1,
       unsettled: false,
     })
     .mockResolvedValue({
+      delete_count: 2,
       markdown: "# Notes\n",
       token: "sha256:stored",
       version: 2,

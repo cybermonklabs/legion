@@ -548,6 +548,9 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 // runs out on the cache's clock (KeptToken.ExpiresBy), so a request that joined a lookup that
 // began before the expiry and answered after it is refused too.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
+	if s.deps.Store == nil {
+		return model.Actor{}, nil
+	}
 	hash := sha256.Sum256([]byte(plaintext))
 	token, held := s.deps.IdentityCache.Token(hash)
 	if !held {

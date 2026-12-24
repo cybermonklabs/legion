@@ -1037,7 +1037,7 @@ var strandedPhrases = map[api.StrandedMove]string{
 	api.StrandedSuspendedWorkers: "suspended workers, each brought back as its suspendedBy calls for (legion claims list --json)",
 	api.StrandedReleasedNoResume: "released, woken over ten minutes ago and the pod never came back",
 	api.StrandedRetry:            "failed, retry",
-	api.StrandedWorkflowStart:    "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission",
+	api.StrandedWorkflowStart:    "failed or retired, needs a workflow start: legion claims retry for the current worker, a transition into the phase, or a tree close and re-admission",
 }
 
 func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) string {

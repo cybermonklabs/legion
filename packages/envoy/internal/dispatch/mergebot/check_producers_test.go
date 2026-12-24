@@ -15,7 +15,7 @@ import (
 
 func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	t.Parallel()
-	other := mergebot.MergeBotApp
+	other := mergewindow.MergeBotApp
 	run := func(name string, app int64, conclusion string) cievidence.CheckRun {
 		return cievidence.CheckRun{Name: name, AppID: app, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.Conclusion(conclusion)}
 	}
@@ -139,7 +139,7 @@ func TestMergeBotReadyTakesThePinnedRunBesideANewerRunOfAnotherApp(t *testing.T)
 	judge := func(actionsRun cievidence.CheckRun) mergebot.Group {
 		t.Helper()
 		held := record
-		held.Runs = append(slices.Clone(record.Runs), actionsRun, cievidence.CheckRun{ID: 12, Name: "lint", AppID: mergebot.MergeBotApp, CheckSuiteID: 2,
+		held.Runs = append(slices.Clone(record.Runs), actionsRun, cievidence.CheckRun{ID: 12, Name: "lint", AppID: mergewindow.MergeBotApp, CheckSuiteID: 2,
 			Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess})
 		record.Generation++
 		held.Generation = record.Generation
@@ -159,6 +159,6 @@ func TestMergeBotReadyTakesThePinnedRunBesideANewerRunOfAnotherApp(t *testing.T)
 	completed := cievidence.CheckRun{ID: 11, Name: "lint", AppID: actionsApp, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess}
 	if g := judge(completed); !slices.Equal(botMembers(g), []int{1}) {
 		t.Fatalf("beside a newer run of lint by App %d, Actions' run that passed must decide lint and #1 be ready: group %+v, the window's pull requests %+v",
-			mergebot.MergeBotApp, g, snapshot.PullRequests)
+			mergewindow.MergeBotApp, g, snapshot.PullRequests)
 	}
 }

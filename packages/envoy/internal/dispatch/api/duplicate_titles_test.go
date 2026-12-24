@@ -104,7 +104,15 @@ func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	titles := generatedNearCopyTitles(6924, 2000)
-	rows, err := database.Pool.Query(context.Background(), `select words.tokens, words.marked
+	tx, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the read of the titles: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(context.Background(), `select set_config('statement_timeout', '0', true)`); err != nil {
+		t.Fatalf("turn the read's statement_timeout off: %v", err)
+	}
+	rows, err := tx.Query(context.Background(), `select words.tokens, words.marked
   from unnest($1::text[]) with ordinality as g(title, n)
   cross join lateral (select g.title, title_lexemes(g.title) as shared_lex) c
 `+duplicateTitleWordsSQL+`

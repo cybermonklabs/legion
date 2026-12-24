@@ -28,7 +28,7 @@ type OwedMachineLoginRevocation struct {
 const machineLoginApprovalsLockSQL = `select %s(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
 
 func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
-	if _, err := tx.Exec(ctx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_advisory_xact_lock"), email); err != nil {
+	if err := ExecLockWait(ctx, tx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_advisory_xact_lock"), email); err != nil {
 		return fmt.Errorf("wait for a person's machine-login approvals in flight: %w", err)
 	}
 	return nil

@@ -28,10 +28,12 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: askWriteV2{}},
 		Authorities: []authorityRule{askAskedOfAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
-		IDs: v2AskIDs(),
+		WritesContent: true,
+		IDs:           v2AskIDs(),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal,
 			issueClosedRefusal, documentDeletedRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal, askInvalidRefusal,
+			earlierPageRefusedRefusal, deletedSinceReadRefusal,
 			apicode.Refusal{Condition: apicode.AskNotOpenToEdit, Code: apicode.AskNotOpen},
 			apicode.Refusal{Condition: apicode.AskKindChange, Code: apicode.AskKindFixed},
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},

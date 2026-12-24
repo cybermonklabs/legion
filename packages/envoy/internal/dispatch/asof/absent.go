@@ -193,6 +193,7 @@ func issueListingFields(prefix string) []AbsentField {
 		{prefix + "/route_status", reasonLiveness},
 		{prefix + "/route_holder", reasonLiveness},
 		{prefix + "/route_status_reason", reasonLiveness},
+		{prefix + "/claim_liveness", reasonLiveness},
 		{prefix + "/components/ids", reasonComponents},
 		{prefix + "/components/unknown", reasonComponents},
 	}

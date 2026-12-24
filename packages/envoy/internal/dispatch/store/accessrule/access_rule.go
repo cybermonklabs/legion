@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func PersonSeesProjectSQL(personExpr, memberExpr, projectAlias string) string {
@@ -33,7 +35,7 @@ func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
+	if err := store.ExecLockWait(ctx, tx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`

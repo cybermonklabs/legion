@@ -39,5 +39,9 @@ func LoopbackPorts(n int) (string, []int, error) {
 }
 
 func AddressInUse(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "address already in use")
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	return strings.Contains(text, "address already in use") || strings.Contains(text, "port is already allocated")
 }

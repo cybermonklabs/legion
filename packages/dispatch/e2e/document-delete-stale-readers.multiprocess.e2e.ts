@@ -1,38 +1,4 @@
-/**
- * A process that slept through a document's removal, and whose room of that document is sent what
- * a person typed after the removal, answers every reader of the document there as removed: a page
- * that opens the document's address on that process, and a read of the document's text or blocks
- * there, each meet the document gone and show none of those keystrokes. Nothing stores them or
- * acknowledges them, so the person's page keeps them for the person to copy or discard.
- *
- * Alice's page is pinned to Dispatch A, and A's appends of the document's browser updates are held
- * for HOLD_MS (`/_test/hold-persistence`). A is stopped (SIGSTOP) while the removal runs on B and
- * alice types into her editor, which sends what she types to A's room. When A runs again, its room
- * is the instance it loaded before the removal, and A reads two things in an order nothing fixes:
- * the keystrokes on alice's socket, which the room takes and the hold keeps from the store, and
- * the removal's announcement, on which A closes the room. So how much of what alice typed A's room
- * takes before it closes is a race, from all of it to none, and no row holds any outcome of it.
- * These are no tests of that race: every reader here reads the document's row first and answers
- * 404 before it reaches a room, and the removal deleted the row, so what each reader answers does
- * not depend on what A's room took. Each row drives one reader on A from the moment A runs again,
- * and reads what that reader showed and answered, that A closed its room, and that alice's page
- * kept what she typed.
- *
- * The race these rows do not cover, and why. A's room can take keystrokes typed after the
- * removal only when they reach A after the removal commits while A is stopped, and how much of
- * them it takes is a race with the removal's announcement, from all of it to none. No test hook
- * makes that deterministic: the hold holds an append a room makes on its own, and a settlement's
- * flush of the room stores the room's keystrokes in its own transaction, within the settle delay,
- * so typing while A runs, before the removal, makes the document hold writing, and its removal is
- * refused 409 ARTIFACT_NOT_UNTOUCHED. This is production's behaviour today, not something this
- * release adds: the release before closes its room on the removal's announcement and refuses the
- * room's later appends at its gate in the same way. The readers' answers do not depend on that
- * race, since each read reads the document's row first.
- *
- * It runs in two-process mode (`bun run e2e:multiprocess`), as every `*.multiprocess.e2e.ts`
- * does (e2e/playwright.config.ts).
- *
- * @stack real two Dispatch processes, one stopped with SIGSTOP while the other removes the
+/** @stack real two Dispatch processes, one stopped with SIGSTOP while the other removes the
  * document, and the stopped one's held appends (`/_test/hold-persistence`), so a room that
  * outlived the removal can serve its readers there
  */

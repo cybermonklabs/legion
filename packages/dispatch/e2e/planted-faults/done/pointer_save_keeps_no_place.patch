@@ -7,9 +7,12 @@ scroll position and its row order" (at 1440 px the row moves to the top and the 
 
 --- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
 +++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
-@@ -2192,3 +2192,4 @@
+@@ -1790,7 +1790,7 @@
+       true,
+       (into) => fromRow?.contains(into) === true || paneRef.current?.contains(into) === true
      );
 -    keepPlace(answered);
-+    // Planted fault (INFRA-8839 B5): a press with the pointer keeps no place.
 +    if ((window.event as MouseEvent | undefined)?.detail === 0) keepPlace(answered);
      setChanging((current) => ({
+       askId: answered.id,
+       open: true,

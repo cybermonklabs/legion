@@ -17,6 +17,7 @@ import (
 
 const (
 	closeWaitEditReplaced = "outbox close-wait.md changed since its token was read; the daemon's version replaced it"
+	closeWaitReadAgain    = "outbox close-wait.md was deleted and restored since its token was read; the daemon read it again and wrote its version"
 	closeWaitRefused      = "outbox close-wait.md write refused by Dispatch; the row finishes and the record keeps the wait"
 	closeWaitNoneStored   = "outbox close-wait.md row found no stored wait to write; the row finishes"
 	closeWaitUnwritable   = "outbox close-wait.md cannot be written by its slug; the row finishes and the record keeps the wait"
@@ -48,20 +49,32 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 	if err := json.Unmarshal(issue.CloseWait, &shown); err != nil {
 		return fmt.Errorf("read the stored wait of %s: %w", row.Issue, err)
 	}
-	token := ""
+	var over dispatch.DocumentToken
 	read, err := r.dispatch.ArtifactToken(ctx, row.Issue, record.CloseWaitDocumentSlug)
 	switch {
 	case errors.Is(err, dispatch.ErrDocumentNotFound):
 	case err != nil:
 		return r.closeWaitFailed(row, fmt.Errorf("read the token of %s of %s: %w", record.CloseWaitDocumentName, row.Issue, err))
 	default:
-		token = read.Token
+		over = read
 	}
-	err = r.uploadCloseWait(ctx, row, content, token)
+	err = r.uploadCloseWait(ctx, row, content, over)
 	var stale *dispatch.StaleDocument
 	if errors.As(err, &stale) && stale.Current != "" {
-		r.log.Warn(closeWaitEditReplaced, "row", row.ID, "issue", row.Issue, "read", token, "standing", stale.Current)
-		err = r.uploadCloseWait(ctx, row, content, stale.Current)
+		r.log.Warn(closeWaitEditReplaced, "row", row.ID, "issue", row.Issue, "read", over.Token, "standing", stale.Current)
+		over.Token = stale.Current
+		err = r.uploadCloseWait(ctx, row, content, over)
+	}
+	var refusal *dispatch.Error
+	if errors.As(err, &refusal) && refusal.Code == dispatch.DocumentDeletedSinceRead {
+		again, readErr := r.dispatch.ArtifactToken(ctx, row.Issue, record.CloseWaitDocumentSlug)
+		if readErr != nil {
+			err = fmt.Errorf("read the token of %s of %s again after a delete since its read: %w", record.CloseWaitDocumentName, row.Issue, readErr)
+		} else {
+			r.log.Warn(closeWaitReadAgain, "row", row.ID, "issue", row.Issue, "read", over.Token, "standing", again.Token)
+			over = again
+			err = r.uploadCloseWait(ctx, row, content, over)
+		}
 	}
 	if err != nil {
 		if cannotWriteCloseWait(row, err) {
@@ -81,8 +94,8 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 	return nil
 }
 
-func (r *outbox) uploadCloseWait(ctx context.Context, row record.OutboxRow, content, token string) error {
-	slug, err := r.dispatch.UploadArtifactOver(ctx, row.Issue, record.CloseWaitDocumentName, content, token)
+func (r *outbox) uploadCloseWait(ctx context.Context, row record.OutboxRow, content string, over dispatch.DocumentToken) error {
+	slug, err := r.dispatch.UploadArtifactOver(ctx, row.Issue, record.CloseWaitDocumentName, content, over)
 	if err != nil {
 		return fmt.Errorf("write %s of %s: %w", record.CloseWaitDocumentName, row.Issue, err)
 	}

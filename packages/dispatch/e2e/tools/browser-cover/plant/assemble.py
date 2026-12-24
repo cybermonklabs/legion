@@ -31,7 +31,7 @@ js = json.load(open(os.path.join(work, "js-map.json")))
 js_table = js["files"]
 
 cover = os.path.join(work, "gocover")
-go_buckets: dict[str, dict[str, list[int]]] = defaultdict(dict)  # bucket name -> proc -> files
+go_buckets: dict[str, dict[str, list[int]]] = defaultdict(dict)
 startup: dict[str, list[int]] = {}
 procs = sorted(os.listdir(os.path.join(cover, "c"))) if os.path.isdir(os.path.join(cover, "c")) else []
 for proc in procs:

@@ -169,8 +169,8 @@ describe("createRoleTopicFollows", () => {
     expect(open.roleOnly(ALERTS)).toBe(true);
     expect(open.releaseOwn("notifications.slack.*.C0OTHER.message")).toBe(false);
 
-    expect(open.claimOwn(BUILDS)).toBe(true);
-    expect(open.claimOwn(BUILDS)).toBe(false);
+    expect(open.claimOwn(BUILDS)).toEqual([BUILDS]);
+    expect(open.claimOwn(BUILDS)).toEqual([]);
     expect(open.close()).toEqual([ALERTS]);
   });
 

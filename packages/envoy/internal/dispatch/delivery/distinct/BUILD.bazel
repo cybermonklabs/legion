@@ -1,3 +1,4 @@
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
@@ -13,13 +14,10 @@ go_test(
     name = "distinct_test",
     size = "small",  # keep
     srcs = ["distinct_test.go"],
-    data = glob(["*_test.go"]) + [":counted_go_srcs"],  # keep
+    data = [":distinct_counted_binary"],  # keep
     embed = [":distinct"],
+    env = {"DISTINCT_COUNTED_BINARY": "$(rlocationpath :distinct_counted_binary)"},  # keep
     race = "on",  # keep
-    tools = [
-        "go",
-        "source_tree",
-    ],  # keep
     deps = [
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
@@ -34,5 +32,20 @@ go_srcs(
         ":distinct",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
+    ],
+)
+
+# keep
+go_coverage_test_binary(
+    name = "distinct_counted_binary",
+    testonly = True,
+    srcs = [
+        "distinct_test.go",
+        ":counted_go_srcs",
+        "//:go_work",
+    ],
+    coverpkg = [
+        "slices",
+        "github.com/sjawhar/envoy/internal/dispatch/delivery/distinct",
     ],
 )

@@ -1042,12 +1042,6 @@ func TestCreateRequestWithMaxGrantNeedsLifetime(t *testing.T) {
 	}
 }
 
-// TestAFailedMintIs502MintFailed: a type secret whose minter fails, such as a Google login that
-// needs a new sign-in, answers the session 502 MINT_FAILED with the minter's words, so it can tell
-// its person what to fix, rather than an opaque 500; and the broker logs it at ERROR for its
-// operator, naming the secret and the error's class, never the stored value: the refresh token
-// it holds, a canary no JSON or log quoting changes, is in neither.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).

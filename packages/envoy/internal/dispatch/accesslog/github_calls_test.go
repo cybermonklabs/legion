@@ -165,7 +165,7 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 			logged := &logtest.Buffer{}
 			accesslog.HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				row.serve(t, r.Context(), app, link)
-			}), nil, slog.New(slog.NewTextHandler(logged, nil))).
+			}), nil, slog.New(slog.NewTextHandler(logged, nil)), nil).
 				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 			lines := accesslogtest.Lines(logged.String())
 			if len(lines) != 1 {

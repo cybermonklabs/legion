@@ -1,39 +1,4 @@
-/** The sweep of the foot of the screen (dispatch://INFRA-4731): Pending changes and the update
- *  banner float at the foot (`web/src/hooks/useFootInset.ts`), and wherever they show, every
- *  reading here is that the foot is clear, as the check `c-foot-clear` says it and the probe reads
- *  it, clause by clause (`e2e/foot-probe.ts`):
- *
- *  - no float's box meets another foot element's box;
- *  - no float covers the centre of a control, read where that centre lies inside every box that
- *    clips the control;
- *  - at each scroller's real end, no leaf element of its own content, as far as it lies inside
- *    each box that clips it, the scroller's own box among them, meets a float's box on both axes;
- *    the content of a float, a scroller inside it included, is not read against the floats;
- *  - the shell's Navigation stays on the screen at the end of a page;
- *  - a box that scrolls only sideways keeps its height under a float;
- *  - when a float goes, only a scroller whose reader stands in the end room it would lose keeps
- *    that room, no more than it held, and the document's scroller also while a box it holds
- *    would be clamped without it, each until a scroll leaves it;
- *  - with no float shown and every scroller at its start, no scroller carries end room;
- *  - a float that shows for a moment moves no content when it goes.
- *
- *  Each is read as a settled state: the same answer on two readings at least two animation
- *  frames apart.
- *
- * Route-group rows check the smallest reviewed desktop and the widest desktop with both floats
- * shown, then close both and check the end room. Fixed-surface rows check the narrow phone and
- * wide desktop with both floats and after closing them. The issues table also checks the
- * selection bar independently of the floats. Other rows check the sticky column, sideways
- * scroller, briefly shown float and Pending changes' own scroller.
- *
- *  Each reading prints one `FOOT-CELL <page> <WxH> <floats> <clean|problems…>` line, so a run's
- *  output is the table of every cell; the two controls of the row that writes its own page are
- *  readings that must find a problem, and print none. Every title carries `@foot`, which the
- *  check c-foot-clear reads from the full lane. None carries `@phone`: each row sets every size
- *  it reads itself, the phone sizes included, so the `iphone` project would read the same sizes
- *  again.
- *
- *  @stack real the floats are a write Dispatch refuses and the builds every live process serves,
+/** @stack real the floats are a write Dispatch refuses and the builds every live process serves,
  *  and each page's scrollers reach the foot only with what the server holds: the review corpus, a
  *  margin of asks, a transcript the relay replays and a long Inbox document */
 import {

@@ -607,7 +607,12 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 			if c := h.stored(implementer.token); c.State != supervise.StateWorking || c.PluginContract != DaemonAPIVersion() {
 				t.Fatalf("the claim is %s at contract %d, want working at %d: this row proves nothing", c.State, c.PluginContract, DaemonAPIVersion())
 			}
-			holdFrom(t, h, key, phase.Retro)
+			switch row.stands {
+			case held:
+				heldByStop(t, h, key, phase.Retro)
+			case retried:
+				holdFrom(t, h, key, phase.Retro)
+			}
 			retry[key] = row.stands == retried
 			if row.rated {
 				req.PlanRating, req.PlanReason = new(3), new("The plan fit the work but for its tests.")

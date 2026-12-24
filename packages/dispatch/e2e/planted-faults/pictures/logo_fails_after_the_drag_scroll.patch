@@ -8,11 +8,10 @@ picture line the browser cannot draw, at a version or not, shows a link; a web p
 
 --- a/packages/dispatch/e2e/pictures.e2e.ts
 +++ b/packages/dispatch/e2e/pictures.e2e.ts
-@@ -337,6 +337,12 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
+@@ -310,6 +310,11 @@
    const alice = await asUser(browser, "alice");
    try {
      const page = await alice.newPage();
-+    // Planted: the logo's request fails only once the row has scrolled to the drop.
 +    const scrolled = Promise.withResolvers<void>();
 +    await page.route("https://example.invalid/logo.png", async (route) => {
 +      await scrolled.promise;
@@ -21,16 +20,12 @@ picture line the browser cannot draw, at a version or not, shows a link; a web p
      await openSpec(page, issue.key, "Below the pictures.");
      const editor = documentEditor(page);
      const linkName = `${issue.key} notes-md`;
-@@ -365,7 +371,6 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
-     // it stands above the paragraph the drag below drops onto.
+@@ -332,10 +337,11 @@
+ 
      const logo = editor.getByRole("img", { name: "logo" });
      await expect(logo).toHaveAttribute("src", "https://example.invalid/logo.png");
 -    await expect(logo).toHaveJSProperty("complete", true);
  
-     // A drag that starts on the link moves the picture node, as one on an `<img>` does, and the
-     // link's own words never reach the document: dropped onto the last paragraph, the versioned
-@@ -379,6 +384,8 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
-     // scroll had brought under the press.
      const below = editor.getByText("Below the pictures.");
      await below.evaluate((paragraph) => paragraph.scrollIntoView({ block: "nearest" }));
 +    scrolled.resolve();

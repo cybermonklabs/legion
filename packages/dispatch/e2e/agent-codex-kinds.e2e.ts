@@ -1,12 +1,4 @@
-/** A Codex session's conversation in the live view, kind by kind. The frames are the ones the
- *  Codex host publishes for a rollout that holds one entry of each kind it reads
- *  (`packages/claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json`, which
- *  `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` holds the host to), and every
- *  row the page must draw is read off those frames rather than written out here.
- *  `CODEX_BROWSER_HOST_FRAMES` names instead the evidence a run of that test wrote of what its
- *  host published (`CODEX_KIND_FRAME_EVIDENCE`), such as a merge base's host, and the row then
- *  hands the page those frames, still holding it to the committed file's rows (`hostFrames`).
- *  @stack real the row streams a session's frames to an open live view one at a time over the
+/** @stack real the row streams a session's frames to an open live view one at a time over the
  *  relay, then answers the view's replay with the same frames after a reload */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -365,7 +357,10 @@ async function settledThread(
   await expect.poll(drawnIds, { message: undrawn }).toEqual(carriedIds);
   await openFolds(rows, `${when}: the thread`);
   const parsing = `invalid proof, ${when}: a body still waits for its parse`;
-  await expect(rows.locator("[data-markdown-pending]"), parsing).toHaveCount(0);
+  await expect(
+    rows.locator("[data-markdown-pending]:not([data-markdown-held])"),
+    parsing
+  ).toHaveCount(0);
   return settledValue(`${when}: the thread`, () => readRows(rows));
 }
 
