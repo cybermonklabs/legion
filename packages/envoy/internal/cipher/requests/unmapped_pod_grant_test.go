@@ -72,9 +72,6 @@ func TestAnUnmappedPersonsPodNamesNoOperatorOnItsGrant(t *testing.T) {
 		t.Fatalf("grant %s revoked = %v, %v after dave's refused revoke; want it still live", grantID, revoked, err)
 	}
 
-	// The control: once BROKER_POD_OPERATORS maps the account to dave again, the pod acts for
-	// dave, so the grant names him as its operator and he keeps the exemption, though PRIV does
-	// not list him: he lists the grant and ends it.
 	m.Persons.PodOperators[dave.account] = dave.person
 	if !listed(dave.person) {
 		t.Errorf("dave, whose pod the setting maps to him again, does not list grant %s", grantID)

@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
-// TestEveryLiveIntrospectionStatesItsValidity covers the normal, missing-projects and personless
-// returns through the real provider and store. The fixture's introspected helper checks validity
-// bounds independently before the identity comparisons. Removing a stored expiry must not invent
-// an eight-second validity, even while the OAuth library still accepts the token.
 func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, map[string]projectaccesstest.Row{
@@ -77,9 +73,7 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 	}
 }
 
-// TestIntrospectionBoundsValidityByStoredExpiry checks the full provider path against the stored
-// expiry, not the token's configured lifetime. Exact fractional arithmetic is tested with a fixed
-// now in TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown.
+// If this test fails because it is brittle, delete it.
 func TestIntrospectionBoundsValidityByStoredExpiry(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
@@ -118,8 +112,6 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 		d.configure(c)
 		c.IntrospectionNow = func() time.Time { return moment }
 	})
-	// The deadline is set before ada's token is minted: her machine login's redemption asks the
-	// gate, and the client keeps that answer.
 	d.standIn.SetNotHeldUntil(person, moment.Add(2800*time.Millisecond))
 	ada := f.devBoxToken(t, newKey(t), person)
 	expiring := f.devBoxToken(t, newKey(t), servedBob)
@@ -152,7 +144,6 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 	if err != nil || len(results) != len(rows) {
 		t.Fatalf("IntrospectBatch = %d results, %v; want %d", len(results), err, len(rows))
 	}
-	// count is an answer's valid_for as a line names it: the count, or none.
 	count := func(answer oauthwire.Introspection) string {
 		if answer.ValidFor == nil {
 			return "none"

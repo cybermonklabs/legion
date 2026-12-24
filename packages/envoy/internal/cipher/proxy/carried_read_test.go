@@ -328,11 +328,8 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 	fake := r.fake(t)
 	start := fake.Now()
 	ownClient, sharedClient := r.client(workerPlaceholder), r.client(sharedPlaceholder)
-	// Warm this client's HTTP/2 connection before starting fifty streams: concurrent cold
-	// dials can finish CONNECT reads after the calls joined, which are not watch reads.
 	served(t, r, sharedClient, sharedPlaceholder, "/v1/warm-shared")
 	awaitCalls(t, registry, 0)
-	// The rig's grant's calls are each for one of its two names, and the second grant's for its one.
 	var workerCalls, betaCalls, sharedCalls []*heldCall
 	next := 0
 	startOwn := func(n int) {
@@ -395,7 +392,6 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 		}
 	})
 	t.Run("each call is checked against that read for its own name", func(t *testing.T) {
-		// The operator withholds the worker name of the rig's grant and keeps the beta name.
 		withheld := own
 		withheld.Names = map[string]requests.AirlockGrantName{carriedBetaName: own.Names[carriedBetaName]}
 		watched.setConnection(workerPlaceholder, withheld)
@@ -497,12 +493,8 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 		gate := watched.shut(t, "connection "+workerPlaceholder)
 		r.watchTick(t)
 		testwait.Receive(t, "the watch's read at the first interval to begin", gate.arrived)
-		// Three more intervals pass while that read is held: the grid's moments one, two and three
-		// intervals after it.
 		fake.Advance(3 * watchInterval)
 		gate.open()
-		// The next read is at the grid's first moment after the held read returned, four intervals
-		// after the first, and none is made for the three that passed.
 		r.watchTick(t)
 		reads := testwait.Until(t, "the watch's read after the held one", func() ([]time.Time, bool) {
 			reads := watched.readsOf(workerPlaceholder)[from:]
@@ -521,7 +513,6 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 			second = placeholder.Prefix + "secondsecondsecondsecondsecond03"
 		)
 		r, watched, registry := newCarriedRig(t, testRules())
-		// A second placeholder that opens the grant, as each slot of a grant does.
 		opened := testConnection()
 		opened.Names = map[string]requests.AirlockGrantName{workerName: {Slots: map[string]string{requests.SlotValue: second}}}
 		watched.setConnection(second, opened)
@@ -534,9 +525,6 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 		gate := watched.shut(t, "connection "+workerPlaceholder)
 		r.watchTick(t)
 		testwait.Receive(t, "the watch's read of the grant to begin", gate.arrived)
-		// While that read is held, another read finds the grant ended and takes the first
-		// generation of its values out, and then a request whose own read finds the grant live, as
-		// a grant whose enrollment's lease was renewed is, makes the replacement.
 		watched.endGrant(ender, testGrantID)
 		answer, body := connectWith(t, r, ender)
 		refusedEnded(t, "a CONNECT whose read found the grant ended", answer, body, "1")
@@ -548,8 +536,6 @@ func TestOneGrantsCarriedCallsShareOneRead(t *testing.T) {
 			t.Fatalf("the grant's entry after the request is of generation %d; want a new one, after %d", cachedGeneration(r.proxy, testGrantID), first.gen)
 		}
 
-		// The held read then answers the grant ended: it ends the call it was read for, and takes
-		// nothing of the replacement, which was made after it began.
 		watched.endGrant(workerPlaceholder, testGrantID)
 		gate.open()
 		endedWith(t, "the call whose watch read found the grant ended", []*heldCall{call}, http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
@@ -810,9 +796,6 @@ func watchedConnection(t *testing.T, watched *watchedGrants, placeholder string)
 // request reads the grant again, and is answered by that read, refused while it does not happen
 // and served once it does.
 func TestARevokedPlaceholderIsRefusedAtTheNextRequest(t *testing.T) {
-	// opened is a row's rig with one call carried, whose grant's watch has read the grant once
-	// since the call joined, and a client whose connection to the proxy is open and idle, having
-	// carried one request.
 	opened := func(t *testing.T) (*rig, *watchedGrants, *heldCall, *http.Client) {
 		t.Helper()
 		r, watched, registry := newCarriedRig(t, testRules())
@@ -1123,8 +1106,6 @@ func TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds(t *testing.T) {
 		fake.AwaitArmedAt(t, "the watch of the WebSocket's grant", first)
 		entry := heldEntry(r.proxy, testGrantID)
 
-		// The watch's first read, one interval after the socket's call made the grant's entry,
-		// finds the grant live, and the socket carries on.
 		reads := len(watched.readsOf(workerPlaceholder))
 		fake.Set(first)
 		next := first.Add(watchInterval)
@@ -1134,8 +1115,6 @@ func TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds(t *testing.T) {
 		}
 		exchange(t, conn, websocket.TextMessage, "a message after the watch's first read")
 
-		// The grant is revoked just after that read, and the watch's next read is due one interval
-		// after it.
 		fake.Advance(revokedAfterRead)
 		revoked := fake.Now()
 		watched.endGrant(workerPlaceholder, testGrantID)

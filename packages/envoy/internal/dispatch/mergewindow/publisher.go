@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,7 +27,7 @@ type PublicationTables struct{ Verdicts, Attempts string }
 var (
 	WindowTables     = PublicationTables{"merge_window_verdicts", "merge_window_post_attempts"}
 	CheckRunTables   = PublicationTables{"check_run_verdicts", "check_run_post_attempts"}
-	windowJournal    = publicationJournal{WindowTables, CheckRunName, "dispatch: merge window:"}
+	windowJournal    = publicationJournal{WindowTables, checknames.MergeWindowCheck, "dispatch: merge window:"}
 	legacyJournalSQL = strings.NewReplacer("/*check*/", "", "/*a.check*/", "", "/*h.check*/", "")
 )
 
@@ -221,7 +223,9 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		}
 		return falseFirst(a.verdict.Conclusion != "success", b.verdict.Conclusion != "success")
 	})
-	slices.SortStableFunc(pass.patches, failureFirst)
+	slices.SortStableFunc(pass.patches, func(a, b change) int {
+		return cmp.Or(writeOrder(a, b, true), failureFirst(a, b))
+	})
 	pass.left = len(pass.patches) + len(pass.creates)
 	firstOrdinary := slices.IndexFunc(pass.creates, func(c change) bool { return !c.group })
 	if firstOrdinary < 0 {

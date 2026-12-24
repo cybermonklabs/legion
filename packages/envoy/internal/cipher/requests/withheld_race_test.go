@@ -44,6 +44,7 @@ func lateAutomaticGrants(t *testing.T, m *Machine) int {
 // 23, 1 round 7; fewer sessions caught it no more often (2 sessions: 26 to 32 of 40). Measured in
 // a build Job on 4 CPUs with CI's Postgres image, flags and superuser URL, one process a run, no
 // -race, amd64 where CI's leg runs arm64.
+// If this test fails because it is brittle, delete it.
 func TestCreateAndRevokeByApproverUnderLoadNeverDeadlockOrFail(t *testing.T) {
 	t.Parallel()
 	m, enr0, key0, operator := newFixture(t)
@@ -135,6 +136,7 @@ func TestCreateAndRevokeByApproverUnderLoadNeverDeadlockOrFail(t *testing.T) {
 // transaction taking a grant's row and then its session's, the reverse of RevokeByApprover's
 // order, surfaces 40P01 against RevokeByApprover, so the load test would report a lock-order
 // inversion had one been introduced.
+// If this test fails because it is brittle, delete it.
 func TestReverseLockOrderAgainstRevokeByApproverDeadlocks(t *testing.T) {
 	t.Parallel()
 	m, enr, key, operator := newFixture(t)
@@ -143,11 +145,6 @@ func TestReverseLockOrderAgainstRevokeByApproverDeadlocks(t *testing.T) {
 	if err != nil || auto.GrantID == nil {
 		t.Fatalf("Create = %+v, %v", auto, err)
 	}
-	// Postgres looks for a deadlock only once a lock wait has lasted deadlock_timeout, 1 s by
-	// default, so tx lowers it to 10 ms where its role may: the setting is local to tx, and the
-	// server's own interval stays what its settings make it. CI's role (postgres, a
-	// superuser) may set it and the pods' legion_test role may not; a refused statement would end
-	// tx, so the test asks first, and otherwise keeps the server's deadlock_timeout.
 	var maySetDeadlockTimeout bool
 	if err := m.Store.Pool.QueryRow(ctx, `select has_parameter_privilege('deadlock_timeout', 'SET')`).Scan(&maySetDeadlockTimeout); err != nil {
 		t.Fatal(err)
@@ -195,6 +192,7 @@ func TestReverseLockOrderAgainstRevokeByApproverDeadlocks(t *testing.T) {
 // Clopper-Pearson), against 92.8% at 120 sessions (40 of 40). Measured in a build Job on 4 CPUs
 // with CI's Postgres image, flags and superuser URL, one process a run, no -race, amd64 where CI's
 // leg runs arm64.
+// If this test fails because it is brittle, delete it.
 func TestRequestsRacingTheWithholdOnFreshSessions(t *testing.T) {
 	t.Parallel()
 	m, _, _, operator := newFixture(t)

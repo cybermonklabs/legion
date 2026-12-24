@@ -15,8 +15,6 @@ func TestAJSONSerializedProofIsRefused(t *testing.T) {
 	now := time.Now()
 	verify := func(t *testing.T, text string) (Subject, error) {
 		t.Helper()
-		// Each serialization gets an independent replay store. A compact control must not
-		// make the same signed JSON proof fail only because its jti was already spent.
 		seen := map[string]bool{}
 		v := *base
 		v.Replay = func(_ context.Context, jti string, _ time.Time) (bool, error) {

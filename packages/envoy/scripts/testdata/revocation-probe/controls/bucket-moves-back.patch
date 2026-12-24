@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/ratelimit/ratelimit.go
 +++ b/packages/envoy/internal/ratelimit/ratelimit.go
-@@ -290,10 +290,7 @@
+@@ -264,20 +264,14 @@
  	if b.burst < 1 || tokens < 0 && -tokens/b.rate*float64(time.Second) >= 1 {
  		return false
  	}
@@ -12,9 +12,8 @@
  	return true
  }
  
-@@ -302,10 +299,7 @@
- // until then and at rate from then on. A change stamped before last leaves last where it is, as
- // allowAt does, so it refills no time twice.
+ // A change stamped before last leaves last where it is, as allowAt does, so it refills no time
+ // twice.
  func (b *tokenBucket) setRateAt(now time.Time, rate float64) {
 -	b.tokens, b.rate = b.tokensAt(now), rate
 -	if now.After(b.last) {
@@ -23,4 +22,4 @@
 +	b.tokens, b.last, b.rate = b.tokensAt(now), now, rate // revocation-check's bucket-moves-back control: a change of rate stamped before the last update moves it back to its stamp
  }
  
- // giveBackAt returns one request to b at now: b refills to now, gains the request and is capped
+ func (b *tokenBucket) giveBackAt(now time.Time) {

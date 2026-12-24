@@ -465,7 +465,7 @@ and a pod.
 
 | Source | What it is | Nothing for the caller (skipped) | Present but broken (stops the command) |
 | --- | --- | --- | --- |
-| `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), or a launcher still enrolling: a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`. |
+| `key-dir` | The `key.pem` and `enrollment` a launcher put in the key directory (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): a box or a pod. | No `key.pem` there, and no `enrollment.pending` younger than 160 seconds, and, in a directory `AGENT_SECRETS_KEY_DIR` names, no other entry of a launcher's name, whatever it is, a link to nothing among them: no stale `enrollment.pending`, no `enrollment.error`, no `enrollment` and no `key.pem` that cannot be read. A named directory that does not exist is skipped too. | A `key.pem` that does not parse, no `enrollment` beside it (with the launcher's `enrollment.error` when it left one), a launcher still enrolling (a fresh `enrollment.pending` and no `key.pem` after `AGENT_SECRETS_ENROLL_WAIT`), or a launcher's enrollment that did not finish (no `key.pem`, and a stale `enrollment.pending`, an `enrollment.error` or an `enrollment` in a directory `AGENT_SECRETS_KEY_DIR` names), or a directory `AGENT_SECRETS_KEY_DIR` names that cannot be looked in, such as a path that is a regular file. |
 | `sign-in` | A person's `agent-secrets login` on this machine (`AGENT_SECRETS_SIGNIN_DIR`, else `$XDG_STATE_HOME/agent-secrets/signins`). | Nobody has signed in on this machine. Or this machine cannot renew the sign-in (no sign-in client, or another client than the person signed in with) and it holds no live enrollment: none in its record, or one the broker answers not live to a read signed with the sign-in's key, made only for such a sign-in. The command then says so on stderr, in one line ending `; using the <source> source` where a later source serves, or `; tried the <source> source next` before that source's own refusal. `renew` never passes a sign-in over: without `--sign-in` or `--pod-token-file` it sends no renewal for a person's sign-in and exits 1, since only `renew --sign-in` renews a sign-in; where the sign-in's record names no enrollment, it registers one first. | Several people signed in and `AGENT_SECRETS_PERSON` names none of them, a record that does not parse, or a broker that refuses the sign-in or the read of its enrollment. |
 | `helper` | `agent-secrets-helper`, for a caller inside a session `agent-secrets register` registered. The command asks the helper first, so a process that only inherited the socket goes on. | No socket file where no helper is expected (`AGENT_SECRETS_HELPER_SOCK` unset and no helper unit installed), or the helper answers `NOT_A_SESSION`. | A stopped helper: no socket file where `AGENT_SECRETS_HELPER_SOCK` names one or the helper's unit is installed (a clean stop removes the socket). A socket that does not answer, `NO_CREDENTIAL` (the machine is not logged in), or any other refusal. |
 | `machine` | The machine's own cloud identity, found with no setting (below), whose session the **machine cache** keeps: `$XDG_STATE_HOME/agent-secrets/machine` (`~/.local/state/agent-secrets/machine`), a 0700 directory holding `key.pem` and `enrollment`, each 0600. A cached session signs with no network call. | No cached session, and no identity found: no `external_account` credential, no metadata server, or a broker that names no exchange audience. | A cached session that does not parse, a credentials file that does not parse, an `AGENT_SECRETS_MACHINE_IDENTITY` missing one of its variables or set to `kubernetes` or `github-actions`, a plain-http broker off loopback, a Google audience other than the one the machine first read, or any refusal of the broker's exchange. |
@@ -768,7 +768,9 @@ marked with tags or annotations:
   the broker gets by federation as one Google service account, or `userdata` for a person's own
   prefix of a Cloud Storage bucket ([A person's user data](#a-persons-user-data)). For each of the
   last three, the account is the one the deployment binds the secret to
-  (`BROKER_SERVICE_ACCOUNT_SECRETS`). A secret with a type must have a current value.
+  (`BROKER_SERVICE_ACCOUNT_SECRETS`).
+  A `slack-login` secret mints a Slack access token from a rotating Slack login.
+  A secret with a type must have a current value.
   For one release, when `type` is absent, the broker reads the old `kind` tag instead and logs
   one warning per secret per broker process. An explicitly empty `type` takes precedence too.
   Writers use `type` on both stores. Deploy this reader before changing production tags; then
@@ -1116,7 +1118,7 @@ and then retires the key; any other value, and no tag, leaves the profile refuse
 `github-owners` or `scopes`, `github.value` of `app` on a source that is no `github-app` secret, or
 a block behind a kind with no `mint` way), `profile-looser` (looser than the
 source in tier, `requesters` or `maxGrant`), `profile-source-not-proxied` (a stored-token,
-`google-login`, `azure-login` or `anthropic-federation` source with no `proxy` tag and no `proxy`
+`google-login`, `azure-login`, `anthropic-federation` or `slack-login` source with no `proxy` tag and no `proxy`
 string, refused with its source, or a profile whose `github.value` is `app` behind no kind,
 refused alone), one of the airlock's refusals ([The airlock](#the-airlock)), or
 a tag rule its own tags over its source's break,
@@ -1657,9 +1659,14 @@ The broker evaluates every name
   `MIXED_APPROVERS`; request them separately.
 - A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
   `type=google-login`, `type=azure-login`, `type=google-service-account`,
-  `type=anthropic-federation` or `type=userdata`, and a current stored value. A GitHub App value
-  holds an App identifier and private key, or, for `github-app-kms`, an App identifier and a
-  Cloud KMS key version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
+  `type=anthropic-federation`, `type=slack-login` or `type=userdata`, and a current stored value.
+  For `slack-login`, the stored value seeds a refresh chain with a client ID, Slack OAuth token endpoint and refresh token.
+  The broker stores the rotating pair encrypted with `BROKER_SLACK_CHAIN_KMS_KEY` and releases only the access token.
+  If Slack may have accepted a refresh but the broker cannot use the reply, the broker requires a new sign-in instead of sending that refresh token again.
+  A definite rate-limit refusal, including HTTP `429`, leaves the chain available for a later mint.
+  A GitHub App value holds an App
+  identifier and private key, or, for `github-app-kms`, an App identifier and a Cloud KMS key
+  version ([A GitHub App key in Cloud KMS](#a-github-app-key-in-cloud-kms)).
   An [access word](#github-app-access-words) or a declared profile supplies installation tokens.
   To use a `github-app` App's own JSON Web Token, ask for a [profile with `value: app`](#a-github-apps-own-token); a `github-app-kms` App's never leaves the broker.
   An installation-token release holds one token for each account in effect: the profile's
@@ -2178,11 +2185,18 @@ The launcher starts the box before it enrols the session's key, and marks that w
 While that marker is fresh and either file is missing, the box's client waits, for
 `AGENT_SECRETS_ENROLL_WAIT` at most (20 s by default), as the Go `agent-secrets` does, and fails the
 call rather than trade too early, so its next call asks again.
-A trade made before the enrollment, by a client of an older release, one that started before the
-launcher wrote the marker, or one after the marker went stale, claims the unheld name for the
-machine's fleet, as any first claim of a name does, and the launcher, refused that name, enrols the
-box under its own name and no session name instead; so a launcher writes the marker before it
-starts the box.
+A trade made before the enrollment, by a client of an older release or one that started before the
+launcher wrote the marker, claims the unheld name for the machine's fleet, as any first claim of a
+name does, and the launcher, refused that name, enrols the box under its own name and no session
+name instead; so a launcher writes the marker before it starts the box.
+A client that finds the launcher's enrollment did not finish trades nothing: a stale marker, the
+launcher's `enrollment.error`, `key.pem` or `enrollment` without the other, an empty `enrollment`,
+or a fresh marker it saw while it waited, with no `key.pem` beside a non-empty `enrollment` now.
+It proves no key of its own in their place, and the TypeScript client refuses before any sign-in
+on the machine is read.
+The Go `agent-secrets` decides on what the key directory holds once its wait ends; only the
+TypeScript client also counts a fresh marker it saw while it waited, which matters only to a
+launcher that removes the marker without leaving `enrollment.error` first.
 
 A grant that moves still ends, three ways.
 It ends when its own lifetime runs out, whichever box holds it by then.
@@ -2370,8 +2384,8 @@ credential of it may go and how it goes in, for every secret of the kind:
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
 pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`,
-`github-installations`, `google-login`, `google-service-account`, `anthropic-federation` and
-`userdata` take `mint`; `azure-login`
+`github-installations`, `google-login`, `google-service-account`, `anthropic-federation`,
+`slack-login` and `userdata` take `mint`; `azure-login`
 takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
 not one of the kind's (`proxy-way-not-in-kind`), and, for a kind with a `max_grant`, when it sets
@@ -2392,7 +2406,7 @@ With no profile, with a profile that has no `allow`, or with more than one profi
 the secret and each of those profiles are refused (`proxy-narrowed-profiles`), and a
 `proxy-narrowed` tag of any value but `true` refuses the secret (`proxy-narrowed-malformed`). So
 a reviewed change of the file alone cannot take a narrowing away. A profile whose source is a
-stored token, a `google-login`, an `azure-login` or an `anthropic-federation` secret with no `proxy`
+stored token, a `google-login`, an `azure-login`, an `anthropic-federation` or a `slack-login` secret with no `proxy`
 tag is refused with its source (`profile-source-not-proxied`): without the refusal the source
 would be released to an approved command as its value, and the profile's `allow` would never be
 read.
@@ -3059,7 +3073,7 @@ person); for a fleet machine's own session, the person its `BROKER_VM_EXCHANGE_A
 names; for a Legion worker pod, the assignee of the Dispatch issue its claim names, which the
 broker reads at `BROKER_JUDGE_DISPATCH_URL` and stops waiting for after three seconds. Where none
 of these names a person — a pod with no claim that acts for no person (a person's pod too, once it
-acts for its person no more), a broker with no judge settings, a Dispatch that did not answer in
+acts for its person no more), a broker with no `BROKER_JUDGE_DISPATCH_URL`, a Dispatch that did not answer in
 time, an issue nobody is assigned to, a machine whose fleet names nobody — it waits in every
 person's Inbox, so no request waits where nobody sees it. Where that person may not see the
 request, because it belongs to a private project they are not on, from when it was made or since,
@@ -3409,8 +3423,8 @@ Three things the log does not say, which a reviewer has to be told:
 - A minted token — `github-app`, `google-login` and `google-service-account` alike — lives its own
   hour from the moment it was minted, an `azure-login` token until the token it carries ends (an
   hour after its mint, or the end of the broker's projected token for the one secret
-  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` token as long as Anthropic's
-  answer gave it, a `userdata` token for no longer than the account token and at most one hour, and a
+  `BROKER_AZURE_LOGIN_SECRET` names), an `anthropic-federation` or `slack-login` token as long as the upstream answer gave it,
+  a `userdata` token for no longer than the account token and at most one hour, and a
   `github-installations` token until the `expires_at` its minter stored, the broker handing it over
   only while more than 20 minutes of that are left.
   Revoking the grant stops the next release; it does not revoke a token the broker

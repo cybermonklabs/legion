@@ -116,8 +116,6 @@ func TestEveryIdentityProviderHasATypedClaimsFixture(t *testing.T) {
 				workflow.JobWorkflowRef != claims["job_workflow_ref"] || workflow.Ref != claims["ref"] {
 				t.Errorf("the corpus's workflow claims read as %+v, %v; want its four strings", workflow, err)
 			}
-			// The corpus's claims hold its sanitized values as strings; run 45247120378 is its
-			// recorded provenance, not a claim value.
 			result, err := github.ReadResultClaims(claims)
 			if err != nil || result.JobWorkflowSHA != claims["job_workflow_sha"] || result.SHA != claims["sha"] ||
 				result.EventName != claims["event_name"] || result.RunID != claims["run_id"] || result.RunAttempt != claims["run_attempt"] ||

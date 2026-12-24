@@ -1,7 +1,3 @@
-// responsible.go finds the person a request for a shared human-tier secret is listed for: the
-// person responsible for the agent that made it. Anyone signed in still decides such a request
-// (record.MayDecide); this only chooses whose Dispatch Inbox lists it (PendingForApprover), so a
-// person who has nothing to do with the agent is not asked.
 package requests
 
 import (
@@ -116,10 +112,6 @@ func (m *Machine) claimAssignee(ctx context.Context, principal SessionPrincipal,
 	}
 	bounded, cancel := m.clock().WithTimeout(ctx, assigneeBound)
 	defer cancel()
-	// The read runs on its own goroutine so the bound holds even for a reader that does not
-	// watch its context; its answer, if it comes later, goes into the buffered channel and is
-	// dropped. A panic in it is the read's error, as a failed read's is (panicText): net/http
-	// recovers a panic only on a handler's own goroutine, so one here would end the broker.
 	type answer struct {
 		assignee string
 		err      error
@@ -142,8 +134,6 @@ func (m *Machine) claimAssignee(ctx context.Context, principal SessionPrincipal,
 		}
 		return a.assignee
 	case <-bounded.Done():
-		// The bound, and not the caller, ended the read when the caller's own context is
-		// still live.
 		return unread(bounded.Err(), ctx.Err() == nil)
 	}
 }

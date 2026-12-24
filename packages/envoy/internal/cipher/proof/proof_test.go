@@ -137,9 +137,6 @@ func TestUnsignedTypHeaderFails(t *testing.T) {
 	if len(parts) != 3 {
 		t.Fatalf("expected compact JWS with 3 parts, got %d", len(parts))
 	}
-	// The protected header this JWS was actually signed over carries no "typ" claim at all.
-	// A JSON-serialized JWS lets an attacker attach one through the unsigned "header" field
-	// instead; the typ check must only trust the protected (signed) header.
 	jsonSerialized, err := json.Marshal(map[string]any{
 		"payload":   parts[1],
 		"protected": parts[0],
@@ -200,10 +197,6 @@ func TestForgedSignatureFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Swap the embedded JWK in the protected header for the enrolled key's public key, so the
-	// proof claims to be signed by the enrolled key while the bytes were actually signed by the
-	// attacker's key. Re-verifying against the swapped protected header must fail: the signing
-	// input no longer matches what the attacker actually signed.
 	parts := strings.Split(compact, ".")
 	if len(parts) != 3 {
 		t.Fatalf("expected compact JWS with 3 parts, got %d", len(parts))
@@ -237,9 +230,6 @@ func TestForgedSignatureFails(t *testing.T) {
 	}
 }
 
-// TestJtiRetainedForTheWholeAcceptanceWindow pins that a proof's jti is remembered at least as
-// long as the proof itself can pass the iat check: with a skew wider than any fixed retention, a
-// replay inside the window must still find the jti recorded.
 func TestJtiRetainedForTheWholeAcceptanceWindow(t *testing.T) {
 	v, compact, _ := fixture(t)
 	v.Skew = 20 * time.Minute
@@ -257,8 +247,6 @@ func TestJtiRetainedForTheWholeAcceptanceWindow(t *testing.T) {
 	}
 }
 
-// signRawClaims signs c directly, bypassing Sign/SignLauncher's own eid/lid exclusivity, for
-// tests that need an otherwise well-formed proof carrying an invalid combination of eid/lid.
 func signRawClaims(t *testing.T, key *ecdsa.PrivateKey, c claims) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, &jose.SignerOptions{
@@ -283,8 +271,6 @@ func signRawClaims(t *testing.T, key *ecdsa.PrivateKey, c claims) string {
 	return compact
 }
 
-// TestEidAndLidAreMutuallyExclusive pins that a proof naming both an enrollment and a launcher
-// credential, or neither, is refused before either Lookup hook is ever consulted.
 func TestEidAndLidAreMutuallyExclusive(t *testing.T) {
 	key, err := NewKey()
 	if err != nil {
@@ -318,9 +304,6 @@ func TestEidAndLidAreMutuallyExclusive(t *testing.T) {
 	}
 }
 
-// TestLauncherProofResolvesThroughLookupLauncher pins that an "lid" proof is dispatched to
-// LookupLauncher (never Lookup), resolves its Subject.LauncherID, and refuses a proof signed by
-// any key other than the one LookupLauncher's thumbprint names.
 func TestLauncherProofResolvesThroughLookupLauncher(t *testing.T) {
 	key, err := NewKey()
 	if err != nil {

@@ -1,11 +1,5 @@
 package textversions
 
-// ask_scope_payload_test.go verifies the search history's reader and fill against scoped ask
-// payloads: an ask.opened, ask.edited or ask.answered payload carrying scope_artifact_id decodes
-// to the same version as the same payload without it (askVersion), and a fill over those events under
-// a byte budget that splits the scoped payloads onto more batches than the unscoped ones writes the
-// same rows to search_text_versions.
-
 import (
 	"encoding/json"
 	"reflect"
@@ -97,10 +91,6 @@ func TestAnAskPayloadWithItsScopeGivesTheSameVersion(t *testing.T) {
 		if !slices.Equal(unscopedIDs, scopedIDs) {
 			t.Fatalf("event ids differ between the two fresh databases: unscoped %v, scoped %v", unscopedIDs, scopedIDs)
 		}
-		// Pick the byte budget from what Postgres actually measures (octet_length(e.payload::text),
-		// fill.go): the exact sum of the first two unscoped payloads, so the unscoped fill batches
-		// events 1 and 2 together (two batches) while the scoped payloads, each ~60 bytes longer,
-		// exceed the budget on event 2 and split into three batches.
 		var budget int64
 		if err := unscopedDB.Pool.QueryRow(t.Context(), `
 			select sum(octet_length(payload::text)) from events where id = any($1)
@@ -131,8 +121,6 @@ func TestAnAskPayloadWithItsScopeGivesTheSameVersion(t *testing.T) {
 	})
 }
 
-// storedVersionRow is one row of search_text_versions without started_at, which is each database's
-// own commit clock.
 type storedVersionRow struct {
 	Kind, ID, ProjectKey, Body, BodyFrom, Search string
 	IssueKey, SpecArtifactID                     *string

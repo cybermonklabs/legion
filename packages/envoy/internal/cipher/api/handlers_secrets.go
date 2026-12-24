@@ -252,14 +252,11 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 		s.rereadAfterAnswer(r.Context(), name)
 		return
 	}
-	// Until the proof verifies, the record names the caller unauthenticated, as a session
-	// route's refusal raised in authentication does.
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
 	who, ok := s.sessionCaller(w, r, "PROOF_INVALID", "proof invalid: not live")
 	if !ok {
 		return
 	}
-	// The session's proof holds: the record names its normalized principal from here on.
 	recorder.NoteCaller(who.principal(authProof).record())
 	if s.refuseHeld(w, r, who.enrollmentOperator) {
 		return

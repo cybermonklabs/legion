@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/scope_token_test.go
-// The proxy in front of grants of one GitHub scope: two agent sessions' grants of one value-token
-// profile for one target, read through the profile rig's real requests.Machine, whose github-app
-// minter mints at the GitHub stand-in. The broker holds one token for the scope and serves every
-// release of it from that token, while each grant's read at the proxy is still a release of its
-// own, with every check a release makes.
 package proxy
 
 import (
@@ -58,6 +52,7 @@ func carriedToken(t *testing.T, seen seenRequest) string {
 //
 // The named revert: mint for every release, as each did before the scope's token was kept, and
 // four tokens are minted and the two reads carry two tokens.
+// If this test fails because it is brittle, delete it.
 func TestTwoGrantsOfOneScopeShareOneToken(t *testing.T) {
 	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{GitHubAPIHost: boundHost})
 	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
@@ -318,6 +313,7 @@ func (panickingRefuser) ScopeTokenRefused(_ context.Context, token string) []str
 //
 // The named reverts: drop the recover, and the panic ends the test binary; log the panic value
 // itself, and the token is in the line.
+// If this test fails because it is brittle, delete it.
 func TestAPanicInTheBackgroundScopeTokenCheckIsLoggedNotRaised(t *testing.T) {
 	const token = "ghs_0123456789abcdefghijABCDEFGHIJ012345"
 	logs := newLogCapture()

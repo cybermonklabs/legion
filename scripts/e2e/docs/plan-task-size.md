@@ -43,7 +43,7 @@ A daemon package without it would fail the driver at its first daemon read of a 
 
 Build outside the shared issue pod.
 Keep the source manifest unchanged.
-Use a Go overlay for each build to select its schema version and omit types and attributes it cannot read:
+Use a Go overlay for each build to select its schema version and omit each node, mark, type, attribute and enum choice it cannot read, as `pmdoc.ManifestAsOfForTest` does:
 a build refuses to start when its manifest declares an element whose `since` is above its version (`validateElementVersions`).
 Both builds use the checkout's migrations.
 The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout lacks it, with [`fetch_base_commit`](lib/merge-base.md): one commit deep into a shallow checkout, and with its history into a whole one, which a depth would make shallow for every worktree of its clone.
@@ -60,9 +60,18 @@ manifest="$PWD/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
 for version in 18 19; do
   jq --argjson version "$version" '
     .version = $version
+    | .nodes |= map(select((.since // 1) <= $version))
+    | .marks |= map(select((.since // 1) <= $version))
     | .types |= map(
         select((.since // 1) <= $version)
-        | .attributes |= with_entries(select((.value.since // 1) <= $version)))
+        | .attributes |= with_entries(
+            select((.value.since // 1) <= $version)
+            | .value.choice_versions as $versions
+            | if .value.choices then
+                .value.choices |= map(select((($versions // {})[.].since // 1) <= $version))
+                | .value.choices as $kept
+                | if $versions then .value.choice_versions |= with_entries(select(.key | IN($kept[]))) else . end
+              else . end))
   ' "$manifest" > "$scratch/blocks-$version.json"
   jq -n --arg source "$manifest" --arg replacement "$scratch/blocks-$version.json" \
     '{Replace: {($source): $replacement}}' > "$scratch/overlay-$version.json"
@@ -167,7 +176,7 @@ The prompt control among them reads source at the pre-raise checkout rather than
 - Refuse the stored form on read: let `parseStoredTypedAttributeValue` trim no `m`, so it reads a `minutes` value as `parseTypedAttributeValue` does.
   The read of `stored-plan.md`, which version 16 stored with `size="90m"`, must fail.
 
-- Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
+- Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/blockwire/blockwire.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
 - Make size creatable at version 16, below the reader's 18:

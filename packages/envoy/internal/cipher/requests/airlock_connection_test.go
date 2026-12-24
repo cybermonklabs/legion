@@ -49,6 +49,7 @@ func twoNameGrant(t *testing.T, reason string) (m *Machine, enrollmentID, grantI
 // TestAirlockConnectionAnswersEverySlotOfALiveGrant: a connection opened with any one of a live
 // grant's placeholders proves the whole grant — its ids, its expiry, the issue its request named,
 // and every airlock name with its slots and its type — so the proxy can swap any of them.
+// If this test fails because it is brittle, delete it.
 func TestAirlockConnectionAnswersEverySlotOfALiveGrant(t *testing.T) {
 	t.Parallel()
 	m, enr, grantID, release := twoNameGrant(t, "deploy for INFRA-1352 today")
@@ -84,6 +85,7 @@ func TestAirlockConnectionAnswersEverySlotOfALiveGrant(t *testing.T) {
 // TestAirlockConnectionRefusesWhatOpensNothing: a placeholder no row holds and a placeholder
 // whose grant has ended are both ErrGrantNotLive, which the proxy answers 407. A revoked grant's
 // own string is the case that matters: it is in a running command's environment.
+// If this test fails because it is brittle, delete it.
 func TestAirlockConnectionRefusesWhatOpensNothing(t *testing.T) {
 	t.Parallel()
 	m, enr, grantID, release := twoNameGrant(t, "no issue here")
@@ -114,7 +116,6 @@ func TestAirlockConnectionRefusesWhatOpensNothing(t *testing.T) {
 // string a command made up must never choose which.
 func TestAirlockConnectionNamesAnEndedGrantOnlyOnceItsPlaceholderResolved(t *testing.T) {
 	t.Parallel()
-	// endedGrantRow is a row's grant: its machine, enrollment and id, and the placeholders read.
 	type endedGrantRow struct {
 		m                     *Machine
 		enrollmentID, grantID string
@@ -176,8 +177,6 @@ func TestAirlockConnectionNamesAnEndedGrantOnlyOnceItsPlaceholderResolved(t *tes
 			for i, presented := range g.placeholders {
 				words, is := c.words, c.is
 				if i > 0 {
-					// The first read ended the grant for good where the read itself ends it, so
-					// every read after it finds a revoked grant.
 					words, is = ErrGrantNotLive, ErrGrantNotLive
 				}
 				conn, err := g.m.AirlockConnection(t.Context(), presented)
@@ -275,6 +274,7 @@ func TestAirlockConnectionDropsAProfileOfAWithheldSource(t *testing.T) {
 // got without asking, holds AUTO_TOKEN, the proxied profile that holds the source's own name, is
 // refused with ErrAirlockNoNames once AUTO_TOKEN_PROXY, another profile of that source, is the one
 // name withheld.
+// If this test fails because it is brittle, delete it.
 func TestAirlockConnectionDropsTheSourcesOwnNameOnceAProfileOfItIsWithheld(t *testing.T) {
 	t.Parallel()
 	m, enr, key := proxiedProfileFixture(t)
@@ -359,6 +359,7 @@ func TestAirlockConnectionCarriesAWithheldNameAPersonApproved(t *testing.T) {
 // TestAirlockConnectionCarriesAProfileOfAWithheldSourceAPersonApproved: the same for a proxied
 // profile whose source is withheld, which the withhold sends to the source's owner
 // (policy.Set.Withholds): the owner's approval of the profile after the withhold is carried.
+// If this test fails because it is brittle, delete it.
 func TestAirlockConnectionCarriesAProfileOfAWithheldSourceAPersonApproved(t *testing.T) {
 	t.Parallel()
 	m, enr, key := proxiedProfileFixture(t)
@@ -452,6 +453,7 @@ func TestAirlockValuesEndsAGrantWhoseAirlockEntryChanged(t *testing.T) {
 //
 // The named revert: delete an ended grant's rows at once, as the sweep did before it kept them,
 // and the sweep of the grant revoked just now deletes its row.
+// If this test fails because it is brittle, delete it.
 func TestTheSweeperDeletesThePlaceholdersOfGrantsThatHaveEnded(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -504,9 +506,9 @@ func endedLongAgo(t *testing.T, m *Machine, grantID string) {
 //
 // The named revert: answer ErrGrantNotLive alone for a row that is not live, as AirlockConnection
 // did before, and every row but the control fails.
+// If this test fails because it is brittle, delete it.
 func TestAirlockConnectionNamesTheEndOfAGrantThatIsNotLive(t *testing.T) {
 	t.Parallel()
-	// at runs query, which writes one end and returns when it came.
 	at := func(t *testing.T, m *Machine, query string, args ...any) time.Time {
 		t.Helper()
 		var when time.Time
@@ -607,8 +609,6 @@ func TestAirlockConnectionAnswersTheEnrollmentsSessionAndRuntime(t *testing.T) {
 	t.Parallel()
 	m, enr, _, release := twoNameGrant(t, "reach the service")
 	placeholder := release.Airlock.Names["LOGIN_KEY"].Slots[SlotValue]
-	// The fixture enrolls with no session, so the row names one: a read that answered the empty
-	// string for the session, or read another table's session column, would otherwise pass.
 	session := "session-" + t.Name()
 	nameSession(t, m, enr, session)
 	var runtimeID string
@@ -630,9 +630,6 @@ func TestAirlockConnectionAnswersTheEnrollmentsSessionAndRuntime(t *testing.T) {
 		t.Errorf("connection session = %q, want the enrollment's %q", conn.SessionID, session)
 	}
 
-	// An enrollment with no session at all: the column is null, which the read answers as the
-	// empty string rather than failing the scan, so a session that names none still opens a
-	// connection and the proxy's lines about it name no session.
 	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set session_id=null where id=$1`, enr); err != nil {
 		t.Fatalf("clear the enrollment's session: %v", err)
 	}

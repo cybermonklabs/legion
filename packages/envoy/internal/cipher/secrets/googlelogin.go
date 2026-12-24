@@ -19,16 +19,9 @@ import (
 const (
 	googleTokenURL     = "https://oauth2.googleapis.com/token"
 	googleTokenInfoURL = "https://oauth2.googleapis.com/tokeninfo"
-	// googleScopePrefix opens every Google OAuth scope URL; a declared scope is the name after it
-	// (policy.TagScopes).
-	googleScopePrefix = "https://www.googleapis.com/auth/"
+	googleScopePrefix  = "https://www.googleapis.com/auth/"
 )
 
-// GoogleLogin exchanges the refresh token in a google-login secret for a Google access token.
-// TokenURL and HTTP let tests replace Google's token endpoint and its transport, TokenInfoURL its
-// tokeninfo endpoint, and Now the clock the minted token's expiry is measured from, as GitHubApp
-// has. Retry is the policy the refresh is retried under, and the process-wide budget it draws
-// from, as GitHubApp's is; nil makes one attempt.
 type GoogleLogin struct {
 	TokenURL     string
 	TokenInfoURL string
@@ -53,16 +46,8 @@ type googleTokenInfo struct {
 	Email string `json:"email"`
 }
 
-// googleScopeAliases are the short names Google's tokeninfo can list beside or in place of a scope
-// URL, each read as the scope it stands for: Google documents email and profile as the Sign-In
-// names of userinfo.email and userinfo.profile, and tokeninfo lists email beside the userinfo.email
-// URL of a token minted with that scope (testdata/google-tokeninfo).
 var googleScopeAliases = map[string]string{"email": "userinfo.email", "profile": "userinfo.profile"}
 
-// googleOpenIDScope is the OpenID Connect scope, which Google can grant beside a userinfo scope a
-// login was consented for. It reaches no API, only the account's identity, which the userinfo
-// scope already shows, so a token of a login that declares userinfo.email or userinfo.profile may
-// carry it (checkDeclared); beside any other declared set it is a scope like any other.
 const googleOpenIDScope = "openid"
 
 type googleTokenError struct {
@@ -70,14 +55,8 @@ type googleTokenError struct {
 	Subtype string `json:"error_subtype"`
 }
 
-// googleReauthSubtypes are the invalid_grant subtypes Google answers for a login that must sign in
-// again to prove itself, the two google-auth-library-python's reauth.py names. A refusal names
-// one of them, or "unknown" for any other value: the subtype is Google's own text, and an answer
-// that echoed the refresh token there must not reach the session or the log.
 var googleReauthSubtypes = map[string]bool{"invalid_rapt": true, "rapt_required": true}
 
-// googleSubtype is subtype as a refusal names it: itself when googleReauthSubtypes holds it,
-// "unknown" otherwise.
 func googleSubtype(subtype string) string {
 	if googleReauthSubtypes[subtype] {
 		return subtype
@@ -85,22 +64,12 @@ func googleSubtype(subtype string) string {
 	return "unknown"
 }
 
-// Metadata is what Mint would release for req without the refresh it makes: nothing but the
-// refusal of a stored value the decoder does not read, since a login releases one bare access
-// token and Google is asked nothing until the token is minted.
 func (m GoogleLogin) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
 	if _, err := ParseValue(typeGoogleLogin, req.Value); err != nil {
 		return Metadata{}, err
 	}
 	return Metadata{}, nil
 }
-
-// Mint returns the bare Google access token and when it stops working: Google's own expires_in,
-// seconds from the moment of the answer, and no expiry at all for an answer that carries none.
-// For a secret that declares its scopes (MintRequest.GoogleScopes), a person's login, it releases
-// the token only once tokeninfo shows it carries exactly those scopes and acts as the secret's
-// owner (checkDeclared). It never puts a stored credential or returned token in an error, and
-// every error wraps one of ErrMintStoredValue, ErrMintRefused or ErrMintUpstream.
 func (m GoogleLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	const what = "refresh Google login"
 	parsed, err := ParseValue(typeGoogleLogin, req.Value)
@@ -120,8 +89,6 @@ func (m GoogleLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		return Minted{}, fmt.Errorf("%w: create Google token request: %w", ErrMintUpstream, err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	// Read before the call, so the expiry below is measured from no later than the moment the
-	// answer describes.
 	now := time.Now
 	if m.Now != nil {
 		now = m.Now
@@ -129,9 +96,6 @@ func (m GoogleLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 	asked := now()
 	share := m.Retry.start(req.Type)
 	payload, err := mintCall(share, m.HTTP, request, what, "Google", http.StatusOK, mintResponseLimit, true, nil)
-	// Google's invalid_grant says the login needs a new sign-in only at a status that is a refusal
-	// (oauthrefusal.Refuses): at a 5xx it is Google's own failure, which mintStatusError reads as
-	// upstream.
 	if status := (*mintStatusError)(nil); errors.As(err, &status) && oauthrefusal.Refuses(status.code) {
 		var tokenError googleTokenError
 		if json.Unmarshal(payload, &tokenError) == nil && tokenError.Code == "invalid_grant" {
@@ -145,8 +109,6 @@ func (m GoogleLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 		return Minted{}, err
 	}
 	var token googleTokenResponse
-	// encoding/json's syntax errors quote the offending byte, so this decode does not wrap its
-	// error: Google's answer holds a secret.
 	if json.Unmarshal(payload, &token) != nil {
 		return Minted{}, fmt.Errorf("%w: decode Google token response: not a JSON object of its fields", ErrMintUpstream)
 	}
@@ -165,15 +127,6 @@ func (m GoogleLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 	return minted, nil
 }
 
-// checkDeclared reads token back at Google's tokeninfo endpoint and refuses it unless its granted
-// scopes are exactly req's declared ones and its account is req's owner. A refresh token can carry
-// more than the consent its person saw, since Google may merge a client's earlier grants into one
-// (https://developers.google.com/identity/protocols/oauth2/web-server#incrementalAuth), so the
-// stored document alone shows neither; and a document consented by another Google account would
-// act as that account in the owner's name. The token goes in the form body, never in a URL a log
-// could keep. A tokeninfo that cannot describe a token Google has just minted is Google's failure
-// (ErrMintUpstream), and the token is released to nobody, since nothing has shown it is the one
-// the person consented to.
 func (m GoogleLogin) checkDeclared(ctx context.Context, share *mintRetry, req MintRequest, token string) error {
 	const what = "read a minted Google token's scopes and account"
 	form := url.Values{"access_token": {token}}

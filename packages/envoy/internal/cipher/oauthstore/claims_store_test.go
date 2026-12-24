@@ -47,6 +47,7 @@ func claimsCases(credential string) []claimsCase {
 			Host: "example-host", DispatchScopes: &scopes,
 			Act:           &oauthwire.Actor{Subject: "109000000000000000002", ClientID: "example-client", Act: &oauthwire.Actor{Subject: "prior-actor"}},
 			PersonPod:     true,
+			SandboxUID:    "sandbox-uid-1",
 			Introspectors: []string{"kubernetes:system:serviceaccount:example-ns:example-dispatch", "kubernetes:system:serviceaccount:example-ns:example-listener"},
 		},
 	}, {
@@ -325,6 +326,12 @@ func existingShapes() []existingShape {
 		typed: oauthwire.Claims{Session: "agent-1", Person: "ada@example.com", PersonPod: true, ProjectScope: oauthwire.ProjectScopePerson,
 			Projects: []string{}},
 	}, {
+		name: "a person's pod's token attested to its controller Sandbox",
+		stored: `{"session":"agent-2","person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1","service":"",` +
+			`"project_scope":"person","projects":""}`,
+		typed: oauthwire.Claims{Session: "agent-2", Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1",
+			ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{}},
+	}, {
 		name: "a read entry's token bound to two listed callers",
 		stored: `{"session":"reader-1","person":"","service":"example-reader","project_scope":"none","projects":"",` +
 			`"introspectors":"kubernetes:system:serviceaccount:example-ns:example-dispatch kubernetes:system:serviceaccount:example-ns:example-listener"}`,
@@ -363,7 +370,6 @@ func TestANewClaimsWriterIsReadByTheExistingStoredShape(t *testing.T) {
 	ctx = pinIssuer(t, s, ctx)
 	write := func(t *testing.T, signature, thumbprint string, extra map[string]any) {
 		t.Helper()
-		// The shapes name this launcher credential, and a token row's credential_id must be one.
 		if _, err := pool.Exec(ctx, `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
 			values ('11111111-2222-4333-8444-555555555555', 'ada@example.com', 'example-host', 'thumbprint-of-the-shapes-credential', '{}'::jsonb, now() + interval '30 days')
 			on conflict (id) do nothing`); err != nil {
@@ -427,8 +433,6 @@ func TestANewClaimsWriterIsReadByTheExistingStoredShape(t *testing.T) {
 	})
 	t.Run("a sign-in's revoke ends the writer's token by its person", func(t *testing.T) {
 		signIn := existingShapes()[2].typed
-		// person_signins holds a key's RFC 7638 thumbprint: 43 base64url characters
-		// (0025_person_signins's check).
 		const boxKey = "signInBoxKeyThumbprint00000000000000000000A"
 		write(t, "written-sign-in", boxKey, signIn.Extra())
 		ended := revokeSignIn(t, ctx, pool, signIn.Person, boxKey)

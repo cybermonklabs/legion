@@ -88,8 +88,6 @@ func TestAJSONSerializedSignedLocationsIsRefused(t *testing.T) {
 			}
 		})
 	}
-	// The shared table's "bad signature" row: the locations pre-read verifies the signature in
-	// full, so an object whose header and claims are as signed is still refused.
 	t.Run("bad signature", func(t *testing.T) {
 		if got, err := SignedLocations(jwstest.BadSignature(t, compact)); !errors.Is(err, ErrRequestInvalid) || got != nil {
 			t.Fatalf("signed locations of a request whose signature does not verify = %v, %v; want ErrRequestInvalid", got, err)
@@ -113,8 +111,6 @@ func TestAJSONSerializedClaimedLoginHintIsRefused(t *testing.T) {
 		{"last duplicate", `"login_hint":"ada@example.com","login_hint":"other@example.com"`, "other@example.com"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// Reuse the raw signer from the gate/verifier agreement test, so capitalization
-			// and duplicate keys retain encoding/json's existing struct-decoding behavior.
 			compact := signRawRequest(t, key, audience, row.members, now)
 			for name, text := range jwstest.CompactControls(t, compact) {
 				t.Run(name, func(t *testing.T) {

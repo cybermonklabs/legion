@@ -44,7 +44,6 @@ func TestTheBinaryReleasesAnAirlockNameWithoutMintingIt(t *testing.T) {
 	}
 	t.Cleanup(github.Close)
 	github.AnswerWith(proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true}).Answer)
-	// counts is the token requests and the revokes GitHub's stand-in has been sent so far.
 	counts := func() (tokens, revokes int) {
 		for _, seen := range github.Requests() {
 			switch {
@@ -98,7 +97,6 @@ func TestTheBinaryReleasesAnAirlockNameWithoutMintingIt(t *testing.T) {
 		if len(seen) != 2 || authorizationOf(seen) != seen[1].Header.Get("Authorization") || strings.Contains(authorizationOf(seen), g.placeholder) {
 			t.Fatalf("%s: the service was sent %d calls; want the two, each carrying the one token the proxy swapped in for the placeholder", row.name, len(seen))
 		}
-		// The token the proxy swapped in is live at GitHub: nothing revoked it.
 		read, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, github.URL()+"/repos/acme-org/proofs", nil)
 		if err != nil {
 			t.Fatal(err)

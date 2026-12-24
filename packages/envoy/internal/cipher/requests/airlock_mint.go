@@ -179,8 +179,6 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 	}
 	released = releasedName{name: g.name, secretType: served.Type(), gitHubValue: gitHubValueOf(served)}
 	if metadata.CheckMints && (m.AirlockPod == nil || !m.AirlockPod.HoldsValues(grantID)) {
-		// The listing the metadata read made, if it made one, is the mint's own, so this release
-		// lists the App's installations once.
 		request.Listed = metadata.Listed
 		released, err = m.mintForCheck(ctx, grantID, checked, released, request, scope, version, way)
 		return released, true, err
@@ -244,8 +242,8 @@ func placeholderExpiry(grantEnds *time.Time, now time.Time) time.Time {
 //
 //   - an App's own JSON Web Token, a GitHub profile's bare token, and a value of every type whose
 //     release is one string (google-login, google-service-account, anthropic-federation,
-//     userdata) are the value slot's placeholder alone; a bare token's slot names the installation
-//     the metadata selected;
+//     slack-login, userdata) are the value slot's placeholder alone; a bare token's slot names the
+//     installation the metadata selected;
 //   - a GitHub profile of installations is one slot per installation, under its account
 //     (GitHubSlot), in the installations document a minter writes: each installation's
 //     installation_id, the placeholder as its token, and expires as its expires_at;

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -60,13 +61,6 @@ func readProjectController(ctx context.Context, q queryer, key string) (projectC
 	return state, err
 }
 
-// provesProjectDaemon reports whether the writer is project's own Legion daemon, which alone may
-// publish the project's controller, write its outage, and mark and roll back its acceptance close.
-// A credential that holds the person scope is refused even with the daemon's session: its writes
-// are a person's, and a person's close must never become one that the daemon can roll back. The
-// credential's own session must be the recorded actor, because a bearer that proves no session
-// can name the daemon's session in its body (actorFrom), and only the credential issued for that
-// session proves it.
 func (writer issueWriter) provesProjectDaemon(project string) bool {
 	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
 		writer.actor.ID == legionDaemonSessionPrefix+project && writer.callerProject == project &&
@@ -83,7 +77,6 @@ func projectStatusControllerMatches(ctx context.Context, q queryer, writer issue
 	return projectControllerMatches(ctx, q, writer, project, controllerStatusSessionSelect)
 }
 
-// The row stays locked until the write commits. A concurrent publication is checked after it commits.
 func lockProjectStatusControllerMatch(ctx context.Context, tx pgx.Tx, writer issueWriter, project string) (bool, error) {
 	return projectControllerMatches(ctx, tx, writer, project, controllerStatusSessionSelect+` for share`)
 }
@@ -129,9 +122,13 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
-	// The project is held to the request's one read of what its caller sees (viewerAt), the read
-	// the sight gate held this path's project to; the binding is read in a snapshot of its own.
-	viewer, err := s.viewerAt(ctx, actor)
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -140,12 +137,6 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
 	state, err := readProjectController(ctx, tx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -155,9 +146,6 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, state.projectControllerRecord)
 }
 
-// controllerSessionInput refuses a blank session and one with surrounding blanks. Each controller
-// check matches the stored session exactly against the writer's proven session, so a stored blank
-// would bind no writer, and a trimmed session would bind one that the publisher did not send.
 func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) (*string, bool) {
 	var session *string
 	if err := json.Unmarshal(raw, &session); err != nil {
@@ -186,7 +174,6 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidProject, "session must be a non-empty session ID or null")
 		return
 	}
-	// An older publisher identifies its controller only through its P0 binding.
 	statusSession := session
 	if len(input.StatusSession) != 0 {
 		statusSession, valid = controllerSessionInput(r, "status_session", input.StatusSession)
@@ -208,14 +195,12 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 			"only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status")
 		return
 	}
-	// A clear revokes both grants, so only the daemon or a person may make one.
 	if !bindsController && !daemon && !writer.credential.Holds(model.ScopePerson) {
 		writeError(w, r, apicode.RoleHolderForbidden,
 			"only this project's Legion daemon, with its own broker credential holding legion-status, or a person, with a credential holding the "+
 				model.ScopePerson+" scope, can clear its controller")
 		return
 	}
-	// Only the project's daemon can advance the revision. A manual clear ignores it.
 	var revision *int64
 	if daemon {
 		parsed, err := strconv.ParseInt(string(input.Revision), 10, 64)
@@ -249,7 +234,6 @@ func (s *server) storeProjectController(ctx context.Context, key string, writer 
 		return projectControllerRecord{}, err
 	}
 	if revision != nil && before.Revision != nil {
-		// At the same revision only the same daemon intent is valid, including after a manual clear.
 		if *revision < *before.Revision ||
 			(*revision == *before.Revision &&
 				(!stringPointersEqual(before.publishedSession, session) || !stringPointersEqual(before.publishedStatusSession, statusSession))) {

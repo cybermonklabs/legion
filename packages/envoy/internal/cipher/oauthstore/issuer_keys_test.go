@@ -1,6 +1,6 @@
 package oauthstore_test
 
-//ci:reads packages/envoy/internal/cipher/store/migrations/0068_oauth_issuer_keys.up.sql TestIssuerKeysMigrationKeepsExistingCredentials reads it through os.ReadFile and applies it to a database put back to the schema before it
+//ci:reads packages/envoy/internal/cipher/store/migrations/0071_oauth_issuer_keys.up.sql TestIssuerKeysMigrationKeepsExistingCredentials reads it through os.ReadFile and applies it to a database put back to the schema before it
 
 import (
 	"bytes"
@@ -517,7 +517,6 @@ func TestRetirementUsesActualOutstandingExpiries(t *testing.T) {
 		if state, until := initialKey(t, pool); state != "verifying" || until.InfinityModifier != pgtype.Infinity {
 			t.Fatalf("with a refresh token that never expires the key is %s until %v, want verifying with no end", state, until)
 		}
-		// The credential's revoke: its revoked_at and EndCredential, in one transaction.
 		tx, err := pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -672,7 +671,6 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t0 := time.Unix(1_000_000_000, 0)
-	// The store's clock, which the test moves by hand and the store's background reads read too.
 	clock := clocktest.New(t0)
 	reads := &heldReads{started: make(chan struct{}, 16)}
 	oauthstore.SetIssuerClock(s, clock.Now)
@@ -710,30 +708,23 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 		}
 	}
 
-	// The first pin waits for the first read, which starts at 0; below 30 s nothing reads again.
 	usable(t, pin(t, 0, t.Context()), 0, 0)
 	started(t, "the first pin")
 	usable(t, pin(t, 29*time.Second, t.Context()), 29*time.Second, 0)
 	settled(t)
 
-	// The primary stops answering. The pin at 30 s starts the reload and does not wait for it,
-	// nor does any pin while the snapshot is younger than 60 s, and no second read starts.
 	reads.pause()
 	usable(t, pin(t, 30*time.Second, t.Context()), 30*time.Second, 0)
 	started(t, "the reload at 30 s")
 	usable(t, pin(t, 31*time.Second, t.Context()), 31*time.Second, 0)
 	usable(t, pin(t, 60*time.Second-time.Nanosecond, t.Context()), 60*time.Second-time.Nanosecond, 0)
-	// At 60 s the snapshot is past use: the pin waits for the held read, and its context ends.
 	unavailable(t, pin(t, 60*time.Second, canceled), 60*time.Second)
-	// A pin at 60 s whose context lasts gets the held read's snapshot once the primary answers:
-	// its age counts from 30 s, when the read started.
 	clock.Set(t0.Add(60 * time.Second))
 	waiting := pinRing(s, t.Context())
 	reads.release()
 	usable(t, testwait.Receive(t, "the pin at 60 s that waited for the held read", waiting), 60*time.Second, 30*time.Second)
 	settled(t)
 
-	// That snapshot is 60 s old at 90 s, however recently its read finished.
 	reads.pause()
 	usable(t, pin(t, 89*time.Second, t.Context()), 89*time.Second, 30*time.Second)
 	started(t, "the reload at 89 s")
@@ -741,8 +732,6 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	reads.release()
 	settled(t)
 
-	// A read held from 119 s to 179 s, its whole 60 s, is refused when it finishes: the pin at
-	// 179 s finds no usable snapshot, starts a read of its own and, its context ended, is refused.
 	reads.pause()
 	usable(t, pin(t, 119*time.Second, t.Context()), 119*time.Second, 89*time.Second)
 	started(t, "the reload at 119 s")
@@ -752,7 +741,6 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	reads.pause()
 	unavailable(t, pin(t, 179*time.Second, canceled), 179*time.Second)
 	started(t, "the read at 179 s, since the held read made no usable snapshot")
-	// That read is held for just under 60 s and kept: its snapshot ages from 179 s.
 	clock.Set(t0.Add(239*time.Second - time.Millisecond))
 	reads.release()
 	settled(t)
@@ -760,8 +748,6 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	started(t, "the reload just under 60 s")
 	settled(t)
 
-	// The primary fails each read. The reload at 269 s, when the snapshot read at 239 s is 30 s old,
-	// fails, and no pin reads again until 5 s after it started.
 	reads.failing(errors.New("the primary refused the read"))
 	usable(t, pin(t, 269*time.Second, t.Context()), 269*time.Second, 239*time.Second-time.Millisecond)
 	started(t, "the reload at 269 s")
@@ -774,9 +760,6 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	settled(t)
 	reads.failing(nil)
 
-	// While this broker reads nothing, another stages a key and activates it. The paused broker's
-	// snapshot, 59 s old at 298 s, is still its signer, and a write under it is refused and stores
-	// nothing. Past 60 s it waits for its reload and signs with the new key.
 	admin := oauthstore.New(pool)
 	id := stagedIssuer(t, admin, pool)
 	if err := admin.ActivateIssuerKey(t.Context(), id); err != nil {
@@ -812,7 +795,7 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	settled(t)
 }
 
-// TestIssuerKeysMigrationKeepsExistingCredentials: migration 0068 applied to a database that holds
+// TestIssuerKeysMigrationKeepsExistingCredentials: migration 0071 applied to a database that holds
 // the original singleton secret and a credential of each kind, written before it, keeps the
 // secret's bytes as the ring's key "initial", the stored request of every row byte for byte, and
 // each token's text valid under that key, and names "initial" as every row's signer. A broker
@@ -845,7 +828,6 @@ func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 		}
 		before[writer.table] = raw
 	}
-	// Put back the schema before 0068, leaving the singleton and every credential's bytes.
 	if _, err := pool.Exec(t.Context(), `alter table oauth_device_codes drop column signer_key_id;
 		alter table oauth_access_tokens drop column signer_key_id;
 		alter table oauth_narrowed_access_tokens drop column signer_key_id;
@@ -856,27 +838,27 @@ func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 		drop table oauth_issuer_keys;`); err != nil {
 		t.Fatal(err)
 	}
-	migration, err := os.ReadFile("../store/migrations/0068_oauth_issuer_keys.up.sql")
+	migration, err := os.ReadFile("../store/migrations/0071_oauth_issuer_keys.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), string(migration)); err != nil {
-		t.Fatalf("apply 0068: %v", err)
+		t.Fatalf("apply 0071: %v", err)
 	}
 	afterSecret, err := oauthstore.New(pool).Secret(t.Context())
 	if err != nil || !bytes.Equal(secret, afterSecret) {
-		t.Fatalf("after 0068 the signer's secret is the singleton's bytes = %t, %v; want true", bytes.Equal(secret, afterSecret), err)
+		t.Fatalf("after 0071 the signer's secret is the singleton's bytes = %t, %v; want true", bytes.Equal(secret, afterSecret), err)
 	}
 	for table, raw := range before {
 		var after []byte
 		var signer string
 		if err := pool.QueryRow(t.Context(), "select request::text, signer_key_id from "+table).Scan(&after, &signer); err != nil || signer != "initial" || !bytes.Equal(raw, after) {
-			t.Fatalf("after 0068 %s's row is signed by %q with its request unchanged = %t, %v; want initial and true", table, signer, bytes.Equal(raw, after), err)
+			t.Fatalf("after 0071 %s's row is signed by %q with its request unchanged = %t, %v; want initial and true", table, signer, bytes.Equal(raw, after), err)
 		}
 	}
 	for _, token := range tokens {
 		if err := strategy.Enigma.Validate(t.Context(), token); err != nil {
-			t.Fatalf("a token written before 0068 no longer checks under the singleton's bytes: %v", err)
+			t.Fatalf("a token written before 0071 no longer checks under the singleton's bytes: %v", err)
 		}
 	}
 	if _, err := pool.Exec(t.Context(), `insert into oauth_access_tokens (signature, request_id, request, expires_at)
@@ -894,7 +876,6 @@ func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 		if _, err := rand.Read(first); err != nil {
 			t.Fatal(err)
 		}
-		// An earlier build's Secret: the singleton insert, then its read.
 		if _, err := pool.Exec(t.Context(), `insert into oauth_provider_secret (secret) values ($1) on conflict do nothing`, first); err != nil {
 			t.Fatal(err)
 		}

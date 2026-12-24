@@ -160,7 +160,11 @@ func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person := r.URL.Query().Get("person")
-	switch key, isProject := strings.CutPrefix(r.URL.Path, "/api/v1/access/projects/"); {
+	key, isProject := strings.CutPrefix(r.URL.Path, "/api/v1/access/projects/")
+	member, isMembership := strings.CutPrefix(r.URL.Path, "/api/v1/projects/")
+	member, endsMembership := strings.CutSuffix(member, "/membership")
+	isMembership = isMembership && endsMembership
+	switch {
 	case r.URL.Path == "/api/v1/access/person":
 		s.mu.Lock()
 		asOf := time.Now().UTC().Truncate(time.Microsecond)
@@ -177,8 +181,8 @@ func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
 		write(http.StatusOK, answer)
 	case isProject && strings.HasSuffix(key, "/repositories"):
 		write(http.StatusOK, map[string]any{"project": strings.TrimSuffix(key, "/repositories"), "repositories": []string{}})
-	case isProject && key != "" && !strings.Contains(key, "/"):
-		write(http.StatusOK, map[string]any{"project": key, "visibility": "private", "owner": ada, "person": person,
+	case isMembership && member != "" && !strings.Contains(member, "/"):
+		write(http.StatusOK, map[string]any{"project": member, "visibility": "private", "owner": ada, "person": person,
 			"member_kind": "full", "visible": true, "slack_channels": []string{}})
 	default:
 		write(http.StatusNotFound, map[string]any{"code": "NOT_FOUND", "error": r.URL.Path})

@@ -22,7 +22,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -69,8 +72,6 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 			}},
 		},
 		{
-			// rank_revisions sits beside read_set, keyed by issue and by project, and read_set keeps
-			// its sequences for a daemon that reads no revision.
 			name:     "decision with rank revisions",
 			starting: []string{"LEGION-1"}, holding: []string{"LEGION-4"},
 			body:  `{"returned":[],"starting":["LEGION-1"],"holding":["LEGION-4"],"waiting":[]}`,
@@ -182,8 +183,6 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	}
 }
 
-// A parent's children are read with the parent alone and no project, so Dispatch answers them in
-// every project, and each summary is decoded as the project listing decodes one.
 func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
@@ -210,9 +209,6 @@ func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
 	}
 }
 
-// ParkedLabelled asks Dispatch's listing for the project's issues that carry the legion label in
-// backlog or icebox, filtered by Dispatch, and reads each row with its primary document: the
-// fields a person's approval decides by, read with no issue's detail.
 func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
@@ -252,10 +248,6 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 	}
 }
 
-// release_children reads a child from the project's listing when Dispatch's detail read of it
-// fails, as the summary made an Issue (api's cachedIssueReader), and the copy of Dispatch's issues
-// takes that Issue as a reading of all five values: the Issue keeps the labels the listing showed,
-// with every other field the listing carries.
 func TestASummaryAsAnIssueKeepsItsLabelsAndCreationTime(t *testing.T) {
 	parent := "LEGION-1"
 	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
@@ -304,13 +296,66 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 	}
 }
 
-// madeRead is one request a stand-in Dispatch was sent: its method, its path and its raw query.
+func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
+	t.Parallel()
+	const clearTime = "2026-01-02T01:20:03.123456Z"
+	for _, tc := range []struct {
+		name   string
+		value  any
+		valid  bool
+		clear  any
+		wantAt time.Time
+	}{
+		{name: "missing"},
+		{name: "null"},
+		{name: "false", value: false, valid: true},
+		{name: "cleared", value: false, valid: true, clear: clearTime, wantAt: time.Date(2026, 1, 2, 1, 20, 3, 123456000, time.UTC)},
+		{name: "true", value: true, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-8"
+			evidence := map[string]any{
+				"created_at": "2026-01-02T00:00:00Z", "reopened_at": []any{},
+				"generations": []any{}, "plans": []any{}, "merges": []any{},
+				"pull_requests": []any{}, "dependents": []any{},
+			}
+			if tc.name != "missing" {
+				evidence["generation_observed"] = tc.value
+			}
+			if tc.name != "false" {
+				evidence["generation_cleared_at"] = tc.clear
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key || r.URL.RawQuery != "exclude=artifacts&include=blocker_evidence" {
+					t.Errorf("unexpected blocker evidence request: %s %s", r.Method, r.URL)
+				}
+				writeJSON(t, w, map[string]any{
+					"key": key, "project": "LEGION", "status": "in_progress", "last_seq": 47,
+					"external_links": []any{}, "blocker_evidence": evidence,
+				})
+			}))
+			defer server.Close()
+
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).BlockerEvidence(t.Context(), key)
+			if !tc.valid {
+				if err == nil || !strings.Contains(err.Error(), "incomplete blocker evidence") {
+					t.Fatalf("read blocker evidence with %s generation_observed: got %v, want incomplete evidence", tc.name, err)
+				}
+			} else if err != nil || got.GenerationObserved != tc.value {
+				t.Fatalf("read blocker evidence = %v, %v; want generation_observed = %v", got, err, tc.value)
+			}
+			if tc.valid && !got.GenerationClearedAt.Equal(tc.wantAt) {
+				t.Errorf("generation_cleared_at = %s, want %s", got.GenerationClearedAt, tc.wantAt)
+			}
+		})
+	}
+}
+
 type madeRead struct {
 	method, path, query string
 }
 
-// issueRowAnswer is one answer a stand-in Dispatch gives a read of one issue: a status and a body
-// of a content type, or no answer at all, the read held until its request's context ends.
 type issueRowAnswer struct {
 	status      int
 	contentType string
@@ -318,7 +363,6 @@ type issueRowAnswer struct {
 	held        bool
 }
 
-// issueRowFixture is testdata/issue-row/<name>, as Dispatch served it, answered with status.
 func issueRowFixture(t *testing.T, status int, name string) issueRowAnswer {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", "issue-row", name))
@@ -328,16 +372,12 @@ func issueRowFixture(t *testing.T, status int, name string) issueRowAnswer {
 	return issueRowAnswer{status: status, contentType: "application/json", body: string(body)}
 }
 
-// loggedLine is one record a logger was handed: its level, its message and each attribute as text.
 type loggedLine struct {
 	level   slog.Level
 	message string
 	attrs   map[string]string
 }
 
-// keptRecords is a slog.Handler that keeps each record it is handed. The client logs through the
-// logger it is given and derives none, so a derived handler, which could drop an attribute from
-// what the test reads, is refused.
 type keptRecords struct {
 	mu    sync.Mutex
 	lines []loggedLine
@@ -366,15 +406,6 @@ func (k *keptRecords) kept() []loggedLine {
 	return slices.Clone(k.lines)
 }
 
-// TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt: IssueRow reads one issue's row alone,
-// GET /api/v2/issues/{key}?exclude=artifacts. Where Dispatch refuses that read as one it does not
-// serve (a 4xx but a 404 ISSUE_NOT_FOUND, a 408 and a 429), the client reads the issue's /api/v2
-// detail, then its /api/v1 detail, and the last read's answer decides; before each of those reads
-// it logs one Warn line that names the issue, the refusal and the read it makes next. A missing
-// issue is Missing on every Dispatch, and no refusal of the row read is. An outage, a rate limit
-// and a read that outlives its context are returned at once. The bodies of the captured answers are
-// testdata/issue-row's (its README says how each was read); the rest are written here, since the
-// rule reads a refusal's status and code alone.
 func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	const fallback = "Dispatch does not serve the issue row read; reading the issue's whole detail"
 	row := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts"}
@@ -383,7 +414,6 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	warned := func(refused, read string) loggedLine {
 		return loggedLine{level: slog.LevelWarn, message: fallback, attrs: map[string]string{"issue": "ACME-1", "refused": refused, "read": read}}
 	}
-	// refused is whether err is Dispatch's answer of status with code.
 	refused := func(status int, code string) func(error) bool {
 		return func(err error) bool {
 			var refusal *Error
@@ -392,7 +422,6 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	}
 	parent := "ACME-2"
 	level := 2
-	// acme1 is ACME-1 as row.json, detail-v2.json and detail-v1.json each serve it.
 	acme1 := Issue{
 		Key: "ACME-1", Project: "ACME", Title: "The issue the row read reads", Status: "triage", Parent: &parent, Rank: "U",
 		CreatedAt: time.Date(2026, 12, 1, 6, 49, 36, 460341000, time.UTC),
@@ -414,11 +443,9 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 		answers  []issueRowAnswer
 		requests []madeRead
 		want     Issue
-		// fails holds the error of a row that reads no issue; nil where the read answers want.
-		fails   func(error) bool
-		missing bool
-		warns   []loggedLine
-		// deadline bounds the caller's context; 0 is a context with none.
+		fails    func(error) bool
+		missing  bool
+		warns    []loggedLine
 		deadline time.Duration
 	}{
 		{name: "a. a Dispatch with the row read", answers: []issueRowAnswer{rowBody}, requests: []madeRead{row}, want: acme1},
@@ -510,11 +537,6 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	}
 }
 
-// Every request names the daemon and the build it runs in its User-Agent, a read and a write
-// alike, so Dispatch's access log tells the daemon's calls apart: the release or the commit the
-// caller names (Release), and `(devel)` where it names neither, which is what a build linked with
-// neither a release nor a revision hands it, and what a client made with no Release option sends.
-// Its paths stay on /api/v1.
 func TestTheClientNamesItself(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -553,10 +575,6 @@ func TestTheClientNamesItself(t *testing.T) {
 	}
 }
 
-// Every request states the contract its client was made with (New) in Legion-Daemon-Contract: a
-// read, the read-back of a stored event, which goes through a client of its own that follows no
-// redirect, and every write of the table, keyed writes among them. Dispatch takes an authenticated
-// daemon request that states none as one from a daemon that drops a typed block holding a list.
 func TestEveryRequestStatesTheContractItsClientWasMadeWith(t *testing.T) {
 	const contract = 20261221072851
 	var sent []string
@@ -602,8 +620,6 @@ func TestEveryRequestStatesTheContractItsClientWasMadeWith(t *testing.T) {
 	}
 }
 
-// An issue's resolved repository is Dispatch's to compute (its own, else its nearest ancestor's,
-// else the project's default); the list and the issue's row carry it, and null reads as none.
 func TestListAndDetailCarryTheResolvedRepository(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -637,8 +653,6 @@ func TestListAndDetailCarryTheResolvedRepository(t *testing.T) {
 	}
 }
 
-// Whether Dispatch's GitHub App is installed on a repository is its app-installation route's
-// answer; a Dispatch older than the route answers 404, which the caller tells apart (Missing).
 func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -665,9 +679,6 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 	}
 }
 
-// A project's default repository is what Dispatch's project list carries for it, read by its key:
-// a project with none carries no default_repo and reads as "", and a project the list does not
-// hold is an error naming it.
 func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects" {
@@ -692,8 +703,6 @@ func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
 	}
 }
 
-// A hand-over is one PATCH carrying the status and an additive legion label under the daemon's
-// actor, so concurrent labels survive and the one event it makes carries both.
 func TestHandOverWritesTheStatusAndTheLabelsInOnePatch(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/issues/LEGION-4" {
@@ -723,9 +732,6 @@ func TestHandOverWritesTheStatusAndTheLabelsInOnePatch(t *testing.T) {
 	}
 }
 
-// A hand-over of an issue a person already labelled writes only the status, but on the same
-// precondition: expected_sequence, so a person's park between the daemon's read and its write is
-// refused (ISSUE_CHANGED) rather than overwritten. It adds no label, since the issue carries one.
 func TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]json.RawMessage
@@ -743,9 +749,6 @@ func TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence(t *testing.T) {
 	}
 }
 
-// SetStatusAt writes as the daemon's own session, at the sequence of the caller's reading
-// (expected_sequence), and answers the issue as Dispatch's PATCH leaves it: the issue's fields at
-// the top level, beside Dispatch's write advice, at the sequence of the event the write made.
 func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/issues/LEGION-4" {
@@ -782,15 +785,9 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	}
 }
 
-// SetAcceptanceStatus is SetStatusAt with refuse_open_foreign_children set, fenced on the sequence
-// of the caller's read (expected_sequence), and SetStatusAt sends no such field. Dispatch's 409
-// FOREIGN_CHILD_OPEN comes back as an *Error naming each open child of another project, which
-// ForeignChildrenOpen reads; another refusal's issues list, of a shape of its own, is not read as
-// children and leaves its code and message standing.
 func TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal(t *testing.T) {
 	var refuse, foreignShape bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Dispatch's keyed layer names the request's key back on every answer to a keyed write.
 		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
 		var body map[string]json.RawMessage
 		decodeJSON(t, r, &body)
@@ -842,14 +839,6 @@ func TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal(t *testin
 	}
 }
 
-// With Dispatch's parent status rule (R24) in the issue's project, a flagged done is refused 409
-// PARENT_STATUS_CONFLICT before the open-child check, naming every issue below that holds the rule:
-// each open child, in any project, an iceboxed child of another project among them, and below each
-// closed child the nearest open issue (relation descendant), each with its relation. The client
-// reads its child and descendant entries as the issues that hold the close (ForeignChildrenOpen),
-// each with the project of its key, and leaves out a parent entry, which only a create or a move
-// under a closed parent carries. A refusal that names no issue below, only a parent, is no
-// open-child refusal: its code and message stand.
 func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *testing.T) {
 	var body string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -886,10 +875,6 @@ func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
 	}
 }
 
-// A claim release is a DELETE on the issue's claim, under the daemon's own session. It sends a
-// body carrying that actor and nothing else: Dispatch's route decodes the request, so a release
-// with no JSON body would be refused before it reached the claim. A claim this caller may not
-// release comes back as Dispatch's 409.
 func TestReleaseClaimDeletesTheClaimUnderTheDaemonSession(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete || r.URL.EscapedPath() != "/api/v1/issues/LEGION-4/claim" {
@@ -937,9 +922,6 @@ func TestReleaseClaimDeletesTheClaimUnderTheDaemonSession(t *testing.T) {
 	}
 }
 
-// The gated-steps publish is a PUT on the project, under the daemon's own session, and it always
-// names a list: Dispatch refuses a body with no `steps` rather than reading it as the empty list,
-// so a deployment that gates nothing has to send `[]` for its publish to land.
 func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -1070,12 +1052,6 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 	}
 }
 
-// A document's reviews are read as Dispatch lists them, newest first: each one's version, state,
-// actor, time, the reason it gave (none for an approval given with nothing beside it, whether
-// Dispatch sends a null or leaves the field out) and its kind, `person` on each. The answer holds
-// no `carries_version`, so CarryKnown is false on each, as on a review stored before Dispatch
-// recorded carries. The approval request Dispatch sends beside them is read by nothing, so it is
-// not decoded. A document Dispatch does not know is its 404 (Missing).
 func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -1121,11 +1097,6 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	}
 }
 
-// One version of a document is read for the markdown Dispatch stored for it, "" included. A version
-// the document does not have is Dispatch's 404 (Missing), and an answer carrying no markdown is an
-// error, never an empty document. Dispatch answers every stored file's version as an attachment:
-// an image's version, and a file saved as JSON whose bytes spell a document version holding "",
-// are each ErrStoredFile.
 func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	const markdown = ":::requirement{#r1}\nThe requirement.\n:::\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1179,9 +1150,6 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	}
 }
 
-// A document upload sends the name, the markdown and the daemon's actor, and no other field,
-// since Dispatch's JSON upload decoder refuses an unknown one. The slug comes from the artifact
-// Dispatch answers with. An answer that names no slug is an error, and so is Dispatch's refusal.
 func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *testing.T) {
 	const content = "# The full list\n\n```\nabc first commit\n```\n"
 	answers := []func(w http.ResponseWriter){
@@ -1253,11 +1221,6 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	}
 }
 
-// The read of a document's token answers the whole-document token and the version, and a document
-// the issue does not hold is ErrDocumentNotFound around Dispatch's own refusal. An upload over a
-// token names it as the precondition, and one with no token names none. A token the document moved
-// past is refused 409 PRECONDITION_FAILED: the answer is a StaleDocument carrying the token that
-// stands, which PermanentRefusal still reads as Dispatch's coded refusal.
 func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *testing.T) {
 	const standing = "sha256:b"
 	var preconditions []string
@@ -1321,15 +1284,10 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 	}
 }
 
-// approvedAtLatestBody is the artifact read of a Dispatch that sends no hash-gate field: LEGION-6's
-// document approved at its latest version 3 by user:alice, the review at sequence 12.
-// TestHashGateApprovalReadsTheVerdict reads it as version mode too.
 var approvedAtLatestBody = map[string]any{"id": "artifact-6", "issue_key": "LEGION-6", "approval": map[string]any{
 	"state": "approved", "latest_version": 3, "version": 3, "at": "2026-10-23T18:00:00.123456Z", "seq": 12,
 	"by": map[string]any{"kind": "user", "id": "alice"}}}
 
-// The artifact read carries the approval Dispatch derives, who gave the review it shows, the latest
-// review's time and its event's sequence (none from a Dispatch that predates the sequence).
 func TestApprovalReturnsCurrentDocumentApproval(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -1377,8 +1335,6 @@ func TestApprovalReturnsCurrentDocumentApproval(t *testing.T) {
 	}
 }
 
-// While an approval request is open the artifact read names it and whose turn it waits on; once a
-// review answered it, the ask Dispatch still names is no open request, and the read names none.
 func TestApprovalNamesOnlyAnOpenRequest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1410,9 +1366,6 @@ func TestApprovalNamesOnlyAnOpenRequest(t *testing.T) {
 	}
 }
 
-// The list and the issue's row carry the issue's claim, which the daemon keeps as `<kind>:<id>`;
-// null reads as nobody. A claim naming no actor is unread, as the decoder takes it on an issue
-// event: not nobody, but a claim the daemon cannot name.
 func TestReadsCarryTheClaimHolder(t *testing.T) {
 	claimed := map[string]any{"actor": map[string]any{"kind": "user", "id": "alice"}, "at": "2026-10-23T18:00:00Z"}
 	actorless := map[string]any{"actor": map[string]any{"kind": "user"}}
@@ -1468,7 +1421,6 @@ func TestReadsCarryTheClaimHolder(t *testing.T) {
 	}
 }
 
-// A changes request counts only on Dispatch's latest version: a newer version supersedes it.
 func TestChangesRequestedLatestNamesOnlyTheLatestVersion(t *testing.T) {
 	reason := "name the rollback path"
 	if version, got := (Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason}).ChangesRequestedLatest(); version != 4 || got != reason {
@@ -1482,17 +1434,6 @@ func TestChangesRequestedLatestNamesOnlyTheLatestVersion(t *testing.T) {
 	}
 }
 
-// A handoff record is written as the daemon itself, naming the step's session in step_session,
-// under the write's key, and answers with its issue, phase, version, author and step session. The
-// same key with another body is Dispatch's 422 KEY_REUSED, which the error carries.
-//
-// An answer is the write's own only where its author is the session the client writes as (the
-// daemon's own) and its step_session is the write's session. A 201 that names no step_session -
-// a Dispatch from before the field took the write and dropped it - or another one is a failed
-// write, refused naming it, so the completion is not answered with a record that names no step.
-// A write whose answer was lost (409 KEY_COMMITTED) answers the phase's newest record only where it
-// is the write's own by the same rule and its body is the write's; any other author, step session
-// or report is the refusal, so the completion never names a record that holds another report.
 func TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey(t *testing.T) {
 	const key = "legion-handoff-0123"
 	const daemon = "legion-daemon:LEGION"
@@ -1564,11 +1505,6 @@ func TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey(t *testin
 	}
 }
 
-// Dispatch stores a handoff body with each CR LF and each lone CR as a line feed, so the recovery
-// of a write whose answer was lost (409 KEY_COMMITTED) compares the newest record's body with the
-// write's as Dispatch stores it: a report that holds a CR is the record the write landed, not
-// another report refused at every retry. A newest record that holds another report is still the
-// refusal.
 func TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR(t *testing.T) {
 	const daemon = "legion-daemon:LEGION"
 	sent := "{\"head\":\"lost\",\r\n\"note\":\"x\"\r}"
@@ -1597,10 +1533,6 @@ func TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR(t *testing.T) {
 	}
 }
 
-// An ask reads back with its state and who closed it, as GET /api/v1/asks/{id} answers it beside
-// the ask's thread, which this read leaves to AskThread (replies.go): a resolved ask names its
-// resolver, an answered one the person whose answer closed it, and an open one nobody. An answer
-// that names no state is an error, and an ask Dispatch does not have is Missing.
 func TestAskReadsTheStateAndWhoClosedIt(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -1648,9 +1580,6 @@ func TestAskReadsTheStateAndWhoClosedIt(t *testing.T) {
 	}
 }
 
-// request makes Dispatch's coded refusal an *Error. Whoami reads it, since it returns every
-// refusal as request made it, where IssueRow reads on past most 4xx answers
-// (TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt).
 func TestClientReturnsDispatchErrorForCoded4xx(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": "ISSUE_CLOSED", "error": "issue is closed"})
@@ -1704,9 +1633,64 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	}
 }
 
-// TestTheBearerReachesNoOtherHostARedirectNames: the bearer goes on every request to Dispatch's own
-// host, a redirect there included, and on none to another host a redirect names, as when the
-// client set the header itself and Go's client dropped it on such a redirect.
+func TestSelectedRequestClockBoundsTheRealHTTPCall(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		caller bool
+	}{
+		{name: "client timeout"},
+		{name: "earlier caller deadline", caller: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			received := make(chan string, 1)
+			canceled := make(chan error, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+				received <- request.URL.Path
+				<-request.Context().Done()
+				canceled <- request.Context().Err()
+			}))
+			defer server.Close()
+
+			start := time.Now()
+			requestClock := clocktest.New(start)
+			callerClock := clocktest.New(start)
+			ctx, cancel := callerClock.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			client := New(server.URL, dispatchtest.Contract, nil, WithRequestClock(func(method, path string) clock.Clock {
+				if method == http.MethodGet && strings.HasPrefix(path, "/api/v2/issues/LEGION-11?") {
+					return requestClock
+				}
+				return nil
+			}))
+			result := make(chan error, 1)
+			go func() {
+				_, err := client.IssueRow(ctx, "LEGION-11")
+				result <- err
+			}()
+
+			if path := testwait.Receive(t, "the actual HTTP handler to receive an issue read", received); path != "/api/v2/issues/LEGION-11" {
+				t.Fatalf("issue read used path %q", path)
+			}
+			if timers := requestClock.Armed(); len(timers) != 1 || !timers[0].Equal(start.Add(requestTimeout)) {
+				t.Fatalf("request timers = %v, want the client's %v deadline", timers, requestTimeout)
+			}
+			if tc.caller {
+				callerClock.Advance(time.Second)
+			} else {
+				requestClock.Advance(requestTimeout)
+			}
+			if err := testwait.Receive(t, "the HTTP client to return its deadline error", result); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("read issue error = %v, want context deadline exceeded", err)
+			}
+			if err := testwait.Receive(t, "the HTTP handler to observe the disconnect", canceled); !errors.Is(err, context.Canceled) {
+				t.Fatalf("server request error = %v, want context canceled", err)
+			}
+		})
+	}
+}
+
 func TestTheBearerReachesNoOtherHostARedirectNames(t *testing.T) {
 	var mu sync.Mutex
 	presented := map[string]string{}
@@ -1836,9 +1820,6 @@ func TestMessageBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 	}
 }
 
-// An event carries at most the first part of a long body and says so; the whole of it, the outbox
-// marker at its end included, is read from the message itself. A body the event carries whole is
-// read from the event alone, so the common message costs no second request.
 func TestMessageBodiesSinceReadsACutBodyFromItsMessage(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	whole := strings.Repeat("x", 40000) + "\n\n<!-- legion-outbox:7 -->"
@@ -1871,11 +1852,6 @@ func TestMessageBodiesSinceReadsACutBodyFromItsMessage(t *testing.T) {
 	}
 }
 
-// An issue message its author deleted keeps its message.created
-// event, and every read of that event gives no part of its body: the payload carries deleted_at
-// and deleted_by in place of body. A deleted message is no notice the outbox already posted, so
-// the read passes over it and goes on; it must not refuse the whole read, which would leave the
-// outbox row retrying for as long as the deleted message stands inside its window.
 func TestMessageBodiesSincePassesOverADeletedMessage(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1903,9 +1879,6 @@ func TestMessageBodiesSincePassesOverADeletedMessage(t *testing.T) {
 	}
 }
 
-// The pass over a deleted message is for that message alone: a message.created event with no body
-// and no deleted_at is a payload the daemon cannot read, and the read still refuses it rather than
-// pass a notice the outbox may have posted.
 func TestMessageBodiesSinceStillRefusesAStandingMessageWithNoBody(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1923,8 +1896,6 @@ func TestMessageBodiesSinceStillRefusesAStandingMessageWithNoBody(t *testing.T) 
 	}
 }
 
-// Dispatch keeps a label's case as typed and treats labels differing only in case as one label, so
-// the label that hands an issue to Legion matches in any case, and nothing else stands in for it.
 func TestCarriesLegionLabelMatchesTheLabelInAnyCaseAndNothingElse(t *testing.T) {
 	for _, tc := range []struct {
 		labels []string
@@ -1943,10 +1914,6 @@ func TestCarriesLegionLabelMatchesTheLabelInAnyCaseAndNothingElse(t *testing.T) 
 	}
 }
 
-// A daemon newer than its Dispatch sends fields the older server does not know yet (labels_add,
-// expected_sequence on a hand-over), which it answers 400 INVALID_JSON naming the unknown field.
-// That refusal ends when Dispatch is upgraded, so it is ridden out, not taken as permanent, and the
-// two need not be deployed in a set order. Any other unknown field or malformed body stays permanent.
 func TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField(t *testing.T) {
 	for _, field := range []string{"labels_add", "expected_sequence"} {
 		unknown := &Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: `invalid JSON body: json: unknown field "` + field + `"`}
@@ -1962,9 +1929,6 @@ func TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField(t *testing.T
 	}
 }
 
-// The boot catch-up reads an issue's event log after a sequence, oldest first, page after page
-// until a short page, each event as Dispatch served it; a page that does not ascend past the last
-// sequence read is refused rather than read again.
 func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 	var afters []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2193,12 +2157,6 @@ func clientWrites() []clientWrite {
 	}
 }
 
-// TestEveryWriteNamesTheSessionItsClientWritesAs: every write of the daemon's client names an
-// actor, and Dispatch takes the write of a broker token that proves a session only where that
-// actor names the same session (ACTOR_SESSION_MISMATCH). A client made with no option names the
-// session of the daemon of the key's project (DaemonSession) and sends each body byte for byte as
-// it did before WritesAs. A client made WritesAs a session names that session on every write, on
-// an issue of another project too, and changes nothing else in the body.
 func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 	for _, write := range clientWrites() {
 		t.Run(write.method, func(t *testing.T) {
@@ -2237,7 +2195,6 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 						if answer == "" {
 							answer = "{}"
 						}
-						// Dispatch's keyed layer names a keyed request's key back.
 						if key := r.Header.Get(IdempotencyKeyHeader); key != "" {
 							w.Header().Set(IdempotencyKeyHeader, key)
 						}

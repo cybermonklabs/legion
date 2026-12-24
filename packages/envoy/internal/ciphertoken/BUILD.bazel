@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 go_library(
     name = "ciphertoken",
@@ -40,7 +41,7 @@ go_library(
 
 go_test(
     name = "ciphertoken_test",
-    timeout = "long",  # keep
+    size = "small",  # keep
     srcs = [
         "approve_only_test.go",
         "brokertoken_address_test.go",
@@ -53,18 +54,18 @@ go_test(
         "export_test.go",
         "googleaccount_test.go",
         "googleaccounts_test.go",
+        "legion_daemon_prefix_test.go",
         "membership_held_test.go",
         "principal_test.go",
         "resultstoken_test.go",
         "revocation_model_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "revocation.qnt",
+        "//:bazel_pins",  # keep
+    ],
     embed = [":ciphertoken"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
-    # The revocation model's replays run the declared Quint (bazel/tools/defs.bzl's quint tool):
-    # with-tools.sh puts the pinned Quint first on PATH and sets QUINT_HOME to its pinned
-    # evaluator, and the replays fail rather than skip without them.
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -72,10 +73,12 @@ go_test(
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
@@ -84,13 +87,10 @@ go_test(
         "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )
 
-# The revocation model's replays, which tests/models/manifest.json's revocation entry names: they
-# run revocation.qnt through the pinned Quint and replay its traces against the verifier, with the
-# declared Quint as ciphertoken_test runs them. They are in the data of :formal_model_revocation,
-# which runs them through the models command (`models run revocation`).
 # keep
 go_test_part(
     name = "ciphertoken_revocation_test",
@@ -103,47 +103,52 @@ go_test_part(
         ]),
         "-test.v",
     ],
-    data = glob(["testdata/**"]) + ["revocation.qnt"],
+    data = glob(["testdata/**"]) + [
+        "revocation.qnt",
+        "//:bazel_pins",  # keep
+    ],
     tools = ["quint"],
 )
 
-# Job test-arm64: the revocation model's run as tests/models/matrix-leg.sh runs it: `models run
-# revocation --depth ci --enforce-limit` with the settings `models select` gives, from the root:
-# Quint's simulation of the bound and the replay of its traces against the verifier
-# (:ciphertoken_revocation_test). Its data are the replays, every file of the model's directory,
-# which is this package's and holds the code paths the manifest lists, with the package
-# ciphertokentest below it, the manifest and models under tests/models and the models command;
-# exclusive-if-local, so it runs alone, with a 25-minute deadline.
 # keep
-step_test(
+go_srcs(
+    name = "formal_model_go_srcs",
+    testonly = True,
+    visibility = ["//tests/models:__pkg__"],
+    deps = [":ciphertoken_test"],
+)
+
+# keep
+with_tools_test(
     name = "formal_model_revocation",
-    command = [
+    size = "small",
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "run",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "revocation",
+        "revocation/quint",
     ],
     data = [
-        ":all_files",
-        ":ciphertoken_revocation_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//:go_work",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
+        "//tests/models:revocation_model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 1500,
+    deadline = 60,
     tags = [
+        "block-network",
         "cpu:16",
-        "exclusive-if-local",
-        "no-sandbox",
-        "requires-network",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "quint",
+        "source_tree",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -155,8 +160,6 @@ exports_files(
     ],
 )
 
-# envoy-client's dispatch-job-result.test.ts holds its copy of Dispatch's token-check wait to
-# introspectTimeout in this source.
 # keep
 exports_files(
     ["introspect.go"],

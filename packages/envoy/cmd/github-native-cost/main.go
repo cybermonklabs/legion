@@ -1,4 +1,3 @@
-// Command github-native-cost evaluates native GitHub receipts with the shared reader.
 package main
 
 import (

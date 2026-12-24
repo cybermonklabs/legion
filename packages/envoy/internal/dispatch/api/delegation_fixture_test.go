@@ -21,11 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const delegationOnlyCode = "DELEGATION_ONLY_TOKEN"
 
-// Reflection keeps the same handler assertions runnable before the verifier gains its opt-in.
 func serveDelegationForTest(options *ciphertoken.Options) {
 	field := reflect.ValueOf(options).Elem().FieldByName("ServesDelegation")
 	if field.IsValid() && field.CanSet() && field.Kind() == reflect.Bool {
@@ -183,8 +183,6 @@ func requireDelegationRefusal(t *testing.T, what string, response *httptest.Resp
 	}
 }
 
-// A keyed replay answers the resource as it now stands (TestAReplayKeepsTheFirstAnswersShape),
-// so the record's id and recorded actor, not the bytes, show which write it replayed.
 func requireDelegationReplay(t *testing.T, what string, first, again *httptest.ResponseRecorder) {
 	t.Helper()
 	var original, replay struct {
@@ -223,6 +221,24 @@ type delegationScene struct {
 	conversation    string
 }
 
+func (rig *delegationAPIRig) deliveredMessage(t *testing.T, create func() string) string {
+	t.Helper()
+	published, stop := rig.deps.Events.Subscribe()
+	defer stop()
+	relayBesideOnce(t, rig.database)
+	id := create()
+	for {
+		event := testwait.Receive(t, "the relay's message.delivery receipt for "+id, published)
+		if event.Type == "" {
+			t.Fatalf("the event subscription closed before message %s was delivered", id)
+		}
+		if receipt, ok := event.Payload.(model.MessageDeliveryEventPayload); ok &&
+			event.Type == "message.delivery" && receipt.MessageID == id && receipt.Attempt == 1 {
+			return id
+		}
+	}
+}
+
 func (rig *delegationAPIRig) scene(t *testing.T, project projectFixture) delegationScene {
 	t.Helper()
 	scene := delegationScene{projectFixture: project}
@@ -234,10 +250,14 @@ func (rig *delegationAPIRig) scene(t *testing.T, project projectFixture) delegat
 		"body": "Can you answer?", "mentions": []map[string]any{{"target": "session:" + rig.subject}},
 	})
 	settledCommentDeliveries(t, rig.database, scene.mentioned)
-	scene.delivered = createIssueMessage(t, rig.handler, project.issue, map[string]any{
-		"body": "An issue delivery.", "target": "session:" + rig.subject, "delivery": "btw",
-	}, "alice").ID
-	scene.conversation = createdID(t, postAgentMessage(t, rig.handler, rig.subject, map[string]any{"body": "A conversation question.", "delivery": "btw"}, "alice"))
+	scene.delivered = rig.deliveredMessage(t, func() string {
+		return createIssueMessage(t, rig.handler, project.issue, map[string]any{
+			"body": "An issue delivery.", "target": "session:" + rig.subject, "delivery": "btw",
+		}, "alice").ID
+	})
+	scene.conversation = rig.deliveredMessage(t, func() string {
+		return createdID(t, postAgentMessage(t, rig.handler, rig.subject, map[string]any{"body": "A conversation question.", "delivery": "btw"}, "alice"))
+	})
 	return scene
 }
 

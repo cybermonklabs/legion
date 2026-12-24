@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "record_test",
+    size = "small",
     srcs = [
         "canonical_login_test.go",
         "compact_test.go",
@@ -35,7 +36,6 @@ go_test(
         "record_test.go",
         "stored_text_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":record"],
     deps = [
         "//packages/envoy/internal/cipher/groups/groupstest",

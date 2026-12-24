@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// TestVerifierCarriesHeld (K3): an introspection answer that is active and held reaches both
-// checks as Caller.Held, a held answer being a live one: it is kept in the cache as any live answer
-// is, until its deadline (its introspection's send plus the validity it names), so a request and a
-// heartbeat before that deadline read it from there, and the broker is asked again once the
-// deadline has come, when its answer that the person is no longer held reaches the caller.
-//
-// Control: callerOf leaving Held false; the held answer reaches Verify not held and the test fails.
 func TestVerifierCarriesHeld(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -53,21 +46,11 @@ func TestVerifierCarriesHeld(t *testing.T) {
 	}
 }
 
-// TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil (K11, c-iap-deadline): an introspection answer
-// that is live, not held and carries not_held_until reaches both checks as Caller.NotHeldUntil, a
-// field that describes the answer and times nothing. The broker counts the answer's validity no
-// later than that deadline: the whole seconds left to it. So the verifier keeps it until its own
-// deadline, the send of its introspection plus that validity, which comes no later than
-// not_held_until: a request a millisecond before, and a heartbeat, read the kept answer, and a
-// request at it asks the broker again. The broker then answers the deadline passed
+// The broker counts a not-held answer's validity no later than its not_held_until: the whole
+// seconds left to it. Once that deadline passes, the broker answers it passed
 // (oauthwire.NotHeldUntilPassed) with no validity at all, which every check refuses
 // ErrStandingLapsed, unavailable and not a refusal of the token, and never remembers. A held
-// answer carrying a deadline is kept for its whole validity, past its not_held_until, as every
-// held answer is, and is never lapsed: a hold is refused as held. A held answer that holds for no
-// time is its token's expiry, never a lapse.
-//
-// Control: live reading no deadline (timedAnswer.check removed) admits the lapsed answer at the
-// deadline, and the test fails naming it.
+// answer that holds for no time is its token's expiry, never a lapse.
 func TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -75,7 +58,6 @@ func TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil(t *testing.T) {
 	deadline := rig.clock.now().Truncate(time.Second).Add(3 * time.Second)
 	served := liveToken(caller.jkt, time.Hour)
 	served.NotHeldUntil = deadline.Unix()
-	// The whole seconds left to the deadline, as the broker counts the answer's validity.
 	left := int64(deadline.Sub(rig.clock.now()) / time.Second)
 	served.ValidFor = new(left)
 	rig.broker.Says(token, served)
