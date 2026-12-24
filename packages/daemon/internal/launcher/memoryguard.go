@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
@@ -422,13 +423,27 @@ func (c *podClassifier) testPGClientTitle(title string) bool {
 	}
 	user, rest, _ := strings.Cut(title, " ")
 	database, rest, _ := strings.Cut(rest, " ")
-	host, _, _ := strings.Cut(rest, " ")
-	if user == "" || database == "" {
+	host, activity, _ := strings.Cut(rest, " ")
+	if user == "" || database == "" ||
+		strings.IndexFunc(user, unicode.IsSpace) >= 0 || strings.IndexFunc(database, unicode.IsSpace) >= 0 {
 		return false
 	}
 	if host == "[local]" {
-		return c.testPGBootstrapUser != "" && user != c.testPGBootstrapUser
+		if c.testPGBootstrapUser == "" || user == c.testPGBootstrapUser {
+			return false
+		}
+	} else if !testPGLoopbackHost(host) {
+		return false
 	}
+	for word := range strings.FieldsSeq(activity) {
+		if word == "[local]" || testPGLoopbackHost(word) {
+			return false
+		}
+	}
+	return true
+}
+
+func testPGLoopbackHost(host string) bool {
 	port, ok := strings.CutPrefix(host, "127.0.0.1(")
 	if !ok {
 		return false

@@ -669,6 +669,9 @@ func TestIssueGuardTerminatesTheGrowingTestPostgresClient(t *testing.T) {
 		{"ordinary socket client beside launcher setup", "postgres: legion_test test_db [local] SELECT", "postgres: " + strings.TrimSpace(string(account)) + " template1 [local] CREATE EXTENSION"},
 		{"user name with a space", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: test user test_db [local] SELECT"},
 		{"database name with a space", "postgres: legion_test test_db [local] SELECT", "postgres: legion_test test db 127.0.0.1(40001) SELECT"},
+		{"database name contains a socket host", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: legion_test sales [local] 127.0.0.1(40002) SELECT"},
+		{"database name contains a loopback host", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: legion_test sales 127.0.0.1(5432) 127.0.0.1(40002) SELECT"},
+		{"user name with a space and host-shaped database", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: test user [local] 127.0.0.1(40002) SELECT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testGuardTerminatesGrowingTestPostgresClient(t, tc.client, tc.protected)

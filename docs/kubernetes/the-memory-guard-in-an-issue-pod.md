@@ -370,6 +370,7 @@ Outside every role it protects:
 
 - the test database's postmaster, the launcher's direct child whose executable is `postgres` and whose working directory is the test database's data directory, and its descendants other than recognised client backends:
   the guard ranks a direct child whose client title has plain single-word user and database names and names `127.0.0.1(<port>)` or `[local]`.
+  A title with a second host field stays protected because a word in a name can look like the host.
   PostgreSQL's native maintenance workers and the launcher's bootstrap-superuser socket sessions for setup and reset stay protected.
   It sends `SIGTERM` to each selected backend's PID, never to the postmaster or a process group.
   Other sessions can continue.
