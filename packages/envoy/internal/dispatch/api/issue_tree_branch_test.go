@@ -440,6 +440,12 @@ func TestTreeRootCommentWindows(t *testing.T) {
 	if invalid.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
 		t.Fatalf("a malformed cutoff must still be refused: %d %s", invalid.Code, invalid.Body.String())
 	}
+	for _, given := range []string{"branch=", "kind=", "cursor=", "comments_before="} {
+		empty := dispatchRequest(t, handler, http.MethodGet, path+"?"+given, nil, "alice")
+		if code, _ := refusalOf(t, empty); empty.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+			t.Errorf("%s must be refused as an empty value: %d %s", given, empty.Code, empty.Body.String())
+		}
+	}
 }
 
 func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
