@@ -208,14 +208,14 @@ func (b *binary) testFixpoint(test *funcNode) reached {
 	s.settle()
 	read := newReader(s)
 	read.bin = b
+	read.seedReads = b.seedReads
+	found := read.reachOf(test, s.reachable())
 	reused := 0
-	for fn, sr := range b.seedReads {
-		if sr.stands(s) {
-			read.bodies[fn] = sr.read
+	for fn, body := range read.bodies {
+		if sr, ok := b.seedReads[fn]; ok && sr.read == body {
 			reused++
 		}
 	}
-	found := read.reachOf(test, s.reachable())
 	b.reused.Add(int64(reused))
 	b.reread.Add(int64(len(read.bodies) - reused))
 	return found
