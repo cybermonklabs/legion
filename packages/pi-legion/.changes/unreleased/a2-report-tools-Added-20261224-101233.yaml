@@ -2,8 +2,9 @@ kind: Added
 body: |-
   An A2 session's `legion` tool offers `report` (workers), `declare_wait` and `read_build`. `report`
   writes the session's one report to Dispatch's handoff route with its session request, attempt,
-  outcome and evidence, under one Idempotency-Key per call. `declare_wait` takes `waitId` and
-  `endsOn`, the event types that end the wait.
+  outcome and evidence, under one Idempotency-Key per request and attempt, so a report sent again
+  after a lost reply gets the first answer. `declare_wait` takes `waitId` and `endsOn`, the event
+  types that end the wait.
 time: 2026-12-24T10:12:33Z
 custom:
   Issue: INFRA-3570
