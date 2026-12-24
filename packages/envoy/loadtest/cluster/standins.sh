@@ -408,23 +408,29 @@ file_store_rewrite() {
 }
 
 stub_legion_start() {
-  local name=$1 rate=$2 job=stub-legion-$1 url secrets pod
+  local name=$1 rate=$2 url pod
   url=http://${P}stub-legion.$NS.svc:$STUB_LEGION_PORT
   copy_is_ours "the Service ${P}stub-legion and each project's Legion setting" ||
     die "replay-mix: refusing to start the Legion daemons' stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-legion.yaml
   runner_exec mkdir -p "$STUB_LEGION_DIR" || die "replay-mix: mkdir $STUB_LEGION_DIR in the runner failed"
   runner_put "$RUN_DIR/tmp/legion-sample.json" "$STUB_LEGION_DIR/sample.json"
-  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -l "$secrets" "$job" /work/loadgen stub-legion -listen "0.0.0.0:$STUB_LEGION_PORT" -sample "$STUB_LEGION_DIR/sample.json" \
-    -token-file "$secrets/stub-legion-tokens" -nats "nats://${P}nats.$NS.svc:4222" -multiple "$rate" -dispatch-url "http://${P}dispatch.$NS.svc:8766"
+  stub_legion_serve "$name" "$rate" "replay-mix $name: the Legion daemons' stand-in"
   pod=$(find_pod dispatch || true)
   [ -n "$pod" ] || die "replay-mix $name: no running Dispatch pod to name the Legion daemons' stand-in in each project's setting"
-  stand_in_wait legion http "$STUB_LEGION_TRIES" "$job" "replay-mix $name: the Legion daemons' stand-in"
   runner_exec /work/loadgen legion-settings -dispatch-url "http://${P}dispatch.$NS.svc:8766" -state-url "$url" -person "$STUB_LEGION_ACTOR" \
     -projects "$(state '[.stub_legion_projects[].project] | join(",")')" ||
     die "replay-mix $name: loadgen legion-settings did not name the Legion daemons' stand-in in each project's Legion setting (above)"
   note "replay-mix $name: each project's Legion daemon is loadgen stub-legion, publishing $rate times each one's day ($(state '[.stub_legion_projects[] | "\(.project): \(.events_per_day) events and \(.whole_reads_per_day) whole reads"] | join("; ")')), its answer time $(stand_in_says "$(state '.stub_legion | tojson')")"
+}
+
+stub_legion_serve() {
+  local name=$1 rate=$2 who=$3 job=stub-legion-$1 secrets
+  shift 3
+  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
+  runner_start -l "$secrets" "$job" /work/loadgen stub-legion -listen "0.0.0.0:$STUB_LEGION_PORT" -sample "$STUB_LEGION_DIR/sample.json" \
+    -token-file "$secrets/stub-legion-tokens" -nats "nats://${P}nats.$NS.svc:4222" -multiple "$rate" -dispatch-url "http://${P}dispatch.$NS.svc:8766" "$@"
+  stand_in_wait legion http "$STUB_LEGION_TRIES" "$job" "$who"
 }
 
 stub_embed_check_opts() {
@@ -446,7 +452,7 @@ stub_embed_check_opts() {
 }
 
 stub_embed_start() {
-  local name=$1 job=stub-embed-$1 dir=/work/stub-embed/$1 secrets answer=() described i delays=()
+  local name=$1 described i
   copy_is_ours "the run's Secret and the Service ${P}stub-embed" ||
     die "replay-mix: refusing to start the stub embedder: the lock does not give this run the copy (above)"
   described=$(stand_in_describe replay-mix "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
@@ -460,7 +466,14 @@ stub_embed_start() {
   state_set '.stub_embed = $e.embed | .stub_embed_documents = $e.embed_documents' --argjson e "$described"
   apply_manifest secrets.yaml.tmpl
   apply_manifest stub-embed.yaml
-  runner_exec mkdir -p "$dir" || die "replay-mix: mkdir $dir in the runner failed"
+  stub_embed_serve "$name" "replay-mix $name: the stub embedder"
+  for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
+  note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, a meaning search's answer time $(stand_in_says "$(jq -c .embed <<<"$described")"), a document embedding call's $(stand_in_says "$(jq -c .embed_documents <<<"$described")")"
+}
+
+stub_embed_serve() {
+  local who=$2 job=stub-embed-$1 dir=/work/stub-embed/$1 secrets answer=() delays=()
+  runner_exec mkdir -p "$dir" || die "$who: mkdir $dir in the runner failed"
   stand_in_answer_args answer stub_embed "" "${OPT[embed-sample]:-}" "$dir/sample.json"
   if [ -n "${OPT[embed-query-delays]:-}" ]; then
     runner_put "${OPT[embed-query-delays]}" "$dir/query-delays"
@@ -469,9 +482,7 @@ stub_embed_start() {
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
   runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" -host "${P}stub-embed.$NS.svc" \
     -cert-out "$dir/cert.pem" "${answer[@]}" ${delays[@]+"${delays[@]}"} -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
-  stand_in_cert "${P}stub-embed-cert" "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "replay-mix $name: the stub embedder"
-  for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
-  note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, a meaning search's answer time $(stand_in_says "$(jq -c .embed <<<"$described")"), a document embedding call's $(stand_in_says "$(jq -c .embed_documents <<<"$described")")"
+  stand_in_cert "${P}stub-embed-cert" "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "$who"
 }
 
 stub_legion_publishing() {

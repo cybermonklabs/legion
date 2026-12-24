@@ -158,6 +158,9 @@ type campaignConfig struct {
 	RecallBuildLock     string            `json:"recall_build_lock,omitempty"`
 	RecallTime          campaignDuration  `json:"recall_time,omitempty"`
 	ReadyMax            campaignDuration  `json:"ready_max,omitempty"`
+	AfterHourBound      campaignDuration  `json:"after_hour_bound"`
+	AfterHourCollection campaignDuration  `json:"after_hour_collection"`
+	AfterHourRestart    campaignDuration  `json:"after_hour_restart"`
 	DepthConstants      map[string]string `json:"depth_constants,omitempty"`
 	StandIns            map[string]int64  `json:"stand_ins,omitempty"`
 	RecallTestSwitch    string            `json:"recall_test_switch,omitempty"`
@@ -3758,6 +3761,11 @@ func (c *campaign) fetch(ctx context.Context, j *campaignJob) error {
 		return fmt.Errorf("the Job %s (%s) ended, and after %d reads of its log its files are not whole (%v; %s: %v): read them with loadgen job-files-fetch and take the campaign up with -resume",
 			j.Name, j.what(), j.Reads, err, campaignLastFile[j.Role], statErr)
 	}
+	if j.Fetched && j.Role == campaignRoleShape && j.Kind != shapeKindControl {
+		if err := c.postAfterHour(j); err != nil {
+			return err
+		}
+	}
 	return c.save()
 }
 
@@ -4017,6 +4025,183 @@ func (c *campaign) postGrowth(j *campaignJob) error {
 	c.say("the dry run's run %s measured the hub store's growth by stream at the ten-times rate: %s; each stream's largest is in %s, the campaign's -hub-growth",
 		j.Name, strings.Join(parts, "; "), out)
 	return nil
+}
+
+type campaignAfterHour struct {
+	afterHourRecord
+	NotRun string `json:"not_run,omitempty"`
+}
+
+func afterHourOf(j *campaignJob) (campaignAfterHour, string) {
+	rec, found, err := readStepFile[campaignAfterHour](filepath.Join(j.Dir, afterHourFile), "item 2", "an after-hour.json", true)
+	switch {
+	case err != nil:
+		return rec, err.Error()
+	case !found:
+		return rec, "the run shipped no " + afterHourFile
+	case rec.Lost != "":
+		return rec, rec.Lost
+	}
+	return rec, ""
+}
+
+func secondsOf(p *float64) string {
+	if p == nil {
+		return "unread"
+	}
+	return strconv.FormatFloat(*p, 'f', -1, 64) + " s"
+}
+
+func (c *campaign) postAfterHour(j *campaignJob) error {
+	rec, lost := afterHourOf(j)
+	switch {
+	case lost != "":
+		c.say("the run %s (%s): item 2 is lost: %s", j.Name, j.what(), lost)
+		return nil
+	case rec.NotRun != "":
+		c.say("the run %s (%s): item 2 did not run: %s", j.Name, j.what(), rec.NotRun)
+		return nil
+	}
+	if marks := rec.marks(); len(marks) > 0 {
+		if c.st.Config.DryRun {
+			return fmt.Errorf("the dry run fails: the run %s (%s) marked item 2's counts at its bound, %s: %s", j.Name, j.what(), rec.BoundEnd.UTC().Format(time.RFC3339), strings.Join(marks, ", "))
+		}
+		c.say("the run %s (%s): item 2 marked its counts at the bound: %s", j.Name, j.what(), strings.Join(marks, ", "))
+	}
+	t := rec.Times
+	c.say("the run %s (%s): item 2's times: collection %s, scale-down %s, restart %s, drain %s, pass %s; the related-terms pass waited %s after the first restarted pod started",
+		j.Name, j.what(), secondsOf(t.CollectionS), secondsOf(t.ScaleDownS), secondsOf(t.RestartS), secondsOf(t.DrainS), secondsOf(t.PassS), secondsOf(t.PassWaitS))
+	return nil
+}
+
+func afterHourCountText(c afterHourCounts) string {
+	n := func(p *int64) string {
+		if p == nil {
+			return "unread"
+		}
+		return strconv.FormatInt(*p, 10)
+	}
+	return fmt.Sprintf("search_items_queue %s and search_term_queue %s at %s", n(c.SearchItemsQueue), n(c.SearchTermQueue), stampUTC(c.At))
+}
+
+func afterHourQueueText(table string, q *afterHourQueue) string {
+	switch {
+	case q == nil || q.At == nil:
+		return table + " unread"
+	case q.Count == nil:
+		return fmt.Sprintf("%s unread at %s: %s", table, stampUTC(*q.At), q.Error)
+	}
+	s := fmt.Sprintf("%s %d at %s", table, *q.Count, stampUTC(*q.At))
+	if q.Mark != "" {
+		s += ", marked " + q.Mark + " at the bound"
+	}
+	return s
+}
+
+// queueCountShipped reads item 1's count from queue-count.json, which a run with item 2 ships with the
+// count through item 2's reads, or else from judge-input.json, which holds the window's count alone.
+func queueCountShipped(dir string) (pgQueueCountThrough, string) {
+	count, found, err := readStepFile[pgQueueCountThrough](filepath.Join(dir, queueCountFile), "item 1", "a "+queueCountFile, true)
+	switch {
+	case err != nil:
+		return count, err.Error()
+	case found:
+		return count, ""
+	}
+	in, found, err := readStepFile[struct {
+		QueueCount *pgQueueCount `json:"queue_count"`
+	}](filepath.Join(dir, judgeInputFile), "item 1", "a "+judgeInputFile, true)
+	switch {
+	case err != nil:
+		return count, err.Error()
+	case !found || in.QueueCount == nil:
+		return count, "the run shipped no " + queueCountFile + " and its " + judgeInputFile + " holds no queue_count"
+	}
+	return pgQueueCountThrough{pgQueueCount: *in.QueueCount}, ""
+}
+
+func (c *campaign) readingsAfterHourText(j *campaignJob) []string {
+	var lines []string
+	count, unread := queueCountShipped(j.Dir)
+	switch {
+	case unread != "":
+		lines = append(lines, "item 1 lost: "+unread)
+	case count.Lost != "":
+		lines = append(lines, "item 1 lost: "+count.Lost)
+	case count.TableMissing:
+		lines = append(lines, "item 1: the database holds no "+queueCountTable+", so nothing was counted")
+	default:
+		largest := int64(0)
+		for _, s := range count.Seconds {
+			largest = max(largest, s.Count)
+		}
+		to := "the end of step 2's load"
+		if !count.EndedAt.IsZero() {
+			to = stampUTC(count.EndedAt) + ", through item 2's reads (the window ended at " + stampUTC(count.WindowEnd) + ")"
+		}
+		lines = append(lines, fmt.Sprintf("item 1: %d seconds counted, the largest %d, %d missed, %d failed, from the window's start to %s",
+			len(count.Seconds), largest, len(count.Missed), count.Failures, to))
+	}
+	if j.Kind == shapeKindControl {
+		return append(lines, "the base's control runs no item 2 and keeps no line (items 2 and 4)")
+	}
+	rec, lost := afterHourOf(j)
+	switch {
+	case lost != "":
+		lines = append(lines, "item 2 lost: "+lost)
+	case rec.NotRun != "":
+		lines = append(lines, "item 2 did not run: "+rec.NotRun)
+	default:
+		s := "item 2: before the restart " + afterHourCountText(rec.Before)
+		if rec.AtReady != nil {
+			s += fmt.Sprintf("; at the first ready pod %s (ready %s) %s", rec.FirstPod, stampUTC(*rec.FirstReadyAt), afterHourCountText(*rec.AtReady))
+		}
+		if rec.WriteAtBoot != nil && *rec.WriteAtBoot {
+			s += ", search_term_queue rising between them: a write at boot"
+		}
+		s += "; " + afterHourQueueText(queueCountTable, rec.SearchItemsQueue)
+		if rec.Times.DrainS != nil {
+			s += ", drained " + secondsOf(rec.Times.DrainS) + " after the first ready pod"
+		}
+		s += "; " + afterHourQueueText(searchTermQueueTable, rec.SearchTermQueue)
+		if p := rec.Pass; p != nil {
+			s += fmt.Sprintf(", read after the pass that started %s after the first restarted pod started (%s, its end %s, %s)",
+				secondsOf(&p.WaitedS), stampUTC(p.Start), stampUTC(p.Time), p.Duration)
+		}
+		t := rec.Times
+		s += fmt.Sprintf("; times: collection %s, scale-down %s, restart %s, drain %s, pass %s", secondsOf(t.CollectionS), secondsOf(t.ScaleDownS),
+			secondsOf(t.RestartS), secondsOf(t.DrainS), secondsOf(t.PassS))
+		lines = append(lines, s)
+	}
+	kept, found, err := readStepFile[keptLinesRecord](filepath.Join(j.Dir, keptLinesFile), "item 4", "a kept-lines.json", true)
+	switch {
+	case err != nil:
+		lines = append(lines, "item 4 lost: "+err.Error())
+	case !found:
+		lines = append(lines, "item 4 lost: the run shipped no "+keptLinesFile)
+	default:
+		s := fmt.Sprintf("item 4: %d lines (%d bytes, %d gzipped) in %s", kept.Lines, kept.Bytes, kept.CompressedBytes, keptLinesGzFile)
+		for _, p := range kept.Pods {
+			cover := "covered"
+			if !p.Covers {
+				var gaps []string
+				for _, g := range p.Gaps {
+					gaps = append(gaps, fmt.Sprintf("a gap from %s to %s (%s)", stampUTC(g.From), stampUTC(g.To), g.Why))
+				}
+				cover = strings.Join(gaps, ", ")
+			}
+			for _, pl := range p.Planned {
+				cover += fmt.Sprintf("; the %s at %s", strings.ReplaceAll(pl.What, "_", " "), stampUTC(pl.At))
+			}
+			s += fmt.Sprintf("; %s %s: %s", p.Period, p.Pod, cover)
+		}
+		s += fmt.Sprintf("; %d write taken after a restart", len(kept.TakenAfterRestart))
+		for _, w := range kept.TakenAfterRestart {
+			s += fmt.Sprintf(", %s %s committed %s and taken %s", w.Kind, w.ID, w.CommittedAt, stampUTC(w.TakenAt))
+		}
+		lines = append(lines, s)
+	}
+	return lines
 }
 
 const campaignDegradedFile = "degraded-causes.json"
@@ -5311,7 +5496,8 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 	if headroom && firsts {
 		room = time.Duration(len(cfg.Headroom)) * time.Duration(cfg.HeadroomDuration)
 	}
-	args = append(args, "-headroom", room.String(), "-restarts", restarts.String(), "-places", strconv.Itoa(places), "-seventh", seventh, "-out", out)
+	afterHour := time.Duration(cfg.AfterHourBound + cfg.AfterHourCollection + cfg.AfterHourRestart)
+	args = append(args, "-headroom", room.String(), "-restarts", restarts.String(), "-after-hour", afterHour.String(), "-places", strconv.Itoa(places), "-seventh", seventh, "-out", out)
 	code, err := c.tools.Loadgen(ctx, append(args, extra...))
 	if err := commandFailed("campaign-plan", code, err); err != nil {
 		return campaignPlanRead{}, err
@@ -5406,7 +5592,7 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 	if r.Kind == shapeKindControl {
 		args = append(args, "--base-build", "--dispatch-image", c.st.Checks.BaseImage)
 	} else {
-		args = append(args, "--dispatch-image", cfg.DispatchImage)
+		args = append(args, "--dispatch-image", cfg.DispatchImage, "--after-hour-bound", clusterSeconds(cfg.AfterHourBound))
 		env := maps.Clone(shape.DispatchEnv)
 		if shape.Scope == tableScopeRerank {
 			env[tablePrewarmScopeEnv] = shape.Scope
@@ -5689,6 +5875,17 @@ func (c *campaign) writeResults() error {
 		if d.Done != "" {
 			fmt.Fprintf(&b, "\nDump %d runs no more: %s.\n\n", d.Index, d.Done)
 		}
+	}
+	var readings []string
+	for _, j := range c.st.Jobs {
+		if j.Role != campaignRoleShape || !j.Fetched {
+			continue
+		}
+		readings = append(readings, fmt.Sprintf("- %s (%s):\n  - %s\n", j.Name, j.what(), strings.Join(c.readingsAfterHourText(j), "\n  - ")))
+	}
+	if len(readings) > 0 {
+		b.WriteString("\n## INFRA-7302's readings of each run: item 1's count each second, item 2's counts after the measured step, item 4's kept log lines\n\nNone of them changes a run's verdict or the named shape.\n\n")
+		b.WriteString(strings.Join(readings, ""))
 	}
 	b.WriteString("\n## Runs\n\n| Job | Dump | Wave | Shape | Kind | Fleet | Job's end | Verdict | Steps | Directory |\n| --- | ---: | ---: | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, j := range c.st.Jobs {
@@ -6353,6 +6550,9 @@ server-code fix, with the version flags of the check their commit carries.`)
 	recallDryRun := fs.String("recall-dry-run", "", "the dry run's dry-run-check.json: the check version it ran (the hash of the psql reference's files, or of the Go test's own files at its commit, never the server commit) and every input it passed, which must be this campaign's version and hold every input it passes; a -recall-time other than the dry run's is held to the fit rule alone (required with a check but in the dry run)")
 	recallTime := fs.Duration("recall-time", 0, "the recall check's given time, its posted time from a cold start: each attempt's Job is bounded at it and 30 minutes until a later version brings its own (-recall-version-time), a run that may host its copy's check pauses for all its instance's life leaves the check, and a time whose attempt and rerun do not fit an instance's life is refused before the first restore (required with a check)")
 	readyMax := fs.Duration("ready-max", 30*time.Minute, "how long a counted copy's recall Job waits for the copy's search_items fill and pass indexes before its check (cluster.sh recall --ready-max): each attempt's Job and the host's pause for it hold it beside the attempt's bound, and the instance's life is read for the sum; a dry run's check waits for none (--dry-run)")
+	afterHourBound := fs.Duration("after-hour-bound", 20*time.Minute, "item 2's bound after a run's measured step at INFRA-7302's head's build: how long the two queue counts may run from the first restarted Dispatch pod's readiness, which each such run takes as cluster.sh shape --after-hour-bound and the state records (INFRA-7302's architect may lower it from the dry run's drain and pass times; a higher one needs INFRA-7170's architect)")
+	afterHourCollection := fs.Duration("after-hour-collection", 0, "the dry run's time of a measured step's collection, from its servers' stop to item 2's start, which campaign-plan adds before each such run's step 3 beside -after-hour-bound and -after-hour-restart (required but with -dry-run)")
+	afterHourRestart := fs.Duration("after-hour-restart", 0, "the dry run's time of item 2's restart, from its scale-up to the first ready pod, which campaign-plan adds with them (required but with -dry-run)")
 	depthConstants := map[string]string{}
 	fs.Func("depth-constant", "a depth or other input of the check as NAME=PKG.NAME: NAME <kind>_l, _d, _one or _x of issue, ask, message, document and comment, or <kind>_t (the filter count bound), _cap (the capped scan's cap) or _r (the filter pass's row bound) of document and comment, and PKG.NAME the server build's constant that sets it (PKG a directory under packages/envoy/internal/dispatch/), read by meaning-bounds -constant at each dump's server commit and passed to the check as -v NAME=VALUE (repeated; each of the 26 with a check)", func(v string) error {
 		name, constant, ok := strings.Cut(v, "=")
@@ -6766,7 +6966,8 @@ server-code fix, with the version flags of the check their commit carries.`)
 				CopyTime: campaignDuration(*copyTime), Clone: campaignDuration(*clone), Warmup: campaignDuration(*warmup), Window: campaignDuration(*window),
 				HeadroomDuration: campaignDuration(*headroomDuration), PrewarmDuration: campaignDuration(*prewarmDuration),
 				PrewarmAt: campaignDuration(*prewarmAt), PrewarmSessionMiBps: *sessionMiBps, PrewarmProbeMs: *probeMs, StepOneSessions: *stepOneSessions,
-				ScopeBytes: scopeBytes, ColdReadRate: coldReadRate,
+				ScopeBytes: scopeBytes, ColdReadRate: coldReadRate, AfterHourBound: campaignDuration(*afterHourBound),
+				AfterHourCollection: campaignDuration(*afterHourCollection), AfterHourRestart: campaignDuration(*afterHourRestart),
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
 				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, ServerCommit: *serverCommit, Repo: *repo, Floors: *floors,
 				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
@@ -6865,6 +7066,14 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return errors.New("-dry-run-steps is refused with -dry-run: the dry run's own prepared copy times its steps at multiple 1")
 	case !cfg.DryRun && cfg.DryRunSteps == "":
 		return errors.New("-dry-run-steps is required: the dry run's prepare.json, each step's start and end at multiple 1, posted with each question for the window's ruling")
+	case cfg.AfterHourBound <= 0:
+		return fmt.Errorf("-after-hour-bound must be above 0, not %s: item 2's bound from the first restarted pod's readiness", time.Duration(cfg.AfterHourBound))
+	case !cfg.DryRun && cfg.AfterHourCollection <= 0:
+		return errors.New("-after-hour-collection is required: the dry run's time of a measured step's collection, which the plan of each wave and step 3's fit take beside item 2's bound")
+	case !cfg.DryRun && cfg.AfterHourRestart <= 0:
+		return errors.New("-after-hour-restart is required: the dry run's time of item 2's restart to its first ready pod, which the plan of each wave and step 3's fit take beside item 2's bound")
+	case cfg.AfterHourCollection < 0 || cfg.AfterHourRestart < 0:
+		return fmt.Errorf("-after-hour-collection %s and -after-hour-restart %s must not be below 0", time.Duration(cfg.AfterHourCollection), time.Duration(cfg.AfterHourRestart))
 	case cfg.StepOneSessions <= 0:
 		return fmt.Errorf("-step-one-sessions %d must be above 0", cfg.StepOneSessions)
 	case cfg.DryRun && in.instanceLoad != "":

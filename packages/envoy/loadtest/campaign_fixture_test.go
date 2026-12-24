@@ -453,6 +453,11 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			}
 		}
 		write("related-checks.json", map[string]any{})
+		if argAfter(a, "--after-hour-bound") != "" && j.outcome != "no-after-hour" {
+			for name, v := range fakeAfterHourFiles(j.outcome, j.createdAt) {
+				write(name, v)
+			}
+		}
 	case campaignRoleRecall:
 		if j.outcome == "recall-absent" {
 			return nil
@@ -1125,7 +1130,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-recall-source", "dispatch://example/artifact/meaning-recall-check-sh@v1", "-recall-commit", testRecallCommit, "-recall-time", "20m",
 		"-neighbour-prefix", "example_neighbour_", "-mark-sql", file("mark-0a.sql", []byte("select 'mark';\n")), "-mark-source", "dispatch://example/artifact/mark@v1",
 		"-guard-sql", file("guard-g1.sql", []byte("select 'guard';\n")), "-guard-source", "dispatch://example/artifact/guard@v1",
-		"-poll", "10m", "-hub-growth", file("hub-growth.json", testHubStreams(testHubGrowth)),
+		"-poll", "10m", "-hub-growth", file("hub-growth.json", testHubStreams(testHubGrowth)), "-after-hour-collection", "5m", "-after-hour-restart", "3m",
 		"-degraded-causes", testDegradedCauses(t, root, map[string]int64{searchClassBusy: 5, searchClassEmbedderUnavailable: 2}),
 		"-dry-run-steps", file("dry-run-prepare.json", map[string]any{"steps": testDryRunSteps}),
 		"-schedule", file(testScheduleName, testSchedule(46)), "-schedule-full-count", testScheduleFullCount,
@@ -1391,4 +1396,38 @@ func testNextDump(tc *testCampaign, head string) []string {
 		args = append(args, "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest)
 	}
 	return args
+}
+
+const testAfterHourLost = "no restarted Dispatch pod was ready within the start's own bound, 900 s from the scale-up"
+
+// fakeAfterHourFiles: a head run's item 1, 2 and 4 records as its Job ships them: item 2's counts with
+// none marked, its search_items_queue marked not drained at the bound (outcome after-hour-mark) or
+// item 2 lost (after-hour-lost).
+func fakeAfterHourFiles(outcome string, created time.Time) map[string]any {
+	ready := created.Add(2 * time.Hour)
+	at := func(d time.Duration) *time.Time { return new(ready.Add(d)) }
+	n := func(v int64) *int64 { return &v }
+	rec := afterHourRecord{BoundS: 1200, Before: afterHourCounts{At: ready.Add(-3 * time.Minute), SearchItemsQueue: n(50), SearchTermQueue: n(4)},
+		AtReady: &afterHourCounts{At: ready, SearchItemsQueue: n(48), SearchTermQueue: n(4)}, WriteAtBoot: new(false),
+		FirstPod: "dispatch-7c4f-x1", FirstStartedAt: at(-40 * time.Second), FirstReadyAt: &ready, BoundEnd: at(20 * time.Minute),
+		SearchItemsQueue: &afterHourQueue{Count: n(0), At: at(4 * time.Minute)}, SearchTermQueue: &afterHourQueue{Count: n(3), At: at(11 * time.Minute)},
+		Pass:         &afterHourPass{Pod: "dispatch-7c4f-x1", Time: ready.Add(10 * time.Minute), Duration: "1m0s", Start: ready.Add(9 * time.Minute), WaitedS: 580},
+		PassesBefore: []afterHourPass{}, ReadsEndedAt: at(11 * time.Minute),
+		Times: afterHourTimes{ScaleDownS: new(60.0), CollectionS: new(300.0), RestartS: new(150.0), DrainS: new(240.0), PassS: new(60.0), PassWaitS: new(580.0)}}
+	switch outcome {
+	case "after-hour-mark":
+		rec.SearchItemsQueue = &afterHourQueue{Count: n(12), At: rec.BoundEnd, Mark: afterHourMarkNotDrained}
+		rec.Times.DrainS = nil
+	case "after-hour-lost":
+		rec = afterHourRecord{BoundS: 1200, Lost: testAfterHourLost, Before: rec.Before, PassesBefore: []afterHourPass{}}
+	}
+	kept := keptLinesRecord{File: keptLinesGzFile, Lines: 2400, Bytes: 360000, CompressedBytes: 41000, ByMessage: map[string]int{keywordTookMessage: 1100},
+		Pods: []keptCoverage{{Period: "hour", Pod: "dispatch-5d9c", Covers: true, Gaps: []keptGap{}, Planned: []keptPlanned{}},
+			{Period: "after_hour", Pod: "dispatch-7c4f-x1", Gaps: []keptGap{{From: ready, To: ready.Add(20 * time.Minute), Why: "the pod's container restarted 1 times"}},
+				Planned: []keptPlanned{{At: ready.Add(-40 * time.Second), What: keptPlannedRestart}}}},
+		TakenAfterRestart: []keptTaken{{Pod: "dispatch-7c4f-x1", Kind: "comment", ID: "c-7", CommittedAt: "2026-12-20T09:59:59Z", TakenAt: ready.Add(time.Minute)}}}
+	count := pgQueueCountThrough{pgQueueCount: pgQueueCount{Table: queueCountTable, IntervalS: 1,
+		Seconds: []queueCountSecond{{At: created, Count: 3}, {At: created.Add(time.Second), Count: 9}, {At: ready, Count: 48}},
+		Missed:  []time.Time{created.Add(2 * time.Second)}}, WindowEnd: created.Add(time.Hour), EndedAt: ready.Add(11 * time.Minute)}
+	return map[string]any{afterHourFile: rec, keptLinesFile: kept, queueCountFile: count}
 }

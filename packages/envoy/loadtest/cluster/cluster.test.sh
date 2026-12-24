@@ -1893,6 +1893,14 @@ case $verb in
       # replay-mix: the stub embedder's log copied into the step directory, where judge-input reads
       # it; each copy a line of runner-cps.
       "cp /work/logs/stub-embed-"*) printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/runner-cps" ;;
+      # Item 2's wait for loadgen after-hour's counts before the restart: the job's log holds its line.
+      "grep -qF after-hour: counted before the restart /work/logs/"*.log) ;;
+      # Item 2's stream of a restarted pod's log, appended to the runner's file as the pod's sh does.
+      "sh -c cat >>/work/steps/"*)
+        target=$FAKE_DIR/runner${c#sh -c cat >>}
+        mkdir -p "${target%/*}"
+        cat >>"$target"
+        ;;
       *)
         echo "fake kubectl exec: unexpected command: $c" >&2
         exit 1
@@ -2565,6 +2573,18 @@ case $1 in
       jq -n --arg v "$verdict" '{verdict: $v, clauses: []}' >"$out/open-docs-judge.json"
     fi
     ;;
+  # The fake kept-lines: the periods it was given kept as kept-periods.json, and one line kept.
+  kept-lines)
+    step="" periods="" prev=""
+    for a in "$@"; do
+      case $prev in -step) step=$a ;; -periods) periods=$a ;; esac
+      prev=$a
+    done
+    cp -- "$step/$periods" "$FAKE_DIR/kept-periods.json" || exit 1
+    printf '%s\n' '{"period":"hour","pod":"dispatch-5d9c","time":"2026-10-28T10:00:01Z","msg":"dispatch: committed a searchable write"}' | gzip -c >"$step/kept-lines.jsonl.gz"
+    jq -n '{file: "kept-lines.jsonl.gz", lines: 1, bytes: 110, compressed_bytes: 100, by_message: {"dispatch: committed a searchable write": 1},
+      pods: [{period: "hour", pod: "dispatch-5d9c", covers: true, gaps: [], planned: []}], taken_after_restart: []}' >"$step/kept-lines.json"
+    ;;
 esac
 exit 0
 LOADGEN
@@ -3135,7 +3155,7 @@ reset_fake() {
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" \
     "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/psql-runs" "$fake/pod-calls" \
-    "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" \
+    "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
     "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
     "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/copy-marker" \
@@ -9439,6 +9459,129 @@ in_order "dispatch-env=$(kline 'set env deployment/dispatch DISPATCH_MEANING_VEC
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] || fail "shape --base-build's tool calls are not the clone and the delete: $(scratch_verbs)"
 [ ! -f "$fake/lock.json" ] || fail "shape --base-build did not run down"
 pass "shape --base-build, the base's control run: its measured replay runs with no loadgen graph-walkable before or in it, pg-statements without -meaning-graphs and judge-input -base-build; shape.json records base_build true with its sentence; --dispatch-env is still set before Dispatch serves; --graph-bound and --prewarm-log-pattern are refused with it, --headroom and --prewarm with its control run, and --graph-start-bound by every shape"
+}
+
+# after_hour_ready_pods: the Dispatch pod runs and is Ready, as a restarted one is once it serves.
+after_hour_ready_pods() {
+  local f
+  for f in pods.json pods.role.dispatch.json; do
+    jq '.items |= map(if .metadata.labels["dispatch-loadtest/role"] == "dispatch" then
+      .status.containerStatuses[0].state = {running: {startedAt: "2026-12-22T10:00:00Z"}}
+      | .status.conditions = [{type: "Ready", status: "True", lastTransitionTime: "2026-12-22T10:00:30Z"}] else . end)' \
+      "$fake/$f" >"$fake/$f.new" && mv -- "$fake/$f.new" "$fake/$f"
+  done
+}
+
+# kline_after N TEXT: the first kubectl.log line after line N that holds TEXT.
+kline_after() { awk -v n="$1" -v t="$2" 'NR > n && index($0, t) { print NR; exit }' "$fake/kubectl.log"; }
+
+part_shape_after_hour() {
+
+local run_dir judged started up stopped
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-after-hour
+after_hour_ready_pods
+mkdir -p "$fake/runner/work/steps/shape" && : >"$fake/runner/work/steps/resume"
+printf '{"bound_s": 1200}\n' >"$fake/runner/work/steps/shape/after-hour.json"
+printf '{"table": "search_items_queue", "seconds": []}\n' >"$fake/runner/work/steps/shape/queue-count.json"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours \
+  --pause-after-measured --pause-max 1h --after-hour-bound 20m
+((RC == 0)) || fail "shape with item 2 exited $RC: $(cat "$tmp/out")"
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
+judged=$(kline '/work/loadgen judge-input ')
+started=$(kline '/work/loadgen after-hour ')
+up=$(kline_after "$started" 'scale deployment dispatch --replicas 1')
+stopped=$(kline_after "$up" 'scale deployment dispatch --replicas 0')
+in_order "final-metrics=$(kline '/work/steps/shape/final-metrics-dispatch-5d9c.log')" "judged=$judged" "judge-files=$(kline_after "$judged" 'judge-input.json')" \
+  "broker=$(kline_after "$judged" '/work/loadgen stub-broker ')" "embedder=$(kline_after "$judged" '/work/loadgen stub-embed ')" \
+  "legion=$(kline_after "$judged" '/work/loadgen stub-legion ')" "after-hour=$started" "up=$up" "follow=$(kline_after "$up" 'logs dispatch-5d9c -c envoy-dispatch -f')" \
+  "stopped=$stopped" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
+grep '^stub-legion-after-shape ' "$fake/runner-starts" | grep -q -- ' -hold' ||
+  fail "item 2's Legion daemons' stand-in did not start holding its publishing: $(grep '^stub-legion-' "$fake/runner-starts")"
+grep '^after-hour-shape ' "$fake/runner-starts" | grep -qF -- ' -ready /work/steps/shape/after-ready.json -bound 1200s ' &&
+  [ "$(grep -c '^after-hour-' "$fake/runner-starts")" = 1 ] ||
+  fail "item 2 did not run once, after the measured step alone, with its bound: $(grep '^after-hour-' "$fake/runner-starts")"
+jq -e '.first_pod == "dispatch-5d9c" and .first_started_at == "2026-12-22T10:00:00Z" and .first_ready_at == "2026-12-22T10:00:30Z" and (has("lost") | not)
+  and ([.scale_up_at, .step_stopping_at, .step_stopped_at, .collected_at] | all(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T")))' \
+  "$fake/runner/work/steps/shape/after-ready.json" >/dev/null ||
+  fail "after-ready.json does not name the first ready pod with its start and readiness and the step's stop, collection and scale-up: $(cat "$fake/runner/work/steps/shape/after-ready.json" 2>/dev/null)"
+grep -qxF 'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: prewarming meaning vector partitions"' "$run_dir/steps/shape/after-dispatch-5d9c.log" &&
+  grep -qxF 'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: prewarming meaning vector partitions"' "$fake/runner/work/steps/shape/after-dispatch-5d9c.log" &&
+  ! grep -qE ' cp .*/after-[^ /]*\.log' "$fake/kubectl.log" ||
+  fail "the restarted pod's log is not in after-dispatch-5d9c.log here and in the runner, apart from the final-metrics logs the collection copies: $(grep -E ' cp .*\.log' "$fake/kubectl.log")"
+grep '^pg-shape ' "$fake/runner-starts" | grep -qF -- ' -queue-count-out /work/steps/shape/queue-count.json' && [ "$(grep -cx 'pg-shape' "$fake/runner-stops")" = 2 ] ||
+  fail "the measured step's count of the queue did not go on past its window to a second stop after item 2: $(grep '^pg-' "$fake/runner-starts"); stops: $(grep '^pg-' "$fake/runner-stops")"
+in_order "after-hour-ended=$(kline 'cat /work/logs/after-hour-shape.rc')" "count-ended=$(kline_after "$(kline 'cat /work/logs/after-hour-shape.rc')" 'pg-shape')" "stopped=$stopped"
+in_order "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline ':/work/steps/paused')" \
+  "after-hour=$started" "resume=$(kline 'test -e /work/steps/resume')" "unpaused=$(kline 'rm -f -- /work/steps/paused')"
+grep -qxE 'shape [^ ]+ after-hour.json queue-count.json' "$fake/job-files-runs" && grep -qxE 'shape [^ ]+ kept-lines.json kept-lines.jsonl.gz' "$fake/job-files-runs" ||
+  fail "item 2's record and the queue's count, and item 4's kept lines, were not shipped: $(cat "$fake/job-files-runs")"
+jq -e '[.[].name] == ["hour", "drain", "after_hour"] and .[0].from == "2026-10-28T10:00:00Z" and .[0].to == "2026-10-28T10:01:00Z" and .[0].logs == "final-metrics-"
+  and .[1].from == "2026-10-28T10:01:00Z" and .[1].ends == "planned_stop" and .[1].logs == "final-metrics-"
+  and .[2].starts == "planned_restart" and .[2].logs == "after-" and [.[2].pods[].pod] == ["dispatch-5d9c"]' "$fake/kept-periods.json" >/dev/null ||
+  fail "item 4's periods are not the counted hour, the drain to the planned stop and item 2's restart from its planned start: $(cat "$fake/kept-periods.json" 2>/dev/null)"
+in_order "kept=$(kline 'kept-lines.jsonl.gz')" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
+pass "item 2 starts the head's servers again after the measured step's final metrics lines, collection, judging and the broker's restart, with the stub embedder and a holding Legion stand-in, and stops them again; the restarted pod's log goes to after-<pod>.log here and in the runner, which the collection copies none of; the measured step's queue count goes on to a second stop after item 2; the pause starts before item 2, beside it; item 2's record, the count and item 4's kept lines of the hour, the drain and the restart ship before down"
+}
+
+part_shape_after_hour_lost() {
+
+local started up snap
+shape_start_by_setup
+snap=$(date -u -d "@$((clock_start - 7200))" +%Y-%m-%dT%H:%M:%SZ)
+jq -n --arg s "$snap" --arg r "$fready" '{schema: 1, copy_id: "copy-20261219T030000Z", finished_at: "2026-12-20T05:00:00Z",
+  source: {kind: "dump", snapshot_time: $s, build_started_at: $s}, ready_at: $r}' >"$reuse"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-after-hour-lost
+run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$fda" --headroom 1.2 --headroom-duration 1m \
+  --after-hour-bound 20m
+((RC == 0)) || fail "shape whose restarted pods were never ready exited $RC, not 0: $(cat "$tmp/out")"
+jq -e '.lost | startswith("no restarted Dispatch pod was ready within the start'"'"'s own bound, 900 s from the scale-up at ")' \
+  "$fake/runner/work/steps/shape/after-ready.json" >/dev/null &&
+  jq -e '.bound_s == 1200 and (.lost | startswith("no restarted Dispatch pod was ready within the start'"'"'s own bound"))' "$fake/runner/work/steps/shape/after-hour.json" >/dev/null &&
+  grep -qF 'shape: item 2 is lost: no restarted Dispatch pod was ready' "$tmp/out" ||
+  fail "item 2 with no ready pod was not posted as lost with its cause: $(cat "$fake/runner/work/steps/shape/after-hour.json" 2>/dev/null)"
+started=$(kline '/work/loadgen after-hour ')
+up=$(kline_after "$started" 'scale deployment dispatch --replicas 1')
+stopped=$(kline_after "$up" 'scale deployment dispatch --replicas 0')
+in_order "judged=$(kline '/work/loadgen judge-input ')" "after-hour=$started" "up=$up" "stopped=$stopped" \
+  "step-3-start=$(kline_after "$stopped" 'scale deployment dispatch --replicas 1')" "step-3=$(kline 'run -source mix -allow-foreign -name headroom-1.2 ')"
+[ "$(grep -c '^after-hour-' "$fake/runner-starts")" = 1 ] && ! grep '^pg-headroom-1.2 ' "$fake/runner-starts" | grep -qF -- '-queue-count-out' ||
+  fail "item 2 or the queue's count past the window ran after step 3: $(grep -E '^(after-hour|pg)-' "$fake/runner-starts")"
+grep -qxE 'shape [^ ]+ after-hour.json' "$fake/job-files-runs" && jq -e '[.[].name] == ["hour", "drain"]' "$fake/kept-periods.json" >/dev/null ||
+  fail "the lost item 2's record was not shipped, or item 4 kept a restart that never served: $(cat "$fake/job-files-runs"); $(cat "$fake/kept-periods.json" 2>/dev/null)"
+pass "a restart whose pods are never ready within the start's own bound loses item 2 with that cause, stops the servers it started and goes on to step 3, which starts them itself and runs no item 2 and no count past its window, the run ending well; item 4 keeps the hour and the drain"
+}
+
+part_shape_after_hour_base() {
+
+shape_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-after-hour-base
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --after-hour-bound 0s
+{ ((RC != 0)) && grep -qF -- "--after-hour-bound '0s' is not a whole number of s, m or h above 0" "$tmp/out"; } || fail "shape took --after-hour-bound 0s: $(cat "$tmp/out")"
+local bpart=base2 binst breuse=$tmp/base-copy.json
+binst=$(scratch_full "$bpart")
+jq -n '{schema: 1, copy_id: "copy-20261219T030000Z", finished_at: "2026-12-20T05:00:00Z"}' >"$breuse"
+local base_args=(--prepared "$prep" --instance-part "$bpart" --delete-after "$da" --reuse-copy "$breuse" --prod-address "$cloudsql_prod_addr" "${tool_args[@]}"
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --warmup 30m "${embed_args[@]}" --drop-neighbours
+  --base-build --wave 2 --run-kind control)
+scratch_env "$binst"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${base_args[@]}" --after-hour-bound 20m
+{ ((RC != 0)) && grep -qF -- "--after-hour-bound is the bound of item 2's counts after the measured step of a run at the head's build, and --base-build runs the base's control, which has none" "$tmp/out"; } ||
+  fail "shape --base-build took --after-hour-bound: $(cat "$tmp/out")"
+no_create || fail "a refused --after-hour-bound created something"
+after_hour_ready_pods
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${base_args[@]}"
+((RC == 0)) || fail "shape --base-build exited $RC: $(cat "$tmp/out")"
+! grep -qE '^(after-hour|stub-legion-after|stub-embed-after)-' "$fake/runner-starts" && ! grep -q '^kept-lines ' "$fake/loadgen.log" ||
+  fail "the base's control ran item 2 or item 4: $(grep -E '^(after-hour|stub-[a-z]+-after)-' "$fake/runner-starts"); $(grep '^kept-lines ' "$fake/loadgen.log")"
+! grep '^pg-shape ' "$fake/runner-starts" | grep -qF -- '-queue-count-out' && [ "$(grep -cx 'pg-shape' "$fake/runner-stops")" = 1 ] ||
+  fail "the base's control's count of the queue did not end with its step's load: $(grep '^pg-' "$fake/runner-starts"); stops: $(grep -cx 'pg-shape' "$fake/runner-stops")"
+[ -z "$(kline_after "$(kline '/work/loadgen judge-input ')" 'scale deployment dispatch --replicas 1')" ] ||
+  fail "the base's control started Dispatch again after its measured step: $(grep -n 'scale deployment dispatch' "$fake/kubectl.log")"
+pass "--after-hour-bound is refused with --base-build and at 0; the base's control starts no server after its measured step, keeps no line and its count of the queue ends with its step's load"
 }
 
 reuse_at() {

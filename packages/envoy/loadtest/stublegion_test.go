@@ -566,3 +566,34 @@ func TestStubLegionPublishesNothingFromStep2AndThePhasesMessagesMTimesInStep3(t 
 		}
 	})
 }
+
+// TestStubLegionStartedHeldPublishesNothingUntilAMode: a stand-in started with -hold, as item 2's
+// restart starts it beside servers that take no load, publishes no message until POST
+// /loadgen/publishing sets a mode, and then publishes at its multiple; one started without it
+// publishes at once.
+func TestStubLegionStartedHeldPublishesNothingUntilAMode(t *testing.T) {
+	t.Parallel()
+	sample, tokens := legionPhaseSample(t), writeLegionTokens(t, map[string]string{"LGA": "token-a"})
+	testwait.Bubble(t, func(t testing.TB) {
+		start := func(extra ...string) (*legionPublished, func(string) int) {
+			opts, err := stubLegionArgs(append([]string{"-sample", sample, "-token-file", tokens, "-nats", "nats://127.0.0.1:1"}, extra...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stand, published := newStubLegion(opts, log.New(io.Discard, "", 0)), &legionPublished{}
+			return published, legionPublishing(t, stand, published)
+		}
+		held, set := start("-hold")
+		synctest.Wait()
+		testwait.Idle(t, time.Second, "the schedule's waits between a project's messages, 24 ms on average at the sample's 3.6 million events a day: a stand-in not held would publish inside the second")
+		if n := held.count(); n != 0 {
+			t.Fatalf("a stand-in started with -hold published %d messages before any mode was set, want none", n)
+		}
+		if status := set("mode=window"); status != http.StatusOK {
+			t.Fatalf("mode=window answered %d", status)
+		}
+		testwait.Eventually(t, "the held stand-in to publish once mode=window is set", func() bool { return held.count() > 0 })
+		free, _ := start()
+		testwait.Eventually(t, "a stand-in started without -hold to publish at once", func() bool { return free.count() > 0 })
+	})
+}

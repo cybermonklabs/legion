@@ -12,8 +12,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type fakePGStats struct {
@@ -780,6 +783,82 @@ func TestPGStatementsWritesItsReadingsWhenTheQueueCountIsLost(t *testing.T) {
 		t.Errorf("with the count lost, pg-statements wrote statements %+v, io %+v, lock waits %+v (%d samples, %d failed) and activity %+v; want the readings of the step whose count did not fail",
 			f.Statements, f.IO, f.LockWaits, f.LockSamples, f.LockSampleFailures, f.Activity)
 	}
+}
+
+// TestPGStatementsCountsTheQueuePastTheWindowUntilItsOwnEnd: with -queue-count-out, the first
+// signal ends the window, and pg-statements.json, written then, holds the window's counts alone;
+// the count goes on, and the second signal ends it, writing every count from the window's start to
+// then, each later count past the window's end, with that end. Without the flag the first signal
+// ends both, as it does on the base's control.
+//
+//nolint:paralleltest // it replaces the package hooks openPGStats (withFakePGStats) and pgStatementsSignals.
+func TestPGStatementsCountsTheQueuePastTheWindowUntilItsOwnEnd(t *testing.T) {
+	db := newFakePGStats()
+	db.queueLength = 4
+	withFakePGStats(t, db)
+	sigs := withFakePGStatementsSignals(t)
+	dir := t.TempDir()
+	through := filepath.Join(dir, "queue-count.json")
+	ended := make(chan error, 1)
+	go func() {
+		ended <- runPGStatements([]string{"-step", dir, "-pg-file", credentialFileAt(t, "pg-url", "postgres://u:p@127.0.0.1:5432/dispatch\n"),
+			"-interval", "20ms", "-queue-count-out", through})
+	}()
+	counts := func() int {
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		return db.queueReads
+	}
+	testwait.Until(t, "the window's first count", func() (int, bool) { n := counts(); return n, n >= 1 })
+	sigs <- syscall.SIGTERM
+	window := testwait.Until(t, "pg-statements.json at the window's end", func() (pgStatementsOut, bool) {
+		var f pgStatementsOut
+		b, err := os.ReadFile(filepath.Join(dir, pgStatementsFileName))
+		return f, err == nil && json.Unmarshal(b, &f) == nil
+	})
+	if q := window.QueueCount; q == nil || len(q.Seconds) == 0 || q.Seconds[len(q.Seconds)-1].At.After(window.EndedAt) {
+		t.Fatalf("pg-statements.json's queue_count is %+v, want the window's counts alone, each before its end %s", q, window.EndedAt)
+	}
+	if _, err := os.Stat(through); err == nil {
+		t.Fatalf("%s was written at the window's end, before the count's own end", through)
+	}
+	inWindow := len(window.QueueCount.Seconds)
+	testwait.Until(t, "a count past the window's end", func() (int, bool) { n := counts(); return n, n > inWindow })
+	sigs <- syscall.SIGTERM
+	if err := testwait.Receive(t, "pg-statements to end at the count's end", ended); err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	var all pgQueueCountThrough
+	b, err := os.ReadFile(through)
+	if err != nil || json.Unmarshal(b, &all) != nil {
+		t.Fatalf("no readable %s at the count's end: %v: %s", through, err, b)
+	}
+	if all.WindowEnd.IsZero() || !all.EndedAt.After(all.WindowEnd) || len(all.Seconds) <= inWindow ||
+		!all.Seconds[len(all.Seconds)-1].At.After(all.WindowEnd) || !all.Seconds[0].At.Equal(window.QueueCount.Seconds[0].At) {
+		t.Fatalf("%s is %s, want the window's %d counts and each later one past its end, with the window's end and the count's", through, b, inWindow)
+	}
+
+	db = newFakePGStats()
+	withFakePGStats(t, db)
+	sigs = withFakePGStatementsSignals(t)
+	dir = t.TempDir()
+	go func() {
+		ended <- runPGStatements([]string{"-step", dir, "-pg-file", credentialFileAt(t, "pg-url", "postgres://u:p@127.0.0.1:5432/dispatch\n"), "-interval", "20ms"})
+	}()
+	testwait.Until(t, "the control's first count", func() (int, bool) { n := counts(); return n, n >= 1 })
+	sigs <- syscall.SIGTERM
+	if err := testwait.Receive(t, "pg-statements with no -queue-count-out to end at its window's end", ended); err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+}
+
+func withFakePGStatementsSignals(t *testing.T) chan os.Signal {
+	t.Helper()
+	sigs := make(chan os.Signal, 2)
+	was := pgStatementsSignals
+	pgStatementsSignals = func() (<-chan os.Signal, func()) { return sigs, func() {} }
+	t.Cleanup(func() { pgStatementsSignals = was })
+	return sigs
 }
 
 // TestPGStatementsReadsTheMeaningGraphsAtBothEdges: with -meaning-graphs the watcher reads the

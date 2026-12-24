@@ -975,7 +975,7 @@
 #                  [--prewarm-log-pattern TEXT] [--headroom F[,F...] --headroom-duration D]
 #                  [--prewarm STEP[,STEP...] --prewarm-duration D --prewarm-at OFFSET
 #                   [--prewarm-past-60 ID [--prewarm-past-60-size D] --prewarm-scope-bytes N]]
-#                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D]
+#                  [--hub-claim-bytes N] [--pause-after-measured --pause-max D] [--after-hour-bound D]
 #                  [--start-by T]
 #                  <up's flags but the database's> <replay-mix's flags, --warmup of 30m or more>
 #       Before the tool runs, --prepare-record and --search-index-fix refuse or let through the clone
@@ -1197,7 +1197,25 @@
 #       starts once the instance accepts a connection), pg-statements without -meaning-graphs,
 #       loadgen judge-input -base-build, and shape.json records base_build true with that
 #       sentence; it refuses --graph-bound and --prewarm-log-pattern, and, as a control, --headroom
-#       and --prewarm.
+#       and --prewarm, and --after-hour-bound.
+#       --after-hour-bound D (a whole number of s, m or h above 0; the campaign gives it to each run
+#       at the head's build, never --base-build) runs item 2 after the measured step's collection,
+#       judging and the broker's restart: the measured step's pg-statements takes -queue-count-out,
+#       so its count of search_items_queue each second (item 1) goes on past the window, through
+#       the drain, the collection and item 2, into queue-count.json; loadgen after-hour counts
+#       search_items_queue and search_term_queue before the head's servers start again with no
+#       load (the stub embedder and the Legion daemons' stand-in, publishing nothing, up), then at
+#       the first ready pod, then until search_items_queue drains and the first related-terms pass
+#       that started after the first restarted pod started ends, for at most D from that pod's
+#       readiness; each restarted pod's log goes to after-<pod>.log, apart from the measured
+#       step's final-metrics logs. A restart with no ready pod within the start's own bound (READY_SECONDS)
+#       loses item 2 with that cause, and the run goes on. The servers then stop again, so step 3
+#       starts them as before, and job-files ships after-hour.json and queue-count.json. With
+#       --pause-after-measured, the pause starts before item 2 and its D counts from that start, so
+#       the recall check runs beside item 2. Item 4: every run at the head's build keeps from its
+#       Dispatch pods' logs, for the counted hour, the drain and item 2's restart, the lines
+#       INFRA-7302's checks read (loadgen kept-lines), and job-files ships kept-lines.jsonl.gz and
+#       kept-lines.json, its count, size and each pod's coverage, before down.
 #       The copy's build start, its ready time and its source's kind are the --reuse-copy
 #       copy.json's source.build_started_at, ready_at and source.kind, copied as it gives them and
 #       never measured again; shape.json records them as copy_build_started_at, copy_ready_at and
@@ -2002,6 +2020,20 @@ NEIGHBOUR_DRIVING_LINE='neighbour-drive: driving '
 NEIGHBOUR_START_SECONDS=600
 NEIGHBOUR_AFTER_SECONDS=120
 NEIGHBOUR_STOP_SECONDS=120
+AFTER_HOUR_POLL_SECONDS=30
+AFTER_HOUR_BEFORE_TRIES=200
+AFTER_HOUR_SLACK_SECONDS=900
+AFTER_HOUR_BEFORE_LINE='after-hour: counted before the restart'
+AFTER_HOUR_FILE=after-hour.json
+AFTER_HOUR_READY_FILE=after-ready.json
+QUEUE_COUNT_FILE=queue-count.json
+KEPT_PERIODS_FILE=kept-periods.json
+KEPT_LINES_FILE=kept-lines.json
+KEPT_LINES_GZ_FILE=kept-lines.jsonl.gz
+KEPT_HOUR_GAP_AFTER_SECONDS=60
+AFTER_HOUR_STEP="" AFTER_HOUR_BOUND_S="" AFTER_HOUR_SEEN=" " AFTER_HOUR_STREAM_PIDS=() AFTER_HOUR_PODS='[]' AFTER_HOUR_LOST="" AFTER_HOUR_RC=""
+SHAPE_PAUSE_START_S=""
+REPLAY_STOPPING_AT="" REPLAY_STOPPED_AT=""
 CALIBRATE_TIERS=" db-custom-32-212992 db-custom-48-319488 db-custom-64-425984 db-custom-96-638976 "
 CALIBRATE_DIR=/work/steps/calibrate
 BASELINE_DOCUMENTS_DEFAULT=130089
@@ -8117,6 +8149,7 @@ replay_mix_run() {
     runner_put "${OPT[hot-set-relations]}" "/work/steps/$name/hot-set-relations.txt"
     pg_args+=(-hot-set-relations "/work/steps/$name/hot-set-relations.txt")
   fi
+  [ "$name" != "$AFTER_HOUR_STEP" ] || [ -z "$AFTER_HOUR_BOUND_S" ] || pg_args+=(-queue-count-out "/work/steps/$name/$QUEUE_COUNT_FILE")
   note "replay-mix $name: starting loadgen pg-statements at the window's start"
   runner_start -C "$pg_secrets" "pg-$name" \
     /work/loadgen pg-statements -step "/work/steps/$name" -meta "/work/steps/$name/meta.json" -pg-file "$pg_secrets/pg-url" ${pg_args[@]+"${pg_args[@]}"}
@@ -8197,6 +8230,7 @@ replay_mix_run() {
   replay_logs_follow "$name" "$dir"
   note "replay-mix $name: stopping each Dispatch process so it writes its final metrics lines"
   local stopd
+  REPLAY_STOPPING_AT=$(utc_ms)
   for stopd in "${REPLAY_DISPATCH_DEPLOYMENTS[@]}"; do
     if [ -n "${OPT[fleet]:-}" ]; then
       scale_to "$stopd" 0 "" "$BUILD_LABEL=$stopd"
@@ -8204,6 +8238,7 @@ replay_mix_run() {
       scale_to "$stopd" 0 "" "$DEPLOYMENT_LABEL=$stopd"
     fi
   done
+  REPLAY_STOPPED_AT=$(utc_ms)
   replay_logs_stop
   runner_stop "stub-embed-$name" TERM || note "replay-mix $name: stopping the stub embedder returned non-zero"
   runner_stop "stub-legion-$name" TERM || note "replay-mix $name: stopping the Legion daemons' stand-in returned non-zero"
@@ -8224,6 +8259,7 @@ replay_mix_run() {
   copy_is_ours "the replay credentials" || die "the lock no longer owns the replay credentials"
   runner_exec rm -rf -- "$REPLAY_CREDENTIAL_DIR" || die "removing the replay credentials failed"
   stub_broker_start
+  [ "$name" != "$AFTER_HOUR_STEP" ] || kept_periods_measured "$name" "$dir"
 
   [ -z "${OPT[rollback-after-ddl]:-}" ] || replay_rollback_after_ddl "$name"
   note "replay-mix $name done: steps/$name (loadgen judge, in the issue pod, reads the Job's log for the verdict)"
@@ -10347,7 +10383,7 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f neighbour_start neighbour_seconds
   scratch_target_opts shape
@@ -10394,10 +10430,18 @@ cmd_shape() {
     [ "${OPT[run-kind]}" = control ] || die "shape: --base-build runs the control, so its --run-kind is control, not '${OPT[run-kind]}'"
     ((${#GRAPH_BOUNDS[@]} == 0)) || die "shape: --graph-bound belongs to the graph waits, and --base-build runs none: $SHAPE_BASE_BUILD_NOTE"
     [ -z "${OPT[prewarm-log-pattern]+set}" ] || die "shape: --prewarm-log-pattern belongs to the graph waits, and --base-build runs none: $SHAPE_BASE_BUILD_NOTE"
+    [ -z "${OPT[after-hour-bound]+set}" ] ||
+      die "shape: --after-hour-bound is the bound of item 2's counts after the measured step of a run at the head's build, and --base-build runs the base's control, which has none"
   else
     [ "${OPT[run-kind]}" != control ] || die "shape: --run-kind control is the base's control run, which --base-build runs"
     ((${#GRAPH_BOUNDS[@]} > 0)) ||
       die "shape: --graph-bound is required, once for each kind the server's build bounds (KIND>N or KIND>=N, as loadgen meaning-bounds prints them): every graph wait and every reading of the meaning graphs takes them"
+  fi
+  AFTER_HOUR_BOUND_S=""
+  if [ -n "${OPT[after-hour-bound]+set}" ]; then
+    valid duration "${OPT[after-hour-bound]}" && (($(duration_seconds "${OPT[after-hour-bound]}") > 0)) ||
+      die "shape: --after-hour-bound '${OPT[after-hour-bound]}' is not a whole number of s, m or h above 0: item 2's bound from the first restarted pod's readiness, which the campaign gives"
+    AFTER_HOUR_BOUND_S=$(duration_seconds "${OPT[after-hour-bound]}")
   fi
   SHAPE_WARMUP_S=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
   ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS)) ||
@@ -10627,7 +10671,7 @@ shape_run() {
   scratch_settings
   shape_warmup_plan
   REPLAY_STEP_FILES=("$RUN_DIR/instance.json") REPLAY_NEIGHBOUR_PROFILE=${OPT[neighbour-profile]:-}
-  [ -n "$REPLAY_BASE_BUILD" ] || REPLAY_GRAPHS_WARM=deadline
+  [ -n "$REPLAY_BASE_BUILD" ] || REPLAY_GRAPHS_WARM=deadline AFTER_HOUR_STEP=shape
   REPLAY_STARTED_AT="" warmup=${OPT[warmup]-}
   if [ -n "$SHAPE_CACHE_ON" ]; then
     OPT[warmup]=${SHAPE_CACHE_WARMUP_SECONDS}s REPLAY_WARMUP_MIN=${SHAPE_WARMUP_S}s REPLAY_WARMUP_END_FILE=$SHAPE_WARMUP_END_FILE
@@ -10643,7 +10687,9 @@ shape_run() {
   OPT[warmup]=$warmup REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE=""
   shape_unschedule
   shape_run_json "$prepared" "$reuse" "$REPLAY_STARTED_AT"
-  [ -z "${OPT[pause-after-measured]:-}" ] || shape_pause
+  [ -z "${OPT[pause-after-measured]:-}" ] || shape_pause_start
+  after_hour_step
+  [ -z "${OPT[pause-after-measured]:-}" ] || shape_pause_end
   REPLAY_STEP_FILES=() REPLAY_NEIGHBOUR_PROFILE=""
   [ -z "$REPLAY_GRAPHS_WARM" ] || REPLAY_GRAPHS_WARM=stall
   if [ -z "$REPLAY_VOID$REPLAY_LATE" ]; then
@@ -10658,6 +10704,7 @@ shape_run() {
   runner_put "$RUN_DIR/shape.json" /work/steps/shape/shape.json
   if shape_related_checks; then ship+=(related-checks.json); fi
   step_job_files shape "${ship[@]}"
+  kept_lines_ship
   down_run
   RUN_TAKEN=""
   [ -z "${OPT[keep-instance]:-}" ] || return 0
@@ -10675,8 +10722,9 @@ shape_run_json() {
   step_job_files shape run-measured.json
 }
 
-shape_pause() {
-  local start ended_by=max left=$SHAPE_PAUSE_MAX_SECONDS nap
+shape_pause_start() {
+  local start
+  SHAPE_PAUSE_START_S=""
   if [ -n "$REPLAY_VOID$REPLAY_LATE" ]; then
     # shellcheck disable=SC2016
     SHAPE_PAUSE=$(jq -cn --arg why "$SHAPE_PAUSE_SKIP_WHY" --argjson max "$SHAPE_PAUSE_MAX_SECONDS" '{skipped: true, skip_reason: $why, max_s: $max}') ||
@@ -10684,10 +10732,18 @@ shape_pause() {
     note "shape: no pause after the measured step: $SHAPE_PAUSE_SKIP_WHY"
     return 0
   fi
-  start=$(hold_at "$(now)")
+  SHAPE_PAUSE_START_S=$(now)
+  start=$(hold_at "$SHAPE_PAUSE_START_S")
   printf 'shape %s\n' "$start" >"$RUN_DIR/paused" || die "shape: writing $RUN_DIR/paused failed"
   runner_put "$RUN_DIR/paused" /work/steps/paused
   note "shape: paused after the measured step at $start, for at most ${OPT[pause-max]}, until the campaign touches /work/steps/resume: kubectl -n $NS exec $RUNNER_POD -c runner -- touch /work/steps/resume"
+}
+
+shape_pause_end() {
+  [ -n "$SHAPE_PAUSE_START_S" ] || return 0
+  local start ended_by=max left nap
+  start=$(hold_at "$SHAPE_PAUSE_START_S")
+  left=$((SHAPE_PAUSE_MAX_SECONDS - ($(now) - SHAPE_PAUSE_START_S)))
   while :; do
     if kube_read exec "$RUNNER_POD" -c runner -- test -e /work/steps/resume 2>/dev/null; then
       ended_by=resume
@@ -10760,6 +10816,231 @@ shape_related_checks() {
   printf '%s\n' "$doc" >"$out" || die "shape: writing $out failed"
   note "shape: $(jq '.rows | length' "$out") related checks created in the measured window, $start to $end, into related-checks.json"
   runner_put "$out" /work/steps/shape/related-checks.json
+}
+
+kept_periods_measured() {
+  local name=$1 dir=$2 pods
+  if ! jq -e '(.window_start | strings) and (.window_end | strings)' "$dir/meta.json" >/dev/null 2>&1; then
+    note "replay-mix $name: the step's meta.json names no window, so item 4 keeps no line of its hour"
+    return 0
+  fi
+  # shellcheck disable=SC2016 # jq's variables
+  pods=$(jq -c --slurpfile l <(cat -- "$dir/pods-window-end.json" 2>/dev/null || echo '{}') '[.[] | .pod as $p | {pod: $p, started_at: .start_time,
+    restarts: ([($l[0].items // [])[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == "envoy-dispatch") | .restartCount][0] // 0)}]' \
+    "$dir/pods.json" 2>/dev/null) || pods='[]'
+  # shellcheck disable=SC2016 # jq's variables
+  jq -n --slurpfile m "$dir/meta.json" --arg stopped "$REPLAY_STOPPED_AT" --argjson pods "$pods" --argjson gap "$KEPT_HOUR_GAP_AFTER_SECONDS" \
+    '[{name: "hour", from: $m[0].window_start, to: $m[0].window_end, logs: "final-metrics-", gap_after_s: $gap, pods: $pods},
+      {name: "drain", from: $m[0].window_end, to: $stopped, logs: "final-metrics-", ends: "planned_stop", gap_after_s: 0, pods: $pods}]' \
+    >"$dir/$KEPT_PERIODS_FILE" || die "replay-mix $name: writing $dir/$KEPT_PERIODS_FILE failed"
+}
+
+kept_lines_ship() {
+  local dir=$RUN_DIR/steps/shape step=/work/steps/shape
+  [ -n "$AFTER_HOUR_STEP" ] || return 0
+  if [ ! -s "$dir/$KEPT_PERIODS_FILE" ]; then
+    note "shape: item 4 keeps no log line: the measured step counted no hour"
+    return 0
+  fi
+  if ! loadgen_local kept-lines -step "$dir" -periods "$KEPT_PERIODS_FILE" || [ ! -s "$dir/$KEPT_LINES_FILE" ] || [ ! -s "$dir/$KEPT_LINES_GZ_FILE" ]; then
+    note "shape: item 4 is lost: loadgen kept-lines wrote no $KEPT_LINES_FILE and $KEPT_LINES_GZ_FILE (above)"
+    return 0
+  fi
+  runner_put "$dir/$KEPT_LINES_FILE" "$step/$KEPT_LINES_FILE"
+  runner_put "$dir/$KEPT_LINES_GZ_FILE" "$step/$KEPT_LINES_GZ_FILE"
+  step_job_files shape "$KEPT_LINES_FILE" "$KEPT_LINES_GZ_FILE"
+  note "shape: item 4: $(jq -r '"\(.lines) lines kept, \(.bytes) bytes, \(.compressed_bytes) gzipped; \([.pods[] | select(.covers | not)] | length) of \(.pods | length) pod periods with a gap"' "$dir/$KEPT_LINES_FILE" 2>/dev/null || echo "$KEPT_LINES_FILE unreadable")"
+}
+
+after_hour_step() {
+  [ -n "$AFTER_HOUR_STEP" ] || return 0
+  if [ -z "$AFTER_HOUR_BOUND_S" ]; then
+    note "shape: item 2 does not run: no --after-hour-bound, its bound from the first restarted pod's readiness, was given"
+    return 0
+  fi
+  if [ -n "$REPLAY_VOID$REPLAY_LATE" ]; then
+    after_hour_not_run "the measured step replayed nothing (it was ${REPLAY_LATE:+late}${REPLAY_VOID:+void at $REPLAY_VOID}), so there is no hour to count after"
+    return 0
+  fi
+  after_hour_run
+}
+
+after_hour_not_run() {
+  local dir=$RUN_DIR/steps/shape
+  note "shape: item 2 does not run: $1"
+  mkdir -p -- "$dir" || die "shape: mkdir $dir failed"
+  # shellcheck disable=SC2016 # $why is jq's variable
+  jq -n --arg why "$1" '{not_run: $why}' >"$dir/$AFTER_HOUR_FILE" || die "shape: writing $dir/$AFTER_HOUR_FILE failed"
+  runner_exec mkdir -p /work/steps/shape || die "shape: mkdir /work/steps/shape in the runner failed"
+  runner_put "$dir/$AFTER_HOUR_FILE" "/work/steps/shape/$AFTER_HOUR_FILE"
+  step_job_files shape "$AFTER_HOUR_FILE"
+}
+
+# shellcheck disable=SC2016 # jq's variables
+AFTER_HOUR_PODS_JQ='[.items[] | select(.metadata.deletionTimestamp == null)
+  | ([.status.containerStatuses[]? | select(.name == "envoy-dispatch")][0] // {}) as $c
+  | {pod: .metadata.name, started_at: ($c.state.running.startedAt // .status.startTime // null), running: ($c.state.running != null),
+     ready_at: ([.status.conditions[]? | select(.type == "Ready" and .status == "True") | .lastTransitionTime][0] // null),
+     restarts: ($c.restartCount // 0)}]'
+
+after_hour_pods() {
+  local listing
+  listing=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json) || return 1
+  jq -c "$AFTER_HOUR_PODS_JQ" <<<"$listing"
+}
+
+after_hour_follow() {
+  local pods=$1 dir=$2 step=$3 pod
+  local -
+  set +m
+  for pod in $(jq -r '.[] | select(.running) | .pod' <<<"$pods"); do
+    [[ $AFTER_HOUR_SEEN != *" $pod "* ]] || continue
+    AFTER_HOUR_SEEN+="$pod "
+    # shellcheck disable=SC2016 # expanded by the stream's own sh
+    setsid sh -c 'kubectl -n "$1" logs "$2" -c envoy-dispatch -f 2>/dev/null | tee -a "$3" | kubectl -n "$1" exec -i "$4" -c runner -- sh -c "cat >>$5"' \
+      sh "$NS" "$pod" "$dir/after-$pod.log" "$RUNNER_POD" "$step/after-$pod.log" </dev/null >/dev/null 2>&1 &
+    AFTER_HOUR_STREAM_PIDS+=("$!")
+    note "shape: item 2: following the restarted pod $pod's log into after-$pod.log here and in the runner, apart from the measured step's final-metrics logs"
+  done
+}
+
+after_hour_streams_stop() {
+  local pid
+  for pid in ${AFTER_HOUR_STREAM_PIDS[@]+"${AFTER_HOUR_STREAM_PIDS[@]}"}; do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  AFTER_HOUR_STREAM_PIDS=()
+}
+
+after_hour_stand_ins() {
+  stub_embed_serve "after-$1" "shape: item 2's stub embedder"
+  stub_legion_serve "after-$1" "${OPT[rate-multiple]}" "shape: item 2's Legion daemons' stand-in" -hold
+}
+
+after_hour_servers_up() {
+  local lines=() line text
+  text=$(dispatch_replicas) || die "reading the run's Dispatch Deployments from state.json failed"
+  mapfile -t lines <<<"$text"
+  if state_is '.migrate_step // false' && state_is '.migrate_job != false'; then
+    migrate_job_run "${P}dispatch" || die "$MIGRATE_ERROR"
+  fi
+  for line in "${lines[@]}"; do
+    copy_is_ours "deployment ${line% *}" ||
+      die "refusing to scale deployment ${line% *} to ${line#* }: the lock does not give this run that deployment (above)"
+    kube scale deployment "${line% *}" --replicas "${line#* }" >/dev/null || die "kubectl could not scale deployment ${line% *} to ${line#* }"
+  done
+}
+
+after_hour_first_ready() {
+  local dir=$1 step=$2 since=$3 deadline pods
+  deadline=$(($(now) + READY_SECONDS))
+  while :; do
+    pods=$(after_hour_pods) || pods='[]'
+    AFTER_HOUR_PODS=$pods
+    after_hour_follow "$pods" "$dir" "$step"
+    if jq -e 'any(.[]; .ready_at != null)' <<<"$pods" >/dev/null; then
+      return 0
+    fi
+    if (($(now) >= deadline)); then
+      AFTER_HOUR_LOST="no restarted Dispatch pod was ready within the start's own bound, $READY_SECONDS s from the scale-up at $since"
+      return 1
+    fi
+    sleep "$AFTER_HOUR_POLL_SECONDS"
+  done
+}
+
+after_hour_counted() {
+  local job=$1 tries
+  for ((tries = 0; tries < AFTER_HOUR_BEFORE_TRIES; tries++)); do
+    if kube_read exec "$RUNNER_POD" -c runner -- grep -qF "$AFTER_HOUR_BEFORE_LINE" "/work/logs/$job.log" 2>/dev/null; then
+      return 0
+    fi
+    if kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$job.rc" >/dev/null 2>&1; then
+      return 1
+    fi
+    sleep 3
+  done
+  return 1
+}
+
+after_hour_job_wait() {
+  local job=$1 dir=$2 step=$3 deadline got pods
+  deadline=$(($(now) + AFTER_HOUR_BOUND_S + AFTER_HOUR_SLACK_SECONDS))
+  while :; do
+    if got=$(kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$job.rc" 2>/dev/null) && [[ $got =~ ^[0-9]+$ ]]; then
+      break
+    fi
+    if (($(now) >= deadline)); then
+      note "shape: item 2: loadgen after-hour has not ended $AFTER_HOUR_SLACK_SECONDS s past its bound; it is stopped, and posts its counts as they stand"
+      break
+    fi
+    if pods=$(after_hour_pods); then after_hour_follow "$pods" "$dir" "$step"; fi
+    sleep "$AFTER_HOUR_POLL_SECONDS"
+  done
+  AFTER_HOUR_RC=$(runner_wait "$job" 0 "$dir") || AFTER_HOUR_RC=""
+}
+
+after_hour_run() {
+  local name=shape dir=$RUN_DIR/steps/shape step=/work/steps/shape job=after-hour-shape lost="" started scale_up rc reads_ended final='[]' ship
+  started=$(utc_ms)
+  AFTER_HOUR_SEEN=" " AFTER_HOUR_STREAM_PIDS=() AFTER_HOUR_PODS='[]' AFTER_HOUR_LOST=""
+  note "shape: item 2: the head's servers start again with no load, after the measured step's collection, judging and the broker's restart, to count search_items_queue and search_term_queue for at most $AFTER_HOUR_BOUND_S s from the first ready pod"
+  isolated after_hour_stand_ins "$name"
+  ((ISOLATED_RC == 0)) || lost="the stub embedder or the Legion daemons' stand-in, which the servers' background work calls, did not start (exit $ISOLATED_RC, above)"
+  endpoints "$job"
+  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen after-hour -step "$step" -pg-file "$JOB_SECRETS/pg-url" \
+    -ready "$step/$AFTER_HOUR_READY_FILE" -bound "${AFTER_HOUR_BOUND_S}s" -ready-max "$((MIGRATE_DEADLINE_SECONDS + READY_SECONDS + AFTER_HOUR_SLACK_SECONDS))s" \
+    -out "$step/$AFTER_HOUR_FILE"
+  if [ -z "$lost" ] && ! after_hour_counted "$job"; then
+    lost="loadgen after-hour counted neither queue before the restart (its log is /work/logs/$job.log in the runner)"
+  fi
+  scale_up=$(utc_ms)
+  if [ -z "$lost" ]; then
+    isolated after_hour_servers_up
+    ((ISOLATED_RC == 0)) || lost="the head's servers' start failed (exit $ISOLATED_RC, above)"
+  fi
+  if [ -z "$lost" ] && ! after_hour_first_ready "$dir" "$step" "$scale_up"; then
+    lost=$AFTER_HOUR_LOST
+  fi
+  # shellcheck disable=SC2016 # jq's variables
+  jq -n --arg su "$scale_up" --arg stopping "$REPLAY_STOPPING_AT" --arg stopped "$REPLAY_STOPPED_AT" --arg collected "$started" \
+    --arg lost "$lost" --argjson pods "$AFTER_HOUR_PODS" 'def t: if . == "" then null else . end;
+    {scale_up_at: ($su | t), step_stopping_at: ($stopping | t), step_stopped_at: ($stopped | t), collected_at: ($collected | t)}
+    + if $lost != "" then {lost: $lost} else ([$pods[] | select(.ready_at != null)] | sort_by(.ready_at) | first) as $f
+      | {first_pod: $f.pod, first_ready_at: $f.ready_at, first_started_at: ([$pods[].started_at | strings] | min)} end' \
+    >"$dir/$AFTER_HOUR_READY_FILE" || die "shape: writing $dir/$AFTER_HOUR_READY_FILE failed"
+  runner_put "$dir/$AFTER_HOUR_READY_FILE" "$step/$AFTER_HOUR_READY_FILE"
+  [ -z "$lost" ] || note "shape: item 2 is lost: $lost; the servers it started stop, and the run goes on to its next step"
+  after_hour_job_wait "$job" "$dir" "$step"
+  reads_ended=$(utc_ms)
+  [ "$AFTER_HOUR_RC" = 0 ] || note "shape: item 2: loadgen after-hour ended with ${AFTER_HOUR_RC:-no exit status} (its log is $dir/$job.log)"
+  runner_stop "pg-$name" TERM || note "shape: item 1: ending the queue's count after item 2's reads returned non-zero"
+  rc=$(runner_wait "pg-$name" 120 "$dir") || rc=""
+  [ "$rc" = 0 ] || note "shape: item 1: loadgen pg-statements ended with ${rc:-no exit status}, so the queue's count past the window may be missing (see $dir/pg-$name.log)"
+  final=$(after_hour_pods) || final=$AFTER_HOUR_PODS
+  isolated dispatch_stop
+  ((ISOLATED_RC == 0)) || note "shape: item 2: stopping the restarted servers did not complete (exit $ISOLATED_RC); the next step starts them with its own start"
+  after_hour_streams_stop
+  runner_stop "stub-embed-after-$name" TERM || note "shape: item 2: stopping its stub embedder returned non-zero"
+  runner_stop "stub-legion-after-$name" TERM || note "shape: item 2: stopping its Legion daemons' stand-in returned non-zero"
+  if ! kube_read exec "$RUNNER_POD" -c runner -- test -e "$step/$AFTER_HOUR_FILE" 2>/dev/null; then
+    # shellcheck disable=SC2016 # jq's variables
+    jq -n --arg why "${lost:-loadgen after-hour wrote no record (its log is $dir/$job.log)}" --argjson b "$AFTER_HOUR_BOUND_S" '{bound_s: $b, lost: $why}' \
+      >"$dir/$AFTER_HOUR_FILE" || die "shape: writing $dir/$AFTER_HOUR_FILE failed"
+    runner_put "$dir/$AFTER_HOUR_FILE" "$step/$AFTER_HOUR_FILE"
+  fi
+  if [ -z "$lost" ] && [ -s "$dir/$KEPT_PERIODS_FILE" ]; then
+    # shellcheck disable=SC2016 # jq's variables
+    jq --arg from "$scale_up" --arg to "$reads_ended" --argjson pods "$final" \
+      '. + [{name: "after_hour", from: $from, to: $to, logs: "after-", starts: "planned_restart", gap_after_s: 0, pods: [$pods[] | {pod, started_at, restarts}]}]' \
+      "$dir/$KEPT_PERIODS_FILE" >"$dir/$KEPT_PERIODS_FILE.new" && mv -- "$dir/$KEPT_PERIODS_FILE.new" "$dir/$KEPT_PERIODS_FILE" ||
+      die "shape: adding item 2's restart to $dir/$KEPT_PERIODS_FILE failed"
+  fi
+  ship=("$AFTER_HOUR_FILE")
+  if kube_read exec "$RUNNER_POD" -c runner -- test -e "$step/$QUEUE_COUNT_FILE" 2>/dev/null; then ship+=("$QUEUE_COUNT_FILE"); fi
+  step_job_files shape "${ship[@]}"
+  note "shape: item 2 ended; the run goes on to its next step"
 }
 
 shape_warmup_plan() {
@@ -11255,6 +11536,7 @@ scratch_delete_exit() {
   trap - EXIT
   checker_tmp_remove
   replay_prewarm_stream_stop
+  after_hour_streams_stop
   if [ -n "${RUN_TAKEN:-}" ]; then
     note "$CMD: exiting with status $rc; tearing run $RUN down"
     isolated down_run

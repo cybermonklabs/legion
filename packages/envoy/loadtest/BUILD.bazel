@@ -27,6 +27,7 @@ go_library(
     name = "loadtest_lib",
     srcs = [
         "accept.go",
+        "afterhour.go",
         "api.go",
         "attribution_pass.go",
         "background.go",
@@ -93,6 +94,7 @@ go_library(
         "judge_parts.go",
         "judge_pods.go",
         "judge_standins.go",
+        "keptlines.go",
         "legion_settings.go",
         "live.go",
         "lockprobe.go",
@@ -386,6 +388,7 @@ go_test(
     name = "loadtest_test",
     size = "small",
     srcs = [
+        "afterhour_test.go",
         "api_transport_test.go",
         "background_inventory_test.go",
         "background_judge_test.go",
@@ -419,6 +422,7 @@ go_test(
         "judge_sizing_test.go",
         "judge_standins_test.go",
         "judge_test.go",
+        "keptlines_test.go",
         "legion_settings_test.go",
         "locksampler_waitstart_test.go",
         "logger_test.go",

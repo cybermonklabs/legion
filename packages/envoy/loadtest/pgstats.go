@@ -10,14 +10,12 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -590,6 +588,8 @@ type pgStatementsOptions struct {
 	searchStatements []*regexp.Regexp
 	meaningGraphs    map[string]meaningBound
 	pg               string
+	counting         context.Context
+	queued           chan<- pgQueueCount
 	lg               *log.Logger
 }
 
@@ -680,8 +680,12 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	if opt.window > 0 {
 		until = start.Add(opt.window)
 	}
-	queued := make(chan pgQueueCount, 1)
-	go func() { queued <- (&queueSampler{}).loop(ctx, opt.pg, start, until, opt.lg) }()
+	sampler, counting, to, queued := &queueSampler{}, ctx, until, make(chan pgQueueCount, 1)
+	sent := chan<- pgQueueCount(queued)
+	if opt.counting != nil {
+		counting, to, sent = opt.counting, start.Add(365*24*time.Hour), opt.queued
+	}
+	go func() { sent <- sampler.loop(counting, opt.pg, start, to, opt.lg) }()
 	samples := make([]pgLockSample, 0, 1024)
 	out.Activity = &pgActivityWindow{IntervalS: opt.activityInterval.Seconds(), Samples: []pgActivitySample{}}
 	nextActivity := start
@@ -706,7 +710,9 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	})
 	out.LockSamples = len(samples)
 	out.LockWaits = append(out.LockWaits, summarizePGLockWaits(samples, opt.interval)...)
-	out.QueueCount = new(<-queued)
+	if opt.counting == nil {
+		out.QueueCount = new(<-queued)
+	}
 
 	end, endCancel := context.WithTimeout(context.Background(), pgReadTimeout)
 	defer endCancel()
@@ -742,6 +748,9 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	out.QueueCountStatements = matchingStatements(startStatements, endStatements, []*regexp.Regexp{queueCountStatement})
 	out.EndedAt = time.Now().UTC()
 	out.WindowS = out.EndedAt.Sub(out.StartedAt).Seconds()
+	if opt.counting != nil {
+		out.QueueCount = new(sampler.through(out.EndedAt))
+	}
 	return out, nil
 }
 
@@ -787,6 +796,7 @@ func runPGStatements(args []string) error {
 	top := fs.Int("top", pgTopStatements, "how many statements to keep, ranked by the increase of their total execution time")
 	interval := fs.Duration("interval", pgLockInterval, "how often pg_locks is read for the step's lock waits")
 	window := fs.Duration("window", 0, "how long to sample before writing the file; 0 samples until SIGTERM or SIGINT")
+	countOut := fs.String("queue-count-out", "", "where the count of search_items_queue goes once it ends: with it, the count goes on past the window's end, which the first SIGTERM or SIGINT ends, until the second, and this file holds its every second from the window's start (default: none, the count ends with the window)")
 	meta := fs.String("meta", "", "the run's meta.json, whose window_start loadgen run writes before its window opens: the start edge is read at that time, so the warm-up's statements are out (without it, at once: for a harness whose run writes its meta.json on another machine)")
 	hotSetFile := fs.String("hot-set-relations", "", "file of relation names, one a line (# begins a comment), whose sizes are read at the window's start into hot_set (default: none)")
 	searchFile := fs.String("search-statements", "", "file of regular expressions (RE2), one a line (# begins a comment), any of which matches the normalized text of a statement of the search route: every such statement of the window goes into search_statements, however low it ranks (default: none)")
@@ -799,7 +809,7 @@ func runPGStatements(args []string) error {
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-activity-interval <duration>] [-window <duration>] [-hot-set-relations <file>] [-search-statements <file>] [-meaning-graphs -bound <KIND>N|KIND>=N>...]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-activity-interval <duration>] [-window <duration>] [-queue-count-out <file>] [-hot-set-relations <file>] [-search-statements <file>] [-meaning-graphs -bound <KIND>N|KIND>=N>...]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" and pg_stat_io at the window's start (-meta's window_start), samples the lock waits of")
 		_, _ = fmt.Fprintln(fs.Output(), "pg_locks and the active backends of pg_stat_activity, and on SIGTERM reads every row again and writes the")
 		_, _ = fmt.Fprintln(fs.Output(), "ranked increases, those waits and backends and pg_stat_io's reads over the window as "+pgStatementsFileName+";")
@@ -843,6 +853,10 @@ pg-statements.json fields:
   before had not ended, so no count started) and failures (counts that failed). The count
   running when the window ends is dropped. queue_count_statements is every statement of the
   window whose text is that count's, in the form of statements.
+  With -queue-count-out, the count goes on after the window's end, on the same connection and
+  at the same rate, until a second SIGTERM or SIGINT, and that file holds queue_count's fields
+  over the whole count, window_end (the window's ended_at) and ended_at (the count's end);
+  queue_count above keeps the window's seconds alone.
   hot_set is at (when the sizes were read), relations (name, bytes from pg_relation_size and
   total_bytes from pg_total_relation_size, which holds a table's indexes and TOAST),
   total_bytes (the relations' total_bytes summed) and missing (each listed name the
@@ -901,8 +915,33 @@ pg-statements.json fields:
 	}
 	lg := newLogger("pg-statements")
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	signals, stopSignals := pgStatementsSignals()
+	defer stopSignals()
+	ctx, endWindow := context.WithCancel(context.Background())
+	defer endWindow()
+	var counting context.Context
+	endCount := context.CancelFunc(func() {})
+	queued := make(chan pgQueueCount, 1)
+	if *countOut != "" {
+		counting, endCount = context.WithCancel(context.Background())
+		defer endCount()
+	}
+	go func() {
+		select {
+		case <-signals:
+			endWindow()
+		case <-ctx.Done():
+			return
+		}
+		if counting == nil {
+			return
+		}
+		select {
+		case <-signals:
+			endCount()
+		case <-counting.Done():
+		}
+	}()
 	connect, cancel := context.WithTimeout(ctx, pgReadTimeout)
 	defer cancel()
 	db, err := openPGStats(connect, pg)
@@ -916,7 +955,7 @@ pg-statements.json fields:
 		windowStart = pgStatementsWindowStart(*meta)
 	}
 	opt := pgStatementsOptions{top: *top, interval: *interval, activityInterval: *activityInterval, window: *window,
-		windowStart: windowStart, hotSet: hotSet, searchStatements: search, pg: pg, lg: lg}
+		windowStart: windowStart, hotSet: hotSet, searchStatements: search, pg: pg, counting: counting, queued: queued, lg: lg}
 	if *meaningGraphs {
 		opt.meaningGraphs = meaningBounds
 	}
@@ -929,6 +968,15 @@ pg-statements.json fields:
 	}
 	lg.Printf("wrote %s: %d statements and %d lock waits of %s over %.0f s, from %d samples (%d failed)",
 		*out, len(f.Statements), len(f.LockWaits), f.Database, f.WindowS, f.LockSamples, f.LockSampleFailures)
+	if counting == nil {
+		return nil
+	}
+	all := pgQueueCountThrough{pgQueueCount: <-queued, WindowEnd: f.EndedAt, EndedAt: time.Now().UTC()}
+	if err := writeIndentedJSON(*countOut, all); err != nil {
+		return err
+	}
+	lg.Printf("wrote %s: %d counts of %s from the window's start to %s, %d missed", *countOut, len(all.Seconds), queueCountTable,
+		all.EndedAt.Format(time.RFC3339), len(all.Missed))
 	return nil
 }
 

@@ -92,6 +92,36 @@ func TestCampaignPlanDropsTheHeadroomWhenItPushesALaterWavesReplayPastItsStartBy
 	}
 }
 
+// Item 2's time comes between a run's measured hour and its step 3, the headroom steps: -after-hour
+// moves a run at the head's build's headroom start and end that much later, never the base's
+// control's, and counts in the headroom's fit to each later replay's start_by: with it, wave 1's
+// b ends late enough that wave 2's c would replay at 18:50, past its 18:30, so the plan drops the
+// headroom it keeps without item 2.
+func TestCampaignPlanPutsItemTwoBetweenTheMeasuredHourAndStepThree(t *testing.T) {
+	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,ctl:control=1h", "-after-hour", "25m")
+	if plan.AfterHourS != 1500 {
+		t.Errorf("after_hour_s = %v, want 1500", plan.AfterHourS)
+	}
+	for _, c := range []struct{ name, headroom, end string }{
+		{"a", "2026-12-01T09:05:00Z", "2026-12-01T10:25:00Z"},
+		{"ctl", "2026-12-01T08:40:00Z", "2026-12-01T10:00:00Z"},
+	} {
+		r := planRun(t, plan, 1, c.name)
+		if r.HeadroomStart == nil || !r.HeadroomStart.Equal(at(t, c.headroom)) || !r.End.Equal(at(t, c.end)) {
+			t.Errorf("%s: headroom start %v and end %s, want %s and %s", c.name, r.HeadroomStart, r.End, c.headroom, c.end)
+		}
+	}
+	kept := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T18:30:00Z", "-wave", "a=1h,b=20h", "-wave", "c=30m")
+	if !kept.Headroom {
+		t.Fatalf("with no item 2 the headroom was dropped (%+v), though c replays at 18:30, by its start_by", kept.HeadroomMissed)
+	}
+	dropped := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T18:30:00Z", "-wave", "a=1h,b=20h", "-wave", "c=30m", "-after-hour", "20m")
+	if dropped.Headroom || len(dropped.HeadroomMissed) != 1 || dropped.HeadroomMissed[0].Name != "c" ||
+		!dropped.HeadroomMissed[0].ReplayStart.Equal(at(t, "2026-12-02T18:50:00Z")) {
+		t.Fatalf("with item 2's 20 minutes the headroom is kept %v, missed %+v, want it dropped for c, which it would replay at 18:50", dropped.Headroom, dropped.HeadroomMissed)
+	}
+}
+
 func TestCampaignPlanPlansAReplayPastItsStartBy(t *testing.T) {
 	plan := runCampaignPlanOn(t, "-copy-ready", "2026-12-01T06:00:00Z", "-wave", "a=1h,slow=24h", "-wave", "c=30m")
 	for _, c := range []struct {

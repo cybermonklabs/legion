@@ -52,6 +52,7 @@ type campaignPlan struct {
 	WindowS        float64            `json:"window_s"`
 	HeadroomS      float64            `json:"headroom_s"`
 	RestartsS      float64            `json:"restarts_s"`
+	AfterHourS     float64            `json:"after_hour_s"`
 	RecallS        float64            `json:"recall_s"`
 	Places         int                `json:"places"`
 	Restores       []campaignRestore  `json:"restores"`
@@ -129,7 +130,7 @@ type campaignRun struct {
 }
 
 type campaignSteps struct {
-	clone, warmup, measured, headroom, restarts, recall time.Duration
+	clone, warmup, measured, headroom, restarts, recall, afterHour time.Duration
 }
 
 type campaignRecallCopy struct {
@@ -397,7 +398,7 @@ func planCampaign(snapshot, ready time.Time, others campaignPlanCopies, steps ca
 	_, end := runWindow(ready)
 	plan := campaignPlan{DumpSnapshot: snapshot, ReplayDeadline: end, CopyReady: ready, Copies: append(campaignPlanCopies{}, others...),
 		CloneS: steps.clone.Seconds(), WarmupS: steps.warmup.Seconds(), WindowS: steps.measured.Seconds(),
-		HeadroomS: steps.headroom.Seconds(), RestartsS: steps.restarts.Seconds(), RecallS: steps.recall.Seconds(),
+		HeadroomS: steps.headroom.Seconds(), RestartsS: steps.restarts.Seconds(), AfterHourS: steps.afterHour.Seconds(), RecallS: steps.recall.Seconds(),
 		Places: places, Restores: campaignRestores(routes), Owed: owed}
 	plan.Waves, plan.Recalls = scheduleCampaign(ready, others, steps, places, waves, copies, seventh, prices, true)
 	for _, w := range plan.Waves {
@@ -561,6 +562,9 @@ func scheduleCampaign(ready time.Time, others campaignPlanCopies, steps campaign
 				WaitBytes: spec.bytes, WaitRateBytesPerS: spec.rate, CloneStart: at}
 			r.ReplayStart = at.Add(steps.clone + spec.wait)
 			end := r.ReplayStart.Add(steps.warmup + steps.measured)
+			if spec.kind != shapeKindControl {
+				end = end.Add(steps.afterHour)
+			}
 			if headroom && k == 0 && steps.headroom > 0 && spec.steps == nil {
 				h := end
 				r.HeadroomStart = &h
@@ -602,8 +606,8 @@ func renderCampaignPlan(plan campaignPlan) string {
 		}
 		fmt.Fprintf(&b, "Copy %s is ready at %s for %s.\n\n", c.Copy, stamp(c.Ready), strings.Join(c.Runs, ", "))
 	}
-	fmt.Fprintf(&b, "Each run: clone %s, its graph wait, warm-up %s, measured hour %s, headroom steps %s (wave 1's runs, where the plan keeps them), restart steps %s.\n\n",
-		seconds(plan.CloneS), seconds(plan.WarmupS), seconds(plan.WindowS), seconds(plan.HeadroomS), seconds(plan.RestartsS))
+	fmt.Fprintf(&b, "Each run: clone %s, its graph wait, warm-up %s, measured hour %s, item 2's restart and counts %s (a run at the head's build), headroom steps %s (wave 1's runs, where the plan keeps them), restart steps %s.\n\n",
+		seconds(plan.CloneS), seconds(plan.WarmupS), seconds(plan.WindowS), seconds(plan.AfterHourS), seconds(plan.HeadroomS), seconds(plan.RestartsS))
 	if plan.Headroom {
 		b.WriteString("**Headroom: kept.** With the headroom steps in each of wave 1's runs, every replay starts by its start_by.\n\n")
 	} else {
@@ -671,7 +675,7 @@ func renderCampaignPlan(plan campaignPlan) string {
 }
 
 func runCampaignPlan(args []string) error {
-	fs := newCommandFlagSet("campaign-plan", "-dump-snapshot <RFC 3339> -copy-ready <RFC 3339> [-copy COPY=NAME[,NAME...]@<RFC 3339> ...] [-move COPY=NAME[,NAME...]@<RFC 3339>] -clone <d> -warmup <d> -window <d> -headroom <d> -restarts <d> -wave NAME[:KIND][=WAIT][,NAME[:KIND][=WAIT]...] [-wave ...] [-places N] [-seventh NAME] [-rate NAME=BYTES_PER_S ...] [-scope-bytes NAME=BYTES ...] [-recall-time <d> -recall-copy COPY=NAME[,NAME...] ...] [-price NAME=USD_PER_MONTH ...] [-previous <shapes.json>] -out <plan.json>",
+	fs := newCommandFlagSet("campaign-plan", "-dump-snapshot <RFC 3339> -copy-ready <RFC 3339> [-copy COPY=NAME[,NAME...]@<RFC 3339> ...] [-move COPY=NAME[,NAME...]@<RFC 3339>] -clone <d> -warmup <d> -window <d> -headroom <d> -restarts <d> [-after-hour <d>] -wave NAME[:KIND][=WAIT][,NAME[:KIND][=WAIT]...] [-wave ...] [-places N] [-seventh NAME] [-rate NAME=BYTES_PER_S ...] [-scope-bytes NAME=BYTES ...] [-recall-time <d> -recall-copy COPY=NAME[,NAME...] ...] [-price NAME=USD_PER_MONTH ...] [-previous <shapes.json>] -out <plan.json>",
 		`Plans one dump's shape runs on its copy, running nothing: the dump's restores, when each run's
 clone, measured replay and headroom steps start, whether each replay starts within its window, 24
 hours from its copy's ready time (its start_by; for a run of n4-48's move, -move, the prepared
@@ -732,7 +736,7 @@ Writes the JSON to -out and a Markdown table beside it, -out's name with .md in 
 
 JSON fields:
   dump_snapshot, replay_deadline (the prepared copy's runs' start_by), copy_ready; clone_s, warmup_s,
-  window_s, headroom_s, restarts_s and recall_s, in seconds; places; restores, each with kind
+  window_s, headroom_s, restarts_s, after_hour_s and recall_s, in seconds; places; restores, each with kind
   ("first", the dump's first restore, or "route") and, for a route, disk_type, shapes and reasons;
   owed, each with shape, kind, waiting_since, held_ruling ("first": a held shape's run the
   database owner's or the window's ruling made pending again) and steps (an owed run for lost
@@ -766,6 +770,7 @@ JSON fields:
 	fs.DurationVar(&steps.measured, "window", 0, "the measured replay's length after its warm-up, its measured hour, above 0 (required)")
 	fs.DurationVar(&steps.headroom, "headroom", 0, "the headroom steps' total, after the measured hour, in wave 1's runs where the plan keeps them; 0 for none (required)")
 	fs.DurationVar(&steps.restarts, "restarts", 0, "the restart steps' total, the last steps of each run; 0 for none (required)")
+	fs.DurationVar(&steps.afterHour, "after-hour", 0, "item 2's time after a run's measured hour and before its headroom steps: its bound and the dry run's collection and restart, taken by each run at the head's build, never the base's control (default 0: none)")
 	var waves campaignWaves
 	fs.Var(&waves, "wave", "one wave's runs as NAME[:KIND][=WAIT][,NAME[:KIND][=WAIT]...], KIND the run's kind (first, second, control, control-delay, rerun or ladder; none is taken as a first run), WAIT its graph-wait estimate (a duration; with none, from -scope-bytes over -rate), repeated for each wave in wave order (at least one)")
 	places := fs.Int("places", campaignMaxPlaces, "the most runs that go at once, 1 to 6: fewer where a larger fleet or dispatch-scratch's quota leaves no room; a wave's runs past them queue for the first place to free")
@@ -798,8 +803,8 @@ JSON fields:
 		return errors.New("-wave is required: each wave's runs as NAME=WAIT, in wave order")
 	case !strings.HasSuffix(*out, ".json"):
 		return fmt.Errorf("-out %q does not end in .json: the Markdown is written beside it with .md", *out)
-	case steps.clone < 0 || steps.warmup < 0 || steps.headroom < 0 || steps.restarts < 0:
-		return fmt.Errorf("-clone %s, -warmup %s, -headroom %s and -restarts %s: none may be below 0", steps.clone, steps.warmup, steps.headroom, steps.restarts)
+	case steps.clone < 0 || steps.warmup < 0 || steps.headroom < 0 || steps.restarts < 0 || steps.afterHour < 0:
+		return fmt.Errorf("-clone %s, -warmup %s, -headroom %s, -restarts %s and -after-hour %s: none may be below 0", steps.clone, steps.warmup, steps.headroom, steps.restarts, steps.afterHour)
 	case steps.measured <= 0:
 		return fmt.Errorf("-window must be above 0, not %s", steps.measured)
 	case *places < 1 || *places > campaignMaxPlaces:

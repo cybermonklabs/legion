@@ -62,6 +62,19 @@ body: |-
   `loadgen pg-statements` counts `search_items_queue` once a second, one count at a time, and the
   judge posts each second's count, the largest, the missed seconds and the count statement's calls
   and time beside the CPU lines, ungated and subtracting nothing.
+  On a run at INFRA-7302's head's build the count goes on through the drain, the collection and
+  item 2's restart (`-queue-count-out`). Item 2: after the measured step's collection, judging
+  and the broker's restart, `cluster.sh shape --after-hour-bound` starts the head's servers again
+  with no load, and `loadgen after-hour` counts `search_items_queue` and `search_term_queue`
+  before and at the first ready pod, then until the queue drains and the first related-terms pass
+  that started after the restart has ended, for at most the bound from the first ready pod
+  (`-after-hour-bound`, default 20 minutes), marking a count read at the bound; a restart with no
+  ready pod within its own bound loses item 2 and the run goes on. The recall check's pause starts
+  before item 2, beside it. Item 4: `loadgen kept-lines` keeps, compressed, the lines and fields
+  INFRA-7302's checks read from the head build's Dispatch pods' logs for the counted hour, the drain
+  and item 2's restart, with each pod's coverage and its gaps. `campaign-plan -after-hour` plans
+  item 2's time before step 3, the campaign posts items 1, 2 and 4 in shapes-result.md, and a dry
+  run posts item 2's times and fails on a mark at the bound.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

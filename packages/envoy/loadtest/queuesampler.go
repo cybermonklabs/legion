@@ -4,8 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"os/signal"
 	"regexp"
+	"slices"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -14,6 +18,7 @@ import (
 const (
 	queueCountTable    = "search_items_queue"
 	queueCountQuery    = "select count(*) from " + queueCountTable
+	queueCountFile     = "queue-count.json"
 	queueCountInterval = time.Second
 )
 
@@ -32,6 +37,18 @@ type pgQueueCount struct {
 	Seconds      []queueCountSecond `json:"seconds"`
 	Missed       []time.Time        `json:"missed"`
 	Failures     int                `json:"failures"`
+}
+
+type pgQueueCountThrough struct {
+	pgQueueCount
+	WindowEnd time.Time `json:"window_end"`
+	EndedAt   time.Time `json:"ended_at"`
+}
+
+var pgStatementsSignals = func() (<-chan os.Signal, func()) {
+	c := make(chan os.Signal, 2)
+	signal.Notify(c, syscall.SIGINT, syscall.SIGTERM)
+	return c, func() { signal.Stop(c) }
 }
 
 type queueSampler struct {
@@ -85,11 +102,28 @@ func (q *queueSampler) loop(ctx context.Context, url string, from, to time.Time,
 		})
 	}
 	counts.Wait()
-	failures := errs.done()
+	errs.done()
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.out.Failures = failures
 	return q.out
+}
+
+func (q *queueSampler) through(end time.Time) pgQueueCount {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	r := q.out
+	if r.Table == "" {
+		r = pgQueueCount{Table: queueCountTable, IntervalS: queueCountInterval.Seconds()}
+	}
+	r.Seconds = slices.DeleteFunc(slices.Clone(r.Seconds), func(s queueCountSecond) bool { return !s.At.Before(end) })
+	r.Missed = slices.DeleteFunc(slices.Clone(r.Missed), func(at time.Time) bool { return !at.Before(end) })
+	if r.Seconds == nil {
+		r.Seconds = []queueCountSecond{}
+	}
+	if r.Missed == nil {
+		r.Missed = []time.Time{}
+	}
+	return r
 }
 
 func (q *queueSampler) lose(what string, err error, lg *log.Logger) pgQueueCount {
@@ -120,5 +154,6 @@ func (q *queueSampler) record(at time.Time, n int64, err, over error, errs *read
 		q.out.Seconds = append(q.out.Seconds, queueCountSecond{At: at.UTC(), Count: n})
 	case over == nil:
 		errs.add(err)
+		q.out.Failures++
 	}
 }
