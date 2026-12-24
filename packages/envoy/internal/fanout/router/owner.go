@@ -61,8 +61,9 @@ type waiter struct {
 // recovers it as the scan arm's owner does, with no durable on ENVOY_NOTIFICATIONS
 // (scan.ActivateRouted), and subscribes to the routes of its partition, which Run serves: it takes
 // every step of an acquisition in order (ContendOwner, the acquisition's TakeOwnerKey,
-// InstallCopyFence, InstallMailboxFence, InstallControlFence and Activate), each step of the
-// rebuild (Owner.RebuildStep), and Owner.Start.
+// InstallCopyFence, InstallMailboxFence, InstallControlFence and Activate), starts the scan arm's
+// owner (scan.Partition.Start), finishes the rebuild with the owner's commits between its steps
+// (scan.Partition.FinishRebuild), and subscribes to the routes.
 func ActivateOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Owner, error) {
 	return activateOwner(ctx, conn, cfg, partition, false)
 }
@@ -109,8 +110,9 @@ func ContendOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition ui
 	return &OwnerAcquisition{Acquisition: a, cfg: cfg, conn: conn, partition: partition}, nil
 }
 
-// activate takes the acquisition's every step, then the rebuild's, each step whose read decides
-// nothing again each retry interval (store.ErrUndecided), then Start.
+// activate takes the acquisition's every step, then starts the scan arm's owner, finishes its
+// rebuild with commits between the steps, and only then subscribes to the routes, so no route
+// reaches the owner while it rebuilds.
 func (a *OwnerAcquisition) activate(ctx context.Context) (*Owner, error) {
 	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
 		if err := step(ctx); err != nil {
@@ -121,18 +123,15 @@ func (a *OwnerAcquisition) activate(ctx context.Context) (*Owner, error) {
 	if err != nil {
 		return nil, err
 	}
-	for done := false; !done; {
-		if done, err = o.RebuildStep(ctx); err != nil {
-			if !errors.Is(err, store.ErrUndecided) {
-				return nil, err
-			}
-			o.log.Warn("the rebuild's read decides nothing yet; the owner reads again", "error", err)
-			if err := o.clock.Sleep(ctx, a.cfg.retryEvery()); err != nil {
-				return nil, err
-			}
-		}
+	if err := o.p.Start(ctx); err != nil {
+		o.Close()
+		return nil, err
 	}
-	if err := o.Start(ctx); err != nil {
+	if err := o.p.FinishRebuild(ctx); err != nil {
+		o.Close()
+		return nil, err
+	}
+	if err := o.subscribe(ctx); err != nil {
 		o.Close()
 		return nil, err
 	}
@@ -157,13 +156,17 @@ func (a *OwnerAcquisition) Activate(ctx context.Context) (*Owner, error) {
 // (scan.Partition.RebuildStep).
 func (o *Owner) RebuildStep(ctx context.Context) (bool, error) { return o.p.RebuildStep(ctx) }
 
-// Start ends the owner's activation once its rebuild has ended: it starts the scan arm's owner
-// (scan.Partition.Start), which commits its first checkpoint, and subscribes to the routes of its
-// partition, which Run serves.
+// Start starts the scan arm's owner (scan.Partition.Start), which commits its first checkpoint, and
+// subscribes to the routes of its partition, which Run serves. A caller that takes the rebuild's
+// steps itself (RebuildStep) starts the owner once they have ended.
 func (o *Owner) Start(ctx context.Context) error {
 	if err := o.p.Start(ctx); err != nil {
 		return err
 	}
+	return o.subscribe(ctx)
+}
+
+func (o *Owner) subscribe(ctx context.Context) error {
 	var err error
 	if o.sub, err = o.conn.Subscribe(RouteSubject(o.partition), o.handle); err != nil {
 		return fmt.Errorf("router: subscribe to partition %d's routes: %w", o.partition, err)

@@ -1,18 +1,25 @@
 kind: Changed
 body: |-
-  A fan-out rebuild after a restore ends at the source its owner had reached, never at
-  ENVOY_NOTIFICATIONS' tail: a restarted owner rebuilds to its checkpoint
-  (`store.CopyWriter.Recover`), a live owner that reads a restore after a writer hold rebuilds in
-  place under its own term to the source it reached (`CopyWriter.Restored`,
-  `CopyWriter.RecoverInPlace`), and after a restore of ENVOY_NOTIFICATIONS that boundary is mapped
-  through the chain, never above restored_through. The sources past it are copied as any source,
-  after rebuild_complete. A copy writer that reads a restore no longer stops its owner: each store
-  answers `store.ErrRecoverInPlace` until the in-place recovery, which reads both fences first and
-  stops the owner (`ErrRestored`) unless each still holds the owner's own version. The rebuild runs
-  one source at a time (`CopyWriter.StartRebuild`, `Rebuilding.Step`), which the arms' staged
-  activation drives. While a rebuild in place runs, a commit moves the partition's checkpoint to
-  the source the owner had reached, under the identities before the restore, so the restore
-  stays owed until the rebuild ends; the router's commit step moves no owner past it.
+  A fan-out rebuild after a restore runs through ENVOY_NOTIFICATIONS' tail. Once every value
+  `envoy_context_records` held when the rebuild started has landed in the stream
+  (`store.HeadLanding`: the bucket's last sequence read at its leader, and at most one sync record
+  put to `h.sync`), the rebuild reads the stream's last sequence as its boundary, and stores
+  rebuild_complete in each mailbox registered there only after every source up to it, rebuilt or
+  new. The wait holds the boundary and rebuild_complete alone: meanwhile the rebuild stores its gap
+  markers and copies, and the owner commits, on both arms' activation
+  (`scan.Partition.FinishRebuild`) as in place. The recovery's decision (its start, its boundary once
+  read, the restores whose rebuild_complete it owes and its gap markers) is stored in the
+  partition's checkpoint as `open_rebuild` before the rebuild's first marker
+  (`store.CopyWriter.StoreOpenRebuild`, `store.Recovery.OpenRebuild`); the partition's next owner,
+  on any replica, keeps it, and a later restore replaces it. Only the newest restore of each
+  stream's chain writes rebuild_complete. `FanoutCheckpointMaxBytes` is 3,904. A copy writer that
+  reads a restore no longer stops its owner: each store answers `store.ErrRecoverInPlace` until the
+  in-place recovery (`CopyWriter.Restored`, `CopyWriter.RecoverInPlace`), which reads both fences
+  first and stops the owner (`ErrRestored`) unless each still holds the owner's own version. The
+  rebuild runs one source at a time (`CopyWriter.StartRebuild`, `Rebuilding.Step`). While a rebuild
+  in place runs, a commit moves the partition's checkpoint to the source the owner had reached,
+  under the identities before the restore; an activation's rebuild commits its progress under the
+  identities it reads now.
 time: 2026-12-13T12:15:00Z
 custom:
     Issue: INFRA-8633

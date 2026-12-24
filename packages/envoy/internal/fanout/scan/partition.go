@@ -289,7 +289,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 }
 
 // activate takes the acquisition's every step, then Start, then the rebuild's steps with the
-// owner's commits between them (rebuildCommitting), then one commit through the rebuild's end.
+// owner's commits between them (FinishRebuild).
 func (a *Acquisition) activate(ctx context.Context) (*Partition, error) {
 	for _, step := range []func(context.Context) error{a.TakeOwnerKey, a.InstallCopyFence, a.InstallMailboxFence, a.InstallControlFence} {
 		if err := step(ctx); err != nil {
@@ -303,13 +303,22 @@ func (a *Acquisition) activate(ctx context.Context) (*Partition, error) {
 	if err := p.Start(ctx); err != nil {
 		return nil, err
 	}
-	if err := p.rebuildCommitting(ctx); err != nil {
-		return nil, err
-	}
-	if err := p.CommitStep(ctx); err != nil {
+	if err := p.FinishRebuild(ctx); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+// FinishRebuild takes each remaining step of the owner's rebuild (RebuildStep), each step whose
+// read decides nothing again each retry interval, with the owner's commits between them, once each
+// checkpoint interval and wherever its window is full, as Run commits; then it commits through the
+// rebuild's end. It runs once Start has started the owner, so the checkpoint keeps within the
+// window of the sources the rebuild decides however long its boundary waits.
+func (p *Partition) FinishRebuild(ctx context.Context) error {
+	if err := p.rebuildCommitting(ctx); err != nil {
+		return err
+	}
+	return p.CommitStep(ctx)
 }
 
 func (p *Partition) rebuildCommitting(ctx context.Context) error {
