@@ -58,7 +58,18 @@ function capture(): Evidence {
       },
     ],
     mergedOnDefault: ["a".repeat(40), "b".repeat(40)],
-    checks: [{ check: "files-on-main", answer: "yes", passedAt: at("55"), commit: "b".repeat(40) }],
+    checks: [
+      {
+        check: "files-on-main",
+        answer: "yes",
+        passedAt: at("55"),
+        commit: "b".repeat(40),
+        results: [
+          { id: "left-files", verdict: "pass", created_at: at("33"), commit_sha: "a".repeat(40) },
+          { id: "right-files", verdict: "pass", created_at: at("55"), commit_sha: "b".repeat(40) },
+        ],
+      },
+    ],
   };
 }
 
@@ -116,6 +127,30 @@ test("rejects manual close and a close that precedes the standing pass", () => {
 
 test("does not accept a missing check observation", () => {
   expect(() => judge({ ...capture(), checks: [] })).toThrow(Unknown);
+});
+
+test.each([
+  ["missing", []],
+  [
+    "recorded at the wrong commit",
+    [
+      {
+        id: "left-files",
+        verdict: "pass",
+        created_at: "2026-12-22T16:10:33Z",
+        commit_sha: "c".repeat(40),
+      },
+    ],
+  ],
+])("rejects a standing right pass when the left result is %s", (_fault, leftResults) => {
+  const e = capture();
+  const [files] = e.checks;
+  assert.ok(files);
+  files.results = [
+    ...leftResults,
+    ...files.results.filter((result) => result.id === "right-files"),
+  ];
+  expect(() => judge(e)).toThrow(Unknown);
 });
 
 test("rejects a default-branch merge before its required GitHub check completed", () => {

@@ -28,7 +28,21 @@ type Merge = {
   ci: { name: string; id: number; completedAt: string; conclusion: string | null }[];
 };
 
-type Check = { check: string; answer: string; passedAt?: string; commit?: string };
+type CheckResult = {
+  id: string;
+  verdict: string;
+  created_at: string;
+  commit_sha: string;
+  check_words_moved?: boolean;
+  retracted?: unknown;
+};
+type Check = {
+  check: string;
+  answer: string;
+  passedAt?: string;
+  commit?: string;
+  results: CheckResult[];
+};
 type Close = { actor?: { kind: string; id: string; proven?: boolean }; at: string };
 
 export type Evidence = {
@@ -199,10 +213,8 @@ export function judge(e: Evidence): string[] {
       `the issue closed before ${s.task}'s ${s.role} ended`
     );
   }
-  observed(
-    e.checks.some((c) => c.check === "files-on-main"),
-    "the required files-on-main check was not read"
-  );
+  const filesOnMain = e.checks.find((c) => c.check === "files-on-main");
+  observed(filesOnMain, "the required files-on-main check was not read");
   for (const c of e.checks) {
     observed(
       c.check && c.answer && c.answer !== "unknown",
@@ -218,6 +230,25 @@ export function judge(e: Evidence): string[] {
     check(passAt >= rightAt + second, `check ${c.check} did not pass after both merges`);
     check(passAt <= done, `the issue closed before check ${c.check} passed`);
   }
+  const leftResult = filesOnMain.results.find((r) => {
+    if (
+      r.commit_sha !== left.mergeCommit ||
+      r.verdict !== "pass" ||
+      r.retracted ||
+      r.check_words_moved
+    ) {
+      return false;
+    }
+    const at = clock(r.created_at, "files-on-main's result for left's merge");
+    return at >= leftAt + second && at <= done;
+  });
+  observed(
+    leftResult?.id,
+    `files-on-main has no recorded pass at left's exact merge commit ${left.mergeCommit} after that merge and by the close`
+  );
+  lines.push(
+    `files-on-main recorded left's pass ${leftResult.id} at ${leftResult.created_at}; its standing pass tests right's merge`
+  );
   lines.push(
     `Dispatch closed the issue at ${e.doneAt} as ${actor}, after both merges, every work step and the standing check results`
   );
@@ -228,7 +259,7 @@ type ResultsRecord = {
   checks: {
     block_id: string;
     pass_stands?: { answer: string; results?: string[] };
-    results?: { id: string; verdict: string; created_at: string; commit_sha: string }[];
+    results?: CheckResult[];
   }[];
 };
 
@@ -236,12 +267,13 @@ function checksOf(record: ResultsRecord): Check[] {
   observed(Array.isArray(record.checks), "Dispatch results names no check list");
   return record.checks.flatMap((c) => {
     const answer = c.pass_stands?.answer ?? "";
-    const row = { check: c.block_id, answer };
+    const results = c.results ?? [];
+    const row = { check: c.block_id, answer, results };
     if (answer !== "yes") return [row];
     const ids = c.pass_stands?.results;
     observed(ids?.length, `check ${c.block_id}'s standing pass names no results`);
     return ids.map((id) => {
-      const result = c.results?.find((r) => r.id === id);
+      const result = results.find((r) => r.id === id);
       observed(result, `check ${c.block_id}'s standing result ${id} was not read`);
       check(result.verdict === "pass", `check ${c.block_id}'s standing result ${id} did not pass`);
       return { ...row, passedAt: result.created_at, commit: result.commit_sha };

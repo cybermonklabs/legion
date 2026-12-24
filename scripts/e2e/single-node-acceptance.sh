@@ -789,8 +789,10 @@ two_merges_verification() {
   cat >"$work/verification.md" <<'EOF'
 # Verification
 
-:::check{#files-on-main run="After both pull requests merge, read both fixture files from GitHub at the right pull request's merge commit on the default branch." when="after_merge"}
-At that exact merge commit, `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record this result at the right merge's full commit SHA. As a control, verify that the same check rejects the preceding left merge commit, where the right file is absent.
+:::check{#files-on-main run="At the default-branch merge commit named by your production check, read the files required for that merge from GitHub." when="after_merge"}
+For the left merge's look, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Use the left merge's first parent as the negative control: it does not contain the left file. Record `files-on-main` at the left merge's full commit SHA. Do not wait for, require, or record a failure for the right file on this look.
+
+For the right merge's look, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record `files-on-main` at the right merge's full commit SHA. As the negative control, run this two-file check at the preceding left merge commit and verify that it rejects the missing right file. This control is not a failed result for the left look.
 :::
 EOF
 }
@@ -940,6 +942,16 @@ start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" -
   --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
 note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
 pass
+
+if [ "$expect" = two-merges ]; then
+  begin dispatch-app-installation
+  foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
+  dispatch_get "github/app-installation/$foreign_repo" | jq -e '.installed == false' >/dev/null ||
+    fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
+  dispatch_get "github/app-installation/$repo" | jq -e '.installed == true' >/dev/null ||
+    fail "scratch Dispatch did not report the fixture App installed on $repo"
+  pass
+fi
 
 
 both_task_retros() {

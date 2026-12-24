@@ -99,6 +99,8 @@ The positive run requires `done` within 90 minutes and listener receipts for bot
 3. Installs the counter's outbox audit in the daemon's store, before any issue exists.
 
 4. Starts [`lib/github-relay.ts`](lib/github-relay.md), which posts the run's pull request and check run deliveries to the listener, since GitHub cannot reach a listener on one box.
+   For `--expect two-merges`, read the installation through scratch Dispatch before creating the issue:
+   Dispatch must see the fixture repository and not see the foreign repository used by the control.
 
 5. Creates, starts, watches and captures the issue with the shared runner [`staging-run.ts`](staging-run.md) on its `single-node` target.
 

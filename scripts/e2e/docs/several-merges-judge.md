@@ -23,7 +23,8 @@ GitHub's merge timestamps have second precision: the judge cannot infer order wi
 
 Dispatch must have one close event attributed to the proven session of the daemon for this project, with the same close time as the issue.
 The close must follow both merges and all planned work steps, including follow.
-The `files-on-main` check must have a standing pass of the final merge, with the result Dispatch names recorded after the merges and by the close.
+The `files-on-main` check must have a successful historical result at left's exact merge commit and a standing pass at right's exact merge commit.
+Each result must have been recorded after its merge and by the close.
 
 The last line is `PASS: …` (exit 0), `FAIL: …` (exit 1), or `UNKNOWN: …` (exit 2).
 An incomplete inventory, an unread record or a missing deciding check result does not count as a pass.
