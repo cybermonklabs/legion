@@ -316,8 +316,6 @@ func TestAMergeForwardMessageTheStreamRefusesEndsTheRow(t *testing.T) {
 	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to the implementer's topic: listener returned 409 Conflict: %w",
 		notify.ErrStreamRefused{Message: streamRefusal})}
 	runner, sup, pool, logs := mergeForwardRunner(t, publisher, asked)
-	// A held message is published only once its role's launch has registered its session
-	// (deliverHeld).
 	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleImplementer)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", ask, time.Now().Add(-time.Minute)))
 	id := noticeRowID(t, pool)

@@ -31,9 +31,6 @@ func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 	return encoded, nil
 }
 
-// parkDecisionIn hands the person's spec decision a notice reports to the one rule for a decision
-// It marks key processed in the caller's settlement transaction, after the settlement has locked
-// the kept decisions before its logical key. Its commit hook wakes the notice's lane. It does
 func (r *outbox) parkDecisionIn(ctx context.Context, tx pgx.Tx, issue, root string, notice record.Notice, key string, row int64) error {
 	decision, ok := record.SpecDecision(notice.Kind)
 	if !ok {
@@ -91,13 +88,6 @@ func (r *outbox) parkDecisionIn(ctx context.Context, tx pgx.Tx, issue, root stri
 			return nil
 		}
 	}
-	// The decision is kept at Dispatch's mark of the review it reports (record.Notice.Review),
-	// so a later approval is weighed against it by Dispatch's order and not by this clock;
-	// this clock places it only where the notice carries no time of the review (one an
-	// earlier release queued, or a Dispatch event that gave none). It is kept with the
-	// document reviewed and its version (record.Notice.Artifact and Version), as its relay
-	// carries them, so the kept decision and the relay are asked the same question of the
-	// same review.
 	at := notice.Review.At
 	if at.IsZero() {
 		at = now
@@ -115,12 +105,6 @@ func diskNotice(kind record.NoticeKind) bool {
 	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
 }
 
-// tellControllerOfKeptPodIn hands a notice of an issue pod's disk (diskNotice) whose owning
-// architect will not hold its role again, for why, to the project's controller. The daemon counts
-// a kept pod told when it queues the notice (store's recordDecline), and keeps the pod until a read
-// finds it clean. A workspace-taken notice is the one word of a disk that is gone, so neither may
-// finish with nobody told: the controller gets a notice of its own with the notice's words
-// It does nothing for a kind that is no disk notice, as parkDecisionIn does nothing for a kind that
 func (r *outbox) tellControllerOfKeptPodIn(ctx context.Context, tx pgx.Tx, issue string, row int64, notice record.Notice, key string,
 	architect claim.Token, why string) error {
 	if !diskNotice(notice.Kind) {
@@ -148,12 +132,6 @@ func (r *outbox) tellControllerOfKeptPodIn(ctx context.Context, tx pgx.Tx, issue
 	return r.records.Enqueue(ctx, tx, copied)
 }
 
-// endUndeliveredNotice writes what a run of a notice row writes before the row finishes
-// undelivered because nobody will hold its architect's role: a person's spec decision relayed to
-// the controller and kept for the root, and a disk notice's copy for the controller. The relay's
-// applicable kept-decision locks precede the logical key and leased row, matching a generation
-// clear's decision-before-notice order. The relay, controller copy and logical end commit under
-// the lease that ran the row; a deleted row or a lease another run holds writes none of them.
 func (r *outbox) endUndeliveredNotice(ctx context.Context, row record.OutboxRow, root string, payload, notice record.Notice, key string,
 	architect claim.Token, why string) error {
 	_, spec := record.SpecDecision(payload.Kind)
@@ -281,10 +259,6 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 	return nil
 }
 
-// settleToldIn is settleTold's telling of a catch-up that names kept decisions, inside tx, which
-// already holds the row under its lease: settleTold's (leasedSettle), or the finish of an ended
-// catch-up that settles it beside its fenced end (finishEndedNotice). Its caller names the
-// catch-up in its error.
 func (r *outbox) settleToldIn(ctx context.Context, tx pgx.Tx, row record.OutboxRow, payload record.Notice) error {
 	_, key := payload.Published(row.ID)
 	told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
@@ -318,12 +292,6 @@ func (r *outbox) treeOfIssue(ctx context.Context, tx pgx.Tx, issue string) (stri
 	return stored.Tree, nil
 }
 
-// supersededKeptIn hands what outbox row's catch-up named over to a fresh catch-up once a newer
-// one has superseded it, so that it will never publish: the newer catch-up was composed from what
-// over: settleTold tells it when the row finishes here. It runs inside tx, which holds the row
-// under the lease that ran it behind the settlement's locks for a hand-over (leasedSettle,
-// lockSettlement): the run of a superseded catch-up (deliverNotice), the finish of an ended
-// catch-up (finishEndedNotice) and the re-hold of a superseded receipt timeout (reholdNotice).
 func (r *outbox) supersededKeptIn(ctx context.Context, tx pgx.Tx, row int64, key string) error {
 	told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 	if err != nil || told {
@@ -336,9 +304,6 @@ func (r *outbox) supersededKeptIn(ctx context.Context, tx pgx.Tx, row int64, key
 	return engine.HandOverKept(ctx, tx, row, r.now().UTC())
 }
 
-// spentKeptIn hands over what a catch-up named once its re-holds are spent (noticeReholdDelays):
-// claims, when there is any. The caller holds fact serialization and the applicable kept-decision
-// locks before its logical key. A telling already made hands nothing over: settleTold tells it.
 func (r *outbox) spentKeptIn(ctx context.Context, tx pgx.Tx, root string, claims int64, key string) error {
 	told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
 	if err != nil || told {

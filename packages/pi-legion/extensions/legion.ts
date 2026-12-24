@@ -242,11 +242,7 @@ export default function legionExtension(pi: PiApi): void {
       nats: false,
       session: currentSessionID,
     });
-  // The phase reminder's Envoy listener, built lazily and once. Envoy off leaves it undefined,
-  // so the reminder keeps coming without a notice. A failed build is dropped for the next notice.
   const publisher = createNoticePublisher({ loadSettings: loadEnvoySettings, fetch });
-  // A stall notice has its own one-attempt client. Its request guard runs after the credential
-  // wait, immediately before HTTP, so no stale or expired notice leaves during that wait.
   const stallPublisher = createStallPublisher({ loadSettings: loadEnvoySettings, fetch });
   const phaseReminder = createPhaseReminder({
     sendReminder: ompReminderSender(pi),
@@ -417,9 +413,6 @@ export default function legionExtension(pi: PiApi): void {
     void stallWatch?.sweep();
   };
   const armStallWatch = (session: LegionSessionKind): void => {
-    // The detector's own book of open calls: the process host's first rung counts a tool's open
-    // calls in it, and the teller reads it before each re-send of an overdue notice, which it ends
-    // once the notice's call is no longer there.
     const openCalls = () => stallWatch?.openCalls() ?? [];
     stallWatch = createStallWatchdog({
       now: Date.now,

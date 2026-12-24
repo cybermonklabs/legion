@@ -40,33 +40,21 @@ import (
 )
 
 const (
-	// rpAuthRow is the auth row: every publisher built by its production constructor over a real
-	// credential, against the real listener.
-	rpAuthRow = "f"
-	// rpBrokerRecovers401 and the variants beside it are the row's cases. The first two present a
-	// broker token the control service trades, the others a fixed bearer and no credential.
+	rpAuthRow           = "f"
 	rpBrokerRecovers401 = "broker-401-recovers"
 	rpBrokerRecovers429 = "broker-429-recovers"
 	rpFixedFinal401     = "fixed-401-final"
 	rpBrokerFinal403    = "broker-403-final"
 	rpAbsentFinal401    = "absent-401-final"
-	// rpDaemonProject is the Dispatch project of the daemon the rig's flows run as, which names the
-	// session its broker token is traded for (dispatch.DaemonSession).
-	rpDaemonProject = "LEGION"
-	// rpExchangeClientID is the OAuth client every token of the broker's exchange is issued to
-	// (ciphertoken.ExchangeClientID).
-	rpExchangeClientID = "dispatch-token-exchange"
-	rpTokenLife        = time.Hour
+	rpDaemonProject     = "LEGION"
+	rpExchangeClientID  = "dispatch-token-exchange"
+	rpTokenLife         = time.Hour
 )
 
-// rpAuthOnly is whether the run is --auth-only: the control service lists and begins row f alone.
 func rpAuthOnly() bool { return os.Getenv("ROLE_PUBLISH_AUTH_ONLY") != "" }
 
-// rpRowListed is whether the control service lists and begins row.
 func rpRowListed(row string) bool { return !rpAuthOnly() || row == rpAuthRow }
 
-// rpAuthPublisher is whether name is a publisher row f runs: the ten flows of the daemon's outbox,
-// the Oh My Pi stall teller and phase reminder, and the Claude channel server's reminder.
 func rpAuthPublisher(name string) bool {
 	switch name {
 	case "stall-teller", "omp-reminder", "claude-reminder":
@@ -75,10 +63,6 @@ func rpAuthPublisher(name string) bool {
 	return slices.ContainsFunc(roleFlows(), func(flow roleFlow) bool { return flow.name == name })
 }
 
-// rpAuthCases are the cases of row f. The first listener answer of each is exact: the broker token
-// the control service ended gets the coded 401, the exhausted introspection bucket the 429 with its
-// Retry-After, and a fixed bearer the listener does not hold, or none, the plain 401 no publisher
-// sends again.
 func rpAuthCases(publisher string) []rpCase {
 	if !rpAuthPublisher(publisher) {
 		return nil
@@ -92,9 +76,6 @@ func rpAuthCases(publisher string) []rpCase {
 	}
 }
 
-// rpProofThumbprint is the JWK thumbprint (RFC 7638) of the key a DPoP proof carries and is signed
-// with: what a token traded under that proof is bound to, and what the listener holds each
-// presentation of it to.
 func rpProofThumbprint(proof string) (string, error) {
 	signed, err := jose.ParseSigned(proof, []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil || len(signed.Signatures) != 1 {
@@ -114,8 +95,6 @@ func rpProofThumbprint(proof string) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(sum), nil
 }
 
-// rpBrokerToken is one token the rig's broker traded: the session and key it is bound to, when it
-// lapses, and whether the rig ended it, as a revoke ends a token before it lapses.
 type rpBrokerToken struct {
 	value   string
 	session string
@@ -126,13 +105,11 @@ type rpBrokerToken struct {
 	checks  int
 }
 
-// rpTrade exposes lifecycle facts only. Token values and keys stay in the broker.
 type rpTrade struct {
 	Ended          bool `json:"ended"`
 	Introspections int  `json:"introspections"`
 }
 
-// rpPresentation contains equality facts computed inside the fixture, not credential material.
 type rpPresentation struct {
 	HasCredential      bool `json:"hasCredential"`
 	SameAsPrevious     bool `json:"sameAsPrevious"`
@@ -164,12 +141,6 @@ func (b *rpBroker) presentation(authorization, previous string) rpPresentation {
 	return result
 }
 
-// rpBroker is the secrets broker of the rig: its token route trades a pod identity for a random
-// access token bound to the key of the request's DPoP proof, for the session the trade names, and
-// its introspection route (RFC 7662) answers each token it traded live until it lapses or the rig
-// ends it. A token of the session legion-daemon:<PROJECT> is the Legion daemon's own, as the
-// listener reads it (ciphertoken.ScopeLegionStatus under one named project); every other is a
-// session's.
 type rpBroker struct {
 	mu     sync.Mutex
 	tokens []*rpBrokerToken
@@ -247,7 +218,6 @@ func (b *rpBroker) introspect(w http.ResponseWriter, r *http.Request) {
 	rpJSON(w, answer)
 }
 
-// end ends every live token traded for session, as a revoke does, and answers how many it ended.
 func (b *rpBroker) end(session string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -261,7 +231,6 @@ func (b *rpBroker) end(session string) int {
 	return ended
 }
 
-// trades reports token lifecycle facts in trade order, never the tokens or their fingerprints.
 func (b *rpBroker) trades(session string) []rpTrade {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -274,8 +243,6 @@ func (b *rpBroker) trades(session string) []rpTrade {
 	return trades
 }
 
-// brokerClock calls the hook present only in the rig's tagged listener. Its interval comes from
-// ciphertoken.DefaultAddressLimit.Every, which this module cannot import through Go's internal rule.
 func (c *rpControl) brokerClock(action string) (time.Duration, error) {
 	answer, err := c.requireAPI(http.MethodPost, "/__role_publishers/broker-clock/"+action, nil)
 	if err != nil {
@@ -304,8 +271,6 @@ func (c *rpControl) releaseBrokerClock(run *rpRun) error {
 	return nil
 }
 
-// rpRequireBrokerRateLimit distinguishes the auth_rate_limited answer from a sender-rate 429.
-// The listener leaves its code empty; its error and Retry-After identify this auth refusal.
 func rpRequireBrokerRateLimit(response *http.Response, answer []byte) error {
 	var refusal struct {
 		Error string `json:"error"`
@@ -320,10 +285,6 @@ func rpRequireBrokerRateLimit(response *http.Response, answer []byte) error {
 	return nil
 }
 
-// exhaustTokenChecks spends the introspection bucket of the address the listener sees these
-// requests from, with presentations of tokens the broker never traded, until the listener answers
-// its auth_rate_limited 429. The tagged listener's clock stays held through the publisher's own
-// request, so real time spent before that forward cannot refill the bucket.
 func (c *rpControl) exhaustTokenChecks(listener string, body []byte) error {
 	for i := range 512 {
 		req, err := http.NewRequestWithContext(testwait.Context(c.t), http.MethodPost, listener+"/v1/messages/publish", bytes.NewReader(body))
@@ -349,7 +310,6 @@ func (c *rpControl) exhaustTokenChecks(listener string, body []byte) error {
 	return errors.New("the listener never exhausted its broker-token introspection bucket")
 }
 
-// affirmed records a completed successful listener response, after the listener cached its answer.
 func (b *rpBroker) affirmed(authorization string) {
 	value, dpop := strings.CutPrefix(authorization, "DPoP ")
 	if !dpop {
@@ -365,9 +325,6 @@ func (b *rpBroker) affirmed(authorization string) {
 	}
 }
 
-// cacheHold waits out an affirmative answer after the listener response using it completed.
-// A new TypeScript token has no cached answer and needs no hold; a daemon preflight may
-// have just populated one. The check uses private token values, which never leave this fixture.
 func (b *rpBroker) cacheHold(authorization string) time.Duration {
 	value, dpop := strings.CutPrefix(authorization, "DPoP ")
 	if !dpop {
@@ -383,9 +340,6 @@ func (b *rpBroker) cacheHold(authorization string) time.Duration {
 	return 0
 }
 
-// authorize gives a gateway request the run's bearer where the publisher presented no credential
-// of its own, as the direct publishers of rows a to e present none. Row f's publishers present
-// theirs or none, and the gateway forwards exactly that.
 func (c *rpControl) authorize(header http.Header, row string) {
 	if row == rpAuthRow || header.Get("Authorization") != "" {
 		return
@@ -393,7 +347,6 @@ func (c *rpControl) authorize(header http.Header, row string) {
 	header.Set("Authorization", "Bearer "+c.bearer)
 }
 
-// rpTrades is every token the rig's broker traded for session, read from the control service.
 func rpTrades(t *testing.T, control, session string) []rpTrade {
 	t.Helper()
 	var answer struct {
@@ -403,14 +356,6 @@ func rpTrades(t *testing.T, control, session string) []rpTrade {
 	return answer.Trades
 }
 
-// rpDaemonPublisher is the daemon's publisher for one case of row f, built as the daemon's boot
-// builds it: settleCredentials over a configuration and an environment, and the publisher that
-// credential gives (listenerCredential.publisher). The broker cases run the daemon under runtime:
-// kubernetes with no envoy_token_file, beside its exchange audience and the pod identity it trades
-// at the control service, so the credential is cipherclient.NewTokenTransport over the daemon's
-// broker client, as listenerCredentialOf chooses it; the boot trades once and reads the listener's
-// controller role with that token. The fixed case holds a bearer the listener does not, and the
-// absent case none. The last answer is the session the daemon's token is traded for.
 func rpDaemonPublisher(ctx context.Context, t *testing.T, control, variant string) (*notify.HTTPPublisher, string) {
 	t.Helper()
 	cfg := config.Config{Project: rpDaemonProject, EnvoyURL: control}
@@ -436,7 +381,6 @@ func rpDaemonPublisher(ctx context.Context, t *testing.T, control, variant strin
 	return settled.listener.publisher(control), dispatch.DaemonSession(cfg.Project)
 }
 
-// rpRandom is a random value of this case alone.
 func rpRandom(t *testing.T) string {
 	t.Helper()
 	raw := make([]byte, 12)
@@ -446,33 +390,18 @@ func rpRandom(t *testing.T) string {
 	return hex.EncodeToString(raw)
 }
 
-// rpDaemonAuthCase is one case of row f for one flow of the daemon's outbox: the row is made and
-// drained over a real Postgres database through RunOnce as in rpDaemonCase, but the publisher is
-// the one the daemon's own credential gives (rpDaemonPublisher), and the listener decides each
-// answer from the credential that reaches it.
-//
-// A broker token is ended before its first use: the listener, which asked the broker about it once
-// at the boot's role lookup, is given time for that answer to expire before it asks again and
-// is answered that the token is not active. Its coded 401 is the daemon's cue to trade again, and
-// the row, left queued by that answer, is sent again under its own key with the new token. The
-// controller notice reads its role's holder before it publishes, with the same credential, so the
-// lookup meets that 401 first: its row is left queued with nothing published, and its one
-// publish carries the new token. A bearer the listener does not hold, or none, is the 401 no
-// credential cures: a flow that publishes first ends its row on that answer, and the controller
-// notice, whose lookup is refused each time it is asked, publishes nothing.
 func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCase) {
 	logs := &syncBuffer{}
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	publisher, session := rpDaemonPublisher(ctx, t, control, scenario.Variant)
-	affirmed := time.Now() // The boot's listener lookup and its affirmative response have completed.
+	affirmed := time.Now()
 	broker := scenario.Variant == rpBrokerRecovers401 || scenario.Variant == rpBrokerRecovers429
 	before := rpTrades(t, control, session)
 	bootTrades := len(before)
 	if broker && bootTrades == 0 {
 		t.Fatalf("the daemon's boot traded no token for %s", session)
 	}
-	// A flow that reads before it publishes meets the refusal at its read, which no publish records.
 	readsFirst := flow.name == "controller_notice" && scenario.ExpectedStatus == http.StatusUnauthorized
 	clock := &rpResponseClock{}
 	rig, id, started := rpStartDaemonCase(t, control, flow, scenario, rpClockPublisher{outboxNotices: publisher, clock: clock}, logs)
@@ -529,7 +458,6 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 		if !standing {
 			t.Fatalf("the row the 429 refused is finished, want it queued until its Retry-After; logs %s", logs.String())
 		}
-		// An independent response-time clock determines both sides of the exact send floor.
 		floor := clock.response.Add(max(time.Duration(seconds)*time.Second, fault.Backoff(0)))
 		rig.runner.now = func() time.Time { return floor.Add(-time.Nanosecond) }
 		if err := rig.runner.RunOnce(t.Context()); err != nil {
@@ -540,7 +468,6 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 		if len(waiting.Sends) != 1 {
 			t.Fatalf("a drain before the 429's Retry-After made %d publishes in all, want the first alone: %+v", len(waiting.Sends), waiting)
 		}
-		// This timer waits the actual listener's named bucket refill, not an absence window.
 		if remaining := time.Until(floor); remaining > 0 {
 			timer := time.NewTimer(remaining)
 			defer timer.Stop()
@@ -604,7 +531,6 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 		}
 		rpDeliveredOnce(t, control, started, rig.holder)
 	case readsFirst:
-		// The lookup the listener refuses fails each attempt and publishes nothing.
 		if len(observed.Sends) != 0 || !outboxRowStands(t, rig.pool, id) {
 			t.Errorf("a controller notice whose lookup the listener refuses = %+v, queued %t, want nothing published and the row queued", observed, outboxRowStands(t, rig.pool, id))
 		}

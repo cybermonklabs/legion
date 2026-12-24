@@ -9,7 +9,6 @@ import type { StallWatchdogTeller } from "@legion/pi-shared/stall-watchdog";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { callOf, claimOf, evidenceOf, MINUTE, SECOND, START } from "../test/stall-fixtures";
-// The import below is this file's merge-base check: on the merge base there is no
 import {
   boundedText,
   readStallProcesses,
@@ -200,8 +199,6 @@ test("an argument far longer than the bound is cut to it rather than written who
   expect(stallArgumentsDigest({ command: "one\n  two\n" })).toBe('command="one\\n two\\n"');
 });
 
-// A root architect's stopped ladder, reported on the daemon's typed route.
-
 interface StopReportRig {
   readonly teller: StallWatchdogTeller;
   readonly published: PublishInput[];
@@ -213,7 +210,6 @@ interface StopReportRig {
   nextReportAnswers: (Error | undefined)[];
 }
 
-/** A root architect's own session, on its root, with the real teller (`./stall-teller.ts`). */
 function rootArchitectRig(): StopReportRig {
   const state: Omit<StopReportRig, "teller"> = {
     published: [],
@@ -290,7 +286,6 @@ test("a root architect's ladder that stops short is reported on the daemon's typ
   expect(rig.reported).toHaveLength(1);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a root architect's stopped ladder whose report the daemon refuses leaves one warning", async () => {
   const rig = rootArchitectRig();
   rig.reportAnswer = "404 the daemon predates the route";
@@ -343,7 +338,6 @@ test("a stopped report the daemon refuses leaves the stop untold, and the stop t
   expect(rig.reported).toHaveLength(2);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a stopped report a daemon that predates the route answers 404 names the daemon-first order", async () => {
   const rig = rootArchitectRig();
   rig.nextReportAnswers = [

@@ -38,21 +38,12 @@ import {
   type StallWatchRecord,
   stallNoticeTopic,
 } from "./stall-evidence";
-// The import below is this file's merge-base check: on the merge base there is no
-// `./stall-teller`, so every test here fails to resolve rather than passing vacuously.
 import { createStallPublisher, createStallTeller, type StallTellerDeps } from "./stall-teller";
 
 const brokerFixtures = brokerStandIns("stall-teller-r7-");
 
-/** The ladder's stop at the exit cap, as the detector hands it to the teller. */
 const EXIT_CAP_STOP: StallStop = { kind: "exit-cap", exits: 3, reason: "the exit cap was reached" };
 
-// ---------------------------------------------------------------------------------------------
-// The telling: who hears, and how often.
-// ---------------------------------------------------------------------------------------------
-
-/** One wait the re-sends asked for: how long, and the end the test gives it, since no clock does.
- * A rig whose waits end at once (`waits: "at-once"`) has ended it already. */
 interface ResendWait {
   readonly ms: number;
   readonly end: () => void;
@@ -69,25 +60,14 @@ interface TellerRig {
   readonly published: PublishInput[];
   readonly warnings: LogLine[];
   readonly infos: LogLine[];
-  /** What the listener answers once `failures` is spent. */
   publishAnswer: Pick<PublishResult, "kept" | "keptUntil"> | KeyTakenResult;
-  /** What the next publishes throw, one each, in order, before the listener answers. */
   readonly failures: Error[];
-  /** Every wait the re-sends asked for, in order. */
   readonly waits: ResendWait[];
-  /** Whether Envoy is on for this session. */
   envoy: boolean;
-  /** Whether `pi.appendEntry` takes the record. */
   transcriptWritable: boolean;
-  /** What the daemon answers the claim owes, which names the architect that owns it; a string
-   * makes the read throw that message. */
   owed: LegionOwed | string;
-  /** Every question the teller asked the owed route, in order. */
   readonly asked: OwedInput[];
-  /** The session's claim as the teller reads it at each moment. */
   claim: ClaimCapability | undefined;
-  /** The publisher's build, which settles before the publisher is handed over; the publisher is at
-   *  hand at once while it is undefined. */
   buildPublisher: (() => Promise<void>) | undefined;
 }
 
@@ -97,14 +77,8 @@ function tellerRig(
     claim?: ClaimCapability | undefined;
     project?: string;
     now?: () => number;
-    /** The detector's book of open calls the teller reads before each re-send of an overdue
-     * notice; the stuck call alone, open for the whole case, when it is left out. */
     openCalls?: () => readonly StallCall[];
-    /** Whether each wait the re-sends ask for lasts until the case ends it (`by-hand`, when it is
-     * left out) or ends at once, so the re-sends run to their end inside one `settled`. */
     waits?: "by-hand" | "at-once";
-    /** The publisher factory the teller is handed in place of the rig's own, which hands over the
-     * rig's `publish` below: a case that drives the real Envoy client builds that client here. */
     publisher?: StallTellerDeps["publisher"];
   } = {}
 ): TellerRig {
@@ -154,8 +128,6 @@ function tellerRig(
       return state.owed;
     },
     publisher: options.publisher ?? ownPublisher,
-    // Only a root architect's stopped ladder goes to the daemon's route, and those cases are in
-    // `stall-evidence.test.ts`.
     reportStopped: async () => {
       throw new Error("no case here reports a stopped ladder on the daemon's route");
     },
@@ -184,8 +156,6 @@ function tellerRig(
   return Object.assign(state, { teller });
 }
 
-/** The daemon's owed answer for the implementer of ACME-1274, naming `architect` as the
- * architect that owns its claim, or naming none when it is undefined. */
 function owedNaming(architect: string | undefined): LegionOwed {
   return {
     owes: true,
@@ -194,15 +164,11 @@ function owedNaming(architect: string | undefined): LegionOwed {
   };
 }
 
-/** The daemon's state golden, which its own projection writes over a seeded record
- * (`packages/contracts/fixtures/daemon-api/state.json`), read through the state route's schema. */
 function stateGolden(): LegionState {
   const file = path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/state.json");
   return LegionStateResponse.parse(JSON.parse(readFileSync(file, "utf8")));
 }
 
-/** The listener's answer `status`, thrown as the Envoy client's `publish` throws every answer that
- * is not a 2xx. */
 function listenerAnswered(
   status: number,
   body: { readonly error: string; readonly reason?: string; readonly [field: string]: unknown }
@@ -215,18 +181,9 @@ function listenerAnswered(
   });
 }
 
-/** What Bun's `fetch` throws when the listener's port refuses the connection. */
 const UNREACHABLE = "Unable to connect. Is the computer able to access the url?";
-/** The listener's 503 when the secrets broker it checks a token with does not answer. */
 const BROKER_DOWN = "the secrets broker cannot be reached; try again in a minute";
 
-/** One turn of the event loop (`turn`), which waits on no duration: nothing the re-sends do waits
- * on a clock but the rig's own waits, so every promise they chain settles inside it, and they are
- * at their next wait or done when this returns; a rig whose waits end at once runs them to their
- * end inside it, since every microtask runs before the turn's callback. It is a turn rather than
- * an awaited event because a case here asserts that nothing more happened — no second publish, no
- * further wait — and the absence of an event has no event to await; `legion.test.ts` waits the
- * same way for the same reason. */
 function settled(): Promise<void> {
   return turn();
 }
@@ -236,13 +193,10 @@ test("a phase worker's session tells the issue's own live architect, with the ev
   const told = await rig.teller.tellOverdue(evidenceOf());
 
   expect(told).toEqual({ evidenceWritten: true, ownerTold: true });
-  // The record goes into the session's transcript.
   const written = rig.entries[0] as StallEvidenceRecord;
   expect(written.kind).toBe("evidence");
   expect(written.tool).toBe("bash");
   expect(written.arguments).toBe('command="sleep 100000" pty=true');
-  // And into the message: the same record, as the payload the listener takes. The topic is the
-  // architect the daemon names as the claim's owner, asked with the claim's own credential.
   expect(rig.published).toHaveLength(1);
   const notice = rig.published[0] as PublishInput;
   expect(notice.topic).toBe("notifications.role.legion-legion-acme-1274-architect");
@@ -257,10 +211,6 @@ test("a phase worker's session tells the issue's own live architect, with the ev
   ]);
 });
 
-// The publisher's first build can run Envoy's token command, and the event loop goes on serving
-// the session meanwhile: its claim can end, or be replaced, inside that wait. The notice was built
-// from the claim the session held before the wait, so it is sent only while the session still
-// holds that claim: one whose claim ended or changed is not sent under the old one.
 test("a notice whose claim ended while the publisher was built is not sent under the ended claim", async () => {
   const rig = tellerRig();
   const building = Promise.withResolvers<void>();
@@ -301,10 +251,6 @@ test("a notice whose claim changed while the publisher was built is not sent und
   );
 });
 
-// A re-send reads the session's claim again, as the first attempt does: a notice whose first
-// publish failed for a reason no rule decides, and whose claim ends or is replaced while it waits
-// to go again, would tell the owner about a claim that no longer stands. So it goes out no more,
-// with the first attempt's warning, which names the notice's key and its attempts.
 test("a notice whose claim ends or changes before a re-send is not re-sent under the old claim", async () => {
   for (const { claim, warning } of [
     { claim: undefined, warning: "legion: this session's claim ended before its owner was told" },
@@ -334,16 +280,6 @@ test("a notice whose claim ends or changes before a re-send is not re-sent under
   }
 });
 
-// An issue whose own architect is not live is owned by the architect above it, and the notice
-// tells the owner the daemon names, as the reminder does. The daemon's state golden holds such a
-// child: LEGION-220, of LEGION-208's tree, whose implementer works while its own architect's claim
-// has failed (workflow's claimFailed tells the architect above it). The daemon's owner walk
-// (record.OwnerWalk.Architect, which the owed route answers with) passes over a failed or retired
-// architect and names the one above it, here the tree's, so its owed answer for that implementer
-// names LEGION-208's architect. The control is the answer for the same child with its own
-// architect live, which names that architect: a teller that always told the tree's architect would
-// pass the first. An answer that names none, and a daemon that does not answer inside the bound,
-// leave the notice to the tree's architect too.
 test("a phase worker falls back to the tree's architect, as the reminder does", async () => {
   const golden = stateGolden();
   const child = golden.issues["LEGION-220"];
@@ -393,7 +329,6 @@ test("a phase worker on its tree's root issue tells that tree's architect too", 
   expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-acme-1000-architect");
 });
 
-/** A root architect's own session, on its root. */
 function rootArchitectRig(): TellerRig {
   return tellerRig({
     session: { kind: "root-architect", tree: "ACME-1000" },
@@ -411,10 +346,6 @@ test("a root architect's overdue call publishes nothing, and its evidence is wri
   expect((rig.entries[0] as StallEvidenceRecord).kind).toBe("evidence");
 });
 
-// The notice sends no `keep` field, so a listener keeps it for an owner's role that no live
-// session holds, and answers 202 kept. That has told no owner yet, and the teller does not
-// send a kept notice again, so it logs that no owner has taken the notice, and an overdue
-// notice reports `ownerTold: false`.
 test("the owner notice is kept", async () => {
   const architect = tellerRig();
   architect.publishAnswer = { kept: true, keptUntil: START + 60 * MINUTE };
@@ -448,8 +379,6 @@ test("the controller's own session publishes nothing and writes its evidence ins
 });
 
 test("a session never publishes to the role its own session holds", async () => {
-  // A sub-architect is a phase worker session whose claim is an architect's, so an answer naming
-  // its own role as the owner would hand it its own message.
   const rig = tellerRig({
     session: { kind: "phase-worker", role: "architect", tree: "ACME-1000", issue: "ACME-1300" },
     claim: claimOf({ issue: "ACME-1300", role: "architect", sessionID: "ses_sub" }),
@@ -458,8 +387,6 @@ test("a session never publishes to the role its own session holds", async () => 
   await rig.teller.tellOverdue(evidenceOf());
   expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-acme-1000-architect");
 
-  // A session whose claim is its tree's own architect holds the only architect role its notice
-  // could reach, and is told nothing rather than handed its own message.
   expect(
     stallNoticeTopic({
       session: { kind: "phase-worker", role: "architect", tree: "ACME-1000", issue: "ACME-1000" },
@@ -473,7 +400,6 @@ test("a session never publishes to the role its own session holds", async () => 
     why: "this session holds the only architect role its notice could reach",
   });
 
-  // And the controller's own session, which holds the only role its notice could reach.
   expect(
     stallNoticeTopic({
       session: { kind: "controller" },
@@ -488,10 +414,6 @@ test("a session never publishes to the role its own session holds", async () => 
   });
 });
 
-// A listener answers a notice whose key another sender's message already holds with that
-// message's ids alone, which the client reads as key taken: nothing reached the owner, so the
-// notice is a refusal the log names, and the owner is not told. The control is a delivered
-// answer, which tells the owner.
 test("a stall notice whose key another sender's message holds tells no owner", async () => {
   const taken = tellerRig();
   taken.publishAnswer = {
@@ -535,8 +457,6 @@ test("a refused publish and a session with Envoy off leave a line in the log", a
     "legion: Envoy is off for this session, so its owner was not told"
   );
 
-  // A transcript the host refuses leaves the evidence unwritten, which is what stops the ladder's
-  // last step; the owner is still told.
   const unwritable = tellerRig();
   unwritable.transcriptWritable = false;
   expect(await unwritable.teller.tellOverdue(evidenceOf())).toEqual({
@@ -544,8 +464,6 @@ test("a refused publish and a session with Envoy off leave a line in the log", a
     ownerTold: true,
   });
 
-  // A claim whose issue key no role token can be built from is one owner not told, and the
-  // evidence is written all the same.
   const unbuildable = tellerRig({ claim: claimOf({ issue: "not-an-issue-key" }) });
   expect(await unbuildable.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
@@ -575,17 +493,10 @@ test("each step and each stop is recorded, and a stop is told once", async () =>
   await rig.teller.tellStopped(callOf(), EXIT_CAP_STOP);
   await rig.teller.tellStopped(callOf(), EXIT_CAP_STOP);
   expect(rig.entries.filter((entry) => entry.kind === "stopped")).toHaveLength(2);
-  // The owner hears why the ladder stopped, and hears it once.
   expect(rig.published).toHaveLength(1);
   expect(rig.published[0]?.message).toContain("cannot recover from on its own");
   expect(rig.published[0]?.idempotencyKey).toBe("legion-stall-stopped:toolu_stuck");
 });
-
-// ---------------------------------------------------------------------------------------------
-// The re-sends: a publish no rule decides is sent again until the listener stores it, after the
-// wait the listener names where it names one, while the notice is still true, for four minutes at
-// most.
-// ---------------------------------------------------------------------------------------------
 
 test("a publish no rule decides is sent again under its one key until the listener stores it", async () => {
   const rig = tellerRig();
@@ -596,8 +507,6 @@ test("a publish no rule decides is sent again under its one key until the listen
     }),
     new DOMException("The operation timed out.", "TimeoutError")
   );
-  // The ladder has its answer from the first attempt, with nobody told yet, and waits for none of
-  // what follows.
   expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: false,
@@ -613,15 +522,11 @@ test("a publish no rule decides is sent again under its one key until the listen
 
   rig.waits[1]?.end();
   await settled();
-  // The third attempt is stored, and the re-sends end with it: no further wait is asked for.
   expect(rig.published).toHaveLength(3);
   expect(rig.waits).toHaveLength(2);
-  // One notice, three times: the same topic, message, payload and idempotency key.
   expect(rig.published[1]).toEqual(rig.published[0] as PublishInput);
   expect(rig.published[2]).toEqual(rig.published[0] as PublishInput);
   expect(rig.published[0]?.idempotencyKey).toBe("legion-stall:toolu_stuck");
-  // Each failed attempt is a warning with its number and its error; the attempt that told the
-  // owner says that it told it late.
   const failed = rig.warnings.filter(
     (line) => line.message === "legion: the stall notice was not stored, so it is sent again"
   );
@@ -641,17 +546,9 @@ test("a publish no rule decides is sent again under its one key until the listen
 });
 
 test("a 4xx refusal is final, and only a failure no rule decides is sent again", async () => {
-  // A 4xx is the listener's own word on this notice, and the same notice under the same key would
-  // get the same word: every 4xx but 408 and the refusal for this session's send rate.
   for (const body of [
     { status: 400, error: "payload must be a JSON string" },
     { status: 403, error: "this session's capability does not reach that topic" },
-    // The 404 that says no live session holds the owner's role and nothing was kept ends the
-    // notice with the teller's one warning, as `main` ends it: the role unclaimed, its holder
-    // lapsed, and its lapsed holder only unresponsive (`roleHolderRefusal`,
-    // `packages/envoy/cmd/listener/role_holder.go`). The teller names its session as the source,
-    // so the listener keeps such a notice for the role's next holder rather than answering 404,
-    // and the 404 reaches it only from a listener that keeps nothing for the role.
     { status: 404, error: "no session holds the role", reason: "unclaimed" },
     {
       status: 404,
@@ -668,9 +565,6 @@ test("a 4xx refusal is final, and only a failure no rule decides is sent again",
       holder_state: "unresponsive",
     },
     { status: 413, error: "the message is larger than the listener takes" },
-    // The stream's own refusal of the message itself, which only a listener that tells the
-    // stream's refusal apart answers 409: the bus answered, and answers the same however often the
-    // notice is sent, so that listener's 409 carries no `Retry-After`.
     {
       status: 409,
       error:
@@ -693,10 +587,6 @@ test("a 4xx refusal is final, and only a failure no rule decides is sent again",
     });
   }
 
-  // Everything else is sent again: a 5xx, 408, the one 4xx answer that says "later" rather than
-  // "no", a timeout, a connection that failed — and an error whose text names a 404, because the
-  // status is read from the client's error type, never from an error's words. The refusal for
-  // this session's send rate is sent again too, after the wait it names (below).
   for (const failure of [
     listenerAnswered(500, { error: "internal error" }),
     listenerAnswered(503, { error: BROKER_DOWN }),
@@ -728,8 +618,6 @@ test("a second telling of a call whose notice is being sent again starts no seco
   await settled();
   expect(rig.waits).toHaveLength(1);
 
-  // Told again while the first re-send waits: the first answer, and nothing published, written or
-  // waited for on its account.
   expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: false,
@@ -739,7 +627,6 @@ test("a second telling of a call whose notice is being sent again starts no seco
   expect(rig.waits).toHaveLength(1);
   expect(rig.entries.filter((entry) => entry.kind === "evidence")).toHaveLength(1);
 
-  // The one run goes on, each wait twice the last up to a minute, until the listener stores it.
   for (let wait = 0; wait < 8; wait += 1) {
     rig.waits[wait]?.end();
     await settled();
@@ -753,7 +640,6 @@ test("a second telling of a call whose notice is being sent again starts no seco
   );
   expect(rig.infos).toHaveLength(1);
 
-  // And a telling after the late one publishes nothing either.
   await rig.teller.tellOverdue(evidenceOf());
   await settled();
   expect(rig.published).toHaveLength(9);
@@ -768,7 +654,6 @@ test("a stop's notice is sent again the same way, and a stop already told starts
   expect(rig.published).toHaveLength(1);
   expect(rig.waits.map((wait) => wait.ms)).toEqual([1_000]);
 
-  // The same stop again, while the first one's re-send waits: written again, told no second time.
   await rig.teller.tellStopped(callOf(), EXIT_CAP_STOP);
   await settled();
   expect(rig.entries.filter((entry) => entry.kind === "stopped")).toHaveLength(2);
@@ -799,16 +684,12 @@ test("an overdue notice the ladder's stop notice supersedes is sent no more", as
   await settled();
   expect(rig.waits.map((wait) => wait.ms)).toEqual([1_000]);
 
-  // The ladder stops short for the same call while the overdue notice's re-send waits, and the
-  // stop's own notice is stored.
   await rig.teller.tellStopped(callOf(), EXIT_CAP_STOP);
   expect(rig.published.map((notice) => notice.idempotencyKey)).toEqual([
     "legion-stall:toolu_stuck",
     "legion-stall-stopped:toolu_stuck",
   ]);
 
-  // The wait's end sends the overdue notice no more and asks for no further wait: the owner has
-  // the stop, which is the newer news about the same call.
   rig.waits[0]?.end();
   await settled();
   expect(rig.published).toHaveLength(2);
@@ -823,8 +704,6 @@ test("an overdue notice the ladder's stop notice supersedes is sent no more", as
 });
 
 test("a stop's notice whose call has ended is still sent again until it is stored or the cap ends it", async () => {
-  // The call ends while the stop's notice is being sent again, as the ladder's own abort usually
-  // ends it: that the ladder stopped short for the call is still true, so the re-sends go on.
   let open: StallCall[] = [callOf()];
   const stored = tellerRig({ openCalls: () => open });
   stored.failures.push(new Error(UNREACHABLE), new Error(UNREACHABLE));
@@ -847,8 +726,6 @@ test("a stop's notice whose call has ended is still sent again until it is store
     },
   ]);
 
-  // A call already ended when the ladder stopped short: the stop's notice is sent again until the
-  // cap ends its re-sends, and nothing else ends them.
   let clock = START;
   const capped = tellerRig({ now: () => clock, openCalls: () => [] });
   capped.failures.push(
@@ -891,9 +768,6 @@ test("a notice the listener keeps failing is sent again for four minutes at most
     );
     await notice.tell(rig.teller);
     await settled();
-    // Each wait passes on the teller's clock before the rig ends it. Twenty waits are far past the
-    // cap, so a loop the cap does not end runs until the failures are spent and a late attempt is
-    // stored, rather than waiting on a wait nobody ends.
     for (let wait = 0; wait < 20; wait += 1) {
       const next = rig.waits[wait];
       if (next === undefined) break;
@@ -901,8 +775,6 @@ test("a notice the listener keeps failing is sent again for four minutes at most
       next.end();
       await settled();
     }
-    // The next wait, a minute, would start the tenth attempt 243 seconds after the first, past the
-    // ladder's two step gaps: the ninth failure is the last.
     expect(rig.waits.map((wait) => wait.ms)).toEqual([
       1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000,
     ]);
@@ -919,7 +791,6 @@ test("a notice the listener keeps failing is sent again for four minutes at most
         }),
       },
     ]);
-    // The ninth failure is that warning alone, never also a promise of a tenth attempt.
     expect(
       rig.warnings
         .filter(
@@ -936,9 +807,6 @@ test("a notice the listener keeps failing is sent again for four minutes at most
 });
 
 test("a re-send whose wait ends past four minutes is not made, whatever the wait was set for", async () => {
-  // A wait can end later than it was set for - a process paused, a clock that moved - so the cap
-  // is judged again where the re-send starts: an attempt past it is not made, and the cap's one
-  // warning says so. The control, the same wait ending on time, makes its re-send.
   const capMessage =
     "legion: the stall notice is not sent again, because its re-sends reached their cap";
   for (const notice of [
@@ -962,9 +830,6 @@ test("a re-send whose wait ends past four minutes is not made, whatever the wait
       expect(rig.warnings.filter((line) => line.message === capMessage)).toHaveLength(late ? 1 : 0);
     }
 
-    // Refusals for this session's send rate are sent again after each wait they name, however
-    // many come, and the cap ends them as it ends any other failure: the four waits that end on
-    // time each make their re-send, and the fifth, ending past four minutes, makes none.
     const seconds = [2, 3, 5, 7, 11];
     let now = START;
     const limited = tellerRig({ now: () => now });
@@ -986,7 +851,6 @@ test("a re-send whose wait ends past four minutes is not made, whatever the wait
     ]);
     expect(limited.published).toHaveLength(5);
     expect(limited.waits.map((wait) => wait.ms / SECOND)).toEqual(seconds);
-    // A 429 whose Retry-After crosses four minutes ends under the cap without sending early.
     const longWaitRig = tellerRig({ now: () => START });
     longWaitRig.failures.push(
       new EnvoyApiError(
@@ -1025,8 +889,6 @@ test("a re-send that tells the owner after a failure no rule decides corrects th
   rig.waits[0]?.end();
   await settled();
   expect(rig.published).toHaveLength(2);
-  // The re-send was stored, so the owner was told late, and a later telling of the same call
-  // answers that the owner was told, with nothing published again.
   expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: true,
@@ -1040,8 +902,6 @@ test("a re-send that tells the owner after a failure no rule decides corrects th
   ]);
 });
 
-/** The 429 the listener answers a publish past this session's send limit with (an operator's
- * values of 4 messages a minute and 2 at once), as the transport throws it. */
 function senderRateLimited(retryAfterSeconds: number): EnvoyApiError {
   return listenerAnswered(429, {
     error:
@@ -1054,10 +914,6 @@ function senderRateLimited(retryAfterSeconds: number): EnvoyApiError {
   });
 }
 
-/** Waits for the warning the re-sends of a notice the listener refused for this session's send
- * rate write last, the one that holds `ending`, written after every send and wait of their own.
- * The rig's waits end at once here (`waits: "at-once"`), so the wait ends as soon as the detached
- * re-sends have run. */
 function resendEnded(rig: TellerRig, ending: string): Promise<unknown> {
   return until(`the re-sends' last line, that ${ending}`, () =>
     rig.warnings.find((line) => line.message.includes(ending))
@@ -1067,7 +923,6 @@ function resendEnded(rig: TellerRig, ending: string): Promise<unknown> {
 test("a stall notice rate limited by the listener is sent again under its key after the wait", async () => {
   const rig = tellerRig({ waits: "at-once" });
   rig.failures.push(senderRateLimited(2));
-  // The first answer comes back with the first publish's outcome: the wait holds no step.
   expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: false,
@@ -1078,7 +933,6 @@ test("a stall notice rate limited by the listener is sent again under its key af
   expect(rig.published).toHaveLength(2);
   expect(rig.published[1]?.idempotencyKey).toBe("legion-stall:toolu_stuck");
   expect(rig.published[1]).toEqual(rig.published[0] as PublishInput);
-  // The resend was answered and not kept, so the owner was told, and the teller's record says so.
   expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: true,
@@ -1094,19 +948,14 @@ test("a stall notice rate limited by the listener is sent again under its key af
   });
 });
 
-// The listener's refusal for this session's send rate stored nothing and names when it takes the
-// next message, however often it comes: the notice is sent again under its one key after each
-// wait a refusal names, until a send is stored, here the fifth.
 test("a stall notice rate limited 4 times is sent again under its key and stored on the fifth send", async () => {
   const rig = tellerRig({ waits: "at-once" });
-  // Each refusal names its own wait, and each wait is that refusal's.
   const seconds = [2, 3, 5, 7];
   rig.failures.push(...seconds.map(senderRateLimited));
   expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: false,
   });
-  // The rig's waits end at once, so one turn runs the re-sends to their end.
   await settled();
 
   expect(rig.published).toHaveLength(5);
@@ -1123,8 +972,6 @@ test("a stall notice rate limited 4 times is sent again under its key and stored
     [3, 5],
     [4, 7],
   ]);
-  // The fifth send was stored: the re-sends end with the line that says the owner was told, and
-  // the teller's record of the call says so too, so a later telling publishes nothing.
   expect(rig.warnings.at(-1)).toEqual({
     message: expect.stringContaining("its owner was told"),
     context: expect.objectContaining({ sends: 5 }),
@@ -1138,9 +985,6 @@ test("a stall notice rate limited 4 times is sent again under its key and stored
   expect(rig.waits).toHaveLength(4);
 });
 
-// A failure of another kind among the refusals for the send rate is sent again too, under the
-// same key: the 503 waits a second, the first of the teller's own waits, each refusal waits the
-// seconds it names, and the send after the last refusal is stored.
 test("a notice refused for the send rate with a 503 among the refusals keeps its one key and named waits, and is stored after them", async () => {
   const rig = tellerRig({ waits: "at-once" });
   const seconds = [2, 3, 5, 7];
@@ -1152,7 +996,6 @@ test("a notice refused for the send rate with a 503 among the refusals keeps its
     evidenceWritten: true,
     ownerTold: false,
   });
-  // The rig's waits end at once, so one turn runs the re-sends to their end.
   await settled();
 
   expect(rig.published).toHaveLength(6);
@@ -1164,8 +1007,6 @@ test("a notice refused for the send rate with a 503 among the refusals keeps its
       .filter((line) => line.message.includes("the wait the listener named"))
       .map((line) => line.context?.sends)
   ).toEqual([2, 3, 4, 5]);
-  // The sixth send was stored after the last refusal: the owner was told, and the teller's
-  // record of the call says so.
   expect(rig.warnings.at(-1)).toEqual({
     message: expect.stringContaining("its owner was told"),
     context: expect.objectContaining({ sends: 6 }),
@@ -1266,7 +1107,6 @@ test("a notice with any HTTP 429 is sent again after its named wait and then sto
     });
   }
 
-  // A 429 wait crossing four minutes ends under the existing cap without extending it or sending early.
   {
     const requests: unknown[] = [];
     const rig = tellerRig({
@@ -1294,7 +1134,6 @@ test("a notice with any HTTP 429 is sent again after its named wait and then sto
     );
   }
 
-  // A call that ends during a 429 wait ends stale without sending again.
   {
     let open: readonly StallCall[] = [callOf()];
     let clock = START;
@@ -1330,8 +1169,6 @@ test("a notice with any HTTP 429 is sent again after its named wait and then sto
   }
 });
 
-/** The listener's answer to a publish it stored for the role's live holder: 200, naming the
- * holder, as the Envoy client reads it. */
 function storedAnswer(topic: string): Record<string, unknown> {
   return {
     event_id: "event-stored",
@@ -1379,9 +1216,6 @@ test("an unread refusal body does not finish a stall notice", async () => {
         ownerTold: false,
       });
       expect(requests).toHaveLength(1);
-      // Check the scheduled retry before awaiting it: a terminal classification fails here,
-      // rather than waiting for a request that the teller will never make.
-      // Every HTTP 429 retries (complete or unread); complete 404 and 409 stay final.
       const shouldRetry = unread || status === 429;
       expect({ status, waits: rig.waits.map((wait) => wait.ms) }).toEqual({
         status,
@@ -1409,19 +1243,9 @@ test("an unread refusal body does not finish a stall notice", async () => {
   }
 });
 
-// A notice's request leaves only once its credential is ready, and a broker credential can keep
-// it waiting, for the pod's registration or for a broker slow to answer. So the teller hands its
-// publisher factory each notice's own check (`StallTellerDeps.publisher`), which the client's
-// `fetch` runs once the credential is ready, just before the request: four minutes have not
-// passed since the notice's first attempt began, the notice still says what is true, and the
-// claim it was built from still stands. A wait that outlasts any of these sends nothing, starts no
-// re-send and leaves the owner untold, with the one line that names the stop. The client is the
-// real one, with one attempt (`retry: false`): it turns what its `fetch` throws into an error of
-// its own with no cause, so the teller learns of the stop from its own record of the notice.
 test("a credential wait cannot start an expired or obsolete notice request", async () => {
   const rows = [
     {
-      // The cap, counted from the first attempt, which began before its credential's wait.
       passMs: 2 * DEFAULT_STALL_LIMITS.stepMs + 1,
       open: [callOf()],
       claim: claimOf(),
@@ -1429,7 +1253,6 @@ test("a credential wait cannot start an expired or obsolete notice request", asy
       level: "warnings",
     },
     {
-      // The stuck call returned, so the overdue notice no longer says what is true.
       passMs: 0,
       open: [],
       claim: claimOf(),
@@ -1437,7 +1260,6 @@ test("a credential wait cannot start an expired or obsolete notice request", asy
       level: "infos",
     },
     {
-      // The claim the notice was built from ended, or another replaced it.
       passMs: 0,
       open: [callOf()],
       claim: undefined,
@@ -1470,9 +1292,6 @@ test("a credential wait cannot start an expired or obsolete notice request", asy
     const rig = tellerRig({
       now: () => clock,
       openCalls: () => open,
-      // One notice's client: the real Envoy client, whose credential the case holds, and whose
-      // `fetch` runs the teller's check just before the request reaches the listener, which would
-      // store it.
       publisher: async (beforeSend?: () => void) =>
         createEnvoyClient({
           baseUrl: "http://listener.test",
@@ -1487,7 +1306,6 @@ test("a credential wait cannot start an expired or obsolete notice request", asy
         }).publish,
     });
     const telling = rig.teller.tellOverdue(evidenceOf());
-    // The first attempt has begun and waits for its credential while the row's change happens.
     await asked.promise;
     clock += row.passMs;
     open = row.open;
@@ -1499,7 +1317,6 @@ test("a credential wait cannot start an expired or obsolete notice request", asy
     expect(told).toEqual({ evidenceWritten: true, ownerTold: false });
     await settled();
     expect(rig.waits).toEqual([]);
-    // One line names the stop, at its own level, and no other stop is named.
     const said = [...rig.warnings, ...rig.infos].map((line) => line.message);
     expect(said.filter((message) => stops.includes(message))).toEqual([row.stop]);
     expect(rig[row.level].map((line) => line.message)).toContain(row.stop);
@@ -1531,7 +1348,6 @@ test("the production notice client checks its guard after credential acquisition
     },
   });
 
-  // 1. Guard runs after credential acquisition and before HTTP, and client uses retry: false (1 HTTP attempt on 503).
   const publish = await factory(() => {
     events.push("beforeSend");
     if (blockSend) throw new Error("notice expired during credential wait");
@@ -1549,7 +1365,6 @@ test("the production notice client checks its guard after credential acquisition
   expect(events).toEqual(["credential", "beforeSend", "http"]);
   expect(fetchCalls).toBe(1);
 
-  // 2. When beforeSend throws after credential acquisition, zero HTTP requests leave.
   events.length = 0;
   blockSend = true;
   await expect(
@@ -1612,7 +1427,6 @@ test("a broker-backed stall notice recovers from an inactive token while fixed c
       ownerTold: true,
     });
 
-    // Fixed bearer, absent credential, generic 401, and 403 stay final.
     for (const row of [
       {
         name: "fixed bearer coded 401",
@@ -1668,10 +1482,6 @@ test("a broker-backed stall notice recovers from an inactive token while fixed c
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// Driven by the detector itself: one message per stuck call, and none for a call that ends.
-// ---------------------------------------------------------------------------------------------
-
 function watchdogWith(teller: StallWatchdogTeller, clock: () => number): StallWatchdog {
   return createStallWatchdog({
     now: clock,
@@ -1697,7 +1507,6 @@ test("a second sweep of the same still-open call sends no second message", async
   await watchdog.sweep();
   expect(rig.published).toHaveLength(1);
 
-  // The call is still open, and the ladder carries it further without telling anyone again.
   clock += 3 * MINUTE;
   await watchdog.sweep();
   clock += 3 * MINUTE;
@@ -1706,7 +1515,6 @@ test("a second sweep of the same still-open call sends no second message", async
   expect(rig.entries.filter((entry) => entry.kind === "evidence")).toHaveLength(1);
   expect(rig.entries.filter((entry) => entry.kind === "step").length).toBeGreaterThan(1);
 
-  // And a teller told twice about one call repeats nothing, whatever reaches it.
   const again = await rig.teller.tellOverdue(evidenceOf({ call: callOf({ toolName: "eval" }) }));
   expect(again).toEqual({ evidenceWritten: true, ownerTold: true });
   expect(rig.published).toHaveLength(1);
@@ -1731,8 +1539,6 @@ test("a call that ends before the bound sends nothing at all", async () => {
 test("an overdue notice whose call returns while it is sent again is sent no more", async () => {
   let clock = START;
   let watchdog: StallWatchdog | undefined;
-  // The teller reads the detector's own book of open calls, as the entry wires it
-  // (`extensions/legion.ts`, `armStallWatch`).
   const rig = tellerRig({ now: () => clock, openCalls: () => watchdog?.openCalls() ?? [] });
   watchdog = watchdogWith(rig.teller, () => clock);
   rig.failures.push(
@@ -1746,14 +1552,11 @@ test("an overdue notice whose call returns while it is sent again is sent no mor
   expect(rig.published).toHaveLength(1);
   expect(rig.waits.map((wait) => wait.ms)).toEqual([1_000]);
 
-  // While the call is open, a re-send goes out.
   rig.waits[0]?.end();
   await settled();
   expect(rig.published).toHaveLength(2);
   expect(rig.waits).toHaveLength(2);
 
-  // The call returns while the second wait runs: the wait's end sends nothing and asks for no
-  // further wait, and the log says why, once.
   watchdog.executionEnded({ toolCallId: "toolu_stuck" });
   rig.waits[1]?.end();
   await settled();

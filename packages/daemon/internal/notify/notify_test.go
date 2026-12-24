@@ -320,10 +320,6 @@ func TestHTTPPublisherTellsAnUnresponsiveHolderFromNoHolder(t *testing.T) {
 }
 
 func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
-	// The 409 for a sealed stream of a listener that tells the stream's refusal apart (its captured
-	// answer is testdata/publish/409-stream-refused.json): the code listenerwire.CodeStreamRefused,
-	// which the daemon reads it by, and the error (that listener's words for the refusal, then the
-	// bus's error), which it only carries.
 	const sealed = `envoy: the message bus stream refused the message, and refuses it however often it is sent: bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream`
 	streamRefusedBody := `{"code":"` + listenerwire.CodeStreamRefused + `","error":"` + sealed + `"}`
 	for _, tc := range []struct {
@@ -334,10 +330,8 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 		refused       *ErrRefusedByHolder
 		denied        *ErrPublishDenied
 		streamRefused *ErrStreamRefused
-		// final is whether FinalRefusal ends a role message on the answer, and code the code its
-		// refusal names when it does.
-		final bool
-		code  string
+		final         bool
+		code          string
 	}{
 		{name: "the holder sent no receipt", status: http.StatusGatewayTimeout,
 			body:         `{"error":"role legion-demo-architect: event evt-1 was not confirmed by its holder within 4s (receipt_timeout)","reason":"receipt_timeout","event_id":"evt-1","dedupe_key":"legion-outbox:9","holder":"ses_a","attempts":2}`,

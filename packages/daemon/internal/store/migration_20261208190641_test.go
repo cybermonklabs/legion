@@ -45,12 +45,6 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 		held[project+"-2"] = record.PullRequest{MergeForward: &ask, ForwardRead: read}
 		held[project+"-3"] = record.PullRequest{MergeForward: &ask}
 	}
-	// The issues, their pull requests and the outbox rows are written in the columns their tables
-	// have at this version, the ask and the read encoded as PutPullRequest encodes them and each
-	// row's payload as NewOutboxRow encodes it: today's writers name columns later migrations add,
-	// such as children_wait_owner (20261209072212_children_wait_owner), draft
-	// (20261212225005_pull_request_draft) and the outbox's retry_after_at
-	// (20261209093533_outbox_retry_after).
 	if err := Transact(context.Background(), store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for at, key := range slices.Sorted(maps.Keys(held)) {
 			pr := held[key]

@@ -50,8 +50,6 @@ async function settingsFor(live: LiveRun) {
     live.row === AUTH_ROW
       ? authEnvironment(live, directory)
       : { HOME: directory, ENVOY_URL: live.active.listenerUrl };
-  // The host's real loader selects bearer/broker/absent credentials. The factories receive the
-  // same settings and live session name as extensions/legion.ts, not a copied HTTP client.
   const settings = await sessionEnvoySettings(
     { path: path.join(directory, "envoy.json"), error: null },
     env,
@@ -165,7 +163,6 @@ test("the real listener decides each role publisher live row", () =>
           expect(waits).toHaveLength(0);
         }
         if (stored) {
-          // A final-classification mutant fails here before an unbounded delivery wait.
           expect(waits.length).toBeGreaterThan(0);
           expect(logs.filter((line) => line.message === refusedLine)).toHaveLength(0);
         }
@@ -294,8 +291,6 @@ test("the real listener decides the Oh My Pi reminder auth row", () =>
           kind: "settle",
           lastAssistantText: "The live proof still owes work.",
         } as const;
-        // Use the product's requested milliseconds on the real clock rather than invoking its
-        // callback early.
         const fire = async (timer: (typeof timers)[number]) => {
           const startedAtMs = Date.now();
           await until(

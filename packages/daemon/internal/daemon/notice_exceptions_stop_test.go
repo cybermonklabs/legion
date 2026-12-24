@@ -45,14 +45,10 @@ func TestTheNoticeConsumerReadsTheListenersStopExceptions(t *testing.T) {
 		now:             func() time.Time { return clock },
 	}
 
-	// The capture's topic and dedupe key name no notice of this daemon's outbox, so rehold queues
-	// nothing for it: what this read proves is that the envelope and its payload decode.
 	if err := runner.rehold(context.Background(), captured); err != nil {
 		t.Fatalf("rehold rejected captured stop-exception fixture: %v", err)
 	}
 
-	// Only the four fields that say which notice the forward carried change; every other field and
-	// value stays as captured, so the reason delivery_failed reaches the re-hold.
 	var outer map[string]any
 	if err := json.Unmarshal(captured, &outer); err != nil {
 		t.Fatalf("decode captured outer envelope: %v", err)
@@ -86,7 +82,6 @@ func TestTheNoticeConsumerReadsTheListenersStopExceptions(t *testing.T) {
 		t.Fatalf("queued notice count = %d (%v), want 1 re-held notice from captured stop-exception shape", len(got), got)
 	}
 
-	// The control: an envelope rehold cannot read.
 	if err := runner.rehold(context.Background(), []byte(`{"event_id":"","source":"not-envoy","payload":"{}"}`)); !errors.Is(err, errNoticeException) {
 		t.Fatalf("malformed exception returned %v, want %v", err, errNoticeException)
 	}

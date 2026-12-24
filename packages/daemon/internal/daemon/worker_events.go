@@ -164,12 +164,6 @@ func (r *outbox) recordOwedNotice(ctx context.Context, tx pgx.Tx, row record.Out
 	return nil
 }
 
-// lockOwedNotice takes, where row owes a notice (owedNotice), the locks its caller's own write of
-// the row takes before the row, the decisions it claims where that write takes them
-// (record.LockNoticeBeforeRow), since the notice's write updates the row (record.AcceptRoleNotice).
-// A write that held the row while it waited for the row's logical key would close a cycle with a
-// drop that holds the key and then deletes the leased row (record.Store.DropCatchUps,
-// DropOutboxRows), which PostgreSQL ends by failing one of the two.
 func (r *outbox) lockOwedNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, decisions bool) error {
 	if _, owed := r.owedNotice(row); !owed {
 		return nil

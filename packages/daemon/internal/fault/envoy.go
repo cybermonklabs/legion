@@ -47,8 +47,6 @@ func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 	if op == EnvoyPublishKept && status == http.StatusAccepted {
 		return EnvoyKept, Error{Boundary: EnvoyBoundary, Op: op}
 	}
-	// The 429 is the one publish refusal its status alone sorts, and the caller keeps its
-	// Retry-After even where the body cannot be read.
 	publish := envoyPublishInput{status: status}
 	if r := matchRule(op, envoyPublishRows[:], publish); r != nil && r.input == envoyRetryAfterRule {
 		return EnvoyRetryAfter, classifyRuleValue(EnvoyBoundary, op, nil, r, publish)

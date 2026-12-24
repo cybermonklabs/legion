@@ -244,24 +244,12 @@ export async function claimRoleAgainOnBusy(
   }
 }
 
-/**
- * The code the 409 of a listener that tells the stream's refusal apart carries when the message bus
- * stream refuses a write for the message itself (`listenerwire.CodeStreamRefused` in
- * `packages/envoy/listenerwire/listenerwire.go`, answered with no `Retry-After`): for a claim, a
- * sealed role or interest bucket, or a record past its maximum. Only such a listener answers it. A
- * row of `legion-claim-core.test.ts` reads the captured answer of such a listener
- * `packages/daemon/internal/notify/testdata/publish/409-stream-refused.json`, whose code
- * `packages/daemon/internal/notify/notify_test.go` holds to `listenerwire.CodeStreamRefused`, and
- * fails when this constant differs from that code.
- */
 export const STREAM_REFUSED_CODE = "stream_refused";
 
 export function listenerAskedToClaimAgain(error: unknown): boolean {
   return claimAgainStatus(error) !== undefined;
 }
 
-/** The status of a listener's answer that asks for a role claim again, or undefined for any other
- * failure (`listenerAskedToClaimAgain`). */
 function claimAgainStatus(error: unknown): 503 | 409 | undefined {
   if (!(error instanceof Error) || error.name !== "EnvoyApiError" || !("details" in error)) {
     return undefined;

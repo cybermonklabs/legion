@@ -1375,7 +1375,6 @@ function registeredClientInstance(requests: readonly DaemonRequest[], sessionID:
 }
 
 describe.skipIf(skip)("Legion OMP extension", () => {
-  // If this test fails because it is brittle, delete it.
   test("classifies controllers, root architects, sub-architects, phase workers, and ordinary sessions", () => {
     expect(
       classifySession({
@@ -1424,7 +1423,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
     expect(classifySession({})).toEqual({ kind: "not-legion" });
   });
-  // If this test fails because it is brittle, delete it.
   test("rejects a LEGION_ROLE outside the issue-role grammar", () => {
     expect(() => classifySession({ LEGION_ROLE: "Explorer", LEGION_TREE: "REPO-42" })).toThrow(
       'LEGION_ROLE "Explorer" is not an issue role'
@@ -1587,7 +1585,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(lines).toEqual([]);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("/legion-claim-controller without the Envoy plugin answers the sentence, claims nothing, and never exits", async () => {
       process.env.ENVOY_URL = "http://envoy.test";
       process.env.LEGION_DAEMON_URL = "http://daemon.test";
@@ -1728,7 +1725,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(pane.exits).toEqual([]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("every daemon request of a pane states this build's own daemon API contract", async () => {
     const stated: { readonly path: string; readonly contract: string | null }[] = [];
     const pane = await bootPane({
@@ -1953,7 +1949,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(pane.tools.find((tool) => tool.name === "legion")).toBeDefined();
     expect(pane.exits).toEqual([]);
   });
-  // If this test fails because it is brittle, delete it.
   test("throws naming the missing variable when a phase worker boots without LEGION_BOOT_TOKEN", async () => {
     const pane = await claimPane({ role: "tester" });
     delete process.env.LEGION_BOOT_TOKEN_FILE;
@@ -1986,7 +1981,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(Bun.inspect(refusal)).not.toContain("/nonexistent/legion-secrets/tester");
     expect(daemonRequests(pane.requests)).toEqual([]);
   });
-  // If this test fails because it is brittle, delete it.
   test("a sub-architect's session start activates the legion tool and adds no other tool", async () => {
     const pane = await claimPane({ role: "architect" });
     const toolsBeforeBoot = pane.tools.length;
@@ -2005,7 +1999,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(await jjRepoConfig(workspace, "user.name")).toBe('user.name = "Sentinel Before Boot"');
     expect(await jjRepoConfig(workspace, "user.email")).toBe("");
   });
-  // If this test fails because it is brittle, delete it.
   test("its tool_call hook refuses nothing and mints nothing for a call, in any role", async () => {
     const call = {
       toolName: "bash",
@@ -2045,7 +2038,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       order.indexOf("fetch:/legion/v1/claims/register")
     );
   });
-  // If this test fails because it is brittle, delete it.
   test("registers no legion tool at extension factory time", async () => {
     const fixture = await createPi();
 
@@ -2170,9 +2162,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
       readonly order?: "envoy.ts" | "legion.ts";
       readonly ensureOnDisk?: () => Promise<void>;
-      /** Threshold for architect notification; 99 by default to keep mocked panes quiet. */
       readonly architectAfter?: number;
-      /** Additional HTTP route handler for listener/daemon routes. */
       readonly extraRoutes?: (
         url: URL,
         body: unknown,
@@ -2181,7 +2171,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     }) => {
       let owed = options.owed ?? owesWork;
       process.env.LEGION_STALL_ARCHITECT_AFTER = String(options.architectAfter ?? 99);
-      // The pane's workspace is a jj repository: handoff_complete
       const workspace = await createJjWorkspace();
       const state = {
         daemon: {
@@ -2569,7 +2558,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(architect)).toEqual([reportOf(architect, armedWake)]);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("an end the host goes on from, and a subagent's run, send no activity report", async () => {
       const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
       await architect.starts();
@@ -2624,7 +2612,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(worker)).toEqual([]);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a phase worker's turn the host closes with no session_stop pass settles at its agent_end, and its report carries the wake that settle armed", async () => {
       const worker = await bootStalling({});
       await worker.starts();
@@ -2727,7 +2714,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
     });
 
-    // If this test fails because it is brittle, delete it.
     test("the first settle after the assignment is answered by the run's own continuation: name the work the daemon gave, run the legion tool's handoff_complete, or declare the wait", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -2979,7 +2965,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a turn that ends on a tool call written as text is told the call did not run", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -3059,7 +3044,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a reminder for a message holding a tool call written as text leads with that sentence", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -3462,7 +3446,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     const stopRowGuardMs = OWED_READ_BOUND_MS + ACTIVITY_REPORT_BOUND_MS + 10_000;
-    // If this test fails because it is brittle, delete it.
     test(
       "a phase worker's session_stop finishes inside its bound when the daemon answers no route",
       async () => {
@@ -3787,7 +3770,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(joinedStopAnswers([quiet, staleAsks])).toBe(staleAsks);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a successful handoff_complete posts the completion with a fresh grant and the commit found in the pane; once the daemon answers nothing is owed, no inbound message reminds, the daemon's update message included", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -3952,7 +3934,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(await worker.settles("Read the answer.")).toEqual(followUp("handoff_complete"));
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a phase worker is refused the architect operations", async () => {
       const worker = await bootStalling({});
       await expect(
@@ -4002,7 +3983,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(await worker.settles("Done.")).toEqual(followUp("handoff_complete"));
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a resumed worker restores its reminder's rhythm from the transcript entries it wrote, and the daemon says what it owes", async () => {
       const waiting = await bootStalling({});
       await waiting.arrives(assignment);
@@ -4031,8 +4011,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await fires(resumedCounting);
       expect(steered(resumedCounting)).toEqual([steeredReminder(STALL_REMINDER)]);
 
-      // Restore the entry written by two overlapping replies: the newer 429's 60-second floor
-      // survives the older request's no-wait error. The transcript is the real host reader.
       const produced = await competingReminderEntry(1_793_000_000_000);
       const floor = produced.reportNotBefore;
       if (floor === undefined) throw new Error("the competing replies lost their floor");
@@ -4081,10 +4059,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     test("a relaunch from the transcript keeps a 429 wait of 400 digits: the worker is still reminded, and its architect is not told before it ends", async () => {
-      // The run's own publication of its notice met a 429 whose Retry-After has 400 decimal
-      // digits, a wait the shared parser reads as Infinity, and the entry it wrote is the one the
-      // relaunched session's transcript holds. Oh My Pi keeps a session's entries as JSON lines,
-      // so the branch a resumed session reads is that entry's JSON.
       const produced = await rateLimitedReminderEntry(1_793_000_000_000, "9".repeat(400));
       const floor = produced.reportNotBefore;
       if (floor === undefined) throw new Error("the rate-limited reply set no floor");
@@ -4113,7 +4087,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       await fires(resumed);
       expect(publishes).toEqual([]);
       expect(steered(resumed)).toEqual([steeredReminder(STALL_REMINDER)]);
-      // The entry this session writes next keeps the key and the floor through its own JSON line.
       expect(restorePhaseStallEntry(JSON.parse(JSON.stringify(resumed.entries)))).toMatchObject({
         count: 3,
         reported: false,
@@ -4247,7 +4220,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
   });
 
-  // If this test fails because it is brittle, delete it.
   test("register_gate names the lookup and the reference when Dispatch cannot be reached", async () => {
     const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate" });
     process.env.DISPATCH_URL = "http://dispatch.unreachable.test";
@@ -4479,7 +4451,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     [404, "no route"],
     [409, "Worker respawn must resume the same agent session"],
   ] as const) {
-    // If this test fails because it is brittle, delete it.
     test(`a ${status} at claims/register exits the process with one line naming the route, status, and sentence`, async () => {
       const pane = await claimPane({
         role: "implementer",
@@ -4500,7 +4471,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   }
 
   for (const status of [500, 503]) {
-    // If this test fails because it is brittle, delete it.
     test(`a ${status} at claims/register stops the worker without replaying`, async () => {
       const pane = await claimPane({
         role: "implementer",
@@ -4850,7 +4820,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(session.reports[0]?.rows.every((row) => row.ok)).toBe(true);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("the six roles of a pod come due one tick apart: the architect at the sixth tick, the merger at the eleventh", async () => {
       expect(CAPABILITY_FIRST_DUE_TICK).toBe(6);
       expect(CAPABILITY_FIRST_DUE_TICK + LEGION_ROLES.length - 1).toBe(11);
@@ -5076,7 +5045,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(measurements(session.calls)).toBe(1);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a report the daemon refuses and one lost in transport each cost one log line, and the session measures again at its next due tick", async () => {
       const session = await capabilitySession({
         sessionId: "ses_capability_refused",
@@ -5133,7 +5101,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(session.pane.exits).toEqual([]);
     });
 
-    // If this test fails because it is brittle, delete it.
     test("a session whose host exposes no pi.agents measures a subagents row that says so", async () => {
       const session = await capabilitySession({
         sessionId: "ses_capability_no_agents",
@@ -5906,7 +5873,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a launched claim with LEGION_CONTROLLER_START_MESSAGE unset warns and makes no /legion/v1/claims/register request", async () => {
     const controller = await launchedController({ sessionId: "ses_controller_no_start_message" });
     delete process.env.LEGION_CONTROLLER_START_MESSAGE;
@@ -5925,7 +5891,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.sentUserMessages).toEqual([]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a refused registration warns naming the daemon's refusal and /legion-claim-controller, sends nothing, and /legion-claim-controller then claims and sends the start message once", async () => {
     let refuse = true;
     const controller = await launchedController({
@@ -6164,7 +6129,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a re-claim after a session change refused at the role claim warns that the session keeps its registration, and the next navigation claims again", async () => {
     let refuseRole = false;
     const controller = await launchedController({
@@ -6311,7 +6275,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(widgetCalls).toHaveLength(2);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a host with no widget shows the re-claim's refusal from its timer once the handler has returned", async () => {
     let refuseRegister = false;
     const session = "ses_controller_reclaim_no_widget";
@@ -6701,7 +6664,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       [],
     ],
   ] as const) {
-    // If this test fails because it is brittle, delete it.
     test(`${name} marks its startup turn according to its launch form`, async () => {
       const marksAtRequest: { path: string; mark: EnvoyPluginInterface["startupTurn"] }[] = [];
       const controller = await launchedController({
@@ -6852,7 +6814,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   const BUSY_CLAIM_TRANSPORT_WAITS_MS = (LISTENER_CALL_ATTEMPTS - 1) * LISTENER_CALL_RETRY_DELAY_MS;
 
-  // If this test fails because it is brittle, delete it.
   test("a daemon-launched controller whose role claim is answered 503 logs each wait and shows it is waiting, then claims and reports ready", async () => {
     let claims = 0;
     const controller = await launchedController({
@@ -7026,7 +6987,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.holder()).toBe("ses_controller_switched");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("/legion-claim-controller typed in a daemon-launched controller whose claim the listener keeps answering 503 fails on screen after its counted tries, and the process stays", async () => {
     let busy = false;
     let claims = 0;
@@ -7109,7 +7069,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(shown.at(-1)?.lines).toBeUndefined();
   });
 
-  // If this test fails because it is brittle, delete it.
   test("/legion-claim-controller whose claim stands while its handover is never recorded fails saying it holds the role and only the handover is missing", async () => {
     const { CONTROLLER_CLAIM_BUSY_ATTEMPTS } = await import("../src/controller-session");
     let busy = false;
@@ -7345,7 +7304,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(controller.holder()).toBe("ses_controller_takeover");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("set_status fails naming the daemon's refusal when it refuses the controller grant", async () => {
     const controller = await launchedController({
       sessionId: "ses_controller_refused",
@@ -7377,7 +7335,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     );
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a tree navigation that changes nothing and a task subagent's switch claim nothing; a tree navigation after the transcript moved under the same id claims again with the moved file", async () => {
     const controller = await launchedController({ sessionId: "ses_pane_first" });
     await startOperatorController(
@@ -8305,7 +8262,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     );
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a controller without LEGION_PROJECT refuses before it registers", async () => {
     const controller = await launchedController({ sessionId: "ses_controller_no_project" });
     delete process.env.LEGION_PROJECT;
@@ -8483,7 +8439,6 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
         ? [{ message, options: pane.sentMessageOptions[i] }]
         : []
     );
-  // If this test fails because it is brittle, delete it.
   test("a resume told LEGION_WORKSPACE_RECREATED=true saves one notice ahead of its next turn", async () => {
     process.env.LEGION_WORKSPACE_RECREATED = "true";
     const history = [
@@ -8887,7 +8842,6 @@ describe("the stall watch the plugin's entry arms", () => {
     anHourPasses();
   };
 
-  // If this test fails because it is brittle, delete it.
   test("the tool_call handler records the call's arguments and returns at once: it awaits nothing, blocks nothing and revises nothing", async () => {
     shortLimits();
     setLegionStallProcessesForTests(() => fakeProcesses([]));
@@ -9141,7 +9095,6 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("no step runs while the host reports the session idle, and a call that ended before the sweep is left alone", async () => {
     shortLimits();
     const ended: StallCall[] = [];
@@ -9181,8 +9134,6 @@ describe("the stall watch the plugin's entry arms", () => {
       { message: { role: "assistant", stopReason: "aborted" } },
       pane.context
     );
-    // After an aborted turn's end, the sweep judges only the new call, whose records give this
-    // case a positive event to wait on.
     await openCallWaitingToBeSwept(pane);
 
     const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
@@ -9422,7 +9373,6 @@ describe("the skills of the session's row", () => {
     return paths[0];
   };
 
-  // If this test fails because it is brittle, delete it.
   test("a tester discovers the tester's row: ce-dogfood, and no brainstorming", async () => {
     delete process.env.LEGION_ROLE_PROFILE;
     process.env.LEGION_ROLE = "tester";
@@ -9434,7 +9384,6 @@ describe("the skills of the session's row", () => {
     expect(found).not.toContain("brainstorming");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a root architect discovers the architect's row, brainstorming among it", async () => {
     process.env.LEGION_ROLE_PROFILE = "legacy";
     process.env.LEGION_ROLE = "architect";
@@ -9445,7 +9394,6 @@ describe("the skills of the session's row", () => {
     expect(found).toContain("brainstorming");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a person's own session discovers Legion's own skills and no community skill", async () => {
     expect(entries(await discovered("ses_person_skills"))).toEqual([...everyRowSkills().legion]);
   });

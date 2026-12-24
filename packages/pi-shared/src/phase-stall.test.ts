@@ -87,7 +87,6 @@ test("a record an earlier build wrote, with no last message, still reads", () =>
     count: 2,
     reported: false,
   });
-  // A keyed reportNotBefore round-trips cleanly.
   expect(
     phaseStallEntryFrom({
       state: "active",
@@ -103,7 +102,6 @@ test("a record an earlier build wrote, with no last message, still reads", () =>
     reportKey: "key-1",
     reportNotBefore: 1_793_000_060_000,
   });
-  // Orphan reportNotBefore (without reportKey) and invalid values are ignored.
   expect(
     phaseStallEntryFrom({
       state: "active",
@@ -245,7 +243,6 @@ test("a settle in a quiet wait earns none, and the wait ends on a reminder", () 
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("the reminder text says what to do when handoff_complete is refused HANDOFF_NOT_CURRENT_PHASE", () => {
   for (const work of ["the testing phase of LEGION-208", "the production check of LEGION-208"]) {
     const reminder = owedReminder(work);

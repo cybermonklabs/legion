@@ -957,8 +957,6 @@ func TestAReadyArchitectReleasesOnlyItsOwnNotices(t *testing.T) {
 	if fmt.Sprint(got) != "[LEGION-1 due=true LEGION-1 due=true LEGION-3 due=false LEGION-9 due=true]" {
 		t.Fatalf("notices %v; want the roots' three due now and the sub-architect's kept", got)
 	}
-	// A floor-held notice cannot be expedited earlier than its persisted floor, and an earlier
-	// evaluation time (before that floor) is never postponed by a ready release.
 	floor := now.Add(20 * time.Minute).UTC().Truncate(time.Microsecond)
 	earlierEval := now.Add(5 * time.Minute).UTC().Truncate(time.Microsecond)
 	laterEval := now.Add(30 * time.Minute).UTC().Truncate(time.Microsecond)

@@ -345,7 +345,6 @@ function claimAnswered503(): EnvoyApiError {
   });
 }
 
-// If this test fails because it is brittle, delete it.
 test("a claim the listener answers 503 is claimed again after a growing wait, and the session is not stopped; the claim lands on the try after the 503s end", async () => {
   let answered503 = 0;
   const { host, steps, lines, firstTurn } = claimHost({
@@ -377,9 +376,6 @@ test("a claim the listener answers 503 is claimed again after a growing wait, an
   }
 });
 
-/** A captured publish-route 409 `stream_refused` of a listener that tells the stream's refusal
- * apart, the only listener that answers it; such a listener answers a claim whose write the stream
- * refused with the same code. The boot reads its code, not its words. */
 function claimAnsweredStreamRefused(): EnvoyApiError {
   const { response } = JSON.parse(
     readFileSync(
@@ -427,14 +423,12 @@ test("a claim whose write the message bus stream refused (409) is claimed again 
 });
 
 test("control: a 409 carrying the stream's refusal words with no code still stops the session at once", async () => {
-  // The boot reads the code, never the words, so a body with the words alone is any other 409.
   let claims = 0;
   const { host, steps, lines, firstTurn } = claimHost({
     overrides: {
       roleClaimRetryFirstDelayMs: 1,
       claimRole: async (role) => {
         steps.push(`claimRole ${role}`);
-        // A wrong retry policy must reach the assertions, not wait forever on more refusals.
         claims++;
         if (claims > 1) return;
         throw new EnvoyApiError({
@@ -535,7 +529,6 @@ test("a host that stops while a 503 claim waits to be made again claims no more 
   expect(steps).not.toContain("stop");
 });
 
-// If this test fails because it is brittle, delete it.
 test("the daemon-launched controller's claim is made again on a 503 with the same helper, and any other refusal is thrown at once", async () => {
   const lines: string[] = [];
   let tries = 0;
@@ -562,7 +555,6 @@ test("the daemon-launched controller's claim is made again on a 503 with the sam
   expect(lines).toHaveLength(2);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a claim a person waits on gives up after its counted attempts, throwing the listener's 503; the control, with no bound, lands", async () => {
   const lines: string[] = [];
   let tries = 0;
@@ -591,7 +583,6 @@ test("a claim a person waits on gives up after its counted attempts, throwing th
   expect(unbounded).toBe(6);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a subscription made again on a 503 logs its own words and doubles its wait", async () => {
   const topic =
     "notifications.github.acme.widgets.default_branch.workflow.nightly_yaml.completed.schedule";
@@ -634,7 +625,6 @@ function claimAnswered503With(body: Record<string, string>): EnvoyApiError {
   });
 }
 
-// If this test fails because it is brittle, delete it.
 test("a claim 503 whose claim stands is told from one that wrote nothing, and each wait hands its 503 to the log", async () => {
   const handoverText =
     "the claim landed, but the handover record of the session it replaces did not store, so claim again";
@@ -863,7 +853,6 @@ test("two first-turn signals claim once", async () => {
   expect(steps.filter((step) => step.startsWith("claimRole"))).toEqual([`claimRole ${claimToken}`]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("the role claim names the session the registration says this one replaces, on every try", async () => {
   let answered503 = 0;
   const claims: [string, string | undefined][] = [];
@@ -910,7 +899,6 @@ function boundLog(): { readonly warn: (message: string) => void; readonly warnin
   return { warn: (message) => warnings.push(message), warnings };
 }
 
-// If this test fails because it is brittle, delete it.
 test("the bound is 30 seconds, moved by one variable, which honours 0 and warns once on anything else", () => {
   expect(DEFAULT_CLAIM_FIRST_TURN_BOUND_MS).toBe(30_000);
 

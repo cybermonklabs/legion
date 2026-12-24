@@ -40,7 +40,6 @@ export type EnvoyPublish = (
 export interface PhaseReminderLog {
   readonly debug: (message: string, context?: Record<string, unknown>) => void;
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
-  /** The architect notice the listener refused for good (`finalRefusal`), once for each run. */
   readonly error: (message: string, context?: Record<string, unknown>) => void;
 }
 
@@ -104,20 +103,6 @@ function roleUnheld(error: unknown): boolean {
   return body.reason === "unclaimed" || body.reason === "holder_lapsed";
 }
 
-/**
- * The listener's answer that refuses the notice however often it is sent, with the status and the
- * code its body names (its `code`, else its `reason`), or undefined for every other failure.
- * It is every 4xx but a 408 and every 429, which say "later" rather than "no".
- * The reminder reads the 404 of a role no live session holds (`roleUnheld`) first; the teller
- * leaves that answer final. A recognized old presentation is invalidated or already superseded;
- * the next request uses the current token and trades only when it must
- * (`EnvoyApiError.tokenInvalidated`, local metadata the client sets, never read from the answer).
- * That failure is "later" too. A 409 `stream_refused` is final: the stream refuses the notice
- * itself however often it is sent. So is a 400, any other 401, a 403, any other 404 or 409, a 413,
- * a 421, a 422, and a complete 4xx whose body is not the listener's JSON. A body-read failure
- * decides no refusal. The status is read from the Envoy client's `EnvoyApiError`, never from an
- * error's words.
- */
 export function finalRefusal(
   error: unknown
 ): { readonly status: number; readonly code: string | undefined } | undefined {
@@ -179,8 +164,6 @@ export function ompReminderSender(
   };
 }
 
-/** One run's architect notice. A settled legacy record may have no key; a deadline belongs only
- * to the key it was observed for. Persistence keeps the flat PhaseStallEntry fields. */
 interface ReminderReport {
   readonly settled: boolean;
   readonly key?: string;
@@ -432,22 +415,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     return { reminds: true, work: answer.work, quiet: waitStands() };
   };
 
-  /** Whether the run has reached the threshold and its notice is not settled yet: its architect
-   * has not been told, and the listener has not refused the notice for good (`finalRefusal`). */
   const architectDue = (): boolean => !report.settled && stall.count >= deps.limits.architectAfter;
 
-  /** Whether the run's report key is waiting out a 429 `Retry-After`: its saved not-before time
-   * has not come. Worker reminders go on meanwhile; only the architect notice waits. */
   const reportWaitActive = (): boolean =>
     report.notBefore !== undefined && now() < report.notBefore;
 
   const tellArchitect = async (work: string, textCall: boolean): Promise<void> => {
-    // A run whose claim has ended or whose report key is waiting out a 429 Retry-After builds no
-    // publisher and sends nothing, without delaying worker reminders.
     if (deps.claim() === undefined || reportWaitActive()) return;
     const buildingFor = report.key;
-    // The worker's own turn may end the run, its claim may end, or a deadline may be restored
-    // while the publisher is built. Recheck immediately before publishing.
     const publish = await deps.publisher();
     if (report.key !== buildingFor || !architectDue() || reportWaitActive()) return;
     const claim = deps.claim();
@@ -520,11 +495,6 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         });
         return;
       }
-      // The listener refuses this notice however often it is sent (`finalRefusal`): no later
-      // reminder of the run publishes it again, since a repeat could only meet the same answer.
-      // The run's notice is settled, as one the architect took is:
-      // `reported` records that, for this run's key alone, since a run the worker's own turn ended
-      // while the publish was in flight is not this one. One ERROR line names the answer.
       const refused = finalRefusal(error);
       if (refused !== undefined) {
         deps.log.error(
@@ -543,9 +513,6 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       }
       const waitMs = error instanceof EnvoyApiError ? error.retryAfterMs(repliedAt) : 0;
       if (waitMs > 0) {
-        // The shared parser reads a valid decimal Retry-After too long for a number as Infinity,
-        // and the record's JSON writes Infinity as null, which the restore drops: a relaunched host
-        // would tell the architect before the wait. The largest finite floor keeps the whole wait.
         const until = repliedAt + waitMs;
         report = {
           settled: false,
@@ -557,10 +524,6 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         };
         writeEntry();
       }
-      // Any other failure — a 5xx, a 504, a 408, any 429, a broker-invalidated 401, a timeout, a
-      // connection that failed — leaves `reported` false too, and the next delivered reminder of
-      // this run publishes again under the same key (no earlier than reportNotBefore). The one key
-      // makes the retry safe against a publish the listener did accept.
       deps.log.warn("legion: the architect was not told its worker is stalled", {
         issue: claim.issue,
         reminders,

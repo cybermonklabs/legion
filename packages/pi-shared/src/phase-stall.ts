@@ -208,9 +208,6 @@ export interface PhaseStallEntry {
   readonly count: number;
   readonly reported: boolean;
   readonly reportKey?: string;
-  /** Earliest epoch-millisecond timestamp at which `reportKey` may be published again after an
-   * HTTP 429 `Retry-After` refusal. Belongs to `reportKey`; absent for other records and legacy
-   * entries. */
   readonly reportNotBefore?: number;
   readonly lastMessage?: string;
   readonly waitId?: string;

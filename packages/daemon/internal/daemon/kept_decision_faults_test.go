@@ -384,19 +384,11 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	return true, 0
 }
 
-// readSoughtCatchUp reads in one repeatable-read, read-only transaction what reachesItsPublish
-// weighs of c, as the executor's own read reads it (readNoticeTree): whether its publish is still
-// owed, and if so its issue, its tree's route (readNoticeRoute) and the tree's earlier notices
-// (record.Store.EarlierNotices). It asks for no lease: a seek weighs a candidate before any claim
-// leases it, and the executor's lease check (stillOwed, record.Store.OutboxSendState) refuses the
-// empty token of an unleased row, so it would read every such candidate as gone.
 func (r *keptRun) readSoughtCatchUp(c keptSoughtCatchUp) (record.Issue, treeSnapshot, bool, error) {
 	var issue record.Issue
 	var tree treeSnapshot
 	var owed bool
 	err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		// A row finished with no end marker reads as not ended (record.NoticeSendState reads the
-		// logical notice alone), so the row itself is read too.
 		if err := tx.QueryRow(ctx, "select exists (select 1 from outbox where id = $1)", c.row.ID).Scan(&owed); err != nil || !owed {
 			return err
 		}

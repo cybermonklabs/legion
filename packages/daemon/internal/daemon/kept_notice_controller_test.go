@@ -24,9 +24,7 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 		absent        bool
 		failedForward bool
 		controller    int
-		// ends is whether the first run ends the notice locally (noticeEndedLocally) for settle to
-		// finish.
-		ends bool
+		ends          bool
 	}{
 		{"its_architect_failed", supervise.StateFailed, "", false, true, false, 1, true},
 		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateSuspended, "", true, true, false, 1, true},
@@ -75,9 +73,6 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 				}
 			} else {
 				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", kept, time.Now()))
-				// The row runs twice, as a run whose finish was lost runs again. A first run that ends
-				// the notice commits that end with the controller's copy (endUndeliveredNotice), so the
-				// repeat observes the end (bare record.ErrNoticeEnded) rather than making it.
 				for attempt := range 2 {
 					err := runner.notice(ctx, row, kept)
 					if tc.ends && attempt > 0 {

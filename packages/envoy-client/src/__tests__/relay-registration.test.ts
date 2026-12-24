@@ -123,7 +123,6 @@ describe("one registration", () => {
     expect([result, answers, told]).toEqual(["registered", ["registered"], []]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a session whose relay could not be opened says why in the refusal and in the one outage notice", async () => {
     const told: string[] = [];
     const refusal = await registerWithRelay({

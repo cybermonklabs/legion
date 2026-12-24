@@ -29,8 +29,6 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 			and coalesce((live.payload->>'resend_of')::bigint, live.id) = coalesce((outbox.payload->>'resend_of')::bigint, outbox.id)
 			and live.lease_token <> ''))`
 	args := []any{string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix}
-	// Decide which groups are eligible before taking their keys. In particular, never wait for a
-	// finishing leased kept telling's key while the caller holds the decisions that finish needs.
 	candidates, err := tx.Query(ctx, `select id from outbox where `+eligible+` order by id`, args...)
 	if err != nil {
 		return nil, err
@@ -59,8 +57,6 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	}
 	ids := make([]int64, 0, len(dropped))
 	for _, row := range dropped {
-		// Every key was taken before the DELETE, so this writes no marker for a group skipped
-		// by the actual delete and takes no new lock after an outbox-row lock.
 		if err := endLogicalNotice(ctx, tx, row.logical, time.Now().UTC()); err != nil {
 			return nil, err
 		}

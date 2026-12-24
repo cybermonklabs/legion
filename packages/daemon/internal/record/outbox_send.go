@@ -89,8 +89,6 @@ func (s *Postgres) OutboxSendState(ctx context.Context, tx pgx.Tx, id int64, lea
 	return state, nil
 }
 
-// lockNoticeRow discovers identity without a row lock, then takes decision and key locks before
-// a finalizer can delete the physical row. Non-Notice rows retain their existing single-row path.
 func lockNoticeRow(ctx context.Context, tx pgx.Tx, id int64, decisions bool) (int64, error) {
 	var logical int64
 	err := tx.QueryRow(ctx, `select `+noticeLogicalID+` from outbox where id=$1 and kind='notice'`, id).Scan(&logical)
@@ -116,12 +114,6 @@ func LockNoticeBeforeRow(ctx context.Context, tx pgx.Tx, id int64, decisions boo
 	return err
 }
 
-// endLogicalNotice records the terminal marker without changing any floor or stealing another
-// run's lease or kept decisions. It deletes no row: each row of the notice ends only through its
-// own lease-checked finish, which reads the marker and runs that row's own duties beside its delete
-// (the daemon's finishEndedNotice and endNotice: the role notice the listener took for it, the
-// settlement of what it claims, an owner-step's end). Its unleased rows are made due at now, even
-// while their send floor stands, so they end without waiting.
 func endLogicalNotice(ctx context.Context, tx pgx.Tx, id int64, now time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into processed_events (source,event_id) values ($1,$2)
 		on conflict do nothing`, NoticeEndedSource, OutboxKey(id)); err != nil {

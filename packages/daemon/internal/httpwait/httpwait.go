@@ -21,7 +21,6 @@ func RetryAfter(header http.Header, now time.Time) time.Duration {
 // ParseRetryAfter parses a raw Retry-After header value at now.
 func ParseRetryAfter(raw string, now time.Time) time.Duration {
 	value := strings.TrimSpace(raw)
-	// ParseUint takes digits alone, no sign; ErrRange is a number of them past uint64's range.
 	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
 		return Seconds(seconds)
 	}

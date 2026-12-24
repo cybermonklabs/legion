@@ -115,7 +115,6 @@ test("a state directory the worker has yet to make is made by the write", () => 
   expect(exits.read()).toBe(1);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a file that cannot be read, and one that cannot be written, answer so and end nothing", () => {
   const unreadableDir = stateDir();
   mkdirSync(stallExitsFile(unreadableDir, WORKER));
@@ -152,7 +151,6 @@ test("a file that cannot be read, and one that cannot be written, answer so and 
   ]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a file holding anything this module did not write is a count the worker will not trust", () => {
   for (const content of [
     '{"exits": "two"}',
@@ -240,7 +238,6 @@ function closed(rig: LadderRig, toolCallId: string): void {
   rig.watchdog.executionEnded({ toolCallId });
 }
 
-// If this test fails because it is brittle, delete it.
 test("the process is ended at most twice, and a third stuck call in one session ends nothing", async () => {
   const directory = stateDir();
   const log = warnings();
@@ -339,7 +336,6 @@ test("a run whose evidence and owner's notice were not written does not reach th
     appendEntry: () => {
       throw new Error("this session's transcript is closed");
     },
-    // Nothing is published here, so no re-send ever reads the open calls.
     openCalls: () => [],
     log: { debug: () => {}, info: () => {}, warn: () => {} },
   });

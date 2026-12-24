@@ -281,15 +281,13 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 }
 
 type OutboxRow struct {
-	ID        int64
-	Kind      OutboxKind
-	WriteMark int64 `json:"-"`
-	Issue     string
-	Payload   json.RawMessage
-	Attempts  int
-	NextAt    time.Time
-	// RetryAfterAt is the persisted server send floor. NextAt is only the next evaluation;
-	// terminal and expiry checks may run earlier without granting permission to publish.
+	ID             int64
+	Kind           OutboxKind
+	WriteMark      int64 `json:"-"`
+	Issue          string
+	Payload        json.RawMessage
+	Attempts       int
+	NextAt         time.Time
 	RetryAfterAt   *time.Time
 	LastError      string
 	CreatedAt      time.Time

@@ -15,16 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// streamRefusal is the error of the 409 a listener that tells the stream's refusal apart answers a
-// send or publish whose forward a sealed stream refused: that listener's words for the refusal,
-// then the bus's own error. Only such a listener answers that 409. The answer's code,
-// listenerwire.CodeStreamRefused, is what the daemon reads it by.
 const streamRefusal = "envoy: the message bus stream refused the message, and refuses it however often it is sent: " +
 	"bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream"
 
-// streamRefusedLine holds that logs, the JSON lines an executor wrote, carry exactly one ERROR
-// line, that it carries the stream's refusal under `refusal`, and that it carries each of fields
-// with the value given. It returns the line.
 func streamRefusedLine(t *testing.T, logs string, fields map[string]any) map[string]any {
 	t.Helper()
 	lines := loggedLines(t, logs, `"level":"ERROR"`)
@@ -43,9 +36,6 @@ func streamRefusedLine(t *testing.T, logs string, fields map[string]any) map[str
 	return line
 }
 
-// settleFinalAnswer settles row, leased in runner's pool, on err, its run's answer, as runRow does,
-// and fails the test unless err is a final answer that ends the row (permanentRefusal), the run
-// logged no ERROR line before the settle, and the settle ended the row.
 func settleFinalAnswer(t *testing.T, runner *outbox, logs *syncBuffer, row record.OutboxRow, err error) {
 	t.Helper()
 	if !permanentRefusal(row, err) {
@@ -85,8 +75,6 @@ func TestARoleMessageTheStreamRefusesEndsWithOneError(t *testing.T) {
 	records := record.NewStore()
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
 	logs := &syncBuffer{}
-	// The publisher sends on the server's own transport, whose connections no other test's server
-	// closes (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 	runner := &outbox{pool: pool, records: records, log: jsonLogger(logs), now: time.Now,
 		notices: notify.NewWithTransport(listener.URL, listener.Client().Transport)}
 

@@ -138,7 +138,6 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 	refusal := errors.New("state publish failed")
 	stray := fault.EnvoyPublishFailure(fault.EnvoyStatePublish, http.StatusForbidden, []byte(denied), refusal)
 	checkFault(t, &stray.Error, fault.EnvoyBoundary, fault.EnvoyStatePublish, fault.Transient, fault.UnknownCode, refusal)
-	// A publish's 429 sorts the same by its refusal as by its status, whatever its body says.
 	limited := errors.New("publish rate limited")
 	for _, op := range []fault.Op{fault.EnvoyPublish, fault.EnvoyPublishKept} {
 		got := fault.EnvoyPublishFailure(op, http.StatusTooManyRequests, []byte(`{"reason":"sender_rate_limited"}`), limited)

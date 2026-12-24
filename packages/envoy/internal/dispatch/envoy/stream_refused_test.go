@@ -31,7 +31,6 @@ func TestSendReadsAStreamRefusalAsTheListenersRefusal(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeStreamRefused, Error: streamRefusedReason})
 			}))
 			defer listener.Close()
-			// A send is made on Dispatch's own identity alone (Client.Send).
 			_, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{TargetSession: "s1", Message: "sealed", IdempotencyKey: "sealed:send"})
 			if err == nil || (status == http.StatusConflict && err.Error() != streamRefusedReason) || errors.Is(err, ErrUnavailable) != (status == http.StatusServiceUnavailable) {
 				t.Fatalf("send answered %d: %v; want the 409's refusal verbatim, only the 503 an outage", status, err)

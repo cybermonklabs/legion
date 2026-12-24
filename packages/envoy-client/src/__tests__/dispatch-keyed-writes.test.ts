@@ -281,7 +281,6 @@ describe("DispatchClient's unkeyed read-only POST", () => {
     expect(error).toBe(reason);
   });
 
-  // If this test fails because it is brittle, delete it.
   test.each([200, 302, 403, 408, 429, 502, 503])(
     "a gateway's %d has read advice and keeps the POST method",
     async (status) => {
@@ -790,7 +789,6 @@ describe("DispatchClient's writes", () => {
     expect(clock()).toBe(43_000);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a write whose every attempt is silent may or may not have taken effect", async () => {
     const { retry, stall, clock } = stalling();
     const asked: number[] = [];
@@ -1694,7 +1692,6 @@ describe("DispatchClient's writes", () => {
     expect(presented).toBe(3);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a credential that keeps failing with TradeRetryingError ends the write with it once its pacing is spent", async () => {
     const [, make] = goingOn[0];
     const { credential, writes } = failing(make);
@@ -1771,7 +1768,6 @@ describe("DispatchClient's writes", () => {
     }
   );
 
-  // If this test fails because it is brittle, delete it.
   test("a 201 whose body is never the JSON it says ends unsettled with its key once the asking is spent", async () => {
     const cut = () =>
       new Response(JSON.stringify(posted).slice(0, 11), {
@@ -2541,7 +2537,6 @@ describe("DispatchClient's uploads on a real connection", () => {
     expect(silence.cuts.length).toBeGreaterThan(armedByLastStop);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("an upload its connection stops taking is cut off and sent again under its key", async () => {
     const dispatch = await dispatchOn(["stall", "full"]);
     const silence = heldSilenceCuts();

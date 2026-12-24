@@ -84,7 +84,6 @@ const recordedTask = (task: string) =>
   `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${task}`;
 const TASK_UNREAD_LINE = "legion: the daemon did not say what task it records for this claim";
 
-// If this test fails because it is brittle, delete it.
 test("the owed check aborts a daemon request that outlives its bound, and reminds no one", async () => {
   const handed: AbortSignal[] = [];
   const asked: OwedInput[] = [];
@@ -157,7 +156,6 @@ function overDaemon(answer: typeof fetch) {
   return { reminder, routes, warned };
 }
 
-// If this test fails because it is brittle, delete it.
 test("the owed check asks one route: the answer names the work, a transport failure is the read that failed", async () => {
   const answered = overDaemon((async (_input, _init) => Response.json(OWES)) as typeof fetch);
 
@@ -205,7 +203,6 @@ interface Rig {
   readonly entries: PhaseStallEntry[];
   readonly published: PublishInput[];
   readonly warnings: WarnLine[];
-  /** Every error line the runner wrote, with its context, in order. */
   readonly errors: WarnLine[];
   readonly asked: () => number;
   readonly wakesChanged: () => number;
@@ -311,7 +308,6 @@ function fireLast(timers: readonly ArmedTimer[]): void | Promise<void> {
   return timer.callback();
 }
 
-// If this test fails because it is brittle, delete it.
 test("a claim the daemon says owes work is reminded of the work the daemon named", async () => {
   const { reminder, timers, sent } = rig({});
 
@@ -324,7 +320,6 @@ test("a claim the daemon says owes work is reminded of the work the daemon named
   expect(sent).toEqual([reminderText("Still here.", WORK)]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a dropped continuation is uncounted and delivered once by the next reminder timer", async () => {
   const now = Date.UTC(2026, 10, 30, 12);
   const { reminder, timers, sent, entries } = rig({ now: () => now });
@@ -347,7 +342,6 @@ test("a dropped continuation is uncounted and delivered once by the next reminde
   expect(entries.at(-1)?.count).toBe(1);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a continuation is not dropped once its turn starts", async () => {
   const { reminder, timers, entries } = rig({});
   expect(await reminder.settle(said("Pushed."))).toBe(reminderText("Pushed.", WORK));
@@ -397,7 +391,6 @@ test("an architect's claim is never asked what it owes, and a timer whose task r
   expect(warnings).toEqual([]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a daemon that does not answer sends no reminder, and the log names each cause", async () => {
   const failures: Record<string, { readonly fetch: typeof fetch; readonly cause: string }> = {
     unreachable: {
@@ -523,7 +516,6 @@ test("a record of another role phase sends no reminder", async () => {
   expect(daemon.stateReads()).toBe(0);
 });
 
-// If this test fails because it is brittle, delete it.
 test("the role own open phase is reminded", async () => {
   const daemon = standInDaemon({ owes: true, work: TESTING });
   const { reminder, timers, sent } = rig({ claim: () => tester, owed: daemon.owed });
@@ -538,7 +530,6 @@ test("the role own open phase is reminded", async () => {
   expect(daemon.stateReads()).toBe(0);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a read past its bound sends no reminder, and arms the next timer", async () => {
   const handed: AbortSignal[] = [];
   const { reminder, timers, sent } = rig({
@@ -937,7 +928,6 @@ test("a reviewer moved out of its phase by its own request_backward_move is remi
   expect(daemon.stateReads()).toBe(0);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a tester not moved out of its phase is still reminded when its turn ends with no completion", async () => {
   const daemon = standInDaemon({ owes: true, work: TESTING });
   const run = rig({ claim: () => tester, owed: daemon.owed });
@@ -1146,8 +1136,6 @@ test("a run whose claim has ended builds no publisher for its notice", async () 
   expect(published).toEqual([]);
 });
 
-/** The listener's answer `status` with `body`, thrown as the Envoy client's `publish` throws every
- * answer that is not a 2xx. */
 function listenerAnswered(status: number, body: Record<string, unknown>): EnvoyApiError {
   return new EnvoyApiError({
     method: "POST",
@@ -1157,10 +1145,6 @@ function listenerAnswered(status: number, body: Record<string, unknown>): EnvoyA
   });
 }
 
-// A failure other than "no live session holds the role" and a final refusal is not dropped: the
-// next delivered reminder of the run publishes the same notice again, under the same key, until
-// one is accepted. Each is a failure the same notice sent again can pass: a 5xx, a 504
-// `delivery_failed`, a 408, a 429 for this session's send rate, and a connection that failed.
 test("a notice the listener failed is published again by the run's next reminder, under the same key", async () => {
   for (const failure of [
     listenerAnswered(503, { error: "the listener is restarting" }),
@@ -1211,14 +1195,11 @@ test("a notice the listener failed is published again by the run's next reminder
       reportKey: failed?.reportKey,
     });
 
-    // Accepted once is told once.
     expect(await reminder.settle(said("Still here."))).toBeUndefined();
     await fireLast(timers);
     expect(published).toHaveLength(2);
   }
 
-  // HTTP rate limit preserves the report key and not-before time across reminders, publisher
-  // construction, host restarts, and run resets without delaying worker reminders.
   {
     const BASE = 1_793_000_000_000;
     let clock = BASE;
@@ -1256,7 +1237,6 @@ test("a notice the listener failed is published again by the run's next reminder
       },
     });
 
-    // 1. Key K gets a 429 with Retry-After: 30 -> K stays pending, reported: false, reportNotBefore saved.
     expect(await reminder.settle(said("Pushed."))).toBeString();
     expect(await reminder.settle(said("Still here."))).toBeUndefined();
     await fireLast(timers);
@@ -1271,7 +1251,6 @@ test("a notice the listener failed is published again by the run's next reminder
       reportNotBefore: BASE + 30_000,
     });
 
-    // 2. Worker reminder strictly before K's deadline -> worker still receives reminder, NO publish starts.
     clock = BASE + 29_999;
     const sentBefore = sent.length;
     expect(await reminder.settle(said("Still here."))).toBeUndefined();
@@ -1285,7 +1264,6 @@ test("a notice the listener failed is published again by the run's next reminder
       reportNotBefore: BASE + 30_000,
     });
 
-    // 3. Restored entry with same K before deadline -> worker reminders continue, no publish before deadline.
     const savedForRestore = entries.at(-1);
     if (savedForRestore === undefined) throw new Error("expected saved entry with reportNotBefore");
     let restoredClock = BASE + 25_000;
@@ -1305,8 +1283,6 @@ test("a notice the listener failed is published again by the run's next reminder
     expect(restoredRig.published[0]?.idempotencyKey).toBe(keyK);
     expect(restoredRig.entries.at(-1)).toMatchObject({ reported: true, reportKey: keyK });
 
-    // 4. Worker reminder at K's deadline -> publishes K; second 429 with past HTTP-date sets no future wait,
-    // next reminder publishes K and settles reported: true.
     clock = BASE + 30_000;
     expect(await reminder.settle(said("Still here."))).toBeUndefined();
     await fireLast(timers);
@@ -1320,7 +1296,6 @@ test("a notice the listener failed is published again by the run's next reminder
     expect(published[2]?.idempotencyKey).toBe(keyK);
     expect(entries.at(-1)).toMatchObject({ reported: true, reportKey: keyK });
 
-    // 5. Old-key completion while run reset and minted K2 cannot set K2's deadline or settle K2.
     const inFlight = Promise.withResolvers<Pick<PublishResult, "kept">>();
     const started = Promise.withResolvers<void>();
     let resetAttempt = 0;
@@ -1356,7 +1331,6 @@ test("a notice the listener failed is published again by the run's next reminder
     expect(resetRig.entries.at(-1)).toMatchObject({ count: 0, reported: false });
     expect(resetRig.entries.at(-1)?.reportNotBefore).toBeUndefined();
 
-    // New run mints K2 and publishes immediately without inheriting K's 60s wait.
     expect(await resetRig.reminder.settle(said("Working."))).toBeString();
     expect(await resetRig.reminder.settle(said("Still working."))).toBeUndefined();
     await fireLast(resetRig.timers);
@@ -1364,7 +1338,6 @@ test("a notice the listener failed is published again by the run's next reminder
     expect(resetRig.published[1]?.idempotencyKey).not.toBe(resetRig.published[0]?.idempotencyKey);
     expect(resetRig.entries.at(-1)).toMatchObject({ reported: true });
 
-    // 6. Publisher construction crossing a deadline set meanwhile is rechecked before HTTP.
     const buildGate = Promise.withResolvers<void>();
     const building = Promise.withResolvers<void>();
     const buildClock = BASE;
@@ -1383,8 +1356,6 @@ test("a notice the listener failed is published again by the run's next reminder
     });
     expect(await buildRig.reminder.settle(said("Pushed."))).toBeString();
     expect(await buildRig.reminder.settle(said("Still here."))).toBeUndefined();
-    // The run already holds the key the mid-build restore names, so only the floor that restore
-    // adds can stop the publish once the publisher is built.
     buildRig.reminder.restore({
       state: "active",
       count: 1,
@@ -1405,8 +1376,6 @@ test("a notice the listener failed is published again by the run's next reminder
     expect(buildRig.published).toHaveLength(0);
   }
 
-  // Competing replies belong to one logical report. Neither a smaller wait nor an older
-  // failure/keep may erase the longest live floor; settled and retired reports ignore late news.
   for (const row of [
     { name: "longer-then-shorter", firstWait: 60, secondWait: 5, reverse: false },
     { name: "shorter-then-longer", firstWait: 5, secondWait: 60, reverse: false },
@@ -1487,14 +1456,6 @@ test("a notice the listener failed is published again by the run's next reminder
     }
   }
 
-  // The two ends of the shared parser's contract for a delay-seconds Retry-After
-  // (`retryAfterMs`), not a captured listener's answer: no listener sends such a header. 306
-  // digits, 1.79e305 seconds, is the longest wait whose milliseconds stay finite, and its floor is
-  // kept whole; 400 digits is a wait the parser reads as Infinity, and its floor is the largest
-  // finite one. Each record the run's failed publication wrote goes through JSON, as each host
-  // saves it, and back through `phaseStallEntryFrom`: the relaunched run publishes no architect
-  // notice before that floor, still reminds its worker, and keeps its key and floor. The finite
-  // case runs first, so the overflowing one is this test's last.
   {
     const BASE = 1_793_000_000_000;
     const longest = `179${"0".repeat(303)}`;
@@ -1577,8 +1538,6 @@ test("an unread refusal body leaves an architect reminder pending", async () => 
       await fireLast(timers);
       expect(requests).toHaveLength(1);
       const first = entries.at(-1);
-      // The first turn decides this: a terminal mutation must fail before another request
-      // could be awaited, not at the test's guard.
       const shouldRetry = unread || status === 429;
       expect({ status, errors: errors.length }).toEqual({ status, errors: shouldRetry ? 0 : 1 });
       expect(first).toMatchObject({ count: 2, reported: !shouldRetry });
@@ -1755,10 +1714,6 @@ test("a notice no session held the architect role for is published again by the 
   }
 });
 
-// A notice the listener refuses for good leaves one ERROR line, naming the answer's status and the
-// code its body names (its `code`, else its `reason`), and the run's notice is settled: a later
-// reminder of the run neither publishes it nor logs the refusal again. The 409 `stream_refused` is
-// one such answer: the stream refuses the notice itself however often it is sent.
 test("a notice the listener refuses for good leaves one ERROR line that names the status and code", async () => {
   for (const { status, body, code } of [
     {
@@ -1806,11 +1761,6 @@ test("a notice the listener refuses for good leaves one ERROR line that names th
   }
 });
 
-// A 4xx the listener gives the same notice however often it is sent — the message refused for
-// itself (400), or a capability refusal (403) — is final: no later reminder of the run tells the
-// architect anything a repeat could change, so the next delivered reminder publishes nothing. A
-// 404 that says no session holds the role is no such answer: that notice is published again
-// (above).
 test("a notice the listener refuses with a final 4xx is not published again", async () => {
   for (const refusal of [
     { status: 400, body: { error: "message is required", expected: ["message"] } },
@@ -1839,7 +1789,6 @@ test("a notice the listener refuses with a final 4xx is not published again", as
     await fireLast(timers);
     expect(published).toHaveLength(1);
 
-    // The run's next reminder reaches the worker, and tells the architect nothing again.
     const delivered = sent.length;
     expect(await reminder.settle(said("Still here."))).toBeUndefined();
     await fireLast(timers);
@@ -1901,7 +1850,6 @@ test("a failed delivery arms nothing once a turn has started meanwhile", async (
   expect(timers).toHaveLength(1);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a refused turn reminds once, after the delay and not before", async () => {
   const { reminder, timers, sent, entries } = rig({});
   const recorded = entries.length;
@@ -2028,7 +1976,6 @@ test("a broker-backed architect notice recovers from an inactive token while fix
     expect(seenKeys[1]).toBe(seenKeys[0]);
     expect(brokerRig.entries.at(-1)).toMatchObject({ reported: true });
 
-    // Fixed bearer, absent credential, generic 401, and 403 stay final.
     for (const row of [
       {
         name: "fixed bearer coded 401",
@@ -2211,7 +2158,6 @@ test("an old news response cannot cancel a replacement declaration", async () =>
   expect(timers.map((timer) => timer.delayMs)).toEqual([WAKE_DELAY_MS]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a restored wait the daemon has ended arms the resume reminder, and one it still holds arms only its wake", async () => {
   const restore: PhaseStallEntry = {
     state: "active",
@@ -2235,7 +2181,6 @@ test("a restored wait the daemon has ended arms the resume reminder, and one it 
   expect(standing.reminder.phaseWake()).toEqual({ nextReminderAt: WAKE_REPORT });
 });
 
-// If this test fails because it is brittle, delete it.
 test("a reply with a WAITING line is reminded as any reply is, and arms no quiet wait", async () => {
   const { reminder, timers } = rig({});
   expect(await reminder.settle(said("Pushed.\nWAITING on CI."))).toBe(

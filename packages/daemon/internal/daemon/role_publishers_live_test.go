@@ -44,11 +44,8 @@ const rpStream = "ENVOY_NOTIFICATIONS"
 const rpKeptPrefix = "notifications.envoy.kept.role."
 const rpForwardPrefix = "envoy.role.forward."
 
-// rpBunTopic is the role topic of the Bun publishers, which name no topic of
-// their own at /begin: the architect of LEGION-9001 in project legion.
 const rpBunTopic = "notifications.role.legion-legion-legion-9001-architect"
 
-// rpSealedHolder holds rpBunTopic's role through row b (begin).
 const rpSealedHolder = "ses_role_publish_sealed_holder"
 
 type rpCase struct {
@@ -79,8 +76,6 @@ type rpStarted struct {
 	ExpectedCode   string `json:"expectedCode"`
 }
 
-// rpSend records one listener answer and equality facts about the credential that reached it.
-// The gateway keeps headers and broker responses private; no credential fingerprint is evidence.
 type rpSend struct {
 	Key              string `json:"key"`
 	Topic            string `json:"topic"`
@@ -121,10 +116,9 @@ type rpRun struct {
 	firstSeq     uint64
 	stalledAt    int64
 	prepared     bool
-	presentation string // private: compared with the next send, never serialized
+	presentation string
 	subs         []*nats.Subscription
 
-	// A failed or unconfirmed clock release prevents the next case from starting.
 	brokerClockHeld bool
 }
 
@@ -140,16 +134,12 @@ type rpControl struct {
 	conn         *nats.Conn
 	js           nats.JetStreamContext
 	client       *http.Client
-	// bearer is the listener's ENVOY_API_TOKEN, a random value the shell writes
-	// for this run alone to ROLE_PUBLISH_BEARER_FILE.
-	bearer   string
-	stall    atomic.Bool
-	stalled  atomic.Int64
-	stop     chan struct{}
-	stopOnce sync.Once
-	// broker is the secrets broker the listener asks about each broker token, and the publishers
-	// of row f trade at (role_publishers_auth_live_test.go).
-	broker *rpBroker
+	bearer       string
+	stall        atomic.Bool
+	stalled      atomic.Int64
+	stop         chan struct{}
+	stopOnce     sync.Once
+	broker       *rpBroker
 }
 
 // This service is a helper process of the live rig, with no publisher verdict of
@@ -230,7 +220,7 @@ func (c *rpControl) proxyNATS(listener net.Listener, upstream string) {
 					}
 					if c.stall.Load() && strings.HasPrefix(fields[1], "notifications.agent.") {
 						c.stalled.Add(1)
-						continue // Nothing reached NATS; its request gets no acknowledgement.
+						continue
 					}
 				}
 				if _, err := up.Write(line); err != nil {
@@ -383,7 +373,6 @@ func (c *rpControl) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		c.mu.Unlock()
 	case "/revoke":
-		// Row f's broker-401 case: the broker ends the tokens it traded for a session, as a revoke does.
 		var input struct {
 			ID      string `json:"id"`
 			Session string `json:"session"`
@@ -416,19 +405,6 @@ func rpJSON(w http.ResponseWriter, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// begin starts with a live holder even for e. The gateway removes that holder
-// immediately before the first publish, after any controllerHolds preflight.
-//
-// Row b seals ENVOY_NOTIFICATIONS at its first case and leaves it sealed: a sealed
-// stream cannot be unsealed, and a delete and re-add under the live listener takes
-// every durable consumer of the listener with it. So row b runs last
-// (scripts/e2e/role-publishers-retry.sh), and a case of any other row is refused on
-// a sealed stream. On a sealed stream the listener still registers a session, creates
-// its consumer and takes a claim of a role nobody or the claimant itself holds, but
-// it cannot store the takeover record of a role another session holds, so it refuses
-// that claim with a 503. So every row-b case claims a role its holder already holds:
-// a daemon flow's role its own holder claimed again at row e's /release, and the Bun
-// publishers' role rpSealedHolder, which the first row-b case claims before it seals.
 func (c *rpControl) begin(input rpBegin) (rpStarted, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -483,8 +459,6 @@ func (c *rpControl) begin(input rpBegin) (rpStarted, error) {
 		return rpStarted{}, err
 	}
 	if input.Row == "b" && !info.Config.Sealed {
-		// The Bun publishers' role goes to rpSealedHolder now, while the takeover
-		// record from its row-e holder can still be stored.
 		if err := c.register(run, rpSealedHolder, false); err != nil {
 			c.active = nil
 			return rpStarted{}, err
@@ -504,8 +478,6 @@ func (c *rpControl) begin(input rpBegin) (rpStarted, error) {
 	return started, nil
 }
 
-// rpAnswer is one answer of the listener to the control: its status, its Retry-After header and
-// its body.
 type rpAnswer struct {
 	status     int
 	retryAfter string
@@ -545,17 +517,8 @@ func (c *rpControl) requireAPI(method, path string, body any) ([]byte, error) {
 	return answer, err
 }
 
-// rpRegistrationRetried names the reasons of the 503s the listener refuses a registration with
-// for a cause that may pass of itself (deliveryRefusal's status in
-// packages/envoy/cmd/listener/session_delivery.go, and its refused): a consumer call that failed,
-// a NATS user that may not manage session consumers, and a stream at its consumer cap.
 var rpRegistrationRetried = []string{"consumer_error", "no_grant", "consumer_limit"}
 
-// rpRegistrationTryAgain reports whether answer is one the listener means a registration to be
-// sent again on, and names it: a 503 whose reason is in rpRegistrationRetried, or a 503 that
-// carries Retry-After, which the listener writes on a registration whose store work or consumer
-// call the bus did not answer, or whose write another writer beat (writeBusUnavailable and
-// writeNATSError in packages/envoy/cmd/listener/api.go). Every other answer is final.
 func rpRegistrationTryAgain(answer rpAnswer) (string, bool) {
 	if answer.status != http.StatusServiceUnavailable {
 		return "", false
@@ -572,14 +535,6 @@ func rpRegistrationTryAgain(answer rpAnswer) (string, bool) {
 	return "", false
 }
 
-// register registers session for run's case, as a real client registers: an answer the listener
-// means to be sent again on (rpRegistrationTryAgain) is sent again after envoy-client's own pause
-// between two attempts (sessiontiming.CallRetryDelay), each such answer logged on the control's
-// output with the case's id. It gives up, returning the last answer, once the next attempt would
-// start after one live window from the first (sessiontiming.LiveWindow, the longest a real session
-// goes between two registrations that land and stays live), or later than the control's own
-// deadline allows (testwait.Bounded, keeping one attempt's time, sessiontiming.CallTimeout).
-// Every other answer that is not 2xx fails at once.
 func (c *rpControl) register(run *rpRun, session string, relay bool) error {
 	request := map[string]any{
 		"session_id": session, "title": "role publisher live holder", "topics": []string{}, "self_subscribed": true,
@@ -657,8 +612,6 @@ func (c *rpControl) release(run *rpRun) error {
 	return c.claim(run.NextHolder, run.Role)
 }
 
-// noHolder changes the server's registry records, not its HTTP answers. The
-// synchronous role lookup below confirms the real listener has observed the change.
 func (c *rpControl) noHolder(run *rpRun) error {
 	bucket, key := "envoy_roles", run.Role
 	if run.Variant != "unclaimed" {
@@ -763,15 +716,12 @@ func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
 			err = c.seedWithdrawn(run, wireKey)
 		}
 		if run.Row == "c" && run.Variant == "403-publish-denied" {
-			// Let the preflight see the registered holder, then move the
-			// role to the subject NATS actually denies this listener.
 			err = c.register(run, "role_publish_denied", true)
 			if err == nil {
 				err = c.claim("role_publish_denied", run.Role)
 			}
 		}
 		if run.Row == rpAuthRow && run.Variant == rpBrokerRecovers429 {
-			// Wait out a cached affirmative answer in real time before holding its clock.
 			if hold := c.broker.cacheHold(r.Header.Get("Authorization")); hold > 0 {
 				time.Sleep(hold)
 			}
@@ -782,7 +732,6 @@ func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
 				err = c.exhaustTokenChecks(listener, body)
 			}
 			if err == nil && os.Getenv("ROLE_PUBLISH_BROKER_429_FORWARD_DELAY") != "" {
-				// The same delay makes an uncontrolled bucket refill before the actual forward.
 				delay := 2 * every
 				c.t.Logf("%s/%s setup: delaying the publisher forward by %s (two exported refill intervals)", run.Row, run.Variant, delay)
 				time.Sleep(delay)
@@ -818,7 +767,6 @@ func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
 		req.Method = http.MethodGet
 	}
 	if run.Row == "c" && run.Variant == "401-bearer" {
-		// Any value but the run's own bearer is one the listener does not hold.
 		req.Header.Set("Authorization", "Bearer "+c.bearer+"x")
 	}
 	if run.Row == "c" && run.Variant == "421-host" {
@@ -856,8 +804,6 @@ func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
 	c.mu.Unlock()
 	if clockHeld {
 		if err := rpRequireBrokerRateLimit(response, answer); err != nil {
-			// Keep the actual answer intact so the publisher's existing first-send assertion
-			// still sees it, including a 200 in the uncontrolled-clock delay proof.
 			c.t.Errorf("%s/%s setup: publisher forward: %v", run.Row, run.Variant, err)
 		}
 		if err := releaseClock(); err != nil {
@@ -911,8 +857,6 @@ func (c *rpControl) requestFault(run *rpRun, request *http.Request, fields map[s
 	case "400-invalid-message":
 		fields["message"] = ""
 	case "403-capability", rpBrokerFinal403:
-		// A mode no holder advertises is a real capability refusal for every
-		// payload shape, including the daemon's structured prompt payloads.
 		fields["payload"] = `{"delivery":{"mode":"unsupported-live-mode"}}`
 	case "413-body":
 		fields["message"] = strings.Repeat("x", 5<<20)
@@ -928,8 +872,6 @@ func (c *rpControl) requestFault(run *rpRun, request *http.Request, fields map[s
 func (c *rpControl) precharge(run *rpRun, source string) error {
 	body := map[string]any{"topic": "notifications.team.role-publisher-precharge", "message": "consume the source session's sender token", "source_session": source,
 		"idempotency_key": fmt.Sprintf("%s-precharge-%d", run.ID, len(run.sends))}
-	// A prior token can still be spent from the last precharge. That is the
-	// desired state too; either a stored precharge or its 429 proves it empty.
 	status, answer, err := c.api(http.MethodPost, "/v1/messages/publish", body)
 	if err == nil && status != 200 && status != 429 {
 		err = fmt.Errorf("precharge answered %d: %s", status, answer)
@@ -937,9 +879,6 @@ func (c *rpControl) precharge(run *rpRun, source string) error {
 	return err
 }
 
-// The 409 without stream_refused is a real key conflict. Seed an old-issued
-// forward and its withdrawal under the listener's wire IDs; the publisher's
-// actual request then meets that frame on the same holder for a different role.
 func (c *rpControl) seedWithdrawn(run *rpRun, key string) error {
 	role := run.Role + "-original"
 	subject := "notifications.agent." + run.rpStarted.Holder
@@ -1070,8 +1009,6 @@ func rpCall(t *testing.T, control, method, path string, input, output any) {
 	}
 }
 
-// rpTransport is a transport of the rig's own. TestMain's testtransport.Install leaves
-// http.DefaultTransport a wrapper that is no *http.Transport, so the rig cannot clone it.
 func rpTransport() *http.Transport { return &http.Transport{Proxy: nil} }
 
 func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) {
@@ -1105,8 +1042,6 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 		}
 		rpCall(t, control, http.MethodPost, "/release", map[string]string{"id": started.ID}, nil)
 	}
-	// The listener's 400 and 413 refuse the message itself (notify.ErrMessageRefused), which no
-	// role or architect can repair, so a hook prompt they end queues no follow-up (finishRefused).
 	refusedForItself := status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge
 	followUp, followUpKey := rpHookFollowUp(t, rig, flow, (scenario.Row == "b" || scenario.Row == "c") && !refusedForItself)
 	if refusedForItself {
@@ -1133,10 +1068,6 @@ func rpDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase) 
 			t.Fatalf("final refusal ERROR lines = %v, want one", errorsLogged)
 		}
 		if scenario.Row == "b" {
-			// The 409 stream_refused ends each row on the executor's own stream-refusal line
-			// (notify.ErrStreamRefused), which names the refusal in the listener's words.
-			// runRoleAnswer holds that rule too. The status and code are read from the wire
-			// above; every other final 4xx names them in its ERROR line.
 			var refusal struct {
 				Error string `json:"error"`
 			}
@@ -1198,8 +1129,6 @@ func rpDeliveredOnce(t *testing.T, control string, started rpStarted, holder str
 	}
 }
 
-// rpStartDaemonCase shares only the fixture contract: real flow construction, control lifetime,
-// globally unique outbox key and enqueue. Each driver's own response assertions remain at its call.
 func rpStartDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpCase, publisher outboxNotices, logs *syncBuffer) (roleRig, int64, rpStarted) {
 	t.Helper()
 	rig, issue, payload := flow.rig(t, publisher, jsonLogger(logs))
@@ -1220,8 +1149,6 @@ func rpStartDaemonCase(t *testing.T, control string, flow roleFlow, scenario rpC
 	return rig, id, started
 }
 
-// rpHookFollowUp is the architect notice a refused hook prompt queued and the key it publishes
-// under, read while it is queued; 0 and "" where the case queues none.
 func rpHookFollowUp(t *testing.T, rig roleRig, flow roleFlow, refused bool) (int64, string) {
 	t.Helper()
 	if flow.kind != record.OutboxKindHookPrompt || !refused {
@@ -1254,8 +1181,6 @@ func rpNoHookFollowUp(t *testing.T, rig roleRig, flow roleFlow) {
 	}
 }
 
-// rpOriginalObservation keeps original-row assertions exact without discarding the required hook
-// follow-up. Every other send must be that notice, on its own topic and key, with its own outcome.
 func rpOriginalObservation(t *testing.T, rig roleRig, id, followUp int64, key, followUpKey string, scenario rpCase, observed rpObserved, logs *syncBuffer) (rpObserved, []map[string]any) {
 	t.Helper()
 	original := observed
@@ -1296,8 +1221,6 @@ func rpOriginalObservation(t *testing.T, rig roleRig, id, followUp int64, key, f
 		wantStatus, wantCode := scenario.ExpectedStatus, scenario.ExpectedCode
 		switch scenario.ExpectedStatus {
 		case http.StatusConflict, http.StatusForbidden:
-			// No session holds this distinct architect role. Role-sensitive faults therefore
-			// reach the no-holder answer, not the original hook holder's capability/stream.
 			wantStatus, wantCode = http.StatusNotFound, "unclaimed"
 		}
 		if len(follows) != 1 || follows[0].Status != wantStatus || follows[0].Code != wantCode || outboxRowStands(t, rig.pool, followUp) {
@@ -1316,9 +1239,6 @@ func rpOriginalObservation(t *testing.T, rig roleRig, id, followUp int64, key, f
 	return original, errorsLogged
 }
 
-// The real attempt clock advances through preflight, credential acquisition, introspection and
-// body receipt. At the publisher's return it records a representable response time; settlement
-// sees that same reading. Tests derive F from this observation and the wire wait, never next_at.
 type rpResponseClock struct {
 	fixed    atomic.Pointer[time.Time]
 	response time.Time
