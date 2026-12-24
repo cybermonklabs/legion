@@ -723,7 +723,11 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	env := []string{"NATS_NKEY_SEED=" + seed}
 	listenertest.Provision(t, grant.URL, env)
 	grant.Grant(t, grantBeforeKnownSessions()...)
-	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
+	// The forcing of control 274: the child reaches its granted server only through a proxy that
+	// adds 400 ms to each round trip, as a loaded run or a remote hub adds to the start's requests.
+	proxy := testnats.StartProxy(t, grant.URL, testnats.ProxyLatency(400*time.Millisecond))
+	t.Log("FORCED 274")
+	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), proxy.URL(), "test-machine", env...)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
