@@ -294,6 +294,7 @@ type Store interface {
 	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error
 
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
+	TreeWorkersInTurn(ctx context.Context, tx pgx.Tx, project, tree string) ([]claim.Token, error)
 
 	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error)
 

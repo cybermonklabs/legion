@@ -1796,10 +1796,10 @@ func TestAnArchitectsCloseIsRefusedForWhatItsPostHolds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fact := intake.CloseRoot{Issue: "LEGION-208", Reason: tc.reason}
-			if onItsOwn := dispatchbody.Check(fact.Message()); (onItsOwn == nil) != tc.takenAlone {
+			if onItsOwn := dispatchbody.Check(fact.LongestMessage()); (onItsOwn == nil) != tc.takenAlone {
 				t.Fatalf("the reason on its own = %v, want Dispatch taking it alone %t", onItsOwn, tc.takenAlone)
 			}
-			if post := dispatchbody.Check(record.LongestPost(fact.Message())); (post == nil) != tc.postTaken {
+			if post := dispatchbody.Check(record.LongestPost(fact.LongestMessage())); (post == nil) != tc.postTaken {
 				t.Fatalf("the post of the reason = %v, want Dispatch taking the post %t", post, tc.postTaken)
 			}
 			refusal := refused(t, h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{

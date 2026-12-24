@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+    A root architect's close_root now ends its own root after its work started, where no worker of
+    the tree is in a turn, no pull request or child of the tree is open, the root does not hold the
+    label person-request, no defect of it is open, and its work moved into a named carrier issue
+    (the new carrier field), already merged, or never opened a pull request. The close posts the
+    reason with the carrier's link and writes done. Each other close of a started root is refused
+    with words that name what is in the way; before, every such close was refused and needed a person.
+time: 2026-12-24T05:53:27Z
+custom:
+    Issue: VLX-5003

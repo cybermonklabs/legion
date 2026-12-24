@@ -27,6 +27,7 @@ These steps add to the architect's workflow. Steps 3 to 5 belong to spec-writing
 ## Working with Legion
 
 - **The design gate.** A closed gate holds each issue's first phase and each merger that has not started. A merger already at work goes on.
+- **Ending your root after its work started.** `close_root` ends it once no worker of the tree is in a turn, no pull request or child of it is open and no person asked for it (label `person-request`): pass `carrier`, the open or done issue of the project that carries its work, for a fold, and leave `carrier` out only when its work merged with no defect open or it never opened a pull request.
 - **Versions that keep approval.** Dispatch can preserve approval for:
   - the approver's later answer to an ask block
   - approved text restored exactly, with each ask block matching its ask

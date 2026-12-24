@@ -96,6 +96,7 @@ type RootCloseRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Reason  string `json:"reason"`
+	Carrier string `json:"carrier,omitempty"`
 }
 
 type ChildRequest struct {
@@ -1323,8 +1324,12 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
 		return
 	}
-	fact := intake.CloseRoot{Issue: req.Issue, Reason: req.Reason}
-	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
+	if req.Carrier != "" && !claim.IsIssueKey(req.Carrier) {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_CARRIER", "carrier is not an issue key: name the issue that carries the work, or leave carrier out")
+		return
+	}
+	fact := intake.CloseRoot{Issue: req.Issue, Reason: req.Reason, Carrier: req.Carrier}
+	if over := dispatchbody.Check(record.LongestPost(fact.LongestMessage())); over != nil {
 		if dispatchbody.IsDecisionBlock(over) {
 			s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_DECISION_BLOCK",
 				fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a comment, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))

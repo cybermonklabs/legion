@@ -1306,6 +1306,7 @@ func (f GateRegistered) StaleGeneration(now uint64) *Refusal {
 type CloseRoot struct {
 	Issue      string
 	Reason     string
+	Carrier    string
 	By         claim.Token
 	Generation uint64
 	Held       *HeldRead
@@ -1325,12 +1326,25 @@ const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
-func (f CloseRoot) Message() string {
-	if f.Held != nil {
-		return "Closed by its architect before its work ran: " + f.Reason
+const (
+	ClosedBeforeFirstPhase  = "before its first phase"
+	ClosedBeforeWorkRan     = "before its work ran"
+	ClosedAfterWorkStarted  = "after its work started"
+	ClosedAfterMerge        = "after its work merged"
+	ClosedWithNoPullRequest = "after its work started, with no pull request ever opened"
+)
+
+// Message is the comment a close posts on the root: when is one of the Closed constants, and a
+// named carrier adds its link.
+func (f CloseRoot) Message(when string) string {
+	if f.Carrier != "" {
+		when += ", folded into dispatch://" + f.Carrier
 	}
-	return "Closed by its architect before its first phase: " + f.Reason
+	return "Closed by its architect " + when + ": " + f.Reason
 }
+
+// LongestMessage is at least as long as every Message the close can post.
+func (f CloseRoot) LongestMessage() string { return f.Message(ClosedWithNoPullRequest) }
 
 type ClaimFailed struct {
 	Issue string

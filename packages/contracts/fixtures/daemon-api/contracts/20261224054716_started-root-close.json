@@ -1,0 +1,13 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/roots/close",
+      "addFieldPaths": [
+        "carrier"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

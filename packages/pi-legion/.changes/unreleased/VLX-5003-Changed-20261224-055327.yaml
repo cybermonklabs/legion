@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+    The legion tool's close_root takes carrier, the issue of the same project that carries a folded
+    root's work, and its text says when close_root ends a root whose work started.
+time: 2026-12-24T05:53:27Z
+custom:
+    Issue: VLX-5003

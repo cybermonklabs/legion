@@ -97,7 +97,40 @@ func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 	}
 }
 
-func TestCloseRootRefusesAHeldRootWhoseWorkRanOrWentUnread(t *testing.T) {
+func TestAnArchitectClosesItsHeldRootWhoseWorkRanWithNoPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, pool *pgxpool.Pool)
+		held    *intake.HeldRead
+	}{
+		{name: "its implementer began a turn, by the supervisor's stamp", arrange: func(t *testing.T, pool *pgxpool.Pool) {
+			seedClaimTurn(t, pool, "LEGION-208", claim.RoleImplementer, "last_turn_start")
+		}, held: branchesRead("legion/LEGION-208")},
+		{name: "its implementer began a turn, by its step record", arrange: func(t *testing.T, pool *pgxpool.Pool) {
+			seedClaimTurn(t, pool, "LEGION-208", claim.RoleImplementer, "turn_started_at")
+		}, held: branchesRead("legion/LEGION-208")},
+		{name: "its branch holds a commit main lacks",
+			held: &intake.HeldRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 1}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine, root := heldRoot(t)
+			mirrorIssue(t, pool, root.Key, "in_progress", "legion")
+			if tc.arrange != nil {
+				tc.arrange(t, pool)
+			}
+
+			mustTake(t, "the architect's close of its held root", applyFacts(t, pool, engine)("close",
+				intake.CloseRoot{Issue: root.Key, Reason: "no change is needed", Held: tc.held}))
+
+			assertClosedByItsArchitect(t, pool, engine, root.Key,
+				"Closed by its architect after its work started, with no pull request ever opened: no change is needed")
+		})
+	}
+}
+
+func TestCloseRootRefusesAHeldRootWithAnOpenPullRequestOrUnreadBranches(t *testing.T) {
 	t.Parallel()
 	own := branchesRead("legion/LEGION-208")
 	for _, tc := range []struct {
@@ -107,15 +140,6 @@ func TestCloseRootRefusesAHeldRootWhoseWorkRanOrWentUnread(t *testing.T) {
 		code    string
 		says    string
 	}{
-		{name: "its implementer began a turn, by the supervisor's stamp", arrange: func(t *testing.T, pool *pgxpool.Pool) {
-			seedClaimTurn(t, pool, "LEGION-208", claim.RoleImplementer, "last_turn_start")
-		}, held: own, code: "CLOSE_AFTER_PHASE_STARTED", says: "legion-legion-legion-208-implementer began a turn"},
-		{name: "its implementer began a turn, by its step record", arrange: func(t *testing.T, pool *pgxpool.Pool) {
-			seedClaimTurn(t, pool, "LEGION-208", claim.RoleImplementer, "turn_started_at")
-		}, held: own, code: "CLOSE_AFTER_PHASE_STARTED", says: "legion-legion-legion-208-implementer began a turn"},
-		{name: "its branch holds a commit main lacks",
-			held: &intake.HeldRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", Ahead: 1}}},
-			code: "CLOSE_AFTER_PHASE_STARTED", says: "legion/LEGION-208 holds 1 commit main lacks"},
 		{name: "a pull request is open on its branch",
 			held: &intake.HeldRead{Branches: []intake.BranchRead{{Branch: "legion/LEGION-208", OpenPullRequests: []int{42}}}},
 			code: "CLOSE_AFTER_PHASE_STARTED", says: "pull request #42 is open on legion/LEGION-208"},
