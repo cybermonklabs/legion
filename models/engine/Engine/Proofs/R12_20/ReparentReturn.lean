@@ -301,6 +301,63 @@ theorem originalReturnReplaySettlesFreshDuty (merge : OpaqueMerge.State) :
 
 #print axioms originalReturnReplaySettlesFreshDuty
 
+open Engine.V7.Contracts.Proofs.R12a2
+
+abbrev freshReturnRef : RuleRunner.RequestRef := .parent freshReturnDuty
+abbrev freshReturnReply : RuleRunner.ReplyPayload := .parentCommitted ⟨1, 2⟩
+def returnSettledMail : RuleRunner.SenderState :=
+  CloseMail.received (parentTailMail false) freshReturnRef freshReturnReply
+
+def settleReturnSegment (merge : OpaqueMerge.State) : Prefix Original 8 where
+  state
+    | 0 => parentReturns merge
+    | 1 => queueReturn (parentReturns merge)
+    | 2 => commitReturn (queueReturn (parentReturns merge))
+    | 3 => authorReturn (commitReturn (queueReturn (parentReturns merge)))
+    | 4 => decideReturn (authorReturn (commitReturn (queueReturn (parentReturns merge))))
+    | _ => returnSettled merge
+  sender
+    | 6 => CloseMail.offered (parentTailMail false) freshReturnRef
+    | 7 => CloseMail.arrived (parentTailMail false) freshReturnRef
+    | 0 | 1 | 2 | 3 | 4 | 5 => parentTailMail false
+    | _ => returnSettledMail
+  owner
+    | 0 | 6 | 7 => .daemon
+    | 2 => .agent
+    | _ => .dispatch
+  event
+    | 0 => .fleet (.base (.engine (.enqueue freshReturnDuty)))
+    | 1 => .fleet (.base (.engine (.commit freshReturnDuty)))
+    | 2 => .fleet (.base (.engine (.decide freshReturnDuty)))
+    | 3 => .fleet (.base (.engine (.commitParentChoice freshReturnDuty)))
+    | 4 => .fleet (.base (.engine (.commitParentEffect freshReturnDuty)))
+    | 5 => .sender (.offer freshReturnRef)
+    | 6 => .sender (.arrive freshReturnRef)
+    | _ => .sender (.receive freshReturnRef)
+  senderEvent
+    | 5 => some (.offer freshReturnRef)
+    | 6 => some (.arrive freshReturnRef)
+    | 7 => some (.receive freshReturnRef)
+    | _ => none
+  valid n before := by
+    obtain ⟨queue, owe, choose, decide, settle⟩ := freshReturnWrites merge
+    have vacant : CloseMail.vacant (parentTailMail false) freshReturnRef := ⟨rfl, rfl, rfl⟩
+    obtain ⟨offer, arrive, receive⟩ := CloseMail.exchange (rules := Original)
+      (s := returnSettled merge) (reply := freshReturnReply) (fun _ h => by cases h)
+      (by intro impossible; cases impossible) rfl vacant rfl
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | later
+    · exact ⟨queue, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨owe, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨choose, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨decide, rfl, Or.inr (Or.inl trivial)⟩
+    · exact ⟨settle, rfl, Or.inr (Or.inl trivial)⟩
+    · exact offer
+    · exact arrive
+    · exact receive
+    · omega
+
+#print axioms settleReturnSegment
+
 #print axioms returnSegment
 
 #print axioms cancelledParentChoiceStaysHistorical

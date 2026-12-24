@@ -12,14 +12,21 @@ private theorem starts (merge : OpaqueMerge.State) :
     (returnSegment merge).sender 0 = (shared merge).sender 27 :=
   ⟨(parentMatchedPrefixEnds merge false).1.symm, (parentMatchedPrefixEnds merge false).2.symm⟩
 
-private def whole (merge : OpaqueMerge.State) : Prefix Original 33 :=
-  appendPrefix (shared merge) (returnSegment merge) (starts merge).1 (starts merge).2
+private def suffix (merge : OpaqueMerge.State) : Prefix Original 14 :=
+  appendPrefix (returnSegment merge) (settleReturnSegment merge) rfl rfl
+
+private theorem suffixEnd (merge : OpaqueMerge.State) :
+    (suffix merge).state 14 = returnSettled merge ∧ (suffix merge).sender 14 = returnSettledMail :=
+  appendPrefixEnd (returnSegment merge) (settleReturnSegment merge) rfl rfl
+
+private def whole (merge : OpaqueMerge.State) : Prefix Original 41 :=
+  appendPrefix (shared merge) (suffix merge) (starts merge).1 (starts merge).2
 
 private theorem wholeEnds (merge : OpaqueMerge.State) :
-    (returnedTail merge).state 0 = (whole merge).state 33 ∧
-    (returnedTail merge).sender 0 = (whole merge).sender 33 :=
-  let h := appendPrefixEnd (shared merge) (returnSegment merge) (starts merge).1 (starts merge).2
-  ⟨h.1.symm, h.2.symm⟩
+    (returnedTail merge).state 0 = (whole merge).state 41 ∧
+    (returnedTail merge).sender 0 = (whole merge).sender 41 :=
+  let h := appendPrefixEnd (shared merge) (suffix merge) (starts merge).1 (starts merge).2
+  ⟨((h.1).trans (suffixEnd merge).1).symm, ((h.2).trans (suffixEnd merge).2).symm⟩
 
 def returnedRun (merge : OpaqueMerge.State) : Runner Original :=
   (whole merge).join (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2
@@ -36,34 +43,34 @@ private theorem earlyMoves (merge : OpaqueMerge.State) (n : Nat) (early : n < 27
   obtain ⟨u, v⟩ := (parentRunBefore merge false).1 n (by omega)
   obtain ⟨w, x, y⟩ := (parentRunBefore merge false).2 n early
   refine ⟨a.trans (?_ : (whole merge).state n = _), b.trans ?_, c.trans ?_, d.trans ?_, e.trans ?_⟩
-  · change (if n < 27 then (shared merge).state n else (returnSegment merge).state (n-27)) = _
+  · change (if n < 27 then (shared merge).state n else (suffix merge).state (n-27)) = _
     rw [ite_eq_left early]; exact u.symm
-  · change (if n < 27 then (shared merge).sender n else (returnSegment merge).sender (n-27)) = _
+  · change (if n < 27 then (shared merge).sender n else (suffix merge).sender (n-27)) = _
     rw [ite_eq_left early]; exact v.symm
-  · change (if n < 27 then (shared merge).owner n else (returnSegment merge).owner (n-27)) = _
+  · change (if n < 27 then (shared merge).owner n else (suffix merge).owner (n-27)) = _
     rw [ite_eq_left early]; exact w.symm
-  · change (if n < 27 then (shared merge).event n else (returnSegment merge).event (n-27)) = _
+  · change (if n < 27 then (shared merge).event n else (suffix merge).event (n-27)) = _
     rw [ite_eq_left early]; exact x.symm
-  · change (if n < 27 then (shared merge).senderEvent n else (returnSegment merge).senderEvent (n-27)) = _
+  · change (if n < 27 then (shared merge).senderEvent n else (suffix merge).senderEvent (n-27)) = _
     rw [ite_eq_left early]; exact y.symm
 
-private theorem segmentMoves (merge : OpaqueMerge.State) (k : Nat) (early : k < 6) :
-    (returnedRun merge).owner (27+k) = (returnSegment merge).owner k ∧
-    (returnedRun merge).event (27+k) = (returnSegment merge).event k ∧
-    (returnedRun merge).senderEvent (27+k) = none := by
+private theorem segmentMoves (merge : OpaqueMerge.State) (k : Nat) (early : k < 14) :
+    (returnedRun merge).owner (27+k) = (suffix merge).owner k ∧
+    (returnedRun merge).event (27+k) = (suffix merge).event k ∧
+    (returnedRun merge).senderEvent (27+k) = (suffix merge).senderEvent k := by
   have h := ((whole merge).joinBefore (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2).2 (27+k) (by omega)
   obtain ⟨a, b, c⟩ := h
   have after : ¬ 27+k < 27 := by omega
   have index : 27+k-27 = k := by omega
-  change _ = (if 27+k < 27 then (shared merge).owner (27+k) else (returnSegment merge).owner (27+k-27)) at a
-  change _ = (if 27+k < 27 then (shared merge).event (27+k) else (returnSegment merge).event (27+k-27)) at b
-  change _ = (if 27+k < 27 then (shared merge).senderEvent (27+k) else (returnSegment merge).senderEvent (27+k-27)) at c
+  change _ = (if 27+k < 27 then (shared merge).owner (27+k) else (suffix merge).owner (27+k-27)) at a
+  change _ = (if 27+k < 27 then (shared merge).event (27+k) else (suffix merge).event (27+k-27)) at b
+  change _ = (if 27+k < 27 then (shared merge).senderEvent (27+k) else (suffix merge).senderEvent (27+k-27)) at c
   rw [ite_eq_right after, index] at a b c
   exact ⟨a, b, c⟩
 
 private theorem terminalMoves (merge : OpaqueMerge.State) (k : Nat) :
-    (returnedRun merge).owner (33+k) = .daemon ∧ (returnedRun merge).event (33+k) = .fleet .tick ∧
-      (returnedRun merge).senderEvent (33+k) = none := by
+    (returnedRun merge).owner (41+k) = .daemon ∧ (returnedRun merge).event (41+k) = .fleet .tick ∧
+      (returnedRun merge).senderEvent (41+k) = none := by
   exact ⟨(whole merge).joinOwnerAtTail (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2 k,
     (whole merge).joinEventAtTail (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2 k,
     (whole merge).joinSenderEventAtTail (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2 k⟩
@@ -74,6 +81,8 @@ private def entries (n : Nat) : Option Input :=
     | 0 => some (.agent (.base (.engine (.decide duty))))
     | 2 => some (.dispatch (.base (.engine (.engine (.create 2)))))
     | 3 | 5 => some (.dispatch (.base (.engine (.engine (.reparented 1)))))
+    | 8 => some (.agent (.base (.engine (.decide freshReturnDuty))))
+    | 12 => some (.senderAccepted freshReturnRef)
     | _ => none
 
 def returnedInput : InputTrace := sampleScript entries (fun _ => true) {}
@@ -83,13 +92,20 @@ def returnedInput : InputTrace := sampleScript entries (fun _ => true) {}
 private theorem earlyInput {n : Nat} (early : n < 27) : returnedInput.at n = (parentInputTape false).at n := by
   simp [entries, early]
 
-private theorem terminalInput (k : Nat) : returnedInput.at (33+k) = none := by
-  simp [entries, show ¬ 33+k < 27 by omega, show 33+k-27 = k+6 by omega]
+private theorem terminalInput (k : Nat) : returnedInput.at (41+k) = none := by
+  simp [entries, show ¬ 41+k < 27 by omega, show 41+k-27 = k+14 by omega]
 
 local macro "return_cases " n:Lean.Parser.Tactic.elimTarget : tactic =>
-  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | later)
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later)
 
-attribute [local simp] entries returnSegment nativeInputAt RuleRunner.Event.capturedFleet timedEvent DispatchCommand
+attribute [local simp] entries returnSegment settleReturnSegment nativeInputAt RuleRunner.Event.capturedFleet timedEvent DispatchCommand
+
+@[local simp] private theorem suffixOwner (merge : OpaqueMerge.State) (n : Nat) :
+    (suffix merge).owner n = if n < 6 then (returnSegment merge).owner n else (settleReturnSegment merge).owner (n-6) := rfl
+@[local simp] private theorem suffixEvent (merge : OpaqueMerge.State) (n : Nat) :
+    (suffix merge).event n = if n < 6 then (returnSegment merge).event n else (settleReturnSegment merge).event (n-6) := rfl
+@[local simp] private theorem suffixSenderEvent (merge : OpaqueMerge.State) (n : Nat) :
+    (suffix merge).senderEvent n = if n < 6 then (returnSegment merge).senderEvent n else (settleReturnSegment merge).senderEvent (n-6) := rfl
 
 set_option maxHeartbeats 1500000 in
 private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (returnedRun merge) returnedInput := by
@@ -99,23 +115,24 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
     arrive, lose, silence, controller, dispatch, _, _, _, configuration⟩, readyCausal, stopCausal, senderCausal⟩ := orig
   have old (n : Nat) (h : n < 27) := earlyMoves merge n h
   have later (n : Nat) (h : 27 ≤ n) :
-      (r.owner n = (returnSegment merge).owner (n-27) ∧ r.event n = (returnSegment merge).event (n-27) ∧
-        r.senderEvent n = none ∧ n < 33) ∨
+      (r.owner n = (suffix merge).owner (n-27) ∧ r.event n = (suffix merge).event (n-27) ∧
+        r.senderEvent n = (suffix merge).senderEvent (n-27) ∧ n < 41) ∨
       (r.owner n = .daemon ∧ r.event n = .fleet .tick ∧ r.senderEvent n = none ∧ returnedInput.at n = none) := by
-    by_cases earlier : n < 33
+    by_cases earlier : n < 41
     · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le h
       simpa only [Nat.add_sub_cancel_left] using (Or.inl ⟨(segmentMoves merge k (by omega)).1,
         (segmentMoves merge k (by omega)).2.1, (segmentMoves merge k (by omega)).2.2, earlier⟩ :
           (_ ∧ _ ∧ _ ∧ _) ∨ _)
-    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 33 ≤ n by omega)
+    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 41 ≤ n by omega)
       exact Or.inr ⟨(terminalMoves merge k).1, (terminalMoves merge k).2.1, (terminalMoves merge k).2.2, terminalInput k⟩
-  -- The suffix has no native intake, response, loss or operator inputs.
+  -- The only suffix input besides authoring and reparenting is the fresh reply.
   have lateInput (n : Nat) (h : 27 ≤ n) : ∀ item, returnedInput.at n = some item →
-      (∃ e, item = .agent e) ∨ (∃ e, item = .dispatch e) := by
+      (∃ e, item = .agent e) ∨ (∃ e, item = .dispatch e) ∨ (n = 39 ∧ item = .senderAccepted freshReturnRef) := by
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le h
     intro item found
     return_cases k <;> simp [show ¬ 27 + _ < 27 by omega, Nat.add_sub_cancel_left] at found
-    all_goals first | (subst item; exact Or.inl ⟨_, rfl⟩) | (subst item; exact Or.inr ⟨_, rfl⟩)
+    all_goals first | (subst item; exact Or.inl ⟨_, rfl⟩) |
+      (subst item; exact Or.inr (Or.inl ⟨_, rfl⟩)) | (subst item; exact Or.inr (Or.inr ⟨rfl, rfl⟩))
   have nativeFit : NativeInputsFit r returnedInput := by
     constructor
     · intro n e picked
@@ -130,7 +147,7 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
     · intro n e specific arrived
       by_cases early : n < 27
       · rw [(old n early).2.2.2.1]; exact native.2 n e specific ((earlyInput early).symm.trans arrived)
-      · rcases lateInput n (by omega) e arrived with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases specific
+      · rcases lateInput n (by omega) e arrived with ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases specific
   have witnessReady (n id : Nat) (event : r.event n = .ingress (.ready id)) : n < 27 := by
     apply Nat.lt_of_not_ge
     intro lower
@@ -156,7 +173,7 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
     · rw [earlyInput early, (old n early).2.2.2.1]; exact ready n id
     · constructor
       · intro h
-        rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+        rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
       · intro e
         exact (early (witnessReady n id e)).elim
   · intro n receipt
@@ -164,7 +181,7 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
     · rw [earlyInput early, (old n early).2.2.2.1]; exact stop n receipt
     · constructor
       · intro h
-        rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+        rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
       · intro e
         exact (early (witnessStop n receipt e)).elim
   · intro n id picked
@@ -207,7 +224,7 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
     · rw [earlyInput early, (old n early).2.2.2.1]; exact ended n ep
     · refine ⟨?_, ?_⟩
       · intro h
-        rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+        rcases lateInput n (by omega) _ h with ⟨_, h⟩ | ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
       · intro picked
         rcases later n (by omega) with ⟨_, label, _, within⟩ | ⟨_, label, _, _⟩
         · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ n by omega)
@@ -244,23 +261,39 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
   · intro n req action
     by_cases early : n < 27
     · rw [earlyInput early]; exact arrive n req ((old n early).2.2.2.2.symm.trans action)
-    · rcases later n (by omega) with ⟨_, _, none, _⟩ | ⟨_, _, none, _⟩ <;> cases none.symm.trans action
+    · rcases later n (by omega) with ⟨_, _, label, within⟩ | ⟨_, _, none, _⟩
+      · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ n by omega)
+        rw [label] at action
+        return_cases k <;> simp [show ¬ 27 + _ < 27 by omega] at action ⊢
+        all_goals first | (subst req; rfl) | omega
+      · cases none.symm.trans action
   · intro n req action
     by_cases early : n < 27
     · rw [earlyInput early]; exact lose n req ((old n early).2.2.2.2.symm.trans action)
-    · rcases later n (by omega) with ⟨_, _, none, _⟩ | ⟨_, _, none, _⟩ <;> cases none.symm.trans action
+    · rcases later n (by omega) with ⟨_, _, label, within⟩ | ⟨_, _, none, _⟩
+      · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ n by omega)
+        rw [label] at action
+        return_cases k <;> simp at action
+        all_goals omega
+      · cases none.symm.trans action
   · intro n req action
     by_cases early : n < 27
     · rw [earlyInput early]; exact silence n req ((old n early).2.2.2.2.symm.trans action)
-    · rcases later n (by omega) with ⟨_, _, none, _⟩ | ⟨_, _, none, _⟩ <;> cases none.symm.trans action
+    · rcases later n (by omega) with ⟨_, _, label, within⟩ | ⟨_, _, none, _⟩
+      · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ n by omega)
+        rw [label] at action
+        return_cases k <;> simp at action
+        all_goals omega
+      · cases none.symm.trans action
   · intro n e owns event
     by_cases early : n < 27
     · rw [earlyInput early]; exact controller n e ((old n early).2.2.1.symm.trans owns)
         (by rw [← (old n early).2.2.2.1]; exact event)
     · rcases later n (by omega) with ⟨o, _, _, within⟩ | ⟨o, _, _, _⟩
-      · rw [o] at owns
-        change (if n-27 = 0 then Part.agent else Part.dispatch) = .controller at owns
-        split at owns <;> cases owns
+      · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ n by omega)
+        rw [o] at owns
+        return_cases k <;> simp at owns
+        all_goals omega
       · cases o.symm.trans owns
   · intro n e owns event command
     by_cases early : n < 27
@@ -291,40 +324,26 @@ private theorem returnedRunFits (merge : OpaqueMerge.State) : CausalInputs (retu
     by_cases early : n < 27
     · obtain ⟨m, before, written⟩ := senderCausal n req ((earlyInput early).symm.trans event)
       exact ⟨m, before, by rw [(old m (by omega)).1]; exact written⟩
-    · rcases lateInput n (by omega) _ event with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+    · rcases lateInput n (by omega) _ event with ⟨_, h⟩ | ⟨_, h⟩ | ⟨atReply, identity⟩
+      · cases h
+      · cases h
+      · obtain rfl : freshReturnRef = req := Input.senderAccepted.inj identity.symm
+        exact ⟨38, by omega, by change RuleRunner.DurableReply ((returnedRun merge).state 38) freshReturnRef ≠ none
+                                 intro impossible; cases impossible⟩
 
 private theorem returnedRunTemporal (merge : OpaqueMerge.State) : Temporal (returnedRun merge) := by
   apply (whole merge).temporalJoin _ _ _ _ _ (returnedTailTemporal merge)
   intro n before episode active _
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
-    | _ | _ | _ | _ | _ | _ | tail <;> first | cases active | omega
+    | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail <;> first | cases active | omega
 
-theorem originalParentRemedyCounterexample (merge : OpaqueMerge.State) :
-    ∃ r : Runner Original, Boots r ∧ CausalInputs r returnedInput ∧ Temporal r ∧ ¬ ParentReconcile r (project r returnedInput) := by
-  let r := returnedRun merge
-  have boot : Boots r := by
-    unfold Boots
-    rw [(earlyMoves merge 0 (by decide)).1, (earlyMoves merge 0 (by decide)).2.1]
-    exact (parentPairBoots merge).1
-  refine ⟨r, boot, returnedRunFits merge, returnedRunTemporal merge, ?_⟩
-  have states (m : Nat) (later : 33 ≤ m) :
-      (fleet (r.state m)).engine.decisions duty = some .takeWork ∧
-      (fleet (r.state m)).engine.parentEffects duty = none ∧
-      (fleet (r.state m)).engine.cancelledChoices duty = some .childMoved ∧
-      duty.current (world (r.state m)) ∧ ¬ ParentCancellation.childMoved.matches duty (world (r.state m)) := by
-    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
-    have same : r.state (33+k) = (returnedTail merge).state k :=
-      (whole merge).joinStateAtTail (returnedTail merge) rfl (wholeEnds merge).1 (wholeEnds merge).2 k
-    rw [same]
-    exact (cancelledParentChoiceBecomesCurrentAgain merge).2
-  intro clause
-  obtain ⟨m, later, effect | ⟨why, cancelled, reason⟩⟩ := clause.2.2 33 duty .takeWork
-    (states 33 (Nat.le_refl _)).1 (states 33 (Nat.le_refl _)).2.2.2.1
-  · rw [(states (m+1) (by omega)).2.1] at effect; cases effect
-  · rw [(states (m+1) (by omega)).2.2.1] at cancelled
-    obtain rfl : ParentCancellation.childMoved = why := Option.some.inj cancelled
-    exact (states m later).2.2.2.2 reason
+theorem originalReturnReplayFitsAndIsFair (merge : OpaqueMerge.State) :
+    Boots (returnedRun merge) ∧ CausalInputs (returnedRun merge) returnedInput ∧ Temporal (returnedRun merge) := by
+  refine ⟨?_, returnedRunFits merge, returnedRunTemporal merge⟩
+  unfold Boots
+  rw [(earlyMoves merge 0 (by decide)).1, (earlyMoves merge 0 (by decide)).2.1]
+  exact (parentPairBoots merge).1
 
-#print axioms originalParentRemedyCounterexample
+#print axioms originalReturnReplayFitsAndIsFair
 
 end Engine.V7.Proofs.R12_20
