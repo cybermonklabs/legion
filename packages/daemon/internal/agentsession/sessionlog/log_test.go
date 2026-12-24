@@ -259,8 +259,9 @@ func TestReplyAndPlanAreOneStatementAndRollBackTogether(t *testing.T) {
 	if err != nil || !slices.Equal(seqs, []int64{2, 3}) {
 		t.Fatalf("reply and plan got %v, %v; want [2 3], nil", seqs, err)
 	}
-	if q := trace.queries; len(q) != 3 || q[0] != "begin isolation level read committed" || q[2] != "commit" {
-		t.Errorf("batch sent %d statements, want BEGIN, one body statement, COMMIT: %q", len(q), q)
+	if q := trace.queries; len(q) != 3 || q[0] != "batch: begin isolation level read committed ; select pg_current_xact_id()::text" ||
+		strings.Count(q[1], "public.agentsession_append_event(") != 2 || q[2] != "commit" {
+		t.Errorf("reply and plan sent %d round trips, want the opening batch, one statement containing both appends, and COMMIT: %q", len(q), q)
 	}
 	if seqs, err := writer.Write(ctx, sid, epoch, reply(3, 2), plan); !errors.Is(err, ErrWriter) || len(seqs) != 0 {
 		t.Fatalf("duplicate plan with a new reply got %v, %v; want no sequences and ErrWriter", seqs, err)
