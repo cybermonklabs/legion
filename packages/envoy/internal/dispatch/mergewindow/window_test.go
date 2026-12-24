@@ -95,6 +95,64 @@ func asks(s mergewindow.Snapshot, head, protected string) bool {
 	return slices.ContainsFunc(mergewindow.Needed(s), func(q conflicts.Question) bool { return q.Head == head && q.Protected == protected })
 }
 
+func TestStagedConflictQuestionsPrecedeTheOrdinaryBacklog(t *testing.T) {
+	t.Parallel()
+	const first, second = 131, 132
+	var pulls []mergewindow.PullRequest
+	for n := 1; n <= second; n++ {
+		pulls = append(pulls, pull(n, mergewindow.DeliveryRank{Known: true}))
+	}
+	s := window(pulls...)
+	s.Bot = &mergewindow.BotFacts{InFlight: []mergewindow.HeadRef{
+		{Number: 1, Head: "a former head"},
+		{Number: first, Head: headOf(first)},
+		{Number: second, Head: headOf(second)},
+	}}
+	got := mergewindow.Needed(s)
+	if len(got) <= 4*64 {
+		t.Fatalf("only %d questions: fixture needs more than a wave of four worker requests", len(got))
+	}
+	want := []conflicts.Question{
+		{Head: headOf(first), Protected: headOf(second)},
+		{Head: headOf(second), Protected: headOf(first)},
+	}
+	if !slices.Equal(got[:2], want) {
+		t.Fatalf("first questions = %+v; want the two current staged comparisons %+v", got[:2], want)
+	}
+	if len(got) != 2*130+2 || slices.Contains(got[2:], want[0]) || slices.Contains(got[2:], want[1]) {
+		t.Fatalf("got %d questions or repeated a staged comparison; want 262 distinct questions", len(got))
+	}
+}
+
+func TestTopSubjectAtAStagedMembersHeadGetsPriority(t *testing.T) {
+	t.Parallel()
+	const peer, staged, sibling = 130, 131, 132
+	var pulls []mergewindow.PullRequest
+	for n := 1; n < peer; n++ {
+		pulls = append(pulls, pull(n, mergewindow.DeliveryRank{Known: true}))
+	}
+	pulls = append(pulls, pull(peer, issueAt("ACME", 10)),
+		pull(staged, mergewindow.DeliveryRank{Known: true}),
+		pull(sibling, issueAt("ACME", 35), atHead(headOf(staged))))
+	s := window(pulls...)
+	s.Bot = &mergewindow.BotFacts{
+		InFlight: []mergewindow.HeadRef{{Number: staged, Head: headOf(staged)}},
+		Takes:    map[int]mergewindow.BotTake{peer: {Take: true}},
+	}
+	want := conflicts.Question{Head: headOf(staged), Protected: headOf(peer)}
+	got := mergewindow.Needed(s)
+	if len(got) < 2 || !slices.Contains(got, want) {
+		t.Fatalf("fixture has no rank-based question from the staged head's top subject: %+v", got)
+	}
+	if got[0] != want || slices.Contains(got[1:], want) {
+		t.Fatalf("top subject's question = index %d, want first and unique", slices.Index(got, want))
+	}
+	_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{want.Head, want.Protected})).Heads, staged)
+	if v.Kind != mergewindow.Held || !slices.Equal(holders(v), []int{peer}) {
+		t.Fatalf("top subject's answer did not determine the staged member's verdict: %+v", v)
+	}
+}
+
 // conflictEdges is an edge each way between a and b.
 func conflictEdges(a, b string) []edge { return []edge{{a, b}, {b, a}} }
 
