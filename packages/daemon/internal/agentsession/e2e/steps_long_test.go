@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"testing"
@@ -14,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+var uninterruptedSteps = flag.Bool("steps-uninterrupted", false, "measure the unpartitioned step workloads without a peer")
 
 // The last response is text, so 1,000 requests give 999 tool-to-next-request
 // intervals. A boundary request is observed by both parts: it closes one
@@ -31,7 +34,7 @@ func TestStepOverheadLong999Split(t *testing.T) { stepLongWindow(t, apart, 800, 
 
 func stepLongFirst(t *testing.T, m mode) {
 	t.Helper()
-	if os.Getenv("LEGION_HARNESS_E2E_PAIR_DIR") != "" {
+	if *uninterruptedSteps || os.Getenv("LEGION_HARNESS_E2E_PAIR_DIR") != "" {
 		stepOverheadPaired(t, m)
 		return
 	}
