@@ -142,9 +142,6 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The window's deadline sits on the detached context, which no deadline of this request
-	// bounds, and the card's cancel sits under it: a clock's deadline under a cancel of a
-	// detached context would still end with the request's own deadline (clocktest's fake).
 	windowed, endWindow := s.clock().WithDeadline(answering, request.EndsAt)
 	card, cancel := context.WithCancelCause(windowed)
 	s.shortCardSlotsOnce.Do(func() { s.shortCardSlots = make(chan struct{}, shortCardSlots) })
@@ -163,8 +160,6 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
-// startGoingRun answers the card: ctx is the detached context the run stores its frames under,
-// and answering is the card's own, which ends at the run's window or at its cancel.
 func (s *server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
