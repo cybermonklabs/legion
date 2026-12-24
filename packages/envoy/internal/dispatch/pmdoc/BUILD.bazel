@@ -135,6 +135,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/bytelru",
@@ -168,6 +169,7 @@ go_test(
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
+        "change_request_release_test.go",
         "code_held_lines_test.go",
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",

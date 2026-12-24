@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -1019,6 +1020,10 @@ func (s *server) finishIssueListing(
 			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus
 		})
 	}
+	if err := projectIssueSummaries(r.Context(), s.deps.Store.Pool, issues); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
 	return issues, true
 }
 
@@ -1697,7 +1702,8 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	missing := false
 
 	first := &pgx.Batch{}
-	first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
+	query, arguments := issueRowReadQuery(ctx, key, parts.progress)
+	first.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := scanIssueRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
@@ -1899,6 +1905,31 @@ var (
 	issueRowWithProgressStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
 )
 
+var (
+	issueRowVisible                  = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false, "$2")
+	issueRowWithProgressVisible      = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, "$2")
+	issueRowVisibleAtCut             = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true, "$2")
+	issueRowWithProgressVisibleAtCut = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true, "$2")
+)
+
+func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return issueRowStatementAt(ctx, progress), []any{key}
+	}
+	_, atCut := asof.CutFrom(ctx)
+	query := issueRowVisible
+	switch {
+	case atCut && progress:
+		query = issueRowWithProgressVisibleAtCut
+	case atCut:
+		query = issueRowVisibleAtCut
+	case progress:
+		query = issueRowWithProgressVisible
+	}
+	return query, []any{key, access.VisibilityArgument(viewer)}
+}
+
 func issueRowStatementAt(ctx context.Context, progress bool) string {
 	_, atCut := asof.CutFrom(ctx)
 	switch {
@@ -1923,12 +1954,22 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 		                 from issue_external_links l where l.issue_key = i.key), '[]')`
 
 func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
+	return issueRowSelectForViewer(subjects, links, where, advances, components, progress, atCut, "")
+}
+
+func issueRowSelectForViewer(subjects, links, where, advances, components, progress string, atCut bool, viewerParam string) string {
 	progressColumns := issueProgressColumnsUnread
 	if progress != "" {
 		progressColumns = issueProgressColumns
 	}
 	columns := issueRowLiveColumns
-	if atCut {
+	switch {
+	case viewerParam != "":
+		columns = issueRowColumnsBeforeParent + visibleIssueKeyColumn("i.parent_key", viewerParam) +
+			issueRowColumnsAfterParent + refs.IssuePriorityResolved + ", " +
+			visibleIssueKeyColumn(refs.IssuePrioritySource, viewerParam) + issueRowColumnsAfterPriority +
+			refs.DecisionsDocumentOf("i.key", atCut) + issueRowColumnsAfterDecisions
+	case atCut:
 		columns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", true) + issueRowColumnsAfterDecisions
 	}
 	return issueRowCTEsStart + subjects + `),
@@ -1944,16 +1985,23 @@ var issueRowCTEsEnd = `,
 		` + refs.IssueRepoTerms + `,
 		` + refs.IssuePriorityTerms
 
-var issueRowColumnsBeforeDecisions = `
-		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+const issueRowColumnsBeforeParent = `
+		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, `
+
+var issueRowColumnsAfterParent = `,
 		       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 		       ` + issueAdvancesColumns + `,
-		       ` + refs.IssuePriorityColumns + `,
+		       `
+
+var issueRowColumnsAfterPriority = `,
 		       i.assignee, i.route, i.created_by, i.created_at, i.updated_at, i.closed_at,
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
 		       coalesce((select a.id::text `
+
+var issueRowColumnsBeforeDecisions = issueRowColumnsBeforeParent + "i.parent_key" +
+	issueRowColumnsAfterParent + refs.IssuePriorityColumns + issueRowColumnsAfterPriority
 
 var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,

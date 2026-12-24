@@ -15,6 +15,7 @@ var _ = declareRoute(routeDecl{
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: docsCompactionNote},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: artifactText{}, Params: artifactTextQuery{},
+		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: outsideSchemaText{}}},
 	},
 	VariesOnAsks: true,
 })

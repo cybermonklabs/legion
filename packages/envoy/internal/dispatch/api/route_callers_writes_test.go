@@ -410,6 +410,28 @@ func callerWrites() map[string]callerRequest {
 		}
 		return armed
 	})
+	pauseOn := func(mount, point string, armed bool) {
+		hook(mount, func(t *testing.T, tour *routeTour, pattern string) callerSend {
+			fresh := tour.issueDocument(t, tour.issue(t).Key, "pause-"+uuid.NewString()+".md", "A document the tour pauses.\n").ID
+			target := strings.ReplaceAll(strings.ReplaceAll(pattern, "{id}", fresh), "{point}", point)
+			if armed {
+				if put := dispatchRequest(t, tour.handler, http.MethodPut, target, nil, "alice"); put.Code != http.StatusNoContent {
+					t.Fatalf("arm the pause %s: status=%d body=%s", target, put.Code, cutBody(put.Body.String()))
+				}
+			}
+			return callerSend{target: target}
+		})
+	}
+	pauseOn("PUT /api/v1/artifacts/{id}/_test/socket-pauses/{point}", "before-token", false)
+	pauseOn("DELETE /api/v1/artifacts/{id}/_test/socket-pauses/{point}", "before-token", true)
+	pauseOn("PUT /api/v1/artifacts/{id}/_test/write-pauses/{point}", "after-read", false)
+	pauseOn("DELETE /api/v1/artifacts/{id}/_test/write-pauses/{point}", "after-read", true)
+	onDocument("POST /api/v1/artifacts/{id}/_test/delete-mark", map[string]any{"action": "clear"})
+	plain("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{})
+	hook("POST /api/v1/issues/{key}/_test/events", func(t *testing.T, tour *routeTour, pattern string) callerSend {
+		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.issue(t).Key),
+			body: map[string]any{"type": "artifact.restored", "payload": map[string]any{}}}
+	})
 	onDocument("POST /api/v1/artifacts/{id}/_test/newer-content", nil)
 	onDocument("POST /api/v1/artifacts/{id}/_test/outside-schema", nil)
 	hook("POST /api/v1/artifacts/{id}/_test/block-cut", func(t *testing.T, tour *routeTour, pattern string) callerSend {

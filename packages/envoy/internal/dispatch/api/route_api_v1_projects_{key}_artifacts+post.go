@@ -28,9 +28,10 @@ var _ = declareRoute(routeDecl{
 		"process from the count. Edits a room accepts before its replacement close do not reach storage.\n\n" +
 		"If the configured bucket rejects the file, Dispatch gives 502 FILE_STORE_UNAVAILABLE and writes no " +
 		"version.",
-	Handler:    (*server).uploadProjectArtifact,
-	Successor:  successorIs(http.MethodPost, "/projects/{key}/artifacts"),
-	WriteClass: scopeProject,
+	Handler:       (*server).uploadProjectArtifact,
+	Successor:     successorIs(http.MethodPost, "/projects/{key}/artifacts"),
+	WriteClass:    scopeProject,
+	WritesContent: true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: artifactUploadResponse{},
 		Request: jsonArtifactUpload{}, Multipart: true,

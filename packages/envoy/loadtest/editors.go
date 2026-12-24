@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
@@ -53,6 +53,7 @@ type editorDoc struct {
 
 	mu      sync.Mutex
 	members []*editorConn
+	markers []*markerTrack
 }
 
 type editorStats struct {
@@ -68,10 +69,11 @@ type editorStats struct {
 	closes          map[string]int
 	relayMs         []float64
 	markers         int
+	markerRelayMs   map[int64][]float64
 }
 
 func newEditorStats() *editorStats {
-	return &editorStats{notSent: map[string]int{}, connectFailures: map[string]int{}, closes: map[string]int{}}
+	return &editorStats{notSent: map[string]int{}, connectFailures: map[string]int{}, closes: map[string]int{}, markerRelayMs: map[int64][]float64{}}
 }
 
 func (s *editorStats) add(f func(*editorStats)) {
@@ -122,8 +124,9 @@ type editorConn struct {
 	closing  atomic.Bool
 	readOnly atomic.Bool
 
-	sent    []sentUpdate
-	cursors map[*editorConn]int
+	sent       []sentUpdate
+	cursors    map[*editorConn]int
+	uncleanEnd bool
 }
 
 type ackWait struct {
@@ -135,6 +138,8 @@ type sentUpdate struct {
 	clock    uint64
 	at       time.Time
 	inWindow bool
+	marker   int64
+	track    *markerTrack
 }
 
 type connectError struct {
@@ -207,6 +212,7 @@ func (c *editorConn) read() {
 				if errors.As(err, &ce) {
 					reason = strconv.Itoa(ce.Code)
 				}
+				c.uncleanEnd = ce == nil || ce.Code == gws.CloseAbnormalClosure
 				c.stats.add(func(s *editorStats) { s.closes[reason]++ })
 			}
 			return
@@ -215,6 +221,7 @@ func (c *editorConn) read() {
 			if !c.closing.Load() {
 				c.stats.add(func(s *editorStats) { s.closes["unreadable frame"]++ })
 			}
+			c.uncleanEnd = true
 			c.closing.Store(true)
 			_ = c.ws.Close()
 			return
@@ -309,20 +316,42 @@ func (c *editorConn) leave() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.members = slices.DeleteFunc(d.members, func(m *editorConn) bool { return m == c })
-	for _, m := range d.members {
-		delete(m.cursors, c)
+	if !c.uncleanEnd {
+		return
+	}
+	for sender, next := range c.cursors {
+		for _, u := range sender.sent[next:] {
+			if u.track != nil {
+				u.track.missing++
+			}
+		}
 	}
 }
 
 func (c *editorConn) received(at time.Time) {
 	sv := c.ydoc.StateVector()
 	var latencies []float64
+	type markerReceipt struct {
+		marker int64
+		ms     float64
+	}
+	var markers []markerReceipt
 	c.doc.mu.Lock()
 	for sender, next := range c.cursors {
 		clock := sv.Clock(sender.client)
 		for next < len(sender.sent) && sender.sent[next].clock <= clock {
 			if u := sender.sent[next]; u.inWindow {
-				latencies = append(latencies, float64(at.Sub(u.at))/1e6)
+				ms := float64(at.Sub(u.at)) / 1e6
+				latencies = append(latencies, ms)
+				if u.marker != 0 {
+					markers = append(markers, markerReceipt{u.marker, ms})
+				}
+				if t := u.track; t != nil {
+					if t.got == 0 || ms < t.firstMs {
+						t.firstMs = ms
+					}
+					t.got++
+				}
 			}
 			next++
 		}
@@ -330,26 +359,35 @@ func (c *editorConn) received(at time.Time) {
 	}
 	c.doc.mu.Unlock()
 	if len(latencies) > 0 {
-		c.stats.add(func(s *editorStats) { s.relayMs = append(s.relayMs, latencies...) })
+		c.stats.add(func(s *editorStats) {
+			s.relayMs = append(s.relayMs, latencies...)
+			for _, m := range markers {
+				s.markerRelayMs[m.marker] = append(s.markerRelayMs[m.marker], m.ms)
+			}
+		})
 	}
 }
 
 var errNoParagraph = errors.New("no paragraph to edit")
 
-func (c *editorConn) send(r *rand.Rand, text string, inWindow bool, beforeSend func(at time.Time)) error {
+func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool, beforeSend func(at time.Time)) error {
 	update := editParagraph(c.ydoc, r, text, c.doc.anyParagraph)
 	if update == nil {
 		return errNoParagraph
 	}
 	clock := c.ydoc.StateVector().Clock(c.client)
 	at := time.Now()
-	c.doc.mu.Lock()
-	c.sent = append(c.sent, sentUpdate{clock: clock, at: at, inWindow: inWindow})
-	c.doc.mu.Unlock()
+	track := c.recordSent(clock, at, inWindow, marker)
 	if beforeSend != nil {
 		beforeSend(at)
 	}
-	return c.write(hocuspocusSync, ygsync.EncodeUpdate(update), &ackWait{update: true, inWindow: inWindow})
+	err := c.write(hocuspocusSync, ygsync.EncodeUpdate(update), &ackWait{update: true, inWindow: inWindow})
+	if err != nil && track != nil {
+		c.doc.mu.Lock()
+		track.unsent = true
+		c.doc.mu.Unlock()
+	}
+	return err
 }
 
 type editOrigin struct{ _ byte }
@@ -417,9 +455,12 @@ type editorWorkload struct {
 	probe     *durableProbe
 	probeErr  error
 	markers   atomic.Int64
+	current   []*atomic.Pointer[editorConn]
 	schedules sync.WaitGroup
 	all       sync.WaitGroup
 }
+
+const editorConnectWait = 2 * time.Minute
 
 func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	cfg := st.cfg.editors
@@ -450,7 +491,8 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 		d := w.docs[i%cfg.docs]
 		url := base + "/ws/doc/" + d.artifactID + "?schema_version=" + schema
 		login := fmt.Sprintf("person-%d", i)
-		var current atomic.Pointer[editorConn]
+		current := new(atomic.Pointer[editorConn])
+		w.current = append(w.current, current)
 		w.all.Go(func() {
 			for ctx.Err() == nil {
 				c, err := dialEditor(ctx, url, login, schema, d, w.stats)
@@ -472,12 +514,34 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 				sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
 			}
 		})
+	}
+	began := time.Now()
+	synced := 0
+	for deadline := began.Add(editorConnectWait); ctx.Err() == nil; {
+		synced = 0
+		for _, current := range w.current {
+			if c := current.Load(); c != nil && c.synced.Load() {
+				synced++
+			}
+		}
+		if synced == cfg.editors || !time.Now().Before(deadline) {
+			break
+		}
+		sleepUntil(ctx, time.Now().Add(100*time.Millisecond))
+	}
+	lg.Printf("editors: %d of %d synced %s after the first dial, before the load starts", synced, cfg.editors, time.Since(began).Round(time.Millisecond))
+	return w
+}
+
+func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
+	for i, current := range w.current {
+		d := w.docs[i%w.cfg.docs]
 		w.schedules.Add(1)
 		w.all.Go(func() {
 			defer w.schedules.Done()
 			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, 1<<32+uint64(i)))
 			updates := 0
-			typing := []rateSegment{{from: st.start, rate: cfg.rate}}
+			typing := []rateSegment{{from: st.start, rate: w.cfg.rate}}
 			openLoop(ctx, st.cfg.rngSeed, 3+uint64(i), typing, st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, in bool) {
 				word := words[r.IntN(len(words))]
 				c := current.Load()
@@ -488,14 +552,15 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 					return
 				}
 				updates++
-				text, marker := " "+word, ""
+				text, marker, number := " "+word, "", int64(0)
 				if updates%editorMarkerEvery == 0 {
-					marker = editorMarker(w.markers.Add(1))
+					number = w.markers.Add(1)
+					marker = editorMarker(number)
 					text = " " + marker
 				}
-				err := c.send(positions, text, in, func(at time.Time) {
+				err := c.send(positions, text, number, in, func(at time.Time) {
 					if marker != "" && w.probe != nil {
-						w.probe.add(d.artifactID, marker, at, in)
+						w.probe.add(d.artifactID, marker, number, at, in)
 					}
 				})
 				if in {
@@ -504,30 +569,96 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 			})
 		})
 	}
-	return w
 }
 
 type editorsSummary struct {
-	Editors             int            `json:"editors"`
-	RatePerEditor       float64        `json:"rate_per_editor"`
-	Docs                int            `json:"docs"`
-	SingleEditorDocs    []string       `json:"single_editor_docs"`
-	TargetPerS          float64        `json:"target_per_s"`
-	Sent                int            `json:"sent"`
-	SentPerS            float64        `json:"sent_per_s"`
-	Acknowledged        int            `json:"acknowledged"`
-	Refused             int            `json:"refused"`
-	NotSent             map[string]int `json:"not_sent"`
-	Connects            int            `json:"connects"`
-	ConnectFailures     map[string]int `json:"connect_failures"`
-	ReadOnlyConnections int            `json:"readonly_connections"`
-	AuthDenied          int            `json:"auth_denied"`
-	Closes              map[string]int `json:"closes"`
-	RelayMs             stat           `json:"relay_ms"`
-	Markers             int            `json:"markers"`
-	MarkersFound        int            `json:"markers_found"`
-	DurableMs           stat           `json:"durable_ms"`
-	DurableNote         string         `json:"durable_note,omitempty"`
+	Editors                          int              `json:"editors"`
+	RatePerEditor                    float64          `json:"rate_per_editor"`
+	Docs                             int              `json:"docs"`
+	SingleEditorDocs                 []string         `json:"single_editor_docs"`
+	TargetPerS                       float64          `json:"target_per_s"`
+	Sent                             int              `json:"sent"`
+	SentPerS                         float64          `json:"sent_per_s"`
+	Acknowledged                     int              `json:"acknowledged"`
+	Refused                          int              `json:"refused"`
+	NotSent                          map[string]int   `json:"not_sent"`
+	Connects                         int              `json:"connects"`
+	ConnectFailures                  map[string]int   `json:"connect_failures"`
+	ReadOnlyConnections              int              `json:"readonly_connections"`
+	AuthDenied                       int              `json:"auth_denied"`
+	Closes                           map[string]int   `json:"closes"`
+	RelayMs                          stat             `json:"relay_ms"`
+	Markers                          int              `json:"markers"`
+	MarkersFound                     int              `json:"markers_found"`
+	DurableMs                        stat             `json:"durable_ms"`
+	DurableNote                      string           `json:"durable_note,omitempty"`
+	PairedMarkers                    int              `json:"paired_markers"`
+	DeliveryOverStoreMs              stat             `json:"delivery_over_store_ms"`
+	MarkerPairs                      []markerPair     `json:"marker_pairs,omitempty"`
+	MarkerDeliveries                 []markerDelivery `json:"marker_deliveries,omitempty"`
+	MarkersDeliveredNotFound         int              `json:"markers_delivered_not_found"`
+	MarkersDeliveryUnknownNotFound   int              `json:"markers_delivery_unknown_not_found"`
+	MarkersNeitherStoredNorDelivered int              `json:"markers_neither_stored_nor_delivered"`
+}
+
+type markerPair struct {
+	Marker     int64     `json:"marker"`
+	StoreMs    float64   `json:"store_ms"`
+	DeliveryMs []float64 `json:"delivery_ms"`
+}
+
+type markerDelivery struct {
+	Marker          int64                 `json:"marker"`
+	Found           bool                  `json:"found"`
+	Receivers       int                   `json:"receivers"`
+	Received        int                   `json:"received"`
+	FirstDeliveryMs *float64              `json:"first_delivery_ms,omitempty"`
+	Delivery        markerDeliveryOutcome `json:"delivery"`
+}
+
+type markerDeliveryOutcome string
+
+const (
+	markerDelivered       markerDeliveryOutcome = "delivered"
+	markerNotDelivered    markerDeliveryOutcome = "not delivered"
+	markerDeliveryUnknown markerDeliveryOutcome = "unknown"
+)
+
+type markerTrack struct {
+	number    int64
+	receivers int
+	got       int
+	firstMs   float64
+	missing   int
+	unsent    bool
+}
+
+func (c *editorConn) recordSent(clock uint64, at time.Time, inWindow bool, marker int64) *markerTrack {
+	d := c.doc
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	u := sentUpdate{clock: clock, at: at, inWindow: inWindow, marker: marker}
+	if marker != 0 && inWindow {
+		u.track = &markerTrack{number: marker}
+		for _, m := range d.members {
+			if _, ok := m.cursors[c]; ok && m != c {
+				u.track.receivers++
+			}
+		}
+		d.markers = append(d.markers, u.track)
+	}
+	c.sent = append(c.sent, u)
+	return u.track
+}
+
+func (t *markerTrack) delivery() markerDeliveryOutcome {
+	switch {
+	case t.got > 0:
+		return markerDelivered
+	case t.receivers == 0 || t.missing > 0:
+		return markerDeliveryUnknown
+	}
+	return markerNotDelivered
 }
 
 func (w *editorWorkload) summary(durationS float64) *editorsSummary {
@@ -555,124 +686,52 @@ func (w *editorWorkload) summary(durationS float64) *editorsSummary {
 	found := w.probe.foundMs()
 	out.MarkersFound = len(found)
 	out.DurableMs = mkStat(found)
+	stored := w.probe.foundByMarkerMs()
+	var over []float64
+	for marker, deliveries := range s.markerRelayMs {
+		wait, ok := stored[marker]
+		if !ok {
+			continue
+		}
+		out.PairedMarkers++
+		out.MarkerPairs = append(out.MarkerPairs, markerPair{Marker: marker, StoreMs: wait, DeliveryMs: slices.Clone(deliveries)})
+		for _, delivery := range deliveries {
+			over = append(over, delivery-wait)
+		}
+	}
+	slices.SortFunc(out.MarkerPairs, func(a, b markerPair) int { return cmp.Compare(a.Marker, b.Marker) })
+	out.DeliveryOverStoreMs = mkStat(over)
+	for _, d := range w.docs {
+		d.mu.Lock()
+		for _, t := range d.markers {
+			if t.unsent {
+				continue
+			}
+			_, found := stored[t.number]
+			md := markerDelivery{Marker: t.number, Found: found, Receivers: t.receivers, Received: t.got, Delivery: t.delivery()}
+			if t.got > 0 {
+				first := t.firstMs
+				md.FirstDeliveryMs = &first
+			}
+			out.MarkerDeliveries = append(out.MarkerDeliveries, md)
+			if found {
+				continue
+			}
+			switch md.Delivery {
+			case markerDelivered:
+				out.MarkersDeliveredNotFound++
+			case markerDeliveryUnknown:
+				out.MarkersDeliveryUnknownNotFound++
+			case markerNotDelivered:
+				out.MarkersNeitherStoredNorDelivered++
+			}
+		}
+		d.mu.Unlock()
+	}
+	slices.SortFunc(out.MarkerDeliveries, func(a, b markerDelivery) int { return cmp.Compare(a.Marker, b.Marker) })
 	return out
 }
 
 func (w *editorWorkload) waitSchedules() { w.schedules.Wait() }
 
 func (w *editorWorkload) wait() { w.all.Wait() }
-
-const durableProbeQuery = `select version from doc_updates where artifact_id = $1::text::uuid and version > $2 and position($3 in update) > 0`
-
-const durableGiveUp = 60 * time.Second
-
-type durableProbe struct {
-	conn *pgx.Conn
-
-	mu      sync.Mutex
-	floors  map[string]int64
-	pending []pendingMarker
-	found   []float64
-}
-
-type pendingMarker struct {
-	doc      string
-	marker   []byte
-	sent     time.Time
-	inWindow bool
-	floor    int64
-}
-
-func newDurableProbe(ctx context.Context, url string, docs []string) (*durableProbe, error) {
-	connectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	conn, err := connectAs(connectCtx, url, "loadgen-durable-probe")
-	if err != nil {
-		return nil, err
-	}
-	p := &durableProbe{conn: conn, floors: map[string]int64{}}
-	rows, err := conn.Query(connectCtx, `select artifact_id::text, max(version) from doc_updates where artifact_id = any($1::text[]::uuid[]) group by artifact_id`, docs)
-	if err != nil {
-		conn.Close(context.Background())
-		return nil, err
-	}
-	for rows.Next() {
-		var doc string
-		var version int64
-		if err := rows.Scan(&doc, &version); err != nil {
-			rows.Close()
-			conn.Close(context.Background())
-			return nil, err
-		}
-		p.floors[doc] = version
-	}
-	if err := rows.Err(); err != nil {
-		conn.Close(context.Background())
-		return nil, err
-	}
-	return p, nil
-}
-
-func (p *durableProbe) add(doc, marker string, sent time.Time, inWindow bool) {
-	p.mu.Lock()
-	p.pending = append(p.pending, pendingMarker{doc: doc, marker: []byte(marker), sent: sent, inWindow: inWindow, floor: p.floors[doc]})
-	p.mu.Unlock()
-}
-
-func (p *durableProbe) loop(ctx context.Context) {
-	defer p.conn.Close(context.Background())
-	t := time.NewTicker(10 * time.Millisecond)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		p.mu.Lock()
-		look := slices.Clone(p.pending)
-		p.mu.Unlock()
-		if len(look) == 0 {
-			continue
-		}
-		batch := &pgx.Batch{}
-		for _, m := range look {
-			batch.Queue(durableProbeQuery, m.doc, m.floor, m.marker)
-		}
-		results := p.conn.SendBatch(ctx, batch)
-		versions := make([]int64, len(look))
-		for i := range look {
-			if err := results.QueryRow().Scan(&versions[i]); err != nil {
-				versions[i] = -1
-			}
-		}
-		_ = results.Close()
-		if ctx.Err() != nil {
-			return
-		}
-		now := time.Now()
-		p.mu.Lock()
-		kept := p.pending[:0]
-		for i, m := range p.pending {
-			if i < len(look) && versions[i] >= 0 {
-				if m.inWindow {
-					p.found = append(p.found, float64(now.Sub(m.sent))/1e6)
-				}
-				p.floors[m.doc] = max(p.floors[m.doc], versions[i])
-				continue
-			}
-			if now.Sub(m.sent) > durableGiveUp {
-				continue
-			}
-			kept = append(kept, m)
-		}
-		p.pending = kept
-		p.mu.Unlock()
-	}
-}
-
-func (p *durableProbe) foundMs() []float64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return slices.Clone(p.found)
-}

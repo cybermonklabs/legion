@@ -144,7 +144,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 			route.Caller.Refusal = apicode.IssueCreateScopeRequired
 		}},
 		{"a socket's rule on a route", "GET /api/v1/limits", func(route *routeDecl) {
-			route.Caller = callerRule{Kind: callerSignInOrBrokerToken}
+			route.Caller = callerRule{Kind: callerPageOrBrokerToken}
 		}},
 	}
 	for _, plant := range plants {

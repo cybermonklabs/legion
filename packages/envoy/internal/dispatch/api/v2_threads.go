@@ -463,6 +463,9 @@ func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentLi
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
+	if basis.sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
+	}
 	return s.listETag(hash, trees)
 }
 

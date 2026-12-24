@@ -40,7 +40,7 @@ const (
 	callerIssueCreator
 	callerStepWriter
 	callerProjectDaemon
-	callerSignInOrBrokerToken
+	callerPageOrBrokerToken
 	callerExclusionRosterReader
 	callerThePerson
 	callerPersonalCredential
@@ -154,8 +154,8 @@ func (kind callerKind) facts() callerKindFacts {
 		return callerKindFacts{name: "callerProjectDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			message:  "only this project's Legion daemon, on its own broker token that holds legion-status, makes this write",
 			lateGate: (*server).gateProjectDaemon}
-	case callerSignInOrBrokerToken:
-		return callerKindFacts{name: "callerSignInOrBrokerToken", auth: "any", code: apicode.DocSocketCredentialRefused,
+	case callerPageOrBrokerToken:
+		return callerKindFacts{name: "callerPageOrBrokerToken", auth: "any", code: apicode.DocSocketCredentialRefused,
 			message: docSocketCredentialRefusal, socketGate: (*server).refuseDocumentSocketCredential}
 	case callerThePerson:
 		return callerKindFacts{name: "callerThePerson", auth: "any", scopes: v2PersonScope, intoAnotherSession: true, code: apicode.PersonPodToken,
@@ -313,7 +313,7 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 
 var socketMounts = []routeDecl{
 	{Method: http.MethodGet, Pattern: liveSocketPattern, Caller: callerRule{Kind: callerSignedIn}},
-	{Method: http.MethodGet, Pattern: documentSocketPattern, Caller: callerRule{Kind: callerSignInOrBrokerToken}},
+	{Method: http.MethodGet, Pattern: documentSocketPattern, Caller: callerRule{Kind: callerPageOrBrokerToken}},
 }
 
 func declaredSocket(pattern string) routeDecl {

@@ -1,5 +1,13 @@
 {
   "properties": {
+    "delete_count": {
+      "description": "The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at another count is refused 409 and stores nothing. A rebuild from the latest saved version stores no caller's text and is not judged by it.",
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "markdown": {
       "type": [
         "null",

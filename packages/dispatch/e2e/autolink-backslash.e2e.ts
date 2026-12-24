@@ -1,21 +1,4 @@
-/** A link whose text is its own address, which the live editor's `getMarkdown()` writes as an
- *  autolink `<…>`. CommonMark reads no escape inside an autolink, so a backslash the writer
- *  escapes there is one more backslash in the address every reader reads. A priority's
- *  description is the one page that stores `getMarkdown()`
- *  (`web/src/features/priorities/PriorityDescription.tsx`, `save`), so each row loads its tree
- *  into that editor with `setDocumentJSON`, which runs no parser, through the handle a browser
- *  check reaches the live editor by (`window.__dispatchEditorHandles`,
- *  `web/src/features/doc/editor.ts`).
- *
- *  The addresses are `https://x.y/a\` (a backslash before the autolink's closing `>`),
- *  `https://x.y/a\b`, `https://x.y/a\\b`, `https://x.y/a\*b` (a backslash before ASCII
- *  punctuation) and the control `https://x.y/a`, each after the text `see ` in a paragraph and
- *  alone in the body cell of a one-column table. The live editor's writing of each row must read
- *  back as the link, its address and its text both the row's address, to the browser's engine and
- *  to Go's reader of an uploaded document, and the description's save and a reload must keep that
- *  writing byte for byte.
- *
- *  @stack real each row saves the description through the page and reads back what the server
+/** @stack real each row saves the description through the page and reads back what the server
  *  stored, uploads the editor's writing as a document and reads the tree the server's reader
  *  stored for it, and draws the description again from the store after a reload
  */
