@@ -509,6 +509,18 @@
     },
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "controlCreate",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).AddStream",
+      "store": "STOREAUDIT_CONTROL",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "durableNames",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
       "store": "ENVOY_NOTIFICATIONS",
