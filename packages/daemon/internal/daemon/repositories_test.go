@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -1112,26 +1113,28 @@ func TestAnAdoptedPanesRepositoryIsTheOneItsIssueWorks(t *testing.T) {
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
 	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-2", Tree: "LEGION-2", Project: "LEGION", Title: "root", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "A", Repo: "zeta/tools", DefaultBranch: "main", GitHubRepo: "zeta/tools"})
-	issues := map[claim.Token]string{}
-	for _, issue := range []string{"LEGION-2", "LEGION-9"} {
+	claims := map[claim.Token]supervise.Claim{}
+	want := map[string]string{"LEGION-2": "zeta/tools", "LEGION-9": "Acme/Widgets", "LEGION-10": "different/workspace"}
+	for _, issue := range []string{"LEGION-2", "LEGION-9", "LEGION-10"} {
 		token, err := claim.NewToken("legion", issue, claim.RoleImplementer)
 		if err != nil {
 			t.Fatal(err)
 		}
-		issues[token] = issue
-	}
-	issueOf := func(_ context.Context, token claim.Token) (string, error) {
-		issue, ok := issues[token]
-		if !ok {
-			return "", errors.New("no claim holds token " + string(token))
+		c := supervise.Claim{Token: token, Issue: issue}
+		if issue == "LEGION-10" {
+			workspace := ghrepo.MustParse("different/workspace")
+			c.WorkingRepository = &workspace
 		}
-		return issue, nil
+		claims[token] = c
 	}
-	repository := claimRepository(issueOf, w.issueRepository)
-	want := map[string]string{"LEGION-2": "zeta/tools", "LEGION-9": "Acme/Widgets"}
-	for token, issue := range issues {
-		if got, err := repository(ctx, token); err != nil || got.String() != want[issue] {
-			t.Errorf("the repository of %s = %q, %v; want %q", token, got, err, want[issue])
+	read := func(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+		c, ok := claims[token]
+		return c, ok, nil
+	}
+	repository := claimRepository(read, w.issueRepository)
+	for token, c := range claims {
+		if got, err := repository(ctx, token); err != nil || got.String() != want[c.Issue] {
+			t.Errorf("the repository of %s = %q, %v; want %q", token, got, err, want[c.Issue])
 		}
 	}
 	if got, err := repository(ctx, claim.ControllerToken("legion")); err == nil {

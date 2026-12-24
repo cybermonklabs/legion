@@ -1585,7 +1585,7 @@ func TestRealTmuxRecoversTheExactEngineLaunchWithALostReply(t *testing.T) {
 			t.Fatalf("different %s found a process: %+v, %t, %v", mismatch.field, loc, found, err)
 		}
 	}
-	var found runtime.Locator
+	var found runtime.LocatedEngineLaunch
 	testwait.Eventually(t, "the exact engine launch to be recoverable", func() bool {
 		var ok bool
 		var err error
@@ -1595,11 +1595,12 @@ func TestRealTmuxRecoversTheExactEngineLaunchWithALostReply(t *testing.T) {
 		}
 		return ok
 	})
-	if err := r.rt.ReconcileOrphans(ctx, []runtime.Known{{Claim: spec.Claim, Locator: &found}}, 0); err != nil {
+	if err := r.rt.ReconcileOrphans(ctx, []runtime.Known{{Claim: spec.Claim, Locator: &found.Locator}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	listing := r.mustTmux("list-panes", "-a", "-F", "#{pane_id} #{pane_start_command}")
-	if found.Claim != spec.Claim || !strings.Contains(listing, found.Tmux.Pane+" ") || strings.Count(listing, "worker-shim") != 1 {
+	if !found.Repository.IsZero() || found.Locator.Claim != spec.Claim ||
+		!strings.Contains(listing, found.Locator.Tmux.Pane+" ") || strings.Count(listing, "worker-shim") != 1 {
 		t.Fatalf("the original worker was not retained by its locator: %+v\n%s", found, listing)
 	}
 }

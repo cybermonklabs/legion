@@ -125,7 +125,7 @@ func (f *e6DaemonFeed) start() func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- f.w.runEngineFeed(pg.Worker(ctx, pg.ClassFacts)) }()
+	go func() { done <- f.w.runEngineFeed(pg.Worker(ctx, pg.ClassFacts), make(chan struct{})) }()
 	stop := sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -495,9 +495,9 @@ type e6BurstMessages struct {
 	meter *e6BurstMeter
 }
 
-func (m *e6BurstMessages) Next() (jetstream.Msg, error) {
+func (m *e6BurstMessages) Next(opts ...jetstream.NextOpt) (jetstream.Msg, error) {
 	m.meter.inMisplaced.Store(false)
-	msg, err := m.MessagesContext.Next()
+	msg, err := m.MessagesContext.Next(opts...)
 	if err == nil {
 		switch msg.Subject() {
 		case m.meter.ordinary:

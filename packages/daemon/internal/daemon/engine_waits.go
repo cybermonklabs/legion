@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,39 +26,79 @@ type engineDeliveryKey struct {
 	kind, attempt, wait string
 }
 
-type engineDeliveryRetries map[engineDeliveryKey]time.Time
+const engineWaitRetryBase = time.Second
+
+type engineDeliveryRetry struct {
+	at       time.Time
+	failures int
+	seen     bool
+}
+
+type engineDeliveryRetries map[engineDeliveryKey]engineDeliveryRetry
 
 func (r engineDeliveryRetries) try(w *workflowRuntime, key engineDeliveryKey, deliver func() error) error {
-	if r[key].After(w.clockNow()) {
+	retry := r[key]
+	retry.seen = true
+	if retry.at.After(w.clockNow()) {
+		r[key] = retry
 		return nil
 	}
 	if err := deliver(); err != nil {
-		r[key] = w.clockNow().Add(time.Second)
+		retry.failures++
+		retry.at = w.clockNow().Add(backoff.Wait(engineWaitRetryBase, retry.failures))
+		r[key] = retry
 		return fmt.Errorf("%s for attempt %s, wait %q: %w", key.kind, key.attempt, key.wait, err)
 	}
 	delete(r, key)
 	return nil
 }
 
-func (r engineDeliveryRetries) next(deadline *time.Time) *time.Time {
-	for _, at := range r {
-		if deadline == nil || at.Before(*deadline) {
-			deadline = &at
+func (r engineDeliveryRetries) finishPass(deadline *time.Time, complete bool) *time.Time {
+	var next time.Time
+	for key, retry := range r {
+		if !retry.seen {
+			if complete {
+				delete(r, key)
+			}
+			continue
 		}
+		retry.seen = false
+		r[key] = retry
+		if next.IsZero() || retry.at.Before(next) {
+			next = retry.at
+		}
+	}
+	if !next.IsZero() && (deadline == nil || next.Before(*deadline)) {
+		return &next
 	}
 	return deadline
 }
 
+type engineWaitPassError struct{ error }
+
+func (e engineWaitPassError) Unwrap() error { return e.error }
+
+func engineWaitNeedsRescan(err error) bool {
+	var passErr engineWaitPassError
+	return errors.As(err, &passErr)
+}
+
 func (w *workflowRuntime) runEngineWaits(ctx context.Context) {
 	retries := make(engineDeliveryRetries)
+	var failures int
 	for ctx.Err() == nil {
 		deadline, err := w.engineWaitPass(ctx, retries)
 		if err != nil {
 			w.log.Error("could not settle a Dispatch engine wait", "error", err)
-			retry := w.clockNow().Add(time.Second)
+		}
+		if engineWaitNeedsRescan(err) {
+			failures++
+			retry := w.clockNow().Add(backoff.Wait(engineWaitRetryBase, failures))
 			if deadline == nil || retry.Before(*deadline) {
 				deadline = &retry
 			}
+		} else {
+			failures = 0
 		}
 		var timer *time.Timer
 		var due <-chan time.Time
@@ -80,15 +121,10 @@ func (w *workflowRuntime) engineWaitPass(ctx context.Context, retries engineDeli
 	if !w.engineProjectionReady() {
 		return nil, nil
 	}
-	now := w.clockNow()
-	for key, at := range retries {
-		if !at.After(now) {
-			delete(retries, key)
-		}
-	}
 	firstTurns := w.deliverEngineFirstTurns(ctx, retries)
 	deadline, err := w.settleEngineWaits(ctx, retries)
-	return retries.next(deadline), errors.Join(firstTurns, err)
+	err = errors.Join(firstTurns, err)
+	return retries.finishPass(deadline, !engineWaitNeedsRescan(err)), err
 }
 
 func (w *workflowRuntime) settleEngineWaits(ctx context.Context, retries engineDeliveryRetries) (*time.Time, error) {
@@ -100,14 +136,14 @@ func (w *workflowRuntime) settleEngineWaits(ctx context.Context, retries engineD
 		ready, err = record.ReadyEngineWaits(ctx, tx, now)
 		return err
 	}); err != nil {
-		return nil, errors.Join(result, err)
+		return nil, errors.Join(result, engineWaitPassError{err})
 	}
 	for _, key := range ready {
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := record.ResolveEngineWait(ctx, tx, key.AttemptID, key.WaitID, now)
 			return err
 		}); err != nil {
-			result = errors.Join(result, err)
+			result = errors.Join(result, engineWaitPassError{err})
 		}
 	}
 	var pending []record.EngineWait
@@ -121,7 +157,7 @@ func (w *workflowRuntime) settleEngineWaits(ctx context.Context, retries engineD
 		deadline, err = record.NextEngineWaitDeadline(ctx, tx)
 		return err
 	}); err != nil {
-		return nil, errors.Join(result, err)
+		return nil, errors.Join(result, engineWaitPassError{err})
 	}
 	for _, wait := range pending {
 		err := retries.try(w, engineDeliveryKey{"deliver wake", wait.AttemptID, wait.ID}, func() error {
@@ -133,17 +169,17 @@ func (w *workflowRuntime) settleEngineWaits(ctx context.Context, retries engineD
 }
 
 func (w *workflowRuntime) deliverEngineWake(ctx context.Context, wait record.EngineWait) error {
-	var started bool
+	var started, first bool
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		started, err = record.BeginEngineWake(ctx, tx, wait)
+		started, first, err = record.BeginEngineWake(ctx, tx, wait)
 		return err
 	}); err != nil || !started {
 		return err
 	}
 	if err := w.sendEngineTurn(ctx, wait.SessionID, "engine-wait:"+wait.AttemptID+":"+wait.ID,
 		"Your wait ended. Read your work record in Dispatch."); err != nil {
-		if errors.Is(err, notify.ErrSessionNotConnected) {
+		if first && errors.Is(err, notify.ErrSessionNotConnected) {
 			return errors.Join(err, store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 				return record.RejectEngineWake(ctx, tx, wait)
 			}))
@@ -162,7 +198,7 @@ func (w *workflowRuntime) recordEngineWakeFacts(ctx context.Context, retries eng
 		pending, err = record.PendingEngineWakeFacts(ctx, tx)
 		return err
 	}); err != nil {
-		return err
+		return engineWaitPassError{err}
 	}
 	var result error
 	for _, key := range pending {
@@ -208,7 +244,7 @@ func (w *workflowRuntime) deliverEngineFirstTurns(ctx context.Context, retries e
 		turns, err = record.ReadyEngineFirstTurns(ctx, tx, w.dispatchProject)
 		return err
 	}); err != nil {
-		return err
+		return engineWaitPassError{err}
 	}
 	var result error
 	for _, turn := range turns {
@@ -233,7 +269,7 @@ func (w *workflowRuntime) recordEngineWaitFacts(ctx context.Context, retries eng
 		pending, err = record.PendingEngineWaitFacts(ctx, tx)
 		return err
 	}); err != nil {
-		return err
+		return engineWaitPassError{err}
 	}
 	var result error
 	for _, key := range pending {

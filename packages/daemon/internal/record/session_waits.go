@@ -209,27 +209,28 @@ func PendingEngineWakes(ctx context.Context, tx pgx.Tx) ([]EngineWait, error) {
 }
 
 // BeginEngineWake makes the attempt ready to accept another declaration before Envoy can start a turn.
-func BeginEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait) (bool, error) {
+func BeginEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait) (started, first bool, err error) {
 	var current string
-	err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 and session_id = $2 for update`,
+	err = tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 and session_id = $2 for update`,
 		w.AttemptID, w.SessionID).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil || (current != SessionWanted && current != SessionRunning && current != SessionWaiting) {
-		return false, err
+		return false, false, err
 	}
 	tag, err := tx.Exec(ctx, `update declared_waits as w set wake_started = true
 		where w.attempt_id = $1 and w.wait_id = $2 and w.state = 'woken' and w.delivered_at is null
 		  and ($3 or w.wake_started) and exists (select 1 from engine_issues i where `+currentEngineWaitRun+`)`,
 		w.AttemptID, w.ID, current == SessionWanted)
 	if err != nil || tag.RowsAffected() == 0 {
-		return false, err
+		return false, false, err
 	}
-	if current == SessionWanted {
-		_, err = tx.Exec(ctx, `update session_attempts set state = 'running' where attempt_id = $1`, w.AttemptID)
+	if current != SessionWanted {
+		return true, false, nil
 	}
-	return err == nil, err
+	_, err = tx.Exec(ctx, `update session_attempts set state = 'running' where attempt_id = $1`, w.AttemptID)
+	return err == nil, true, err
 }
 
 // RejectEngineWake restores wanted only when Envoy says the recipient did not accept this wake.

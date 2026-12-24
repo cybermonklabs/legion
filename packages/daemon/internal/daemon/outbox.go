@@ -937,6 +937,12 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	if err != nil {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
+	switch payload.(type) {
+	case record.ConflictConfirm, record.MergeQueueRead, record.PullRequestBranchRead, record.PullRequestLinkRead:
+		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
+			return err
+		}
+	}
 	switch value := payload.(type) {
 	case record.StatusWrite:
 		return r.status(ctx, row, value)
@@ -1969,6 +1975,12 @@ func messageKey(project string, row int64) string {
 }
 
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
+	switch payload.Kind {
+	case "worker-silent", record.WorkerBackgroundStalledNotice:
+		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
+			return err
+		}
+	}
 	if err := r.deliverNotice(ctx, row, payload); err != nil {
 		return err
 	}
@@ -2497,6 +2509,12 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 }
 
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
+	switch payload.Kind {
+	case record.ArchitectStalledNotice, record.TreeStalledNotice:
+		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
+			return err
+		}
+	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
 		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
@@ -2826,7 +2844,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
 	}
-	if payload.Op == "start" && payload.Role != claim.RoleArchitect {
+	if payload.Op == "start" && (payload.Role != claim.RoleArchitect || payload.News) {
 		if owns, err := record.EngineOwnsIssue(ctx, r.pool, row.Issue); err != nil || owns {
 			return err
 		}

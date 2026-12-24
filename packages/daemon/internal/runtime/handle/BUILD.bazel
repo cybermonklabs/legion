@@ -16,7 +16,10 @@ go_library(
         "sessionwork.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/handle",
-    visibility = ["//packages/daemon:__subpackages__"],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/internal/runtime/tmux:__pkg__",
+    ],
     deps = [
         ":credential",
         "//packages/daemon/internal/claim",

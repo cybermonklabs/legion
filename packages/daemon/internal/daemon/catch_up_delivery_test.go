@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -72,6 +73,65 @@ func (d *catchUpDelivery) deliver(t *testing.T) (record.Notice, []record.Notice)
 		published = append(published, sent.payload.(record.Notice))
 	}
 	return queued, published
+}
+
+func TestQueuedLegacySilenceNoticesDoNotReachAnA2Architect(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			d := newCatchUpDelivery(t)
+			const issue = "LEGION-1"
+			notices := []record.Notice{
+				{Kind: "worker-silent", Role: claim.RoleImplementer, Phase: phase.Implementing, Reason: "a phase worker fell silent"},
+				{Kind: record.WorkerBackgroundStalledNotice, Role: claim.RoleImplementer, Phase: phase.Implementing, Reason: "background work ran past its bound"},
+			}
+			rows := make([]record.OutboxRow, len(notices))
+			for i, notice := range notices {
+				rows[i] = leasedOutboxRow(t, d.pool, d.records, mustOutboxRow(t, issue, notice, d.now))
+			}
+			d.write(t, "record engine mode", func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "LEGION",
+					Status: "in_progress", Mode: mode, ModeEpoch: 1, RunEpoch: 1, Revision: 1, AppliedEventSeq: 1})
+				return err
+			})
+			for i, notice := range notices {
+				if err := d.runner.notice(t.Context(), rows[i], notice); err != nil {
+					t.Fatalf("execute the queued %s notice: %v", notice.Kind, err)
+				}
+				if err := d.runner.finish(t.Context(), rows[i]); err != nil {
+					t.Fatalf("finish the queued %s notice: %v", notice.Kind, err)
+				}
+			}
+			var got []record.NoticeKind
+			for _, sent := range d.publisher.published() {
+				got = append(got, sent.payload.(record.Notice).Kind)
+			}
+			var want []record.NoticeKind
+			if mode == "a1" {
+				want = []record.NoticeKind{"worker-silent", record.WorkerBackgroundStalledNotice}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("queued legacy notices reached the %s architect: %v, want %v", mode, got, want)
+			}
+		})
+	}
+}
+
+func TestA2ArchitectStillReceivesStartupCatchUp(t *testing.T) {
+	t.Parallel()
+	d := newCatchUpDelivery(t)
+	const issue = "LEGION-1"
+	d.write(t, "record A2 ownership", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "LEGION",
+			Status: "in_progress", Mode: "a2", ModeEpoch: 1, RunEpoch: 1, Revision: 1, AppliedEventSeq: 1})
+		return err
+	})
+	keptCatchUp(t, d.pool, d.records, issue, 1, d.now)
+	_, published := d.deliver(t)
+	if len(published) != 1 || published[0].Kind != "catch-up" || published[0].CatchUp == nil ||
+		published[0].Role != claim.RoleArchitect || published[0].CatchUp.Launch != 1 {
+		t.Fatalf("published %+v, want one startup catch-up for the A2 architect's launch", published)
+	}
 }
 
 func TestACatchUpQueuedBeforeAGateRegistrationReportsTheRegistrationItIsDeliveredAfter(t *testing.T) {

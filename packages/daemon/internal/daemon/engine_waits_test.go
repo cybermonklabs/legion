@@ -69,7 +69,8 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 	t.Helper()
 	type sentWake struct {
 		Target        string `json:"target_session"`
-		Source        string `json:"source_session"`
+		Source        string `json:"source"`
+		SourceSession string `json:"source_session"`
 		Text          string `json:"message"`
 		ID            string `json:"idempotency_key"`
 		ConnectedOnly bool   `json:"connected_only"`
@@ -135,8 +136,8 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 		t.Fatalf("sent %d wakes, want one", len(requests))
 	}
 	sent := <-requests
-	if sent.Target != wait.SessionID || sent.Source != "legion-daemon:TEST" || !sent.ConnectedOnly ||
-		sent.ID != "engine-wait:"+wait.AttemptID+":"+wait.ID || sent.Text == "" {
+	if sent.Target != wait.SessionID || sent.Source != "agent" || sent.SourceSession != "legion-daemon:TEST" || !sent.ConnectedOnly ||
+		sent.ID != "engine-wait:"+wait.AttemptID+":"+wait.ID || sent.Text != "Your wait ended. Read your work record in Dispatch." {
 		t.Fatalf("wrong exact-session wake: %d requests, %+v", len(requests), sent)
 	}
 	if len(facts) != 2 {
@@ -198,7 +199,7 @@ func TestEngineWaitPassIsolatesFailedFactsAndStoppedRecipients(t *testing.T) {
 	w.outbox.dispatch = dispatch.New(server.URL, 1, nil)
 	retries := make(engineDeliveryRetries)
 	if deadline, err := w.engineWaitPass(ctx, retries); !errors.Is(err, notify.ErrSessionNotConnected) ||
-		deadline == nil || !deadline.Equal(now.Add(time.Second)) {
+		deadline == nil || deadline.Before(now.Add(500*time.Millisecond)) || deadline.After(now.Add(time.Second)) {
 		t.Fatalf("settle with a stopped session: retry at %v, error %v", deadline, err)
 	}
 	if got := len(sent); got != 2 {
@@ -220,5 +221,141 @@ func TestEngineWaitPassIsolatesFailedFactsAndStoppedRecipients(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEngineWakeRetriesOnlyWhileItsExactAttemptCanReceive(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		replies          [3]int
+		state            string
+		restart, replace bool
+	}{
+		{name: "stopped then reconnects", replies: [3]int{409, 409, 409}, state: record.SessionWanted},
+		{name: "missing then reconnects", replies: [3]int{404, 404, 404}, state: record.SessionWanted},
+		{name: "transient failure then daemon restarts", replies: [3]int{503, 503, 503}, state: record.SessionRunning, restart: true},
+		{name: "lost reply then disconnected", replies: [3]int{503, 409, 409}, state: record.SessionRunning, restart: true},
+		{name: "stopped then replaced", replies: [3]int{409, 409, 409}, state: record.SessionWanted, replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, _, _ := newEngineRequestFixture(t)
+			ctx := pg.Worker(t.Context(), pg.ClassFacts)
+			now := w.clockNow()
+			w.now = func() time.Time { return now }
+			wait := seedEngineWait(t, ctx, w, "00000000-0000-4000-8000-000000000012", "architect-session", true)
+			type message struct {
+				Target        string `json:"target_session"`
+				Key           string `json:"idempotency_key"`
+				ConnectedOnly bool   `json:"connected_only"`
+			}
+			sent := make(chan message, 5)
+			facts := make(chan engineevent.EngineSessionFactRequest, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/v1/messages/send":
+					var msg message
+					if err := json.NewDecoder(req.Body).Decode(&msg); err != nil {
+						t.Error(err)
+						http.Error(rw, "invalid wake", http.StatusBadRequest)
+						return
+					}
+					sent <- msg
+					if n := len(sent); n <= len(tc.replies) {
+						http.Error(rw, "wake not confirmed", tc.replies[n-1])
+						return
+					}
+					_, _ = rw.Write([]byte(`{"event_id":"wake-event"}`))
+				case "/api/v2/issues/TEST-215/session-facts":
+					var fact engineevent.EngineSessionFactRequest
+					if err := json.NewDecoder(req.Body).Decode(&fact); err != nil {
+						t.Error(err)
+						http.Error(rw, "invalid fact", http.StatusBadRequest)
+						return
+					}
+					facts <- fact
+					rw.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":12,"result":null}`, fact.RequestID)
+				default:
+					http.NotFound(rw, req)
+				}
+			}))
+			defer server.Close()
+			w.outbox.notices = notify.New(server.URL, "")
+			w.outbox.dispatch = dispatch.New(server.URL, 1, nil)
+			retries := make(engineDeliveryRetries)
+			var deadline *time.Time
+			for n := 1; n <= 3; n++ {
+				var err error
+				deadline, err = w.engineWaitPass(ctx, retries)
+				disconnected := tc.replies[n-1] != http.StatusServiceUnavailable
+				if deadline == nil || err == nil || errors.Is(err, notify.ErrSessionNotConnected) != disconnected {
+					t.Fatalf("wake failure %d: deadline %v, error %v", n, deadline, err)
+				}
+				if len(sent) != n || len(facts) != 0 {
+					t.Fatalf("on failure %d sent %d wakes and %d running facts", n, len(sent), len(facts))
+				}
+				if n < 3 {
+					now = *deadline
+				}
+			}
+			if delay := deadline.Sub(now); delay < 2*time.Second || delay > 4*time.Second {
+				t.Errorf("third failed wake retries after %s, want 2s to 4s", delay)
+			}
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				attempt, found, err := record.ReadSessionAttempt(ctx, tx, wait.AttemptID)
+				if err != nil || !found || attempt.State != tc.state {
+					t.Fatalf("after Envoy refused or lost the reply, attempt state %q, found %t, error %v; want %s", attempt.State, found, err, tc.state)
+				}
+				if !tc.replace {
+					return nil
+				}
+				return record.ReplaceSessionAttempt(ctx, tx, attempt, "00000000-0000-4000-8000-000000000013", 11, now)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(100 * time.Millisecond)
+			next, err := w.engineWaitPass(ctx, retries)
+			if err != nil || len(sent) != 3 || len(facts) != 0 {
+				t.Fatalf("unscheduled pass sent %d wakes and %d running facts, error %v", len(sent), len(facts), err)
+			}
+			if tc.replace {
+				if next != nil {
+					t.Fatalf("a replaced attempt still scheduled a wake retry at %v", next)
+				}
+				now = *deadline
+				if next, err := w.engineWaitPass(ctx, retries); next != nil || err != nil || len(sent) != 3 || len(facts) != 0 {
+					t.Fatalf("after the old deadline, sent %d wakes and %d running facts; retry %v, error %v", len(sent), len(facts), next, err)
+				}
+				return
+			}
+			if next == nil || !next.Equal(*deadline) {
+				t.Fatalf("unrelated pass changed wake retry from %v to %v", deadline, next)
+			}
+			if tc.restart {
+				retries = make(engineDeliveryRetries)
+			} else {
+				now = *deadline
+			}
+			if next, err := w.engineWaitPass(ctx, retries); next != nil || err != nil {
+				t.Fatalf("retry with a connected recipient: next %v, error %v", next, err)
+			}
+			if next, err := w.engineWaitPass(ctx, retries); next != nil || err != nil {
+				t.Fatalf("pass after sending the wake: next %v, error %v", next, err)
+			}
+			if len(sent) != 4 || len(facts) != 1 {
+				t.Fatalf("after reconnect sent %d wakes and %d running facts, want four tries and one fact", len(sent), len(facts))
+			}
+			want := message{Target: wait.SessionID, Key: "engine-wait:" + wait.AttemptID + ":" + wait.ID, ConnectedOnly: true}
+			for range 4 {
+				if got := <-sent; got != want {
+					t.Fatalf("wake changed across retry: %+v, want %+v", got, want)
+				}
+			}
+			if fact := <-facts; fact.SessionAttempt != wait.AttemptID || fact.State != "running" ||
+				fact.SessionID == nil || *fact.SessionID != wait.SessionID {
+				t.Fatalf("wrong committed wake fact: %+v", fact)
+			}
+		})
 	}
 }

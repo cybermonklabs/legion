@@ -273,22 +273,29 @@ func TestLaunchReadsNoRoleFileFromGitHub(t *testing.T) {
 	}
 	const localRole = "Role text planted in the working copy."
 	const githubRole = "Role text planted on the legacy GitHub branch."
-	if err := os.WriteFile(path, []byte(localRole), 0o600); err != nil {
+	const frontMatter = "---\ntype: review\nmodel: fixture-model\n---\n"
+	if err := os.WriteFile(path, []byte(frontMatter+localRole), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	repo := ghrepo.MustParse("acme/widgets")
 	github := newRoleFileGitHub(t, map[string]string{
-		"/repos/acme/widgets/contents/.legion/roles/implementer.md": githubRole,
+		"/repos/acme/widgets/contents/.legion/roles/implementer.md": frontMatter + githubRole,
 	})
 	files, _, _ := recordingRoleFiles(github)
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	builder := specs{
 		stateDir: work,
+		project:  "legion",
+		prompts:  composer,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "trunk"}, nil
 		},
 		roleFile: files.read,
 	}
-	c := supervise.Claim{Issue: "LEGION-71", Tree: "LEGION-71", Role: claim.RoleImplementer}
+	c := supervise.Claim{Project: "legion", Issue: "LEGION-71", Tree: "LEGION-71", Role: claim.RoleImplementer}
 	start := runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a2", RuntimeHandle: "rh_fixture"}
 	spec, err := builder.EngineSpawnSpec(t.Context(), c, start)
 	if err != nil {
@@ -306,6 +313,18 @@ func TestLaunchReadsNoRoleFileFromGitHub(t *testing.T) {
 	}
 	if spec.Prompt.RepositoryRole != "" || strings.Contains(prompt, localRole) || strings.Contains(prompt, githubRole) {
 		t.Fatalf("daemon launch carried a role file instead of leaving it to the runtime: %q", prompt)
+	}
+	if spec.Model != "" || spec.PlanRole || !spec.PhaseCommits.Known || !spec.PhaseCommits.Commits {
+		t.Fatalf("metadata in a repository file changed the handle launch model or committing policy: %+v", spec)
+	}
+	legacy, err := builder.SpawnSpec(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if heads, roles := github.branchReads(), github.contentsReads(); len(heads) != 1 || len(roles) != 1 ||
+		legacy.Prompt.RepositoryRole != githubRole {
+		t.Fatalf("the A1 control did not read the planted role: branch heads %v, %d role files, role text %q",
+			heads, len(roles), legacy.Prompt.RepositoryRole)
 	}
 }
 

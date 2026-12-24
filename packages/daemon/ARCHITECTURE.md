@@ -27,14 +27,16 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The daemon saves its project cursor only after applying the page; a redelivery can repeat that work, but cannot skip an earlier fact with the same issue revision.
   A session request commits its attempt before the cursor moves.
   A separate launch worker starts it outside the journal read's timeout.
+  On startup the launch and turn delivery workers wait for replay to reach the journal's tail, so retired requests and stale waits do not act on the previous projection during recovery.
   For an engine wait, the daemon makes the attempt ready to receive the agent's next declaration before sending the wake.
   The wake's delivery and its outgoing Dispatch fact have separate durable receipts.
 
-- Facts still apply one at a time: admission can write records of a different tree.
+- Legacy intake facts apply one at a time: admission can write records of a different tree.
   The runner takes the pool's fact gate before it borrows a connection, then takes the exclusive project barrier before any other database lock in that transaction.
   The exclusive barrier also takes the older database-wide lock, so daemons of different releases still exclude each other during an upgrade.
 
-- `internal/issuelock` is taken before the project barrier every fact applies under (`internal/treelock`, through `store.TransactScoped`) and never while that barrier is held: an acceptance holds its issue's lock while its fact waits for the barrier.
+- `internal/issuelock` is taken before the legacy intake fact's project barrier (`internal/treelock`, through `store.TransactScoped`) and never while that barrier is held: an acceptance holds its issue's lock while its fact waits for the barrier.
+  The engine journal instead orders its own stream and fences each issue projection by the Dispatch event sequence.
 
 - One daemon serves a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   A second daemon on one state directory would take over the worker-stream socket, and `internal/issuelock` locks only within one process.
@@ -49,6 +51,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows neither the worker stream nor a runtime's implementation; a runtime reports process facts only.
+  The engine launch and receipt hooks can write Dispatch session facts while the machine holds that lock, so the next process event cannot overtake a session receipt.
 
 - Every start of a step an agent holds (any step but a merge or a step the owner does), a re-admitted tree's promoted worker included, waits until the step's logical agent and its actual claim are free, so a phase worker's agent does one step at a time.
 
@@ -88,10 +91,12 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
   An architect moves phases too, through `sign_off`, `retry_or_escalate`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
-- The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
+- In the legacy workflow, the daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
   A controller may park merged verification and resume it without dropping checks.
   Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
+
+- For an engine-owned issue, Dispatch decides closure and the daemon discards any queued legacy status writes when it learns the issue is done.
 
 - Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
 
@@ -231,11 +236,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A deployment may replace the job text of the planner, implementer, tester and reviewer alone (`role_prompt_files`); a repository's `.legion/roles/<role>.md` overlays or replaces the role prompt but keeps its `Working with Legion` section.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
-  A launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit.
+  A legacy launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit.
   So launches before a push has been heard since a launch first read the branch read the head and the file, the first launch of each role after a following push reads the file once and the controller walks its skills again at the new commit, and launches between pushes read nothing.
   A head read naming another commit within that hour is GitHub's lag behind the push: the launch reads the head once more a few seconds later, and the daemon learns nothing from a read that still lags; a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
   A push that does not follow the held commit, a deletion of the branch, or an hour since the daemon last learned the commit sends the next launch back to the head and the file, which bounds how long a push the daemon never hears leaves a launch on an older file.
   The boot gate checks that Oh My Pi resolves every task agent and skill a prompt names (root `ARCHITECTURE.md`, "Skills, in `skills/`").
+
+- For a requested engine session, tmux resolves the checkout and brief from Dispatch with its runtime credential, which does not go to the worker or the workflow engine.
+  It reads the role overlay at the verified checkout base with the configured Review App read lease, rather than through the worker's shared clone.
+  Agent Sandbox does not start engine sessions.
 
 ## Build and deploy
 

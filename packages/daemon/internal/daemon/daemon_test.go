@@ -2350,6 +2350,13 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	}
 	var body any
 	switch {
+	case r.URL.Path == "/api/v2/engine/events" && r.URL.Query().Get("project") == project:
+		after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		if err != nil {
+			t.Errorf("invalid engine journal cursor: %v", err)
+			return false
+		}
+		body = engineevent.EngineEventsPage{Events: []json.RawMessage{}, NextAfter: after}
 	case r.URL.Path == "/api/v2/engine/snapshot" && r.URL.Query().Get("project") == project:
 		body = engineevent.EngineSnapshot{
 			Project: project, Rank: engineevent.EngineSnapshotRank{OrderedKeys: []string{}},

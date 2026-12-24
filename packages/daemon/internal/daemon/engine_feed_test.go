@@ -20,6 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+type engineJournalReaderFunc func(context.Context, string, int64) (engineevent.EngineEventsPage, error)
+
+func (f engineJournalReaderFunc) EngineEventsAfter(ctx context.Context, project string, after int64) (engineevent.EngineEventsPage, error) {
+	return f(ctx, project, after)
+}
+
 type engineTestJournal []json.RawMessage
 
 func (j *engineTestJournal) EngineEventsAfter(_ context.Context, _ string, after int64) (engineevent.EngineEventsPage, error) {
@@ -120,7 +126,7 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 		w := &workflowRuntime{pool: pool, dispatchProject: project, engineFeed: consumer, engineEvents: reader, dispatch: reader, log: quietLogger()}
 		running, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
-		go func() { done <- w.runEngineFeed(pg.Worker(running, pg.ClassFacts)) }()
+		go func() { done <- w.runEngineFeed(pg.Worker(running, pg.ClassFacts), make(chan struct{})) }()
 		stop := sync.OnceFunc(func() {
 			cancel()
 			if err := <-done; err != nil {

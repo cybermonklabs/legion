@@ -37,6 +37,9 @@ func QueueEngineSessionFact(ctx context.Context, tx pgx.Tx, queue engineRequestQ
 	state, cause string, revision int64, at time.Time, waitID string,
 ) (string, error) {
 	identity := attempt.ID + ":" + strconv.FormatUint(attempt.LaunchGeneration, 10) + ":" + state
+	if state == SessionFailed || state == SessionEnded {
+		identity += ":" + cause
+	}
 	if waitID != "" {
 		identity += ":" + waitID
 	}

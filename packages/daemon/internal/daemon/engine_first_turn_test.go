@@ -33,9 +33,12 @@ func TestFirstRequestedTurnWaitsForReceiptAndUsesEnvoy(t *testing.T) {
 		t.Fatal(err)
 	}
 	type message struct {
-		Target string `json:"target_session"`
-		Text   string `json:"message"`
-		Key    string `json:"idempotency_key"`
+		Target        string `json:"target_session"`
+		Source        string `json:"source"`
+		SourceSession string `json:"source_session"`
+		Text          string `json:"message"`
+		Key           string `json:"idempotency_key"`
+		ConnectedOnly bool   `json:"connected_only"`
 	}
 	messages := make(chan message, 2)
 	listener := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
@@ -71,7 +74,8 @@ func TestFirstRequestedTurnWaitsForReceiptAndUsesEnvoy(t *testing.T) {
 		t.Fatalf("the receipted request sent %d first turns, want one", len(messages))
 	}
 	got := <-messages
-	if got.Target != session || got.Key != "engine-first-turn:"+a.ID || got.Text != "Begin the work described under Your work in your session instructions." {
+	if got.Target != session || got.Source != "agent" || got.SourceSession != "legion-daemon:TEST" || !got.ConnectedOnly ||
+		got.Key != "engine-first-turn:"+a.ID || got.Text != "Begin the work described under Your work in your session instructions." {
 		t.Fatalf("unexpected first turn: %+v", got)
 	}
 }

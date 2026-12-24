@@ -204,6 +204,9 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
+	if owns, err := record.EngineOwnsIssue(ctx, tx, issue.Key); err != nil || owns {
+		return err
+	}
 	if err := e.gateOpened(ctx, tx, issue); err != nil {
 		return err
 	}
@@ -229,9 +232,6 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if owns, err := record.EngineOwnsIssue(ctx, tx, issue.Key); err != nil || owns {
-		return err
-	}
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
 	}

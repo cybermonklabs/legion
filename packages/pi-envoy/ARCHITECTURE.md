@@ -20,6 +20,8 @@ claude-envoy is the same design for Claude Code.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
+  A replacement engine attempt can resume its predecessor's transcript.
+  The plugin skips first turns and wait wakes addressed to an older attempt before it claims their delivery, so a stored message cannot start a turn in the replacement.
 
 - These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 

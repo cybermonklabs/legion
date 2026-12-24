@@ -25,6 +25,10 @@ func (p fromFile) RoundTrip(request *http.Request) (*http.Response, error) {
 	}
 	data, err := os.ReadFile(string(p))
 	if err != nil {
+		var fileErr *os.PathError
+		if errors.As(err, &fileErr) {
+			err = fileErr.Err
+		}
 		return nil, fmt.Errorf("read runtime credential file: %w", err)
 	}
 	var credential struct {

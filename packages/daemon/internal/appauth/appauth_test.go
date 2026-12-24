@@ -222,15 +222,18 @@ func TestRetroGetsAReadOnlyLeaseEvenAfterAReviewer(t *testing.T) {
 	t.Parallel()
 	const owner = "sjawhar"
 	repo := ghrepo.MustParse(owner + "/legion")
+	apps := RoleApps{Plan: func(_ context.Context, issue string, _ claim.Role) (Planned, error) {
+		return Planned{EngineOwned: issue == "LEGION-44"}, nil
+	}}
 	bundles := GitHubBundles(sourceOf(ownerTokens{}, installedEverywhere(repo.String())),
-		servesOneOf(repo.String()), ghrepo.Renames{}, nil, nil, RoleApps{}, quietBundleLog())()
+		servesOneOf(repo.String()), ghrepo.Renames{}, nil, nil, apps, quietBundleLog())()
 	ctx := t.Context()
 	for i := range 3 {
 		var bundle ghconfig.Bundle
 		var err error
 		want := "review-token-for-sjawhar"
 		if i == 1 {
-			bundle, err = bundles.BundleForEngine(ctx, "LEGION-43", claim.RoleRetro, repo)
+			bundle, err = bundles.Bundle(ctx, "LEGION-44", claim.RoleRetro, repo)
 			want = "review-read-for-sjawhar"
 		} else {
 			bundle, err = bundles.Bundle(ctx, "LEGION-43", claim.RoleReviewer, repo)
@@ -252,8 +255,11 @@ func TestRetroNamedInAPlanUsesItsImplementationLease(t *testing.T) {
 	const owner = "sjawhar"
 	repo := ghrepo.MustParse(owner + "/legion")
 	reads := 0
-	apps := RoleApps{Plan: func(context.Context, string, claim.Role) (Planned, error) {
+	apps := RoleApps{Plan: func(_ context.Context, issue string, _ claim.Role) (Planned, error) {
 		reads++
+		if issue == "LEGION-44" {
+			return Planned{EngineOwned: true}, nil
+		}
 		return Planned{Defines: true, Type: plan.TypeImplementation}, nil
 	}}
 	bundles := GitHubBundles(sourceOf(ownerTokens{}, installedEverywhere(repo.String())),
@@ -262,12 +268,12 @@ func TestRetroNamedInAPlanUsesItsImplementationLease(t *testing.T) {
 	if err != nil || bundleTokens(t, legacy)[owner] != "implement-token-for-sjawhar" {
 		t.Fatalf("the plan's implementation role retro got no implementation lease: %v", err)
 	}
-	engine, err := bundles.BundleForEngine(t.Context(), "LEGION-43", claim.RoleRetro, repo)
+	engine, err := bundles.Bundle(t.Context(), "LEGION-44", claim.RoleRetro, repo)
 	if err != nil || bundleTokens(t, engine)[owner] != "review-read-for-sjawhar" {
 		t.Fatalf("the engine's built-in retro got no read-only lease: %v", err)
 	}
-	if reads != 1 {
-		t.Fatalf("legacy plan reads = %d, want one for the legacy role and none for the engine request", reads)
+	if reads != 2 {
+		t.Fatalf("plan seam reads = %d, want one per retro's issue", reads)
 	}
 }
 

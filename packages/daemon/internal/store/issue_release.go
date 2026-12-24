@@ -98,6 +98,7 @@ type releaseMark struct {
 	kind                           string
 	released                       int64
 	committed                      bool
+	engineOwned                    bool
 	teardown                       ReleaseTeardown
 	markedAt                       time.Time
 }
@@ -114,10 +115,11 @@ func readReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string, row 
 		array(select coalesce(c.role, '') from unnest(m.suspended) with ordinality t(token, n)
 			left join claims c on c.token = t.token order by t.n),
 		m.kind, m.committed, m.turn_start, m.teardown, m.marked_at,
-		coalesce((select p.id from pod_releases p where p.issue_release_id = m.id), 0)
+		coalesce((select p.id from pod_releases p where p.issue_release_id = m.id), 0),
+		exists (select 1 from engine_issues where issue_key = m.issue and mode = 'a2')
 		from issue_releases m where m.project = $1 and m.issue = $2`, project, issue).Scan(&mark.id, &mark.first,
 		&mark.boundary, &mark.last, &mark.started, &mark.wake, &tokens, &roles, &mark.kind, &mark.committed,
-		&mark.turn, &mark.teardown, &mark.markedAt, &mark.released)
+		&mark.turn, &mark.teardown, &mark.markedAt, &mark.released, &mark.engineOwned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseMark{}, false, nil
 	}
@@ -182,6 +184,10 @@ func (s *Store) IssueReleaseStop(ctx context.Context, project, issue string, row
 			return err
 		}
 		decision = mark.decision()
+		if mark.engineOwned && !mark.committed {
+			decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
+			return nil
+		}
 		overtaken, err := releaseOvertaken(ctx, tx, project, issue, mark)
 		if err != nil {
 			return err
@@ -237,6 +243,10 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 			return err
 		}
 		decision = mark.decision()
+		if mark.engineOwned && !mark.committed {
+			decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
+			return nil
+		}
 		decision.Act = ReleaseActs
 		_, paused, err := readOpenPauseByToken(ctx, tx, project, "")
 		if err != nil {
@@ -323,6 +333,9 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 			return nil
 		}
 		decision.Act, decision.Cause = ReleaseCancel, ReleaseCauseUnauthorized
+		if mark.engineOwned {
+			return nil
+		}
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status, rootPhase, rootStatus string
 		var lingering, rootLingering, retroHolds, checkOpen bool

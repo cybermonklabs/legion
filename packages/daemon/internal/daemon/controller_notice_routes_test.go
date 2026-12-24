@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -97,6 +99,55 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 				t.Fatalf("logged the alert lines %v for a %s, want none: only an alert is one", lines, tc.class)
 			}
 			testgolden.CheckText(t, daemonNoticeFixture(tc.golden), []byte(text+"\n"), *updateStateFixtures, daemonNoticeRewrite)
+		})
+	}
+}
+
+func TestQueuedLegacyStallNoticesDoNotWakeTheControllerForA2(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			var logged bytes.Buffer
+			runner, listener := routedOutbox(t, &logged, time.Now)
+			const issue = "LEGION-51"
+			for _, kind := range []record.NoticeKind{record.ArchitectStalledNotice, record.TreeStalledNotice} {
+				enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, issue, record.ControllerNotice{
+					Kind: kind, Role: claim.RoleArchitect, Reason: "a legacy stall detector reported the issue stopped",
+				}, time.Now()))
+			}
+			if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "LEGION",
+					Status: "in_progress", Mode: mode, ModeEpoch: 1, RunEpoch: 1, Revision: 1, AppliedEventSeq: 1})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got []record.NoticeKind
+			for _, envelope := range listener.publishes() {
+				if envelope.Payload == nil {
+					t.Fatal("the controller got a notice without a payload")
+				}
+				var payload record.ControllerNotice
+				if err := json.Unmarshal([]byte(*envelope.Payload), &payload); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, payload.Kind)
+			}
+			var want []record.NoticeKind
+			if mode == "a1" {
+				want = []record.NoticeKind{record.ArchitectStalledNotice, record.TreeStalledNotice}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the controller got legacy stall notices for %s: %v, want %v", mode, got, want)
+			}
+			if remaining := outboxRows(t, runner.pool); remaining != 0 {
+				t.Errorf("%d stall rows remain in %s, want none", remaining, mode)
+			}
 		})
 	}
 }

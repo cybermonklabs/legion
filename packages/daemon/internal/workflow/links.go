@@ -437,9 +437,6 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
 		return nil
 	}
-	if owns, err := record.EngineOwnsIssue(ctx, tx, issue.Key); err != nil || owns {
-		return err
-	}
 	name := prName(pr.Repo, pr.Number)
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("pull request %s merged while %s was in %s; it is not a task's own pull request", name, issue.Key, issue.Phase)}); err != nil {

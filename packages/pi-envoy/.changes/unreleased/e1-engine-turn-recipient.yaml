@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The Envoy plugin acknowledges a queued engine first turn or wait wake without delivering it when an Oh My Pi pane resumes that transcript under another launch attempt.
+  Messages for the current attempt and ordinary messages still take their usual delivery path.
+time: 2026-12-24T01:36:17Z
+custom:
+  Issue: INFRA-3570

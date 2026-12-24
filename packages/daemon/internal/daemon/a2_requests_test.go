@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func newEngineRequestFixture(t *testing.T) (*workflowRuntime, *fake.Runtime, *engineevent.WorkSessionRequestedEngine) {
@@ -22,6 +23,10 @@ func newEngineRequestFixture(t *testing.T) (*workflowRuntime, *fake.Runtime, *en
 	w := &workflowRuntime{pool: pool, dispatchProject: "TEST", records: record.NewStore(), outbox: &outbox{supervisor: sup}, log: quietLogger()}
 	w.outbox.pool, w.outbox.records = pool, w.records
 	w.outbox.now, w.outbox.log = w.clockNow, w.log
+	w.outbox.dispatchProject = w.dispatchProject
+	w.outbox.dispatch = sessionFactWriter{}
+	sup.deps.EngineSpecs = specs{}
+	w.attachEngineSessionHooks(&sup.deps)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: "TEST-215", Project: "TEST", Status: "in_progress", Revision: 10,
@@ -57,6 +62,28 @@ func TestA2DropsAnOldRunRequest(t *testing.T) {
 	startPendingRequests(t, w, ctx)
 	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("the current request invoked %d launches, want one", len(calls))
+	}
+}
+
+func TestA2DropsAnOldModeRequest(t *testing.T) {
+	t.Parallel()
+	w, rt, fact := newEngineRequestFixture(t)
+	ctx := t.Context()
+	old := *fact
+	old.ModeEpoch--
+	if err := w.applyA2SessionRequest(ctx, &old); err != nil {
+		t.Fatal(err)
+	}
+	startPendingRequests(t, w, ctx)
+	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
+		t.Fatalf("an old-mode request invoked %d launches", len(calls))
+	}
+	if err := w.applyA2SessionRequest(ctx, fact); err != nil {
+		t.Fatal(err)
+	}
+	startPendingRequests(t, w, ctx)
+	if calls := rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.Session.RequestID != fact.Payload.RequestID {
+		t.Fatalf("the current mode did not launch the request the old mode was refused: %+v", calls)
 	}
 }
 
@@ -105,15 +132,8 @@ func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 	request.EventID = "evt-request"
 	request.EventSeq = 10
 	request.CommittedAt = w.clockNow().UTC().Format(time.RFC3339Nano)
-	report := engineevent.WorkReportRecordedEngine{
-		EventID: "evt-report", EventSeq: 11, Type: engineevent.EngineEventWorkReportRecorded,
-		IssueKey: request.IssueKey, Project: request.Project, Revision: 11, RunEpoch: request.RunEpoch,
-		Mode: request.Mode, ModeEpoch: request.ModeEpoch, CommittedAt: request.CommittedAt,
-	}
-	report.Payload.RequestID = request.Payload.RequestID
-	report.Payload.SessionAttempt = new("00000000-0000-4000-8000-000000000002")
-	report.Payload.Outcome, report.Payload.WorkRound = "pass", 1
-	for _, event := range []any{request, report} {
+	apply := func(event any) {
+		t.Helper()
 		wire, err := json.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
@@ -122,9 +142,60 @@ func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 		startPendingRequests(t, w, t.Context())
-		if spawned := len(rt.CallsOf("Spawn")); spawned != 1 {
-			t.Fatalf("after %T, started %d processes; only the requested worker should start", event, spawned)
+	}
+	apply(request)
+	calls := rt.CallsOf("Spawn")
+	if len(calls) != 1 {
+		t.Fatalf("request started %d processes, want one", len(calls))
+	}
+	spec := calls[0].Spec
+	start := spec.Session
+	if start.Mode != "a2" || start.SessionID == "" || start.AttemptID == "" ||
+		start.RequestID != request.Payload.RequestID || start.RuntimeHandle != request.Payload.RuntimeHandle {
+		t.Fatalf("the launch did not carry the A2 attempt and handle: %+v", start)
+	}
+	m, ok := w.outbox.supervisor.Machine(spec.Claim)
+	if !ok {
+		t.Fatal("the requested worker has no supervisor")
+	}
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	if err := m.Handle(ctx, supervise.RequestRegister{Claim: spec.Claim, Generation: spec.Generation,
+		Session: start.SessionID, SessionFile: t.TempDir() + "/session.jsonl", PluginContract: 24}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Handle(ctx, supervise.RequestReady{Claim: spec.Claim, Generation: spec.Generation, Session: start.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	report := engineevent.WorkReportRecordedEngine{
+		EventID: "evt-report", EventSeq: 11, Type: engineevent.EngineEventWorkReportRecorded,
+		IssueKey: request.IssueKey, Project: request.Project, Revision: 11, RunEpoch: request.RunEpoch,
+		Mode: request.Mode, ModeEpoch: request.ModeEpoch, CommittedAt: request.CommittedAt,
+	}
+	report.Payload.RequestID = request.Payload.RequestID
+	report.Payload.SessionAttempt = &start.AttemptID
+	report.Payload.Outcome, report.Payload.WorkRound = "pass", 1
+	apply(report)
+	if spawned := len(rt.CallsOf("Spawn")); spawned != 1 {
+		t.Fatalf("a worker's pass report started a successor without a request: now %d launches", spawned)
+	}
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		attempts, err := record.ReadEngineAttemptState(ctx, tx, request.Project)
+		if err == nil && (len(attempts) != 1 || attempts[0].AttemptID != start.AttemptID ||
+			attempts[0].State != record.SessionRunning || attempts[0].SessionID != start.SessionID) {
+			t.Fatalf("the report did not leave exactly the requested running attempt: %+v", attempts)
 		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next := *request
+	next.EventID, next.EventSeq, next.Revision = "evt-next-request", 12, 12
+	next.Payload.RequestID = "00000000-0000-4000-8000-000000000002"
+	next.Payload.RuntimeHandle = "rh_00000000-0000-4000-8000-000000000010"
+	next.Payload.Role = "tester"
+	apply(&next)
+	if calls := rt.CallsOf("Spawn"); len(calls) != 2 || calls[1].Spec.Session.RequestID != next.Payload.RequestID {
+		t.Fatalf("the explicit successor request did not launch its own worker: %+v", calls)
 	}
 }
 

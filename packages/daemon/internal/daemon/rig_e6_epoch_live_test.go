@@ -68,10 +68,7 @@ func e6ProcessRuntime(t *testing.T, f *e6DaemonFeed) *localRuntime {
 	writeProofFile(t, prompt, "Receive the selected work.\n")
 	sup.store, sup.deps.Store = f.store, f.store
 	sup.deps.Specs = e6LaunchSpecs{issueLaunchSpecs{prompt: prompt}}
-	sup.deps.CheckEngineLaunch = f.w.checkEngineLaunch
-	sup.deps.PrepareEngineLaunch = f.w.prepareEngineLaunch
-	sup.deps.RecordEngineReceipt = f.w.recordEngineReceipt
-	sup.deps.RecordEngineEnd = f.w.recordEngineEnd
+	f.w.attachEngineSessionHooks(&sup.deps)
 	sup.deps.EngineOwnsIssue = func(ctx context.Context, issue string) (bool, error) {
 		return record.EngineOwnsIssue(ctx, f.w.pool, issue)
 	}
@@ -120,9 +117,9 @@ func launchE6Process(t *testing.T, f *e6DaemonFeed, rt *localRuntime, issue stri
 }
 
 type e6WorkerRig struct {
-	t       *testing.T
-	api     *httptest.Server
-	stream  *stream.Listener
+	t      *testing.T
+	api    *httptest.Server
+	stream *stream.Listener
 }
 
 func attachE6WorkerRig(t *testing.T, f *e6DaemonFeed) e6WorkerRig {
@@ -393,7 +390,7 @@ exec sleep 86400
 
 type e6HandleRuntime struct {
 	*localRuntime
-	work runtime.SessionWork
+	work handle.SessionWork
 }
 
 func (r e6HandleRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -401,13 +398,13 @@ func (r e6HandleRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (run
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	if err := r.work.Compose(ctx, &spec, work, ""); err != nil {
+	if err := r.work.Compose(ctx, &spec, work); err != nil {
 		return runtime.Locator{}, err
 	}
 	return r.localRuntime.Spawn(ctx, spec)
 }
 
-func newE6SessionWork(t *testing.T, r *engineContractRig) runtime.SessionWork {
+func newE6SessionWork(t *testing.T, r *engineContractRig) handle.SessionWork {
 	t.Helper()
 	dir := t.TempDir()
 	grant, ok := r.grants.EngineCredentials["runtime"]
@@ -437,7 +434,10 @@ func newE6SessionWork(t *testing.T, r *engineContractRig) runtime.SessionWork {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return runtime.SessionWork{Resolver: handle.New(r.dispatch.base, path), Prompts: composer}
+	return handle.SessionWork{
+		Resolver: handle.New(r.dispatch.base, path), Prompts: composer,
+		ReadRole: func(context.Context, ghrepo.Repository, string, string) (string, error) { return "", nil },
+	}
 }
 
 func e6MergeWhileStopped(t *testing.T, r *engineContractRig, db *pgx.Conn, github *doneByChecksGitHub, tap *engineTapProcess, key string, epoch int64) engineevent.EngineWorkFinalized {

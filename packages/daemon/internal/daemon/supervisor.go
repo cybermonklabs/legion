@@ -41,7 +41,7 @@ type supervisor struct {
 	durableState     func(supervise.Claim, supervise.ClaimState)
 	beforeDecision   func(claim.Token, supervise.Event)
 	claimCall        func(ctx context.Context, call string) (context.Context, context.CancelFunc)
-	findEngineLaunch func(context.Context, supervise.Claim) (runtime.Locator, bool, error)
+	findEngineLaunch func(context.Context, supervise.Claim) (runtime.LocatedEngineLaunch, bool, error)
 	finals           pendingFinals
 	streamPassed     func() <-chan struct{}
 	pumping          atomic.Bool
@@ -280,17 +280,17 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		adopted := false
 		if s.findEngineLaunch != nil && c.Locator == nil && c.UnfinishedLaunch() {
 			reading, endReading := s.claimCall(ctx, "find unreceipted engine launch "+string(c.Token))
-			locator, found, err := s.findEngineLaunch(reading, c)
+			launch, found, err := s.findEngineLaunch(reading, c)
 			endReading()
 			if err != nil {
 				return nil, fmt.Errorf("recover engine launch for %s: %w", c.Token, err)
 			}
 			if found {
-				known := runtime.Known{Claim: c.Token, Locator: &locator}
+				known := runtime.Known{Claim: c.Token, Locator: &launch.Locator}
 				if err := known.Validate(); err != nil {
 					return nil, err
 				}
-				c.Locator, c.State, adopted = &locator, supervise.StateLaunching, true
+				c.Locator, c.WorkingRepository, c.State, adopted = &launch.Locator, &launch.Repository, supervise.StateLaunching, true
 			}
 		}
 		repaired := c.UnfinishedLaunch()

@@ -236,7 +236,6 @@ func a2Parts(role claim.Role) []string {
 	return append(parts, workerA2Part, podA2Part, commonPart)
 }
 
-// ComposedRoles lists the legacy issue roles in lexical order.
 func ComposedRoles() []claim.Role {
 	return slices.Sorted(maps.Keys(compositions))
 }

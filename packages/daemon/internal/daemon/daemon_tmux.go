@@ -24,8 +24,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
+
+type tmuxLaunchSetup struct {
+	prepareEngineWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository) (defaultBranch string, err error)
+}
 
 func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchToken string, reads tmuxReads, p *plan) error {
 	path, _ := environLookup(o.environment())("PATH")
@@ -113,6 +118,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			}
 			return state
 		}
+		p.tmuxLaunch = &tmuxLaunchSetup{}
 		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 	}
 	if reads.pane != nil && p.gate != nil {
@@ -210,12 +216,14 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 
 func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) runtimeFactory {
 	project, served, installed, left, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.launchGate
+	composer, launch := p.prompts, p.tmuxLaunch
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
-		opts.RuntimeTokenFile, opts.PromptComposer = cfg.DispatchRuntimeTokenFile, p.prompts
+		opts.RuntimeTokenFile, opts.PromptComposer = cfg.DispatchRuntimeTokenFile, composer
+		opts.PrepareEngineWorkspace = launch.prepareEngineWorkspace
 		if tokens != nil {
 			opts.OverlayGit, opts.OverlayOrigin = reads.tools["git"], cfg.GitOrigin
 			opts.OverlayReadToken = func(ctx context.Context, repo ghrepo.Repository) (string, error) {
@@ -227,7 +235,7 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 			}
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
-			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
+			opts.ClaimRepository = claimRepository(st.ReadClaim, repository)
 			opts.ClaimRole = st.ClaimRole
 		}
 		rt, err := tmux.New(opts)
@@ -245,14 +253,31 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 	}
 }
 
-func claimRepository(issueOf func(context.Context, claim.Token) (string, error),
+func (w *workflowRuntime) prepareEngineWorkspace(ctx context.Context, issue string, repo ghrepo.Repository) (string, error) {
+	checked, err := w.prepareLive(ctx, repo, w.onceRecordedBranches(ctx))
+	if err != nil {
+		return "", err
+	}
+	if err := w.ensureWorkspace(ctx, issue, repo, checked.DefaultBranch); err != nil {
+		return "", err
+	}
+	return checked.DefaultBranch, nil
+}
+
+func claimRepository(read func(context.Context, claim.Token) (supervise.Claim, bool, error),
 	repository func(context.Context, string) (ghrepo.Repository, string, error)) func(context.Context, claim.Token) (ghrepo.Repository, error) {
 	return func(ctx context.Context, token claim.Token) (ghrepo.Repository, error) {
-		issue, err := issueOf(ctx, token)
+		c, found, err := read(ctx, token)
 		if err != nil {
 			return ghrepo.Repository{}, err
 		}
-		repo, _, err := repository(ctx, issue)
+		if !found {
+			return ghrepo.Repository{}, fmt.Errorf("no claim holds token %s", token)
+		}
+		if c.WorkingRepository != nil {
+			return *c.WorkingRepository, nil
+		}
+		repo, _, err := repository(ctx, c.Issue)
 		if err != nil {
 			return ghrepo.Repository{}, err
 		}

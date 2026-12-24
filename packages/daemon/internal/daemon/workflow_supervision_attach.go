@@ -104,16 +104,12 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
 	}
 	w.outboxWake.Store(w.outbox)
-	supervision.supervisor.deps.CheckEngineLaunch = w.checkEngineLaunch
-	supervision.supervisor.deps.PrepareEngineLaunch = w.prepareEngineLaunch
-	supervision.supervisor.deps.RecordEngineReceipt = w.recordEngineReceipt
-	supervision.supervisor.deps.RecordEngineEnd = w.recordEngineEnd
-	supervision.supervisor.deps.RecordClaimEnd = w.recordClaimEnd
+	w.attachEngineSessionHooks(&supervision.supervisor.deps)
 	supervision.supervisor.deps.EngineOwnsIssue = func(ctx context.Context, issue string) (bool, error) {
 		return record.EngineOwnsIssue(ctx, w.pool, issue)
 	}
 	if finder, ok := supervision.runtime.(runtime.EngineLaunchFinder); ok {
-		supervision.supervisor.findEngineLaunch = func(ctx context.Context, c supervise.Claim) (runtime.Locator, bool, error) {
+		supervision.supervisor.findEngineLaunch = func(ctx context.Context, c supervise.Claim) (runtime.LocatedEngineLaunch, bool, error) {
 			return w.findEngineLaunch(ctx, c, finder)
 		}
 	}

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -194,6 +196,101 @@ func TestANewsOnlyStartWakesAClaimAnIdleReleaseSuspended(t *testing.T) {
 	}
 	if _, news := pendingNews(t, machine); !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
 		t.Fatalf("the woken reviewer's task carries %+v, want the spec from 4 to 5", news)
+	}
+}
+
+func TestQueuedLegacyArchitectNewsDoesNotLaunchA2(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		mode    string
+		state   supervise.ClaimState
+		spawns  int
+		resumes int
+	}{
+		{name: "A2 queued news", mode: "a2", state: supervise.StateQueued},
+		{name: "A2 released news", mode: "a2", state: supervise.StateSuspended},
+		{name: "A1 released news", mode: "a1", state: supervise.StateSuspended, resumes: 1},
+		{name: "A2 plain initial start", mode: "a2", spawns: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsReconcileRig(t)
+			root := r.member(reconcileRoot, "", phase.Implementing)
+			ctx := t.Context()
+			w := &workflowRuntime{pool: r.pool, dispatchProject: root.Project, records: r.records, outbox: r.runner}
+			r.runner.dispatch = sessionFactWriter{Client: r.runner.dispatch}
+			w.attachEngineSessionHooks(&r.sup.deps)
+			r.sup.deps.EngineSpecs = specs{}
+			r.sup.deps.EngineOwnsIssue = func(ctx context.Context, issue string) (bool, error) {
+				return record.EngineOwnsIssue(ctx, r.pool, issue)
+			}
+			token := mustClaimToken(t, root.Key, claim.RoleArchitect)
+			conn := fake.NewConn()
+			r.sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			news := tc.state != ""
+			switch tc.state {
+			case supervise.StateQueued:
+				if _, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: "legion",
+					Tree: root.Tree, Issue: root.Key, Role: claim.RoleArchitect, State: tc.state}, ""); err != nil {
+					t.Fatal(err)
+				}
+			case supervise.StateSuspended:
+				r.machine(root.Key, claim.RoleArchitect, tc.state, supervise.SuspendedByReleased, 0)
+			}
+			if news {
+				r.told(root.Key, record.AudienceHolder, 5)
+				r.told(root.Key, record.AudienceArchitect, 4)
+				r.record(reconcilePair, "")
+			}
+			r.inTx(func(tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: root.Key, Project: root.Project,
+					Status: "in_progress", Mode: tc.mode, ModeEpoch: 1, RunEpoch: 1, Revision: 1, AppliedEventSeq: 1, Legion: true})
+				if err != nil {
+					return err
+				}
+				return record.RetireEngineRuns(ctx, tx, r.records, root.Project, root.Key, r.runner.now())
+			})
+			enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start",
+				Role: claim.RoleArchitect, Tree: root.Tree, Generation: root.ArchitectGeneration(), News: news}, time.Now()))
+
+			if err := r.runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the queued architect start: %v", err)
+			}
+			if left := outboxRowsOfKind(t, r.pool, root.Key, record.OutboxKindSupervise); left != 0 {
+				var why string
+				err := r.pool.QueryRow(ctx, `select last_error from outbox where issue=$1 and kind='supervise'`, root.Key).Scan(&why)
+				t.Fatalf("outbox left %d architect starts, want the row finished without retry: %q (%v)", left, why, err)
+			}
+			machine, found := r.sup.Machine(token)
+			if !found {
+				t.Fatal("no architect claim")
+			}
+			testwait.Returns(t, "the architect's decisions in flight to end", machine.Wait)
+			spawns, resumes := r.rt.CallsOf("Spawn"), resumesOf(r.rt, token)
+			if len(spawns) != tc.spawns || len(resumes) != tc.resumes {
+				t.Errorf("queued architect start called Spawn %d and Resume %d times, want %d and %d",
+					len(spawns), len(resumes), tc.spawns, tc.resumes)
+			}
+			switch {
+			case tc.mode == "a1":
+				readyClaimOf(t, r.sup, token, claim.RoleArchitect)
+				testwait.Returns(t, "the architect's prompt delivery to end", machine.Wait)
+				if prompts := conn.Prompts(); len(prompts) != 1 || !strings.Contains(prompts[0].Message, `"Design" changed`) {
+					t.Errorf("A1 architect received prompts %+v, want one carrying the recorded design change", prompts)
+				}
+			case news:
+				if got := machine.Claim(); got.State != tc.state || got.Pending != nil || got.LastStartRow != 0 {
+					t.Errorf("A2 architect after legacy news = %s, pending %+v, start row %d; want %s with neither recorded start nor delivery",
+						got.State, got.Pending, got.LastStartRow, tc.state)
+				}
+			case len(spawns) == 1:
+				got := spawns[0].Spec.Session
+				if got.Mode != "a2" || !got.Architect || got.AttemptID == "" || got.SessionID == "" || got.RequestID != "" {
+					t.Errorf("initial architect launch = %+v, want a reserved A2 architect session with no agent request", got)
+				}
+			}
+		})
 	}
 }
 

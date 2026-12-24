@@ -34,9 +34,6 @@ func (w *workflowRuntime) wantA2Session(ctx context.Context, request engineevent
 	if request.State != "open" || request.RuntimeHandle == nil {
 		return nil
 	}
-	if !w.engineProjectionReady() {
-		return errEngineProjectionUnavailable
-	}
 	project, err := claim.ProjectToken(w.dispatchProject)
 	if err != nil {
 		return err
@@ -52,8 +49,7 @@ func (w *workflowRuntime) wantA2Session(ctx context.Context, request engineevent
 	var attempt record.SessionAttempt
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, found, err := record.ReadEngineIssue(ctx, tx, request.IssueKey)
-		if err != nil || !found || issue.Mode != "a2" || issue.Status == "" || record.OutOfWorkflow(issue.Status) ||
-			issue.RunEpoch != request.RunEpoch || issue.ModeEpoch != request.ModeEpoch {
+		if err != nil || !found || !issue.CurrentForEngineSession(w.dispatchProject, request.RunEpoch, request.ModeEpoch) {
 			return err
 		}
 		a := record.SessionAttempt{ID: uuid.NewString(), Issue: request.IssueKey, Role: request.Role,
@@ -68,12 +64,16 @@ func (w *workflowRuntime) wantA2Session(ctx context.Context, request engineevent
 		return err
 	}
 	if attempt.State == record.SessionWanted && attempt.ReceiptAt == nil {
-		select {
-		case w.engineStartChanged <- struct{}{}:
-		default:
-		}
+		w.signalEngineStart()
 	}
 	return nil
+}
+
+func (w *workflowRuntime) signalEngineStart() {
+	select {
+	case w.engineStartChanged <- struct{}{}:
+	default:
+	}
 }
 
 func (w *workflowRuntime) runEngineRequestedStarts(ctx context.Context) {
@@ -97,6 +97,9 @@ func (w *workflowRuntime) runEngineRequestedStarts(ctx context.Context) {
 }
 
 func (w *workflowRuntime) startEngineRequests(ctx context.Context) error {
+	if !w.engineProjectionReady() {
+		return nil
+	}
 	var attempts []record.EngineRequestedStart
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error

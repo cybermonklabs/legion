@@ -788,3 +788,96 @@ func TestIdleA2IssueQueuesNoLegacyRelease(t *testing.T) {
 		t.Fatalf("legacy idle pass queued %v and marked release %v for an A2 issue", rows, rig.marked(t))
 	}
 }
+
+func TestUnownedA2IssueQueuesNoLegacyRelease(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			rig := newIdleRig(t)
+			rig.stoppedImplementer(t, false)
+			recordIdleRigMode(t, rig, mode)
+			queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(t.Context()) })
+			var want []string
+			if mode == "a1" {
+				want = []string{"issue_bundle", "issue_release"}
+			}
+			if !slices.Equal(queued, want) || rig.marked(t) != (mode == "a1") {
+				t.Fatalf("unowned pod in %s queued %v and marked release %t, want %v", mode, queued, rig.marked(t), want)
+			}
+		})
+	}
+}
+
+func TestQueuedIdleReleaseDoesNotActAfterA2Ownership(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			rig := newIdleRig(t)
+			ctx := t.Context()
+			rig.w.releaseIdlePods(ctx)
+			rows := slices.DeleteFunc(rig.outboxRows(t), func(row idleRigRow) bool { return row.label == "role_holders_publish" })
+			var kinds []string
+			for _, row := range rows {
+				kinds = append(kinds, row.label)
+			}
+			if !slices.Equal(kinds, []string{"issue_bundle", "supervise:release", "issue_release"}) {
+				t.Fatalf("queued legacy release rows = %v, want workspace check, role stop and teardown", kinds)
+			}
+
+			recordIdleRigMode(t, rig, mode)
+			want := store.ReleaseActs
+			if mode == "a2" {
+				want = store.ReleaseCancel
+			}
+			check, err := rig.st.IssueReleaseCheck(ctx, "legion", rig.issue.Key, rows[0].id)
+			if err != nil || check.Act != want {
+				t.Errorf("queued workspace check in %s = %s (%v), want %s", mode, check.Act, err, want)
+			}
+			stop, err := rig.st.IssueReleaseStop(ctx, "legion", rig.issue.Key, rows[1].id)
+			if err != nil || stop.Act != want {
+				t.Errorf("queued role stop in %s = %s (%v), want %s", mode, stop.Act, err, want)
+			}
+
+			rig.drain(t)
+			reads, deleted := rig.rt.reads()
+			wantCalls, wantState := 1, supervise.StateSuspended
+			if mode == "a2" {
+				wantCalls, wantState = 0, supervise.StateIdle
+			}
+			if len(reads) != wantCalls || deleted != wantCalls || rig.machine.Claim().State != wantState {
+				t.Fatalf("release in %s read %v, tore down %d pods and left claim %s, want %d reads/teardowns and %s",
+					mode, reads, deleted, rig.machine.Claim().State, wantCalls, wantState)
+			}
+			if rig.marked(t) || len(rig.rows(t)) != 0 {
+				t.Fatalf("release in %s left mark %t and rows %v, want none", mode, rig.marked(t), rig.rows(t))
+			}
+		})
+	}
+
+	t.Run("mode learned at final teardown authorization", func(t *testing.T) {
+		rig := newIdleRig(t)
+		rig.w.releaseIdlePods(t.Context())
+		rig.rt.beforeAuthorize = func() { recordIdleRigMode(t, rig, "a2") }
+		rig.drain(t)
+		if _, deleted := rig.rt.reads(); deleted != 0 || len(rig.rt.teardownsAsked()) != 1 {
+			t.Fatalf("late A2 ownership saw %v and tore down %d pods, want one authorization attempt and no teardown",
+				rig.rt.teardownsAsked(), deleted)
+		}
+		if rig.marked(t) {
+			t.Fatal("the refused teardown left its release mark")
+		}
+	})
+}
+
+func recordIdleRigMode(t *testing.T, rig *idleRig, mode string) {
+	t.Helper()
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{
+			IssueKey: rig.issue.Key, Project: rig.issue.Project, Status: rig.issue.Status,
+			Mode: mode, ModeEpoch: 1, RunEpoch: 1, Revision: 4, AppliedEventSeq: 4,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

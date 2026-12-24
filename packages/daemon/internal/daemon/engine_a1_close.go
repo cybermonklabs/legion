@@ -12,10 +12,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (w *workflowRuntime) readA1CloseProof(ctx context.Context, snapshot engineevent.EngineSnapshot) ([]*engineevent.IssueStatusChangedEngine, error) {
+type engineSnapshotProof struct {
+	closes      []*engineevent.IssueStatusChangedEngine
+	sessionEnds []intake.EngineEvent
+}
+
+func (w *workflowRuntime) readEngineSnapshotProof(ctx context.Context, snapshot engineevent.EngineSnapshot) (engineSnapshotProof, error) {
+	var proof engineSnapshotProof
+	after, err := record.EngineFeedCursor(ctx, w.pool, w.dispatchProject)
+	if err != nil {
+		return proof, err
+	}
+	if after >= snapshot.Watermark {
+		return proof, nil
+	}
+	unstarted, err := record.HasUnstartedEngineRequests(ctx, w.pool, w.dispatchProject)
+	if err != nil {
+		return proof, err
+	}
 	candidates, err := record.UnobservedA1Closes(ctx, w.pool, w.dispatchProject)
-	if err != nil || len(candidates) == 0 {
-		return nil, err
+	if err != nil {
+		return proof, err
 	}
 	closed := make(map[string]int64)
 	for _, issue := range snapshot.Issues {
@@ -29,33 +46,34 @@ func (w *workflowRuntime) readA1CloseProof(ctx context.Context, snapshot enginee
 			wanted[candidate.WriteID] = candidate
 		}
 	}
-	if len(wanted) == 0 {
-		return nil, nil
+	if len(wanted) == 0 && !unstarted {
+		return proof, nil
 	}
 	if w.engineEvents == nil {
-		return nil, errors.New("Dispatch client does not read engine events for A1 close recovery")
+		return proof, errors.New("Dispatch client does not read engine events for snapshot recovery")
 	}
-	after, err := record.EngineFeedCursor(ctx, w.pool, w.dispatchProject)
-	if err != nil {
-		return nil, err
-	}
-	var proof []*engineevent.IssueStatusChangedEngine
-	for after < snapshot.Watermark && len(wanted) > 0 {
+	for after < snapshot.Watermark && (len(wanted) > 0 || unstarted) {
 		page, err := w.engineEvents.EngineEventsAfter(ctx, w.dispatchProject, after)
 		if err != nil {
-			return nil, err
+			return proof, err
 		}
 		if page.NextAfter <= after {
-			return nil, fmt.Errorf("read A1 close facts after %d: no page progress through snapshot %d", after, snapshot.Watermark)
+			return proof, fmt.Errorf("read engine facts after %d: no page progress through snapshot %d", after, snapshot.Watermark)
 		}
 		for _, raw := range page.Events {
 			var header struct {
 				Type string `json:"type"`
+				Seq  int64  `json:"event_seq"`
 			}
 			if err := json.Unmarshal(raw, &header); err != nil {
-				return nil, err
+				return proof, err
 			}
-			if header.Type != engineevent.EngineEventIssueStatusChanged {
+			if header.Seq > snapshot.Watermark {
+				break
+			}
+			close := len(wanted) > 0 && header.Type == engineevent.EngineEventIssueStatusChanged
+			end := unstarted && (header.Type == engineevent.EngineEventWorkReportRecorded || header.Type == engineevent.EngineEventWorkSessionCancelled)
+			if !close && !end {
 				continue
 			}
 			decoded, err := intake.DecodeEngineEvent(raw)
@@ -63,18 +81,24 @@ func (w *workflowRuntime) readA1CloseProof(ctx context.Context, snapshot enginee
 				if errors.Is(err, intake.ErrUnknownEngineEvent) {
 					continue
 				}
-				return nil, err
+				return proof, err
+			}
+			if decoded.Project != w.dispatchProject {
+				continue
+			}
+			if end {
+				proof.sessionEnds = append(proof.sessionEnds, decoded)
+				continue
 			}
 			fact, ok := decoded.Value.(*engineevent.IssueStatusChangedEngine)
-			if !ok || fact.EventSeq > snapshot.Watermark || fact.Payload.RequestID == nil ||
-				fact.Project != w.dispatchProject || fact.Mode != "a1" || fact.Payload.NewStatus != record.DoneStatus ||
+			if !ok || fact.Payload.RequestID == nil || fact.Mode != "a1" || fact.Payload.NewStatus != record.DoneStatus ||
 				fact.Payload.WriterKind != "daemon" || fact.Payload.Reason != "close" {
 				continue
 			}
 			id := *fact.Payload.RequestID
 			if candidate, ok := wanted[id]; ok && fact.IssueKey == candidate.Issue &&
 				fact.Payload.PreviousRunEpoch == candidate.FromEpoch && fact.RunEpoch == closed[candidate.Issue] {
-				proof = append(proof, fact)
+				proof.closes = append(proof.closes, fact)
 				delete(wanted, id)
 			}
 		}

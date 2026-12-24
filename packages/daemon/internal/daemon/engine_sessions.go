@@ -17,10 +17,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Claim, finder runtime.EngineLaunchFinder) (runtime.Locator, bool, error) {
+func (w *workflowRuntime) attachEngineSessionHooks(deps *supervise.Deps) {
+	deps.CheckEngineLaunch = w.checkEngineLaunch
+	deps.PrepareEngineLaunch = w.prepareEngineLaunch
+	deps.RecordEngineReceipt = w.recordEngineReceipt
+	deps.RecordClaimEnd = w.recordClaimEnd
+}
+
+func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Claim, finder runtime.EngineLaunchFinder) (runtime.LocatedEngineLaunch, bool, error) {
 	var launch runtime.EngineLaunch
 	if c.Issue == "" || c.Role == claim.RoleController {
-		return runtime.Locator{}, false, nil
+		return runtime.LocatedEngineLaunch{}, false, nil
 	}
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		attempt, found, err := record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
@@ -30,19 +37,15 @@ func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Clai
 			return err
 		}
 		issue, found, err := record.ReadEngineIssue(ctx, tx, c.Issue)
-		if err != nil || !found || issue.Mode != "a2" || issue.Project != w.dispatchProject ||
-			issue.RunEpoch != attempt.RunEpoch || issue.ModeEpoch != attempt.ModeEpoch {
+		if err != nil || !found || !issue.CurrentForEngineSession(w.dispatchProject, attempt.RunEpoch, attempt.ModeEpoch) {
 			return err
-		}
-		if issue.Status == "" || record.OutOfWorkflow(issue.Status) {
-			return nil
 		}
 		launch = runtime.EngineLaunch{Claim: c.Token, Generation: c.Generation,
 			AttemptID: attempt.ID, SessionID: attempt.SessionID}
 		return nil
 	})
 	if err != nil || launch.AttemptID == "" {
-		return runtime.Locator{}, false, err
+		return runtime.LocatedEngineLaunch{}, false, err
 	}
 	return finder.FindEngineLaunch(ctx, launch)
 }
@@ -90,7 +93,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 				RunEpoch: runEpoch, ModeEpoch: issue.ModeEpoch, Architect: c.Role == claim.RoleArchitect}
 			return nil
 		}
-		if issue.Mode != "a2" || record.OutOfWorkflow(issue.Status) {
+		if !issue.OpenForEngineSession(w.dispatchProject) {
 			return supervise.ErrStartLeft
 		}
 		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
@@ -265,6 +268,8 @@ func (w *workflowRuntime) recordClaimEnd(ctx context.Context, c supervise.Claim,
 			cause = "start_timeout"
 		}
 		return w.recordEngineEnd(ctx, c, record.SessionFailed, cause)
+	case supervise.ClaimEndStaleHandle:
+		return w.recordEngineEnd(ctx, c, record.SessionFailed, "stale_handle")
 	case supervise.ClaimEndStopped:
 		return w.recordEngineEnd(ctx, c, record.SessionEnded, "cancelled")
 	case supervise.ClaimEndExited:

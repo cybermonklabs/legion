@@ -171,6 +171,24 @@ func readPaneKey(t *testing.T, dir string) *ecdsa.PrivateKey {
 	return key
 }
 
+func TestInvalidEngineLaunchMarkerDoesNotRegisterAPane(t *testing.T) {
+	t.Parallel()
+	b, url := newPaneBrokerLog(t)
+	f, _ := brokerPaneRuntime(t, b, url, nil)
+	spec := f.spec(t, claim.RoleImplementer)
+	spec.Session.AttemptID, spec.Session.SessionID = "invalid-attempt", "01a1f5de-4835-7667-b005-e99e3e17edd3"
+	if _, err := f.Spawn(t.Context(), spec); err == nil || !strings.Contains(err.Error(), "invalid tmux launch attempt ID") {
+		t.Fatalf("spawn error = %v, want the invalid attempt ID refusal", err)
+	}
+	if got := b.received("register"); len(got) != 0 {
+		t.Errorf("the broker registered %d panes for a refused launch, want none", len(got))
+	}
+	prompt := filepath.Join(runtime.SecretsDir(f.stateDir), runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile))
+	if _, err := os.Stat(prompt); !os.IsNotExist(err) {
+		t.Errorf("a refused launch left a prompt file (stat error %v)", err)
+	}
+}
+
 // Under dispatch_token_broker a fresh Oh My Pi pane gets a Dispatch identity of its own before it
 // opens: the launch writes a key of the pane's own into a key directory of the pane's own under
 // the state directory, which only the daemon's user enters with no pane user, chooses the Oh My Pi

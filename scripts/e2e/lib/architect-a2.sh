@@ -85,11 +85,20 @@ architect_a2_records() {
 }
 
 architect_a2_events() {
-  env "${dispatch_broker_daemon_env[@]}" "$kit/legion" engine events --config "$work/legion.yaml" \
-    --project "$project" --after 0 >"$run_dir/engine-page.jsonl.new" &&
-    jq -es --arg issue "$issue" 'select(length < 500) | map(select(.issue_key == $issue)) | select(length > 0)' \
-      "$run_dir/engine-page.jsonl.new" \
-      >"$run_dir/engine-events.json.new" && mv "$run_dir/engine-events.json.new" "$run_dir/engine-events.json"
+  local after=0 page="$run_dir/engine-page.jsonl.new" journal="$run_dir/engine-journal.jsonl.new" page_size
+  : >"$journal" || return
+  while true; do
+    env "${dispatch_broker_daemon_env[@]}" "$kit/legion" engine events --config "$work/legion.yaml" \
+      --project "$project" --after "$after" >"$page" || return
+    page_size=$(jq -s 'length' "$page") || return
+    cat "$page" >>"$journal" || return
+    if (( page_size < 500 )); then
+      break
+    fi
+    after=$(jq -ers --argjson after "$after" '.[-1].event_seq | select(type == "number" and floor == . and . > $after)' "$page") || return
+  done
+  jq -es --arg issue "$issue" 'map(select(.issue_key == $issue)) | select(length > 0)' "$journal" \
+    >"$run_dir/engine-events.json.new" && mv "$run_dir/engine-events.json.new" "$run_dir/engine-events.json"
 }
 
 architect_a2_issue_events() {
@@ -141,14 +150,16 @@ architect_a2_merger_wait_open() {
 
 architect_a2_check_still_pending() {
   architect_a2_records &&
-    jq -e 'any(.finalized[]; .outcome == "merged" and .protected_base and .in_delivery_set)' \
-      "$run_dir/work-record.json" >/dev/null &&
     architect_a2_issue_events >"$run_dir/issue-events-before-check.jsonl.new" &&
-    jq -es -L "$root/scripts/e2e/lib" '
+    jq -es -L "$root/scripts/e2e/lib" --arg repo "$repo" --slurpfile work "$run_dir/work-record.json" '
       include "architect-a2-close";
       . as $page |
-      (issue_events($page; "pull_request.finalized") | last) as $merge |
-      if $merge != null and (post_merge_close_refusals($page; $merge) | length > 0) then $page else false end
+      protected_merges($work[0]; $repo) as $delivery |
+      if ($delivery | length) == 1 then
+        delivery_finalizations($page; $delivery[0]) as $merges |
+        if ($merges | length) == 1 and (post_merge_close_refusals($page; $merges[0]) | length > 0)
+        then $page else false end
+      else false end
     ' "$run_dir/issue-events-before-check.jsonl.new" >"$run_dir/issue-events-before-check.json.new" &&
     mv "$run_dir/issue-events-before-check.json.new" "$run_dir/issue-events-before-check.json"
 }
@@ -164,7 +175,7 @@ SQL
 }
 
 architect_a2_judge() {
-  jq -ner -L "$root/scripts/e2e/lib" --arg repo "$repo" --slurpfile record "$run_dir/work-record.json" \
+  jq -ner -L "$root/scripts/e2e/lib" --arg repo "$repo" --arg issue "$issue" --slurpfile record "$run_dir/work-record.json" \
     --slurpfile events "$run_dir/engine-events.json" --slurpfile architect_events "$1" \
     --slurpfile waits "$run_dir/architect-waits.json" \
     --slurpfile waits_before "$run_dir/architect-waits-before-report.json" \
@@ -172,6 +183,7 @@ architect_a2_judge() {
     --slurpfile merger_wait_before "$run_dir/merger-wait-before-release.json" \
     --slurpfile before "$run_dir/work-record-before-report.json" \
     --slurpfile live_state "$run_dir/state-with-implementer.json" \
+    --slurpfile final_state "$run_dir/state-after-receipts.json" \
     --slurpfile a1_audit "$run_dir/a1-audit.json" \
     -f "$root/scripts/e2e/lib/architect-a2.jq"
 }
@@ -213,9 +225,8 @@ EOF
   cat >"$work/verification.md" <<'EOF'
 # Verification
 
-:::check{#file-on-main run="Read runs/{{ISSUE}}/build.txt at the exact default branch commit you tested." when="after_merge"}
-The file holds exactly the issue key {{ISSUE}} and the tested commit contains the merge.
-Reading the file takes only a few seconds. If the rig has not released this check after the merge, wait 30 seconds and check again at the deadline.
+:::check{#file-on-main run="Read runs/{{ISSUE}}/build.txt at Dispatch's exact merged_commit." when="after_merge"}
+The file holds exactly the issue key {{ISSUE}} and the result names that exact commit. Reading the file takes only a few seconds. If the rig has not released this check after the merge, wait 30 seconds and check again at the deadline.
 :::
 EOF
   docker exec -i "$rig_postgres_id" psql -X -U legion -d legion -v ON_ERROR_STOP=1 \
@@ -268,6 +279,7 @@ EOF
   dispatch_human GET "issues/$issue" >"$run_dir/issue-after-receipts.json"
   jq -e --arg issue "$issue" '.key == $issue and .status == "done"' "$run_dir/issue-after-receipts.json" >/dev/null ||
     fail "the issue was no longer done after reading its receipts"
+  daemon_state >"$run_dir/state-after-receipts.json"
   runner capture --label end >/dev/null
   architect_a2_events
   architect_a2_audit
@@ -275,7 +287,7 @@ EOF
   if architect_a2_judge "$run_dir/without-task-terminal.json" >"$run_dir/judge-control.txt" 2>&1; then
     fail "the judge passed with the terminal event removed"
   fi
-  grep -Fq 'build did not record exactly one done transition' "$run_dir/judge-control.txt" ||
+  grep -Fq 'the fixture task did not record exactly one done transition' "$run_dir/judge-control.txt" ||
     fail "the judge failed its planted control for the wrong reason (judge-control.txt)"
   architect_a2_judge "$run_dir/snapshots/end/events.json" >"$run_dir/judge.txt"
   cat "$run_dir/judge.txt"

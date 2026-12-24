@@ -465,6 +465,9 @@ func (l launch) slot() claim.Agent {
 }
 
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
+	if spec.Session.Mode == "a2" {
+		return launch{}, fmt.Errorf("sandbox launch %s: A2 sessions require the tmux runtime", spec.Claim)
+	}
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
 	}

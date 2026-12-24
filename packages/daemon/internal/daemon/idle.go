@@ -216,15 +216,20 @@ func (w *workflowRuntime) releaseIdlePods(ctx context.Context) {
 	}
 }
 
+func (w *workflowRuntime) legacyIdleRelease(ctx context.Context, issue string) bool {
+	if w.pool == nil {
+		return true
+	}
+	owns, err := record.EngineOwnsIssue(ctx, w.pool, issue)
+	if err != nil {
+		w.log.Warn("could not determine issue workflow mode for idle release", "issue", issue, "error", err)
+	}
+	return err == nil && !owns
+}
+
 func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
-	if w.pool != nil {
-		owns, err := record.EngineOwnsIssue(ctx, w.pool, issue)
-		if err != nil || owns {
-			if err != nil {
-				w.log.Warn("could not determine issue workflow mode for idle release", "issue", issue, "error", err)
-			}
-			return
-		}
+	if !w.legacyIdleRelease(ctx, issue) {
+		return
 	}
 	now := w.clockNow().UTC()
 	image := w.idleRuntime.IssuePodImage(issue)
@@ -304,6 +309,9 @@ func (w *workflowRuntime) releaseUnownedPods(ctx context.Context) {
 }
 
 func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (workflow.IdleHold, bool) {
+	if !w.legacyIdleRelease(ctx, issue) {
+		return workflow.IdleHoldNone, false
+	}
 	now := w.clockNow().UTC()
 	if _, present := w.idleRuntime.IssueSandbox(issue); !present {
 		w.log.Debug("unowned release: the pod is kept", "issue", issue,

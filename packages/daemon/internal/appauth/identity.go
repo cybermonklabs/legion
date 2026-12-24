@@ -11,8 +11,9 @@ import (
 )
 
 type Planned struct {
-	Defines bool
-	Type    plan.Type
+	Defines     bool
+	Type        plan.Type
+	EngineOwned bool
 }
 
 var ErrRoleNotDefined = errors.New("the issue's plan does not define it")
@@ -64,24 +65,17 @@ type RoleApps struct {
 }
 
 func (a RoleApps) Of(ctx context.Context, issue string, role claim.Role) (AppRole, error) {
-	planned, err := a.planned(ctx, issue, role)
-	if err != nil {
-		return "", err
-	}
-	return AppRoleFor(role, planned)
+	app, _, _, err := a.lease(ctx, issue, role, nil)
+	return app, err
 }
 
-func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, engineWork bool, named func(AppRole) bool) (AppRole, string, bool, error) {
-	if engineWork && role == claim.RoleRetro {
-		return Review, "", true, nil
+func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, named func(AppRole) bool) (AppRole, string, bool, error) {
+	planned, err := a.planned(ctx, issue, role)
+	if err != nil {
+		return "", "", false, err
 	}
-	var planned Planned
-	if !engineWork {
-		var err error
-		planned, err = a.planned(ctx, issue, role)
-		if err != nil {
-			return "", "", false, err
-		}
+	if planned.EngineOwned && role == claim.RoleRetro {
+		return Review, "", true, nil
 	}
 	app, err := AppRoleFor(role, planned)
 	if err != nil || named == nil || !named(app) {

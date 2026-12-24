@@ -69,20 +69,46 @@ architect_a2_start_dispatch`;
   expect(result.stdout.toString()).toBe("45678\nhttp://127.0.0.1:45678\n");
 });
 
+test("the A2 verification has no soft line break in its after-merge check", () => {
+  const work = mkdtempSync(join(dir, "a2-verification-"));
+  const source = join(import.meta.dir, "lib/architect-a2.sh");
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      `set -euo pipefail
+. "$source"
+rig_postgres_id=offline
+docker() { :; }
+new_run() { test "$1" = architect-a2; cat "$4"; exit; }
+run_architect_a2`,
+    ],
+    { env: { ...process.env, source, work, root: join(import.meta.dir, "../..") } }
+  );
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  const markdown = result.stdout.toString();
+  const check = /^:::check\{[^\n]*when="after_merge"\}\n([^\n]*)\n:::$/m.exec(markdown);
+  expect(check, markdown).not.toBeNull();
+  expect(check?.[1], markdown).toContain("30 seconds");
+});
+
 test("the A2 check gate needs the architect-only refusal after the protected merge", () => {
   const runDir = mkdtempSync(join(dir, "a2-close-"));
   const source = join(import.meta.dir, "lib/architect-a2.sh");
-  writeFileSync(
-    join(runDir, "engine-events.json"),
-    JSON.stringify([
-      { type: "pull_request.finalized", event_seq: 37, payload: {} },
-      { type: "issue.close_basis", event_seq: 40, payload: { holds: false, basis_revision: 2 } },
-    ])
-  );
+  const commit = "1".repeat(40);
+  const finalization = {
+    repo: "scratch/widgets",
+    number: 42,
+    base_ref: "main",
+    outcome: "merged",
+    protected_base: true,
+    in_delivery_set: true,
+    merged_commit: commit,
+  };
   writeFileSync(
     join(runDir, "work-record.json"),
     JSON.stringify({
-      finalized: [{ outcome: "merged", protected_base: true, in_delivery_set: true }],
+      finalized: [finalization],
     })
   );
   const refusal = (seq: number, unmet: string[]) => ({
@@ -100,15 +126,15 @@ test("the A2 check gate needs the architect-only refusal after the protected mer
   const merge = {
     type: "pull_request.finalized",
     seq: 51,
-    payload: { payload: { protected_base: true } },
+    payload: { payload: finalization },
   };
+  const otherMerge = { ...merge, payload: { payload: { ...finalization, number: 43 } } };
   const before = refusal(36, ["delivery", "after_merge"]);
   const after = refusal(60, ["request", "after_merge"]);
   const script = `set -euo pipefail
 . "$source"
-issue=RIG-1
+repo=scratch/widgets issue=RIG-1
 architect_a2_records() { :; }
-architect_a2_events() { :; }
 dispatch_human() {
   test "$1" = GET
   case "$2" in
@@ -132,6 +158,7 @@ architect_a2_check_still_pending`;
   for (const [page, status] of [
     [[before, merge], 1],
     [[before, merge, refusal(60, ["delivery", "after_merge"])], 1],
+    [[before, otherMerge, after], 1],
     [[before, merge, after], 0],
     [fullPage, 0],
   ] as const) {
@@ -142,6 +169,56 @@ architect_a2_check_still_pending`;
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(status);
   }
+});
+
+test("the A2 judge collects typed issue events beyond the first full project page", () => {
+  const runDir = mkdtempSync(join(dir, "a2-engine-page-"));
+  const source = join(import.meta.dir, "lib/architect-a2.sh");
+  const first = { issue_key: "RIG-1", type: "work.session_requested", event_seq: 2 };
+  const last = { issue_key: "RIG-1", type: "issue.status_changed", event_seq: 501 };
+  const fullPage = Array.from({ length: 500 }, (_, index) =>
+    index === 1 ? first : { issue_key: "RIG-2", type: "unrelated", event_seq: index + 1 }
+  );
+  writeFileSync(
+    join(runDir, "engine-first"),
+    `${fullPage.map((row) => JSON.stringify(row)).join("\n")}\n`
+  );
+  writeFileSync(join(runDir, "engine-last"), `${JSON.stringify(last)}\n`);
+  writeFileSync(
+    join(runDir, "legion"),
+    `#!/bin/bash
+case "$*" in
+  "engine events --config $work/legion.yaml --project RIG --after 0") cat "$run_dir/engine-first" ;;
+  "engine events --config $work/legion.yaml --project RIG --after 500") cat "$run_dir/engine-last" ;;
+  *) exit 2 ;;
+esac
+`,
+    { mode: 0o700 }
+  );
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      'set -euo pipefail; . "$source"; dispatch_broker_daemon_env=(); architect_a2_events',
+    ],
+    {
+      env: {
+        ...process.env,
+        source,
+        kit: runDir,
+        work: runDir,
+        run_dir: runDir,
+        project: "RIG",
+        issue: "RIG-1",
+      },
+    }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(join(runDir, "engine-events.json"), "utf8"))).toEqual([
+    first,
+    last,
+  ]);
 });
 
 test("the A2 setup sends the protected-bases request envelope", () => {

@@ -122,6 +122,8 @@ type overrides struct {
 }
 
 type plan struct {
+	tmuxLaunch *tmuxLaunchSetup
+
 	identityAs              func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
 	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	repository              func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
