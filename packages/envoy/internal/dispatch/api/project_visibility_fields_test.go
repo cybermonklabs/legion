@@ -555,7 +555,7 @@ func visibilityAnswerOf(t *testing.T, what string, response *httptest.ResponseRe
 		return visibilityFieldsAnswer{}, false
 	}
 	var missing []string
-	for _, name := range []string{"visibility", "closing", "visibility_revision"} {
+	for _, name := range []string{"visibility", "visibility_revision"} {
 		if raw, held := fields[name]; !held || string(raw) == "null" {
 			missing = append(missing, name)
 		}
@@ -565,7 +565,11 @@ func visibilityAnswerOf(t *testing.T, what string, response *httptest.ResponseRe
 		return visibilityFieldsAnswer{}, false
 	}
 	answer := visibilityFieldsAnswer{what: what}
-	if err := errors.Join(json.Unmarshal(fields["visibility"], &answer.Visibility), json.Unmarshal(fields["closing"], &answer.Closing),
+	closing, sent := fields["closing"]
+	if !sent {
+		closing = json.RawMessage("false")
+	}
+	if err := errors.Join(json.Unmarshal(fields["visibility"], &answer.Visibility), json.Unmarshal(closing, &answer.Closing),
 		json.Unmarshal(fields["visibility_revision"], &answer.VisibilityRevision)); err != nil {
 		t.Errorf("%s: decode the fields of %.400s: %v", what, response.Body.String(), err)
 		return visibilityFieldsAnswer{}, false

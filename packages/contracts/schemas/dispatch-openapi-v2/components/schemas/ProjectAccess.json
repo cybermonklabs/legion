@@ -76,9 +76,7 @@
     "groups",
     "slack_channels",
     "slack_channels_changed_at",
-    "not_signed_in",
-    "closing",
-    "visibility_revision"
+    "not_signed_in"
   ],
   "type": "object"
 }

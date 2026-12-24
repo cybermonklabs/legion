@@ -63,9 +63,7 @@
     "member_kind",
     "visible",
     "slack_channels",
-    "slack_channels_changed_at",
-    "closing",
-    "visibility_revision"
+    "slack_channels_changed_at"
   ],
   "type": "object"
 }

@@ -530,8 +530,8 @@ type ProjectAccess struct {
 	SlackChannels          []string   `json:"slack_channels"`
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 	NotSignedIn            []string   `json:"not_signed_in"`
-	Closing                bool       `json:"closing"`
-	VisibilityRevision     int64      `json:"visibility_revision"`
+	Closing                bool       `json:"closing,omitzero"`
+	VisibilityRevision     int64      `json:"visibility_revision,omitzero"`
 }
 
 // AccessGroup is a named list of full members that an access list can name: its one owner, the
@@ -569,8 +569,8 @@ type AccessAnswer struct {
 	Visible                bool       `json:"visible"`
 	SlackChannels          []string   `json:"slack_channels"`
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
-	Closing                bool       `json:"closing"`
-	VisibilityRevision     int64      `json:"visibility_revision"`
+	Closing                bool       `json:"closing,omitzero"`
+	VisibilityRevision     int64      `json:"visibility_revision,omitzero"`
 	Holder                 *bool      `json:"holder,omitempty"`
 }
 
