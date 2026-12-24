@@ -54,6 +54,7 @@ import {
 import { processStarted } from "../src/codex/codex-process-reads"
 import * as codexSession from "../src/codex/codex-session-record"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { processReads } from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
 import { codexHostExecutable } from "./codex-server-process"
@@ -1938,36 +1939,42 @@ test("readiness and the admission hook use the same supported ps host identity",
     }),
   )
   spyOn(codexSession, "codexProcessId").mockReturnValue(nativeHost.pid)
-  const psHost = {
-    pid: nativeHost.pid,
-    started: processStarted(nativeHost.pid) ?? "",
+  const proc = processReads.proc
+  processReads.proc = join(options.stateDirectory, "no-proc")
+  try {
+    const psHost = {
+      pid: nativeHost.pid,
+      started: processStarted(nativeHost.pid) ?? "",
+    }
+    expect(psHost.started.startsWith("ps:")).toBe(true)
+    expect(hookHost()).toEqual(psHost)
+    const plugin = join(options.stateDirectory, "plugin")
+    expect(
+      await nativeAdmissionReady(
+        options,
+        psHost,
+        options.stateDirectory,
+        plugin,
+        process.env,
+        codexSession.codexArguments(nativeHost.pid),
+        async () => [
+          {
+            key: "test",
+            currentHash: "test",
+            eventName: "userPromptSubmit",
+            handlerType: "command",
+            command: admissionHookCommand(plugin),
+            async: false,
+            enabled: true,
+            trustStatus: "trusted",
+          },
+        ],
+        async () => [],
+      ),
+    ).toBe(true)
+  } finally {
+    processReads.proc = proc
   }
-  expect(psHost.started.startsWith("ps:")).toBe(true)
-  expect(hookHost()).toEqual(psHost)
-  const plugin = join(options.stateDirectory, "plugin")
-  expect(
-    await nativeAdmissionReady(
-      options,
-      psHost,
-      options.stateDirectory,
-      plugin,
-      process.env,
-      codexSession.codexArguments(nativeHost.pid),
-      async () => [
-        {
-          key: "test",
-          currentHash: "test",
-          eventName: "userPromptSubmit",
-          handlerType: "command",
-          command: admissionHookCommand(plugin),
-          async: false,
-          enabled: true,
-          trustStatus: "trusted",
-        },
-      ],
-      async () => [],
-    ),
-  ).toBe(true)
 })
 
 test("shared-host directories retain their own current readiness answers", async () => {
