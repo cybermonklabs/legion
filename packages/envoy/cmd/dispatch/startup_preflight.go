@@ -167,8 +167,6 @@ func logEnvoyConfigRefusal(err error) {
 	slog.Error("dispatch: load envoy config", "error", err)
 }
 
-// The log handler writes a value with a space in Go's quotes, which escape each " and \ again, so
-// a shell command inside a log line no longer runs as written.
 func logThenCommand(logger *slog.Logger, stderr io.Writer, level slog.Level, command, msg string, args ...any) {
 	logger.Log(context.Background(), level, msg, append(args, "fix", "run the command on the next line")...)
 	fmt.Fprintln(stderr, command)

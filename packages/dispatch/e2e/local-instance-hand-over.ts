@@ -1,6 +1,3 @@
-/** This quotes through @legion/envoy-client's shellQuote, which node reads only from that
- *  package's build, so it lives apart from e2e/local-instance-support.ts, which Playwright's node
- *  runner loads. */
 import { shellQuote } from "@legion/envoy-client/shell-quote";
 import { splitDatabaseUrl } from "./pg-url";
 

@@ -45,8 +45,6 @@ func TestTheServerWritesTheMoveCommandOnALineThatRunsAsWritten(t *testing.T) {
 					}
 					cmd := releaseCommand(t, map[string]string{
 						"HOME": dir, "XDG_CONFIG_HOME": filepath.Join(dir, ".config"),
-						// A served address without the server's own URL stops the start right after the
-						// config load, before the server opens any connection.
 						"DISPATCH_SERVED_ORIGINS": "https://served.dispatch.example",
 					})
 					cmd.Dir = dir
