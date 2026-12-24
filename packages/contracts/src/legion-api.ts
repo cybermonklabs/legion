@@ -170,10 +170,16 @@ const legionPendingTaskView = z.object({
   lastSendError: nonEmptyString.optional(),
 });
 
-export const LegionWaitEnd = z.strictObject({
-  type: z.literal("work.obligation_opened"),
-  id: nonEmptyString.optional(),
-});
+export const LegionWaitEnd = z
+  .strictObject({
+    type: z.enum(["work.obligation_opened", "ask.answered", "issue.status_changed"]),
+    id: nonEmptyString.optional(),
+  })
+  .refine(({ type, id }) => type === "work.obligation_opened" || id !== undefined, {
+    path: ["id"],
+    message:
+      "For ask.answered, supply the ask ID. For issue.status_changed, supply the child issue key.",
+  });
 
 const legionWaitView = z.object({
   id: nonEmptyString,

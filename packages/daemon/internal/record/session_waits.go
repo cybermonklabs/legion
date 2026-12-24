@@ -24,7 +24,13 @@ func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWai
 		return EngineWait{}, false, err
 	}
 	w.AttemptID, w.RunEpoch, w.ModeEpoch = attempt.ID, issue.RunEpoch, issue.ModeEpoch
-	w.DeclaredEventSeq = issue.AppliedEventSeq
+	var appliedOrder int64
+	if err := tx.QueryRow(ctx, `select greatest($2, coalesce(max(event_seq), 0)), coalesce(max(applied_order), 0)
+		from engine_wait_signals where project = $1`, issue.Project, issue.AppliedEventSeq).
+		Scan(&w.DeclaredEventSeq, &appliedOrder); err != nil {
+		return EngineWait{}, false, err
+	}
+	w.DeclaredAppliedOrder = &appliedOrder
 	return RegisterEngineWait(ctx, tx, w)
 }
 
@@ -36,18 +42,19 @@ type WaitPredicate struct {
 type EngineWait struct {
 	ID, AttemptID, Issue, SessionID, WaitingOn, State string
 	RunEpoch, ModeEpoch, DeclaredEventSeq             int64
+	DeclaredAppliedOrder                              *int64
 	Deadline, DeclaredAt                              time.Time
 	EndsOn                                            []WaitPredicate
 }
 
 const declaredWaitColumns = `wait_id, attempt_id::text, issue_key, run_epoch, mode_epoch,
-	session_id, waiting_on, ends_on, deadline, state, declared_at, declared_event_seq`
+	session_id, waiting_on, ends_on, deadline, state, declared_at, declared_event_seq, declared_applied_order`
 
 func readEngineWait(row pgx.Row) (EngineWait, bool, error) {
 	var w EngineWait
 	var predicates []byte
 	if err := row.Scan(&w.ID, &w.AttemptID, &w.Issue, &w.RunEpoch, &w.ModeEpoch, &w.SessionID,
-		&w.WaitingOn, &predicates, &w.Deadline, &w.State, &w.DeclaredAt, &w.DeclaredEventSeq); err != nil {
+		&w.WaitingOn, &predicates, &w.Deadline, &w.State, &w.DeclaredAt, &w.DeclaredEventSeq, &w.DeclaredAppliedOrder); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return EngineWait{}, false, nil
 		}
@@ -75,10 +82,16 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 		same := stored.WaitingOn == w.WaitingOn && stored.Deadline.Equal(w.Deadline) && slices.Equal(stored.EndsOn, w.EndsOn)
 		return stored, same, nil
 	}
-	if attempt.State != SessionRunning && attempt.State != SessionWaiting {
+	if (attempt.State != SessionRunning && attempt.State != SessionWaiting) ||
+		attempt.CancelDueAt != nil || attempt.CompletedAt != nil {
 		return EngineWait{}, false, nil
 	}
 	if w.EndsOn == nil {
+		existing, found, err := readEngineWait(tx.QueryRow(ctx, `select `+declaredWaitColumns+`
+			from declared_waits where attempt_id = $1 and state = 'open'`, w.AttemptID))
+		if err != nil || found {
+			return existing, found, err
+		}
 		w.EndsOn = []WaitPredicate{}
 	}
 	ends, err := json.Marshal(w.EndsOn)
@@ -90,12 +103,12 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 	}
 	stored, found, err = readEngineWait(tx.QueryRow(ctx, `insert into declared_waits
 		(attempt_id, wait_id, issue_key, run_epoch, mode_epoch, session_id, waiting_on, ends_on,
-		 deadline, state, declared_at, declared_event_seq)
+		 deadline, state, declared_at, declared_event_seq, declared_applied_order)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', $10,
-		 greatest($11, (select max(applied_event_seq) from engine_obligations where issue_key = $3)))
+		 greatest($11, (select max(applied_event_seq) from engine_obligations where issue_key = $3)), $12)
 		returning `+declaredWaitColumns,
 		w.AttemptID, w.ID, w.Issue, w.RunEpoch, w.ModeEpoch, w.SessionID, w.WaitingOn, ends,
-		w.Deadline, w.DeclaredAt, w.DeclaredEventSeq))
+		w.Deadline, w.DeclaredAt, w.DeclaredEventSeq, w.DeclaredAppliedOrder))
 	if err != nil {
 		return EngineWait{}, false, err
 	}
@@ -111,13 +124,14 @@ const matchingEngineWaitObligations = `from jsonb_array_elements(w.ends_on) p
 const newlyOpenedEngineWaitObligation = `o.first_open_event_seq > w.declared_event_seq`
 
 const currentEngineWaitRun = `i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
-	and i.mode_epoch = w.mode_epoch and i.mode = 'a2'`
+	and i.mode_epoch = w.mode_epoch and i.mode = 'a2' and i.status in ` + engineWorkingStatuses
 
 // ResolveEngineWait locks the same attempt first as registration. A queued timer cannot end
 // a newer wait, and an event committed while a wait registers is visible to the next read.
 func ResolveEngineWait(ctx context.Context, tx pgx.Tx, attemptID, waitID string, at time.Time) (bool, error) {
 	var state string
-	if err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 for update`, attemptID).Scan(&state); err != nil {
+	if err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1
+		and cancel_due_at is null and completed_at is null for update`, attemptID).Scan(&state); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
 		}
@@ -130,7 +144,7 @@ func ResolveEngineWait(ctx context.Context, tx pgx.Tx, attemptID, waitID string,
 		where w.attempt_id = $1 and w.wait_id = $2 and w.state = 'open'
 		  and w.fact_recorded_at is not null
 		  and exists (select 1 from engine_issues i where `+currentEngineWaitRun+`)
-		  and (w.deadline <= $3 or exists (select 1 `+matchingEngineWaitObligations+`
+		  and (w.deadline <= $3 or `+engineWaitSignalMatches+` or exists (select 1 `+matchingEngineWaitObligations+`
 		      and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $3)))`, attemptID, waitID, at)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
@@ -146,6 +160,7 @@ func PendingEngineWaitFacts(ctx context.Context, tx pgx.Tx) ([]EngineWaitKey, er
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on `+currentEngineWaitRun+`
 		where w.state = 'open' and w.fact_recorded_at is null
+		  and s.cancel_due_at is null and s.completed_at is null
 		  and not exists (select 1 from declared_waits prior where prior.attempt_id = w.attempt_id
 		    and prior.state = 'woken' and prior.wake_fact_recorded_at is null)
 		order by w.declared_at, w.attempt_id`)
@@ -166,9 +181,10 @@ func MarkEngineWaitFact(ctx context.Context, tx pgx.Tx, key EngineWaitKey, at ti
 func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWaitKey, error) {
 	rows, err := tx.Query(ctx, `select w.attempt_id::text, w.wait_id from declared_waits w
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
-		join engine_issues i on `+currentEngineWaitRun+` where w.state = 'open'
+		join engine_issues i on `+currentEngineWaitRun+`
+		where w.state = 'open' and s.cancel_due_at is null and s.completed_at is null
 		and w.fact_recorded_at is not null
-		and (w.deadline <= $1 or exists (select 1 `+matchingEngineWaitObligations+`
+		and (w.deadline <= $1 or `+engineWaitSignalMatches+` or exists (select 1 `+matchingEngineWaitObligations+`
 		 and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $1)))
 		order by w.deadline, w.attempt_id`, at)
 	if err != nil {
@@ -182,7 +198,8 @@ func NextEngineWaitDeadline(ctx context.Context, tx pgx.Tx) (*time.Time, error) 
 	err := tx.QueryRow(ctx, `select min(least(w.deadline, (select min(o.deadline) `+matchingEngineWaitObligations+`))) from declared_waits w
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on `+currentEngineWaitRun+`
-		where w.state = 'open' and w.fact_recorded_at is not null`).Scan(&deadline)
+		where w.state = 'open' and w.fact_recorded_at is not null
+		  and s.cancel_due_at is null and s.completed_at is null`).Scan(&deadline)
 	return deadline, err
 }
 
@@ -191,6 +208,7 @@ func PendingEngineWakes(ctx context.Context, tx pgx.Tx) ([]EngineWait, error) {
 		where w.state = 'woken' and w.delivered_at is null and exists (
 		select 1 from session_attempts s join engine_issues i on `+currentEngineWaitRun+`
 		where s.attempt_id = w.attempt_id and s.session_id = w.session_id
+		  and s.cancel_due_at is null and s.completed_at is null
 		  and (s.state = 'wanted' or (w.wake_started and s.state in ('running', 'waiting'))))
 		order by w.declared_at, w.attempt_id`)
 	if err != nil {
@@ -205,7 +223,8 @@ func PendingEngineWakes(ctx context.Context, tx pgx.Tx) ([]EngineWait, error) {
 // BeginEngineWake makes the attempt ready to accept another declaration before Envoy can start a turn.
 func BeginEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait) (bool, error) {
 	var current string
-	err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 and session_id = $2 for update`,
+	err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 and session_id = $2
+		and cancel_due_at is null and completed_at is null for update`,
 		w.AttemptID, w.SessionID).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -252,6 +271,7 @@ func PendingEngineWakeFacts(ctx context.Context, tx pgx.Tx) ([]EngineWaitKey, er
 		join session_attempts s on s.attempt_id = w.attempt_id and s.session_id = w.session_id
 		  and s.state in ('running', 'waiting')
 		join engine_issues i on `+currentEngineWaitRun+`
+		and s.cancel_due_at is null and s.completed_at is null
 		where w.state = 'woken' and w.delivered_at is not null and w.wake_fact_recorded_at is null
 		order by w.declared_at, w.attempt_id`)
 	if err != nil {

@@ -14,6 +14,7 @@ import {
   PhaseOpArguments,
   type PhaseOpRuntime,
   phaseOpParameters,
+  typedWaitParameters,
 } from "./legion-phase-ops";
 
 const CONTRACT = 60;
@@ -308,7 +309,12 @@ test("a tester's step completion beside an open check of its role sends its repo
 
 // If this test fails because it is brittle, delete it.
 test("the phase ops' fields, as a host declares them, are every field of every op, each optional, from the host's Zod", () => {
-  const declared = z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) }));
+  const ordinary = phaseOpParameters(z);
+  const typed = typedWaitParameters(z);
+  expect(Object.keys(ordinary)).not.toContain("endsOn");
+  expect(Object.keys(ordinary)).not.toContain("waitId");
+  const parameters = { ...ordinary, ...typed };
+  const declared = z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...parameters }));
   expect(declared).toMatchObject({
     properties: {
       op: { enum: [...PHASE_OPS] },
@@ -318,6 +324,15 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       verdict: { enum: ["pass", "pending", "fail"] },
       wake_at: { type: "string" },
       waiting_on: { type: "string" },
+      waitId: { type: "string" },
+      endsOn: {
+        type: "array",
+        items: {
+          properties: {
+            type: { enum: ["work.obligation_opened", "ask.answered", "issue.status_changed"] },
+          },
+        },
+      },
       look_id: { type: "string" },
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
       plan_reason: { type: "string" },
@@ -338,7 +353,7 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       .flatMap((option) => Object.keys(option.shape))
       .filter((f) => f !== "op")
   );
-  expect(Object.keys(phaseOpParameters(z)).sort()).toEqual([...fields].sort());
+  expect(Object.keys(parameters).sort()).toEqual([...fields].sort());
 });
 
 test("each op refuses its arguments whole before any daemon request, naming every problem", async () => {
@@ -2972,6 +2987,34 @@ test("declare_wait posts its own claim and session, then tells the host the retu
     },
   ]);
   expect(declared).toEqual([wait.id]);
+});
+
+test("an A2 wait is ended by the daemon, not by the host's raw-news marker", async () => {
+  const { ops } = runtime();
+  const declared: string[] = [];
+  const requests: unknown[] = [];
+  const wakeAt = "2026-12-09T13:00:00Z";
+  const daemon = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: (async (_input, init) => {
+      requests.push(JSON.parse(String(init?.body)).endsOn);
+      return Response.json({ wait: { id: "engine-wait", wakeAt } });
+    }) as typeof fetch,
+  });
+  const a2 = {
+    ...ops,
+    daemon,
+    env: { LEGION_ISSUE_MODE: "a2" },
+    onWaitDeclared: (id: string) => {
+      declared.push(id);
+    },
+  };
+  const predicate = { type: "ask.answered", id: "00000000-0000-4000-8000-000000000012" };
+  const args = { op: "declare_wait", waiting_on: "the answer", wake_at: wakeAt };
+  await executePhaseOp(a2, { ...args, waitId: "engine-wait", endsOn: [predicate] });
+  await executePhaseOp(a2, args);
+  expect(requests).toEqual([[predicate], undefined]);
+  expect(declared).toEqual([]);
 });
 
 test("declare_wait rejects missing fields before a request or a host declaration", async () => {

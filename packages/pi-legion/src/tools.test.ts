@@ -3025,10 +3025,9 @@ test("an A2 architect declares a typed obligation wait", async () => {
       endsOn,
     },
   ]);
-  expect(declared).toEqual([waitId]);
+  expect(declared).toEqual([]);
   const { waitId: _id, endsOn: _predicates, ...clockOnly } = params;
   for (const invalid of [
-    clockOnly,
     { ...clockOnly, endsOn },
     { ...clockOnly, waitId },
     { ...params, endsOn: [] },
@@ -3037,6 +3036,12 @@ test("an A2 architect declares a typed obligation wait", async () => {
     expect(rejected.isError).toBe(true);
   }
   expect(posted).toHaveLength(1);
+  const clockAnswer = await tool.execute("", clockOnly, undefined, undefined, context());
+  expect(clockAnswer.isError).not.toBe(true);
+  expect(posted[1]).toMatchObject({ waitingOn: "a worker report" });
+  expect(posted[1]).not.toHaveProperty("endsOn");
+  expect(posted[1]).not.toHaveProperty("waitId");
+  expect(declared).toEqual([]);
 });
 
 test("declare_wait tells the host of no wait while the daemon has not answered, then of the wait the daemon recorded", async () => {

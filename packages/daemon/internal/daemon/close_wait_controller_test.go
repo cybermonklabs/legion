@@ -191,11 +191,18 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			clock.pass(check.BoundAt.Sub(clock.Now()))
 			reportListener()
 			bringDue(m, string(record.OutboxKindCheckBound))
-			testwait.Eventually(t, "the bound to open "+m+"'s last look", func() bool {
-				last := readProductionCheck(t, pool, r.records, m)
-				return last.Looks == 2 && last.LookOpen
+			testwait.Eventually(t, "the start row of "+m+"'s last look to run", func() bool {
+				bringDue(m, string(record.OutboxKindSupervise))
+				var ran bool
+				if err := pool.QueryRow(ctx, `select count(*) <> 0 and count(pending.id) = 0
+					from outbox_written written
+					left join outbox pending on pending.id = written.id
+					where written.issue = $1 and written.kind = 'supervise'
+					and written.payload->>'op' = 'start' and (written.payload->>'checkLook')::int = 2`, m).Scan(&ran); err != nil {
+					t.Fatal(err)
+				}
+				return ran && readProductionCheck(t, pool, r.records, m).Looks == 2
 			})
-			bringDue(m, string(record.OutboxKindSupervise))
 			_, lastID, _ := r.lookOf(checker, 2, stepRecordsWait)
 			endedAt := r.reportLook(checker, opened, 2, lastID, "pending", nil)
 			checker.endTurn()

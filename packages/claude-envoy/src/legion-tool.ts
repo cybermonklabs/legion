@@ -9,6 +9,7 @@ import {
   type PhaseOpRuntime,
   phaseOpParameters,
   pluginBuildOf,
+  typedWaitParameters,
 } from "@legion/pi-shared/legion-phase-ops"
 import { z } from "zod"
 import pkg from "../package.json" with { type: "json" }
@@ -18,7 +19,7 @@ const BUILD = pluginBuildOf(pkg, import.meta.dir)
 
 export const LEGION_TOOL_NAME = "legion"
 
-export function legionToolDefinition() {
+export function legionToolDefinition(mode?: string) {
   return {
     name: LEGION_TOOL_NAME,
     description: legionToolDescription({
@@ -30,7 +31,13 @@ export function legionToolDefinition() {
         PHASE_OP_SENTENCES.submitReview +
         PHASE_OP_SENTENCES.readBuild,
     }),
-    inputSchema: z.toJSONSchema(z.object({ op: z.enum(PHASE_OPS), ...phaseOpParameters(z) })),
+    inputSchema: z.toJSONSchema(
+      z.object({
+        op: z.enum(PHASE_OPS),
+        ...phaseOpParameters(z),
+        ...(mode === "a2" ? typedWaitParameters(z) : {}),
+      }),
+    ),
   }
 }
 

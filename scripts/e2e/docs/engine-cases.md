@@ -19,3 +19,10 @@ Use the last printed event's `event_seq` to read the next page.
 The command prints one event per line and exits non-zero without printing the page if an event cannot be decoded.
 
 Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and the [single-node rig inputs](single-node-acceptance.md). The command uses the rig daemon's broker identity, not the driver's. The evidence directory retains the command's JSON Lines and the NATS control: the daemon's NATS user and the monitor receive the same event ID, while the equivalent daemon user without the engine subscription grant gets a permission error.
+
+Run `scripts/e2e/engine-cases.sh v-engine-wait-order` with `LEGION_TEST_PG_DSN` to check that matching engine events wake registered waits before their deadlines and unrelated events do not.
+Use `--person-answer` to have a scratch Dispatch commit a person's answer between declaring and checking the architect's wait.
+Use `--test-first` to apply a real child's status change before declaring the wait, then check readiness after declaration. The control must print `FAIL`: the wait has not seen a child status change since it was declared.
+
+Run `scripts/e2e/engine-cases.sh engine-first-turn-receipt` with the same test database to check that a launch without a receipt sends no work.
+Run `scripts/e2e/engine-cases.sh engine-launch-receipt-recovery` to check that boot adopts a process of an unreceipted attempt, a lost reply retries with the same receipt ID, and each receipted attempt gets one first turn. These cases do not crash a live daemon.

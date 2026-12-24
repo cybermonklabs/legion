@@ -83,9 +83,15 @@ func (w *workflowRuntime) engineWaitPass(ctx context.Context, retries engineDeli
 			delete(retries, key)
 		}
 	}
+	cancelAt, cancelErr := w.settleEngineCancellations(ctx)
+	completionErr := w.settleEngineCompletions(ctx)
+	startErr := w.settleEngineStarts(ctx)
 	firstTurns := w.deliverEngineFirstTurns(ctx, retries)
 	deadline, err := w.settleEngineWaits(ctx, retries)
-	return retries.next(deadline), errors.Join(firstTurns, err)
+	if cancelAt != nil && (deadline == nil || cancelAt.Before(*deadline)) {
+		deadline = cancelAt
+	}
+	return retries.next(deadline), errors.Join(cancelErr, completionErr, startErr, firstTurns, err)
 }
 
 func (w *workflowRuntime) settleEngineWaits(ctx context.Context, retries engineDeliveryRetries) (*time.Time, error) {
@@ -208,8 +214,9 @@ func (w *workflowRuntime) deliverEngineFirstTurns(ctx context.Context, retries e
 	var result error
 	for _, turn := range turns {
 		err := retries.try(w, engineDeliveryKey{"deliver first turn", turn.AttemptID, ""}, func() error {
-			if err := w.sendEngineTurn(ctx, turn.SessionID, "engine-first-turn:"+turn.AttemptID,
-				"Begin the work described under Your work in your session instructions."); err != nil {
+			text := "This is a new request for this agent key.\nRequest ID: " + turn.RequestID +
+				"\nDo the work in the \"Your work\" section of your session instructions."
+			if err := w.sendEngineTurn(ctx, turn.SessionID, "engine-first-turn:"+turn.AttemptID, text); err != nil {
 				return err
 			}
 			return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {

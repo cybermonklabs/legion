@@ -430,9 +430,14 @@ export function createWorkReporter() {
     parameters: Record<string, unknown>
   ) {
     const { op: _op, ...report } = ReportArguments.parse(parameters);
-    const { LEGION_SESSION_REQUEST_ID: request, LEGION_SESSION_ATTEMPT: attempt } = env;
-    const runEpoch = Number(env.LEGION_RUN_EPOCH);
-    const modeEpoch = Number(env.LEGION_MODE_EPOCH);
+    const {
+      LEGION_SESSION_REQUEST_ID: request,
+      LEGION_SESSION_ATTEMPT: attempt,
+      LEGION_RUN_EPOCH: run,
+      LEGION_MODE_EPOCH: mode,
+    } = env;
+    const runEpoch = Number(run);
+    const modeEpoch = Number(mode);
     if (
       !request ||
       !attempt ||
@@ -816,15 +821,18 @@ export async function executePhaseOp(
     case "read_release_records":
       return releaseRecords(runtime, args.since);
     case "declare_wait": {
+      const { LEGION_ISSUE_MODE: issueMode } = runtime.env ?? process.env;
+      const typed = runtime.engineWait === true || issueMode === "a2";
+      const predicates = typed && (args.endsOn !== undefined || args.waitId !== undefined);
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
         secret: claim.secret,
         waitingOn: args.waiting_on,
         wakeAt: args.wake_at,
-        ...(runtime.engineWait ? EngineWaitArguments.parse(args) : {}),
+        ...(predicates ? EngineWaitArguments.parse(args) : {}),
       });
-      await runtime.onWaitDeclared?.(answer.wait.id);
+      if (!typed) await runtime.onWaitDeclared?.(answer.wait.id);
       return answer;
     }
     case "handoff_complete": {
