@@ -166,6 +166,12 @@ export function InboxFilterField({
         aria-label={triggerAriaLabel}
         className={`${FIELD_BUTTON} min-h-0!`}
         onKeyDown={(event) => {
+          if (open && event.key === "Escape" && !inputMethodKey(event)) {
+            event.preventDefault();
+            event.stopPropagation();
+            onOpenChange(false);
+            return;
+          }
           if (open || !opensField(event)) return;
           listFirst.current = true;
           onOpenChange(true);
