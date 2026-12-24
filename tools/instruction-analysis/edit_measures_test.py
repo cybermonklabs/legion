@@ -97,8 +97,9 @@ class TouchTest(unittest.TestCase):
             self.assertFalse(m.acts_on([call('bash', command=command)], patterns), command)
             self.assertFalse(m.touched([call('bash', command=command)], patterns), command)
         self.assertTrue(m.touched([call('bash', command='echo x > collector.txt')], patterns))
-        self.assertIsNone(m.acts_on([{'type': 'tool_use', 'name': 'bash', 'input': 'not a dict'}], []))
-        self.assertFalse(m.acts_on([{'type': 'tool_use', 'name': 'bash', 'input': 'not a dict'}], patterns))
+        for command in ('cmd 2>collector.log', 'cmd &>collector.log', 'cmd 1>>collector.log'):
+            self.assertTrue(m.touched([call('bash', command=command)], patterns), command)
+        self.assertIsNone(m.acts_on([{'type': 'tool_use', 'name': 'bash', 'input': 'not a dict'}], patterns))
 
 
 class SentenceTest(unittest.TestCase):

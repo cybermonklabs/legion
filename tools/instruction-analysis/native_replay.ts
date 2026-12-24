@@ -23,6 +23,8 @@ type Tool = Data & { name: string; description: string; parameters: Data };
 
 const MAX_PREFIX_BYTES = 128 * 1024 * 1024;
 const MASKED = /\[redacted(?::| credential\]| oversized field\])/i;
+const SECRET_KEY =
+  /^(?:credentials?|authorization|sig|signature|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)$/i;
 const TOOL_KEYS: Record<string, true> = {
   name: true,
   description: true,
@@ -444,7 +446,12 @@ async function reconstruct(native: Native, job: Job) {
         : value;
     if (Array.isArray(value)) return value.map(redact);
     if (!object(value)) return value;
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redact(entry)]));
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        SECRET_KEY.test(key) ? "[REDACTED:named_secret]" : redact(entry),
+      ])
+    );
   };
   const body = {
     model: job.model,
@@ -467,7 +474,7 @@ async function reconstruct(native: Native, job: Job) {
     safe(job.headers) &&
       safe(job.proof.loaded_passages) &&
       safe(body, job.allow_sensitive !== true) &&
-      (job.allow_sensitive === true || !decodedCaptureRefusal(body, [])) &&
+      !decodedCaptureRefusal(body, []) &&
       !requestCaptureSecretKind(serialized),
     "content_sensitive"
   );

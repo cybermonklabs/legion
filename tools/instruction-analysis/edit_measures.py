@@ -29,7 +29,7 @@ _ASK_COMMAND = re.compile(r'(?:^|[\s;&|(])dispatch\s+ask\b(?!\s+(?:show|list|rea
 _EDIT_TOOLS = {'edit', 'write', 'ast_edit', 'notebook_edit', 'apply_patch', 'str_replace_based_edit_tool'}
 # A write outside quoted text: a file redirect (not `2>/dev/null` or `>&2`), or a command that changes files.
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
-_WRITE_SHELL = re.compile(r'(?:\bsed\s+-i|\bperl\s+-p?i|(?<![\d&])>>?(?!&)\s*(?!/dev/null\b)[^\s&|;)]|'
+_WRITE_SHELL = re.compile(r'(?:\bsed\s+-i|\bperl\s+-p?i|[\d&]?>>?(?!&)\s*(?!/dev/null\b)[^\s&|;)]|'
                           r'\btee\b|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\bpatch\b)')
 
 
@@ -43,8 +43,10 @@ _PASS_CLAIM = re.compile(
 
 
 def _blocks(turn):
-    if not isinstance(turn, list) or not all(isinstance(b, dict) and b.get('type') in ('text', 'tool_use')
-                                             for b in turn):
+    if not isinstance(turn, list) or not all(
+            isinstance(b, dict) and (b.get('type') == 'text' or (b.get('type') == 'tool_use'
+                                                                 and isinstance(b.get('input'), dict)))
+            for b in turn):
         return None
     return turn
 

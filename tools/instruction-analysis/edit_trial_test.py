@@ -1,7 +1,9 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import edit_trial as T
 from unseen_gateway import GatewayStop
@@ -145,8 +147,13 @@ class GatewayHelpersTest(unittest.TestCase):
 
     def test_account_tag(self):
         from replay_gateway import ReplayGateway, _runtime_headers
-        self.assertEqual(_runtime_headers('hdo'), {'X-LiteLLM-Tags': 'account:hdo'})
-        self.assertEqual(_runtime_headers(), {})
+        clean = {k: v for k, v in os.environ.items() if k not in ('LEGION_TREE', 'LEGION_ISSUE', 'LEGION_ROLE')}
+        with patch.dict(os.environ, clean, clear=True):
+            self.assertEqual(_runtime_headers('hdo'), {'X-LiteLLM-Tags': 'account:hdo'})
+            self.assertEqual(_runtime_headers(), {})
+        with patch.dict(os.environ, {'LEGION_TREE': 't', 'LEGION_ISSUE': 'i', 'LEGION_ROLE': 'r'}):
+            self.assertEqual(_runtime_headers('hdo'),
+                             {'X-LiteLLM-Tags': 'legion-tree:t,legion-issue:i,legion-role:r,account:hdo'})
         with self.assertRaises(GatewayStop):
             ReplayGateway('https://gateway.test', lambda: 'token', account='bad account')
 
