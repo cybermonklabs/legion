@@ -316,8 +316,8 @@ func TestDeclaredRegistryProjectsTheGoRunProgramsOfAMap(t *testing.T) {
 	dir := testrepo.Init(t, map[string]string{"docs/guide.md": "# The guide.\n"})
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	const (
-		split  = "//go:build ignore\n\npackage main\n\nfunc main() { helper() }\n"
-		common = "package main\n\n//go:build ignore is a line of the body here\nfunc helper() {}\n"
+		split  = "//go:build\tignore\n// +build ignore\n\npackage main\n\nfunc main() { helper() }\n"
+		common = "/*\n//go:build ignore\n*/\n\npackage main\n\n//go:build ignore\nfunc helper() {}\n"
 	)
 	registered := []struct {
 		m     manifest.Manifest
@@ -331,6 +331,14 @@ func TestDeclaredRegistryProjectsTheGoRunProgramsOfAMap(t *testing.T) {
 			map[string]string{"split.go": split}},
 		{manifest.Manifest{ID: "20261223150000-named", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "split.go", "split_linux.go", "docs/guide.md"}},
 			map[string]string{"split.go": split, "split_linux.go": common}},
+		{manifest.Manifest{ID: "20261223160000-test", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "split_test.go"}},
+			map[string]string{"split_test.go": split}},
+		{manifest.Manifest{ID: "20261223170000-underscore", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "_split.go"}},
+			map[string]string{"_split.go": split}},
+		{manifest.Manifest{ID: "20261223180000-dot", Kind: manifest.FileSplit, Splitter: []string{"go", "run", ".split.go"}},
+			map[string]string{".split.go": split}},
+		{manifest.Manifest{ID: "20261223190000-dash", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "-split.go"}},
+			map[string]string{"-split.go": split}},
 	}
 	head := base
 	for _, added := range registered {
@@ -354,11 +362,11 @@ func TestDeclaredRegistryProjectsTheGoRunProgramsOfAMap(t *testing.T) {
 	key := testrepo.Git(t, dir, "rev-parse", head+":"+manifest.RegistryDir+"/20261223120000-prebuilt") + "-splitter"
 	programs, err := os.ReadDir(filepath.Join(out, "programs"))
 	if err != nil || len(programs) != 1 || programs[0].Name() != key {
-		t.Fatalf("the projector wrote programs %v (%v); want %s alone: no program for a command that is not go run <files>, or whose file the map lacks", programs, err, key)
+		t.Fatalf("the projector wrote programs %v (%v); want %s alone: no program for a command that is not go run <files>, whose file the map lacks, or whose file name go run or a build constraint reads", programs, err, key)
 	}
-	for name, want := range map[string]string{"split.go": "\n\npackage main\n\nfunc main() { helper() }\n", "common.go": common} {
+	for name, want := range map[string]string{"split.go": "\n\n\npackage main\n\nfunc main() { helper() }\n", "common.go": common} {
 		if got, err := os.ReadFile(filepath.Join(out, "programs", key, name)); err != nil || string(got) != want {
-			t.Fatalf("program %s/%s = %q (%v), want %q: the file with each build constraint above its package clause blanked", key, name, got, err, want)
+			t.Fatalf("program %s/%s = %q (%v), want %q: the file with each line go reads as a build constraint blanked, and no other", key, name, got, err, want)
 		}
 	}
 }

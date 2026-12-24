@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build/constraint"
 	"io"
 	"maps"
 	"os"
@@ -164,15 +165,17 @@ func goRunFiles(argv []string) []string {
 var goosGoarch = strings.Fields("aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos " +
 	"386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm")
 
-func nameConstrained(name string) bool {
+func prebuildable(name string) bool {
+	if path.Base(name) != name || !filepath.IsLocal(name) || strings.HasSuffix(name, "_test.go") || strings.ContainsAny(name[:1], "_.-") {
+		return false
+	}
 	stem, _, _ := strings.Cut(name, ".")
 	_, suffix, found := strings.Cut(stem, "_")
 	if !found {
-		return false
+		return true
 	}
 	parts := strings.Split(suffix, "_")
-	last := parts[len(parts)-1]
-	return last == "test" || slices.Contains(goosGoarch, last)
+	return !slices.Contains(goosGoarch, parts[len(parts)-1])
 }
 
 func (r gitRepo) mapPrograms(m addedMap, head string, programs map[string]map[string][]byte) error {
@@ -185,7 +188,7 @@ func (r gitRepo) mapPrograms(m addedMap, head string, programs map[string]map[st
 		files := goRunFiles(argv)
 		sources := map[string][]byte{}
 		for _, name := range files {
-			if path.Base(name) != name || !filepath.IsLocal(name) || nameConstrained(name) {
+			if !prebuildable(name) {
 				break
 			}
 			raw, present, err := r.file(head, dir+"/"+name)
@@ -206,12 +209,29 @@ func (r gitRepo) mapPrograms(m addedMap, head string, programs map[string]map[st
 
 func unconstrained(source []byte) []byte {
 	lines := strings.SplitAfter(string(source), "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(line, "package ") {
-			break
+	inSlashStar := false
+Lines:
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if !inSlashStar && (constraint.IsGoBuild(line) || constraint.IsPlusBuild(line)) {
+			lines[i] = raw[len(strings.TrimRight(raw, "\n")):]
+			continue
 		}
-		if strings.HasPrefix(line, "//go:build ") || strings.HasPrefix(line, "// +build ") {
-			lines[i] = "\n"
+		for line != "" {
+			switch {
+			case inSlashStar:
+				end := strings.Index(line, "*/")
+				if end < 0 {
+					continue Lines
+				}
+				inSlashStar, line = false, strings.TrimSpace(line[end+2:])
+			case strings.HasPrefix(line, "//"):
+				continue Lines
+			case strings.HasPrefix(line, "/*"):
+				inSlashStar, line = true, strings.TrimSpace(line[2:])
+			default:
+				break Lines
+			}
 		}
 	}
 	return []byte(strings.Join(lines, ""))

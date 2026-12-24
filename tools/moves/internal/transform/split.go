@@ -625,12 +625,15 @@ func runJoiner(ctx context.Context, r *gitx.Repo, m manifest.Manifest, input []b
 
 type programsKey struct{}
 
-// WithPrograms returns ctx with find, which names the program built from the files of a map's
-// splitter or joiner command `go run <files> <arguments>`, by the map's registry tree and the role
-// ("splitter" or "joiner"). With it, the carry runs that program with the arguments in place of
-// the command, and fails a command whose program is go where find names none or the command has
-// another form; a command of another program runs as written.
-func WithPrograms(ctx context.Context, find func(registry, role string) (string, bool)) context.Context {
+// FindProgram names the program built from the files of a map's splitter or joiner command
+// `go run <files> <arguments>`, by the map's registry tree and the role ("splitter" or "joiner"),
+// and reports whether one was built.
+type FindProgram func(registry, role string) (string, bool)
+
+// WithPrograms returns ctx with find. With it, the carry runs the program find names with the
+// command's arguments in place of the command, and fails a command whose program is go where find
+// names none or the command has another form; a command of another program runs as written.
+func WithPrograms(ctx context.Context, find FindProgram) context.Context {
 	return context.WithValue(ctx, programsKey{}, find)
 }
 
@@ -654,7 +657,7 @@ func runFromRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, rol
 	if err := writeRegistry(ctx, r, m, scratch); err != nil {
 		return nil, err
 	}
-	if find, ok := ctx.Value(programsKey{}).(func(registry, role string) (string, bool)); ok && len(argv) > 0 && argv[0] == "go" {
+	if find, ok := ctx.Value(programsKey{}).(FindProgram); ok && len(argv) > 0 && argv[0] == "go" {
 		args, isGoRun := goRunArgs(argv)
 		program, found := "", false
 		if isGoRun {
