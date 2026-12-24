@@ -1,0 +1,152 @@
+diff --git a/packages/envoy/internal/testnats/cluster.go b/packages/envoy/internal/testnats/cluster.go
+index ccbc97e6f8d..74ef72286d1 100644
+--- a/packages/envoy/internal/testnats/cluster.go
++++ b/packages/envoy/internal/testnats/cluster.go
+@@ -3,7 +3,6 @@
+ package testnats
+ 
+ import (
+-	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"math"
+@@ -15,7 +14,6 @@ import (
+ 	"time"
+ 
+ 	natsserver "github.com/nats-io/nats-server/v2/server"
+-	natsgo "github.com/nats-io/nats.go"
+ 
+ 	"github.com/sjawhar/envoy/internal/testport"
+ )
+@@ -525,74 +523,22 @@ func ownStream(srv *natsserver.Server, account, stream string) (natsserver.Strea
+ 	return natsserver.StreamDetail{}, false, nil
+ }
+ 
+-// AwaitAgreedStreamLeader waits until the running members agree on a leader of account's stream
+-// that serves it, and answers the last sequence that leader stores. They agree when every running
+-// member that holds a copy names the same member leader in its own state (natsserver.Server.Jsz),
+-// and that leader's own state shows a current, online copy on every other member, so it holds only
+-// for a replicated stream with every member running. One member's word is not enough: a leader a
+-// later term deposed names itself, with every copy current by its own commit, until it hears of
+-// that term. Agreement is not service either, since a new leader is named before it serves, so the
+-// leader must also hold the stream's leadership in its own state
+-// (natsserver.Server.JetStreamIsStreamLeader) and answer a $JS.API.STREAM.MSG.GET of that sequence,
+-// which only a stream's leader answers. It reads the stream through a client of the global
+-// account, so account must be $G.
++// AwaitAgreedStreamLeader waits until the running members agree on a settled leader of account's
++// stream, and answers the last sequence that leader stores. They agree when every running member
++// that holds a copy names the same member leader in its own state (natsserver.Server.Jsz), and that
++// leader's own state shows a current, online copy on every other member, so it holds only for a
++// replicated stream with every member running. One member's word is not enough: a leader a later
++// term deposed names itself, with every copy current by its own commit, until it hears of that
++// term. It sends no request, so a stream that is electing a leader holds up no read.
+ func (c *Cluster) AwaitAgreedStreamLeader(t testing.TB, account, stream string) uint64 {
+ 	t.Helper()
+-	conn := c.leaderReader(t, account)
+-	defer conn.Close()
+-	return until(t, boundOf(t), fmt.Sprintf("the running members to agree on a leader of stream %s that serves it with every copy current", stream),
++	return until(t, boundOf(t), fmt.Sprintf("the running members to agree on a leader of stream %s with every copy current", stream),
+ 		func() (streamLead, bool) {
+-			lead := c.serving(conn, account, stream, c.agreedLead(account, stream))
++			lead := c.agreedLead(account, stream)
+ 			return lead, lead.err == nil
+ 		}).lastSeq
+ }
+ 
+-func (c *Cluster) leaderReader(t testing.TB, account string) *natsgo.Conn {
+-	t.Helper()
+-	if account != natsserver.DEFAULT_GLOBAL_ACCOUNT {
+-		t.Fatalf("a stream's leader is read through a client of the global account, and stream's account is %s", account)
+-	}
+-	return Connect(t, c.URL())
+-}
+-
+-func (c *Cluster) serving(conn *natsgo.Conn, account, stream string, lead streamLead) streamLead {
+-	if lead.err != nil {
+-		return lead
+-	}
+-	if srv := c.Servers[lead.member].natsServer(); srv == nil || !srv.JetStreamIsStreamLeader(account, stream) {
+-		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which does not lead it in its own state", stream, c.Name(lead.member))}
+-	}
+-	if err := leaderAnswers(conn, stream, lead.lastSeq); err != nil {
+-		return streamLead{err: fmt.Errorf("the members holding stream %s name %s, which leads it in its own state, and %w", stream, c.Name(lead.member), err)}
+-	}
+-	return lead
+-}
+-
+-func leaderAnswers(conn *natsgo.Conn, stream string, seq uint64) error {
+-	read := max(seq, 1)
+-	request, err := json.Marshal(natsserver.JSApiMsgGetRequest{Seq: read})
+-	if err != nil {
+-		return fmt.Errorf("could not encode a read of sequence %d: %w", read, err)
+-	}
+-	reply, err := conn.Request(fmt.Sprintf(natsserver.JSApiMsgGetT, stream), request, leaderReadWait)
+-	if err != nil {
+-		return fmt.Errorf("no leader answered a read of sequence %d within %s: %w", read, leaderReadWait, err)
+-	}
+-	var answer natsserver.JSApiMsgGetResponse
+-	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+-		return fmt.Errorf("the answer to a read of sequence %d does not decode (%w): %s", read, err, reply.Data)
+-	}
+-	switch {
+-	case answer.Error == nil && answer.Message != nil && answer.Message.Sequence == seq:
+-		return nil
+-	case seq == 0 && answer.Error != nil && natsserver.ErrorIdentifier(answer.Error.ErrCode) == natsserver.JSNoMessageFoundErr:
+-		return nil
+-	}
+-	return fmt.Errorf("the answer to a read of sequence %d is not the leader's message at it: %s", read, reply.Data)
+-}
+-
+-const leaderReadWait = time.Second
+-
+ type streamLead struct {
+ 	member  int
+ 	lastSeq uint64
+diff --git a/packages/envoy/internal/testnats/replicating_write.go b/packages/envoy/internal/testnats/replicating_write.go
+index 868589c9f26..4111a82134e 100644
+--- a/packages/envoy/internal/testnats/replicating_write.go
++++ b/packages/envoy/internal/testnats/replicating_write.go
+@@ -44,32 +44,27 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
+ }
+ 
+ // MoveAgreedStreamLeader moves the leader of account's stream to member i, and waits until the
+-// running members agree that member i leads it with every copy current and member i serves it
+-// (AwaitAgreedStreamLeader), so it needs a replicated stream of the global account with every
+-// member running. It reads each member's own state rather than STREAM.INFO, which draws no answer
+-// while the stream elects a leader. A step-down request reaches whichever member leads when it
+-// lands, so it is sent only to a leader the members agree on, and again only once another member
+-// leads or two seconds passed with no change.
++// running members agree that member i leads it with every copy current (AwaitAgreedStreamLeader),
++// so it needs a replicated stream with every member running. It reads each member's own state
++// rather than STREAM.INFO, which draws no answer while the stream elects a leader. A step-down
++// request reaches whichever member leads when it lands, so it is sent only to a leader the members
++// agree on, and again only once another member leads or two seconds passed with no change.
+ func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, account, stream string, i int) {
+ 	t.Helper()
+-	conn := c.leaderReader(t, account)
++	conn := Connect(t, c.URL())
+ 	defer conn.Close()
+ 	want := c.Name(i)
+ 	request := stepDownRequest(t, want)
+-	var askedMember int
++	var asked streamLead
+ 	var askedAt time.Time
+-	until(t, boundOf(t), fmt.Sprintf("the running members to agree that %s leads stream %s, serving it with every copy current", want, stream),
++	until(t, boundOf(t), fmt.Sprintf("the running members to agree that %s leads stream %s with every copy current", want, stream),
+ 		func() (streamLead, bool) {
+ 			lead := c.agreedLead(account, stream)
+-			if lead.err != nil {
+-				return lead, false
+-			}
+-			if lead.member == i {
+-				lead = c.serving(conn, account, stream, lead)
++			if lead.err != nil || lead.member == i {
+ 				return lead, lead.err == nil
+ 			}
+-			if lead.member != askedMember || time.Since(askedAt) > stepDownRetry {
+-				askedMember, askedAt = lead.member, time.Now()
++			if lead.member != asked.member || time.Since(askedAt) > stepDownRetry {
++				asked, askedAt = lead, time.Now()
+ 				lead.err = askStepDown(conn, stream, c.Name(lead.member), request, stepDownWait)
+ 			}
+ 			return lead, false
